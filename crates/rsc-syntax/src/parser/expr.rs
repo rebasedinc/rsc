@@ -221,7 +221,7 @@ impl Parser<'_> {
                 if power < min {
                     break;
                 }
-                if self.at(b"...") || self.at(b"<-") {
+                if op == b".." && self.at(b"...") || op == b"<" && self.at(b"<-") {
                     self.missing("Rust expression operator");
                 }
                 if previous_power == power && matches!(power, 2 | 5) {
@@ -279,24 +279,29 @@ impl Parser<'_> {
     }
 
     fn infix(&self) -> Option<(&'static [u8], u8)> {
-        let options: &[(&'static [u8], u8)] = match self.word() {
-            b"=" => &[(b"=>", 0), (b"==", 5), (b"=", 1)],
-            b"." => &[(b"..=", 2), (b"..", 2)],
-            b"|" => &[(b"||", 3), (b"|=", 1), (b"|", 6)],
-            b"&" => &[(b"&&", 4), (b"&=", 1), (b"&", 8)],
-            b"!" => &[(b"!=", 5)],
-            b"^" => &[(b"^=", 1), (b"^", 7)],
-            b"<" => &[(b"<<=", 1), (b"<<", 9), (b"<=", 5), (b"<", 5)],
-            b">" => &[(b">>=", 1), (b">>", 9), (b">=", 5), (b">", 5)],
-            b"+" => &[(b"+=", 1), (b"+", 10)],
-            b"-" => &[(b"-=", 1), (b"-", 10)],
-            b"*" => &[(b"*=", 1), (b"*", 11)],
-            b"/" => &[(b"/=", 1), (b"/", 11)],
-            b"%" => &[(b"%=", 1), (b"%", 11)],
-            b"as" => &[(b"as", 12)],
+        let Some(Kind::Punct(first)) = self.current() else {
+            return (self.word() == b"as").then_some((b"as", 12));
+        };
+        let options: &[(&'static [u8], u8)] = match first {
+            b'=' => &[(b"=>", 0), (b"==", 5), (b"=", 1)],
+            b'.' => &[(b"..=", 2), (b"..", 2)],
+            b'|' => &[(b"||", 3), (b"|=", 1), (b"|", 6)],
+            b'&' => &[(b"&&", 4), (b"&=", 1), (b"&", 8)],
+            b'!' => &[(b"!=", 5)],
+            b'^' => &[(b"^=", 1), (b"^", 7)],
+            b'<' => &[(b"<<=", 1), (b"<<", 9), (b"<=", 5), (b"<", 5)],
+            b'>' => &[(b">>=", 1), (b">>", 9), (b">=", 5), (b">", 5)],
+            b'+' => &[(b"+=", 1), (b"+", 10)],
+            b'-' => &[(b"-=", 1), (b"-", 10)],
+            b'*' => &[(b"*=", 1), (b"*", 11)],
+            b'/' => &[(b"/=", 1), (b"/", 11)],
+            b'%' => &[(b"%=", 1), (b"%", 11)],
             _ => return None,
         };
-        options.iter().copied().find(|(op, _)| self.at(op))
+        options
+            .iter()
+            .copied()
+            .find(|(op, _)| op.len() == 1 || self.joint_tokens(&op[1..]) != 0)
     }
 
     fn expr_starts(&self) -> bool {

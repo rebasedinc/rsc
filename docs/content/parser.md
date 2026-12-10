@@ -2,6 +2,7 @@
 
 Call `rsc_syntax::parse` with source bytes and the edition of the file. The tree borrows the bytes.
 Use a condition, operator, or literal view to find its original spelling and byte range.
+Pass the same tree to each reader of a file revision. Keep its source buffer alive while a reader uses the tree.
 
 ```rust
 use rsc_syntax::{Edition, parse};
@@ -31,7 +32,7 @@ A complete Rust build also checks feature permissions, macro expansion, names, a
 ## Tree storage
 
 The tree borrows one source buffer. It stores token starts and grammatical nodes in two flat arrays.
-A token record occupies eight bytes. A node record occupies 16 bytes on the supported 64-bit targets.
+A token record occupies six bytes. A node record occupies 13 bytes on the supported 64-bit targets.
 A token ends where the next token starts. Each node records its token range and the end of its subtree.
 A formatter can skip a complete subtree or read its original bytes without copying them.
 

@@ -55,8 +55,7 @@ impl<'a> Cursor<'a> {
             b'#' if edition >= Edition::E2024 && matches!(self.bytes.get(1), Some(b'"' | b'#')) => self.guarded(),
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => self.name_or_literal(edition),
             b if ascii_space(b) => self.whitespace(),
-            b';' | b',' | b'.' | b'(' | b')' | b'{' | b'}' | b'[' | b']' | b'@' | b'#' | b'~' | b'?' | b':' | b'$'
-            | b'=' | b'!' | b'<' | b'>' | b'-' | b'&' | b'|' | b'+' | b'*' | b'/' | b'^' | b'%' => {
+            b if punctuation(b) => {
                 self.at = 1;
                 Kind::Punct(first)
             }
@@ -378,6 +377,38 @@ pub(super) fn unit(bytes: &[u8]) -> (Option<char>, usize) {
         return (None, chunk.invalid().len());
     }
     (None, 0)
+}
+
+pub(super) const fn punctuation(b: u8) -> bool {
+    matches!(
+        b,
+        b';' | b','
+            | b'.'
+            | b'('
+            | b')'
+            | b'{'
+            | b'}'
+            | b'['
+            | b']'
+            | b'@'
+            | b'#'
+            | b'~'
+            | b'?'
+            | b':'
+            | b'$'
+            | b'='
+            | b'!'
+            | b'<'
+            | b'>'
+            | b'-'
+            | b'&'
+            | b'|'
+            | b'+'
+            | b'*'
+            | b'/'
+            | b'^'
+            | b'%'
+    )
 }
 
 fn ascii_space(b: u8) -> bool {

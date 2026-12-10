@@ -192,29 +192,43 @@ pub struct Lexer<'a> {
     preamble: bool,
 }
 
-impl Iterator for Lexer<'_> {
-    type Item = Token;
-
-    fn next(&mut self) -> Option<Token> {
+impl Lexer<'_> {
+    fn preamble_token(&mut self, cursor: &mut scan::Cursor<'_>, first: u8) -> Kind {
+        let bytes = cursor.bytes;
         let start = self.offset;
-        let bytes = self.source.get(start..)?;
-        let first = *bytes.first()?;
-        let mut cursor = scan::Cursor::new(bytes);
-        let after_bom = start == 3 && self.source.starts_with(scan::BOM);
+        let after_bom = start == scan::BOM.len() && self.source.starts_with(scan::BOM);
         let kind = if start == 0 && bytes.starts_with(scan::BOM) {
-            cursor.at = 3;
+            cursor.at = scan::BOM.len();
             Kind::Bom
         } else if (start == 0 || after_bom) && bytes.starts_with(b"#!") && scan::is_shebang(&bytes[2..]) {
             cursor.at = scan::line_end(bytes);
             cursor.check_text(false);
             Kind::Shebang
-        } else if self.preamble && bytes.starts_with(b"---") {
+        } else if bytes.starts_with(b"---") {
             let indented = start != 0 && !after_bom && self.source[start - 1] != b'\n';
             cursor.frontmatter(indented)
         } else {
             cursor.token(first, self.edition)
         };
-        self.preamble &= matches!(kind, Kind::Whitespace | Kind::Bom | Kind::Shebang);
+        self.preamble = matches!(kind, Kind::Whitespace | Kind::Bom | Kind::Shebang);
+        kind
+    }
+}
+
+impl Iterator for Lexer<'_> {
+    type Item = Token;
+
+    #[inline]
+    fn next(&mut self) -> Option<Token> {
+        let start = self.offset;
+        let bytes = self.source.get(start..)?;
+        let first = *bytes.first()?;
+        let mut cursor = scan::Cursor::new(bytes);
+        let kind = if self.preamble {
+            self.preamble_token(&mut cursor, first)
+        } else {
+            cursor.token(first, self.edition)
+        };
         assert!(cursor.at > 0 && cursor.at <= bytes.len());
         self.offset += cursor.at;
         Some(Token {

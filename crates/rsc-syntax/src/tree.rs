@@ -99,6 +99,8 @@ impl ParseDiagnostic {
     }
 }
 
+// The lexer and tree readers copy these fields by value.
+#[repr(C, packed(2))]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Leaf {
     pub(crate) start: u32,
@@ -107,6 +109,7 @@ pub(crate) struct Leaf {
 
 /// During construction, edge points to the first descendant in postorder.
 /// The final preorder index instead points past the last descendant.
+#[repr(C, packed)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Record {
     pub(crate) first: u32,
@@ -116,7 +119,7 @@ pub(crate) struct Record {
 }
 
 // Each token and node in a retained tree pays these storage costs.
-const _: () = assert!(size_of::<Leaf>() <= 8 && size_of::<Record>() <= 16);
+const _: () = assert!(size_of::<Leaf>() <= 6 && size_of::<Record>() <= 13);
 
 /// The source, compact lexical leaves, syntax nodes, and diagnostics for one parse.
 #[derive(Debug)]
@@ -271,6 +274,7 @@ pub struct Children<'a> {
 impl<'a> Iterator for Children<'a> {
     type Item = Element<'a>;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         if self.node < self.node_end {
             let node = SyntaxNode {
@@ -289,9 +293,10 @@ impl<'a> Iterator for Children<'a> {
         }
         let index = self.token;
         self.token += 1;
+        let leaf = self.tree.leaves[index as usize];
         Some(Element::Token(
-            self.tree.leaves[index as usize].kind,
-            self.tree.offset(index)..self.tree.offset(self.token),
+            leaf.kind,
+            leaf.start as usize..self.tree.offset(self.token),
         ))
     }
 }

@@ -78,8 +78,12 @@ pub(crate) fn file(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
     if !damaged.is_empty() {
         lexical_error_nodes(&mut p.tree.nodes, &damaged);
     }
+    drop(damaged);
     p.tree.nodes.shrink_to_fit();
-    p.tree.errors.sort_by_key(|d| d.range.start);
+    if !p.tree.errors.is_sorted_by_key(|d| d.range.start) {
+        p.tree.errors.sort_by_key(|d| d.range.start);
+    }
+    p.tree.errors.shrink_to_fit();
     p.tree
 }
 
@@ -111,10 +115,10 @@ fn oversized(source: &[u8]) -> SyntaxTree<'_> {
     }
 }
 
-/// Limits spare capacity in the two arrays that live as long as the syntax tree.
+/// Requests at least 16 more records. Larger buffers grow by one tenth of their length.
 fn push_syntax<T>(records: &mut Vec<T>, value: T) {
     if records.len() == records.capacity() {
-        records.reserve_exact((records.len() / 16).max(16));
+        records.reserve_exact((records.len() / 10).max(16));
     }
     records.push(value);
 }
@@ -127,7 +131,7 @@ fn preorder(nodes: &mut [Record]) {
         let mut node = nodes[read];
         let end = u32::try_from(write).expect("subtree fits the index space");
         if node.edge as usize != read {
-            parents.push((node, end));
+            push_syntax(&mut parents, (node, end));
             continue;
         }
         node.edge = end;
@@ -294,43 +298,53 @@ impl<'s> Parser<'s> {
     fn following(&self) -> &'s [u8] {
         self.word_at(self.significant(self.pos.saturating_add(1)))
     }
+    // Literal grammar tokens let the compiler resolve punctuation checks at the call site.
+    #[inline(always)]
     fn matched_tokens(&self, spelling: &[u8]) -> u32 {
-        match self.current() {
-            Some(Kind::Punct(first)) => {
-                let Some((&head, tail)) = spelling.split_first() else {
-                    return 0;
-                };
-                if first != head {
-                    return 0;
-                }
-                let following = &self.tree.leaves[self.pos as usize + 1..];
-                if following.len() < tail.len()
-                    || !following.iter().zip(tail).all(|(leaf, &b)| leaf.kind == Kind::Punct(b))
-                {
-                    return 0;
-                }
-                u32::try_from(spelling.len()).expect("grammar punctuation fits")
-            }
-            Some(_) => u32::from(self.word() == spelling),
-            None => 0,
+        let Some((&first, rest)) = spelling.split_first() else {
+            return 0;
+        };
+        if !crate::scan::punctuation(first) {
+            return u32::from(self.word() == spelling);
         }
+        if self.current() != Some(Kind::Punct(first)) {
+            return 0;
+        }
+        if rest.is_empty() { 1 } else { self.joint_tokens(rest) }
     }
+
+    fn joint_tokens(&self, rest: &[u8]) -> u32 {
+        let following = &self.tree.leaves[self.pos as usize + 1..];
+        if following.len() < rest.len()
+            || !following
+                .iter()
+                .zip(rest)
+                .all(|(leaf, &byte)| leaf.kind == Kind::Punct(byte))
+        {
+            return 0;
+        }
+        u32::try_from(rest.len() + 1).expect("grammar punctuation fits")
+    }
+    #[inline]
     fn at(&self, spelling: &[u8]) -> bool {
         self.matched_tokens(spelling) != 0
     }
+    fn advance(&mut self, count: u32) {
+        self.end = self.pos + count;
+        self.pos = self.significant(self.end);
+    }
     fn bump(&mut self) {
         if !self.eof() {
-            self.end = self.pos + 1;
-            self.pos = self.significant(self.end);
+            self.advance(1);
         }
     }
+    #[inline(always)]
     fn eat(&mut self, word: &[u8]) -> bool {
         let count = self.matched_tokens(word);
         if count == 0 {
             return false;
         }
-        self.end = self.pos + count;
-        self.pos = self.significant(self.end);
+        self.advance(count);
         true
     }
     fn expect(&mut self, spelling: &'static str) -> bool {
