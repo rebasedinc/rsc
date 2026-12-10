@@ -621,15 +621,26 @@ struct BrokenChain {
 
 struct List {
     kind: ListKind,
-    vertical: bool,
     record_rest: bool,
-    start: usize,
-    commas: Vec<usize>,
-    chain: Option<usize>,
-    comment_column: Option<usize>,
+    layout: ListLayout,
+}
+
+enum ListLayout {
+    Horizontal {
+        start: usize,
+        commas: Vec<usize>,
+        first_dot: Option<usize>,
+    },
+    Vertical {
+        comment_column: Option<usize>,
+    },
 }
 
 impl List {
+    fn vertical(&self) -> bool {
+        matches!(self.layout, ListLayout::Vertical { .. })
+    }
+
     /// Compare the emitted width with the width available after punctuation and indentation.
     fn close(self, lines: &mut Lines<'_>, next: Option<&Part<'_>>) {
         let end = lines.bytes.len();
@@ -638,7 +649,12 @@ impl List {
             return;
         }
         let record = self.kind == ListKind::Record;
-        if self.vertical {
+        let ListLayout::Horizontal {
+            start,
+            commas,
+            first_dot,
+        } = self.layout
+        else {
             if !lines.at_start() && !self.record_rest {
                 lines.write(b",");
             }
@@ -646,35 +662,29 @@ impl List {
             lines.depth -= 1;
             lines.write(&[self.kind.closer()]);
             return;
-        }
+        };
         let suffix = match self.kind {
             ListKind::Parameters(width) => width,
             _ => usize::from(next.is_some_and(|p| p.text == b";")),
         };
         let jump = lines.bytes[lines.start..].trim_ascii_start().starts_with(b"return ");
         let chain = self.kind == ListKind::Arguments
-            && self.commas.is_empty()
-            && self
-                .chain
-                .is_some_and(|at| at >= lines.start && at - self.start <= 60 && at - lines.start + 2 <= 100);
+            && commas.is_empty()
+            && first_dot.is_some_and(|at| at >= lines.start && at - start <= 60 && at - lines.start + 2 <= 100);
         let columns = end - lines.start + 1 + suffix + usize::from(jump && suffix != 0 && !chain);
-        let size = end - self.start;
+        let size = end - start;
         let full = columns + usize::from(record) > 100
             || if record {
                 size.saturating_sub(1) > 18
             } else {
-                matches!(self.kind, ListKind::Arguments | ListKind::Array) && !self.commas.is_empty() && size > 60
+                matches!(self.kind, ListKind::Arguments | ListKind::Array) && !commas.is_empty() && size > 60
             };
-        let vertical = self.start >= lines.start && end > self.start && full;
+        let vertical = start >= lines.start && end > start && full;
         if vertical {
-            let fields = lines.bytes.split_off(self.start);
+            let fields = lines.bytes.split_off(start);
             lines.line();
             lines.depth += 1;
-            let ends = self
-                .commas
-                .iter()
-                .map(|n| n - self.start)
-                .chain(core::iter::once(fields.len()));
+            let ends = commas.iter().map(|n| n - start).chain(core::iter::once(fields.len()));
             let mut from = 0;
             let packed = self.kind == ListKind::Array
                 && ends.clone().all(|to| {
@@ -703,7 +713,7 @@ impl List {
             }
             lines.line();
             lines.depth -= 1;
-        } else if record && end > self.start {
+        } else if record && end > start {
             lines.space();
         }
         lines.write(&[self.kind.closer()]);
@@ -742,7 +752,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         }
         if let Some(chain) = chain {
             // A horizontal list can still split at its own commas and reset the receiver column.
-            let column = if lists.last().is_some_and(|list| !list.vertical) {
+            let column = if lists.last().is_some_and(|list| !list.vertical()) {
                 0
             } else if lines.at_start() {
                 lines.depth * 4
@@ -773,12 +783,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.write(part.text);
                 lists.push(List {
                     kind,
-                    vertical,
                     record_rest: false,
-                    start: lines.bytes.len(),
-                    commas: Vec::new(),
-                    chain: None,
-                    comment_column: None,
+                    layout: if vertical {
+                        ListLayout::Vertical { comment_column: None }
+                    } else {
+                        ListLayout::Horizontal {
+                            start: lines.bytes.len(),
+                            commas: Vec::new(),
+                            first_dot: None,
+                        }
+                    },
                 });
                 if vertical {
                     lines.depth += 1;
@@ -803,17 +817,20 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     )
                 }) {
                     let call = lists.last_mut().ok_or_else(|| part.range.clone())?;
-                    if call.vertical {
-                        lines.write(b",");
-                        let trailing = part.has_trailing_comment(next.as_ref(), source);
-                        if !trailing {
-                            call.comment_column = None;
+                    match &mut call.layout {
+                        ListLayout::Vertical { comment_column } => {
+                            lines.write(b",");
+                            let trailing = part.has_trailing_comment(next.as_ref(), source);
+                            if !trailing {
+                                *comment_column = None;
+                            }
+                            lines.end_line(trailing);
                         }
-                        lines.end_line(trailing);
-                    } else {
-                        call.commas.push(lines.bytes.len());
-                        lines.write(b",");
-                        lines.space();
+                        ListLayout::Horizontal { commas, .. } => {
+                            commas.push(lines.bytes.len());
+                            lines.write(b",");
+                            lines.space();
+                        }
                     }
                 }
             }
@@ -896,7 +913,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 let body = bodies.last().copied();
                 let comma = next.as_ref().is_some_and(|p| match p.role {
                     Role::CallComma | Role::ParametersComma | Role::ArrayComma | Role::RecordComma => {
-                        lists.last().is_some_and(|list| list.vertical && !list.record_rest)
+                        lists.last().is_some_and(|list| list.vertical() && !list.record_rest)
                     }
                     Role::Punct(b',') => body == Some(Body::Fields),
                     _ => false,
@@ -929,8 +946,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if let Role::Postfix(receiver) = part.role
                     && part.text == b"."
                 {
-                    if let Some(call) = lists.last_mut() {
-                        call.chain.get_or_insert(lines.bytes.len());
+                    if let Some(List {
+                        layout: ListLayout::Horizontal { first_dot, .. },
+                        ..
+                    }) = lists.last_mut()
+                    {
+                        first_dot.get_or_insert(lines.bytes.len());
                     }
                     if let Some(chain) = chains.last_mut().filter(|c| c.span.start == receiver) {
                         if chain.keep_first {
@@ -1002,12 +1023,12 @@ fn write_comment(
     previous: Option<&Part<'_>>,
     next: Option<&Part<'_>>,
     body: Option<Body>,
-    mut list: Option<&mut List>,
+    list: Option<&mut List>,
     source: &[u8],
 ) -> LayoutResult<()> {
     let closing_body = next.is_some_and(|p| matches!(p.role, Role::Brace(_)) && p.text == b"}");
     let closing_list = list.as_deref().filter(|list| {
-        list.vertical
+        list.vertical()
             && next.is_some_and(|p| {
                 matches!(
                     p.role,
@@ -1044,7 +1065,10 @@ fn write_comment(
         }
         Some(match closing_list {
             Some(list) if list.kind == ListKind::Arguments => {
-                if let Some(prior_column) = list.comment_column {
+                if let ListLayout::Vertical {
+                    comment_column: Some(prior_column),
+                } = list.layout
+                {
                     lines.bytes.spaces(prior_column.saturating_sub(column));
                     prior_column
                 } else {
@@ -1057,8 +1081,12 @@ fn write_comment(
         None
     };
     let closes_list = closing_list.is_some();
-    if let Some(list) = list.as_mut().filter(|list| list.vertical) {
-        list.comment_column = (inline && !grouped && previous.is_some_and(|p| p.text == b",")).then_some(column);
+    if let Some(List {
+        layout: ListLayout::Vertical { comment_column },
+        ..
+    }) = list
+    {
+        *comment_column = (inline && !grouped && previous.is_some_and(|p| p.text == b",")).then_some(column);
     }
     lines.write(part.text.trim_ascii_end());
     for line in source[first_end..part.range.end].split(|&b| b == b'\n').skip(1) {
