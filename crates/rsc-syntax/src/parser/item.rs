@@ -1,0 +1,556 @@
+//! Item declarations, fields, and function signatures.
+
+use super::{Mark, N, Parser, Scope};
+use crate::{Edition, Kind};
+
+impl Parser<'_> {
+    pub(super) fn items(&mut self, in_body: bool) {
+        self.inner_attrs();
+        while !self.eof() && !(in_body && self.at(b"}")) {
+            let m = self.mark();
+            self.attrs();
+            if self.eof() || in_body && self.at(b"}") {
+                if m.token != self.pos {
+                    self.missing("item after attribute");
+                }
+                break;
+            }
+            if self.item_starts() || self.at(b"const") {
+                self.item(m);
+            } else if self.path_start() {
+                self.path(false);
+                if self.eat(b"!") {
+                    self.macro_item();
+                } else {
+                    self.missing("item");
+                }
+                self.finish(m, N::Item);
+            } else {
+                self.recover("item");
+            }
+            if self.pos == m.token {
+                self.recover("item");
+            }
+        }
+    }
+
+    pub(super) fn item_starts(&self) -> bool {
+        match self.word() {
+            b"pub" | b"fn" | b"struct" | b"enum" | b"trait" | b"impl" | b"type" | b"mod" | b"extern" | b"macro" => true,
+            b"use" => !matches!(self.following(), b"|"),
+            b"static" => !matches!(self.following(), b"|" | b"move" | b"use"),
+            b"const" => !matches!(self.following(), b"{" | b"|" | b"move" | b"use"),
+            b"reuse" => self
+                .following()
+                .first()
+                .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'<' | b'_')),
+            b"gen" if self.edition >= Edition::E2024 => self.following() == b"fn",
+            b"async" if self.edition >= Edition::E2018 => {
+                matches!(self.following(), b"fn" | b"unsafe" | b"extern")
+                    || self.following() == b"gen" && self.after_next() == b"fn"
+            }
+            b"unsafe" => !matches!(self.following(), b"{" | b"("),
+            b"default" | b"final" => matches!(
+                self.following(),
+                b"impl" | b"fn" | b"type" | b"const" | b"unsafe" | b"async"
+            ),
+            b"safe" => matches!(self.following(), b"fn" | b"static"),
+            b"auto" => self.following() == b"trait",
+            b"union" => matches!(
+                self.tree
+                    .leaves
+                    .get(self.significant(self.pos + 1) as usize)
+                    .map(|l| l.kind),
+                Some(Kind::Ident | Kind::RawIdent)
+            ),
+            b"macro_rules" => self.following() == b"!" && !matches!(self.after_next(), b"{" | b"(" | b"["),
+            _ => false,
+        }
+    }
+
+    pub(super) fn item(&mut self, mark: Mark) {
+        self.nested(Self::item_body);
+        self.finish(mark, N::Item);
+    }
+
+    fn item_body(&mut self) {
+        let visible = self.at(b"pub");
+        self.visibility();
+        let restricted = self.at(b"impl")
+            && self.following() == b"("
+            && matches!(self.after_next(), b"self" | b"crate" | b"super" | b"in");
+        if restricted {
+            self.unstable("impl_restriction");
+            self.bump();
+            self.restriction();
+        }
+        let mut last = 0;
+        let mut impl_modifier = false;
+        loop {
+            let rank = match self.word() {
+                b"default" => {
+                    self.unstable("specialization");
+                    1
+                }
+                b"final" => {
+                    self.unstable("final_associated_functions");
+                    1
+                }
+                b"auto" if self.following() == b"trait" => {
+                    self.unstable("auto_traits");
+                    self.bump();
+                    continue;
+                }
+                b"gen" if self.edition >= Edition::E2024 => {
+                    self.unstable("gen_blocks");
+                    self.bump();
+                    continue;
+                }
+                b"const"
+                    if matches!(
+                        self.following(),
+                        b"fn" | b"unsafe" | b"extern" | b"impl" | b"trait" | b"auto" | b"gen" | b"async" if self.following() != b"async" || self.edition >= Edition::E2018
+                    ) =>
+                {
+                    2
+                }
+                b"async" if self.edition >= Edition::E2018 => 3,
+                b"unsafe" | b"safe" => 4,
+                _ => break,
+            };
+            if rank <= last {
+                self.missing("function qualifier order");
+            }
+            if self.at(b"const") && matches!(self.following(), b"impl" | b"trait" | b"auto") {
+                self.unstable("const_trait_impl");
+            }
+            last = rank;
+            impl_modifier |= matches!(self.word(), b"unsafe" | b"default");
+            self.bump();
+        }
+        if self.eat(b"extern") {
+            if self.eat(b"crate") {
+                if !self.eat(b"self") {
+                    self.take_name();
+                }
+                self.rename();
+                self.expect(";");
+                return;
+            }
+            self.abi_literal();
+            if self.at(b"{") {
+                self.item_block(Scope::Foreign);
+                return;
+            }
+            if !self.at(b"fn") {
+                self.missing("foreign module or function");
+            }
+        }
+        match self.word() {
+            b"fn" => self.function(),
+            b"struct" | b"enum" | b"union" => self.adt(),
+            b"impl" => self.impl_item(impl_modifier),
+            b"trait" => self.trait_item(restricted),
+            b"mod" => {
+                self.bump();
+                self.take_name();
+                if !self.eat(b";") {
+                    self.item_block(Scope::Module);
+                }
+            }
+            b"reuse" => self.delegation(),
+            b"use" => {
+                self.bump();
+                self.use_tree();
+                self.expect(";");
+            }
+            b"const" if self.following() == b"{" => {
+                self.unstable("const_block_items");
+                self.bump();
+                self.block_inner(false);
+            }
+            b"const" | b"static" => {
+                let is_const = self.at(b"const");
+                if is_const && self.scope == Scope::Foreign {
+                    self.missing("foreign static");
+                }
+                self.bump();
+                if !is_const {
+                    self.eat(b"mut");
+                }
+                if !self.eat(b"_") {
+                    self.take_name();
+                }
+                if is_const && self.at(b"<") {
+                    self.unstable("generic_const_items");
+                    self.generics(true);
+                }
+                self.expect(":");
+                self.ty();
+                let has_where = self.at(b"where");
+                self.where_clause();
+                if self.eat(b"=") {
+                    if has_where {
+                        self.missing("where clause after const initializer");
+                    }
+                    self.expr();
+                    self.where_clause();
+                }
+                self.expect(";");
+            }
+            b"type" => {
+                if self.scope == Scope::Foreign {
+                    self.unstable("extern_types");
+                }
+                self.bump();
+                self.take_name();
+                if self.at(b"<") {
+                    self.generics(true);
+                }
+                if self.eat(b":") {
+                    self.bounds();
+                }
+                self.where_clause();
+                if self.eat(b"=") {
+                    self.ty();
+                    self.where_clause();
+                }
+                self.expect(";");
+            }
+            b"macro_rules" => {
+                if visible {
+                    self.missing("macro_rules without visibility");
+                }
+                self.bump();
+                self.expect("!");
+                self.take_name();
+                self.macro_item();
+            }
+            b"macro" => {
+                self.unstable("decl_macro");
+                self.bump();
+                self.take_name();
+                if self.at(b"(") {
+                    self.token_tree();
+                }
+                self.token_tree();
+            }
+            _ => self.recover("item declaration"),
+        }
+    }
+
+    fn macro_item(&mut self) {
+        let semi = !self.at(b"{");
+        self.token_tree();
+        if semi {
+            self.expect(";");
+        }
+    }
+
+    fn item_block(&mut self, scope: Scope) {
+        if self.expect("{") {
+            let outer = core::mem::replace(&mut self.scope, scope);
+            self.items(true);
+            self.scope = outer;
+            self.expect("}");
+        }
+    }
+
+    fn function(&mut self) {
+        self.bump();
+        self.take_name();
+        if self.at(b"<") {
+            self.generics(true);
+        }
+        if self.expect("(") {
+            let mut first = true;
+            self.list(")", |p| {
+                let m = p.mark();
+                p.attrs();
+                let constant = p.at(b"const");
+                if constant {
+                    p.unstable("function_arg_const_generics");
+                    p.bump();
+                }
+                if !p.eat(b"...") && !p.receiver(first) {
+                    let anonymous = p.scope == Scope::Trait && p.edition == Edition::E2015;
+                    if anonymous
+                        && (p.at(b"[")
+                            || p.path_start()
+                                && (matches!(p.following(), b"," | b")" | b"<") || p.next_is_path_separator()))
+                    {
+                        p.ty();
+                        if p.eat(b":") {
+                            p.ty();
+                        }
+                    } else {
+                        let start = p.pos;
+                        p.pattern(false);
+                        if p.at(b":") && anonymous {
+                            let mut at = start;
+                            while p.word_at(at) == b"&" {
+                                at = p.significant(at + 1);
+                            }
+                            if p.word_at(at) == b"mut" {
+                                at = p.significant(at + 1);
+                            }
+                            if p.significant(at + 1) != p.pos {
+                                p.missing("simple parameter name in a Rust 2015 trait");
+                            }
+                        }
+                        if p.eat(b":") {
+                            if constant || !p.eat(b"...") {
+                                p.ty();
+                            }
+                        } else if !anonymous {
+                            p.missing("parameter type");
+                        }
+                    }
+                }
+                first = false;
+                p.finish(m, N::Parameter);
+            });
+        }
+        if self.eat(b"->") {
+            self.ty();
+        }
+        self.where_clause();
+        if self.at(b"contract_requires") {
+            self.unstable("contracts_internals");
+            self.bump();
+            self.block();
+        }
+        if self.at(b"contract_ensures") {
+            self.unstable("contracts_internals");
+            self.bump();
+            self.expr();
+        }
+        if !self.eat(b";") {
+            self.block();
+        }
+    }
+
+    pub(super) fn receiver(&mut self, first: bool) -> bool {
+        if !matches!(self.word(), b"self" | b"&" | b"mut") {
+            return false;
+        }
+        let saved = (self.pos, self.end);
+        let reference = self.eat(b"&");
+        if reference && self.lifetime() {
+            self.bump();
+        }
+        let diagnostics = self.tree.errors.len();
+        self.pin_mut();
+        if !self.eat(b"self") {
+            self.tree.errors.truncate(diagnostics);
+            (self.pos, self.end) = saved;
+            return false;
+        }
+        if !first || reference && self.at(b":") {
+            self.missing("unqualified first self parameter");
+        }
+        if self.eat(b":") {
+            self.ty();
+        }
+        true
+    }
+    fn adt(&mut self) {
+        let kind = self.word();
+        self.bump();
+        self.take_name();
+        if self.at(b"<") {
+            self.generics(true);
+        }
+        if kind == b"struct" && self.eat(b"(") {
+            self.list(")", |p| p.field(false));
+            self.where_clause();
+            self.expect(";");
+            return;
+        }
+        self.where_clause();
+        if kind == b"struct" && self.eat(b";") {
+            return;
+        }
+        if self.expect("{") {
+            if kind == b"enum" {
+                self.list("}", |p| {
+                    let m = p.mark();
+                    p.attrs();
+                    p.visibility();
+                    if p.at(b"_") {
+                        p.unstable("unnamed_enum_variants");
+                        p.bump();
+                    } else {
+                        p.take_name();
+                    }
+                    if p.eat(b"(") {
+                        p.list(")", |p| p.field(false));
+                    } else if p.eat(b"{") {
+                        p.list("}", |p| p.field(true));
+                    }
+                    if p.eat(b"=") {
+                        p.expr();
+                    }
+                    p.finish(m, N::Field);
+                });
+            } else {
+                self.list("}", |p| p.field(true));
+            }
+        }
+    }
+
+    fn field(&mut self, named: bool) {
+        let m = self.mark();
+        self.attrs();
+        self.visibility();
+        if self.at(b"mut") {
+            self.unstable("mut_restriction");
+            self.bump();
+            self.restriction();
+        }
+        if named && self.at(b"unsafe") && self.following() != b"fn" {
+            self.unstable("unsafe_fields");
+            self.bump();
+        }
+        if named {
+            self.take_name();
+            self.expect(":");
+        }
+        self.ty();
+        if self.at(b"=") {
+            self.unstable("default_field_values");
+            self.bump();
+            self.expr();
+        }
+        self.finish(m, N::Field);
+    }
+
+    fn delegation(&mut self) {
+        self.unstable("fn_delegation");
+        self.bump();
+        self.eat(b"const");
+        self.eat(b"unsafe");
+        if self.eat(b"impl") {
+            if self.parameter_list_ahead() {
+                self.generics(true);
+            }
+            self.eat(b"!");
+            self.cast_type();
+            self.expect("for");
+            self.ty();
+            self.where_clause();
+        } else {
+            if self.scope == Scope::Foreign {
+                self.missing("foreign item");
+            }
+            self.path_with_suffix(false, true);
+            if self.eat(b"::") {
+                if !self.eat(b"*") && self.expect("{") {
+                    self.list("}", |p| {
+                        if matches!(p.word(), b"self" | b"super" | b"crate" | b"Self") {
+                            p.bump();
+                        } else {
+                            p.take_name();
+                        }
+                        p.rename();
+                    });
+                }
+            } else {
+                self.rename();
+            }
+        }
+        if !self.eat(b";") {
+            self.block_inner(false);
+        }
+    }
+
+    fn impl_item(&mut self, modified: bool) {
+        self.bump();
+        if self.parameter_list_ahead() {
+            self.generics(true);
+        }
+        if self.at(b"const") {
+            self.unstable("const_trait_impl");
+            self.bump();
+        }
+        let negative = self.at(b"!");
+        if negative {
+            self.unstable("negative_impls");
+            self.bump();
+        }
+        let opaque = self.at(b"impl");
+        if self.dyn_type() {
+            self.ty();
+        } else {
+            self.cast_type();
+        }
+        if self.eat(b"+") {
+            self.missing("single impl trait");
+            self.bounds();
+        }
+        if self.eat(b"for") {
+            if opaque {
+                self.missing("trait path in implementation");
+            }
+            if !self.eat(b"..") {
+                self.ty();
+            }
+        } else if negative || modified {
+            self.missing("trait for modified implementation");
+        }
+        self.where_clause();
+        self.item_block(Scope::Impl);
+    }
+
+    fn trait_item(&mut self, restricted: bool) {
+        self.bump();
+        self.take_name();
+        if self.at(b"<") {
+            self.generics(true);
+        }
+        if self.eat(b"=") {
+            if restricted {
+                self.missing("trait body after impl restriction");
+            }
+            self.unstable("trait_alias");
+            self.bounds();
+            self.where_clause();
+            self.expect(";");
+            return;
+        }
+        if self.eat(b":") {
+            self.bounds();
+        }
+        self.where_clause();
+        self.item_block(Scope::Trait);
+    }
+
+    fn rename(&mut self) {
+        if self.eat(b"as") && !self.eat(b"_") {
+            self.take_name();
+        }
+    }
+
+    fn use_tree(&mut self) {
+        self.eat(b"::");
+        loop {
+            if self.eat(b"{") {
+                self.nested(|p| p.list("}", Self::use_tree));
+                return;
+            }
+            if self.eat(b"*") {
+                return;
+            }
+            if self.name() || matches!(self.word(), b"self" | b"super" | b"crate" | b"Self") {
+                self.bump();
+            } else {
+                self.missing("import path");
+                return;
+            }
+            if !self.eat(b"::") {
+                self.rename();
+                return;
+            }
+        }
+    }
+}

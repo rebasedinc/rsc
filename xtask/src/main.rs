@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const USAGE: &str = "Usage: cargo xtask fix [Cargo options]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare PATH...\n       cargo xtask fuzz --build | --runs COUNT --seed SEED\n       cargo xtask unicode UCD_DIRECTORY";
+const USAGE: &str = "Usage: cargo xtask fix [Cargo options]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare PATH...\n       cargo xtask compare-parse EDITION PATH... | --manifest FILE\n       cargo xtask fuzz [lexer|parser] --build | --runs COUNT --seed SEED\n       cargo xtask unicode UCD_DIRECTORY";
 const TOOLCHAIN: &str = include_str!("../../rust-toolchain.toml");
 const STEP_LIMIT: Duration = Duration::from_secs(600);
 
@@ -35,13 +35,18 @@ fn run(args: &[OsString]) -> Result<(), String> {
         return Ok(());
     };
     let _lease = match verb.to_str() {
-        Some("gate" | "test" | "compare" | "fuzz") => Some(machine_lease()?),
+        Some("gate" | "test" | "compare" | "compare-parse" | "fuzz") => Some(machine_lease()?),
         _ => None,
     };
     match verb.to_str() {
         Some("--help" | "-h") if options.is_empty() => {
             println!("{USAGE}");
             Ok(())
+        }
+        Some("compare-parse") if !options.is_empty() => {
+            let mut args = vec![OsString::from("--parse")];
+            args.extend_from_slice(options);
+            compare::run(&args)
         }
         Some("compare") if !options.is_empty() => compare::run(options),
         Some("fuzz") => fuzz::run(options),
@@ -121,7 +126,8 @@ fn check() -> Result<(), String> {
     ] {
         cargo(args, &[])?;
     }
-    compare::run(&["crates/rsc-syntax/tests/fixtures".into(), "fuzz/corpus/lexer".into()])
+    compare::run(&["crates/rsc-syntax/tests/fixtures".into(), "fuzz/corpus/lexer".into()])?;
+    compare::run(&["--parse".into(), "--all-editions".into(), "fuzz/corpus/parser".into()])
 }
 
 fn cargo(args: &[&str], options: &[OsString]) -> Result<(), String> {

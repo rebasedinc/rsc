@@ -3,11 +3,15 @@
 #![feature(rustc_private)]
 
 extern crate rustc_driver as _;
+extern crate rustc_errors;
 extern crate rustc_lexer;
 extern crate rustc_literal_escaper;
+extern crate rustc_parse;
+extern crate rustc_session;
+extern crate rustc_span;
 
 mod literal;
-
+mod parse;
 mod project;
 mod source;
 
@@ -29,6 +33,16 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
+    if env::args_os().nth(1).is_some_and(|arg| arg == "--parse") {
+        let args = env::args_os().skip(2).collect::<Vec<_>>();
+        return std::thread::Builder::new()
+            .name("pinned parser".into())
+            .stack_size(32 * 1024 * 1024)
+            .spawn(move || parse::run(&args))
+            .map_err(|e| e.to_string())?
+            .join()
+            .map_err(|_| "the parser comparison panicked".to_owned())?;
+    }
     let roots: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).collect();
     if roots.is_empty() {
         return Err("Supply at least one corpus directory or input file".into());
@@ -36,25 +50,7 @@ fn run() -> Result<(), String> {
     verify_identifiers()?;
     let mut failures = 0;
     for root in roots {
-        let mut files = Vec::new();
-        let mut pending = vec![root.clone()];
-        while let Some(path) = pending.pop() {
-            let metadata = fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            if metadata.is_dir() {
-                for entry in fs::read_dir(&path).map_err(|e| e.to_string())? {
-                    let entry = entry.map_err(|e| e.to_string())?;
-                    if entry.file_name() != ".git" && entry.file_name() != "target" {
-                        pending.push(entry.path());
-                    }
-                }
-            } else if metadata.is_file() && (path == root || path.extension().is_some_and(|e| e == "rs")) {
-                files.push(path);
-            }
-        }
-        if files.is_empty() {
-            return Err(format!("No Rust inputs in {}", root.display()));
-        }
-        files.sort_unstable();
+        let files = input_files(&root)?;
         let mut tokens = 0u64;
         let mut bytes = 0u64;
         let mut malformed = 0;
@@ -91,6 +87,29 @@ fn run() -> Result<(), String> {
     } else {
         Err(format!("{failures} failed file/edition comparisons"))
     }
+}
+
+fn input_files(root: &std::path::Path) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(path) = pending.pop() {
+        let metadata = fs::symlink_metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if metadata.is_dir() {
+            for entry in fs::read_dir(&path).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                if entry.file_name() != ".git" && entry.file_name() != "target" {
+                    pending.push(entry.path());
+                }
+            }
+        } else if metadata.is_file() && (path == root || path.extension().is_some_and(|e| e == "rs")) {
+            files.push(path);
+        }
+    }
+    if files.is_empty() {
+        return Err(format!("No Rust inputs in {}", root.display()));
+    }
+    files.sort_unstable();
+    Ok(files)
 }
 
 fn compare(bytes: &[u8], source: &Source<'_>, edition: Edition) -> Result<u64, String> {

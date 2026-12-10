@@ -1,0 +1,706 @@
+//! Expression precedence, conditions, blocks, and statement boundaries.
+
+use super::{Mark, N, Parser, Scope};
+use crate::{Edition, Kind};
+use alloc::vec::Vec;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Boundary {
+    Expression,
+    Statement,
+    MatchArm,
+}
+
+impl Parser<'_> {
+    pub(super) fn expr(&mut self) {
+        let outer = core::mem::replace(&mut self.in_condition, false);
+        self.binary(1, true, Boundary::Expression);
+        self.in_condition = outer;
+    }
+
+    pub(super) fn block(&mut self) {
+        self.block_inner(true);
+    }
+    pub(super) fn block_inner(&mut self, inner_attributes: bool) {
+        let m = self.mark();
+        if self.expect("{") {
+            let scope = core::mem::replace(&mut self.scope, Scope::Block);
+            self.nested(|p| {
+                if inner_attributes {
+                    p.inner_attrs();
+                }
+                while !p.eof() && !p.closing() {
+                    let before = p.pos;
+                    p.statement();
+                    if p.pos == before {
+                        p.recover("statement");
+                    }
+                }
+            });
+            self.scope = scope;
+            self.expect("}");
+        }
+        self.finish(m, N::Block);
+    }
+
+    fn statement(&mut self) {
+        let m = self.mark();
+        self.attrs();
+        if self.at(b"}") || self.eof() || self.at(b";") && self.pos != m.token {
+            if self.pos != m.token {
+                self.missing("statement after attribute");
+            }
+            return;
+        }
+        if self.item_starts() {
+            self.item(m);
+            return;
+        }
+        if self.at(b"super") && self.following() == b"let" {
+            self.unstable("super_let");
+            self.bump();
+        }
+        if self.eat(b"let") {
+            self.pattern(false);
+            if self.eat(b":") {
+                self.ty();
+            }
+            let initialized = self.eat(b"=");
+            if initialized {
+                self.expr();
+            }
+            if self.at(b"else") {
+                if !initialized
+                    || self.word_at(self.end.saturating_sub(1)) == b"}"
+                    || self.tree.nodes.last().is_some_and(|n| n.kind == N::Binary)
+                        && self.outer_operator().is_some_and(|op| matches!(op, b"&&" | b"||"))
+                {
+                    self.missing("parenthesized let-else initializer");
+                }
+                self.bump();
+                self.block();
+            }
+            self.expect(";");
+        } else if !self.eat(b";") {
+            let blocklike = self.binary(1, true, Boundary::Statement);
+            if !self.eat(b";") && !blocklike && !self.at(b"}") {
+                self.missing("semicolon");
+            }
+        }
+        self.finish(m, N::Statement);
+    }
+
+    fn binary(&mut self, min: u8, structs: bool, boundary: Boundary) -> bool {
+        let mut blocklike = false;
+        self.nested(|p| blocklike = p.binary_inner(min, structs, boundary));
+        blocklike
+    }
+
+    fn binary_inner(&mut self, min: u8, structs: bool, boundary: Boundary) -> bool {
+        let m = self.mark();
+        self.attrs();
+        let blocklike = if self.depth >= 24 && self.simple_call_or_paren() {
+            self.parenthesis_chain();
+            false
+        } else {
+            self.prefix(structs, boundary)
+        };
+        self.tail(m, min, structs, boundary, blocklike)
+    }
+
+    fn simple_call_or_paren(&self) -> bool {
+        self.at(b"(") || self.name() && self.following() == b"("
+    }
+
+    // Store deeply nested calls and parenthesized expressions on a bounded heap stack.
+    fn parenthesis_chain(&mut self) {
+        let mut frames = Vec::new();
+        while self.simple_call_or_paren() {
+            if frames.len() == super::GROUP_LIMIT {
+                self.stop_depth();
+                break;
+            }
+            let m = self.mark();
+            let kind = if self.name() {
+                self.path(false);
+                N::Postfix
+            } else {
+                N::Aggregate
+            };
+            self.bump();
+            frames.push((m, kind));
+        }
+        if !self.at(b")") && !self.halted {
+            self.expr();
+        }
+        while let Some((m, kind)) = frames.pop() {
+            if self.eat(b",") {
+                self.list(")", Self::expr);
+            } else {
+                self.expect(")");
+            }
+            self.finish(m, kind);
+            if !frames.is_empty() && !self.halted {
+                self.tail(m, 1, true, Boundary::Expression, false);
+            }
+        }
+    }
+
+    fn tail(&mut self, m: Mark, min: u8, structs: bool, boundary: Boundary, mut blocklike: bool) -> bool {
+        let mut previous_power = if self
+            .tree
+            .nodes
+            .last()
+            .is_some_and(|n| n.kind == N::Range && n.first == m.token)
+        {
+            2
+        } else {
+            0
+        };
+        loop {
+            if self.at(b".") && !self.at(b"..") {
+                if matches!(self.following(), b"match" | b"yield") && self.outer_operator() == Some(b"as") {
+                    self.missing("parenthesized cast before postfix operator");
+                }
+                let op = self.mark();
+                self.bump();
+                self.finish(op, N::Operator);
+                if matches!(self.current(), Some(Kind::Literal(_))) {
+                    let more = self.word().ends_with(b".");
+                    self.tuple_index();
+                    if more {
+                        if matches!(self.current(), Some(Kind::Literal(_))) {
+                            self.tuple_index();
+                        } else {
+                            self.take_name();
+                        }
+                    }
+                } else if self.at(b"match") {
+                    self.unstable("postfix_match");
+                    self.bump();
+                    self.match_arms();
+                    self.finish(m, N::Expression);
+                    blocklike = true;
+                    continue;
+                } else if self.name() || matches!(self.word(), b"await" | b"use" | b"yield") {
+                    if self.at(b"yield") {
+                        self.unstable("postfix_yield");
+                    }
+                    if self.at(b"use") {
+                        self.unstable("ergonomic_clones");
+                    }
+                    self.bump();
+                    if self.eat(b"::") {
+                        self.generics(false);
+                        if !self.at(b"(") {
+                            self.missing("method call after generic arguments");
+                        }
+                    }
+                } else {
+                    self.missing("field or method");
+                }
+                self.finish(m, N::Postfix);
+            } else if self.at(b"?") {
+                let op = self.mark();
+                self.bump();
+                self.finish(op, N::Operator);
+                self.finish(m, N::Postfix);
+            } else if boundary != Boundary::Expression && blocklike {
+                break;
+            } else if self.eat(b"(") {
+                self.list(")", Self::expr);
+                self.finish(m, N::Postfix);
+            } else if self.eat(b"[") {
+                self.expr();
+                self.expect("]");
+                self.finish(m, N::Postfix);
+            } else {
+                let Some((op, power)) = self.infix() else {
+                    break;
+                };
+                if power < min {
+                    break;
+                }
+                if self.at(b"...") || self.at(b"<-") {
+                    self.missing("Rust expression operator");
+                }
+                if previous_power == power && matches!(power, 2 | 5) {
+                    self.missing("parentheses around chained operators");
+                }
+                previous_power = power;
+                let left_let = self
+                    .tree
+                    .nodes
+                    .last()
+                    .is_some_and(|n| n.first == m.token && matches!(n.kind, N::Let | N::LetChain));
+                let op_mark = self.mark();
+                self.eat(op);
+                self.finish(op_mark, N::Operator);
+                if op == b"as" {
+                    self.cast_type();
+                } else if !matches!(op, b".." | b"..=") || self.expr_starts() && (structs || !self.at(b"{")) {
+                    let rhs_boundary = if op.starts_with(b"..") {
+                        boundary
+                    } else {
+                        Boundary::Expression
+                    };
+                    let rhs_block = self.binary(power + u8::from(power != 1), structs, rhs_boundary);
+                    if rhs_block && rhs_boundary != Boundary::Expression && self.at(b"[") {
+                        self.missing("parenthesized range operand");
+                    }
+                } else if op == b"..=" {
+                    self.missing("range end");
+                }
+                let right_let = self
+                    .tree
+                    .nodes
+                    .last()
+                    .is_some_and(|n| matches!(n.kind, N::Let | N::LetChain));
+                if (left_let || right_let) && op == b"&&" && !self.chain_allowed {
+                    self.missing("Rust 2024 let chain");
+                }
+                if (left_let || right_let) && op != b"&&" {
+                    self.missing("conjunction in let condition");
+                }
+                self.finish(
+                    m,
+                    if op.starts_with(b"..") {
+                        N::Range
+                    } else if left_let || right_let {
+                        N::LetChain
+                    } else {
+                        N::Binary
+                    },
+                );
+            }
+            blocklike = false;
+        }
+        blocklike
+    }
+
+    fn infix(&self) -> Option<(&'static [u8], u8)> {
+        let options: &[(&'static [u8], u8)] = match self.word() {
+            b"=" => &[(b"=>", 0), (b"==", 5), (b"=", 1)],
+            b"." => &[(b"..=", 2), (b"..", 2)],
+            b"|" => &[(b"||", 3), (b"|=", 1), (b"|", 6)],
+            b"&" => &[(b"&&", 4), (b"&=", 1), (b"&", 8)],
+            b"!" => &[(b"!=", 5)],
+            b"^" => &[(b"^=", 1), (b"^", 7)],
+            b"<" => &[(b"<<=", 1), (b"<<", 9), (b"<=", 5), (b"<", 5)],
+            b">" => &[(b">>=", 1), (b">>", 9), (b">=", 5), (b">", 5)],
+            b"+" => &[(b"+=", 1), (b"+", 10)],
+            b"-" => &[(b"-=", 1), (b"-", 10)],
+            b"*" => &[(b"*=", 1), (b"*", 11)],
+            b"/" => &[(b"/=", 1), (b"/", 11)],
+            b"%" => &[(b"%=", 1), (b"%", 11)],
+            b"as" => &[(b"as", 12)],
+            _ => return None,
+        };
+        options.iter().copied().find(|(op, _)| self.at(op))
+    }
+
+    fn expr_starts(&self) -> bool {
+        self.path_start()
+            || self.at(b"..")
+            || self.lifetime()
+            || matches!(self.current(), Some(Kind::Literal(_)))
+            || matches!(
+                self.word(),
+                b"(" | b"["
+                    | b"{"
+                    | b"-"
+                    | b"!"
+                    | b"*"
+                    | b"&"
+                    | b"|"
+                    | b"<"
+                    | b"true"
+                    | b"false"
+                    | b"if"
+                    | b"match"
+                    | b"while"
+                    | b"for"
+                    | b"loop"
+                    | b"return"
+                    | b"break"
+                    | b"continue"
+                    | b"yield"
+                    | b"move"
+                    | b"async"
+                    | b"unsafe"
+                    | b"const"
+                    | b"try"
+                    | b"let"
+                    | b"gen"
+                    | b"do"
+                    | b"use"
+                    | b"static"
+                    | b"_"
+            )
+    }
+
+    fn prefix(&mut self, structs: bool, boundary: Boundary) -> bool {
+        let m = self.mark();
+        let mut blocklike = false;
+        let role = if self.at(b"..") {
+            let mut ranges = Vec::new();
+            let inclusive = loop {
+                if self.at(b"...") {
+                    self.missing("range expression operator");
+                }
+                let op = self.mark();
+                let inclusive = self.eat(b"..=");
+                if !inclusive {
+                    self.eat(b"..");
+                }
+                self.finish(op, N::Operator);
+                if op.token != m.token {
+                    ranges.push(op);
+                }
+                if !self.at(b"..") {
+                    break inclusive;
+                }
+            };
+            if self.expr_starts() && (structs || !self.at(b"{")) {
+                let rhs_block = self.binary(3, structs, boundary);
+                if rhs_block && boundary != Boundary::Expression && self.at(b"[") {
+                    self.missing("parenthesized range operand");
+                }
+            } else if inclusive {
+                self.missing("range end");
+            }
+            for start in ranges.into_iter().rev() {
+                self.finish(start, N::Range);
+            }
+            N::Range
+        } else if self.current() == Some(Kind::ForcedKeyword)
+            && matches!(
+                self.word(),
+                b"offset_of" | b"type_ascribe" | b"gca" | b"raw_handle" | b"wrap_binder" | b"unwrap_binder"
+            )
+        {
+            self.internal_syntax();
+            N::Expression
+        } else if matches!(self.word(), b"-" | b"!" | b"*" | b"&") {
+            let op = self.mark();
+            let reference = self.at(b"&");
+            self.bump();
+            if reference {
+                if self.at(b"raw") && matches!(self.following(), b"const" | b"mut") {
+                    self.bump();
+                    self.bump();
+                } else {
+                    self.pin_mut();
+                }
+            }
+            self.finish(op, N::Operator);
+            self.binary(13, structs, Boundary::Expression);
+            N::Prefix
+        } else if matches!(self.current(), Some(Kind::Literal(_))) || matches!(self.word(), b"true" | b"false") {
+            self.bump();
+            N::Literal
+        } else if self.eat(b"(") {
+            self.list(")", Self::expr);
+            N::Aggregate
+        } else if self.eat(b"[") {
+            if !self.eat(b"]") {
+                self.expr();
+                if self.eat(b";") {
+                    self.expr();
+                    self.expect("]");
+                } else if self.eat(b",") {
+                    self.list("]", Self::expr);
+                } else {
+                    self.expect("]");
+                }
+            }
+            N::Aggregate
+        } else if self.at(b"{") {
+            self.block();
+            return true;
+        } else if self.lifetime() && self.following() == b":" {
+            if self.word() == b"'static" || self.word() == b"'_" {
+                self.missing("label name");
+            }
+            self.take_lifetime();
+            self.bump();
+            if !matches!(self.word(), b"while" | b"for" | b"loop" | b"{") {
+                self.missing("labeled loop or block");
+            }
+            let mut block = false;
+            self.nested(|p| block = p.prefix(structs, boundary));
+            return block;
+        } else if self.eat(b"if") {
+            let mut branches = Vec::new();
+            loop {
+                self.condition(false);
+                self.block();
+                if !self.eat(b"else") {
+                    break;
+                }
+                let branch = self.mark();
+                if !self.eat(b"if") {
+                    self.block();
+                    break;
+                }
+                branches.push(branch);
+            }
+            for branch in branches.into_iter().rev() {
+                self.finish(branch, N::Expression);
+            }
+            blocklike = true;
+            N::Expression
+        } else if self.eat(b"while") {
+            self.condition(false);
+            self.block();
+            blocklike = true;
+            N::Expression
+        } else if self.at(b"for") && self.following() == b"<" {
+            self.unstable("closure_lifetime_binder");
+            self.bump();
+            self.generics(true);
+            self.closure_or_block(structs);
+            N::Expression
+        } else if self.eat(b"for") {
+            if self.at(b"await") && self.edition >= Edition::E2018 {
+                self.unstable("async_for_loop");
+                self.bump();
+            }
+            self.pattern(true);
+            self.expect("in");
+            self.binary(1, false, Boundary::Expression);
+            self.block();
+            blocklike = true;
+            N::Expression
+        } else if self.eat(b"loop") {
+            self.block();
+            blocklike = true;
+            N::Expression
+        } else if self.eat(b"match") {
+            self.binary(1, false, Boundary::Expression);
+            self.match_arms();
+            blocklike = true;
+            N::Expression
+        } else if self.eat(b"let") {
+            if !self.in_condition {
+                self.missing("let expression in a condition");
+            }
+            self.pattern(true);
+            self.expect("=");
+            self.binary(5, structs, Boundary::Expression);
+            N::Let
+        } else if self.at(b"do") && self.following() == b"yeet" {
+            self.unstable("yeet_expr");
+            self.bump();
+            self.bump();
+            if self.expr_starts() && (structs || !self.at(b"{")) {
+                self.binary(1, structs, Boundary::Expression);
+            }
+            N::Expression
+        } else if matches!(self.word(), b"break" | b"continue" | b"return" | b"yield" | b"become") {
+            let keyword = self.word();
+            if keyword == b"yield" {
+                self.unstable("yield_expr");
+            }
+            if keyword == b"become" {
+                self.unstable("explicit_tail_calls");
+            }
+            self.bump();
+            if matches!(keyword, b"break" | b"continue") && self.lifetime() {
+                self.bump();
+            }
+            if keyword != b"continue" && self.expr_starts() && (structs || !self.at(b"{")) {
+                self.binary(1, structs, Boundary::Expression);
+            }
+            N::Expression
+        } else if self.at(b"move") && self.following() == b"(" {
+            self.unstable("move_expr");
+            self.bump();
+            self.bump();
+            self.expr();
+            self.expect(")");
+            N::Expression
+        } else if self.at(b"try") && self.edition >= Edition::E2018 && matches!(self.following(), b"{" | b"bikeshed") {
+            let typed = self.following() == b"bikeshed";
+            self.unstable(if typed {
+                "try_blocks_heterogeneous"
+            } else {
+                "try_blocks"
+            });
+            self.bump();
+            if typed {
+                self.bump();
+                self.ty();
+            }
+            self.block();
+            blocklike = true;
+            N::Expression
+        } else if self.eat(b"unsafe") || self.at(b"const") && self.following() == b"{" && self.eat(b"const") {
+            self.block();
+            blocklike = true;
+            N::Expression
+        } else if self.at(b"|")
+            || matches!(self.word(), b"move" | b"use" | b"static" | b"const")
+            || self.at(b"async") && self.edition >= Edition::E2018
+            || self.at(b"gen") && self.edition >= Edition::E2024
+        {
+            blocklike = self.closure_or_block(structs);
+            N::Expression
+        } else if self.eat(b"_") {
+            N::Expression
+        } else if self.path_start() || self.at(b"<") {
+            let qualified = self.at(b"<");
+            if self.at(b"$") && self.following() != b"crate" {
+                self.missing("expression");
+            }
+            self.path(false);
+            if self.macro_bang() {
+                if qualified {
+                    self.missing("unqualified macro path");
+                }
+                blocklike = self.at(b"{") && boundary != Boundary::MatchArm;
+                self.token_tree();
+                N::Expression
+            } else if structs && self.eat(b"{") {
+                self.list("}", |p| {
+                    p.attrs();
+                    if p.eat(b"..") {
+                        if !p.at(b"}") {
+                            p.expr();
+                        }
+                        if p.at(b",") {
+                            p.missing("closing brace after base expression");
+                        }
+                        return;
+                    }
+                    let numeric = matches!(p.current(), Some(Kind::Literal(_)));
+                    if p.name() || numeric {
+                        p.bump();
+                    } else {
+                        p.missing("field");
+                    }
+                    if p.eat(b":") {
+                        p.expr();
+                    } else if numeric {
+                        p.missing("numeric field initializer");
+                    }
+                });
+                N::Aggregate
+            } else {
+                return false;
+            }
+        } else {
+            self.missing("expression");
+            return false;
+        };
+        self.finish(m, role);
+        blocklike
+    }
+
+    fn condition(&mut self, structs: bool) {
+        let m = self.mark();
+        let outer = core::mem::replace(&mut self.in_condition, true);
+        let previous = core::mem::replace(&mut self.chain_allowed, structs || self.edition >= Edition::E2024);
+        self.binary(1, structs, Boundary::Expression);
+        self.chain_allowed = previous;
+        self.in_condition = outer;
+        self.finish(m, N::Condition);
+    }
+
+    fn match_arms(&mut self) {
+        if !self.expect("{") {
+            return;
+        }
+        self.inner_attrs();
+        while !self.eof() && !self.closing() {
+            let before = self.pos;
+            self.attrs();
+            let pattern = self.mark();
+            self.pattern(true);
+            let may_omit = self.tree.leaves[pattern.token as usize..self.end.max(pattern.token) as usize]
+                .iter()
+                .any(|t| t.kind == Kind::Punct(b'!'));
+            if self.eat(b"if") {
+                self.condition(true);
+            }
+            if self.at(b",") || self.at(b"}") {
+                if !may_omit {
+                    self.missing("match arm body");
+                }
+                self.eat(b",");
+                continue;
+            }
+            self.expect("=>");
+            let block = self.binary(1, true, Boundary::MatchArm);
+            if !self.eat(b",") && !block && !self.at(b"}") {
+                self.missing("match arm comma");
+            }
+            if self.pos == before {
+                self.recover("match arm");
+            }
+        }
+        self.expect("}");
+    }
+
+    fn closure_or_block(&mut self, structs: bool) -> bool {
+        if self.at(b"const") {
+            self.unstable("const_closures");
+            self.bump();
+        }
+        if self.at(b"static") {
+            self.unstable("coroutines");
+            self.bump();
+        }
+        let asynchronous = self.eat(b"async");
+        let generator = self.edition >= Edition::E2024 && self.at(b"gen");
+        if generator {
+            self.unstable("gen_blocks");
+            self.bump();
+        }
+        if self.at(b"use") {
+            self.unstable("ergonomic_clones");
+            self.bump();
+        } else {
+            self.eat(b"move");
+        }
+        if (asynchronous || generator) && self.at(b"{") {
+            self.block();
+            true
+        } else {
+            self.closure(structs);
+            false
+        }
+    }
+
+    fn closure(&mut self, structs: bool) {
+        if self.expect("|") {
+            while !self.eof() && !self.at(b"|") {
+                let param = self.mark();
+                self.attrs();
+                self.pattern(false);
+                if self.eat(b":") {
+                    self.ty();
+                }
+                self.finish(param, N::Parameter);
+                if !self.eat(b",") {
+                    break;
+                }
+            }
+            self.expect("|");
+        }
+        let mut nested = Vec::new();
+        while self.at(b"||") {
+            nested.push(self.mark());
+            self.eat(b"||");
+        }
+        if self.eat(b"->") {
+            self.ty();
+            self.block();
+        } else {
+            self.binary(1, structs, Boundary::Expression);
+        }
+        for mark in nested.into_iter().rev() {
+            self.finish(mark, N::Expression);
+        }
+    }
+}

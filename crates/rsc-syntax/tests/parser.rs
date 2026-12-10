@@ -1,0 +1,94 @@
+//! Lossless grammar and typed views through the public parser.
+
+use rsc_syntax::{Edition, Element, NodeKind, ParseError, parse};
+
+/// Precedence and condition spans give formatter edits the exact operands, literals, and operators they own.
+#[test]
+fn precedence_and_condition() {
+    let source = b"fn f() { if a + 2 * b == c { m!([+]); } }";
+    let tree = parse(source, Edition::E2024);
+    assert_eq!(tree.diagnostics(), &[]);
+    let root = tree.root();
+    assert_eq!(
+        root.conditions().map(|n| n.text()).collect::<Vec<_>>(),
+        [b"a + 2 * b == c".as_slice()]
+    );
+    assert_eq!(
+        root.operators().map(|n| n.text()).collect::<Vec<_>>(),
+        [b"+".as_slice(), b"*", b"=="]
+    );
+    assert_eq!(root.literals().map(|n| n.text()).collect::<Vec<_>>(), [b"2".as_slice()]);
+    let binary: Vec<_> = root
+        .descendants()
+        .filter(|n| n.kind() == NodeKind::Binary)
+        .map(|n| n.text())
+        .collect();
+    assert_eq!(binary, [b"a + 2 * b == c".as_slice(), b"a + 2 * b", b"2 * b"]);
+    let groups: Vec<_> = root
+        .descendants()
+        .filter(|n| n.kind() == NodeKind::TokenTree)
+        .map(|n| n.text())
+        .collect();
+    assert_eq!(groups, [b"([+])".as_slice(), b"[+]"]);
+}
+
+/// An incomplete parameter list retains source, gives an error node, and keeps a physical diagnostic range.
+#[test]
+fn missing_parameter_type() {
+    let source = b"fn f(x: ) {}";
+    let tree = parse(source, Edition::E2024);
+    let error = tree.diagnostics().first().expect("missing parameter type");
+    assert_eq!(
+        (error.reason, error.range.clone()),
+        (ParseError::Expected("type"), 8..9)
+    );
+    assert!(tree.root().descendants().any(|n| n.kind() == NodeKind::Error));
+    assert_eq!(tree.root().text(), source);
+}
+
+/// A hundred thousand nested delimiters give a bounded error tree that can be traversed and dropped.
+#[test]
+fn deeply_nested_parentheses() {
+    let mut source = b"fn f(){".to_vec();
+    source.extend(std::iter::repeat_n(b'(', 100_000));
+    source.push(b'x');
+    source.extend(std::iter::repeat_n(b')', 100_000));
+    source.push(b'}');
+    let tree = parse(&source, Edition::E2024);
+    let reasons: Vec<_> = tree.diagnostics().iter().map(|e| e.reason).collect();
+    assert_eq!(reasons, [ParseError::DepthLimit]);
+    let mut offset = 0;
+    for node in tree.root().descendants() {
+        for child in node.children() {
+            if let Element::Token(_, range) = child {
+                offset += range.len();
+            }
+        }
+    }
+    assert_eq!(offset, source.len());
+}
+
+/// Tools can identify an unstable construct without losing its syntax or source spelling.
+#[test]
+fn required_nightly_feature() {
+    let tree = parse(b"macro example() {}", Edition::E2024);
+    assert_eq!(
+        tree.diagnostics().iter().map(|d| d.reason).collect::<Vec<_>>(),
+        [ParseError::RequiresFeature("decl_macro")]
+    );
+    assert_eq!(tree.root().text(), b"macro example() {}");
+}
+
+/// Editors can locate a bad token inside valid syntax, opaque macros, and trailing trivia.
+#[test]
+fn lexical_error_ownership() {
+    let source = br#"fn f(){ let s = "\z"; m!("\q"); } /* open"#;
+    let tree = parse(source, Edition::E2024);
+    let damaged: Vec<_> = tree
+        .root()
+        .descendants()
+        .filter(|n| n.kind() == NodeKind::Error)
+        .map(|n| n.text())
+        .collect();
+    assert_eq!(damaged, [br#""\z""#.as_slice(), br#""\q""#, b"/* open"]);
+}

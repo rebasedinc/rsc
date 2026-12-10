@@ -10,7 +10,12 @@ const FLAGS: &str = "-Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-leve
 --cfg fuzzing -Zsanitizer=address";
 
 pub(super) fn run(options: &[OsString]) -> Result<(), String> {
-    let usage = "Usage: cargo xtask fuzz --build | --runs COUNT --seed SEED";
+    let usage = "Usage: cargo xtask fuzz [lexer|parser] --build | --runs COUNT --seed SEED";
+    let (target, options) = match options.split_first() {
+        Some((t, rest)) if t == "parser" => ("parser", rest),
+        Some((t, rest)) if t == "lexer" => ("lexer", rest),
+        _ => ("lexer", options),
+    };
     let mut runner = command("cargo")?;
     let budget = match options {
         [build] if build == "--build" => None,
@@ -34,16 +39,18 @@ pub(super) fn run(options: &[OsString]) -> Result<(), String> {
             "--manifest-path",
             "fuzz/Cargo.toml",
             "--bin",
-            "lexer",
+            target,
             "--target",
             "host-tuple",
             "--target-dir",
             "target/fuzz",
         ]);
     let Some((count, seed)) = budget else {
-        return step("build the lexer fuzz target", &mut runner);
+        return step(&format!("build the {target} fuzz target"), &mut runner);
     };
-    let artifacts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fuzz/artifacts/lexer");
+    let artifacts = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fuzz/artifacts")
+        .join(target);
     fs::create_dir_all(&artifacts).map_err(|e| e.to_string())?;
     let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../target/fuzz/corpus-{}", std::process::id()));
     fs::create_dir(&scratch).map_err(|e| e.to_string())?;
@@ -55,13 +62,13 @@ pub(super) fn run(options: &[OsString]) -> Result<(), String> {
             "-max_total_time=480",
             "-max_len=262144",
             "-rss_limit_mb=1024",
-            "-artifact_prefix=fuzz/artifacts/lexer/",
         ])
+        .arg(format!("-artifact_prefix=fuzz/artifacts/{target}/"))
         .arg(format!("-runs={count}"))
         .arg(format!("-seed={seed}"))
         .arg(&scratch)
-        .arg("fuzz/corpus/lexer");
-    let result = step("fuzz the lexer", &mut runner);
+        .arg(format!("fuzz/corpus/{target}"));
+    let result = step(&format!("fuzz the {target}"), &mut runner);
     fs::remove_dir_all(scratch).map_err(|e| e.to_string())?;
     result
 }

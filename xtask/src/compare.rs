@@ -48,5 +48,5 @@ pub(super) fn run(paths: &[OsString]) -> Result<(), String> {
             "--",
         ])
         .args(paths);
-    step("compare with the pinned compiler lexer", &mut cargo)
+    step("compare with the pinned compiler", &mut cargo)
 }

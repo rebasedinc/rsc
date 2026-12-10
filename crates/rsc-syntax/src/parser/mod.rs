@@ -1,0 +1,625 @@
+//! Grammar cursor, bounded recovery, and construction of the lossless tree.
+
+mod expr;
+mod item;
+mod types;
+
+use alloc::{vec, vec::Vec};
+
+use crate::{
+    Doc, Edition, Kind, NodeKind as N, ParseDiagnostic, ParseError as E, SyntaxTree, lex,
+    tree::{Leaf, Record},
+};
+
+const DEPTH_LIMIT: usize = 64;
+const GROUP_LIMIT: usize = 4096;
+
+pub(crate) fn file(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
+    if source.len() >= u32::MAX as usize {
+        return oversized(source);
+    }
+    let mut tree = SyntaxTree {
+        source,
+        leaves: Vec::new(),
+        nodes: Vec::new(),
+        errors: Vec::new(),
+    };
+    let mut damaged = Vec::new();
+    for token in lex(source, edition) {
+        let start = u32::try_from(token.range.start).expect("source fits in a 32-bit offset");
+        tree.leaves.push(Leaf {
+            start,
+            kind: token.kind,
+        });
+        let feature = match token.kind {
+            Kind::ForcedKeyword => Some("forced_keywords"),
+            Kind::Frontmatter => Some("frontmatter"),
+            _ => None,
+        };
+        if let Some(feature) = feature {
+            tree.errors.push(ParseDiagnostic {
+                range: token.range.clone(),
+                reason: E::RequiresFeature(feature),
+            });
+        }
+        if let Some(error) = token.error {
+            damaged.push(u32::try_from(tree.leaves.len() - 1).expect("each token occupies a byte"));
+            tree.errors.push(ParseDiagnostic {
+                range: token.range,
+                reason: E::Lexical(error),
+            });
+        }
+    }
+    let mut p = Parser {
+        tree,
+        edition,
+        scope: Scope::Module,
+        in_condition: false,
+        chain_allowed: edition >= Edition::E2024,
+        pos: 0,
+        end: 0,
+        depth: 0,
+        overflow: false,
+        halted: false,
+    };
+    p.skip_trivia();
+    let root = Mark { token: 0, node: 0 };
+    p.items(false);
+    p.end = p.len();
+    p.finish(root, N::File);
+    if p.overflow || p.tree.nodes.len().saturating_add(damaged.len()) >= u32::MAX as usize {
+        return oversized(source);
+    }
+    p.tree.nodes = preorder(&p.tree.nodes);
+    if !damaged.is_empty() {
+        p.tree.nodes = lexical_error_nodes(&p.tree.nodes, &damaged);
+    }
+    p.tree.errors.sort_by_key(|d| d.range.start);
+    p.tree
+}
+
+fn oversized(source: &[u8]) -> SyntaxTree<'_> {
+    SyntaxTree {
+        source,
+        leaves: vec![Leaf {
+            start: 0,
+            kind: Kind::Invalid,
+        }],
+        nodes: vec![
+            Record {
+                first: 0,
+                end: 1,
+                edge: 2,
+                kind: N::File,
+            },
+            Record {
+                first: 0,
+                end: 1,
+                edge: 2,
+                kind: N::Error,
+            },
+        ],
+        errors: vec![ParseDiagnostic {
+            reason: E::SizeLimit,
+            range: 0..source.len(),
+        }],
+    }
+}
+
+/// Reorders each completed subtree once. The work stack never uses the native call stack.
+fn preorder(post: &[Record]) -> Vec<Record> {
+    let mut ordered = Vec::with_capacity(post.len());
+    let mut pending = vec![post.len() - 1];
+    while let Some(id) = pending.pop() {
+        let mut record = post[id];
+        let first = record.edge as usize;
+        record.edge = u32::try_from(ordered.len() + id - first + 1).expect("subtree fits the index space");
+        ordered.push(record);
+        let mut next = id;
+        while next > first {
+            let child = next - 1;
+            pending.push(child);
+            next = post[child].edge as usize;
+        }
+    }
+    ordered
+}
+
+/// Places damaged tokens under their innermost node, including tokens inside trivia and macro bodies.
+fn lexical_error_nodes(nodes: &[Record], damaged: &[u32]) -> Vec<Record> {
+    let mut out = Vec::with_capacity(nodes.len() + damaged.len());
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut tokens = damaged.iter().copied().peekable();
+    let mut emit = |out: &mut Vec<Record>, end: u32, covered: bool| {
+        while let Some(token) = tokens.next_if(|&i| i < end) {
+            if !covered {
+                let next = u32::try_from(out.len() + 1).expect("combined node count fits");
+                out.push(Record {
+                    first: token,
+                    end: token + 1,
+                    edge: next,
+                    kind: N::Error,
+                });
+            }
+        }
+    };
+    for index in 0..=nodes.len() {
+        while let Some(&(end, dest)) = open.last() {
+            if end != index {
+                break;
+            }
+            let node: Record = out[dest];
+            emit(&mut out, node.end, node.kind == N::Error);
+            out[dest].edge = u32::try_from(out.len()).expect("combined node count fits");
+            open.pop();
+        }
+        if let Some(&node) = nodes.get(index) {
+            emit(&mut out, node.first, false);
+            open.push((node.edge as usize, out.len()));
+            out.push(node);
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy)]
+struct Mark {
+    token: u32,
+    node: u32,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Scope {
+    Module,
+    Trait,
+    Impl,
+    Foreign,
+    Block,
+}
+
+struct Parser<'s> {
+    scope: Scope,
+    in_condition: bool,
+    chain_allowed: bool,
+    tree: SyntaxTree<'s>,
+    edition: Edition,
+    pos: u32,
+    end: u32,
+    depth: usize,
+    overflow: bool,
+    halted: bool,
+}
+
+impl<'s> Parser<'s> {
+    fn len(&self) -> u32 {
+        u32::try_from(self.tree.leaves.len()).expect("each leaf owns at least one byte")
+    }
+    fn eof(&self) -> bool {
+        self.pos == self.len()
+    }
+    fn mark(&self) -> Mark {
+        Mark {
+            token: self.pos,
+            node: u32::try_from(self.tree.nodes.len()).expect("node limit at insertion"),
+        }
+    }
+    fn finish(&mut self, mark: Mark, kind: N) {
+        if self.tree.nodes.len() >= u32::MAX as usize - 1 {
+            self.overflow = true;
+            self.pos = self.len();
+            return;
+        }
+        let last_child = self
+            .tree
+            .nodes
+            .get(mark.node as usize..)
+            .and_then(|nodes| nodes.last())
+            .map_or(mark.token, |n| n.end);
+        self.tree.nodes.push(Record {
+            first: mark.token,
+            end: self.end.max(last_child),
+            edge: mark.node,
+            kind,
+        });
+    }
+    fn current(&self) -> Option<Kind> {
+        self.tree.leaves.get(self.pos as usize).map(|l| l.kind)
+    }
+    fn trivia(kind: Kind) -> bool {
+        matches!(
+            kind,
+            Kind::Bom
+                | Kind::Shebang
+                | Kind::Frontmatter
+                | Kind::Whitespace
+                | Kind::LineComment(Doc::None)
+                | Kind::BlockComment(Doc::None)
+        )
+    }
+    fn significant(&self, mut at: u32) -> u32 {
+        while self.tree.leaves.get(at as usize).is_some_and(|l| Self::trivia(l.kind)) {
+            at += 1;
+        }
+        at
+    }
+    fn skip_trivia(&mut self) {
+        self.pos = self.significant(self.pos);
+    }
+    fn spelling(&self, i: u32) -> &'s [u8] {
+        if i >= self.len() {
+            return &[];
+        }
+        &self.tree.source[self.tree.offset(i)..self.tree.offset(i + 1)]
+    }
+    fn word_at(&self, i: u32) -> &'s [u8] {
+        let text = self.spelling(i);
+        if self
+            .tree
+            .leaves
+            .get(i as usize)
+            .is_some_and(|l| l.kind == Kind::ForcedKeyword)
+        {
+            &text[2..]
+        } else {
+            text
+        }
+    }
+    fn word(&self) -> &'s [u8] {
+        self.word_at(self.pos)
+    }
+    fn after_next(&self) -> &'s [u8] {
+        let next = self.significant(self.pos.saturating_add(1));
+        self.word_at(self.significant(next.saturating_add(1)))
+    }
+    fn following(&self) -> &'s [u8] {
+        self.word_at(self.significant(self.pos.saturating_add(1)))
+    }
+    fn at(&self, spelling: &[u8]) -> bool {
+        if self.word() == spelling {
+            return true;
+        }
+        if spelling.len() < 2 || !matches!(self.current(), Some(Kind::Punct(_))) {
+            return false;
+        }
+        let start = self.tree.offset(self.pos);
+        self.tree.source[start..].starts_with(spelling)
+            && spelling.iter().enumerate().all(|(n, &b)| {
+                self.tree
+                    .leaves
+                    .get(self.pos as usize + n)
+                    .is_some_and(|l| l.kind == Kind::Punct(b))
+            })
+    }
+    fn bump(&mut self) {
+        if !self.eof() {
+            self.end = self.pos + 1;
+            self.pos = self.significant(self.end);
+        }
+    }
+    fn eat(&mut self, word: &[u8]) -> bool {
+        if !self.at(word) {
+            return false;
+        }
+        let count = if self.word() == word {
+            1
+        } else {
+            u32::try_from(word.len()).expect("grammar punctuation fits")
+        };
+        self.end = self.pos + count;
+        self.pos = self.significant(self.end);
+        true
+    }
+    fn expect(&mut self, spelling: &'static str) -> bool {
+        if self.eat(spelling.as_bytes()) {
+            true
+        } else {
+            self.missing(spelling);
+            false
+        }
+    }
+    fn diagnostic(&mut self, reason: E) {
+        if self.halted {
+            return;
+        }
+        let start = self.tree.offset(self.pos);
+        let end = self.tree.offset((self.pos + 1).min(self.len()));
+        self.tree.errors.push(ParseDiagnostic {
+            range: start..end,
+            reason,
+        });
+    }
+    fn missing(&mut self, expected: &'static str) {
+        if self.halted {
+            return;
+        }
+        self.diagnostic(E::Expected(expected));
+        self.finish(self.mark(), N::Error);
+    }
+    fn recover(&mut self, expected: &'static str) {
+        let m = self.mark();
+        self.diagnostic(E::Expected(expected));
+        self.bump();
+        self.finish(m, N::Error);
+    }
+    fn nested(&mut self, f: impl FnOnce(&mut Self)) {
+        if self.depth < DEPTH_LIMIT {
+            self.depth += 1;
+            f(self);
+            self.depth -= 1;
+        } else {
+            self.stop_depth();
+        }
+    }
+    fn stop_depth(&mut self) {
+        if !self.eof() {
+            let mark = self.mark();
+            self.diagnostic(E::DepthLimit);
+            self.pos = self.len();
+            self.end = self.pos;
+            self.finish(mark, N::Error);
+            self.halted = true;
+        }
+    }
+    fn outer_operator(&self) -> Option<&'s [u8]> {
+        let root = self.tree.nodes.last()?;
+        let mut next = self.tree.nodes.len() - 1;
+        while next > root.edge as usize {
+            let child = &self.tree.nodes[next - 1];
+            if child.kind == N::Operator {
+                return Some(&self.tree.source[self.tree.offset(child.first)..self.tree.offset(child.end)]);
+            }
+            next = child.edge as usize;
+        }
+        None
+    }
+
+    fn name(&self) -> bool {
+        matches!(self.current(), Some(Kind::Ident | Kind::RawIdent))
+    }
+    fn path_start(&self) -> bool {
+        self.name() || matches!(self.word(), b"self" | b"Self" | b"super" | b"crate" | b"$") || self.at(b"::")
+    }
+    fn take_name(&mut self) -> bool {
+        if self.name() {
+            self.bump();
+            true
+        } else {
+            self.missing("identifier");
+            false
+        }
+    }
+    fn lifetime(&self) -> bool {
+        matches!(self.current(), Some(Kind::Lifetime | Kind::RawLifetime))
+    }
+    fn take_lifetime(&mut self) {
+        let word = self.word();
+        if self.current() == Some(Kind::Lifetime)
+            && word != b"'static"
+            && lex(&word[1..], self.edition)
+                .next()
+                .is_some_and(|t| t.kind == Kind::Keyword)
+        {
+            self.missing("lifetime name");
+        }
+        self.bump();
+    }
+    fn pin_mut(&mut self) {
+        if self.at(b"pin") && matches!(self.following(), b"const" | b"mut") {
+            self.unstable("pin_ergonomics");
+            self.bump();
+            self.bump();
+        } else {
+            self.eat(b"mut");
+        }
+    }
+    fn internal_syntax(&mut self) {
+        let form = self.word();
+        self.unstable("internal_syntax");
+        self.bump();
+        if !self.expect("(") {
+            return;
+        }
+        match form {
+            b"offset_of" | b"field_of" => {
+                self.ty();
+                self.expect(",");
+                loop {
+                    if matches!(self.current(), Some(Kind::Literal(_))) {
+                        self.tuple_index();
+                    } else {
+                        self.take_name();
+                    }
+                    if !self.eat(b".") {
+                        break;
+                    }
+                }
+                self.eat(b",");
+            }
+            b"pattern_type" => {
+                self.ty();
+                self.expect("is");
+                self.pattern(true);
+            }
+            b"view_type" => {
+                self.ty();
+                self.expect(".");
+                if self.expect("{") {
+                    self.list("}", |p| {
+                        p.take_name();
+                    });
+                }
+            }
+            _ => {
+                self.expr();
+                if form == b"type_ascribe" {
+                    self.expect(",");
+                    self.ty();
+                } else if matches!(form, b"wrap_binder" | b"unwrap_binder") && self.eat(b",") {
+                    self.ty();
+                }
+            }
+        }
+        self.expect(")");
+    }
+
+    fn abi_literal(&mut self) {
+        if matches!(
+            self.current(),
+            Some(Kind::Literal(crate::Literal::Str | crate::Literal::RawStr))
+        ) {
+            let spelling = self.word();
+            if spelling
+                .iter()
+                .rposition(|&b| b == b'"')
+                .is_some_and(|end| !spelling[end + 1..].iter().all(|&b| b == b'#'))
+            {
+                self.missing("unsuffixed ABI string");
+            }
+            self.bump();
+        }
+    }
+    fn tuple_index(&mut self) {
+        let word = self.word();
+        if !word.iter().all(|b| b.is_ascii_digit() || *b == b'.') {
+            self.missing("unsuffixed tuple index");
+        }
+        self.bump();
+    }
+    fn group_end(&self) -> Option<&'static str> {
+        match self.word() {
+            b"(" => Some(")"),
+            b"[" => Some("]"),
+            b"{" => Some("}"),
+            _ => None,
+        }
+    }
+    fn closing(&self) -> bool {
+        matches!(self.word(), b")" | b"]" | b"}")
+    }
+    fn token_tree(&mut self) {
+        let m = self.mark();
+        let Some(end) = self.group_end() else {
+            self.missing("macro delimiter");
+            return;
+        };
+        self.bump();
+        self.nested(|p| {
+            while !p.eof() && !p.closing() {
+                if p.group_end().is_some() {
+                    p.token_tree();
+                } else {
+                    p.bump();
+                }
+            }
+        });
+        if !self.eat(end.as_bytes()) {
+            self.diagnostic(E::Delimiter);
+            self.finish(self.mark(), N::Error);
+        }
+        self.finish(m, N::TokenTree);
+    }
+    fn inner_attr(&self) -> bool {
+        matches!(
+            self.current(),
+            Some(Kind::BlockComment(Doc::Inner) | Kind::LineComment(Doc::Inner))
+        ) || self.at(b"#") && self.following() == b"!"
+    }
+    fn inner_attrs(&mut self) {
+        while self.inner_attr() {
+            self.attribute();
+        }
+    }
+    fn attrs(&mut self) {
+        while self.at(b"#") || matches!(self.current(), Some(Kind::BlockComment(_) | Kind::LineComment(_))) {
+            if self.inner_attr() {
+                self.missing("outer attribute");
+            }
+            self.attribute();
+        }
+    }
+    fn attribute(&mut self) {
+        let m = self.mark();
+        if self.eat(b"#") {
+            self.eat(b"!");
+            if self.expect("[") {
+                self.nested(|p| {
+                    if p.eat(b"unsafe") {
+                        if p.expect("(") {
+                            p.attribute_item();
+                            p.expect(")");
+                        }
+                    } else {
+                        p.attribute_item();
+                    }
+                    if !p.at(b"]") {
+                        p.missing("end of attribute");
+                    }
+                    while !p.eof() && !p.closing() {
+                        if p.group_end().is_some() {
+                            p.token_tree();
+                        } else {
+                            p.bump();
+                        }
+                    }
+                    p.expect("]");
+                });
+            }
+        } else {
+            self.bump();
+        }
+        self.finish(m, N::Attribute);
+    }
+    fn attribute_item(&mut self) {
+        if self.path_start() {
+            self.path(false);
+        } else {
+            self.missing("attribute path");
+        }
+        if self.eat(b"=") {
+            self.expr();
+        } else if self.group_end().is_some() {
+            self.token_tree();
+        }
+    }
+    fn macro_bang(&mut self) -> bool {
+        !self.at(b"!=") && self.eat(b"!")
+    }
+    fn visibility(&mut self) {
+        if self.at(b"pub") {
+            let m = self.mark();
+            self.bump();
+            if self.at(b"(") && matches!(self.following(), b"self" | b"super" | b"crate" | b"in") {
+                self.restriction();
+            }
+            self.finish(m, N::Visibility);
+        }
+    }
+    fn restriction(&mut self) {
+        if self.eat(b"(") {
+            if self.eat(b"in") {
+                self.path(false);
+            } else if matches!(self.word(), b"self" | b"super" | b"crate") {
+                self.bump();
+            } else {
+                self.missing("visibility scope");
+            }
+            self.expect(")");
+        }
+    }
+    fn list(&mut self, end: &'static str, mut element: impl FnMut(&mut Self)) {
+        while !self.eof() && !self.closing() && !self.at(end.as_bytes()) {
+            let before = self.pos;
+            element(self);
+            if self.pos == before {
+                self.recover("list element");
+            }
+            if !self.eat(b",") {
+                break;
+            }
+        }
+        self.expect(end);
+    }
+    fn unstable(&mut self, feature: &'static str) {
+        self.diagnostic(E::RequiresFeature(feature));
+    }
+}

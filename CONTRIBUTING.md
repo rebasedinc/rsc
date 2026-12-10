@@ -27,11 +27,17 @@ The [CI workflow](.github/workflows/ci.yml) installs the required components on 
 The tool reads source bytes. It compares all four editions and prints the first difference in each failing file and edition.
 It returns failure for an empty corpus or any disagreement. The [lexer guide](docs/content/lexer.md) describes source ranges and edition behavior.
 
-## Fuzz target
+Compare crate-root parsing with `cargo xtask compare-parse EDITION DIRECTORY`.
+To select an edition per file, pass `--manifest FILE` after `compare-parse`. Each UTF-8 line contains an edition, a tab, and a path.
+The comparator verifies source coverage, acceptance, and the first error range. An acceptance difference fails the command.
+The local gate compares the committed parser seeds in all four editions.
 
-1. Run `cargo xtask fuzz --build` to build the target with libFuzzer and AddressSanitizer.
-2. For an approved campaign, run `cargo xtask fuzz --runs COUNT --seed SEED` with positive integers.
-3. Reproduce a failing input from `fuzz/artifacts/lexer/`. Copy it into `fuzz/corpus/lexer/` after the fix.
+## Fuzz targets
+
+1. Select `lexer` or `parser` for TARGET.
+2. Run `cargo xtask fuzz TARGET --build` to build the target with libFuzzer and AddressSanitizer.
+3. For an approved campaign, run `cargo xtask fuzz TARGET --runs COUNT --seed SEED` with positive integers.
+4. Reproduce the failure from `fuzz/artifacts/TARGET/`. Copy the input into `fuzz/corpus/TARGET/` after the fix.
 
 A campaign reads the committed corpus and writes discoveries to a temporary corpus.
 The first limit ends the campaign. The limits are the requested execution count and eight minutes.

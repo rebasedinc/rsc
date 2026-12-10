@@ -49,5 +49,5 @@ jobs:
             cargo install --locked --version 0.22.3 --force cargo-deny
           fi
           cargo deny fetch db
-      - name: Check the workspace and compare the lexer
+      - name: Check the workspace and compare Rust syntax
         run: cargo xtask gate --check

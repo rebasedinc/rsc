@@ -1,0 +1,299 @@
+//! A lossless syntax tree over borrowed source bytes.
+
+use alloc::vec::Vec;
+use core::ops::Range;
+
+use crate::{Edition, Error, Kind};
+
+/// The grammatical role of a source region.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NodeKind {
+    /// A complete source file.
+    File,
+    /// An item declaration.
+    Item,
+    /// An outer or inner attribute.
+    Attribute,
+    /// A visibility restriction.
+    Visibility,
+    /// A generic parameter or argument list.
+    Generics,
+    /// A where clause.
+    Where,
+    /// A function parameter or closure parameter.
+    Parameter,
+    /// A field or variant declaration.
+    Field,
+    /// A block of statements.
+    Block,
+    /// A statement.
+    Statement,
+    /// A path, including its type arguments.
+    Path,
+    /// A type.
+    Type,
+    /// A pattern.
+    Pattern,
+    /// A literal expression.
+    Literal,
+    /// A prefix expression.
+    Prefix,
+    /// An expression with a binary or assignment operator.
+    Binary,
+    /// A range expression.
+    Range,
+    /// A call, index, field, await, or question mark expression.
+    Postfix,
+    /// A parenthesized, tuple, array, or struct expression.
+    Aggregate,
+    /// A control flow expression or closure.
+    Expression,
+    /// A let expression in a condition.
+    Let,
+    /// A conjunction containing a let expression.
+    LetChain,
+    /// The condition of an if expression, while loop, or match guard.
+    Condition,
+    /// An expression operator with its original spelling.
+    Operator,
+    /// A macro token tree with its delimiters.
+    TokenTree,
+    /// Source consumed during recovery, or a missing element.
+    Error,
+}
+
+/// The reason for a syntax diagnostic.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParseError {
+    /// A lexical error from the source token.
+    Lexical(Error),
+    /// The grammar requires the named element here.
+    Expected(&'static str),
+    /// The closing delimiter does not match the opening delimiter.
+    Delimiter,
+    /// Source nesting exceeds the parser's depth budget.
+    DepthLimit,
+    /// The tree exceeds its 32-bit index space.
+    SizeLimit,
+    /// The grammar construct needs the named unstable feature.
+    RequiresFeature(&'static str),
+}
+
+/// The first-class reason and physical byte range of a syntax diagnostic.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParseDiagnostic {
+    /// The cause.
+    pub reason: ParseError,
+    /// The range in the original bytes.
+    pub range: Range<usize>,
+}
+
+impl ParseDiagnostic {
+    /// Returns whether the pinned crate-root parse rejects this diagnostic.
+    /// Feature checks and recovered emoji identifiers also reach later compiler phases.
+    pub fn rejects_parse(&self) -> bool {
+        !matches!(
+            self.reason,
+            ParseError::RequiresFeature(_) | ParseError::Lexical(Error::InvalidIdentifier)
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Leaf {
+    pub(crate) start: u32,
+    pub(crate) kind: Kind,
+}
+
+/// During construction, edge points to the first descendant in postorder.
+/// The final preorder index instead points past the last descendant.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Record {
+    pub(crate) first: u32,
+    pub(crate) end: u32,
+    pub(crate) edge: u32,
+    pub(crate) kind: NodeKind,
+}
+
+/// The source, compact lexical leaves, syntax nodes, and diagnostics for one parse.
+#[derive(Debug)]
+pub struct SyntaxTree<'s> {
+    pub(crate) source: &'s [u8],
+    pub(crate) leaves: Vec<Leaf>,
+    pub(crate) nodes: Vec<Record>,
+    pub(crate) errors: Vec<ParseDiagnostic>,
+}
+
+impl<'s> SyntaxTree<'s> {
+    /// Returns the original bytes.
+    pub fn source(&self) -> &'s [u8] {
+        self.source
+    }
+
+    /// Returns the root node. It covers all input, including trailing trivia.
+    pub fn root(&self) -> SyntaxNode<'_> {
+        SyntaxNode { tree: self, id: 0 }
+    }
+
+    /// Returns the diagnostics in source order, including required unstable features.
+    pub fn diagnostics(&self) -> &[ParseDiagnostic] {
+        &self.errors
+    }
+
+    pub(crate) fn offset(&self, index: u32) -> usize {
+        self.leaves
+            .get(index as usize)
+            .map_or(self.source.len(), |leaf| leaf.start as usize)
+    }
+}
+
+/// A borrowed view of one node in the tree.
+#[derive(Clone, Copy, Debug)]
+pub struct SyntaxNode<'a> {
+    tree: &'a SyntaxTree<'a>,
+    id: u32,
+}
+
+impl<'a> SyntaxNode<'a> {
+    fn record(self) -> Record {
+        self.tree.nodes[self.id as usize]
+    }
+
+    /// Returns the node's grammatical role.
+    pub fn kind(self) -> NodeKind {
+        self.record().kind
+    }
+
+    /// Returns the physical byte range, excluding trivia outside this node.
+    pub fn range(self) -> Range<usize> {
+        let r = self.record();
+        self.tree.offset(r.first)..self.tree.offset(r.end)
+    }
+
+    /// Borrows the node's exact spelling.
+    pub fn text(self) -> &'a [u8] {
+        &self.tree.source[self.range()]
+    }
+
+    /// Returns each immediate child in source order, including original tokens in gaps between child nodes.
+    pub fn children(self) -> Children<'a> {
+        let record = self.record();
+        Children {
+            tree: self.tree,
+            node: self.id + 1,
+            node_end: record.edge,
+            token: record.first,
+            token_end: record.end,
+        }
+    }
+
+    /// Visits this node and its descendants in source order without recursion.
+    pub fn descendants(self) -> impl Iterator<Item = Self> {
+        (self.id..self.record().edge).map(move |id| Self { tree: self.tree, id })
+    }
+
+    /// Visits expression operators and their physical ranges without copying the tree.
+    pub fn operators(self) -> impl Iterator<Item = SyntaxOperator<'a>> {
+        self.descendants().filter_map(SyntaxOperator::cast)
+    }
+
+    /// Visits literal expressions and their physical ranges.
+    pub fn literals(self) -> impl Iterator<Item = LiteralExpr<'a>> {
+        self.descendants().filter_map(LiteralExpr::cast)
+    }
+
+    /// Visits if and while conditions and their physical ranges.
+    pub fn conditions(self) -> impl Iterator<Item = Condition<'a>> {
+        self.descendants().filter_map(Condition::cast)
+    }
+}
+
+macro_rules! view {
+    ($name:ident, $kind:ident, $doc:literal) => {
+        #[doc = $doc]
+        #[derive(Clone, Copy, Debug)]
+        pub struct $name<'a>(SyntaxNode<'a>);
+        impl<'a> $name<'a> {
+            /// Borrows a node of this grammatical kind.
+            pub fn cast(node: SyntaxNode<'a>) -> Option<Self> {
+                (node.kind() == NodeKind::$kind).then_some(Self(node))
+            }
+            /// Returns the underlying syntax node.
+            pub fn syntax(self) -> SyntaxNode<'a> {
+                self.0
+            }
+            /// Returns the physical byte range.
+            pub fn range(self) -> Range<usize> {
+                self.0.range()
+            }
+            /// Borrows the original spelling.
+            pub fn text(self) -> &'a [u8] {
+                self.0.text()
+            }
+        }
+    };
+}
+
+view!(
+    SyntaxOperator,
+    Operator,
+    "An expression operator in the original source."
+);
+view!(LiteralExpr, Literal, "A literal expression in the original source.");
+view!(
+    Condition,
+    Condition,
+    "An if condition, while condition, or match guard in the original source."
+);
+
+/// A directly owned token or child node.
+#[derive(Clone, Debug)]
+pub enum Element<'a> {
+    /// A nested syntax node.
+    Node(SyntaxNode<'a>),
+    /// A lexical leaf with its physical span.
+    Token(Kind, Range<usize>),
+}
+
+/// Immediate children of one syntax node.
+#[derive(Debug)]
+pub struct Children<'a> {
+    tree: &'a SyntaxTree<'a>,
+    node: u32,
+    node_end: u32,
+    token: u32,
+    token_end: u32,
+}
+
+impl<'a> Iterator for Children<'a> {
+    type Item = Element<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.node < self.node_end {
+            let node = SyntaxNode {
+                tree: self.tree,
+                id: self.node,
+            };
+            let record = node.record();
+            if self.token == record.first {
+                self.token = record.end;
+                self.node = record.edge;
+                return Some(Element::Node(node));
+            }
+        }
+        if self.token == self.token_end {
+            return None;
+        }
+        let index = self.token;
+        self.token += 1;
+        Some(Element::Token(
+            self.tree.leaves[index as usize].kind,
+            self.tree.offset(index)..self.tree.offset(self.token),
+        ))
+    }
+}
+
+/// Parses a complete file. Malformed source retains its bytes, error nodes, and diagnostics.
+pub fn parse(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
+    crate::parser::file(source, edition)
+}

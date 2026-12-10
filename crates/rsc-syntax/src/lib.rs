@@ -1,6 +1,15 @@
-//! Lossless lexical analysis of Rust source in its original byte coordinates.
+//! Lossless Rust tokens and syntax trees in the original source byte coordinates.
 
 #![no_std]
+
+extern crate alloc;
+
+mod parser;
+mod tree;
+pub use tree::{
+    Children, Condition, Element, LiteralExpr, NodeKind, ParseDiagnostic, ParseError, SyntaxNode, SyntaxOperator,
+    SyntaxTree, parse,
+};
 
 mod escape;
 mod literal;
