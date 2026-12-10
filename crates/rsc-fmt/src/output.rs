@@ -67,6 +67,14 @@ impl<'s> Output<'s> {
         }
     }
 
+    pub(super) fn truncate(&mut self, at: usize) {
+        assert!(at <= self.len());
+        match self {
+            Self::Source(_, end) => *end = at,
+            Self::Edited(out) => out.truncate(at),
+        }
+    }
+
     pub(super) fn finish(self, source: &'s [u8]) -> Cow<'s, [u8]> {
         match self {
             Self::Source(_, end) if end == source.len() => Cow::Borrowed(source),

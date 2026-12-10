@@ -1,6 +1,9 @@
 //! Compares the token trees visible to macros before and after a format request.
 
-use rsc_syntax::{Doc, Edition, Kind, NodeKind, SyntaxTree, lex};
+use rsc_syntax::{Doc, Edition, Element, Kind, NodeKind, SyntaxTree, lex};
+
+#[path = "../crates/rsc-fmt/src/observable.rs"]
+mod observable;
 
 pub(crate) fn preserved(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>, edition: Edition) -> bool {
     let mut old = groups(before);
@@ -17,7 +20,15 @@ pub(crate) fn preserved(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>, edition
 fn groups<'a>(tree: &'a SyntaxTree<'_>) -> impl Iterator<Item = &'a [u8]> {
     let mut end = 0;
     tree.root().descendants().filter_map(move |node| {
-        if node.kind() != NodeKind::TokenTree || node.range().start < end {
+        if node.range().start < end {
+            return None;
+        }
+        let observed = node.kind() == NodeKind::TokenTree
+            || matches!(node.kind(), NodeKind::File | NodeKind::Item)
+                && node
+                    .children()
+                    .any(|e| matches!(e, Element::Node(attr) if observable::attribute(attr)));
+        if !observed {
             return None;
         }
         end = node.range().end;

@@ -226,3 +226,21 @@ fn trailing_comment_groups_follow_their_element() {
         check(source, expected, Edition::E2024, style);
     }
 }
+
+/// An attribute or derive macro can read joint punctuation throughout its item. A neighboring item has its own layout.
+#[test]
+fn attributes_keep_the_macro_visible_item() {
+    let source = b"#[observe::observe]\nfn f(a:i32,b:i32)->i32{a+-b}\n#[derive(observe::Observe)]\nstruct N([u8; (4i32+-2) as usize]);\nfn sibling( ){}";
+    let expected = b"#[observe::observe]\nfn f(a: i32, b: i32) -> i32 {\n    a +-b\n}\n#[derive(observe::Observe)]\nstruct N([u8; (4i32 +-2) as usize]);\nfn sibling() {}\n";
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+            check(
+                b"#[watch]\nfn f(a:u8,){}\n#[cfg(test)]\nfn g(a:u8,){}",
+                b"#[watch]\nfn f(a:u8,){}\n#[cfg(test)]\nfn g(a: u8) {}\n",
+                edition,
+                style,
+            );
+        }
+    }
+}

@@ -56,6 +56,10 @@ It checks a macro's delimiters, punctuation spacing, and literal spellings separ
 Removing parentheses from `p!(((x)))` can select a different `macro_rules!` arm.
 Changing `a+-b` to `a + -b` can change the punctuation spacing visible to a procedural macro.
 The native formatter preserves both token sequences while formatting the caller.
+An attribute macro can inspect its entire item. A derive macro can inspect all fields of its input type.
+For a changed item with a possible procedural macro, the formatter checks the candidate against the tree's original tokens.
+It restores observable punctuation spacing. When a rewrite changes a token or delimiter, the item keeps its original spelling.
+The compiler tests cover direct attributes, conditional attributes, and derives. [Compiler examples](../../crates/rsc-fmt/tests/fixtures/attribute-input)
 The pinned compiler verifies these examples. A related upstream issue covers trailing commas in macro calls. [Related rustfmt issue](https://github.com/rust-lang/rustfmt/issues/1419)
 
 ## Stable output when the reference changes twice

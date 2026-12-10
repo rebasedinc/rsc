@@ -8,6 +8,8 @@ extern crate alloc;
 mod attributes;
 mod imports;
 mod layout;
+mod macro_input;
+mod observable;
 mod output;
 
 use alloc::borrow::Cow;

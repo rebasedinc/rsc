@@ -2,12 +2,13 @@
 
 use alloc::{borrow::Cow, vec, vec::Vec};
 use core::ops::Range;
-use rsc_syntax::{Children, Doc, Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
+use rsc_syntax::{Children, Doc, Edition, Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
 
 use crate::Options;
 use crate::attributes::{Skip, skip};
 use crate::imports::Import;
 use crate::output::Output;
+use crate::{macro_input, observable};
 
 type LayoutResult<T> = Result<T, Range<usize>>;
 
@@ -95,6 +96,8 @@ impl<'s> Frame<'s> {
 
 struct Parts<'s> {
     source: &'s [u8],
+    edition: Edition,
+    observed: Option<SyntaxNode<'s>>,
     stack: Vec<Frame<'s>>,
 }
 
@@ -126,11 +129,18 @@ impl<'s> Parts<'s> {
                     let role = match node.kind() {
                         NodeKind::Statement if node.text() == b";" => continue,
                         NodeKind::Item => {
-                            let (item_body, role) = item_layout(node, self.source);
+                            let (item_body, role) = item_layout(node, self.source, &mut self.observed);
                             body = item_body;
                             role
                         }
-                        NodeKind::Attribute if skip(node, self.source) == Skip::None => Some(Role::Attribute),
+                        NodeKind::Attribute if skip(node, self.source) == Skip::None => {
+                            if observable::attribute(node)
+                                && !self.observed.is_some_and(|n| n.range().contains(&node.range().start))
+                            {
+                                return Err(node.range());
+                            }
+                            Some(Role::Attribute)
+                        }
                         NodeKind::Attribute => return Err(node.range()),
                         NodeKind::TokenTree => Some(Role::Macro(node, parent == NodeKind::Item)),
                         NodeKind::Operator => Some(match parent {
@@ -369,14 +379,24 @@ fn item_head<'s>(node: SyntaxNode<'s>, source: &'s [u8]) -> &'s [u8] {
         .unwrap_or_default()
 }
 
-fn item_layout<'s>(node: SyntaxNode<'s>, source: &'s [u8]) -> (Body, Option<Role<'s>>) {
+fn item_layout<'s>(
+    node: SyntaxNode<'s>,
+    source: &'s [u8],
+    observed: &mut Option<SyntaxNode<'s>>,
+) -> (Body, Option<Role<'s>>) {
     let mut head = None;
     let mut import = true;
     let mut function = false;
     for child in node.children() {
         match child {
-            Element::Node(n) if n.kind() == NodeKind::Attribute && skip(n, source) == Skip::Item => {
-                return (Body::Block, Some(Role::ProtectedItem));
+            Element::Node(n) if n.kind() == NodeKind::Attribute => {
+                if skip(n, source) == Skip::Item {
+                    return (Body::Block, Some(Role::ProtectedItem));
+                }
+                import = false;
+                if observable::attribute(n) && observed.is_none_or(|outer| outer.range().end <= node.range().start) {
+                    *observed = Some(node);
+                }
             }
             Element::Node(n) if n.kind() == NodeKind::Visibility => {}
             Element::Token(Kind::Whitespace, _) => {}
@@ -407,14 +427,24 @@ fn item_layout<'s>(node: SyntaxNode<'s>, source: &'s [u8]) -> (Body, Option<Role
 pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResult<Cow<'s, [u8]>> {
     let source = tree.source();
     let root = tree.root();
-    if root.children().any(|c| {
-        matches!(c, Element::Node(n) if n.kind() == NodeKind::Attribute && skip(n, source) == Skip::Item
-            && n.children().any(|e| matches!(e, Element::Token(Kind::Punct(b'!'), _))))
-    }) {
-        return Ok(Cow::Borrowed(source));
+    let mut observed = None;
+    for child in root.children() {
+        if let Element::Node(n) = child
+            && n.kind() == NodeKind::Attribute
+            && n.children().any(|e| matches!(e, Element::Token(Kind::Punct(b'!'), _)))
+        {
+            if skip(n, source) == Skip::Item {
+                return Ok(Cow::Borrowed(source));
+            }
+            if observable::attribute(n) {
+                observed = Some(root);
+            }
+        }
     }
     let mut parts = Parts {
         source,
+        edition: tree.edition(),
+        observed,
         stack: vec![Frame::new(root, Body::Block, false)],
     };
     render(source, &mut parts, options)
@@ -462,9 +492,41 @@ impl<'s> Lines<'s> {
         if self.at_start() {
             self.bytes.spaces(self.depth * 4);
         }
+        self.raw(text);
+    }
+
+    fn raw(&mut self, text: &[u8]) {
         self.bytes.extend_from_slice(text);
         if let Some(last) = text.iter().rposition(|&b| b == b'\n') {
             self.start = self.bytes.len() - (text.len() - last - 1);
+        }
+    }
+}
+
+struct MacroScope<'s> {
+    node: SyntaxNode<'s>,
+    end: usize,
+    output: usize,
+    line_start: usize,
+}
+
+impl MacroScope<'_> {
+    fn finish(self, lines: &mut Lines<'_>, source: &[u8], edition: Edition) {
+        let replacement = match macro_input::compare(self.node, source, &lines.bytes[self.output..], edition) {
+            macro_input::Edit::Keep => return,
+            macro_input::Edit::Spacing(bytes) => Some(bytes),
+            macro_input::Edit::Original => None,
+        };
+        let ended_line = lines.at_start();
+        lines.bytes.truncate(self.output);
+        lines.start = self.line_start;
+        if let Some(bytes) = replacement {
+            lines.raw(&bytes);
+        } else {
+            lines.write(self.node.text());
+            if ended_line {
+                lines.line();
+            }
         }
     }
 }
@@ -605,8 +667,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut bodies = Vec::new();
     let mut lists: Vec<List> = Vec::new();
     let mut previous: Option<Part<'_>> = None;
+    let mut scope: Option<MacroScope<'_>> = None;
     let mut current = parts.read()?;
     while let Some(mut part) = current {
+        let observed = parts.observed;
         let mut next = parts.read()?;
         let gap = previous
             .as_ref()
@@ -614,6 +678,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         if lines.at_start() && !lines.bytes.is_empty() && blank_line(gap) {
             lines.bytes.push(b'\n');
             lines.start = lines.bytes.len();
+        }
+        if scope.is_none()
+            && let Some(node) = observed
+            && node.range().contains(&part.range.start)
+        {
+            scope = Some(MacroScope {
+                node,
+                end: node.range().end,
+                output: lines.bytes.len(),
+                line_start: lines.start,
+            });
         }
         match part.role {
             Role::RepeatSeparator(array) => {
@@ -810,6 +885,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     _ => write_part(&mut lines, &part, previous.as_ref(), next.as_ref(), &bodies, source)?,
                 }
             }
+        }
+        if scope
+            .as_ref()
+            .is_some_and(|s| next.as_ref().is_none_or(|p| p.range.start >= s.end))
+            && let Some(finished) = scope.take()
+        {
+            if parts.observed.is_some_and(|n| n.range().end == finished.end) {
+                parts.observed = None;
+            }
+            finished.finish(&mut lines, source, parts.edition);
         }
         if lists.is_empty() && lines.bytes.len() - lines.start > 100 {
             return Err(part.range);
