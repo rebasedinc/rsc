@@ -69,7 +69,7 @@ impl<'s> Import<'s> {
         }
         out.extend_from_slice(b"use ");
         self.path.write(out, depth);
-        out.extend_from_slice(b";\n");
+        out.push(b';');
     }
 }
 

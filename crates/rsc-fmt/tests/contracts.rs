@@ -152,3 +152,44 @@ fn return_width_includes_its_terminator() {
         check(source, stable, Edition::E2021, StyleEdition::E2024);
     }
 }
+
+/// A statement or field keeps its trailing comment. The final field needs its comma before the comment.
+#[test]
+fn comments_stay_with_their_code() {
+    let source = b"fn f(){ // body\n let a=1; // one\n // separate\n call(a /* left */ + 2); /* end */\n if a>0{} // empty\n}\nstruct A{first:u8, // first\n last:u8 // last\n}\n";
+    let expected = b"fn f() {\n    // body\n    let a = 1; // one\n    // separate\n    call(a /* left */ + 2); /* end */\n    if a > 0 {} // empty\n}\nstruct A {\n    first: u8, // first\n    last: u8, // last\n}\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+}
+
+/// Sorting moves an import's trailing line comment with that import.
+#[test]
+fn import_sort_keeps_trailing_comments() {
+    let source = b"use z; // z reason\nuse a; // a reason\nuse b;\n\nuse first; // alone\n";
+    let expected = b"use a; // a reason\nuse b;\nuse z; // z reason\n\nuse first; // alone\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+}
+
+/// A line comment ends a list element's line. An inline block comment leaves both neighbors on their line.
+#[test]
+fn comments_in_argument_lists() {
+    let source =
+        b"fn f(){call( /* prefix */ a );call(a /* left */, /* right */ b);call(a, // which\n b);call(a // final\n);}";
+    let expected = b"fn f() {\n    call(/* prefix */ a);\n    call(a /* left */, /* right */ b);\n    call(\n        a, // which\n        b,\n    );\n    call(\n        a, // final\n    );\n}\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+}
+
+/// A vertical list places its last comma before a block comment. A record update ends without a comma.
+#[test]
+fn final_comment_uses_the_grammar_of_its_list() {
+    let source = b"fn f(){call(a, // why\n b /* last */);let s=R{a:v, // field\n// note\n..base()};}";
+    let expected = b"fn f() {\n    call(\n        a, // why\n        b, /* last */\n    );\n    let s = R {\n        a: v, // field\n        // note\n        ..base()\n    };\n}\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+}

@@ -2,7 +2,7 @@
 
 use alloc::{borrow::Cow, vec, vec::Vec};
 use core::ops::Range;
-use rsc_syntax::{Children, Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
+use rsc_syntax::{Children, Doc, Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
 
 use crate::Options;
 use crate::imports::Import;
@@ -25,16 +25,14 @@ enum Role<'s> {
     Punct(u8),
     OpenPipe,
     ClosePipe,
-    CallOpen,
+    ListOpen(ListKind, bool),
     CallComma,
     CallClose,
-    RecordOpen(bool),
     RecordComma,
     RecordClose,
-    ParametersOpen(usize),
+    RecordRest,
     ParametersComma,
     ParametersClose,
-    ArrayOpen,
     ArrayComma,
     ArrayClose,
     RepeatSeparator(bool),
@@ -53,13 +51,23 @@ enum Role<'s> {
     Macro(SyntaxNode<'s>, bool),
     ProtectedItem,
     Import(Import<'s>),
-    Comment,
+    Comment(Kind),
 }
 
 struct Part<'s> {
     text: &'s [u8],
     range: Range<usize>,
     role: Role<'s>,
+}
+
+impl Part<'_> {
+    fn shares_line(&self, next: &Self, source: &[u8]) -> bool {
+        !source[self.range.end..next.range.start].contains(&b'\n')
+    }
+
+    fn has_trailing_comment(&self, next: Option<&Self>, source: &[u8]) -> bool {
+        next.is_some_and(|p| matches!(p.role, Role::Comment(_)) && self.shares_line(p, source))
+    }
 }
 
 struct Frame<'s> {
@@ -181,7 +189,7 @@ impl<'s> Parts<'s> {
                     }
                 }
                 Some(Element::Token(kind, range)) => {
-                    if kind == Kind::Punct(b'.') && parent == NodeKind::Pattern {
+                    if kind == Kind::Punct(b'.') && (parent == NodeKind::Pattern || frame.body == Body::Record) {
                         let bytes = &self.source[range.start..frame.node.range().end];
                         if bytes.starts_with(b"..") {
                             let len = if bytes.starts_with(b"..=") || bytes.starts_with(b"...") {
@@ -197,7 +205,11 @@ impl<'s> Parts<'s> {
                             return Ok(Some(Part {
                                 text: &bytes[..len],
                                 range: range.start..range.start + len,
-                                role: Role::Range,
+                                role: if frame.body == Body::Record {
+                                    Role::RecordRest
+                                } else {
+                                    Role::Range
+                                },
                             }));
                         }
                     }
@@ -214,23 +226,33 @@ impl<'s> Parts<'s> {
                         Kind::Keyword if parent == NodeKind::Where && &self.source[range.clone()] == b"where" => {
                             Role::WhereStart
                         }
-                        Kind::Punct(b'[') if frame.body == Body::Array => Role::ArrayOpen,
+                        Kind::Punct(b'[') if frame.body == Body::Array => {
+                            list_open(ListKind::Array, frame.node, range.end)
+                        }
                         Kind::Punct(b',') if frame.body == Body::Array => Role::ArrayComma,
                         Kind::Punct(b']') if frame.body == Body::Array => Role::ArrayClose,
                         Kind::Punct(b';') if frame.body == Body::Array || parent == NodeKind::Type => {
                             Role::RepeatSeparator(frame.body == Body::Array)
                         }
-                        Kind::Punct(b'(') if frame.body == Body::Function => {
-                            Role::ParametersOpen(signature_suffix(frame.node))
-                        }
+                        Kind::Punct(b'(') if frame.body == Body::Function => list_open(
+                            ListKind::Parameters(signature_suffix(frame.node)),
+                            frame.node,
+                            range.end,
+                        ),
                         Kind::Punct(b',') if frame.body == Body::Function => Role::ParametersComma,
                         Kind::Punct(b')') if frame.body == Body::Function => Role::ParametersClose,
                         Kind::Punct(b'{') if frame.body == Body::Record => {
-                            Role::RecordOpen(frame.node.descendants().any(|n| n.kind() == NodeKind::Block))
+                            if frame.node.descendants().any(|n| n.kind() == NodeKind::Block) {
+                                Role::ListOpen(ListKind::Record, true)
+                            } else {
+                                list_open(ListKind::Record, frame.node, range.end)
+                            }
                         }
                         Kind::Punct(b'}') if frame.body == Body::Record => Role::RecordClose,
                         Kind::Punct(b',') if frame.body == Body::Record => Role::RecordComma,
-                        Kind::Punct(b'(') if parent == NodeKind::Postfix => Role::CallOpen,
+                        Kind::Punct(b'(') if parent == NodeKind::Postfix => {
+                            list_open(ListKind::Arguments, frame.node, range.end)
+                        }
                         Kind::Punct(b',') if parent == NodeKind::Postfix => Role::CallComma,
                         Kind::Punct(b',') if parent == NodeKind::Field && frame.body != Body::Fields => {
                             Role::ListComma(false)
@@ -279,7 +301,7 @@ impl<'s> Parts<'s> {
                         }
                         Kind::Punct(b'_') => Role::Word,
                         Kind::Punct(byte) => Role::Punct(byte),
-                        Kind::LineComment(_) | Kind::BlockComment(_) | Kind::Shebang => Role::Comment,
+                        Kind::LineComment(_) | Kind::BlockComment(_) | Kind::Shebang => Role::Comment(kind),
                         Kind::Frontmatter | Kind::Invalid => return Err(range),
                         _ => Role::Word,
                     };
@@ -417,6 +439,12 @@ impl<'s> Lines<'s> {
         }
     }
 
+    fn end_line(&mut self, trailing_comment: bool) {
+        if !trailing_comment {
+            self.line();
+        }
+    }
+
     fn write(&mut self, text: &[u8]) {
         if self.at_start() {
             self.bytes.spaces(self.depth * 4);
@@ -441,9 +469,37 @@ enum ListKind {
     Repeat,
 }
 
+impl ListKind {
+    fn closer(self) -> u8 {
+        match self {
+            Self::Record => b'}',
+            Self::Array | Self::Repeat => b']',
+            Self::Arguments | Self::Parameters(_) => b')',
+        }
+    }
+}
+
+fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
+    let mut line_comment = false;
+    for child in node.children() {
+        if let Element::Token(token, range) = child
+            && range.start >= start
+        {
+            match token {
+                Kind::Punct(b) if b == kind.closer() => break,
+                Kind::Punct(b';') if kind == ListKind::Array => return Role::ListOpen(kind, false),
+                Kind::LineComment(Doc::None) => line_comment = true,
+                _ => {}
+            }
+        }
+    }
+    Role::ListOpen(kind, line_comment)
+}
+
 struct List {
     kind: ListKind,
     vertical: bool,
+    record_rest: bool,
     start: usize,
     commas: Vec<usize>,
     chain: Option<usize>,
@@ -459,12 +515,12 @@ impl List {
         }
         let record = self.kind == ListKind::Record;
         if self.vertical {
-            if !lines.at_start() && !lines.bytes[self.start..].trim_ascii_start().starts_with(b"..") {
+            if !lines.at_start() && !self.record_rest {
                 lines.write(b",");
             }
             lines.line();
             lines.depth -= 1;
-            lines.write(b"}");
+            lines.write(&[self.kind.closer()]);
             return;
         }
         let suffix = match self.kind {
@@ -513,7 +569,7 @@ impl List {
                     }
                 }
                 lines.write(field);
-                if !(chain || record && field.starts_with(b"..")) {
+                if !(chain || self.record_rest && to == fields.len()) {
                     lines.write(b",");
                 }
                 if !packed {
@@ -526,11 +582,7 @@ impl List {
         } else if record && end > self.start {
             lines.space();
         }
-        lines.write(match self.kind {
-            ListKind::Record => b"}",
-            ListKind::Array => b"]",
-            _ => b")",
-        });
+        lines.write(&[self.kind.closer()]);
     }
 }
 
@@ -557,26 +609,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.write(b";");
                 lines.space();
             }
-            Role::CallOpen | Role::RecordOpen(_) | Role::ParametersOpen(_) | Role::ArrayOpen => {
-                let record = matches!(part.role, Role::RecordOpen(_));
-                let vertical = matches!(part.role, Role::RecordOpen(true));
+            Role::ListOpen(kind, vertical) => {
+                let record = kind == ListKind::Record;
                 if record {
                     lines.space();
                 }
-                lines.write(match part.role {
-                    Role::ArrayOpen => b"[",
-                    Role::RecordOpen(_) => b"{",
-                    _ => b"(",
-                });
-                let kind = match part.role {
-                    Role::RecordOpen(_) => ListKind::Record,
-                    Role::ParametersOpen(suffix) => ListKind::Parameters(suffix),
-                    Role::ArrayOpen => ListKind::Array,
-                    _ => ListKind::Arguments,
-                };
+                lines.write(part.text);
                 lists.push(List {
                     kind,
                     vertical,
+                    record_rest: false,
                     start: lines.bytes.len(),
                     commas: Vec::new(),
                     chain: None,
@@ -588,6 +630,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.space();
                 }
             }
+            Role::RecordRest => {
+                let list = lists
+                    .last_mut()
+                    .filter(|list| list.kind == ListKind::Record)
+                    .ok_or_else(|| part.range.clone())?;
+                list.record_rest = true;
+                lines.write(part.text);
+            }
             Role::CallComma | Role::RecordComma | Role::ParametersComma | Role::ArrayComma => {
                 if !next.as_ref().is_some_and(|p| {
                     matches!(
@@ -598,8 +648,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     let call = lists.last_mut().ok_or_else(|| part.range.clone())?;
                     if call.vertical {
                         lines.write(b",");
-                        lines.line();
-                        call.start = lines.bytes.len();
+                        lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                     } else {
                         call.commas.push(lines.bytes.len());
                         lines.write(b",");
@@ -616,8 +665,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             Role::Import(_) => {
                 let mut group = Vec::new();
                 while let Role::Import(import) = part.role {
-                    group.push(import);
                     part.role = Role::ProtectedItem;
+                    let comment = if next.as_ref().is_some_and(|p| {
+                        matches!(p.role, Role::Comment(Kind::LineComment(Doc::None))) && part.shares_line(p, source)
+                    }) {
+                        part = next.take().expect("the following part is the import comment");
+                        next = parts.read()?;
+                        Some(part.text.trim_ascii_end())
+                    } else {
+                        None
+                    };
+                    group.push((import, comment));
                     if !next.as_ref().is_some_and(|p| {
                         matches!(p.role, Role::Import(_)) && !blank_line(&source[part.range.end..p.range.start])
                     }) {
@@ -626,10 +684,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     part = next.take().expect("the following part is an import");
                     next = parts.read()?;
                 }
-                group.sort_by(|a, b| a.order(b, options.style_edition));
+                group.sort_by(|(a, _), (b, _)| a.order(b, options.style_edition));
                 lines.line();
-                for import in group {
+                for (import, comment) in group {
                     import.write(&mut lines.bytes, lines.depth);
+                    if let Some(comment) = comment {
+                        lines.bytes.push(b' ');
+                        lines.bytes.extend_from_slice(comment);
+                    }
+                    lines.bytes.push(b'\n');
                 }
                 lines.start = lines.bytes.len();
             }
@@ -644,7 +707,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     part = next.take().expect("closing brace");
                     next = parts.read()?;
                     if next_is_item(next.as_ref()) {
-                        lines.line();
+                        lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                     }
                 } else {
                     bodies.push(body);
@@ -654,13 +717,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             }
             Role::Brace(_) if part.text == b"}" => {
                 let body = bodies.pop();
-                if matches!(body, Some(Body::Fields | Body::Match))
-                    && previous.as_ref().is_some_and(|p| {
-                        !matches!(p.role, Role::Comment | Role::Attribute)
-                            && !matches!(p.text, b"," | b"{")
-                            && (body != Some(Body::Match) || p.text != b"}")
-                    })
-                {
+                if needs_body_comma(body, previous.as_ref()) {
                     lines.write(b",");
                 }
                 lines.line();
@@ -669,6 +726,51 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 let last_variant =
                     bodies.last() == Some(&Body::Fields) && next.as_ref().is_some_and(|p| p.text == b"}");
                 if !last_variant && next_is_item(next.as_ref()) {
+                    lines.end_line(part.has_trailing_comment(next.as_ref(), source));
+                }
+            }
+            Role::Comment(kind) => {
+                let closing_body = next
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.role, Role::Brace(_)) && p.text == b"}");
+                let closing_list = lists.last().filter(|list| {
+                    list.vertical
+                        && next.as_ref().is_some_and(|p| {
+                            matches!(
+                                p.role,
+                                Role::RecordClose | Role::ArrayClose | Role::CallClose | Role::ParametersClose
+                            )
+                        })
+                });
+                if closing_body && needs_body_comma(bodies.last().copied(), previous.as_ref())
+                    || closing_list.is_some_and(|list| !list.record_rest)
+                        && !lines.at_start()
+                        && previous.as_ref().is_some_and(|p| p.text != b",")
+                {
+                    lines.write(b",");
+                }
+                let inline = previous.as_ref().is_some_and(|p| p.shares_line(&part, source))
+                    && !lines.at_start()
+                    && !next.as_ref().is_some_and(|p| matches!(p.role, Role::WhereStart));
+                if !inline {
+                    lines.line();
+                } else if previous.as_ref().is_some_and(|p| !matches!(p.text, b"(" | b"[")) {
+                    lines.space();
+                }
+                lines.write(part.text.trim_ascii_end());
+                if inline
+                    && closing_list.is_none()
+                    && !closing_body
+                    && matches!(kind, Kind::BlockComment(_))
+                    && previous
+                        .as_ref()
+                        .is_some_and(|p| !matches!(p.text, b";" | b"}") && !matches!(p.role, Role::WhereEnd))
+                    && let Some(p) = next.as_ref().filter(|p| part.shares_line(p, source))
+                {
+                    if matches!(p.role, Role::Word | Role::Prefix) {
+                        lines.space();
+                    }
+                } else {
                     lines.line();
                 }
             }
@@ -696,7 +798,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         part = second;
                         next = parts.read()?;
                     }
-                    _ => write_part(&mut lines, &part, previous.as_ref(), next.as_ref(), &bodies)?,
+                    _ => write_part(&mut lines, &part, previous.as_ref(), next.as_ref(), &bodies, source)?,
                 }
             }
         }
@@ -713,6 +815,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     Ok(lines.bytes.finish(source))
 }
 
+fn needs_body_comma(body: Option<Body>, previous: Option<&Part<'_>>) -> bool {
+    matches!(body, Some(Body::Fields | Body::Match))
+        && previous.is_some_and(|p| {
+            !matches!(p.role, Role::Comment(_) | Role::Attribute)
+                && !matches!(p.text, b"," | b"{")
+                && (body != Some(Body::Match) || p.text != b"}")
+        })
+}
+
 fn next_is_item(next: Option<&Part<'_>>) -> bool {
     next.is_some_and(|p| {
         !matches!(p.role, Role::Generic | Role::Infix | Role::Postfix | Role::RecordClose)
@@ -726,6 +837,7 @@ fn write_part(
     previous: Option<&Part<'_>>,
     next: Option<&Part<'_>>,
     bodies: &[Body],
+    source: &[u8],
 ) -> LayoutResult<()> {
     let prior = previous.map_or(&[][..], |p| p.text);
     match part.role {
@@ -736,12 +848,12 @@ fn write_part(
             let bytes = macro_arguments(node);
             lines.write(&bytes);
             if item && next.is_none_or(|p| p.text != b";") {
-                lines.line();
+                lines.end_line(part.has_trailing_comment(next, source));
             }
         }
         Role::ProtectedItem => {
             lines.write(part.text);
-            lines.line();
+            lines.end_line(part.has_trailing_comment(next, source));
         }
         Role::Attribute => {
             if !part.text.starts_with(b"#[")
@@ -755,14 +867,7 @@ fn write_part(
                 return Err(part.range.clone());
             }
             lines.write(part.text);
-            lines.line();
-        }
-        Role::Comment => {
-            if !lines.at_start() {
-                lines.space();
-            }
-            lines.write(part.text.trim_ascii_end());
-            lines.line();
+            lines.end_line(part.has_trailing_comment(next, source));
         }
         Role::RepeatSeparator(_) => return Err(part.range.clone()),
         Role::WhereStart => {
@@ -778,18 +883,18 @@ fn write_part(
             }
         }
         Role::WhereEnd => {
-            if previous.is_none_or(|p| matches!(p.role, Role::WhereStart | Role::Comment)) {
+            if previous.is_none_or(|p| matches!(p.role, Role::WhereStart | Role::Comment(_))) {
                 return Err(part.range.clone());
             }
             if !next.is_some_and(|p| p.text == b";") {
                 lines.write(b",");
-                lines.line();
+                lines.end_line(part.has_trailing_comment(next, source));
             }
             lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
         }
         Role::ArmComma => {
             lines.write(b",");
-            lines.line();
+            lines.end_line(part.has_trailing_comment(next, source));
         }
         Role::OpenPipe => {
             if previous.is_some_and(|p| matches!(p.role, Role::Word)) {
@@ -833,13 +938,13 @@ fn write_part(
         }
         Role::Punct(b';') => {
             lines.write(b";");
-            lines.line();
+            lines.end_line(part.has_trailing_comment(next, source));
         }
         Role::Punct(b',') | Role::ListComma(_) => {
             if !next.is_some_and(|n| matches!(n.text, b")" | b"]" | b">")) {
                 lines.write(b",");
                 if matches!(part.role, Role::Punct(_)) && bodies.last() == Some(&Body::Fields) {
-                    lines.line();
+                    lines.end_line(part.has_trailing_comment(next, source));
                 } else if !next.is_some_and(|n| n.text == b"}") {
                     lines.space();
                 }
@@ -880,16 +985,15 @@ fn write_part(
                 lines.write(b" \"C\"");
             }
         }
-        Role::CallOpen
+        Role::ListOpen(_, _)
+        | Role::Comment(_)
         | Role::CallComma
         | Role::CallClose
-        | Role::RecordOpen(_)
         | Role::RecordComma
         | Role::RecordClose
-        | Role::ParametersOpen(_)
+        | Role::RecordRest
         | Role::ParametersComma
         | Role::ParametersClose
-        | Role::ArrayOpen
         | Role::ArrayComma
         | Role::ArrayClose
         | Role::Brace(_)
