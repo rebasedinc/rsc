@@ -11,3 +11,4 @@ fn containers() {
  for value in self.list.iter() { state.serialize_element(&TypedReflectSerializer::new_internal(value,self.registry,self.processor))?; }
  Ord::cmp(&(self.major,self.minor,self.patch,&self.pre),&(other.major,other.minor,other.patch,&other.pre));
 }
+fn last_call(){cursor.ins().load(self.ty,self.flags,base,i32::try_from(self.offset).unwrap());self.0.initialize(func_ref,caller_vmctx,args,parameter_count,return_value_count);}

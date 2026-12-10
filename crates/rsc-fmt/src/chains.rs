@@ -27,12 +27,12 @@ impl Shape {
                     first_dot = Some(op.range().start);
                     links += 1;
                 }
-                Some(Element::Token(Kind::Punct(b'('), r)) if call.is_none() => {
+                Some(Element::Token(Kind::Punct(b'('), r)) if first_dot.is_none() && call.is_none() => {
                     if children
                         .find(|e| !matches!(e, Element::Token(Kind::Whitespace, _)))
                         .is_some_and(|e| matches!(e, Element::Node(_)))
                     {
-                        call = Some(r.end);
+                        call = Some((head, r.end));
                     }
                 }
                 _ => {}
@@ -41,8 +41,10 @@ impl Shape {
         }
         let dot = first_dot?;
         let span = node.range();
-        // A single method can keep its receiver and put its arguments on the following lines.
-        let end = call.filter(|&open| links == 1 && open > dot).unwrap_or(span.end);
+        // A final call that wraps its arguments leaves only the opening delimiter on the receiver line.
+        let end = call
+            .filter(|(method, _)| links == 1 || multiline_call(*method))
+            .map_or(span.end, |(_, open)| open);
         let (width, receiver) = flat_width(node, dot, end)?;
         Some(Self {
             span,
