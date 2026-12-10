@@ -726,51 +726,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                 }
             }
-            Role::Comment(kind) => {
-                let closing_body = next
-                    .as_ref()
-                    .is_some_and(|p| matches!(p.role, Role::Brace(_)) && p.text == b"}");
-                let closing_list = lists.last().filter(|list| {
-                    list.vertical
-                        && next.as_ref().is_some_and(|p| {
-                            matches!(
-                                p.role,
-                                Role::RecordClose | Role::ArrayClose | Role::CallClose | Role::ParametersClose
-                            )
-                        })
-                });
-                if closing_body && needs_body_comma(bodies.last().copied(), previous.as_ref())
-                    || closing_list.is_some_and(|list| !list.record_rest)
-                        && !lines.at_start()
-                        && previous.as_ref().is_some_and(|p| p.text != b",")
-                {
-                    lines.write(b",");
-                }
-                let inline = previous.as_ref().is_some_and(|p| p.shares_line(&part, source))
-                    && !lines.at_start()
-                    && !next.as_ref().is_some_and(|p| matches!(p.role, Role::WhereStart));
-                if !inline {
-                    lines.line();
-                } else if previous.as_ref().is_some_and(|p| !matches!(p.text, b"(" | b"[")) {
-                    lines.space();
-                }
-                lines.write(part.text.trim_ascii_end());
-                if inline
-                    && closing_list.is_none()
-                    && !closing_body
-                    && matches!(kind, Kind::BlockComment(_))
-                    && previous
-                        .as_ref()
-                        .is_some_and(|p| !matches!(p.text, b";" | b"}") && !matches!(p.role, Role::WhereEnd))
-                    && let Some(p) = next.as_ref().filter(|p| part.shares_line(p, source))
-                {
-                    if matches!(p.role, Role::Word | Role::Prefix) {
-                        lines.space();
-                    }
-                } else {
-                    lines.line();
-                }
-            }
+            Role::Comment(_) => write_comment(
+                &mut lines,
+                &part,
+                previous.as_ref(),
+                next.as_ref(),
+                bodies.last().copied(),
+                lists.last(),
+                source,
+            ),
             _ => {
                 if matches!(part.role, Role::Postfix)
                     && part.text == b"."
@@ -810,6 +774,58 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         lines.bytes.push(b'\n');
     }
     Ok(lines.bytes.finish(source))
+}
+
+fn write_comment(
+    lines: &mut Lines<'_>,
+    part: &Part<'_>,
+    previous: Option<&Part<'_>>,
+    next: Option<&Part<'_>>,
+    body: Option<Body>,
+    list: Option<&List>,
+    source: &[u8],
+) {
+    let closing_body = next.is_some_and(|p| matches!(p.role, Role::Brace(_)) && p.text == b"}");
+    let closing_list = list.filter(|list| {
+        list.vertical
+            && next.is_some_and(|p| {
+                matches!(
+                    p.role,
+                    Role::RecordClose | Role::ArrayClose | Role::CallClose | Role::ParametersClose
+                )
+            })
+    });
+    if closing_body && needs_body_comma(body, previous)
+        || closing_list.is_some_and(|list| !list.record_rest)
+            && !lines.at_start()
+            && previous.is_some_and(|p| p.text != b",")
+    {
+        lines.write(b",");
+    }
+    let inline = previous.is_some_and(|p| p.shares_line(part, source))
+        && !lines.at_start()
+        && !next.is_some_and(|p| matches!(p.role, Role::WhereStart));
+    if !inline {
+        lines.line();
+    } else if previous.is_some_and(|p| !matches!(p.text, b"(" | b"[")) {
+        lines.space();
+    }
+    lines.write(part.text.trim_ascii_end());
+    if inline
+        && closing_list.is_none()
+        && !closing_body
+        && matches!(part.role, Role::Comment(Kind::BlockComment(_)))
+        && previous
+            .as_ref()
+            .is_some_and(|p| !matches!(p.text, b";" | b"}") && !matches!(p.role, Role::WhereEnd))
+        && let Some(p) = next.filter(|p| part.shares_line(p, source))
+    {
+        if matches!(p.role, Role::Word | Role::Prefix) {
+            lines.space();
+        }
+    } else {
+        lines.line();
+    }
 }
 
 fn needs_body_comma(body: Option<Body>, previous: Option<&Part<'_>>) -> bool {
