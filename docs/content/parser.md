@@ -20,6 +20,7 @@ To visit direct children, call `children()`. Each child is a node or a token wit
 ## Work with incomplete input
 
 Read `tree.diagnostics()` before applying an edit. Each diagnostic has a typed reason and a physical byte range.
+After an edit, call `parse` with the updated source. Each call parses the complete buffer.
 The tree retains comments, whitespace, invalid UTF-8, and the rest of an unfinished file.
 A missing token can produce an empty error node. A depth limit produces `ParseError::DepthLimit` and retains the remaining bytes.
 
@@ -30,8 +31,9 @@ A complete Rust build also checks feature permissions, macro expansion, names, a
 ## Tree storage
 
 The tree borrows one source buffer. It stores token starts and grammatical nodes in two flat arrays.
+A token record occupies eight bytes. A node record occupies 16 bytes on the supported 64-bit targets.
 A token ends where the next token starts. Each node records its token range and the end of its subtree.
 A formatter can skip a complete subtree or read its original bytes without copying them.
 
 Source and node indices use 32 bits. An input that exceeds the index space returns a tree with a `SizeLimit` diagnostic.
-The parser bounds native recursion. Deep groups use an explicit stack. The tree can be traversed and dropped without recursive calls.
+The parser bounds native recursion. Deep groups use an explicit stack. You can traverse and drop the tree without recursive calls.

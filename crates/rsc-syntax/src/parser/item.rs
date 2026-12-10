@@ -40,21 +40,18 @@ impl Parser<'_> {
             b"use" => !matches!(self.following(), b"|"),
             b"static" => !matches!(self.following(), b"|" | b"move" | b"use"),
             b"const" => !matches!(self.following(), b"{" | b"|" | b"move" | b"use"),
-            b"reuse" => self
-                .following()
-                .first()
-                .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'<' | b'_')),
-            b"gen" if self.edition >= Edition::E2024 => self.following() == b"fn",
+            b"reuse" => self.reuse_item(),
+            b"gen" if self.edition >= Edition::E2024 => matches!(self.following(), b"fn" | b"unsafe" | b"extern"),
             b"async" if self.edition >= Edition::E2018 => {
                 matches!(self.following(), b"fn" | b"unsafe" | b"extern")
-                    || self.following() == b"gen" && self.after_next() == b"fn"
+                    || self.following() == b"gen" && matches!(self.after_next(), b"fn" | b"unsafe" | b"extern")
             }
             b"unsafe" => !matches!(self.following(), b"{" | b"("),
             b"default" | b"final" => matches!(
                 self.following(),
-                b"impl" | b"fn" | b"type" | b"const" | b"unsafe" | b"async"
+                b"impl" | b"fn" | b"type" | b"const" | b"unsafe" | b"async" | b"extern" | b"reuse" | b"safe" | b"gen"
             ),
-            b"safe" => matches!(self.following(), b"fn" | b"static"),
+            b"safe" => matches!(self.following(), b"fn" | b"extern" | b"static"),
             b"auto" => self.following() == b"trait",
             b"union" => matches!(
                 self.tree
@@ -65,6 +62,22 @@ impl Parser<'_> {
             ),
             b"macro_rules" => self.following() == b"!" && !matches!(self.after_next(), b"{" | b"(" | b"["),
             _ => false,
+        }
+    }
+
+    fn reuse_item(&self) -> bool {
+        let next = self.significant(self.pos + 1);
+        match self.word_at(next) {
+            b"impl" | b"self" | b"Self" | b"super" | b"crate" => true,
+            b"const" | b"unsafe" => self.after_next() == b"impl",
+            b"<" => {
+                let tail = &self.tree.source[self.tree.offset(next)..];
+                !tail.starts_with(b"<=") && !tail.starts_with(b"<<=") && !tail.starts_with(b"<-")
+            }
+            _ => matches!(
+                self.tree.leaves.get(next as usize).map(|l| l.kind),
+                Some(Kind::Ident | Kind::RawIdent)
+            ),
         }
     }
 
@@ -84,6 +97,7 @@ impl Parser<'_> {
             self.bump();
             self.restriction();
         }
+        let qualifiers = self.mark();
         let mut last = 0;
         let mut impl_modifier = false;
         loop {
@@ -128,6 +142,9 @@ impl Parser<'_> {
             impl_modifier |= matches!(self.word(), b"unsafe" | b"default");
             self.bump();
         }
+        if qualifiers.token != self.pos {
+            self.check_item_qualifiers(qualifiers);
+        }
         if self.eat(b"extern") {
             if self.eat(b"crate") {
                 if !self.eat(b"self") {
@@ -158,7 +175,7 @@ impl Parser<'_> {
                     self.item_block(Scope::Module);
                 }
             }
-            b"reuse" => self.delegation(),
+            b"reuse" if self.reuse_item() => self.delegation(),
             b"use" => {
                 self.bump();
                 self.use_tree();
@@ -236,6 +253,47 @@ impl Parser<'_> {
                 self.token_tree();
             }
             _ => self.recover("item declaration"),
+        }
+    }
+
+    /// Checks each prefix against the declaration it modifies. An ABI can precede a function or a foreign block.
+    fn check_item_qualifiers(&mut self, start: Mark) {
+        let mut target = self.word();
+        let foreign = target == b"extern";
+        if foreign {
+            let mut next = self.significant(self.pos + 1);
+            if matches!(
+                self.tree.leaves.get(next as usize).map(|l| l.kind),
+                Some(Kind::Literal(_))
+            ) {
+                next = self.significant(next + 1);
+            }
+            target = self.word_at(next);
+            if !matches!(target, b"{" | b"crate") {
+                return;
+            }
+        }
+        let mut at = start.token;
+        while at < self.pos {
+            let qualifier = self.word_at(at);
+            let allowed = match target {
+                b"impl" => matches!(qualifier, b"default" | b"final" | b"const" | b"unsafe"),
+                b"trait" => matches!(qualifier, b"const" | b"unsafe" | b"auto"),
+                b"type" | b"const" | b"reuse" => matches!(qualifier, b"default" | b"final"),
+                b"static" => matches!(qualifier, b"safe" | b"unsafe"),
+                b"mod" => qualifier == b"unsafe",
+                b"{" if foreign => qualifier == b"unsafe",
+                b"crate" if foreign => false,
+                b"struct" | b"enum" | b"union" | b"use" | b"macro_rules" | b"macro" => false,
+                // A function accepts each prefix. The declaration parser diagnoses a missing item keyword.
+                _ => return,
+            };
+            if !allowed {
+                self.diagnostic_at(at, super::E::Expected("item permitting this qualifier"));
+                self.finish(Mark { token: at, ..start }, N::Error);
+                return;
+            }
+            at = self.significant(at + 1);
         }
     }
 

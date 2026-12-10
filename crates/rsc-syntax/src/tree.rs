@@ -115,6 +115,9 @@ pub(crate) struct Record {
     pub(crate) kind: NodeKind,
 }
 
+// Each token and node in a retained tree pays these storage costs.
+const _: () = assert!(size_of::<Leaf>() <= 8 && size_of::<Record>() <= 16);
+
 /// The source, compact lexical leaves, syntax nodes, and diagnostics for one parse.
 #[derive(Debug)]
 pub struct SyntaxTree<'s> {

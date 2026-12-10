@@ -27,10 +27,13 @@ pub(crate) fn file(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
     let mut damaged = Vec::new();
     for token in lex(source, edition) {
         let start = u32::try_from(token.range.start).expect("source fits in a 32-bit offset");
-        tree.leaves.push(Leaf {
-            start,
-            kind: token.kind,
-        });
+        push_syntax(
+            &mut tree.leaves,
+            Leaf {
+                start,
+                kind: token.kind,
+            },
+        );
         let feature = match token.kind {
             Kind::ForcedKeyword => Some("forced_keywords"),
             Kind::Frontmatter => Some("frontmatter"),
@@ -50,6 +53,7 @@ pub(crate) fn file(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
             });
         }
     }
+    tree.leaves.shrink_to_fit();
     let mut p = Parser {
         tree,
         edition,
@@ -70,10 +74,11 @@ pub(crate) fn file(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
     if p.overflow || p.tree.nodes.len().saturating_add(damaged.len()) >= u32::MAX as usize {
         return oversized(source);
     }
-    p.tree.nodes = preorder(&p.tree.nodes);
+    preorder(&mut p.tree.nodes);
     if !damaged.is_empty() {
-        p.tree.nodes = lexical_error_nodes(&p.tree.nodes, &damaged);
+        lexical_error_nodes(&mut p.tree.nodes, &damaged);
     }
+    p.tree.nodes.shrink_to_fit();
     p.tree.errors.sort_by_key(|d| d.range.start);
     p.tree
 }
@@ -106,60 +111,83 @@ fn oversized(source: &[u8]) -> SyntaxTree<'_> {
     }
 }
 
-/// Reorders each completed subtree once. The work stack never uses the native call stack.
-fn preorder(post: &[Record]) -> Vec<Record> {
-    let mut ordered = Vec::with_capacity(post.len());
-    let mut pending = vec![post.len() - 1];
-    while let Some(id) = pending.pop() {
-        let mut record = post[id];
-        let first = record.edge as usize;
-        record.edge = u32::try_from(ordered.len() + id - first + 1).expect("subtree fits the index space");
-        ordered.push(record);
-        let mut next = id;
-        while next > first {
-            let child = next - 1;
-            pending.push(child);
-            next = post[child].edge as usize;
+/// Limits spare capacity in the two arrays that live as long as the syntax tree.
+fn push_syntax<T>(records: &mut Vec<T>, value: T) {
+    if records.len() == records.capacity() {
+        records.reserve_exact((records.len() / 16).max(16));
+    }
+    records.push(value);
+}
+
+/// Reads parents before their rightmost child. Backward writes touch only records already read.
+fn preorder(nodes: &mut [Record]) {
+    let mut parents: Vec<(Record, u32)> = Vec::new();
+    let mut write = nodes.len();
+    for read in (0..nodes.len()).rev() {
+        let mut node = nodes[read];
+        let end = u32::try_from(write).expect("subtree fits the index space");
+        if node.edge as usize != read {
+            parents.push((node, end));
+            continue;
+        }
+        node.edge = end;
+        write -= 1;
+        nodes[write] = node;
+        while let Some(&(mut parent, end)) = parents.last() {
+            if parent.edge as usize != read {
+                break;
+            }
+            parents.pop();
+            parent.edge = end;
+            write -= 1;
+            nodes[write] = parent;
         }
     }
-    ordered
+    assert!(parents.is_empty() && write == 0);
 }
 
 /// Places damaged tokens under their innermost node, including tokens inside trivia and macro bodies.
-fn lexical_error_nodes(nodes: &[Record], damaged: &[u32]) -> Vec<Record> {
-    let mut out = Vec::with_capacity(nodes.len() + damaged.len());
+fn lexical_error_nodes(nodes: &mut Vec<Record>, damaged: &[u32]) {
+    let count = nodes.len();
+    nodes.reserve_exact(damaged.len());
+    nodes.resize(count + damaged.len(), nodes[0]);
+    nodes.copy_within(..count, damaged.len());
+    let mut written = 0;
     let mut open: Vec<(usize, usize)> = Vec::new();
     let mut tokens = damaged.iter().copied().peekable();
-    let mut emit = |out: &mut Vec<Record>, end: u32, covered: bool| {
+    let mut emit = |out: &mut [Record], written: &mut usize, end: u32, covered: bool| {
         while let Some(token) = tokens.next_if(|&i| i < end) {
             if !covered {
-                let next = u32::try_from(out.len() + 1).expect("combined node count fits");
-                out.push(Record {
+                let next = u32::try_from(*written + 1).expect("combined node count fits");
+                out[*written] = Record {
                     first: token,
                     end: token + 1,
                     edge: next,
                     kind: N::Error,
-                });
+                };
+                *written += 1;
             }
         }
     };
-    for index in 0..=nodes.len() {
+    for index in 0..=count {
         while let Some(&(end, dest)) = open.last() {
             if end != index {
                 break;
             }
-            let node: Record = out[dest];
-            emit(&mut out, node.end, node.kind == N::Error);
-            out[dest].edge = u32::try_from(out.len()).expect("combined node count fits");
+            let node = nodes[dest];
+            emit(nodes, &mut written, node.end, node.kind == N::Error);
+            nodes[dest].edge = u32::try_from(written).expect("combined node count fits");
             open.pop();
         }
-        if let Some(&node) = nodes.get(index) {
-            emit(&mut out, node.first, false);
-            open.push((node.edge as usize, out.len()));
-            out.push(node);
+        if index < count {
+            let node = nodes[index + damaged.len()];
+            emit(nodes, &mut written, node.first, false);
+            open.push((node.edge as usize, written));
+            nodes[written] = node;
+            written += 1;
         }
     }
-    out
+    nodes.truncate(written);
 }
 
 #[derive(Clone, Copy)]
@@ -215,12 +243,15 @@ impl<'s> Parser<'s> {
             .get(mark.node as usize..)
             .and_then(|nodes| nodes.last())
             .map_or(mark.token, |n| n.end);
-        self.tree.nodes.push(Record {
-            first: mark.token,
-            end: self.end.max(last_child),
-            edge: mark.node,
-            kind,
-        });
+        push_syntax(
+            &mut self.tree.nodes,
+            Record {
+                first: mark.token,
+                end: self.end.max(last_child),
+                edge: mark.node,
+                kind,
+            },
+        );
     }
     fn current(&self) -> Option<Kind> {
         self.tree.leaves.get(self.pos as usize).map(|l| l.kind)
@@ -245,24 +276,13 @@ impl<'s> Parser<'s> {
     fn skip_trivia(&mut self) {
         self.pos = self.significant(self.pos);
     }
-    fn spelling(&self, i: u32) -> &'s [u8] {
-        if i >= self.len() {
-            return &[];
-        }
-        &self.tree.source[self.tree.offset(i)..self.tree.offset(i + 1)]
-    }
     fn word_at(&self, i: u32) -> &'s [u8] {
-        let text = self.spelling(i);
-        if self
-            .tree
-            .leaves
-            .get(i as usize)
-            .is_some_and(|l| l.kind == Kind::ForcedKeyword)
-        {
-            &text[2..]
-        } else {
-            text
-        }
+        let [leaf, rest @ ..] = self.tree.leaves.get(i as usize..).unwrap_or_default() else {
+            return &[];
+        };
+        let start = leaf.start as usize + if leaf.kind == Kind::ForcedKeyword { 2 } else { 0 };
+        let end = rest.first().map_or(self.tree.source.len(), |next| next.start as usize);
+        &self.tree.source[start..end]
     }
     fn word(&self) -> &'s [u8] {
         self.word_at(self.pos)
@@ -274,21 +294,29 @@ impl<'s> Parser<'s> {
     fn following(&self) -> &'s [u8] {
         self.word_at(self.significant(self.pos.saturating_add(1)))
     }
+    fn matched_tokens(&self, spelling: &[u8]) -> u32 {
+        match self.current() {
+            Some(Kind::Punct(first)) => {
+                let Some((&head, tail)) = spelling.split_first() else {
+                    return 0;
+                };
+                if first != head {
+                    return 0;
+                }
+                let following = &self.tree.leaves[self.pos as usize + 1..];
+                if following.len() < tail.len()
+                    || !following.iter().zip(tail).all(|(leaf, &b)| leaf.kind == Kind::Punct(b))
+                {
+                    return 0;
+                }
+                u32::try_from(spelling.len()).expect("grammar punctuation fits")
+            }
+            Some(_) => u32::from(self.word() == spelling),
+            None => 0,
+        }
+    }
     fn at(&self, spelling: &[u8]) -> bool {
-        if self.word() == spelling {
-            return true;
-        }
-        if spelling.len() < 2 || !matches!(self.current(), Some(Kind::Punct(_))) {
-            return false;
-        }
-        let start = self.tree.offset(self.pos);
-        self.tree.source[start..].starts_with(spelling)
-            && spelling.iter().enumerate().all(|(n, &b)| {
-                self.tree
-                    .leaves
-                    .get(self.pos as usize + n)
-                    .is_some_and(|l| l.kind == Kind::Punct(b))
-            })
+        self.matched_tokens(spelling) != 0
     }
     fn bump(&mut self) {
         if !self.eof() {
@@ -297,14 +325,10 @@ impl<'s> Parser<'s> {
         }
     }
     fn eat(&mut self, word: &[u8]) -> bool {
-        if !self.at(word) {
+        let count = self.matched_tokens(word);
+        if count == 0 {
             return false;
         }
-        let count = if self.word() == word {
-            1
-        } else {
-            u32::try_from(word.len()).expect("grammar punctuation fits")
-        };
         self.end = self.pos + count;
         self.pos = self.significant(self.end);
         true
@@ -318,11 +342,14 @@ impl<'s> Parser<'s> {
         }
     }
     fn diagnostic(&mut self, reason: E) {
+        self.diagnostic_at(self.pos, reason);
+    }
+    fn diagnostic_at(&mut self, token: u32, reason: E) {
         if self.halted {
             return;
         }
-        let start = self.tree.offset(self.pos);
-        let end = self.tree.offset((self.pos + 1).min(self.len()));
+        let start = self.tree.offset(token);
+        let end = self.tree.offset(token.saturating_add(1));
         self.tree.errors.push(ParseDiagnostic {
             range: start..end,
             reason,

@@ -1,6 +1,68 @@
 //! Lossless grammar and typed views through the public parser.
 
-use rsc_syntax::{Edition, Element, NodeKind, ParseError, parse};
+use rsc_syntax::{Edition, Element, NodeKind, ParseDiagnostic, ParseError, parse};
+
+/// A workspace rule sees casts on a variable named `reuse` and still recognizes a Unicode delegation target.
+#[test]
+fn contextual_delegation() {
+    let source = "fn f(reuse: u8) { reuse as u16; reuse <= 3; reuse 日本::run; }".as_bytes();
+    for edition in [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024] {
+        let tree = parse(source, edition);
+        assert_eq!(
+            tree.diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::RequiresFeature("fn_delegation"),
+                range: 44..49,
+            }]
+        );
+        assert_eq!(
+            tree.root().operators().map(|n| n.text()).collect::<Vec<_>>(),
+            [b"as".as_slice(), b"<="]
+        );
+    }
+}
+
+/// An editor marks the illegal qualifier on a struct and retains the next legal unsafe function.
+#[test]
+fn qualifier_belongs_to_its_item() {
+    let source = b"unsafe struct S; unsafe fn next() {}";
+    let tree = parse(source, Edition::E2024);
+    assert_eq!(
+        tree.diagnostics(),
+        [ParseDiagnostic {
+            reason: ParseError::Expected("item permitting this qualifier"),
+            range: 0..6,
+        }]
+    );
+    let items: Vec<_> = tree
+        .root()
+        .descendants()
+        .filter(|n| n.kind() == NodeKind::Item)
+        .map(|n| n.text())
+        .collect();
+    assert_eq!(items, [b"unsafe struct S;".as_slice(), b"unsafe fn next() {}"]);
+    let reordered = parse(b"unsafe pub fn f() {}", Edition::E2024);
+    assert_eq!(reordered.diagnostics()[0].range, 7..10);
+}
+
+/// A delegated method with `final` reports both feature gates at their physical tokens.
+#[test]
+fn qualified_delegation() {
+    let tree = parse(b"impl T for U { final reuse worker::run; }", Edition::E2024);
+    assert_eq!(
+        tree.diagnostics(),
+        [
+            ParseDiagnostic {
+                reason: ParseError::RequiresFeature("final_associated_functions"),
+                range: 15..20,
+            },
+            ParseDiagnostic {
+                reason: ParseError::RequiresFeature("fn_delegation"),
+                range: 21..26,
+            },
+        ]
+    );
+}
 
 /// Precedence and condition spans give formatter edits the exact operands, literals, and operators they own.
 #[test]
