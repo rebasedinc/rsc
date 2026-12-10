@@ -244,3 +244,13 @@ fn attributes_keep_the_macro_visible_item() {
         }
     }
 }
+
+/// A chain shares the available line with its receiver. A multiline argument can also move its enclosing call.
+#[test]
+fn nested_calls_and_method_chains() {
+    let source = include_bytes!("fixtures/chain-width/source.rs");
+    let expected = include_bytes!("fixtures/chain-width/default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+}

@@ -6,6 +6,7 @@ use rsc_syntax::{Children, Doc, Edition, Element, Kind, NodeKind, SyntaxNode, Sy
 
 use crate::Options;
 use crate::attributes::{Skip, skip};
+use crate::chains;
 use crate::imports::Import;
 use crate::output::Output;
 use crate::{macro_input, observable};
@@ -45,7 +46,7 @@ enum Role<'s> {
     ArmComma,
     Prefix,
     Infix,
-    Postfix,
+    Postfix(usize),
     Range,
     Generic,
     Brace(Body),
@@ -98,6 +99,7 @@ struct Parts<'s> {
     source: &'s [u8],
     edition: Edition,
     observed: Option<SyntaxNode<'s>>,
+    chain: Option<chains::Shape>,
     stack: Vec<Frame<'s>>,
 }
 
@@ -121,10 +123,16 @@ impl<'s> Parts<'s> {
 
     /// Each visit consumes a child or closes its owner. The stack holds only active ancestors.
     fn read(&mut self) -> LayoutResult<Option<Part<'s>>> {
+        self.chain = None;
         while let Some(frame) = self.stack.last_mut() {
             let parent = frame.node.kind();
             match frame.children.next() {
                 Some(Element::Node(node)) => {
+                    if node.kind() == NodeKind::Postfix
+                        && (parent != NodeKind::Postfix || node.range().start != frame.node.range().start)
+                    {
+                        self.chain = chains::Shape::read(node);
+                    }
                     let mut body = Body::Block;
                     let role = match node.kind() {
                         NodeKind::Statement if node.text() == b";" => continue,
@@ -146,7 +154,7 @@ impl<'s> Parts<'s> {
                         NodeKind::Operator => Some(match parent {
                             NodeKind::Prefix => Role::Prefix,
                             NodeKind::Range => Role::Range,
-                            NodeKind::Postfix => Role::Postfix,
+                            NodeKind::Postfix => Role::Postfix(frame.node.range().start),
                             _ => Role::Infix,
                         }),
                         _ => None,
@@ -445,6 +453,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
         source,
         edition: tree.edition(),
         observed,
+        chain: None,
         stack: vec![Frame::new(root, Body::Block, false)],
     };
     render(source, &mut parts, options)
@@ -556,7 +565,20 @@ impl ListKind {
 
 fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
     let mut line_comment = false;
+    let mut nested_call = false;
+    let mut nested_chain = false;
+    let mut arguments = 0;
     for child in node.children() {
+        if let Element::Node(value) = child
+            && kind == ListKind::Arguments
+            && value.range().start >= start
+        {
+            arguments += 1;
+            if value.kind() == NodeKind::Postfix && value.text().len() > 30 {
+                nested_chain |= chains::Shape::read(value).is_some_and(|shape| shape.wraps(0));
+                nested_call |= chains::multiline_call(value);
+            }
+        }
         if let Element::Token(token, range) = child
             && range.start >= start
         {
@@ -568,7 +590,13 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
             }
         }
     }
-    Role::ListOpen(kind, line_comment)
+    Role::ListOpen(kind, line_comment || nested_chain || nested_call && arguments > 1)
+}
+
+struct BrokenChain {
+    span: Range<usize>,
+    keep_first: bool,
+    indented: bool,
 }
 
 struct List {
@@ -666,11 +694,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut lines = Lines::new(source);
     let mut bodies = Vec::new();
     let mut lists: Vec<List> = Vec::new();
+    let mut chains: Vec<BrokenChain> = Vec::new();
     let mut previous: Option<Part<'_>> = None;
     let mut scope: Option<MacroScope<'_>> = None;
     let mut current = parts.read()?;
     while let Some(mut part) = current {
         let observed = parts.observed;
+        let chain = parts.chain.take();
         let mut next = parts.read()?;
         let gap = previous
             .as_ref()
@@ -689,6 +719,23 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 output: lines.bytes.len(),
                 line_start: lines.start,
             });
+        }
+        if let Some(chain) = chain {
+            // A horizontal list can still split at its own commas and reset the receiver column.
+            let column = if lists.last().is_some_and(|list| !list.vertical) {
+                0
+            } else if lines.at_start() {
+                lines.depth * 4
+            } else {
+                lines.bytes.len() - lines.start
+            };
+            if chain.wraps(column) {
+                chains.push(BrokenChain {
+                    span: chain.span,
+                    keep_first: lines.at_start() && chain.receiver <= 4,
+                    indented: false,
+                });
+            }
         }
         match part.role {
             Role::RepeatSeparator(array) => {
@@ -859,11 +906,23 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
             }
             _ => {
-                if matches!(part.role, Role::Postfix)
+                if let Role::Postfix(receiver) = part.role
                     && part.text == b"."
-                    && let Some(call) = lists.last_mut()
                 {
-                    call.chain.get_or_insert(lines.bytes.len());
+                    if let Some(call) = lists.last_mut() {
+                        call.chain.get_or_insert(lines.bytes.len());
+                    }
+                    if let Some(chain) = chains.last_mut().filter(|c| c.span.start == receiver) {
+                        if chain.keep_first {
+                            chain.keep_first = false;
+                        } else {
+                            lines.line();
+                            if !chain.indented {
+                                lines.depth += 1;
+                                chain.indented = true;
+                            }
+                        }
+                    }
                 }
                 let pair = next
                     .as_ref()
@@ -884,6 +943,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     }
                     _ => write_part(&mut lines, &part, previous.as_ref(), next.as_ref(), &bodies, source)?,
                 }
+            }
+        }
+        while chains
+            .last()
+            .is_some_and(|c| next.as_ref().is_none_or(|n| n.range.start >= c.span.end))
+        {
+            if chains.pop().is_some_and(|c| c.indented) {
+                lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
             }
         }
         if scope
@@ -1010,8 +1077,10 @@ fn needs_body_comma(body: Option<Body>, previous: Option<&Part<'_>>) -> bool {
 
 fn next_is_item(next: Option<&Part<'_>>) -> bool {
     next.is_some_and(|p| {
-        !matches!(p.role, Role::Generic | Role::Infix | Role::Postfix | Role::RecordClose)
-            && !matches!(p.text, b";" | b"," | b"." | b"?" | b")" | b"]" | b"else")
+        !matches!(
+            p.role,
+            Role::Generic | Role::Infix | Role::Postfix(_) | Role::RecordClose
+        ) && !matches!(p.text, b";" | b"," | b"." | b"?" | b")" | b"]" | b"else")
     })
 }
 
@@ -1087,7 +1156,7 @@ fn write_part(
             lines.write(b"|");
             lines.space();
         }
-        Role::Generic | Role::Postfix => {
+        Role::Generic | Role::Postfix(_) => {
             if part.text == b"."
                 && previous
                     .is_some_and(|p| p.range.end < part.range.start && p.text.last().is_some_and(u8::is_ascii_digit))
