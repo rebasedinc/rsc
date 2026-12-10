@@ -1,12 +1,14 @@
 //! The pinned compiler checks the token tree that a macro actually observes.
 
 use std::{
-    env, fs, io,
+    env, fs,
     path::Path,
-    process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    process::Command,
+    time::{SystemTime, UNIX_EPOCH},
 };
+
+#[path = "support/rustc.rs"]
+mod support;
 
 /// A formatter must preserve macro arguments for guarded hashes and the pinned emoji lifetime prefix.
 #[test]
@@ -35,33 +37,20 @@ fn witnesses(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let file = dir.join("witness.rs");
         fs::write(&file, source)?;
         let log = dir.join("stderr");
-        let mut child = Command::new("rustc")
-            .args([
-                "--emit=metadata",
-                "--crate-type=lib",
-                "--color=never",
-                "--edition",
-                edition,
-                "--out-dir",
-            ])
-            .arg(dir)
-            .arg(file)
-            .stdout(Stdio::null())
-            .stderr(fs::File::create(&log)?)
-            .spawn()?;
-        let start = Instant::now();
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            if start.elapsed() >= Duration::from_secs(30) {
-                child.kill()?;
-                child.wait()?;
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "macro witness exceeded 30 seconds").into());
-            }
-            thread::sleep(Duration::from_millis(10));
-        };
-        let stderr = fs::read_to_string(log)?;
+        let (status, stderr) = support::run(
+            Command::new("rustc")
+                .args([
+                    "--emit=metadata",
+                    "--crate-type=lib",
+                    "--color=never",
+                    "--edition",
+                    edition,
+                    "--out-dir",
+                ])
+                .arg(dir)
+                .arg(file),
+            &log,
+        )?;
         if status.success() != diagnostic.is_none() || diagnostic.is_some_and(|text| !stderr.contains(text)) {
             return Err(format!("edition {edition}, {source:?}, {status}: {stderr}").into());
         }
