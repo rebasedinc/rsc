@@ -143,26 +143,28 @@ impl<'a> Cursor<'a> {
 
     /// Consumes identifier continuation characters. The caller checks the first character.
     pub(super) fn name(&mut self) {
-        while let Some(b) = self.byte() {
-            if b.is_ascii_alphanumeric() || b == b'_' {
-                self.at += 1;
+        let mut rest = self.rest();
+        while let Some((&b, tail)) = rest.split_first() {
+            if ASCII_NAME[b as usize] {
+                rest = tail;
             } else if !b.is_ascii()
-                && let (Some(c), width) = unit(self.rest())
+                && let (Some(c), width) = unit(rest)
                 && properties(c) & 2 != 0
             {
-                self.at += width;
+                rest = &rest[width..];
             } else {
                 break;
             }
         }
+        self.at = self.bytes.len() - rest.len();
     }
 
     pub(super) fn name_with_emoji(&mut self) {
         self.name();
-        while let (Some(c), width) = unit(self.rest()) {
-            if !emoji(c) {
-                break;
-            }
+        while self.byte().is_some_and(|b| !b.is_ascii())
+            && let (Some(c), width) = unit(self.rest())
+            && emoji(c)
+        {
             self.fail(Error::InvalidIdentifier);
             self.at += width;
             self.name();
@@ -381,6 +383,17 @@ pub(super) fn unit(bytes: &[u8]) -> (Option<char>, usize) {
 fn ascii_space(b: u8) -> bool {
     matches!(b, 9..=13 | 32)
 }
+
+/// ASCII bytes that can continue an identifier.
+const ASCII_NAME: [bool; 256] = {
+    let mut names = [false; 256];
+    let mut b = 0u8;
+    while b < 128 {
+        names[b as usize] = b.is_ascii_alphanumeric() || b == b'_';
+        b += 1;
+    }
+    names
+};
 
 fn space(c: char) -> bool {
     matches!(

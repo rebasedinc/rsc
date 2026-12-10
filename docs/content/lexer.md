@@ -15,6 +15,7 @@ let space = tokens.next().expect("the source ends with CRLF");
 assert_eq!(&source[space.range], b"\r\n");
 ```
 
+The iterator borrows the source and allocates no heap memory. Collect tokens only when you need to retain them.
 Every byte belongs to one token. Slice the original input with `token.range` to recover its spelling.
 Keep whitespace, comments, script lines, and the byte-order mark when an edit must preserve the source.
 
