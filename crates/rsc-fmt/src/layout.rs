@@ -6,6 +6,7 @@ use rsc_syntax::{Children, Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
 
 use crate::Options;
 use crate::imports::Import;
+use crate::output::Output;
 
 type LayoutResult<T> = Result<T, Range<usize>>;
 
@@ -384,16 +385,16 @@ fn item_skip(bytes: &[u8]) -> bool {
             .eq(b"#[rustfmt::skip]".iter().copied())
 }
 
-struct Lines {
-    bytes: Vec<u8>,
+struct Lines<'s> {
+    bytes: Output<'s>,
     start: usize,
     depth: usize,
 }
 
-impl Lines {
-    fn new() -> Self {
+impl<'s> Lines<'s> {
+    fn new(source: &'s [u8]) -> Self {
         Self {
-            bytes: Vec::new(),
+            bytes: Output::new(source),
             start: 0,
             depth: 0,
         }
@@ -418,7 +419,7 @@ impl Lines {
 
     fn write(&mut self, text: &[u8]) {
         if self.at_start() {
-            self.bytes.resize(self.bytes.len() + self.depth * 4, b' ');
+            self.bytes.spaces(self.depth * 4);
         }
         self.bytes.extend_from_slice(text);
         if let Some(last) = text.iter().rposition(|&b| b == b'\n') {
@@ -450,7 +451,7 @@ struct List {
 
 impl List {
     /// Compare the emitted width with the width available after punctuation and indentation.
-    fn close(self, lines: &mut Lines, next: Option<&Part<'_>>) {
+    fn close(self, lines: &mut Lines<'_>, next: Option<&Part<'_>>) {
         let end = lines.bytes.len();
         if self.kind == ListKind::Repeat {
             lines.write(b"]");
@@ -534,7 +535,7 @@ impl List {
 }
 
 fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> LayoutResult<Cow<'s, [u8]>> {
-    let mut lines = Lines::new();
+    let mut lines = Lines::new(source);
     let mut bodies = Vec::new();
     let mut lists: Vec<List> = Vec::new();
     let mut previous: Option<Part<'_>> = None;
@@ -709,11 +710,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     if lines.bytes.is_empty() {
         lines.bytes.push(b'\n');
     }
-    Ok(if lines.bytes == source {
-        Cow::Borrowed(source)
-    } else {
-        Cow::Owned(lines.bytes)
-    })
+    Ok(lines.bytes.finish(source))
 }
 
 fn next_is_item(next: Option<&Part<'_>>) -> bool {
@@ -724,7 +721,7 @@ fn next_is_item(next: Option<&Part<'_>>) -> bool {
 }
 
 fn write_part(
-    lines: &mut Lines,
+    lines: &mut Lines<'_>,
     part: &Part<'_>,
     previous: Option<&Part<'_>>,
     next: Option<&Part<'_>>,
@@ -912,17 +909,14 @@ fn macro_arguments(node: SyntaxNode<'_>) -> Cow<'_, [u8]> {
     };
     let close = if open == b'(' { b')' } else { b']' };
     let offset = node.range().start;
-    let mut out = vec![open];
+    let mut out = Output::new(text);
+    out.push(open);
     let mut expect_value = true;
     for token in tokens {
         match token {
             Element::Token(Kind::Punct(b), _) if b == close => {
                 out.push(close);
-                return if out == text {
-                    Cow::Borrowed(text)
-                } else {
-                    Cow::Owned(out)
-                };
+                return out.finish(text);
             }
             Element::Token(Kind::Punct(b','), _) if !expect_value => {
                 out.push(b',');

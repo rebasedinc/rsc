@@ -5,6 +5,7 @@ use core::{cmp::Ordering, ops::Range, str};
 use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode};
 
 use crate::StyleEdition;
+use crate::output::Output;
 
 pub(super) struct Import<'s> {
     visibility: &'s [u8],
@@ -60,8 +61,8 @@ impl<'s> Import<'s> {
         self.path.order(&other.path, style)
     }
 
-    pub(super) fn write(&self, out: &mut Vec<u8>, depth: usize) {
-        out.resize(out.len() + depth * 4, b' ');
+    pub(super) fn write(&self, out: &mut Output<'_>, depth: usize) {
+        out.spaces(depth * 4);
         if !self.visibility.is_empty() {
             out.extend_from_slice(self.visibility);
             out.push(b' ');
@@ -166,7 +167,7 @@ impl<'s> Path<'s> {
         }
     }
 
-    fn write(&self, out: &mut Vec<u8>, depth: usize) {
+    fn write(&self, out: &mut Output<'_>, depth: usize) {
         if self.absolute {
             out.extend_from_slice(b"::");
         }
@@ -199,11 +200,11 @@ impl<'s> Path<'s> {
             if !linear || column + width() + 2 > 100 {
                 out.push(b'\n');
                 for p in group {
-                    out.resize(out.len() + (depth + 1) * 4, b' ');
+                    out.spaces((depth + 1) * 4);
                     p.write(out, depth + 1);
                     out.extend_from_slice(b",\n");
                 }
-                out.resize(out.len() + depth * 4, b' ');
+                out.spaces(depth * 4);
             } else {
                 for (i, p) in group.iter().enumerate() {
                     if i > 0 {
