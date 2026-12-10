@@ -50,7 +50,7 @@ enum Role<'s> {
     Attribute,
     Macro(SyntaxNode<'s>, bool),
     ProtectedItem,
-    Import(Import<'s>),
+    Import(SyntaxNode<'s>),
     Comment(Kind),
 }
 
@@ -94,7 +94,6 @@ impl<'s> Frame<'s> {
 
 struct Parts<'s> {
     source: &'s [u8],
-    style: crate::StyleEdition,
     stack: Vec<Frame<'s>>,
 }
 
@@ -105,20 +104,14 @@ impl<'s> Parts<'s> {
             let parent = frame.node.kind();
             match frame.children.next() {
                 Some(Element::Node(node)) => {
+                    let mut body = Body::Block;
                     let role = match node.kind() {
                         NodeKind::Statement if node.text() == b";" => continue,
-                        NodeKind::Item
-                            if node.children().any(|c| {
-                                matches!(c, Element::Node(n)
-                            if n.kind() == NodeKind::Attribute && item_skip(n.text()))
-                            }) =>
-                        {
-                            Some(Role::ProtectedItem)
+                        NodeKind::Item => {
+                            let (item_body, role) = item_layout(node, self.source);
+                            body = item_body;
+                            role
                         }
-                        NodeKind::Item if let Some(import) = Import::read(node, self.source, self.style) => {
-                            Some(Role::Import(import?))
-                        }
-                        NodeKind::Item if item_head(node, self.source) == b"macro_rules" => Some(Role::ProtectedItem),
                         NodeKind::Attribute => Some(Role::Attribute),
                         NodeKind::TokenTree => Some(Role::Macro(node, parent == NodeKind::Item)),
                         NodeKind::Operator => Some(match parent {
@@ -136,39 +129,23 @@ impl<'s> Parts<'s> {
                             range: node.range(),
                         }));
                     }
-                    let body = if node.kind() == NodeKind::Item {
-                        match item_head(node, self.source) {
-                            b"struct" | b"enum" | b"union" => Body::Fields,
-                            _ if node.children().any(|c| {
-                                matches!(c, Element::Token(Kind::Keyword, span)
-                                if &self.source[span.clone()] == b"fn")
-                            }) =>
-                            {
-                                Body::Function
-                            }
-                            _ => Body::Block,
-                        }
-                    } else if matches!(node.kind(), NodeKind::Pattern | NodeKind::Aggregate)
-                        && node.text().starts_with(b"[")
-                    {
-                        Body::Array
+                    if matches!(node.kind(), NodeKind::Pattern | NodeKind::Aggregate) && node.text().starts_with(b"[") {
+                        body = Body::Array;
                     } else if matches!(node.kind(), NodeKind::Pattern | NodeKind::Aggregate)
                         && node
                             .children()
                             .any(|e| matches!(e, Element::Token(Kind::Punct(b'{'), _)))
                     {
-                        Body::Record
+                        body = Body::Record;
                     } else if node.kind() == NodeKind::Field
                         && node
                             .children()
                             .any(|e| matches!(e, Element::Token(Kind::Punct(b'{'), _)))
                     {
-                        Body::Fields
+                        body = Body::Fields;
                     } else if node.kind() == NodeKind::Expression && item_head(node, self.source) == b"match" {
-                        Body::Match
-                    } else {
-                        Body::Block
-                    };
+                        body = Body::Match;
+                    }
                     let wrapped = parent == NodeKind::Postfix
                         && node.range().start == frame.node.range().start
                         && match node.kind() {
@@ -373,6 +350,41 @@ fn item_head<'s>(node: SyntaxNode<'s>, source: &'s [u8]) -> &'s [u8] {
         .unwrap_or_default()
 }
 
+fn item_layout<'s>(node: SyntaxNode<'s>, source: &'s [u8]) -> (Body, Option<Role<'s>>) {
+    let mut head = None;
+    let mut import = true;
+    let mut function = false;
+    for child in node.children() {
+        match child {
+            Element::Node(n) if n.kind() == NodeKind::Attribute && item_skip(n.text()) => {
+                return (Body::Block, Some(Role::ProtectedItem));
+            }
+            Element::Node(n) if n.kind() == NodeKind::Visibility => {}
+            Element::Token(Kind::Whitespace, _) => {}
+            Element::Token(Kind::Ident | Kind::Keyword, range) => {
+                let word = &source[range];
+                if head.is_none() {
+                    if import && word == b"use" {
+                        return (Body::Block, Some(Role::Import(node)));
+                    }
+                    if word == b"macro_rules" {
+                        return (Body::Block, Some(Role::ProtectedItem));
+                    }
+                    head = Some(word);
+                }
+                function |= word == b"fn";
+            }
+            _ => import = false,
+        }
+    }
+    let body = match head {
+        Some(b"struct" | b"enum" | b"union") => Body::Fields,
+        _ if function => Body::Function,
+        _ => Body::Block,
+    };
+    (body, None)
+}
+
 pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResult<Cow<'s, [u8]>> {
     let source = tree.source();
     let root = tree.root();
@@ -384,7 +396,6 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
     }
     let mut parts = Parts {
         source,
-        style: options.style_edition,
         stack: vec![Frame::new(root, Body::Block, false)],
     };
     render(source, &mut parts, options)
@@ -664,7 +675,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             }
             Role::Import(_) => {
                 let mut group = Vec::new();
-                while let Role::Import(import) = part.role {
+                while let Role::Import(node) = part.role {
+                    let import = Import::read(node, source, options.style_edition)?;
                     part.role = Role::ProtectedItem;
                     let comment = if next.as_ref().is_some_and(|p| {
                         matches!(p.role, Role::Comment(Kind::LineComment(Doc::None))) && part.shares_line(p, source)

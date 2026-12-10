@@ -20,19 +20,15 @@ struct Path<'s> {
 }
 
 impl<'s> Import<'s> {
-    pub(super) fn read(
-        node: SyntaxNode<'s>,
-        source: &'s [u8],
-        style: StyleEdition,
-    ) -> Option<Result<Self, Range<usize>>> {
+    pub(super) fn read(node: SyntaxNode<'s>, source: &'s [u8], style: StyleEdition) -> Result<Self, Range<usize>> {
         let mut children = node.children();
         let mut visibility = &[][..];
         loop {
-            match children.next()? {
-                Element::Node(n) if n.kind() == NodeKind::Visibility => visibility = n.text(),
-                Element::Token(Kind::Whitespace, _) => {}
-                Element::Token(Kind::Keyword, span) if &source[span.clone()] == b"use" => break,
-                _ => return None,
+            match children.next() {
+                Some(Element::Node(n)) if n.kind() == NodeKind::Visibility => visibility = n.text(),
+                Some(Element::Token(Kind::Whitespace, _)) => {}
+                Some(Element::Token(Kind::Keyword, span)) if &source[span.clone()] == b"use" => break,
+                _ => return Err(node.range()),
             }
         }
         let mut tokens = Vec::new();
@@ -41,20 +37,19 @@ impl<'s> Import<'s> {
                 Element::Token(Kind::Whitespace, _) => {}
                 Element::Token(Kind::Ident | Kind::Keyword | Kind::RawIdent | Kind::Punct(_), span) => {
                     let Ok(text) = str::from_utf8(&source[span.clone()]) else {
-                        return Some(Err(span));
+                        return Err(span);
                     };
                     tokens.push(text);
                 }
-                Element::Token(_, span) => return Some(Err(span)),
-                Element::Node(n) => return Some(Err(n.range())),
+                Element::Token(_, span) => return Err(span),
+                Element::Node(n) => return Err(n.range()),
             }
         }
         let mut remaining = tokens.as_slice();
-        let result = Path::read(&mut remaining, style, 0)
+        Path::read(&mut remaining, style, 0)
             .filter(|_| remaining == [";"])
             .map(|path| Self { visibility, path })
-            .ok_or_else(|| node.range());
-        Some(result)
+            .ok_or_else(|| node.range())
     }
 
     pub(super) fn order(&self, other: &Self, style: StyleEdition) -> Ordering {

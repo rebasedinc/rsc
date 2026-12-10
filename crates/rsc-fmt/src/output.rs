@@ -13,24 +13,38 @@ impl<'s> Output<'s> {
         Self::Source(source, 0)
     }
 
+    #[inline]
     pub(super) fn extend_from_slice(&mut self, bytes: &[u8]) {
         match self {
             Self::Source(source, end) => {
-                if source[*end..].starts_with(bytes) {
+                let remaining = &source[*end..];
+                if remaining.len() >= bytes.len()
+                    && (remaining.as_ptr() == bytes.as_ptr() || remaining[..bytes.len()] == *bytes)
+                {
                     *end += bytes.len();
                 } else {
-                    let mut out = Vec::with_capacity((*end + bytes.len()).next_power_of_two());
-                    out.extend_from_slice(&source[..*end]);
-                    out.extend_from_slice(bytes);
-                    *self = Self::Edited(out);
+                    *self = Self::edit(&source[..*end], bytes);
                 }
             }
             Self::Edited(out) => out.extend_from_slice(bytes),
         }
     }
 
+    #[cold]
+    fn edit(prefix: &[u8], bytes: &[u8]) -> Self {
+        let mut out = Vec::with_capacity((prefix.len() + bytes.len()).next_power_of_two());
+        out.extend_from_slice(prefix);
+        out.extend_from_slice(bytes);
+        Self::Edited(out)
+    }
+
+    #[inline]
     pub(super) fn push(&mut self, byte: u8) {
-        self.extend_from_slice(core::slice::from_ref(&byte));
+        match self {
+            Self::Source(source, end) if source.get(*end) == Some(&byte) => *end += 1,
+            Self::Source(source, end) => *self = Self::edit(&source[..*end], &[byte]),
+            Self::Edited(out) => out.push(byte),
+        }
     }
 
     pub(super) fn spaces(&mut self, mut count: usize) {
