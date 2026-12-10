@@ -215,3 +215,14 @@ fn final_comment_uses_the_grammar_of_its_list() {
         check(source, expected, Edition::E2024, style);
     }
 }
+
+/// The last field or argument owns its trailing comment lines. Its comma precedes the first comment.
+#[test]
+fn trailing_comment_groups_follow_their_element() {
+    let source =
+        b"struct S{a:bool // first\n // more\n}\nfn f(){call(a, // middle\n // next\n b // last\n // more\n);}";
+    let expected = b"struct S {\n    a: bool, // first\n             // more\n}\nfn f() {\n    call(\n        a, // middle\n        // next\n        b, // last\n          // more\n    );\n}\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+}

@@ -99,6 +99,23 @@ struct Parts<'s> {
 }
 
 impl<'s> Parts<'s> {
+    fn group_comments(&mut self, part: &mut Part<'s>, next: &mut Option<Part<'s>>) -> LayoutResult<()> {
+        if matches!(part.role, Role::Comment(Kind::LineComment(Doc::None))) {
+            while let Some(comment) = next
+                .as_ref()
+                .filter(|n| matches!(n.role, Role::Comment(Kind::LineComment(Doc::None))))
+            {
+                let gap = &self.source[part.range.end..comment.range.start];
+                if !gap.iter().all(u8::is_ascii_whitespace) || blank_line(gap) {
+                    break;
+                }
+                part.range.end = comment.range.end;
+                *next = self.read()?;
+            }
+        }
+        Ok(())
+    }
+
     /// Each visit consumes a child or closes its owner. The stack holds only active ancestors.
     fn read(&mut self) -> LayoutResult<Option<Part<'s>>> {
         while let Some(frame) = self.stack.last_mut() {
@@ -499,6 +516,7 @@ struct List {
     start: usize,
     commas: Vec<usize>,
     chain: Option<usize>,
+    comment_column: Option<usize>,
 }
 
 impl List {
@@ -618,6 +636,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     start: lines.bytes.len(),
                     commas: Vec::new(),
                     chain: None,
+                    comment_column: None,
                 });
                 if vertical {
                     lines.depth += 1;
@@ -644,7 +663,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     let call = lists.last_mut().ok_or_else(|| part.range.clone())?;
                     if call.vertical {
                         lines.write(b",");
-                        lines.end_line(part.has_trailing_comment(next.as_ref(), source));
+                        let trailing = part.has_trailing_comment(next.as_ref(), source);
+                        if !trailing {
+                            call.comment_column = None;
+                        }
+                        lines.end_line(trailing);
                     } else {
                         call.commas.push(lines.bytes.len());
                         lines.write(b",");
@@ -726,15 +749,40 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                 }
             }
-            Role::Comment(_) => write_comment(
-                &mut lines,
-                &part,
-                previous.as_ref(),
-                next.as_ref(),
-                bodies.last().copied(),
-                lists.last(),
-                source,
-            ),
+            Role::Comment(_) => {
+                parts.group_comments(&mut part, &mut next)?;
+                let body = bodies.last().copied();
+                let comma = next.as_ref().is_some_and(|p| match p.role {
+                    Role::CallComma | Role::ParametersComma | Role::ArrayComma | Role::RecordComma => {
+                        lists.last().is_some_and(|list| list.vertical && !list.record_rest)
+                    }
+                    Role::Punct(b',') => body == Some(Body::Fields),
+                    _ => false,
+                }) && matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
+                    && previous
+                        .as_ref()
+                        .is_some_and(|p| p.text != b"," && p.shares_line(&part, source));
+                let moved = if comma {
+                    lines.write(b",");
+                    let separator = next.take();
+                    next = parts.read()?;
+                    separator
+                } else {
+                    None
+                };
+                write_comment(
+                    &mut lines,
+                    &part,
+                    previous.as_ref(),
+                    next.as_ref(),
+                    body,
+                    lists.last_mut(),
+                    source,
+                )?;
+                if let Some(separator) = moved {
+                    part.range.end = separator.range.end;
+                }
+            }
             _ => {
                 if matches!(part.role, Role::Postfix)
                     && part.text == b"."
@@ -782,11 +830,11 @@ fn write_comment(
     previous: Option<&Part<'_>>,
     next: Option<&Part<'_>>,
     body: Option<Body>,
-    list: Option<&List>,
+    mut list: Option<&mut List>,
     source: &[u8],
-) {
+) -> LayoutResult<()> {
     let closing_body = next.is_some_and(|p| matches!(p.role, Role::Brace(_)) && p.text == b"}");
-    let closing_list = list.filter(|list| {
+    let closing_list = list.as_deref().filter(|list| {
         list.vertical
             && next.is_some_and(|p| {
                 matches!(
@@ -795,10 +843,11 @@ fn write_comment(
                 )
             })
     });
-    if closing_body && needs_body_comma(body, previous)
-        || closing_list.is_some_and(|list| !list.record_rest)
-            && !lines.at_start()
-            && previous.is_some_and(|p| p.text != b",")
+    if lines.bytes.last() != Some(&b',')
+        && (closing_body && needs_body_comma(body, previous)
+            || closing_list.is_some_and(|list| !list.record_rest)
+                && !lines.at_start()
+                && previous.is_some_and(|p| p.text != b","))
     {
         lines.write(b",");
     }
@@ -810,9 +859,45 @@ fn write_comment(
     } else if previous.is_some_and(|p| !matches!(p.text, b"(" | b"[")) {
         lines.space();
     }
+    let first_end = part.range.start + part.text.len();
+    let grouped = first_end < part.range.end;
+    let column = lines.bytes.len() - lines.start;
+    let continuation = if grouped
+        && inline
+        && (closing_list.is_some() || closing_body && matches!(body, Some(Body::Fields | Body::Match)))
+    {
+        let line = &lines.bytes[lines.start..];
+        if !line.is_ascii() {
+            return Err(part.range.clone());
+        }
+        Some(match closing_list {
+            Some(list) if list.kind == ListKind::Arguments => {
+                if let Some(prior_column) = list.comment_column {
+                    lines.bytes.spaces(prior_column.saturating_sub(column));
+                    prior_column
+                } else {
+                    column.saturating_sub(1)
+                }
+            }
+            _ => column,
+        })
+    } else {
+        None
+    };
+    let closes_list = closing_list.is_some();
+    if let Some(list) = list.as_mut().filter(|list| list.vertical) {
+        list.comment_column = (inline && !grouped && previous.is_some_and(|p| p.text == b",")).then_some(column);
+    }
     lines.write(part.text.trim_ascii_end());
+    for line in source[first_end..part.range.end].split(|&b| b == b'\n').skip(1) {
+        lines.line();
+        if let Some(column) = continuation {
+            lines.bytes.spaces(column);
+        }
+        lines.write(line.trim_ascii());
+    }
     if inline
-        && closing_list.is_none()
+        && !closes_list
         && !closing_body
         && matches!(part.role, Role::Comment(Kind::BlockComment(_)))
         && previous
@@ -826,6 +911,7 @@ fn write_comment(
     } else {
         lines.line();
     }
+    Ok(())
 }
 
 fn needs_body_comma(body: Option<Body>, previous: Option<&Part<'_>>) -> bool {
