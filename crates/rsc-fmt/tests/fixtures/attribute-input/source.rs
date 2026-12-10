@@ -1,3 +1,5 @@
+#![feature(stmt_expr_attributes, proc_macro_hygiene, custom_inner_attributes)]
+
 #[observe::spacing(joint)]
 fn joint(a:i32,b:i32)->i32{a+-b}
 #[cfg_attr(all(), observe::spacing(alone))]
@@ -7,4 +9,13 @@ struct Count([u8; (4i32+-2) as usize]);
 #[cfg_attr(all(), observe::spacing(joint))]
 mod nested {
     pub fn sum(a:i32,b:i32)->i32{a+-b}
+}
+fn inner(arg:[i32; (3i32+-1) as usize])->i32 {
+    #![observe::spacing(joint)]
+    arg[0]
+}
+fn statements()->i32 {
+    #[observe::spacing(joint)] let value=3+-1;
+    let next=#[observe::spacing(joint)] {value+-1};
+    next
 }

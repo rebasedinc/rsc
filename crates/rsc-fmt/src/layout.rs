@@ -99,6 +99,7 @@ struct Parts<'s> {
     source: &'s [u8],
     edition: Edition,
     observed: Option<SyntaxNode<'s>>,
+    next_hash: usize,
     chain: Option<chains::Shape>,
     stack: Vec<Frame<'s>>,
 }
@@ -128,6 +129,19 @@ impl<'s> Parts<'s> {
             let parent = frame.node.kind();
             match frame.children.next() {
                 Some(Element::Node(node)) => {
+                    let range = node.range();
+                    if self.next_hash < range.start {
+                        self.next_hash = self.source[range.start..]
+                            .iter()
+                            .position(|&b| b == b'#')
+                            .map_or(self.source.len(), |at| range.start + at);
+                    }
+                    if self.next_hash < range.end
+                        && self.observed.is_none_or(|outer| outer.range().end <= range.start)
+                        && observable::fragment(node)
+                    {
+                        self.observed = Some(node);
+                    }
                     if node.kind() == NodeKind::Postfix
                         && (parent != NodeKind::Postfix || node.range().start != frame.node.range().start)
                     {
@@ -407,6 +421,12 @@ fn item_layout<'s>(
                 }
             }
             Element::Node(n) if n.kind() == NodeKind::Visibility => {}
+            Element::Node(n) if function && observable::function_body(n) => {
+                if observed.is_none_or(|outer| outer.range().end <= node.range().start) {
+                    *observed = Some(node);
+                }
+                import = false;
+            }
             Element::Token(Kind::Whitespace, _) => {}
             Element::Token(Kind::Ident | Kind::Keyword, range) => {
                 let word = &source[range];
@@ -438,8 +458,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
     let mut observed = None;
     for child in root.children() {
         if let Element::Node(n) = child
-            && n.kind() == NodeKind::Attribute
-            && n.children().any(|e| matches!(e, Element::Token(Kind::Punct(b'!'), _)))
+            && observable::inner(n)
         {
             if skip(n, source) == Skip::Item {
                 return Ok(Cow::Borrowed(source));
@@ -453,6 +472,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
         source,
         edition: tree.edition(),
         observed,
+        next_hash: source.iter().position(|&b| b == b'#').unwrap_or(source.len()),
         chain: None,
         stack: vec![Frame::new(root, Body::Block, false)],
     };

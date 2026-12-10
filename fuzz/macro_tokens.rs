@@ -23,11 +23,14 @@ fn groups<'a>(tree: &'a SyntaxTree<'_>) -> impl Iterator<Item = &'a [u8]> {
         if node.range().start < end {
             return None;
         }
-        let observed = node.kind() == NodeKind::TokenTree
-            || matches!(node.kind(), NodeKind::File | NodeKind::Item)
-                && node
-                    .children()
-                    .any(|e| matches!(e, Element::Node(attr) if observable::attribute(attr)));
+        let observed = match node.kind() {
+            NodeKind::TokenTree => true,
+            NodeKind::File => observable::direct(node),
+            NodeKind::Item => node
+                .children()
+                .any(|e| matches!(e, Element::Node(n) if observable::attribute(n) || observable::function_body(n))),
+            _ => observable::fragment(node),
+        };
         if !observed {
             return None;
         }

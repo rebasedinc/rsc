@@ -2,6 +2,46 @@
 
 use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode};
 
+pub(super) fn direct(node: SyntaxNode<'_>) -> bool {
+    node.children().any(|e| matches!(e, Element::Node(n) if attribute(n)))
+}
+
+pub(super) fn inner(node: SyntaxNode<'_>) -> bool {
+    node.kind() == NodeKind::Attribute
+        && node
+            .children()
+            .any(|e| matches!(e, Element::Token(Kind::Punct(b'!'), _)))
+}
+
+/// An inner attribute at the start of a function body can observe the signature too.
+pub(super) fn function_body(node: SyntaxNode<'_>) -> bool {
+    if node.kind() != NodeKind::Block {
+        return false;
+    }
+    for child in node.children() {
+        match child {
+            Element::Node(n) if n.kind() == NodeKind::Attribute => {
+                if inner(n) && attribute(n) {
+                    return true;
+                }
+            }
+            Element::Token(Kind::Punct(b'{') | Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_), _) => {}
+            _ => break,
+        }
+    }
+    false
+}
+
+pub(super) fn fragment(node: SyntaxNode<'_>) -> bool {
+    match node.kind() {
+        NodeKind::Statement | NodeKind::Parameter | NodeKind::Field => direct(node),
+        NodeKind::Expression if node.text().starts_with(b"match") => node
+            .children()
+            .any(|e| matches!(e, Element::Node(n) if inner(n) && attribute(n))),
+        _ => false,
+    }
+}
+
 pub(super) fn attribute(node: SyntaxNode<'_>) -> bool {
     if node.kind() != NodeKind::Attribute || !node.text().starts_with(b"#") {
         return false;
