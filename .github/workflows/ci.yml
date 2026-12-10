@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            host: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            host: aarch64-unknown-linux-gnu
+          - runner: windows-2025
+            host: x86_64-pc-windows-msvc
+    name: ${{ matrix.host }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned compiler and the comparison component
+        run: |
+          pin=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$pin" --profile minimal --component clippy,rustfmt,rustc-dev
+          test "$(rustc --print host-tuple)" = "${{ matrix.host }}"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny*
+          key: cargo-deny-0.22.3-${{ matrix.host }}-${{ hashFiles('rust-toolchain.toml') }}
+      - name: Prepare the dependency check
+        run: |
+          if ! cargo deny --version 2>/dev/null | grep -Fxq 'cargo-deny 0.22.3'; then
+            cargo install --locked --version 0.22.3 --force cargo-deny
+          fi
+          cargo deny fetch db
+      - name: Check the workspace and compare the lexer
+        run: cargo xtask gate --check

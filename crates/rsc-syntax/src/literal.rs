@@ -1,0 +1,194 @@
+//! Literal boundaries and lexical recovery.
+
+use crate::{
+    Base, Edition, Error, Kind, Literal,
+    scan::{Cursor, emoji, starts_name, unit},
+};
+
+impl Cursor<'_> {
+    pub(super) fn number(&mut self) -> Kind {
+        let base = match self.bytes {
+            [b'0', b'b', ..] => Base::Binary,
+            [b'0', b'o', ..] => Base::Octal,
+            [b'0', b'x', ..] => Base::Hexadecimal,
+            _ => Base::Decimal,
+        };
+        self.at = if base == Base::Decimal { 0 } else { 2 };
+        let digits = self.digits(base);
+        let mut form = Literal::Integer(base);
+        if !digits {
+            self.fail(Error::MissingDigits);
+        } else {
+            let mut exponent = true;
+            if let [b'.', tail @ ..] = self.rest()
+                && !tail.starts_with(b".")
+                && !starts_name(tail)
+            {
+                self.at += 1;
+                form = Literal::Float;
+                exponent = self.byte().is_some_and(|b| b.is_ascii_digit());
+                if exponent {
+                    self.digits(Base::Decimal);
+                }
+            }
+            if exponent && matches!(self.byte(), Some(b'e' | b'E')) {
+                self.at += 1;
+                form = Literal::Float;
+                if matches!(self.byte(), Some(b'+' | b'-')) {
+                    self.at += 1;
+                }
+                if !self.digits(Base::Decimal) {
+                    self.fail(Error::MissingDigits);
+                }
+            }
+            if form == Literal::Float && base != Base::Decimal {
+                self.fail(Error::InvalidBase);
+            }
+        }
+        self.suffix();
+        Kind::Literal(form)
+    }
+
+    fn digits(&mut self, base: Base) -> bool {
+        let mut found = false;
+        while let Some(b) = self.byte() {
+            if b != b'_' {
+                if !(b.is_ascii_digit() || base == Base::Hexadecimal && b.is_ascii_hexdigit()) {
+                    break;
+                }
+                found = true;
+                if base == Base::Binary && b > b'1' || base == Base::Octal && b > b'7' {
+                    self.fail(Error::InvalidBase);
+                }
+            }
+            self.at += 1;
+        }
+        found
+    }
+
+    pub(super) fn lifetime_or_char(&mut self, edition: Edition) -> Kind {
+        let tail = &self.bytes[1..];
+        let (first, width) = unit(tail);
+        if tail.get(width) == Some(&b'\'')
+            || !starts_name(tail) && !first.is_some_and(|c| c.is_ascii_digit() || emoji(c))
+        {
+            return self.quoted(Literal::Char);
+        }
+        if edition >= Edition::E2021
+            && let [b'r', b'#', name @ ..] = tail
+            && starts_name(name)
+        {
+            self.at = 3;
+            let kind = self.raw_name(Kind::RawLifetime);
+            if self.byte() == Some(b'\'') {
+                self.fail(Error::CharacterLength);
+            }
+            return kind;
+        }
+        self.at = 1;
+        self.name_with_emoji();
+        if self.take(b'\'') {
+            self.error = Some(Error::CharacterLength);
+            Kind::Literal(Literal::Char)
+        } else {
+            let starts_with_digit = first.is_some_and(|c| c.is_ascii_digit());
+            if self.byte() == Some(b'#') && !starts_with_digit {
+                // The pin classifies the prefix before it reports emoji in a lifetime.
+                self.error = (edition >= Edition::E2021).then_some(Error::ReservedPrefix);
+            } else if starts_with_digit || self.error.is_some() {
+                self.error = Some(Error::InvalidLifetime);
+            }
+            Kind::Lifetime
+        }
+    }
+
+    pub(super) fn quoted(&mut self, form: Literal) -> Kind {
+        if self.quoted_body(form) {
+            self.suffix();
+        }
+        Kind::Literal(form)
+    }
+
+    /// Leaves the cursor after the closing quote or at the recovery boundary.
+    fn quoted_body(&mut self, form: Literal) -> bool {
+        let single = matches!(form, Literal::Char | Literal::Byte);
+        let quote = self.bytes[self.at];
+        self.at += 1;
+        let start = self.at;
+        let (_, width) = unit(self.rest());
+        if single && self.byte() != Some(b'\\') && self.rest().get(width) == Some(&quote) {
+            self.at += width;
+        } else {
+            while let Some(b) = self.byte() {
+                let crlf = b == b'\r' && self.rest().get(1) == Some(&b'\n');
+                let width = 1 + usize::from(crlf);
+                if b == quote || single && (b == b'/' || (b == b'\n' || crlf) && self.rest().get(width) != Some(&quote))
+                {
+                    break;
+                }
+                self.at += width;
+                if b == b'\\' {
+                    self.advance();
+                }
+            }
+        }
+        let body = &self.bytes[start..self.at];
+        let closed = self.take(quote);
+        if !closed {
+            self.fail(Error::UnterminatedLiteral);
+        }
+        self.validate_body(body, form);
+        closed
+    }
+
+    pub(super) fn raw_string(&mut self, form: Literal) -> Kind {
+        let hashes = self.rest().iter().take_while(|&&b| b == b'#').count();
+        self.at += hashes;
+        if !self.take(b'"') {
+            self.advance();
+            self.fail(Error::InvalidRawOpener);
+            self.check_text(false);
+            return Kind::Literal(form);
+        }
+        let start = self.at;
+        loop {
+            let Some(offset) = self.rest().iter().position(|&b| b == b'"') else {
+                self.at = self.bytes.len();
+                self.fail(Error::UnterminatedLiteral);
+                self.validate_body(&self.bytes[start..], form);
+                break;
+            };
+            self.at += offset;
+            let end = self.at;
+            self.at += 1;
+            let close = self.rest().iter().take(hashes).take_while(|&&b| b == b'#').count();
+            self.at += close;
+            if close == hashes {
+                if hashes > 255 {
+                    self.fail(Error::TooManyHashes);
+                }
+                self.validate_body(&self.bytes[start..end], form);
+                if hashes <= 255 {
+                    self.suffix();
+                }
+                break;
+            }
+        }
+        Kind::Literal(form)
+    }
+
+    pub(super) fn guarded(&mut self) -> Kind {
+        let hashes = self.bytes.iter().take_while(|&&b| b == b'#').count();
+        self.at = hashes;
+        self.fail(Error::ReservedHashes);
+        if self.byte() == Some(b'"') {
+            if self.quoted_body(Literal::Str) {
+                self.at += self.rest().iter().take(hashes).take_while(|&&b| b == b'#').count();
+                self.suffix();
+            } else if self.error != Some(Error::InvalidUtf8) {
+                self.error = Some(Error::UnterminatedLiteral);
+            }
+        }
+        Kind::Guarded
+    }
+}

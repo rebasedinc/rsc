@@ -1,0 +1,51 @@
+# Contributing
+
+Use `cargo xtask` from the checkout. The Rust channel comes from `rust-toolchain.toml`.
+On the development Mac, `~/machine` owns tool installation.
+
+## Local checks
+
+1. Run `cargo xtask fix` to format the sources and apply Clippy fixes.
+2. Run `cargo xtask test -p rsc-syntax` for the conformance examples, macro test, and fuzz corpus replay.
+3. Run `cargo xtask gate` once when the change is complete.
+
+The gate checks formatting, Clippy, tests, documentation, and the locked workspace dependencies.
+It also compares the committed inputs and all Unicode scalar values with the pinned compiler.
+Use `cargo xtask gate --check` for a read-only check of the source.
+Each Cargo step has a ten-minute deadline.
+
+The gate requires the pinned `rustc-dev` component, cargo-deny 0.22.3, and a cached RustSec advisory database.
+The Mac runs the local gate. CI runs Linux x86_64, Linux AArch64, and Windows x86_64 MSVC after push.
+The [CI workflow](.github/workflows/ci.yml) installs the required components on each runner.
+
+## Compiler comparison
+
+1. Prepare directories of Rust files at the revisions listed for qualification.
+2. Run `cargo xtask compare DIRECTORY...` on those directories. An explicit file argument accepts any filename.
+3. Reduce each difference to a source example. Record the consumer and the expected behavior before changing the comparison.
+
+The tool reads source bytes. It compares all four editions and prints the first difference in each failing file and edition.
+It returns failure for an empty corpus or any disagreement. The [lexer guide](docs/content/lexer.md) describes source ranges and edition behavior.
+
+## Fuzz target
+
+1. Run `cargo xtask fuzz --build` to build the target with libFuzzer and AddressSanitizer.
+2. For an approved campaign, run `cargo xtask fuzz --runs COUNT --seed SEED` with positive integers.
+3. Reproduce a failing input from `fuzz/artifacts/lexer/`. Copy it into `fuzz/corpus/lexer/` after the fix.
+
+A campaign reads the committed corpus and writes discoveries to a temporary corpus.
+The first limit ends the campaign. The limits are the requested execution count and eight minutes.
+`fuzz/Cargo.lock` pins libfuzzer-sys 0.4.13 and its build dependencies. The production workspace has its own lockfile.
+
+## Unicode tables
+
+1. Put both Unicode 18.0.0 files in one directory. Keep their original filenames. [DerivedCoreProperties.txt](https://www.unicode.org/Public/18.0.0/ucd/DerivedCoreProperties.txt) and [emoji-data.txt](https://www.unicode.org/Public/18.0.0/ucd/emoji/emoji-data.txt)
+2. Verify their SHA-256 digests against the table below.
+3. Run `cargo xtask unicode DIRECTORY` to regenerate the table. The gate checks identifier membership and emoji recovery against the compiler.
+
+| File | SHA-256 |
+| --- | --- |
+| `DerivedCoreProperties.txt` | `09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50f68c9` |
+| `emoji-data.txt` | `80d00f8e616a0ef27fd6b8de3b758c06383b5d917e2977709578e68baf733bf1` |
+
+The generated table carries the [Unicode data license](unicode/LICENSE.txt).

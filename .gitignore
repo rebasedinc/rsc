@@ -1,0 +1,7 @@
+target/
+/fuzz/artifacts/
+.DS_Store
+/docs/*
+!/docs/content/
+ARCHITECTURE.md
+AGENTS.md

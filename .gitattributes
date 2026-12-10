@@ -1,0 +1,5 @@
+* text=auto eol=lf
+
+# Git preserves every byte of conformance cases and fuzz inputs.
+**/tests/fixtures/** -text
+fuzz/corpus/** -text whitespace=trailing-space,space-before-tab,cr-at-eol

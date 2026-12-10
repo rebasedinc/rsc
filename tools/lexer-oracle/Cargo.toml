@@ -1,0 +1,10 @@
+[workspace]
+
+[package]
+name = "lexer-oracle"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rsc-syntax = { path = "../../crates/rsc-syntax" }
