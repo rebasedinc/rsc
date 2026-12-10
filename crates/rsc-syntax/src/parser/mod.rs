@@ -16,10 +16,11 @@ const GROUP_LIMIT: usize = 4096;
 
 pub(crate) fn file(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
     if source.len() >= u32::MAX as usize {
-        return oversized(source);
+        return oversized(source, edition);
     }
     let mut tree = SyntaxTree {
         source,
+        edition,
         leaves: Vec::new(),
         nodes: Vec::new(),
         errors: Vec::new(),
@@ -72,7 +73,7 @@ pub(crate) fn file(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
     p.end = p.len();
     p.finish(root, N::File);
     if p.overflow || p.tree.nodes.len().saturating_add(damaged.len()) >= u32::MAX as usize {
-        return oversized(source);
+        return oversized(source, edition);
     }
     preorder(&mut p.tree.nodes);
     if !damaged.is_empty() {
@@ -87,9 +88,10 @@ pub(crate) fn file(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
     p.tree
 }
 
-fn oversized(source: &[u8]) -> SyntaxTree<'_> {
+fn oversized(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
     SyntaxTree {
         source,
+        edition,
         leaves: vec![Leaf {
             start: 0,
             kind: Kind::Invalid,

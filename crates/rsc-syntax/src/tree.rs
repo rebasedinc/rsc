@@ -125,12 +125,18 @@ const _: () = assert!(size_of::<Leaf>() <= 6 && size_of::<Record>() <= 13);
 #[derive(Debug)]
 pub struct SyntaxTree<'s> {
     pub(crate) source: &'s [u8],
+    pub(crate) edition: Edition,
     pub(crate) leaves: Vec<Leaf>,
     pub(crate) nodes: Vec<Record>,
     pub(crate) errors: Vec<ParseDiagnostic>,
 }
 
 impl<'s> SyntaxTree<'s> {
+    /// Returns the language edition used to tokenize and parse this source.
+    pub fn edition(&self) -> Edition {
+        self.edition
+    }
+
     /// Returns the original bytes.
     pub fn source(&self) -> &'s [u8] {
         self.source
@@ -179,6 +185,15 @@ impl<'a> SyntaxNode<'a> {
     /// Borrows the node's exact spelling.
     pub fn text(self) -> &'a [u8] {
         &self.tree.source[self.range()]
+    }
+
+    /// Visits the physical tokens of this subtree in source order. Each range uses file byte coordinates.
+    pub fn tokens(self) -> impl Iterator<Item = (Kind, Range<usize>)> + 'a {
+        let record = self.record();
+        (record.first..record.end).map(move |i| {
+            let leaf = self.tree.leaves[i as usize];
+            (leaf.kind, leaf.start as usize..self.tree.offset(i + 1))
+        })
     }
 
     /// Returns each immediate child in source order, including original tokens in gaps between child nodes.
