@@ -303,24 +303,21 @@ impl Parser<'_> {
     }
 
     fn tail(&mut self, m: Mark, min: u8, structs: bool, boundary: Boundary, mut blocklike: bool) -> bool {
-        let mut comparison = None;
-        let mut previous_power = if self
+        // A bare range completes this expression. An enclosing expression can still take a postfix.
+        if self
             .tree
             .nodes
             .last()
             .is_some_and(|n| n.kind == N::Range && n.first == m.token)
         {
-            2
-        } else {
-            0
-        };
+            return false;
+        }
+        let mut comparison = None;
+        let mut previous_power = 0;
         loop {
             let before = self.tree.errors.len();
             let end = self.end;
             if self.at(b".") && !self.at(b"..") || self.at(b"->") {
-                if previous_power == 2 && self.word_at(self.end - 1) == b"." {
-                    self.missing("parenthesized range before field access");
-                }
                 blocklike = self.member_access(m);
                 if !blocklike && self.eat(b"(") {
                     self.call_arguments(m);
@@ -371,7 +368,7 @@ impl Parser<'_> {
                 if op == b".." && self.at(b"...") || op == b"<" && self.at(b"<-") {
                     self.missing("Rust expression operator");
                 }
-                if previous_power == power && matches!(power, 2 | 5) {
+                if previous_power == power && power == 5 {
                     if let Some((start, end)) = comparison {
                         self.diagnostic_span(start, end, E::Expected("parentheses around chained operators"));
                     } else {
@@ -460,9 +457,10 @@ impl Parser<'_> {
                         }
                     }
                 }
+                let range = op.starts_with(b"..");
                 self.finish(
                     m,
-                    if op.starts_with(b"..") {
+                    if range {
                         N::Range
                     } else if chain {
                         N::LetChain
@@ -470,6 +468,9 @@ impl Parser<'_> {
                         N::Binary
                     },
                 );
+                if range {
+                    return false;
+                }
                 blocklike = false;
                 continue;
             }

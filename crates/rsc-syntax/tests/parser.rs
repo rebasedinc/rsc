@@ -94,6 +94,31 @@ fn precedence_and_condition() {
     assert_eq!(groups, [b"([+])".as_slice(), b"[+]"]);
 }
 
+/// Rust attaches a method after a bare range to its enclosing closure. Grouping the range changes the receiver.
+#[test]
+fn closure_owns_the_postfix_after_its_range_body() {
+    let source = b"fn f() { || .. .probe(); || 1.. .probe(); || (..).probe(); || ..value.probe(); }";
+    for edition in [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024] {
+        let tree = parse(source, edition);
+        assert_eq!(tree.diagnostics(), &[]);
+        let members: Vec<_> = tree
+            .root()
+            .descendants()
+            .filter(|n| n.kind() == NodeKind::Postfix && n.text().ends_with(b".probe"))
+            .map(|n| n.text())
+            .collect();
+        assert_eq!(
+            members,
+            [
+                b"|| .. .probe".as_slice(),
+                b"|| 1.. .probe",
+                b"(..).probe",
+                b"value.probe"
+            ]
+        );
+    }
+}
+
 /// An incomplete parameter list retains source, gives an error node, and keeps a physical diagnostic range.
 #[test]
 fn missing_parameter_type() {
