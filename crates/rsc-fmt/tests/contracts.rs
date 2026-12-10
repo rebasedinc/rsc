@@ -125,6 +125,28 @@ fn skipped_item_retains_its_body() {
     }
 }
 
+/// Only a formatter directive protects an item. Documentation and helper attributes can also contain the word skip.
+#[test]
+fn skip_uses_the_attribute_path() {
+    let source = b"/// This skips duplicates.\n#[doc = \"skip me\"]\n#[cfg_attr(feature = \"skip\", doc = \"rustfmt::skip\")]\nfn a( ){}\n#[rustfmt /* quiet */ :: skip]\nfn b( ){}\n#[cfg_attr(any(test, doctest), rustfmt::skip)]\nfn c( ){}\n#[serde(skip)]\nstruct Field;";
+    let expected = b"/// This skips duplicates.\n#[doc = \"skip me\"]\n#[cfg_attr(feature = \"skip\", doc = \"rustfmt::skip\")]\nfn a() {}\n#[rustfmt /* quiet */ :: skip]\nfn b( ){}\n#[cfg_attr(any(test, doctest), rustfmt::skip)]\nfn c( ){}\n#[serde(skip)]\nstruct Field;\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+}
+
+/// A nested conditional can protect a file or item. A conditional with two target attributes keeps its ordinary layout.
+#[test]
+fn conditional_skip_uses_its_own_argument_group() {
+    let file = b"#![cfg_attr(a, rustfmt::skip)]\nfn a( ){}\nfn b( ){}\n";
+    let source = b"#[cfg_attr(a, cfg_attr(b, rustfmt::skip))]\nfn first( ){}\n#[cfg_attr(a, rustfmt::skip, allow(dead_code))]\nfn second( ){}\n";
+    let expected = b"#[cfg_attr(a, cfg_attr(b, rustfmt::skip))]\nfn first( ){}\n#[cfg_attr(a, rustfmt::skip, allow(dead_code))]\nfn second() {}\n";
+    for style in STYLES {
+        check(file, file, Edition::E2024, style);
+        check(source, expected, Edition::E2024, style);
+    }
+}
+
 #[path = "../../../fuzz/formatter_check.rs"]
 mod formatter_check;
 

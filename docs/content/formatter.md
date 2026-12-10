@@ -19,8 +19,12 @@ assert_eq!(&*bytes, b"fn answer() -> i32 {\n    42\n}\n");
 ```
 
 An unchanged result borrows the source bytes.
+The formatter uses the source storage while the emitted bytes match. Import sorting and list wrapping can require temporary storage.
 `FormatError::Syntax` carries the first rejecting diagnostic and its original byte range.
 `FormatError::Unqualified` identifies a layout that still needs implementation. Either error discards the whole candidate.
+
+`#[rustfmt::skip]` protects its item. The formatter reads the directive from its parsed attribute path.
+It treats the word `skip` in a documentation comment as text.
 
 ## Qualification
 

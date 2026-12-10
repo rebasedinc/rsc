@@ -5,6 +5,7 @@ use core::ops::Range;
 use rsc_syntax::{Children, Doc, Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
 
 use crate::Options;
+use crate::attributes::{Skip, skip};
 use crate::imports::Import;
 use crate::output::Output;
 
@@ -112,7 +113,8 @@ impl<'s> Parts<'s> {
                             body = item_body;
                             role
                         }
-                        NodeKind::Attribute => Some(Role::Attribute),
+                        NodeKind::Attribute if skip(node, self.source) == Skip::None => Some(Role::Attribute),
+                        NodeKind::Attribute => return Err(node.range()),
                         NodeKind::TokenTree => Some(Role::Macro(node, parent == NodeKind::Item)),
                         NodeKind::Operator => Some(match parent {
                             NodeKind::Prefix => Role::Prefix,
@@ -356,7 +358,7 @@ fn item_layout<'s>(node: SyntaxNode<'s>, source: &'s [u8]) -> (Body, Option<Role
     let mut function = false;
     for child in node.children() {
         match child {
-            Element::Node(n) if n.kind() == NodeKind::Attribute && item_skip(n.text()) => {
+            Element::Node(n) if n.kind() == NodeKind::Attribute && skip(n, source) == Skip::Item => {
                 return (Body::Block, Some(Role::ProtectedItem));
             }
             Element::Node(n) if n.kind() == NodeKind::Visibility => {}
@@ -388,10 +390,10 @@ fn item_layout<'s>(node: SyntaxNode<'s>, source: &'s [u8]) -> (Body, Option<Role
 pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResult<Cow<'s, [u8]>> {
     let source = tree.source();
     let root = tree.root();
-    if root
-        .children()
-        .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Attribute && file_skip(n.text())))
-    {
+    if root.children().any(|c| {
+        matches!(c, Element::Node(n) if n.kind() == NodeKind::Attribute && skip(n, source) == Skip::Item
+            && n.children().any(|e| matches!(e, Element::Token(Kind::Punct(b'!'), _))))
+    }) {
         return Ok(Cow::Borrowed(source));
     }
     let mut parts = Parts {
@@ -399,23 +401,6 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
         stack: vec![Frame::new(root, Body::Block, false)],
     };
     render(source, &mut parts, options)
-}
-
-fn file_skip(bytes: &[u8]) -> bool {
-    bytes
-        .iter()
-        .copied()
-        .filter(|b| !b.is_ascii_whitespace())
-        .eq(b"#![rustfmt::skip]".iter().copied())
-}
-
-fn item_skip(bytes: &[u8]) -> bool {
-    file_skip(bytes)
-        || bytes
-            .iter()
-            .copied()
-            .filter(|b| !b.is_ascii_whitespace())
-            .eq(b"#[rustfmt::skip]".iter().copied())
 }
 
 struct Lines<'s> {
@@ -873,9 +858,6 @@ fn write_part(
                 && !part.text.starts_with(b"//")
                 && !part.text.starts_with(b"/*")
             {
-                return Err(part.range.clone());
-            }
-            if part.text.windows(4).any(|w| w == b"skip") {
                 return Err(part.range.clone());
             }
             lines.write(part.text);
