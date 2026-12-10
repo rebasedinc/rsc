@@ -1,4 +1,4 @@
-//! Builds and runs the isolated lexer target with libFuzzer and AddressSanitizer.
+//! Builds and runs each isolated fuzz target with libFuzzer and AddressSanitizer.
 
 use std::{ffi::OsString, fs, path::Path};
 
@@ -10,10 +10,11 @@ const FLAGS: &str = "-Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-leve
 --cfg fuzzing -Zsanitizer=address";
 
 pub(super) fn run(options: &[OsString]) -> Result<(), String> {
-    let usage = "Usage: cargo xtask fuzz [lexer|parser|reparse|lint_rules|lint_catalog|lint] --build | --runs COUNT --seed SEED";
+    let usage = "Usage: cargo xtask fuzz [lexer|parser|reparse|formatter|lint_rules|lint_catalog|lint] --build | --runs COUNT --seed SEED";
     let (target, options) = match options.split_first() {
         Some((t, rest)) if t == "parser" => ("parser", rest),
         Some((t, rest)) if t == "reparse" => ("reparse", rest),
+        Some((t, rest)) if t == "formatter" => ("formatter", rest),
         Some((t, rest)) if t == "lint_rules" => ("lint_rules", rest),
         Some((t, rest)) if t == "lint_catalog" => ("lint_catalog", rest),
         Some((t, rest)) if t == "lint" => ("lint", rest),

@@ -1,0 +1,70 @@
+# Format a shared Rust syntax tree
+
+The experimental `rsc-fmt` crate formats a tree from `rsc-syntax`. TC1.4 remains open.
+The caller supplies the source language edition when it parses the file.
+The caller selects the formatting style separately. Both launch profiles use default rustfmt options.
+
+1. Parse the complete source file with `rsc_syntax::parse`.
+2. Call `rsc_fmt::format` with the borrowed tree and a `StyleEdition`.
+3. Retain the original file if the formatter returns an error.
+
+```rust
+use rsc_fmt::{Options, StyleEdition, format};
+use rsc_syntax::{Edition, parse};
+
+let tree = parse(b"fn answer()->i32{42}", Edition::E2021);
+let options = Options { style_edition: StyleEdition::E2024 };
+let bytes = format(&tree, options).expect("supported layout");
+assert_eq!(&*bytes, b"fn answer() -> i32 {\n    42\n}\n");
+```
+
+An unchanged result borrows the source bytes.
+`FormatError::Syntax` carries the first rejecting diagnostic and its original byte range.
+`FormatError::Unqualified` identifies a layout that still needs implementation. Either error discards the whole candidate.
+
+## Qualification
+
+The pinned rustfmt executable supplies reference output. The formatter uses the shared rsc tree and performs no file I/O.
+The upstream examples and licenses reside under the formatter's tests. [Fixture provenance](../../crates/rsc-fmt/tests/fixtures/rustfmt/README.md)
+
+1. Run `cargo xtask test -p rsc-fmt --test contracts` to check the macro regressions and replay the fuzz corpus.
+2. Run `cargo xtask test -p rsc-fmt --test conformance` to compare the two default styles with all pinned fixture profiles.
+3. Build the fuzz target with `cargo xtask fuzz formatter --build`.
+
+The conformance test counts refusals, byte differences, second-pass changes, tree differences, and changes to macro input.
+Each difference keeps the task open.
+
+## Tree comparison
+
+The comparison retains grammatical roles, token spellings, and documentation comments. It ignores ordinary trivia.
+It checks a macro's delimiters, punctuation spacing, and literal spellings separately.
+
+| Spelling change outside macros | Qualification rule |
+| --- | --- |
+| Imports | Expand grouped imports. Compare adjacent imports by binding, visibility, absolute path, and alias. Keep empty groups visible. [Pinned import normalization](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/imports.rs#L554) |
+| Parentheses | Ignore grouping around a single expression when its grammatical structure agrees. [Pinned parentheses layout](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/expr.rs#L1687) |
+| Commas | Compare list elements across optional trailing commas. Keep the comma that makes a one-element tuple. [Pinned list implementation](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/lists.rs) |
+| Empty statements | Ignore a statement that consists solely of a semicolon. Permit a final semicolon on a return, break, or continue statement. [Pinned statement visitor](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/visitor.rs#L190) · [Jump terminators](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/utils.rs#L341) |
+| External ABI | Compare an implicit C ABI with an explicit `extern "C"`. [Pinned ABI option](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/Configurations.md#force_explicit_abi) |
+
+## Macro compatibility
+
+Removing parentheses from `p!(((x)))` can select a different `macro_rules!` arm.
+Changing `a+-b` to `a + -b` can change the punctuation spacing visible to a procedural macro.
+The native formatter preserves both token sequences while formatting the caller.
+The pinned compiler verifies these examples. A related upstream issue covers trailing commas in macro calls. [Related rustfmt issue](https://github.com/rust-lang/rustfmt/issues/1419)
+
+## Stable output when the reference changes twice
+
+A format request must preserve Rust meaning and reach its final layout in one pass.
+Use the reference bytes when they satisfy both conditions. Record each verified exception at the reference pin.
+
+Rustfmt changes one return expression twice in the PNM decoder in `image` 0.25.10 under style 2024.
+Its first pass adds a semicolon. Its second pass wraps the call. Its third pass keeps the same bytes.
+The stable second output is the approved target. The native layout includes the terminating punctuation when it measures the call.
+The compiler accepts the reduced source and both reference outputs. [Reduced regression](../../crates/rsc-fmt/tests/fixtures/return-width) · [Original decoder](https://github.com/image-rs/image/blob/76e57184f22772dad1138e96954e57945406b15e/src/codecs/pnm/decoder.rs)
+
+Run `cargo xtask compare-fmt --manifest FILE` to compare project files under both styles.
+Each manifest line contains the Rust language edition, a tab, and a file path.
+The command runs the pinned rustfmt on isolated file copies.
+It checks the exact approved decoder change and its third pass. Any other second-pass difference fails qualification.

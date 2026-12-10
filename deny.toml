@@ -12,7 +12,7 @@ unused-ignored-advisory = "deny"
 ignore = true
 
 [bans]
-allow = [{ crate = "rsc-analysis" }, { crate = "rsc-lint" }, { crate = "rsc-syntax" }, { crate = "xtask" }]
+allow = [{ crate = "rsc-analysis" }, { crate = "rsc-fmt" }, { crate = "rsc-lint" }, { crate = "rsc-syntax" }, { crate = "xtask" }]
 wildcards = "deny"
 
 [sources]

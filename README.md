@@ -8,4 +8,5 @@ The iterator borrows its input and allocates no token buffer.
 - [Use the lossless lexer](docs/content/lexer.md)
 - [Inspect a Rust syntax tree](docs/content/parser.md)
 - [Write and evaluate a workspace lint](docs/content/workspace-lints.md)
+- [Test the experimental formatter](docs/content/formatter.md)
 - [Build and check rsc](CONTRIBUTING.md)

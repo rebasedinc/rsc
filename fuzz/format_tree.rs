@@ -1,0 +1,174 @@
+//! Compares the grammatical structure of a candidate with the original tree.
+//! The formatter guide lists the permitted spelling and list rewrites.
+
+use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
+
+#[derive(Eq, PartialEq)]
+enum Event<'a> {
+    Enter(NodeKind),
+    Leave,
+    Token(Kind, &'a [u8]),
+    Imports(Vec<Vec<&'a [u8]>>),
+}
+
+pub(crate) fn equivalent(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>) -> bool {
+    events(before) == events(after)
+}
+
+fn significant(node: SyntaxNode<'_>) -> impl Iterator<Item = Element<'_>> {
+    node.children().filter(|e| {
+        !matches!(
+            e,
+            Element::Token(
+                Kind::Whitespace | Kind::Bom | Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None),
+                _
+            )
+        )
+    })
+}
+
+fn grouping(node: SyntaxNode<'_>) -> bool {
+    if node.kind() != NodeKind::Aggregate {
+        return false;
+    }
+    let mut children = significant(node);
+    matches!(children.next(), Some(Element::Token(Kind::Punct(b'('), _)))
+        && matches!(children.next(), Some(Element::Node(_)))
+        && matches!(children.next(), Some(Element::Token(Kind::Punct(b')'), _)))
+        && children.next().is_none()
+}
+
+fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
+    let mut events = Vec::new();
+    let root = tree.root();
+    let mut stack = vec![(root, significant(root).peekable(), false, false, &[][..])];
+    while let Some((node, children, parentheses, saw_comma, prior)) = stack.last_mut() {
+        match children.next() {
+            Some(Element::Node(inner)) => {
+                *prior = &[];
+                if inner.kind() == NodeKind::Statement && inner.text() == b";" {
+                    continue;
+                }
+                if inner.kind() == NodeKind::Item
+                    && let Some(paths) = import_paths(inner, tree.source())
+                {
+                    if let Some(Event::Imports(group)) = events.last_mut() {
+                        group.extend(paths);
+                    } else {
+                        events.push(Event::Imports(paths));
+                    }
+                    continue;
+                }
+                let transparent = grouping(inner);
+                if !transparent {
+                    events.push(Event::Enter(inner.kind()));
+                }
+                if inner.kind() == NodeKind::TokenTree {
+                    // The macro comparator checks delimiters, leaves, literal spellings, and joint punctuation.
+                    events.push(Event::Leave);
+                } else {
+                    stack.push((inner, significant(inner).peekable(), transparent, false, &[][..]));
+                }
+            }
+            Some(Element::Token(kind, range)) => {
+                let text = &tree.source()[range];
+                if kind == Kind::Punct(b';')
+                    && node.kind() == NodeKind::Statement
+                    && children.peek().is_none()
+                    && significant(*node).any(|child| {
+                        matches!(child, Element::Node(expr) if expr.kind() == NodeKind::Expression
+                        && matches!(significant(expr).next(), Some(Element::Token(Kind::Keyword, word))
+                            if matches!(&tree.source()[word.clone()], b"return" | b"break" | b"continue")))
+                    })
+                {
+                    continue;
+                }
+                if *parentheses && matches!(kind, Kind::Punct(b'(' | b')')) {
+                    continue;
+                }
+                if text == b"\"C\"" && *prior == b"extern" {
+                    continue;
+                }
+                if kind == Kind::Punct(b',') {
+                    let singleton = !*saw_comma
+                        && matches!(node.kind(), NodeKind::Aggregate | NodeKind::Pattern | NodeKind::Type)
+                        && node.text().starts_with(b"(");
+                    *saw_comma = true;
+                    let last = match children.peek() {
+                        None => node.kind() == NodeKind::Where,
+                        Some(Element::Token(Kind::Punct(b')' | b']' | b'>' | b'}'), _)) => true,
+                        _ => false,
+                    };
+                    if last && !singleton {
+                        continue;
+                    }
+                }
+                events.push(Event::Token(kind, text));
+                *prior = text;
+            }
+            None => {
+                if !*parentheses && node.kind() != NodeKind::File {
+                    events.push(Event::Leave);
+                }
+                stack.pop();
+            }
+        }
+    }
+    for event in &mut events {
+        if let Event::Imports(paths) = event {
+            paths.sort_unstable();
+        }
+    }
+    events
+}
+
+/// Expand grouped imports to individual bindings. Keep visibility, absolute paths, aliases, and empty groups.
+fn import_paths<'a>(node: SyntaxNode<'a>, source: &'a [u8]) -> Option<Vec<Vec<&'a [u8]>>> {
+    let mut tokens = significant(node);
+    let mut head = tokens.next()?;
+    let mut path = Vec::new();
+    if let Element::Node(visibility) = head {
+        if visibility.kind() != NodeKind::Visibility {
+            return None;
+        }
+        path.push(visibility.text());
+        head = tokens.next()?;
+    }
+    if !matches!(head, Element::Token(Kind::Keyword, span) if &source[span.clone()] == b"use") {
+        return None;
+    }
+    let mut groups = vec![(path.len(), 0)];
+    let mut paths = Vec::new();
+    let mut leaf = false;
+    for token in tokens {
+        let Element::Token(kind, range) = token else {
+            return None;
+        };
+        match kind {
+            Kind::Punct(b'{') => {
+                groups.push((path.len(), paths.len()));
+                leaf = false;
+            }
+            Kind::Punct(b',' | b';' | b'}') => {
+                let (prefix, count) = *groups.last()?;
+                if leaf {
+                    paths.push(path.clone());
+                }
+                if kind == Kind::Punct(b'}') {
+                    if count == paths.len() {
+                        path.push(b"{}");
+                        paths.push(path.clone());
+                    }
+                    groups.pop();
+                }
+                path.truncate(groups.last().map_or(prefix, |g| g.0));
+                leaf = false;
+            }
+            _ => {
+                path.push(&source[range]);
+                leaf = true;
+            }
+        }
+    }
+    Some(paths)
+}

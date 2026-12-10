@@ -11,6 +11,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
+rsc-fmt = { path = "../crates/rsc-fmt" }
 rsc-lint = { path = "../crates/rsc-lint" }
 rsc-syntax = { path = "../crates/rsc-syntax" }
 
@@ -52,6 +53,13 @@ bench = false
 [[bin]]
 name = "lint_catalog"
 path = "../xtask/fuzz/catalog.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "formatter"
+path = "fuzz_targets/formatter.rs"
 test = false
 doc = false
 bench = false

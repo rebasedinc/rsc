@@ -1,0 +1,90 @@
+//! The upstream suite supplies independent bytes for both default formatting profiles.
+
+use rsc_fmt::{Options, StyleEdition, format};
+use rsc_syntax::{Edition, parse};
+use std::{fs, io, path::Path};
+
+#[path = "../../../fuzz/format_tree.rs"]
+mod format_tree;
+#[path = "../../../fuzz/macro_tokens.rs"]
+mod macro_tokens;
+
+/// A style or grammar change must match the pinned bytes and leave its answer stable on a second pass.
+#[test]
+fn pinned_default_styles() -> io::Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rustfmt");
+    let mut cases = 0;
+    let mut declines = 0;
+    let mut differences = 0;
+    let mut syntax_errors = 0;
+    let mut unstable = 0;
+    let mut macro_changes = 0;
+    let mut tree_changes = 0;
+    for row in include_str!("fixtures/rustfmt/cases.tsv").lines() {
+        let mut columns = row.split('\t');
+        let edition = match columns.next() {
+            Some("2015") => Edition::E2015,
+            Some("2018") => Edition::E2018,
+            Some("2021") => Edition::E2021,
+            Some("2024") => Edition::E2024,
+            _ => return Err(io::Error::other("missing or unknown language edition")),
+        };
+        let style_edition = match columns.next() {
+            Some("2021") => StyleEdition::E2021,
+            Some("2024") => StyleEdition::E2024,
+            _ => return Err(io::Error::other("missing or unknown style edition")),
+        };
+        let input = columns.next().ok_or_else(|| io::Error::other("missing source"))?;
+        let target = columns
+            .next()
+            .ok_or_else(|| io::Error::other("missing expected output"))?;
+        assert_eq!(columns.next(), None);
+        let source = fs::read(root.join(input))?;
+        let expected = fs::read(root.join(target))?;
+        let options = Options { style_edition };
+        let tree = parse(&source, edition);
+        match format(&tree, options) {
+            Ok(actual) => {
+                if actual.as_ref() != expected {
+                    differences += 1;
+                    if differences <= 5 {
+                        eprintln!("different bytes for {input} in {style_edition:?}");
+                    }
+                }
+                let again = parse(&actual, edition);
+                if !format_tree::equivalent(&tree, &again) {
+                    tree_changes += 1;
+                    if tree_changes <= 5 {
+                        eprintln!("tree changed for {input} in {style_edition:?}");
+                    }
+                }
+                if !macro_tokens::preserved(&tree, &again, edition) {
+                    macro_changes += 1;
+                    if macro_changes <= 5 {
+                        eprintln!("macro input changed for {input} in {style_edition:?}");
+                    }
+                }
+                if !matches!(format(&again, options), Ok(second) if second.as_ref() == actual.as_ref()) {
+                    unstable += 1;
+                }
+            }
+            Err(rsc_fmt::FormatError::Syntax(_)) => syntax_errors += 1,
+            Err(rsc_fmt::FormatError::Unqualified(_)) => declines += 1,
+        }
+        cases += 1;
+    }
+    assert_eq!(cases, 859, "the pinned default profiles must all run");
+    assert_eq!(
+        (
+            declines,
+            differences,
+            syntax_errors,
+            unstable,
+            macro_changes,
+            tree_changes
+        ),
+        (0, 0, 0, 0, 0, 0),
+        "{cases} profiles, {declines} unqualified, {differences} byte differences, {syntax_errors} rejected inputs, {unstable} unstable outputs, {macro_changes} macro token changes, {tree_changes} tree differences"
+    );
+    Ok(())
+}
