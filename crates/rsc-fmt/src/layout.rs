@@ -28,6 +28,7 @@ enum Body {
     ReturnType,
     TypeArguments,
     TypeTuple,
+    Tuple,
     Array,
 }
 
@@ -43,6 +44,7 @@ enum Role<'s> {
     MethodOpen(ListKind, bool, usize),
     CallComma,
     CallClose,
+    TupleClose,
     RecordComma,
     RecordClose,
     RecordRest,
@@ -261,6 +263,13 @@ impl<'s> Parts<'s> {
                             .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)))
                     {
                         body = Body::TypeTuple;
+                    } else if node.kind() == NodeKind::Aggregate
+                        && node.text().starts_with(b"(")
+                        && node
+                            .children()
+                            .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)))
+                    {
+                        body = Body::Tuple;
                     } else if matches!(node.kind(), NodeKind::Pattern | NodeKind::Aggregate)
                         && node.text().starts_with(b"[")
                     {
@@ -406,6 +415,16 @@ impl<'s> Parts<'s> {
                         Kind::Punct(b')') if frame.body == Body::TypeTuple || parent == NodeKind::Path => {
                             Role::ParametersClose
                         }
+                        Kind::Punct(b'(') if frame.body == Body::Tuple => list_open(
+                            ListKind::Tuple {
+                                singleton: false,
+                                packed: false,
+                            },
+                            frame.node,
+                            range.end,
+                        ),
+                        Kind::Punct(b',') if frame.body == Body::Tuple => Role::CallComma,
+                        Kind::Punct(b')') if frame.body == Body::Tuple => Role::TupleClose,
                         Kind::Punct(b'[') if frame.body == Body::Array => {
                             list_open(ListKind::Array, frame.node, range.end)
                         }
@@ -905,6 +924,7 @@ impl<'s> Statements<'s> {
 enum ListKind {
     Arguments,
     SingleArgument { nested_call: bool },
+    Tuple { singleton: bool, packed: bool },
     ClosureArgument,
     Record,
     Parameters { suffix: u8, flat: u8 },
@@ -926,7 +946,11 @@ impl ListKind {
             Self::Record => b'}',
             Self::Types(group) => group.close,
             Self::Array | Self::Repeat => b']',
-            Self::Arguments | Self::SingleArgument { .. } | Self::ClosureArgument | Self::Parameters { .. } => b')',
+            Self::Arguments
+            | Self::SingleArgument { .. }
+            | Self::ClosureArgument
+            | Self::Tuple { .. }
+            | Self::Parameters { .. } => b')',
         }
     }
 }
@@ -955,14 +979,16 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
     let mut nested_list = false;
     let mut prior_record = false;
     let mut arguments = 0;
+    let mut short_elements = true;
     let mut sole_call = false;
     let mut closure = false;
     for child in node.children() {
         if let Element::Node(value) = child
-            && matches!(kind, ListKind::Arguments | ListKind::Array)
+            && matches!(kind, ListKind::Arguments | ListKind::Array | ListKind::Tuple { .. })
             && value.range().start >= start
         {
             arguments += 1;
+            short_elements &= matches!(value.kind(), NodeKind::Path | NodeKind::Literal) && value.text().len() <= 10;
             closure |= chains::is_closure(value);
             if arguments == 1 && kind == ListKind::Arguments && value.kind() == NodeKind::Postfix {
                 sole_call = value
@@ -970,7 +996,7 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
                     .any(|c| matches!(c, Element::Token(Kind::Punct(b'('), _)))
                     && !chains::method_call(value);
             }
-            nested_call |= prior_record;
+            nested_call |= prior_record || chains::multiline_tuple(value);
             prior_record = value.kind() == NodeKind::Aggregate
                 && value
                     .children()
@@ -1001,7 +1027,12 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
             }
         }
     }
-    let kind = if kind.call() && arguments == 1 && closure {
+    let kind = if matches!(kind, ListKind::Tuple { .. }) {
+        ListKind::Tuple {
+            singleton: arguments == 1,
+            packed: short_elements,
+        }
+    } else if kind.call() && arguments == 1 && closure {
         ListKind::ClosureArgument
     } else if kind.call() && arguments == 1 {
         ListKind::SingleArgument { nested_call: sole_call }
@@ -1011,6 +1042,8 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
     let short_callee = matches!(kind, ListKind::SingleArgument { .. })
         && matches!(node.children().next(), Some(Element::Node(n)) if n.kind() == NodeKind::Path && n.text().len() < 4);
     let vertical = line_comment
+        || matches!(kind, ListKind::Tuple { packed: false, .. }) && chains::multiline_tuple(node)
+        || arguments > 1 && closure && chains::wide_closure_arguments(node, start)
         || nested_chain && !short_callee
         || arguments > 1
             && (nested_call || nested_list && node.range().end - start > 20 && chains::wide_arguments(node, start));
@@ -1060,7 +1093,7 @@ impl List {
     }
 
     /// Compare the emitted width with the width available after punctuation and indentation.
-    fn close(self, lines: &mut Lines<'_>, next: Option<&Part<'_>>) {
+    fn close(self, lines: &mut Lines<'_>, next: Option<&Part<'_>>, parent: Option<&List>) {
         let end = lines.bytes.len();
         if self.kind == ListKind::Repeat {
             lines.write(b"]");
@@ -1098,11 +1131,14 @@ impl List {
             && first_dot.is_some_and(|at| at >= lines.start && at - start <= 60 && at - lines.start + 2 <= 100);
         let columns = end - lines.start + 1 + suffix + usize::from(jump && suffix != 0 && !chain);
         let size = end - start;
-        let full = columns + usize::from(record) > 100
+        let outer_can_wrap = matches!(self.kind, ListKind::Tuple { .. }) && parent.is_some_and(|list| !list.vertical());
+        let full = !outer_can_wrap && columns + usize::from(record) > 100
             || if record {
                 size.saturating_sub(1) > 18
             } else {
-                (self.kind.call() || self.kind == ListKind::Array) && !commas.is_empty() && size > 60
+                (self.kind.call() || matches!(self.kind, ListKind::Array | ListKind::Tuple { .. }))
+                    && !commas.is_empty()
+                    && size > 60
             };
         let vertical = start >= lines.start && end > start && full;
         if vertical {
@@ -1111,12 +1147,13 @@ impl List {
             lines.depth += 1;
             let ends = commas.iter().map(|n| n - start).chain(core::iter::once(fields.len()));
             let mut from = 0;
-            let packed = self.kind == ListKind::Array
-                && ends.clone().all(|to| {
-                    let item = fields[from..to].trim_ascii_start();
-                    from = to + 1;
-                    item.len() <= 10 && item.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                });
+            let packed = matches!(self.kind, ListKind::Tuple { packed: true, .. })
+                || self.kind == ListKind::Array
+                    && ends.clone().all(|to| {
+                        let item = fields[from..to].trim_ascii_start();
+                        from = to + 1;
+                        item.len() <= 10 && item.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                    });
             from = 0;
             for to in ends {
                 let field = fields[from..to].trim_ascii_start();
@@ -1138,6 +1175,8 @@ impl List {
             }
             lines.line();
             lines.depth -= 1;
+        } else if matches!(self.kind, ListKind::Tuple { singleton: true, .. }) {
+            lines.write(b",");
         } else if record && end > start {
             lines.space();
         }
@@ -1333,7 +1372,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         _ => false,
                     };
                 let record = kind == ListKind::Record;
-                if record || kind == ListKind::Array && previous.as_ref().is_some_and(|p| keyword_before_group(p.text))
+                if record
+                    || matches!(kind, ListKind::Array | ListKind::Tuple { .. })
+                        && previous.as_ref().is_some_and(|p| keyword_before_group(p.text))
                 {
                     lines.space();
                 }
@@ -1370,7 +1411,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if !next.as_ref().is_some_and(|p| {
                     matches!(
                         p.role,
-                        Role::CallClose | Role::RecordClose | Role::ParametersClose | Role::ArrayClose
+                        Role::CallClose
+                            | Role::TupleClose
+                            | Role::RecordClose
+                            | Role::ParametersClose
+                            | Role::ArrayClose
                     )
                 }) {
                     let call = lists.last_mut().ok_or_else(|| part.range.clone())?;
@@ -1391,11 +1436,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     }
                 }
             }
-            Role::CallClose | Role::RecordClose | Role::ParametersClose | Role::ArrayClose => {
+            Role::CallClose | Role::TupleClose | Role::RecordClose | Role::ParametersClose | Role::ArrayClose => {
                 lists
                     .pop()
                     .ok_or_else(|| part.range.clone())?
-                    .close(&mut lines, next.as_ref());
+                    .close(&mut lines, next.as_ref(), lists.last());
             }
             Role::Macro(node, item, layout) => {
                 if part.text.starts_with(b"{") {
@@ -1686,7 +1731,7 @@ fn write_comment(
             && next.is_some_and(|p| {
                 matches!(
                     p.role,
-                    Role::RecordClose | Role::ArrayClose | Role::CallClose | Role::ParametersClose
+                    Role::RecordClose | Role::ArrayClose | Role::CallClose | Role::TupleClose | Role::ParametersClose
                 )
             })
     });
@@ -1978,6 +2023,7 @@ fn write_part(
         | Role::Comment(_)
         | Role::CallComma
         | Role::CallClose
+        | Role::TupleClose
         | Role::RecordComma
         | Role::RecordClose
         | Role::RecordRest

@@ -1,0 +1,66 @@
+fn install(app: &mut App) {
+    app.get_world()
+        .add_schedule(extract_schedule)
+        .allow_ambiguous_resource::<MainWorld>()
+        .add_systems(
+            Render,
+            (
+                // Keep both systems in the same schedule.
+                apply_extract_commands.in_set(RenderSystems::ExtractCommands),
+                despawn_temporary_render_entities.in_set(RenderSystems::PostCleanup),
+            ),
+        );
+    app.add_systems(
+        PostUpdate,
+        (
+            transform_gizmo_drag.before(TransformSystems::Propagate),
+            transform_gizmo_hover.after(TransformSystems::Propagate),
+        ),
+    );
+    app.add_systems(
+        PostUpdate,
+        (
+            draw_frustum_gizmos,
+            draw_all_frustum_gizmos.run_if(|config: Res<GizmoConfigStore>| {
+                config.config::<FrustumGizmoConfigGroup>().1.draw_all
+            }),
+        )
+            .in_set(FrustumGizmoSystems)
+            .after(VisibilitySystems::UpdateFrusta),
+    );
+}
+fn inputs() {
+    group.bench_with_input(
+        BenchmarkId::new(bench_name, size),
+        &size,
+        |bencher, &size| {
+            let f_base = f_base(size);
+            bencher.iter_batched(
+                f_base,
+                |mut base| base.apply(black_box(&patch)),
+                BatchSize::SmallInput,
+            );
+        },
+    );
+    run(x, |v| {
+        log(v);
+        finish(v)
+    });
+    let tuple = (
+        buffer_slice.id(),
+        buffer_slice.offset(),
+        buffer_slice.size(),
+    );
+    let keep = (a,);
+    let pair = (a, b);
+    let nested = ((a,),);
+    let projection = (3,).0;
+    let records = (
+        Box::new(key) as Box<dyn PartialReflect>,
+        Box::new(value) as Box<dyn PartialReflect>,
+    );
+    consume((
+        build_something_long_for_the_left_parameter(),
+        build_something_long_for_the_right_parameter(),
+    ));
+}

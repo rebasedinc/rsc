@@ -419,3 +419,14 @@ fn block_arguments_and_indexed_receivers() {
     }
     formatter_check::input(source);
 }
+
+/// A multiline tuple and its caller each own their commas. A final closure can share the preceding arguments' line.
+#[test]
+fn calls_fit_tuple_and_closure_arguments() {
+    let source = include_bytes!("fixtures/tuple-calls/source.rs");
+    let expected = include_bytes!("fixtures/tuple-calls/default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+    formatter_check::input(source);
+}

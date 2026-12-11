@@ -68,11 +68,15 @@ impl Shape {
         let end = call
             .filter(|(method, _)| links == 1 || multiline_call(*method))
             .map_or(span.end, |(_, open)| open);
-        let measured = flat_width(node, dot, end, last_dot).or_else(|| {
-            // A multiline final argument can still leave a receiver and method names that exceed the chain width.
-            let (_, open) = call?;
-            (open < end).then(|| flat_width(node, dot, open, last_dot))?
-        });
+        let measured = if multiline_tuple(head) {
+            Some((101, 101))
+        } else {
+            flat_width(node, dot, end, last_dot).or_else(|| {
+                // A multiline final argument can still leave a receiver and method names that exceed the chain width.
+                let (_, open) = call?;
+                (open < end).then(|| flat_width(node, dot, open, last_dot))?
+            })
+        };
         // A receiver with an unknown flat width can still break while its arguments print.
         if measured.is_none() && links == 1 {
             return None;
@@ -207,6 +211,72 @@ fn macro_break(argument: SyntaxNode<'_>) -> Option<usize> {
     (prefix + width + closers > 60).then_some(at + 1)
 }
 
+/// A tuple needs its own lines when its entries exceed the call width or a line comment separates them.
+pub(super) fn multiline_tuple(mut node: SyntaxNode<'_>) -> bool {
+    if !node.text().starts_with(b"(") {
+        return false;
+    }
+    while node.kind() == NodeKind::Postfix {
+        let Some(Element::Node(receiver)) = node.children().next() else {
+            return false;
+        };
+        node = receiver;
+    }
+    if node.kind() != NodeKind::Aggregate || !node.text().starts_with(b"(") {
+        return false;
+    }
+    let mut entries = 0;
+    for child in node.children() {
+        match child {
+            Element::Token(Kind::LineComment(_), _) => return true,
+            Element::Node(_) => entries += 1,
+            _ => {}
+        }
+    }
+    if entries < 2 || node.text().len() < 20 {
+        return false;
+    }
+    if let Some(width) = operand_width(node) {
+        return width > 62;
+    }
+    // A closure can extend its last argument onto another line. Its body does not set the tuple width.
+    if node.children().any(|c| matches!(c, Element::Node(n) if !matches!(n.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix))) {
+        return false;
+    }
+    let mut width = 0;
+    for (kind, range) in node.tokens() {
+        if matches!(kind, Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_)) {
+            width += range.len();
+            if width > 60 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Measure the arguments through the opening brace of a final closure.
+pub(super) fn wide_closure_arguments(call: SyntaxNode<'_>, start: usize) -> bool {
+    let mut width = 0;
+    for arg in call.children().filter_map(|c| match c {
+        Element::Node(n) if n.range().start >= start => Some(n),
+        _ => None,
+    }) {
+        if is_closure(arg)
+            && let Some(block) = arg.children().find_map(|c| match c {
+                Element::Node(n) if n.kind() == NodeKind::Block => Some(n),
+                _ => None,
+            })
+        {
+            return flat_width(arg, arg.range().start, block.range().start, None)
+                .is_some_and(|(head, _)| width + head + 1 > 60);
+        }
+        let Some(size) = operand_width(arg) else { return false };
+        width += size + 2;
+    }
+    width.saturating_sub(2) > 60
+}
+
 /// A call with several arguments wraps when its argument text exceeds the default call width.
 pub(super) fn multiline_call(node: SyntaxNode<'_>) -> bool {
     let mut start = None;
@@ -234,6 +304,7 @@ pub(super) fn operand_width(node: SyntaxNode<'_>) -> Option<usize> {
 pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize, suffix: usize) -> bool {
     let room = 100usize.saturating_sub(column + suffix);
     if value.range().len() <= room / 3
+        || multiline_tuple(value)
         || !operand_width(value).is_some_and(|width| width > room && indent + width + suffix <= 100)
     {
         return false;
@@ -370,7 +441,7 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
                     closed_pipe = true;
                     2
                 }
-                Kind::Punct(b'|') if matches!(previous, b"(" | b"," | b"move") => {
+                Kind::Punct(b'|') if matches!(previous, b"" | b"(" | b"," | b"move") => {
                     parameters = true;
                     1 + usize::from(previous == b"move")
                 }
