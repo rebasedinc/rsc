@@ -645,25 +645,32 @@ impl<'s> Lines<'s> {
     }
 }
 
-struct MacroScope<'s> {
+struct SourceScope<'s> {
     node: SyntaxNode<'s>,
     end: usize,
     output: usize,
     line_start: usize,
 }
 
-impl MacroScope<'_> {
-    fn finish(self, lines: &mut Lines<'_>, source: &[u8], edition: Edition) {
-        let replacement = match macro_input::compare(self.node, source, &lines.bytes[self.output..], edition) {
-            macro_input::Edit::Keep => return,
-            macro_input::Edit::Spacing(bytes) => Some(bytes),
-            macro_input::Edit::Original => None,
-        };
+impl<'s> SourceScope<'s> {
+    fn start(node: SyntaxNode<'s>, lines: &Lines<'_>) -> Self {
+        Self { node, end: node.range().end, output: lines.bytes.len(), line_start: lines.start }
+    }
+
+    fn check_macro(self, lines: &mut Lines<'_>, source: &[u8], edition: Edition) {
+        match macro_input::compare(self.node, source, &lines.bytes[self.output..], edition) {
+            macro_input::Edit::Keep => {}
+            macro_input::Edit::Spacing(bytes) => self.replace(lines, Some(&bytes)),
+            macro_input::Edit::Original => self.replace(lines, None),
+        }
+    }
+
+    fn replace(self, lines: &mut Lines<'_>, replacement: Option<&[u8]>) {
         let ended_line = lines.at_start();
         lines.bytes.truncate(self.output);
         lines.start = self.line_start;
         if let Some(bytes) = replacement {
-            lines.raw(&bytes);
+            lines.raw(bytes);
         } else {
             lines.write(self.node.text());
             if ended_line {
@@ -899,7 +906,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut chains: Vec<BrokenChain> = Vec::new();
     let mut pairs: Vec<Range<usize>> = Vec::new();
     let mut previous: Option<Part<'_>> = None;
-    let mut scope: Option<MacroScope<'_>> = None;
+    let mut scope: Option<SourceScope<'_>> = None;
     let mut current = parts.read()?;
     while let Some(mut part) = current {
         let observed = parts.observed;
@@ -916,12 +923,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             && let Some(node) = observed
             && node.range().contains(&part.range.start)
         {
-            scope = Some(MacroScope {
-                node,
-                end: node.range().end,
-                output: lines.bytes.len(),
-                line_start: lines.start,
-            });
+            scope = Some(SourceScope::start(node, &lines));
         }
         if let Some(chain) = chain {
             // A horizontal list can still split at its own commas and reset the receiver column.
@@ -1294,7 +1296,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             if parts.observed.is_some_and(|n| n.range().end == finished.end) {
                 parts.observed = None;
             }
-            finished.finish(&mut lines, source, parts.edition);
+            finished.check_macro(&mut lines, source, parts.edition);
         }
         if lists.is_empty() && lines.bytes.len() - lines.start > 100 {
             let final_bound = matches!(part.role, Role::ReturnBound)
