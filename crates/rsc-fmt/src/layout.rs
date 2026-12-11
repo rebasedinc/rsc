@@ -243,7 +243,7 @@ struct Parts<'s> {
     control_brace: Option<usize>,
     impl_type: Option<u8>,
     next_hash: usize,
-    chain: Option<chains::Shape<'s>>,
+    chain: Option<SyntaxNode<'s>>,
     binary_groups: Vec<SyntaxNode<'s>>,
     stack: Frames<'s>,
     // Only the active frame can look ahead before returning a token.
@@ -305,7 +305,7 @@ impl<'s> Parts<'s> {
                     if node.kind() == NodeKind::Postfix
                         && (parent != NodeKind::Postfix || node.range().start != frame.node.range().start)
                     {
-                        self.chain = chains::Shape::read(node);
+                        self.chain = Some(node);
                     }
                     if parent == NodeKind::Block && matches!(node.kind(), NodeKind::Postfix | NodeKind::Aggregate) {
                         self.statement = Some(node);
@@ -475,13 +475,17 @@ impl<'s> Parts<'s> {
                             NodeKind::Postfix => Role::Postfix(frame.node.range().start),
                             _ => Role::Infix,
                         }),
+                        NodeKind::Path | NodeKind::Type | NodeKind::Pattern | NodeKind::Literal
+                            if node.single_token().is_some_and(chains::is_word)
+                                && !(node.kind() == NodeKind::Literal && parent == NodeKind::Postfix
+                                    && node.text().ends_with(b".")) => Some(Role::Word),
                         _ => None,
                     };
                     if let Some(role) = role {
                         return Ok(Some(Part {
                             role,
-                            text: node.text(),
-                            range: node.range(),
+                            text: &self.source[range.clone()],
+                            range,
                         }));
                     }
                     if node.kind() == NodeKind::Generics && matches!(parent, NodeKind::Path | NodeKind::Postfix) {
@@ -587,9 +591,10 @@ impl<'s> Parts<'s> {
                         }));
                     }
                 }
+                Some(Element::Token(Kind::Whitespace, _)) => continue,
                 Some(Element::Token(kind, range)) => {
                     let named = frame.after_path;
-                    if !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)) {
+                    if !matches!(kind, Kind::LineComment(_) | Kind::BlockComment(_)) {
                         frame.after_path = false;
                     }
                     if parent == NodeKind::Pattern {
@@ -635,7 +640,7 @@ impl<'s> Parts<'s> {
                         }
                     }
                     let role = match kind {
-                        Kind::Whitespace | Kind::Bom => continue,
+                        Kind::Bom => continue,
                         Kind::Punct(b':') if parent == NodeKind::Where => {
                             Role::WhereColon(type_width::where_bounds(frame.children.clone()))
                         }
@@ -1063,7 +1068,7 @@ fn path_alternatives(node: SyntaxNode<'_>, first: usize) -> Option<(usize, bool)
         match child {
             Element::Node(path) if path.kind() == NodeKind::Path => {
                 let size = type_width::flat(path, path.range().start)?;
-                packed &= size <= 20 && path.tokens().next().is_some_and(|(_, r)| r == path.range());
+                packed &= size <= 20 && path.single_token().is_some();
                 if path.range().start > first {
                     remaining += 3 + usize::from(size);
                 }
@@ -1770,18 +1775,13 @@ struct List {
     kind: ListKind,
     omit_comma: bool,
     split_return: bool,
+    first_comma: usize,
     layout: ListLayout,
 }
 
 enum ListLayout {
-    Horizontal {
-        start: usize,
-        commas: Vec<usize>,
-        first_dot: Option<usize>,
-    },
-    Vertical {
-        comment_column: Option<usize>,
-    },
+    Horizontal { start: usize, first_dot: Option<usize> },
+    Vertical { comment_column: Option<usize> },
 }
 
 impl List {
@@ -1794,19 +1794,14 @@ impl List {
     }
 
     /// Compare the emitted width with the width available after punctuation and indentation.
-    fn close(self, lines: &mut Lines<'_>, next: Option<&Part<'_>>, parents: &[List]) {
+    fn close(&self, lines: &mut Lines<'_>, next: Option<&Part<'_>>, parents: &[List], offsets: &[usize]) {
         let end = lines.bytes.len();
         if self.kind == ListKind::Repeat {
             lines.write(b"]");
             return;
         }
         let record = matches!(self.kind, ListKind::Record | ListKind::Variant);
-        let ListLayout::Horizontal {
-            start,
-            commas,
-            first_dot,
-        } = self.layout
-        else {
+        let ListLayout::Horizontal { start, first_dot } = self.layout else {
             if !lines.at_start() && self.trailing_comma() {
                 lines.write(b",");
             }
@@ -1853,15 +1848,17 @@ impl List {
             .is_some_and(|at| at >= lines.start && at - start <= 60 && at - lines.start + 2 <= 100);
         let columns = end - lines.start + 1 + suffix + usize::from(jump && suffix != 0 && !chain);
         let size = end - start;
+        let (outer_commas, commas) = offsets.split_at(self.first_comma);
         let outer_can_wrap = parent.is_some_and(|outer| {
-            let ListLayout::Horizontal { start, commas, .. } = &outer.layout else {
+            let ListLayout::Horizontal { start, .. } = outer.layout else {
                 return false;
             };
+            let argument = outer_commas[outer.first_comma..].last().map_or(start, |at| at + 2);
             matches!(self.kind, ListKind::Tuple { .. })
                 || self.kind.call()
                     && matches!(outer.kind, ListKind::Arguments { .. })
-                    && *start >= lines.start
-                    && end.saturating_sub(commas.last().map_or(*start, |at| at + 2)) + (lines.depth + 1) * 4 + 2 <= 100
+                    && start >= lines.start
+                    && end.saturating_sub(argument) + (lines.depth + 1) * 4 + 2 <= 100
         });
         // Each enclosing call with one nested argument shares its remaining argument width.
         let mut nested_call = false;
@@ -1962,6 +1959,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut lines = Lines::new(source);
     let mut bodies = Vec::new();
     let mut lists: Vec<List> = Vec::new();
+    let mut commas = Vec::new();
     let mut chains: Vec<BrokenChain> = Vec::new();
     let mut continuations = Vec::new();
     let mut last_binary_break = 0;
@@ -2056,7 +2054,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         {
             scope = Some(SourceScope::start(node, &lines));
         }
-        if let Some(chain) = chain {
+        if let Some(chain) = chain.and_then(chains::Shape::read) {
             // A horizontal list can still split at its own commas and reset the receiver column.
             let mut column = if lists.last().is_some_and(|list| !list.vertical()) {
                 0
@@ -2527,12 +2525,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     kind,
                     omit_comma,
                     split_return,
+                    first_comma: commas.len(),
                     layout: if vertical {
                         ListLayout::Vertical { comment_column: None }
                     } else {
                         ListLayout::Horizontal {
                             start: lines.bytes.len(),
-                            commas: Vec::new(),
                             first_dot: None,
                         }
                     },
@@ -2579,7 +2577,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             }
                             lines.end_line(trailing);
                         }
-                        ListLayout::Horizontal { commas, .. } => {
+                        ListLayout::Horizontal { .. } => {
                             commas.push(lines.bytes.len());
                             lines.write(b",");
                             lines.space();
@@ -2591,7 +2589,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 let list = lists.pop().ok_or_else(|| part.range.clone())?;
                 let split_return = list.split_return && next.as_ref().is_some_and(|p| p.text == b"-");
                 let kind = list.kind;
-                list.close(&mut lines, next.as_ref(), &lists);
+                list.close(&mut lines, next.as_ref(), &lists, &commas);
+                commas.truncate(list.first_comma);
                 if matches!(kind, ListKind::Parameters { result: Some(w), .. } if lines.depth * 4 + 3 + usize::from(w) <= 100)
                     && lines.bytes[lines.start..].trim_ascii_start() == b")"
                 {

@@ -271,16 +271,7 @@ pub(super) fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Opti
     let mut blocks = node.descendants().filter(|n| n.kind() == NodeKind::Block);
     while let Some((kind, r)) = tokens.next() {
         let text = &bytes[r.start - base..r.end - base];
-        let next_word = matches!(
-            kind,
-            Kind::Ident
-                | Kind::RawIdent
-                | Kind::Keyword
-                | Kind::Lifetime
-                | Kind::RawLifetime
-                | Kind::Literal(_)
-                | Kind::Punct(b'_')
-        );
+        let next_word = chains::is_word(kind);
         if next_word {
             if !text.is_ascii() || text.contains(&b'\n') {
                 return None;

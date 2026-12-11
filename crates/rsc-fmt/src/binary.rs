@@ -87,10 +87,7 @@ pub(super) fn wraps(mut group: SyntaxNode<'_>, first: usize, mut room: usize) ->
             && !(right.kind() == NodeKind::Let
                 && (matches!(left.text(), b"true" | b"false")
                     || left.kind() == NodeKind::Path
-                        && left
-                            .tokens()
-                            .next()
-                            .is_some_and(|(k, r)| matches!(k, Kind::Ident | Kind::RawIdent) && r == left.range())))
+                        && matches!(left.single_token(), Some(Kind::Ident | Kind::RawIdent))))
         {
             return true;
         }

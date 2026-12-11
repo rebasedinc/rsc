@@ -777,8 +777,25 @@ pub(super) fn long_argument_list(node: SyntaxNode<'_>) -> bool {
 }
 
 pub(super) fn operand_width(node: SyntaxNode<'_>) -> Option<usize> {
+    if node.single_token().is_some_and(is_word) {
+        let text = node.text();
+        return (text.is_ascii() && !text.contains(&b'\n')).then_some(text.len());
+    }
     let span = node.range();
     flat_width(node, span.start, span.end, None).map(|(width, _)| width)
+}
+
+pub(super) fn is_word(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Ident
+            | Kind::RawIdent
+            | Kind::Keyword
+            | Kind::Lifetime
+            | Kind::RawLifetime
+            | Kind::Literal(_)
+            | Kind::Punct(b'_')
+    )
 }
 
 fn free_callee(node: SyntaxNode<'_>) -> bool {
@@ -1175,16 +1192,7 @@ fn measure_flat(
             return Some((if range.start < last_dot? { 101 } else { width + 1 }, prefix));
         }
         closed_pipe = false;
-        let next_word = matches!(
-            kind,
-            Kind::Ident
-                | Kind::RawIdent
-                | Kind::Keyword
-                | Kind::Lifetime
-                | Kind::RawLifetime
-                | Kind::Literal(_)
-                | Kind::Punct(b'_')
-        );
+        let next_word = is_word(kind);
         if comma && !matches!(kind, Kind::Punct(b')' | b']' | b'>')) {
             width += 2;
         }

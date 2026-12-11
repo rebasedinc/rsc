@@ -174,6 +174,7 @@ impl<'s> SyntaxTree<'s> {
         (self.offset(u32::try_from(i + 1).ok()?) == range.end).then(|| self.leaves[i].kind)
     }
 
+    #[inline]
     pub(crate) fn offset(&self, index: u32) -> usize {
         self.leaves
             .get(index as usize)
@@ -194,11 +195,13 @@ impl<'a> SyntaxNode<'a> {
     }
 
     /// Returns the node's grammatical role.
+    #[inline]
     pub fn kind(self) -> NodeKind {
         self.record().kind
     }
 
     /// Returns the physical byte range, excluding trivia outside this node.
+    #[inline]
     pub fn range(self) -> Range<usize> {
         let r = self.record();
         self.tree.offset(r.first)..self.tree.offset(r.end)
@@ -215,6 +218,7 @@ impl<'a> SyntaxNode<'a> {
     }
 
     /// Borrows the node's exact spelling.
+    #[inline]
     pub fn text(self) -> &'a [u8] {
         &self.tree.source[self.range()]
     }
@@ -240,6 +244,13 @@ impl<'a> SyntaxNode<'a> {
         (op.kind() == NodeKind::Operator && op.text() == b".").then_some(receiver)
     }
 
+    /// Returns the token kind when this node covers exactly one physical token.
+    #[inline]
+    pub fn single_token(self) -> Option<Kind> {
+        let r = self.record();
+        (r.end - r.first == 1).then(|| self.tree.leaves[r.first as usize].kind)
+    }
+
     /// Visits the physical tokens of this subtree in source order. Each range uses file byte coordinates.
     pub fn tokens(self) -> impl Iterator<Item = (Kind, Range<usize>)> + 'a {
         let record = self.record();
@@ -250,6 +261,7 @@ impl<'a> SyntaxNode<'a> {
     }
 
     /// Returns each immediate child in source order, including original tokens in gaps between child nodes.
+    #[inline]
     pub fn children(self) -> Children<'a> {
         let record = self.record();
         Children {
