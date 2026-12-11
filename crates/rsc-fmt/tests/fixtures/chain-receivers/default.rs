@@ -39,3 +39,21 @@ fn nested() {
 fn method() {
     rt1.block_on(rt2.wrap(async move { sleep(Duration::from_millis(2)).await }));
 }
+fn run() {
+    if a {
+        if b {
+            if c {
+                let archetype_entity =
+                    unsafe { self.archetype_entities.get_unchecked(index as usize) };
+                let entity =
+                    unsafe { self.table_entities.get_unchecked(self.current_row as usize) };
+                let item =
+                    unsafe { D::fetch(&query_state.fetch_state, &mut self.fetch, *entity, row) };
+            }
+        }
+    }
+    if a {
+        let query_lens = unsafe { query_lens_state.query_unchecked_manual(world) }
+            .iter_many_inner(self.entity_iter);
+    }
+}

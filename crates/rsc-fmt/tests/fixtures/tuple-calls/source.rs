@@ -17,3 +17,4 @@ impl Cache{fn build(&self){
 let values=items.iter().map(|v|match v{Some(x)=>x,None=>0}).collect::<Vec<_>>();
 let compiled_shader_module=(self.load_module)(&self.device,shader_source,&shader.validate_shader)?;
 }}
+fn outer() { if condition { QueryManyUniqueIter(QueryManyIter::new(world,query_state,entity_list,last_run,this_run)); ptr.write(QueryIterationCursor::init(world,query_state,last_run,this_run)); for slot in slots {slot.write(QueryIterationCursor::init_empty(world,query_state,last_run,this_run));} let ptr=array.as_mut_ptr().cast::<QueryIterationCursor<'w,'s,D,F>>(); } }

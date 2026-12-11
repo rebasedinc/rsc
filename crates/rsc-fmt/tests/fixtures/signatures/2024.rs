@@ -70,3 +70,12 @@ struct Callbacks {
     ),
     attributes: fn(#[cfg(a)] u8, #[cfg(b)] u16),
 }
+pub struct QueryManyIter<'w, 's, D: QueryData, F: QueryFilter, I: Iterator<Item: EntityEquivalent>>
+{
+    world: UnsafeWorldCell<'w>,
+}
+impl<'w, 's, D: IterQueryData, F: QueryFilter, const K: usize>
+    QueryCombinationIter<'w, 's, D, F, K>
+{
+    fn new() {}
+}

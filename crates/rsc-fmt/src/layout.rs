@@ -17,6 +17,7 @@ type LayoutResult<T> = Result<T, Range<usize>>;
 enum Body {
     Block,
     Fields,
+    EmptyStruct,
     Match,
     MatchArm,
     ArmPattern,
@@ -309,7 +310,11 @@ impl<'s> Parts<'s> {
                             None
                         }
                         NodeKind::Type if frame.body == Body::Impl => {
-                            self.impl_type = type_width::flat(node, range.start);
+                            let brace = self.source[range.end..frame.node.range().end]
+                                .trim_ascii_start()
+                                .starts_with(b"{");
+                            self.impl_type =
+                                type_width::flat(node, range.start).map(|width| width + 2 * u8::from(brace));
                             None
                         }
                         NodeKind::Where if frame.body == Body::Impl => {
@@ -551,6 +556,16 @@ impl<'s> Parts<'s> {
                             } else {
                                 Role::Word
                             }
+                        }
+                        Kind::Punct(b'{')
+                            if frame.body == Body::Fields
+                                && parent == NodeKind::Item
+                                && self.source[range.end..frame.node.range().end]
+                                    .trim_ascii_start()
+                                    .starts_with(b"}")
+                                && matches!(item_head(frame.node, self.source), b"struct" | b"union") =>
+                        {
+                            Role::Brace(Body::EmptyStruct)
                         }
                         Kind::Punct(b'{' | b'}') if parent == NodeKind::Block => Role::Brace(frame.body),
                         Kind::Punct(b'{' | b'}')
@@ -1483,7 +1498,15 @@ impl List {
         let columns = end - lines.start + 1 + suffix + usize::from(jump && suffix != 0 && !chain);
         let size = end - start;
         let outer_can_wrap = matches!(self.kind, ListKind::Tuple { .. }) && parent.is_some_and(|list| !list.vertical());
-        let full = !outer_can_wrap && columns + usize::from(record) > 100
+        // A sole nested function call shares the outer argument's 60-column budget.
+        let nested_call = self.kind.call()
+            && parent.is_some_and(|outer| {
+                matches!(outer.kind, ListKind::SingleArgument { nested_call: true })
+                    && matches!(outer.layout, ListLayout::Horizontal { start: arg, .. }
+                    if arg >= lines.start && chains::nested_call_wraps(start - arg, end + 1 - arg))
+            });
+        let full = nested_call
+            || !outer_can_wrap && columns + usize::from(record) > 100
             || if record {
                 size.saturating_sub(1) > 18
             } else {
@@ -1499,7 +1522,7 @@ impl List {
             let ends = commas.iter().map(|n| n - start).chain(core::iter::once(fields.len()));
             let mut from = 0;
             let packed = matches!(self.kind, ListKind::Tuple { packed: true, .. })
-                || self.kind == ListKind::Array
+                || (self.kind == ListKind::Array || nested_call)
                     && ends.clone().all(|to| {
                         let item = fields[from..to].trim_ascii_start();
                         from = to + 1;
@@ -2023,11 +2046,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
             }
             Role::Brace(body) if part.text == b"{" => {
-                if !previous.as_ref().is_some_and(|p| matches!(p.text, b"(" | b"[")) {
+                let empty = next.as_ref().is_some_and(|n| n.text == b"}");
+                if matches!(body, Body::Fields | Body::EmptyStruct)
+                    && lines.bytes[lines.start..].trim_ascii_start().len() + 2 + usize::from(empty) > 100
+                {
+                    lines.line();
+                } else if !previous.as_ref().is_some_and(|p| matches!(p.text, b"(" | b"[")) {
                     lines.space();
                 }
                 lines.write(b"{");
-                if next.as_ref().is_some_and(|n| n.text == b"}") {
+                if empty {
                     let after_where = previous.as_ref().is_some_and(|p| matches!(p.role, Role::WhereEnd));
                     let split = if let Some((_, used)) = empty_impl_where
                         .take_if(|(end, _)| after_where && previous.as_ref().is_some_and(|p| p.range.start == *end))
@@ -2035,6 +2063,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         used > 100
                     } else {
                         after_where
+                            || body == Body::EmptyStruct && lines.column() + 3 > 100
                             || body == Body::Impl && lines.bytes[lines.start..].trim_ascii_start() == b"{"
                             || body == Body::FunctionBlock && {
                                 let tail = lines.bytes[lines.start..].trim_ascii_start();
@@ -2254,7 +2283,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             let final_bound = matches!(part.role, Role::ReturnBound)
                 || matches!(part.role, Role::Word)
                     && previous.as_ref().is_some_and(|p| matches!(p.role, Role::ReturnBound));
-            if !final_bound {
+            let field_header = matches!(part.role, Role::Word)
+                && next
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.role, Role::Brace(Body::Fields | Body::EmptyStruct)) && p.text == b"{");
+            if !final_bound && !field_header {
                 return Err(part.range);
             }
         }

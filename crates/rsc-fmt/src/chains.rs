@@ -66,7 +66,12 @@ impl Shape {
         let span = node.range();
         // A final call that wraps its arguments leaves only the opening delimiter on the receiver line.
         let end = call
-            .filter(|(method, _)| links == 1 || multiline_call(*method))
+            .filter(|(method, _)| {
+                multiline_call(*method)
+                    || links == 1
+                        && !(head.kind() == NodeKind::Expression
+                            && sole_argument(*method).and_then(operand_width).is_some_and(|w| w <= 60))
+            })
             .map_or(span.end, |(_, open)| open);
         let measured = if multiline_tuple(head) {
             Some((101, 101))
@@ -201,27 +206,45 @@ fn sole_argument(call: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
 fn argument_break(argument: SyntaxNode<'_>) -> Option<usize> {
     let mut value = argument;
     let mut closers = 0;
+    let mut nested = None;
     while value.kind() == NodeKind::Postfix {
-        if multiline_call(value) {
-            return value.children().find_map(|c| match c {
-                Element::Token(Kind::Punct(b'('), r) => Some(r.end),
-                _ => None,
-            });
+        if let Some(open) = value.children().find_map(|c| match c {
+            Element::Token(Kind::Punct(b'('), r) => Some(r.end),
+            _ => None,
+        }) {
+            if multiline_call(value) {
+                return Some(open);
+            }
+            if !method_call(value)
+                && flat_width(value, open, value.range().end, None)
+                    .is_some_and(|(width, prefix)| nested_call_wraps(prefix, width))
+            {
+                nested = Some(open);
+            }
         }
-        value = sole_argument(value)?;
+        let Some(next) = sole_argument(value) else {
+            return nested;
+        };
+        value = next;
         closers += 1;
     }
-    if value.kind() != NodeKind::Expression {
-        return None;
+    if value.kind() == NodeKind::Expression
+        && let Some(group) = value.children().find_map(|c| match c {
+            Element::Node(n) if n.kind() == NodeKind::TokenTree => Some(n),
+            _ => None,
+        })
+        && let Some(shape) = crate::macro_args::Shape::read(group)
+        && let Some((prefix, _)) = flat_width(argument, argument.range().start, group.range().start, None)
+        && prefix + shape.width + closers > 60
+    {
+        return Some(group.range().start + 1);
     }
-    let group = value.children().find_map(|c| match c {
-        Element::Node(n) if n.kind() == NodeKind::TokenTree => Some(n),
-        _ => None,
-    })?;
-    let width = crate::macro_args::Shape::read(group)?.width;
-    let at = group.range().start;
-    let (prefix, _) = flat_width(argument, argument.range().start, at, None)?;
-    (prefix + width + closers > 60).then_some(at + 1)
+    nested
+}
+
+/// A nested function has 60 columns when its callee fits before the opening parenthesis.
+pub(super) fn nested_call_wraps(prefix: usize, width: usize) -> bool {
+    prefix <= 61 && width > 60
 }
 
 /// A tuple needs its own lines when its entries exceed the call width or a line comment separates them.
@@ -361,6 +384,10 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
         }
     }
     matches!(value.kind(), NodeKind::Path | NodeKind::Literal)
+        || value.kind() == NodeKind::Expression
+            && value
+                .children()
+                .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Block))
         || value.kind() == NodeKind::Aggregate && value.text().starts_with(b"(")
 }
 
@@ -411,12 +438,29 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
                 continue;
             }
         }
+        let block_receiver = kind == Kind::Punct(b'{')
+            && matches!(previous, b"unsafe" | b"async")
+            && source[..range.start - start].trim_ascii_end() == previous;
         if kind == Kind::Punct(b'{')
-            && last_dot.is_some_and(|at| range.start < at)
+            && (last_dot.is_some_and(|at| range.start < at) || block_receiver)
             && let Some((_, close)) = tokens.next_if(|(k, _)| *k == Kind::Punct(b'}'))
         {
             width += 2 + usize::from(word);
             if close.end <= mark {
+                prefix = width;
+            }
+            previous = b"}";
+            word = false;
+            continue;
+        }
+        if block_receiver {
+            let block = node
+                .descendants()
+                .find(|n| n.kind() == NodeKind::Block && n.range().start == range.start)?;
+            width += 5 + usize::from(single_tail_width(block)?);
+            let close = block.range().end;
+            while tokens.next_if(|(_, r)| r.start < close).is_some() {}
+            if close <= mark {
                 prefix = width;
             }
             previous = b"}";
@@ -455,7 +499,13 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
         closed_pipe = false;
         let next_word = matches!(
             kind,
-            Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_) | Kind::Punct(b'_')
+            Kind::Ident
+                | Kind::RawIdent
+                | Kind::Keyword
+                | Kind::Lifetime
+                | Kind::RawLifetime
+                | Kind::Literal(_)
+                | Kind::Punct(b'_')
         );
         if comma && !matches!(kind, Kind::Punct(b')' | b']' | b'>')) {
             width += 2;
