@@ -369,3 +369,13 @@ fn typed_closure_bodies_keep_their_braces() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// The outer list can break before its inner calls. A block or a macro argument keeps the following chain aligned.
+#[test]
+fn nested_arguments_and_receivers_share_the_width_budget() {
+    let source = include_bytes!("fixtures/nested-layout/source.rs");
+    let expected = include_bytes!("fixtures/nested-layout/default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

@@ -8,7 +8,7 @@ pub(super) struct Shape {
     pub(super) receiver: usize,
     width: usize,
     links: usize,
-    closure_line: Option<usize>,
+    assignment_width: Option<usize>,
 }
 
 impl Shape {
@@ -19,6 +19,7 @@ impl Shape {
         let mut links = 0;
         let mut tries = 0;
         let mut call = None;
+        let mut empty_call = false;
         while head.kind() == NodeKind::Postfix {
             let mut children = head.children();
             let Some(Element::Node(receiver)) = children.next() else {
@@ -44,6 +45,8 @@ impl Shape {
                         .is_some_and(|e| matches!(e, Element::Node(_)))
                     {
                         call = Some((head, r.end));
+                    } else {
+                        empty_call = true;
                     }
                 }
                 _ => {}
@@ -56,7 +59,11 @@ impl Shape {
         let end = call
             .filter(|(method, _)| links == 1 || multiline_call(*method))
             .map_or(span.end, |(_, open)| open);
-        let (mut width, receiver) = flat_width(node, dot, end, last_dot)?;
+        let (mut width, receiver) = flat_width(node, dot, end, last_dot).or_else(|| {
+            // A multiline final argument can still leave a receiver and method names that exceed the chain width.
+            let (_, open) = call?;
+            (open < end).then(|| flat_width(node, dot, open, last_dot))?
+        })?;
         if links > 1
             && width > 60
             && let Some((method, open)) = call
@@ -71,7 +78,9 @@ impl Shape {
             && head
                 .children()
                 .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)));
-        let closure_line = if links == 1
+        let assignment_width = if links == 1 && empty_call && call.is_none() {
+            Some(width)
+        } else if links == 1
             && call
                 .and_then(|(method, _)| sole_argument(method))
                 .is_some_and(is_closure)
@@ -85,7 +94,7 @@ impl Shape {
             width: width + if links > 1 { tries } else { 0 },
             receiver: if array_break { 1 } else { receiver },
             links,
-            closure_line,
+            assignment_width,
         })
     }
 
@@ -95,7 +104,7 @@ impl Shape {
 
     pub(super) fn move_after_assignment(&self, column: usize, indent: usize, suffix: usize) -> bool {
         let overflows = |width| column + width > 100 && indent + width <= 100;
-        overflows(self.receiver) || self.closure_line.is_some_and(|width| overflows(width + suffix))
+        overflows(self.receiver) || self.assignment_width.is_some_and(|width| overflows(width + suffix))
     }
 }
 
@@ -138,7 +147,7 @@ pub(super) fn single_tail_width(block: SyntaxNode<'_>) -> Option<u8> {
     }
     let span = expression.range();
     let (width, _) = flat_width(expression, span.start, span.end, None)?;
-    u8::try_from(width).ok().filter(|&n| n <= 60)
+    u8::try_from(width).ok().filter(|&n| n <= 100)
 }
 
 fn sole_argument(call: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
@@ -233,6 +242,10 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
     let mut parameters = false;
     let mut closed_pipe = false;
     let mut previous = &[][..];
+    let mut groups = node
+        .descendants()
+        .filter(|n| n.kind() == NodeKind::TokenTree)
+        .peekable();
     let mut tokens = node
         .tokens()
         .take_while(|(_, r)| r.start < end)
@@ -240,6 +253,39 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
         .peekable();
     while let Some((kind, range)) = tokens.next() {
         let text = &source[range.start - start..range.end - start];
+        if previous == b"!"
+            && last_dot.is_some_and(|at| range.start < at)
+            && (kind == Kind::Punct(b'{')
+                || matches!(kind, Kind::Punct(b'(' | b'['))
+                    && tokens.peek().is_some_and(|(k, _)| *k == Kind::Punct(b'{')))
+        {
+            while groups.next_if(|g| g.range().start < range.start).is_some() {}
+            if let Some(group) = groups.next_if(|g| g.range().start == range.start && g.range().end <= end) {
+                let raw = group.text();
+                if raw.contains(&b'\n') {
+                    return Some((101, prefix));
+                }
+                if !raw.is_ascii() {
+                    return None;
+                }
+                width += raw.len() + usize::from(raw[0] == b'{');
+                while tokens.next_if(|(_, r)| r.start < group.range().end).is_some() {}
+                if group.range().end <= mark {
+                    prefix = width;
+                }
+                previous = &raw[raw.len() - 1..];
+                word = false;
+                continue;
+            }
+        }
+        if kind == Kind::Punct(b'{')
+            && last_dot.is_some_and(|at| range.start < at)
+            && node.descendants().any(|b| {
+                b.range().start == range.start && b.kind() == NodeKind::Block && single_tail_width(b).is_none()
+            })
+        {
+            return Some((101, prefix));
+        }
         if kind == Kind::LineComment(Doc::None)
             && last_dot.is_some_and(|last| range.start >= mark && range.start < last)
         {
@@ -291,6 +337,7 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
                 {
                     4
                 }
+                Kind::Punct(b'&' | b'*') if previous == b"as" => 2,
                 Kind::Punct(b'&' | b'*' | b'-') if !word => 1,
                 Kind::Punct(b'=') => 3,
                 Kind::Punct(b'+' | b'-' | b'*' | b'/') if word => 3,

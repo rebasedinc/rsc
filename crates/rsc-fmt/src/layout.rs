@@ -203,7 +203,7 @@ impl<'s> Parts<'s> {
                                         .children()
                                         .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Type))
                                 } else {
-                                    item_head(frame.node, self.source) == b"async"
+                                    matches!(item_head(frame.node, self.source), b"async" | b"unsafe")
                                 } =>
                         {
                             if let Some(width) = chains::single_tail_width(node) {
@@ -848,17 +848,23 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
     let mut line_comment = false;
     let mut nested_call = false;
     let mut nested_chain = false;
-    let mut aggregate = false;
+    let mut nested_list = false;
+    let mut prior_record = false;
     let mut arguments = 0;
     let mut closure = false;
     for child in node.children() {
         if let Element::Node(value) = child
-            && kind == ListKind::Arguments
+            && matches!(kind, ListKind::Arguments | ListKind::Array)
             && value.range().start >= start
         {
             arguments += 1;
             closure |= chains::is_closure(value);
-            aggregate |= value.kind() == NodeKind::Aggregate;
+            nested_call |= prior_record;
+            prior_record = value.kind() == NodeKind::Aggregate
+                && value
+                    .children()
+                    .any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), r) if wide_fields(value, r.end)));
+            nested_list |= matches!(value.kind(), NodeKind::Aggregate | NodeKind::Postfix);
             if value.kind() == NodeKind::Postfix && value.text().len() > 30 {
                 nested_chain |= chains::Shape::read(value).is_some_and(|shape| shape.wraps(0));
                 nested_call |= chains::multiline_call(value);
@@ -895,7 +901,8 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
         && matches!(node.children().next(), Some(Element::Node(n)) if n.kind() == NodeKind::Path && n.text().len() < 4);
     let vertical = line_comment
         || nested_chain && !short_callee
-        || arguments > 1 && (nested_call || aggregate && chains::multiline_call(node));
+        || arguments > 1
+            && (nested_call || nested_list && node.range().end - start > 20 && chains::wide_arguments(node, start));
     if kind.call() && arguments != 0 && chains::method_call(node) {
         Role::MethodOpen(kind, vertical, node.range().end)
     } else {
@@ -1304,7 +1311,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.start = lines.bytes.len();
             }
             Role::Brace(body) if part.text == b"{" => {
-                lines.space();
+                if !previous.as_ref().is_some_and(|p| matches!(p.text, b"(" | b"[")) {
+                    lines.space();
+                }
                 lines.write(b"{");
                 if next.as_ref().is_some_and(|n| n.text == b"}") {
                     if previous.as_ref().is_some_and(|p| matches!(p.role, Role::WhereEnd))
