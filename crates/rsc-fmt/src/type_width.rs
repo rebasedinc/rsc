@@ -213,7 +213,7 @@ fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Option<u8> {
                 }
                 Kind::Punct(b',' | b';' | b':') => 2,
                 Kind::Punct(b'[' | b'(' | b'&' | b'*') => {
-                    1 + usize::from(matches!(previous, b"mut" | b"const" | b"for") || previous.starts_with(b"'"))
+                    1 + usize::from(matches!(previous, b"mut" | b"const" | b"for" | b">") || previous.starts_with(b"'"))
                 }
                 Kind::Punct(b'#' | b'.') => 1,
                 Kind::Punct(b'<' | b'>' | b']' | b')' | b'!') => 1,

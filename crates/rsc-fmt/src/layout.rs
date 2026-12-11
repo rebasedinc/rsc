@@ -30,6 +30,7 @@ enum Body {
     TypeAlias,
     ReturnType,
     TypeArguments,
+    Binder,
     TypeParameters(GenericOwner),
     TupleFields,
     TupleField,
@@ -94,6 +95,7 @@ enum Role<'s> {
     Postfix(usize),
     Range,
     Generic,
+    BinderClose,
     Brace(Body),
     Attribute(SyntaxNode<'s>, bool),
     ImplFor(u8),
@@ -341,6 +343,19 @@ impl<'s> Parts<'s> {
                             Body::Impl if self.style == crate::StyleEdition::E2021 => GenericOwner::Impl2021,
                             _ => GenericOwner::Item,
                         });
+                    } else if node.kind() == NodeKind::Generics
+                        && frame
+                            .node
+                            .children()
+                            .take_while(|c| !matches!(c, Element::Node(n) if n.range().start == range.start))
+                            .filter_map(|c| match c {
+                                Element::Token(Kind::Keyword, r) => Some(&self.source[r]),
+                                _ => None,
+                            })
+                            .last()
+                            .is_some_and(|word| matches!(word, b"for" | b"unsafe"))
+                    {
+                        body = Body::Binder;
                     } else if node.kind() == NodeKind::Field && frame.body == Body::TupleFields {
                         body = Body::TupleField;
                     } else if node.kind() == NodeKind::Field
@@ -687,6 +702,7 @@ impl<'s> Parts<'s> {
                         {
                             Role::Infix
                         }
+                        Kind::Punct(b'>') if frame.body == Body::Binder => Role::BinderClose,
                         Kind::Punct(b'<' | b'>') if parent == NodeKind::Generics => Role::Generic,
                         Kind::Punct(b'|')
                             if frame.body == Body::ArmPattern && range.start != frame.node.range().start =>
@@ -2421,6 +2437,10 @@ fn write_part(
         }
         Role::ClosePipe => {
             lines.write(b"|");
+            lines.space();
+        }
+        Role::BinderClose => {
+            lines.write(b">");
             lines.space();
         }
         Role::Generic | Role::Postfix(_) => {
