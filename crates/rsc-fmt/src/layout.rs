@@ -1,6 +1,6 @@
 //! Single-file layout over the physical tokens and grammatical roles of the shared tree.
 
-use alloc::{borrow::Cow, vec, vec::Vec};
+use alloc::{borrow::Cow, vec::Vec};
 use core::ops::Range;
 use rsc_syntax::{Children, Doc, Edition, Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
 
@@ -70,6 +70,7 @@ enum Role<'s> {
     },
     OpenPipe,
     ClosePipe,
+    EmptyCall,
     ListOpen(ListKind, bool),
     MethodOpen(ListKind, bool, usize),
     CallComma,
@@ -677,6 +678,12 @@ impl<'s> Parts<'s> {
                         Kind::Punct(b';') if frame.body == Body::Array || parent == NodeKind::Type => {
                             Role::RepeatSeparator(frame.body == Body::Array)
                         }
+                        Kind::Punct(b'(')
+                            if (frame.body == Body::Function || parent == NodeKind::Postfix)
+                                && self.source[range.end..].trim_ascii_start().starts_with(b")") =>
+                        {
+                            Role::EmptyCall
+                        }
                         Kind::Punct(b'(') if frame.body == Body::Function => {
                             list_open(parameters(frame.node), frame.node, range.end)
                         }
@@ -973,19 +980,24 @@ fn item_layout<'s>(
 pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResult<Cow<'s, [u8]>> {
     let source = tree.source();
     let root = tree.root();
+    let next_hash = source.iter().position(|&b| b == b'#').unwrap_or(source.len());
     let mut observed = None;
-    for child in root.children() {
-        if let Element::Node(n) = child
-            && observable::inner(n)
-        {
-            if skip(n, source) == Skip::Item {
-                return Ok(Cow::Borrowed(source));
-            }
-            if observable::attribute(n) {
-                observed = Some(root);
+    if next_hash < source.len() {
+        for child in root.children() {
+            if let Element::Node(n) = child
+                && observable::inner(n)
+            {
+                if skip(n, source) == Skip::Item {
+                    return Ok(Cow::Borrowed(source));
+                }
+                if observable::attribute(n) {
+                    observed = Some(root);
+                }
             }
         }
     }
+    let mut stack = Vec::with_capacity(4);
+    stack.push(Frame::new(root, Body::Block, false));
     let mut parts = Parts {
         source,
         edition: tree.edition(),
@@ -995,10 +1007,10 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
         control_brace: None,
         const_block_end: 0,
         impl_type: None,
-        next_hash: source.iter().position(|&b| b == b'#').unwrap_or(source.len()),
+        next_hash,
         chain: None,
         binary_groups: Vec::new(),
-        stack: vec![Frame::new(root, Body::Block, false)],
+        stack,
         next_child: None,
     };
     render(source, &mut parts, options)
@@ -1615,12 +1627,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         }
         statements.start(statement, &lines);
         if let Some(brace) = control_brace {
-            let column = if lines.at_start() {
-                lines.depth * 4
-            } else {
-                lines.bytes.len() - lines.start
-            };
-            headers.push((brace, lines.start, column));
+            headers.push((brace, lines.start, lines.column()));
         }
         while headers.last().is_some_and(|&(at, _, _)| {
             at < part.range.start || at == part.range.start && matches!(part.role, Role::Brace(_))
@@ -1665,10 +1672,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             // A horizontal list can still split at its own commas and reset the receiver column.
             let mut column = if lists.last().is_some_and(|list| !list.vertical()) {
                 0
-            } else if lines.at_start() {
-                lines.depth * 4
             } else {
-                lines.bytes.len() - lines.start
+                lines.column()
             };
             let indent = (lines.depth + 1) * 4;
             let assignment = previous.as_ref().is_some_and(|p| {
@@ -1831,6 +1836,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
                 lines.write(b";");
                 lines.space();
+            }
+            Role::EmptyCall => {
+                lines.write(b"()");
+                part = next
+                    .take()
+                    .filter(|p| p.text == b")")
+                    .ok_or_else(|| part.range.clone())?;
+                next = parts.read()?;
             }
             Role::ListOpen(kind, vertical) | Role::MethodOpen(kind, vertical, _) => {
                 if let Role::MethodOpen(_, _, end) = part.role {
@@ -2652,7 +2665,8 @@ fn write_part(
                 lines.write(b" \"C\"");
             }
         }
-        Role::ListOpen(_, _)
+        Role::EmptyCall
+        | Role::ListOpen(_, _)
         | Role::MethodOpen(_, _, _)
         | Role::Comment(_)
         | Role::CallComma

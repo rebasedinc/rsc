@@ -23,7 +23,7 @@ impl<'s> Output<'s> {
                 {
                     *end += bytes.len();
                 } else {
-                    *self = Self::edit(&source[..*end], bytes);
+                    *self = Self::edit(source, *end, bytes);
                 }
             }
             Self::Edited(out) => out.extend_from_slice(bytes),
@@ -31,9 +31,11 @@ impl<'s> Output<'s> {
     }
 
     #[cold]
-    fn edit(prefix: &[u8], bytes: &[u8]) -> Self {
-        let mut out = Vec::with_capacity((prefix.len() + bytes.len()).next_power_of_two());
-        out.extend_from_slice(prefix);
+    fn edit(source: &[u8], end: usize, bytes: &[u8]) -> Self {
+        // Reserve at most 64 KiB of unwritten input when the first edit appears early.
+        let capacity = (end + bytes.len()).max(source.len().min(64 * 1024));
+        let mut out = Vec::with_capacity(capacity.next_power_of_two());
+        out.extend_from_slice(&source[..end]);
         out.extend_from_slice(bytes);
         Self::Edited(out)
     }
@@ -42,7 +44,7 @@ impl<'s> Output<'s> {
     pub(super) fn push(&mut self, byte: u8) {
         match self {
             Self::Source(source, end) if source.get(*end) == Some(&byte) => *end += 1,
-            Self::Source(source, end) => *self = Self::edit(&source[..*end], &[byte]),
+            Self::Source(source, end) => *self = Self::edit(source, *end, &[byte]),
             Self::Edited(out) => out.push(byte),
         }
     }
