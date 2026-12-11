@@ -238,12 +238,19 @@ pub(super) fn compact_variants(item: SyntaxNode<'_>) -> bool {
 }
 
 pub(super) fn breaks_tuple(node: SyntaxNode<'_>) -> bool {
-    node.descendants().any(|n| {
-        n.kind() == NodeKind::Type
-            && n.text().starts_with(b"(")
-            && n.range().len() >= 20
-            && Group::read(n, n.range().start, b')', false).multiline
-    })
+    tuple_break(node).is_some()
+}
+
+/// Returns the byte after the first tuple opening that requires a new line.
+pub(super) fn tuple_break(node: SyntaxNode<'_>) -> Option<usize> {
+    node.descendants()
+        .find(|n| {
+            n.kind() == NodeKind::Type
+                && n.text().starts_with(b"(")
+                && n.range().len() >= 20
+                && Group::read(*n, n.range().start, b')', false).multiline
+        })
+        .map(|n| n.range().start + 1)
 }
 
 /// Measure the expression between the braces of a const argument or default.

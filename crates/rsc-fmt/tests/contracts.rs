@@ -536,6 +536,20 @@ fn control_layout_fits_each_header() {
     formatter_check::input(source);
 }
 
+/// A wrapped method argument must keep the receiver and closure body at their final indentation.
+/// Measuring through an entire tuple type or indexed receiver can move a method twice.
+#[test]
+fn methods_fit_multiline_arguments_and_indexed_receivers() {
+    let source = include_bytes!("fixtures/method-layout/source.rs");
+    let expected = include_bytes!("fixtures/method-layout/default.rs");
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
+    }
+    formatter_check::input(source);
+}
+
 /// A multiline tuple type splits its field list. The style controls the indentation of long impl parameters.
 /// Long empty parameter lists and blank lines between predicates also depend on the style.
 #[test]

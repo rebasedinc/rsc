@@ -38,6 +38,7 @@ impl<'s> Shape<'s> {
         let mut link_width = 0;
         let mut tries = 0;
         let mut call = None;
+        let mut generic_break = None;
         let mut empty_call = false;
         while head.kind() == NodeKind::Postfix {
             let mut children = head.children();
@@ -62,6 +63,12 @@ impl<'s> Shape<'s> {
                         children.find(|c| !matches!(c, Element::Token(Kind::Whitespace, _)))
                     {
                         link_width += 1 + name.len();
+                        if links == 1 {
+                            generic_break = children.find_map(|c| match c {
+                                Element::Node(n) if n.kind() == NodeKind::Generics => crate::type_width::tuple_break(n),
+                                _ => None,
+                            });
+                        }
                     }
                 }
                 Some(Element::Token(Kind::Punct(b'('), r)) if first_dot.is_none() && call.is_none() => {
@@ -93,8 +100,17 @@ impl<'s> Shape<'s> {
                         })
             })
             .map_or(span.end, |(_, open)| open);
+        let end = generic_break.map_or(end, |open| open.min(end));
+        let closure_body = if links > 1 && end == span.end {
+            call.and_then(|(method, _)| sole_argument(method))
+                .and_then(multiline_closure_body)
+        } else {
+            None
+        };
         let mut measured = if multiline_tuple(head) {
             Some((101, 101))
+        } else if let Some(body) = closure_body {
+            flat_width(node, dot, body.range().start, last_dot).map(|(width, receiver)| (width + 1, receiver))
         } else {
             flat_width(node, dot, end, last_dot).or_else(|| {
                 // A multiline final argument can still leave a receiver and method names that exceed the chain width.
@@ -172,9 +188,12 @@ impl<'s> Shape<'s> {
         let assignment_width = if links == 1 && empty_call && call.is_none() {
             Some(width + 2 * tries)
         } else if links == 1
-            && call
-                .and_then(|(method, _)| sole_argument(method))
-                .is_some_and(is_closure)
+            && call.and_then(|(method, _)| sole_argument(method)).is_some_and(|arg| {
+                is_closure(arg)
+                    || matches!(arg.kind(), NodeKind::Literal | NodeKind::Path)
+                        && !multiline_tuple(root)
+                        && !multiline_call(root)
+            })
         {
             // Rustfmt reserves each try when it fits the receiver and again when it fits the method.
             flat_width(node, dot, span.end, last_dot).map(|(width, _)| width + 2 * tries)
@@ -249,24 +268,34 @@ impl<'s> Shape<'s> {
                         && operand_width(call).is_some_and(|width| {
                             column + width + suffix > 100
                                 && indent + width.saturating_sub(self.receiver) + suffix <= 100
-                                && inline_chain(
-                                    call,
-                                    width,
-                                    (100 + self.receiver).saturating_sub(indent + suffix),
-                                    false,
-                                )
+                                && (sole_argument(call).is_some_and(flat_method_argument)
+                                    || inline_chain(
+                                        call,
+                                        width,
+                                        (100 + self.receiver).saturating_sub(indent + suffix),
+                                        false,
+                                    ))
                         })
                 })
     }
 
     pub(super) fn move_after_assignment(&self, column: usize, indent: usize, suffix: usize) -> bool {
         let overflows = |width| column + width > 100 && indent + width <= 100;
+        if overflows(self.receiver)
+            && index_width(self.root)
+                .is_some_and(|width| column + self.receiver.saturating_sub(width) <= 100 && indent + width <= 100)
+        {
+            return false;
+        }
         !self.follow_receiver
             && (overflows(self.receiver) && !(self.root.kind() == NodeKind::Postfix && multiline_call(self.root))
                 || self.assignment_width.is_some_and(|width| overflows(width + suffix)))
     }
 
     pub(super) fn block_root(&self) -> bool {
+        if self.root.kind() == NodeKind::Postfix && self.root.text().ends_with(b"]") {
+            return false;
+        }
         if matches!(
             self.root.kind(),
             NodeKind::Postfix | NodeKind::Expression | NodeKind::Block
@@ -312,6 +341,22 @@ pub(super) fn is_closure(value: SyntaxNode<'_>) -> bool {
         && value
             .children()
             .any(|c| matches!(c, Element::Token(Kind::Punct(b'|'), _)))
+}
+
+/// A closure with a multiline call body needs braces around that call.
+pub(super) fn multiline_closure_body(value: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
+    if !is_closure(value) {
+        return None;
+    }
+    let Element::Node(body) = value.children().last()? else {
+        return None;
+    };
+    (body.kind() == NodeKind::Postfix
+        && body.range().len() > 20
+        && matches!(body.children().next(), Some(Element::Node(callee))
+            if matches!(callee.kind(), NodeKind::Path | NodeKind::Postfix))
+        && multiline_call(body))
+    .then_some(body)
 }
 
 pub(super) fn short_argument(value: SyntaxNode<'_>) -> bool {
@@ -506,6 +551,11 @@ pub(super) fn single_tail_width(block: SyntaxNode<'_>, closure: bool) -> Option<
     }
     if !matches!(operand.kind(), NodeKind::Postfix | NodeKind::Path | NodeKind::Literal)
         && !(expression.kind() == NodeKind::Prefix && free_callee(operand))
+        && !(operand.kind() == NodeKind::Expression
+            && operand.text().starts_with(b"unsafe")
+            && operand
+                .children()
+                .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Block)))
         && !(closure
             && operand.kind() == NodeKind::Expression
             && operand.children().any(|c| match c {
@@ -614,6 +664,9 @@ fn argument_break(argument: SyntaxNode<'_>, as_argument: bool) -> Option<usize> 
         };
         value = next;
         closers += 1;
+    }
+    if as_argument && multiline_tuple(value) {
+        return Some(value.range().start + 1);
     }
     if value.kind() == NodeKind::Expression
         && let Some(group) = value.children().find_map(|c| match c {
@@ -785,6 +838,19 @@ pub(super) fn operand_width(node: SyntaxNode<'_>) -> Option<usize> {
     flat_width(node, span.start, span.end, None).map(|(width, _)| width)
 }
 
+/// Returns the width of a single-line index, including both brackets.
+pub(super) fn index_width(node: SyntaxNode<'_>) -> Option<usize> {
+    if node.kind() != NodeKind::Postfix || !node.text().ends_with(b"]") {
+        return None;
+    }
+    let mut children = node.children();
+    children.find(|c| matches!(c, Element::Token(Kind::Punct(b'['), _)))?;
+    children.find_map(|c| match c {
+        Element::Node(index) => operand_width(index).map(|width| width + 2),
+        _ => None,
+    })
+}
+
 pub(super) fn is_word(kind: Kind) -> bool {
     matches!(
         kind,
@@ -865,6 +931,17 @@ fn flat_call(value: SyntaxNode<'_>) -> bool {
                 && (Shape::read(arg).is_some_and(|s| s.wraps(0))
                     || !method_call(arg) && argument_break(arg, true).is_some())
         })
+}
+
+/// A literal, path, or flat closure can fit after the method moves to its continuation line.
+fn flat_method_argument(arg: SyntaxNode<'_>) -> bool {
+    if matches!(arg.kind(), NodeKind::Path | NodeKind::Literal) {
+        return true;
+    }
+    is_closure(arg)
+        && matches!(arg.children().last(), Some(Element::Node(body))
+        if !matches!(body.kind(), NodeKind::Block | NodeKind::Aggregate)
+            && !body.descendants().any(|n| n.kind() == NodeKind::Postfix && multiline_call(n)))
 }
 
 /// Keep a binary expression or method call intact when it fits on its own argument line.

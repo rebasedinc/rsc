@@ -80,7 +80,7 @@ enum Role<'s> {
     },
     OpenPipe(SyntaxNode<'s>),
     ClosureComma(usize),
-    ClosePipe(usize),
+    ClosePipe(SyntaxNode<'s>),
     EmptyCall(Option<SyntaxNode<'s>>),
     ListOpen(ListKind, bool),
     CallOpen(ListKind, bool, SyntaxNode<'s>),
@@ -122,6 +122,7 @@ enum Role<'s> {
     Attribute(SyntaxNode<'s>, bool),
     ImplFor(u8),
     TypeOpen,
+    IndexOpen(SyntaxNode<'s>),
     Macro(SyntaxNode<'s>, bool, macro_args::Layout),
     ProtectedItem,
     OriginalExpression,
@@ -418,7 +419,7 @@ impl<'s> Parts<'s> {
                                     && (frame.saw_pipe
                                         || matches!(
                                             item_head(frame.node, self.source),
-                                            b"async" | b"unsafe" | b"const"
+                                            b"async" | b"unsafe" | b"const" | b"try"
                                         )) =>
                         {
                             if let Some(width) = chains::single_tail_width(node, false) {
@@ -852,6 +853,7 @@ impl<'s> Parts<'s> {
                         Kind::Punct(b',') if frame.body == Body::TupleFields => Role::CallComma,
                         Kind::Punct(b')') if frame.body == Body::TupleFields => Role::TupleClose,
                         Kind::Punct(b'[' | b'(') if parent == NodeKind::Type => Role::TypeOpen,
+                        Kind::Punct(b'[') if parent == NodeKind::Postfix => Role::IndexOpen(frame.node),
                         Kind::Punct(b'[') if frame.body == Body::Array => {
                             list_open(ListKind::Array { packed: false }, frame.node, range.end)
                         }
@@ -946,7 +948,7 @@ impl<'s> Parts<'s> {
                         }
                         Kind::Punct(b'|') if parent == NodeKind::Expression => {
                             if core::mem::replace(&mut frame.saw_pipe, true) {
-                                Role::ClosePipe(frame.node.range().start)
+                                Role::ClosePipe(frame.node)
                             } else {
                                 Role::OpenPipe(frame.node)
                             }
@@ -1014,6 +1016,7 @@ fn parameters(node: SyntaxNode<'_>) -> ListKind {
     let mut width = 0;
     let mut result = None;
     let mut flat = Some(0usize);
+    let mut variadic = false;
     for child in node.children() {
         if let Element::Node(n) = child {
             match n.kind() {
@@ -1023,6 +1026,7 @@ fn parameters(node: SyntaxNode<'_>) -> ListKind {
                     result = flat.filter(|&w| w <= 60 || !type_width::breaks_tuple(n));
                 }
                 NodeKind::Parameter => {
+                    variadic = n.text().ends_with(b"...");
                     flat = flat.and_then(|sum| {
                         if sum > 100 {
                             return Some(sum);
@@ -1039,6 +1043,7 @@ fn parameters(node: SyntaxNode<'_>) -> ListKind {
         suffix: u8::try_from(width + terminator).unwrap_or(u8::MAX),
         flat: u8::try_from(flat.unwrap_or(0)).unwrap_or(u8::MAX),
         result,
+        variadic,
     }
 }
 
@@ -1539,16 +1544,36 @@ impl<'s> Statements<'s> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ListKind {
-    Arguments { packed: bool },
-    SingleArgument { nested_call: bool, combine_chain: bool },
-    Tuple { singleton: bool, packed: bool },
+    Arguments {
+        packed: bool,
+    },
+    SingleArgument {
+        nested_call: bool,
+        combine_chain: bool,
+    },
+    Tuple {
+        singleton: bool,
+        packed: bool,
+    },
     ClosureArgument(Option<chains::ClosureHead>),
     Record,
     Variant,
-    Parameters { suffix: u8, flat: u8, result: Option<u8> },
-    TupleFields { width: u8 },
-    Generics { width: u8, owner: GenericOwner },
-    Array { packed: bool },
+    Parameters {
+        suffix: u8,
+        flat: u8,
+        result: Option<u8>,
+        variadic: bool,
+    },
+    TupleFields {
+        width: u8,
+    },
+    Generics {
+        width: u8,
+        owner: GenericOwner,
+    },
+    Array {
+        packed: bool,
+    },
     Repeat,
     Types(type_width::Group),
 }
@@ -1966,6 +1991,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut last_line_break = 0;
     let mut guard_end = None;
     let mut closure_headers = Vec::new();
+    let mut closure_blocks = Vec::new();
     let mut associated_bounds = (0, false);
     let mut supertraits: Option<(usize, bool)> = None;
     let mut inline_if_end = 0;
@@ -2056,7 +2082,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         }
         if let Some(chain) = chain.and_then(chains::Shape::read) {
             // A horizontal list can still split at its own commas and reset the receiver column.
-            let mut column = if lists.last().is_some_and(|list| !list.vertical()) {
+            let mut column = if lists.last().is_some_and(|list| {
+                matches!(list.layout, ListLayout::Horizontal { start, .. } if start >= lines.start || !lines.at_start())
+            }) {
                 0
             } else {
                 lines.column()
@@ -2067,10 +2095,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 let direct = statement.scope.node.range().start == chain.span.start;
                 statement.retain |= chain.retain_statement(lines.column(), indent, suffix, direct);
             }
-            let assignment = previous
-                .as_ref()
-                .is_some_and(|p| matches!(p.role, Role::ValueAfter(_, _)) && binary::assignment(p.text))
-                && chain.move_after_assignment(column, indent, suffix);
+            let assignment = previous.as_ref().is_some_and(|p| {
+                matches!(p.role, Role::ValueAfter(value, _) if value.range() == chain.span)
+                    && binary::assignment(p.text)
+            }) && chain.move_after_assignment(column, indent, suffix);
             if assignment {
                 lines.bytes.truncate(lines.bytes.len() - 1);
                 lines.line();
@@ -2169,9 +2197,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     }
                 }
             }
-            Role::ClosePipe(id) => {
+            Role::ClosePipe(node) => {
                 lines.write(b"|");
-                if closure_headers.last().is_some_and(|&(start, _)| start == id) {
+                if closure_headers
+                    .last()
+                    .is_some_and(|&(start, _)| start == node.range().start)
+                {
                     closure_headers.pop();
                     if lists.last().is_some_and(List::vertical)
                         && lines.column() + 2 + lines.depth * 4 > 100
@@ -2181,6 +2212,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     }
                 }
                 lines.space();
+                if scope.is_none()
+                    && let Some(body) = chains::multiline_closure_body(node)
+                    && next.as_ref().is_some_and(|p| p.range.start == body.range().start)
+                {
+                    lines.write(b"{");
+                    lines.line();
+                    lines.depth += 1;
+                    closure_blocks.push(body.range().end);
+                }
             }
             Role::WhereColon(bounds) => {
                 lines.write(b":");
@@ -2391,6 +2431,20 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.write(b";");
                 lines.space();
             }
+            Role::IndexOpen(node) => {
+                let room = 100usize.saturating_sub(lines.column());
+                if node.range().end - part.range.start > room / 3
+                    && !lists.last().is_some_and(
+                        |l| matches!(l.layout, ListLayout::Horizontal { start, .. } if start >= lines.start),
+                    )
+                    && chains::index_width(node)
+                        .is_some_and(|width| width > room && (lines.depth + 1) * 4 + width <= 100)
+                {
+                    lines.line();
+                    lines.bytes.spaces((lines.depth + 1) * 4);
+                }
+                lines.write(b"[");
+            }
             Role::EmptyCall(signature) => {
                 part = next
                     .take()
@@ -2425,7 +2479,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             Role::ListOpen(kind, vertical) | Role::CallOpen(kind, vertical, _) => {
                 let column = lines.column();
                 let mut vertical = vertical;
-                let mut omit_comma = false;
+                let mut omit_comma = matches!(kind, ListKind::Parameters { variadic: true, .. });
                 if let Role::CallOpen(_, _, call) = part.role {
                     let method = chains::method_call(call);
                     if method {
@@ -2761,7 +2815,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             || result_line == Some(lines.start) && lines.column() + lines.depth * 4 + 2 > 100)
                 {
                     lines.line();
-                } else if !previous.as_ref().is_some_and(|p| matches!(p.text, b"(" | b"[")) {
+                } else if !previous.as_ref().is_some_and(|p| {
+                    matches!(p.text, b"(" | b"[")
+                        || p.text == b"<" && matches!(p.role, Role::ListOpen(_, _) | Role::Generic)
+                }) {
                     lines.space();
                 }
                 lines.write(b"{");
@@ -2980,6 +3037,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         {
             continuations.pop();
             lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
+        }
+        while closure_blocks.last().is_some_and(|&end| part.range.end >= end) {
+            closure_blocks.pop();
+            lines.line();
+            lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
+            lines.write(b"}");
         }
         let restored = statements.finish(
             next.as_ref().map_or(usize::MAX, |n| n.range.start),
@@ -3239,7 +3302,8 @@ fn write_part(
             }
             lines.write(part.text);
         }
-        Role::RepeatSeparator(_)
+        Role::IndexOpen(_)
+        | Role::RepeatSeparator(_)
         | Role::Binary(_)
         | Role::ValueAfter(_, _)
         | Role::LetElse

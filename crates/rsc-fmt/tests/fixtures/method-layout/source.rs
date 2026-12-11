@@ -1,0 +1,21 @@
+use std::mem::size_of;
+struct Query;
+struct Data<const N: usize>;
+impl Query {
+    fn query<T>(&self) -> usize {size_of::<T>()}
+}
+mod sizes {pub const READ_BUFFER_HEADER_SIZE:usize = 4;}
+struct Buffer<const N: usize>;
+impl<const N: usize> Buffer<N> {fn length() -> usize { N }}
+fn report(value: usize, label: &str) -> usize {value + label.len()}
+fn main() {
+    let world = Query;
+    let query_size = world.query::<(Option<&'static mut Data<0>>, Option<&'static mut Data<1>>, Option<&'static mut Data<2>>, Option<&'static mut Data<3>>)>();
+    let bytes = [10u8, 20, 30, 40, 50, 60];
+    let header: &[u8; sizes::READ_BUFFER_HEADER_SIZE] = bytes[..sizes::READ_BUFFER_HEADER_SIZE].try_into().expect("the buffer contains the required header bytes");
+    let length = Buffer::<{sizes::READ_BUFFER_HEADER_SIZE}>::length();
+    let result = Some(3).map(|value| report(value, "The label is deliberately long enough to put both arguments on separate lines."));
+    let parsed = "495".parse::<usize>().map_err(|err| format!("could not parse a complete decimal field from the header: {err}"));
+    println!("{query_size} {header:?} {length} {result:?} {parsed:?}");
+}
+
