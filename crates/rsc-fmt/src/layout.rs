@@ -53,6 +53,7 @@ enum GenericOwner {
 
 enum Role<'s> {
     Word,
+    TupleIndex(crate::StyleEdition),
     Punct(u8),
     RootColon,
     TypeEquals(u8),
@@ -495,6 +496,7 @@ impl<'s> Parts<'s> {
                     }
                     let role = match kind {
                         Kind::Whitespace | Kind::Bom => continue,
+                        Kind::Literal(_) if parent == NodeKind::Postfix => Role::TupleIndex(self.style),
                         Kind::Keyword if parent == NodeKind::Type && &self.source[range.clone()] == b"fn" => {
                             frame.body = Body::FunctionPointer;
                             Role::Word
@@ -2657,11 +2659,30 @@ fn write_part(
             lines.write(b">");
             lines.space();
         }
+        Role::TupleIndex(style) => {
+            if style == crate::StyleEdition::E2021
+                && let Some(dot) = part.text.iter().position(|&b| b == b'.')
+                && (dot + 1 < part.text.len() || next.is_some_and(|p| matches!(p.role, Role::TupleIndex(_))))
+            {
+                lines.write(&part.text[..dot]);
+                lines.space();
+                lines.write(&part.text[dot..]);
+            } else {
+                lines.write(part.text);
+            }
+        }
         Role::Generic | Role::Postfix(_) => {
             if part.text == b"."
-                && previous
-                    .is_some_and(|p| p.range.end < part.range.start && p.text.last().is_some_and(u8::is_ascii_digit))
-                && next.is_some_and(|p| p.text.first().is_some_and(u8::is_ascii_digit))
+                && let Some(Role::TupleIndex(style)) = next.map(|p| &p.role)
+                && previous.is_some_and(|p| match p.role {
+                    Role::TupleIndex(_) => *style == crate::StyleEdition::E2021,
+                    Role::Word => {
+                        p.range.end < part.range.start
+                            && p.text.first().is_some_and(u8::is_ascii_digit)
+                            && p.text.last().is_some_and(u8::is_ascii_digit)
+                    }
+                    _ => false,
+                })
             {
                 lines.space();
             }
@@ -2746,7 +2767,11 @@ fn write_part(
             if matches!(part.text, b"where" | b"macro_rules") {
                 return Err(part.range.clone());
             }
-            if previous.is_some_and(|p| matches!(p.role, Role::Word) || matches!(p.text, b")" | b"]" | b"}" | b">")) {
+            if previous.is_some_and(|p| {
+                matches!(p.role, Role::Word)
+                    || matches!(p.role, Role::TupleIndex(_)) && !p.text.ends_with(b".")
+                    || matches!(p.text, b")" | b"]" | b"}" | b">")
+            }) {
                 lines.space();
             }
             lines.write(part.text);

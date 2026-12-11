@@ -85,6 +85,33 @@ fn comma_belongs_to_its_list() {
     }
 }
 
+/// Nested tuple fields follow the selected style. An integer receiver keeps the space that separates its field.
+#[test]
+fn tuple_fields_keep_their_indices() {
+    let source = b"fn f(t:((u8,),),name1:(u8,))->u8{t.0.0+t.0 .0+name1 .0}";
+    check(
+        source,
+        b"fn f(t: ((u8,),), name1: (u8,)) -> u8 {\n    t.0 .0 + t.0 .0 + name1.0\n}\n",
+        Edition::E2021,
+        StyleEdition::E2021,
+    );
+    check(
+        source,
+        b"fn f(t: ((u8,),), name1: (u8,)) -> u8 {\n    t.0.0 + t.0.0 + name1.0\n}\n",
+        Edition::E2021,
+        StyleEdition::E2024,
+    );
+    for style in STYLES {
+        check(
+            b"fn g(){let n=1 .0;}",
+            b"fn g() {\n    let n = 1 .0;\n}\n",
+            Edition::E2021,
+            style,
+        );
+    }
+    formatter_check::input(source);
+}
+
 /// A where clause can follow a multiline parameter list. The semicolon terminates a trait method's last bound.
 /// An empty impl can share its header with one predicate.
 #[test]

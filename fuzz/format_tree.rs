@@ -1,7 +1,7 @@
 //! Compares the grammatical structure of a candidate with the original tree.
 //! The formatter guide lists the permitted spelling and list rewrites.
 
-use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
+use rsc_syntax::{Base, Doc, Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
 
 #[derive(Eq, PartialEq)]
 enum Event<'a> {
@@ -80,6 +80,16 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                 if !transparent {
                     events.push(Event::Enter(inner.kind()));
                 }
+                if inner.kind() == NodeKind::Postfix {
+                    // One physical decimal token can cover two successive field accesses.
+                    for child in inner.children() {
+                        if matches!(child, Element::Token(Kind::Literal(Literal::Float), r)
+                            if tree.source()[r.clone()].contains(&b'.'))
+                        {
+                            events.push(Event::Enter(NodeKind::Postfix));
+                        }
+                    }
+                }
                 if inner.kind() == NodeKind::TokenTree {
                     // The macro comparator checks delimiters, leaves, literal spellings, and joint punctuation.
                     events.push(Event::Leave);
@@ -95,6 +105,22 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
             }
             Some(Element::Token(kind, range)) => {
                 let text = &tree.source()[range];
+                if node.kind() == NodeKind::Postfix
+                    && kind == Kind::Literal(Literal::Float)
+                    && let Some(dot) = text.iter().position(|&b| b == b'.')
+                {
+                    let index = Kind::Literal(Literal::Integer(Base::Decimal));
+                    events.push(Event::Token(index, &text[..dot]));
+                    events.push(Event::Leave);
+                    events.push(Event::Enter(NodeKind::Operator));
+                    events.push(Event::Token(Kind::Punct(b'.'), &text[dot..=dot]));
+                    events.push(Event::Leave);
+                    if dot + 1 < text.len() {
+                        events.push(Event::Token(index, &text[dot + 1..]));
+                    }
+                    *prior = Previous::Other;
+                    continue;
+                }
                 if kind == Kind::Punct(b';')
                     && node.kind() == NodeKind::Statement
                     && children.peek().is_none()

@@ -9,6 +9,19 @@ mod format_tree;
 #[path = "../../../fuzz/macro_tokens.rs"]
 mod macro_tokens;
 
+/// A joined numeric token represents two tuple fields only in a field-access suffix.
+#[test]
+fn tuple_field_comparison_distinguishes_indices_and_floats() {
+    let tree = |s: &'static [u8]| parse(s, Edition::E2021);
+    let joined = tree(b"fn f(){x.1.2;}");
+    assert!(format_tree::equivalent(&joined, &tree(b"fn f(){x.1 .2;}")));
+    assert!(!format_tree::equivalent(&joined, &tree(b"fn f(){x.2 .1;}")));
+    assert!(!format_tree::equivalent(
+        &tree(b"fn f(){1 .2;}"),
+        &tree(b"fn f(){1.2;}")
+    ));
+}
+
 /// Reordering conditional imports must keep each attribute and its macro punctuation on the same binding.
 #[test]
 fn imports_keep_the_condition_and_macro_input_on_each_binding() {
