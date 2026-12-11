@@ -331,6 +331,19 @@ fn nested_calls_and_method_chains() {
     }
 }
 
+/// A final method can share its receiver's line while its argument wraps.
+/// Counting only that first line can join every enclosing call on one line.
+#[test]
+fn nested_method_arguments_keep_their_breaks() {
+    let source = include_bytes!("fixtures/chain-width/overload.rs");
+    let expected = include_bytes!("fixtures/chain-width/overload-default.rs");
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
+    }
+}
+
 /// An import group reserves its closing columns. A nested path can end a row of simple names.
 #[test]
 fn grouped_imports_wrap_and_pack_names() {

@@ -1852,7 +1852,7 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
                             receiver_call = u8::try_from(shape.receiver.min(101)).expect("bounded receiver width");
                         }
                     }
-                    nested_chain |= split || shape.wraps(0);
+                    nested_chain |= split || shape.wraps(0) || shape.argument_chain;
                 }
                 nested_call |= chains::multiline_call(value);
             } else if value.kind() == NodeKind::Expression

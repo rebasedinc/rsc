@@ -12,6 +12,7 @@ pub(super) struct Shape<'s> {
     width: usize,
     closure: Option<(usize, ClosureHead)>,
     flat_closure: u8,
+    pub(super) argument_chain: bool,
     links: usize,
     assignment_width: Option<usize>,
     final_call: Option<SyntaxNode<'s>>,
@@ -156,6 +157,14 @@ impl<'s> Shape<'s> {
         } else {
             0
         };
+        // The last method can keep its opening delimiter on this line even when its argument breaks.
+        // Inspect one level only. Its full chain width includes all deeper calls.
+        let argument_chain = inspect_argument
+            && argument.is_some_and(|arg| {
+                arg.kind() == NodeKind::Postfix
+                    && arg.range().len() > 30
+                    && Self::measure(arg, false).is_some_and(|s| s.links > 1 && s.wraps(0))
+            });
         let mut closure = None;
         if measured.is_some()
             && links > 1
@@ -168,11 +177,7 @@ impl<'s> Shape<'s> {
                 if let Some(header) = closure_head(argument).filter(|h| h.block || h.wide_match) {
                     closure = Some((flat_width(node, dot, open, last_dot)?.0, header));
                 }
-            } else if inspect_argument
-                && argument.kind() == NodeKind::Postfix
-                && Self::measure(argument, false)
-                    .is_some_and(|s| s.wraps(0) && (s.links >= 3 || s.links == 2 && s.receiver > 4))
-            {
+            } else if argument_chain {
                 // Three argument lines plus both delimiters let the final method overflow on its receiver.
                 width = flat_width(node, dot, open, last_dot)?.0;
             } else if let Some(group) = argument_break(argument, true) {
@@ -227,6 +232,7 @@ impl<'s> Shape<'s> {
             follow_receiver: measured.is_none(),
             closure,
             flat_closure,
+            argument_chain,
             width: width
                 + if links == 1 && end == span.end {
                     2 * tries
