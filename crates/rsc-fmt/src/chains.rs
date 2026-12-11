@@ -185,6 +185,11 @@ pub(super) fn multiline_call(node: SyntaxNode<'_>) -> bool {
         })
 }
 
+pub(super) fn operand_width(node: SyntaxNode<'_>) -> Option<usize> {
+    let span = node.range();
+    flat_width(node, span.start, span.end, None).map(|(width, _)| width)
+}
+
 // The flat form has one space after an internal comma. Other grammatical forms use their existing layout owner.
 fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<usize>) -> Option<(usize, usize)> {
     let start = node.range().start;
@@ -229,6 +234,15 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
         } else {
             width += match kind {
                 Kind::Punct(b',') => 0,
+                Kind::Punct(p @ (b'&' | b'|'))
+                    if !parameters
+                        && !matches!(previous, b"" | b"(" | b"[" | b"," | b"move")
+                        && tokens
+                            .next_if(|(k, r)| *k == Kind::Punct(p) && r.start == range.end)
+                            .is_some() =>
+                {
+                    4
+                }
                 Kind::Punct(b'|') if parameters => {
                     parameters = false;
                     closed_pipe = true;
@@ -238,7 +252,7 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
                     parameters = true;
                     1 + usize::from(previous == b"move")
                 }
-                Kind::Punct(b'=')
+                Kind::Punct(b'=' | b'!' | b'<' | b'>')
                     if tokens
                         .next_if(|(k, r)| *k == Kind::Punct(b'=') && r.start == range.end)
                         .is_some() =>

@@ -9,7 +9,7 @@ use crate::attributes::{Skip, skip};
 use crate::chains;
 use crate::imports::Import;
 use crate::output::Output;
-use crate::{macro_args, macro_input, observable, type_width};
+use crate::{binary, macro_args, macro_input, observable, type_width};
 
 type LayoutResult<T> = Result<T, Range<usize>>;
 
@@ -54,6 +54,7 @@ enum Role<'s> {
     ArmComma,
     Prefix,
     Infix,
+    Binary(SyntaxNode<'s>),
     ReturnBound,
     Postfix(usize),
     Range,
@@ -111,6 +112,7 @@ struct Parts<'s> {
     observed: Option<SyntaxNode<'s>>,
     next_hash: usize,
     chain: Option<chains::Shape>,
+    binary_groups: Vec<SyntaxNode<'s>>,
     stack: Vec<Frame<'s>>,
 }
 
@@ -198,6 +200,11 @@ impl<'s> Parts<'s> {
                             parent == NodeKind::Item,
                             macro_args::layout(frame.node, self.style),
                         )),
+                        NodeKind::Operator
+                            if parent == NodeKind::Binary && binary::comparison_or_boolean(node.text()) =>
+                        {
+                            Some(Role::Binary(*self.binary_groups.last().ok_or_else(|| range.clone())?))
+                        }
                         NodeKind::Operator => Some(match parent {
                             NodeKind::Prefix => Role::Prefix,
                             NodeKind::Range => Role::Range,
@@ -250,6 +257,12 @@ impl<'s> Parts<'s> {
                                 .any(|c| matches!(c, Element::Token(Kind::Punct(b'|'), _))),
                             _ => false,
                         };
+                    if let Some(op) = binary::operator(node)
+                        && binary::comparison_or_boolean(op)
+                        && binary::operator(frame.node) != Some(op)
+                    {
+                        self.binary_groups.push(node);
+                    }
                     self.stack.push(Frame::new(node, body, wrapped));
                     if wrapped {
                         let start = node.range().start;
@@ -416,6 +429,14 @@ impl<'s> Parts<'s> {
                 }
                 None => {
                     let end = frame.node.range().end;
+                    if parent == NodeKind::Binary
+                        && self
+                            .binary_groups
+                            .last()
+                            .is_some_and(|n| n.range() == frame.node.range())
+                    {
+                        self.binary_groups.pop();
+                    }
                     let wrapped = frame.wrapped;
                     let terminator = parent == NodeKind::Statement
                         && !frame.node.text().ends_with(b";")
@@ -565,6 +586,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
         observed,
         next_hash: source.iter().position(|&b| b == b'#').unwrap_or(source.len()),
         chain: None,
+        binary_groups: Vec::new(),
         stack: vec![Frame::new(root, Body::Block, false)],
     };
     render(source, &mut parts, options)
@@ -875,6 +897,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut bodies = Vec::new();
     let mut lists: Vec<List> = Vec::new();
     let mut chains: Vec<BrokenChain> = Vec::new();
+    let mut pairs: Vec<Range<usize>> = Vec::new();
     let mut previous: Option<Part<'_>> = None;
     let mut scope: Option<MacroScope<'_>> = None;
     let mut current = parts.read()?;
@@ -941,6 +964,28 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             }
         }
         match part.role {
+            Role::Binary(root) => {
+                let span = root.range();
+                let active = pairs.last() == Some(&span);
+                let suffix = source[span.end..].trim_ascii_start();
+                let reserve = if suffix.starts_with(b"{") {
+                    2
+                } else {
+                    usize::from(suffix.starts_with(b";"))
+                };
+                let available = 100usize.saturating_sub(lines.bytes.len() - lines.start + reserve);
+                if active || binary::wraps(root, part.range.start, available) {
+                    if !active {
+                        pairs.push(span);
+                        lines.depth += 1;
+                    }
+                    lines.line();
+                } else {
+                    lines.space();
+                }
+                lines.write(part.text);
+                lines.space();
+            }
             Role::RepeatSeparator(array) => {
                 if array {
                     lists.last_mut().ok_or_else(|| part.range.clone())?.kind = ListKind::Repeat;
@@ -1228,6 +1273,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.depth = lines.depth.checked_sub(extra).ok_or_else(|| part.range.clone())?;
             }
         }
+        while pairs
+            .last()
+            .is_some_and(|pair| next.as_ref().is_none_or(|n| n.range.start >= pair.end))
+        {
+            pairs.pop();
+            lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
+            if next
+                .as_ref()
+                .is_some_and(|p| matches!(p.role, Role::Brace(_)) && p.text == b"{")
+            {
+                lines.line();
+            }
+        }
         if scope
             .as_ref()
             .is_some_and(|s| next.as_ref().is_none_or(|p| p.range.start >= s.end))
@@ -1366,7 +1424,7 @@ fn next_is_item(next: Option<&Part<'_>>) -> bool {
     next.is_some_and(|p| {
         !matches!(
             p.role,
-            Role::Generic | Role::Infix | Role::Postfix(_) | Role::RecordClose
+            Role::Generic | Role::Infix | Role::Binary(_) | Role::Postfix(_) | Role::RecordClose
         ) && !matches!(p.text, b";" | b"," | b"." | b"?" | b")" | b"]" | b"else")
     })
 }
@@ -1396,7 +1454,7 @@ fn write_part(
             lines.write(part.text);
             lines.end_line(part.has_trailing_comment(next, source));
         }
-        Role::RepeatSeparator(_) => return Err(part.range.clone()),
+        Role::RepeatSeparator(_) | Role::Binary(_) => return Err(part.range.clone()),
         Role::WhereStart => {
             lines.line();
             lines.write(b"where");

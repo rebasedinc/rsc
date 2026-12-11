@@ -6,6 +6,7 @@
 extern crate alloc;
 
 mod attributes;
+mod binary;
 mod chains;
 mod imports;
 mod layout;

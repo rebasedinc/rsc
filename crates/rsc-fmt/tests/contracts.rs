@@ -294,3 +294,13 @@ fn chains_with_borrows_and_closures() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// An operator can move its right operand to a new line. The chain and the condition keep their own indentation.
+#[test]
+fn boolean_groups_break_at_their_operators() {
+    let source = include_bytes!("fixtures/boolean-layout/source.rs");
+    let expected = include_bytes!("fixtures/boolean-layout/default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
