@@ -85,7 +85,7 @@ enum Role<'s> {
     EmptyCall(Option<SyntaxNode<'s>>),
     ListOpen(ListKind, bool),
     CallOpen(ListKind, bool, SyntaxNode<'s>),
-    CallComma,
+    ElementComma(Children<'s>),
     CallClose,
     TupleClose,
     RecordComma,
@@ -93,7 +93,6 @@ enum Role<'s> {
     RecordRest,
     ParametersComma,
     ParametersClose,
-    ArrayComma,
     ArrayValues(SyntaxNode<'s>),
     ArrayClose,
     RepeatSeparator(bool),
@@ -848,7 +847,7 @@ impl<'s> Parts<'s> {
                             frame.node,
                             range.end,
                         ),
-                        Kind::Punct(b',') if frame.body == Body::Tuple => Role::CallComma,
+                        Kind::Punct(b',') if frame.body == Body::Tuple => Role::ElementComma(frame.children.clone()),
                         Kind::Punct(b')') if frame.body == Body::Tuple => Role::TupleClose,
                         Kind::Punct(b'(') if frame.body == Body::TupleFields => {
                             let mut fields = 0;
@@ -868,7 +867,9 @@ impl<'s> Parts<'s> {
                                 width > 60 && fields > 1 || width > 100,
                             )
                         }
-                        Kind::Punct(b',') if frame.body == Body::TupleFields => Role::CallComma,
+                        Kind::Punct(b',') if frame.body == Body::TupleFields => {
+                            Role::ElementComma(frame.children.clone())
+                        }
                         Kind::Punct(b')') if frame.body == Body::TupleFields => Role::TupleClose,
                         Kind::Punct(b'[' | b'(') if parent == NodeKind::Type => Role::TypeOpen,
                         Kind::Punct(b'[') if parent == NodeKind::Postfix => Role::IndexOpen(frame.node),
@@ -880,7 +881,7 @@ impl<'s> Parts<'s> {
                                 list_open(ListKind::Array { packed: false }, frame.node, range.end)
                             }
                         }
-                        Kind::Punct(b',') if frame.body == Body::Array => Role::ArrayComma,
+                        Kind::Punct(b',') if frame.body == Body::Array => Role::ElementComma(frame.children.clone()),
                         Kind::Punct(b']') if matches!(frame.body, Body::Array | Body::PackedArray) => Role::ArrayClose,
                         Kind::Punct(b';') if frame.body == Body::Array || parent == NodeKind::Type => {
                             Role::RepeatSeparator(frame.body == Body::Array)
@@ -911,7 +912,7 @@ impl<'s> Parts<'s> {
                         Kind::Punct(b'(') if parent == NodeKind::Postfix => {
                             list_open(ListKind::Arguments { packed: false }, frame.node, range.end)
                         }
-                        Kind::Punct(b',') if parent == NodeKind::Postfix => Role::CallComma,
+                        Kind::Punct(b',') if parent == NodeKind::Postfix => Role::ElementComma(frame.children.clone()),
                         Kind::Punct(b',') if parent == NodeKind::Field && frame.body != Body::Fields => {
                             Role::ListComma(false)
                         }
@@ -1621,6 +1622,13 @@ impl ListKind {
         )
     }
 
+    fn packed(self) -> bool {
+        matches!(
+            self,
+            Self::Array { packed: true } | Self::Tuple { packed: true, .. } | Self::Arguments { packed: true }
+        )
+    }
+
     fn closer(self) -> u8 {
         match self {
             Self::Record | Self::Variant => b'}',
@@ -1708,6 +1716,49 @@ pub(super) fn block_argument(mut value: SyntaxNode<'_>) -> bool {
                     && n.text().starts_with(b"match")
                     && n.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'='), _)))
         })
+}
+
+/// Measure the next short element. Rustfmt reserves six extra columns for an attached comment.
+fn packed_width(children: &Children<'_>, source: &[u8]) -> Option<usize> {
+    let mut rest = children
+        .clone()
+        .filter(|e| !matches!(e, Element::Token(Kind::Whitespace | Kind::Punct(b','), _)));
+    let mut leading = None;
+    let value = loop {
+        match rest.next()? {
+            Element::Node(value) => break value,
+            Element::Token(Kind::LineComment(_), range) => {
+                leading.get_or_insert(range.start..range.end).end = range.end;
+            }
+            _ => return None,
+        }
+    };
+    let width = chains::operand_width(value)? + leading.map_or(0, |r| r.len() + 6);
+    Some(match rest.next() {
+        Some(Element::Token(Kind::LineComment(_), range))
+            if !source[value.range().end..range.start].contains(&b'\n') =>
+        {
+            width + range.len() + 6
+        }
+        _ => width,
+    })
+}
+
+/// Adjacent trailing comments align by element width, even when a row holds several elements.
+/// Inspect each group once, at its first comment.
+fn comment_width(children: &Children<'_>, source: &[u8], mut width: usize) -> usize {
+    let mut rest = children
+        .clone()
+        .filter(|e| !matches!(e, Element::Token(Kind::Whitespace | Kind::Punct(b','), _)))
+        .skip(1);
+    while let Some(Element::Node(value)) = rest.next()
+        && let Some(Element::Token(Kind::LineComment(_), range)) = rest.next()
+        && !source[value.range().end..range.start].contains(&b'\n')
+        && let Some(next) = chains::operand_width(value)
+    {
+        width = width.max(next);
+    }
+    width
 }
 
 /// Short literals with a combined flat width above 60 always occupy packed rows.
@@ -1870,8 +1921,15 @@ struct List {
 }
 
 enum ListLayout {
-    Horizontal { start: usize, first_dot: Option<usize> },
-    Vertical { comment_column: Option<usize> },
+    Horizontal {
+        start: usize,
+        first_dot: Option<usize>,
+    },
+    Vertical {
+        comment_column: Option<usize>,
+        element_column: usize,
+        alignment: usize,
+    },
 }
 
 impl List {
@@ -1981,13 +2039,8 @@ impl List {
             lines.line();
             lines.depth += 1;
             let ends = commas.iter().map(|n| n - start).chain(core::iter::once(fields.len()));
-            let packed =
-                matches!(
-                    self.kind,
-                    ListKind::Array { packed: true }
-                        | ListKind::Tuple { packed: true, .. }
-                        | ListKind::Arguments { packed: true }
-                ) || record && self.omit_comma && fields.ends_with(b"..") && fields.len() <= 23 && columns < 100;
+            let packed = self.kind.packed()
+                || record && self.omit_comma && fields.ends_with(b"..") && fields.len() <= 23 && columns < 100;
             let mut from = 0;
             for to in ends {
                 let field = fields[from..to].trim_ascii_start();
@@ -2655,7 +2708,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     split_return,
                     first_comma: commas.len(),
                     layout: if vertical {
-                        ListLayout::Vertical { comment_column: None }
+                        ListLayout::Vertical {
+                            comment_column: None,
+                            element_column: (lines.depth + 1) * 4,
+                            alignment: 0,
+                        }
                     } else {
                         ListLayout::Horizontal {
                             start: lines.bytes.len(),
@@ -2684,7 +2741,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 list.omit_comma = true;
                 lines.write(part.text);
             }
-            Role::CallComma | Role::RecordComma | Role::ParametersComma | Role::ArrayComma => {
+            Role::ElementComma(_) | Role::RecordComma | Role::ParametersComma => {
                 if !next.as_ref().is_some_and(|p| {
                     matches!(
                         p.role,
@@ -2697,13 +2754,33 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }) {
                     let call = lists.last_mut().ok_or_else(|| part.range.clone())?;
                     match &mut call.layout {
-                        ListLayout::Vertical { comment_column } => {
+                        ListLayout::Vertical {
+                            comment_column,
+                            element_column,
+                            alignment,
+                        } => {
+                            let width = lines.column().saturating_sub(*element_column);
                             lines.write(b",");
-                            let trailing = part.has_trailing_comment(next.as_ref(), source);
-                            if !trailing {
+                            if part.has_trailing_comment(next.as_ref(), source) {
+                                if *alignment == 0
+                                    && call.kind.packed()
+                                    && let Role::ElementComma(children) = &part.role
+                                {
+                                    *alignment = comment_width(children, source, width);
+                                }
+                            } else {
                                 *comment_column = None;
+                                *alignment = 0;
+                                if call.kind.packed()
+                                    && let Role::ElementComma(children) = &part.role
+                                    && let Some(width) = packed_width(children, source)
+                                {
+                                    lines.packed_separator(width);
+                                    *element_column = lines.column();
+                                } else {
+                                    lines.line();
+                                }
                             }
-                            lines.end_line(trailing);
                         }
                         ListLayout::Horizontal { .. } => {
                             commas.push(lines.bytes.len());
@@ -2974,7 +3051,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 parts.group_comments(&mut part, &mut next)?;
                 let body = bodies.last().copied();
                 let comma = next.as_ref().is_some_and(|p| match p.role {
-                    Role::CallComma | Role::ParametersComma | Role::ArrayComma | Role::RecordComma => {
+                    Role::ElementComma(_) | Role::ParametersComma | Role::RecordComma => {
                         lists.last().is_some_and(|list| list.vertical() && !list.omit_comma)
                     }
                     Role::Punct(b',') => body == Some(Body::Fields),
@@ -3214,7 +3291,10 @@ fn write_comment(
         && !part.text.contains(&b'\n')
         && previous.is_some_and(|p| matches!(p.text, b"," | b"(" | b"["))
         && (empty_parameters || next.is_some_and(|p| part.shares_line(p, source)));
-    let inline = (argument_prefix || previous.is_some_and(|p| p.shares_line(part, source)))
+    let packed = list.as_deref().is_some_and(|l| l.vertical() && l.kind.packed());
+    let after_element =
+        packed && previous.is_some_and(|p| p.text == b",") && matches!(part.role, Role::Comment(Kind::LineComment(_)));
+    let inline = (argument_prefix || after_element || previous.is_some_and(|p| p.shares_line(part, source)))
         && !lines.at_start()
         && !next.is_some_and(|p| matches!(p.role, Role::WhereStart(_)));
     let alias_indent = next
@@ -3243,6 +3323,7 @@ fn write_comment(
             Some(list) if list.kind.call() => {
                 if let ListLayout::Vertical {
                     comment_column: Some(prior_column),
+                    ..
                 } = list.layout
                 {
                     lines.bytes.spaces(prior_column.saturating_sub(column));
@@ -3258,10 +3339,23 @@ fn write_comment(
     };
     let closes_list = closing_list.is_some();
     if let Some(List {
-        layout: ListLayout::Vertical { comment_column },
+        layout:
+            ListLayout::Vertical {
+                comment_column,
+                element_column,
+                alignment,
+            },
         ..
     }) = list
     {
+        if packed && inline && !grouped {
+            let width = column.saturating_sub(*element_column + 2);
+            let padding = alignment.saturating_sub(width);
+            if column + padding + part.text.len() <= 100 {
+                lines.bytes.spaces(padding);
+            }
+        }
+        *element_column = lines.depth * 4;
         *comment_column = (inline && !grouped && previous.is_some_and(|p| p.text == b",")).then_some(column);
     }
     if matches!(part.role, Role::Comment(Kind::BlockComment(Doc::None)))
@@ -3571,7 +3665,7 @@ fn write_part(
         | Role::ListOpen(_, _)
         | Role::CallOpen(_, _, _)
         | Role::Comment(_)
-        | Role::CallComma
+        | Role::ElementComma(_)
         | Role::CallClose
         | Role::TupleClose
         | Role::RecordComma
@@ -3579,7 +3673,6 @@ fn write_part(
         | Role::RecordRest
         | Role::ParametersComma
         | Role::ParametersClose
-        | Role::ArrayComma
         | Role::ArrayClose
         | Role::Brace(_)
         | Role::Import(_)

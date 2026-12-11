@@ -436,7 +436,7 @@ fn typed_closure_bodies_keep_their_braces() {
 }
 
 /// Nested calls reserve closing parentheses up to the first vertical list. A misplaced break can split an inner call.
-/// A block or a macro argument keeps the following chain aligned.
+/// Short elements share a row up to a trailing comment. An incorrect width displaces the next comment.
 #[test]
 fn nested_arguments_and_receivers_share_the_width_budget() {
     let source = include_bytes!("fixtures/nested-layout/source.rs");

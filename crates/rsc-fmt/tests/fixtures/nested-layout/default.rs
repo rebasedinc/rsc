@@ -118,3 +118,24 @@ fn prepare() {
         )),
     );
 }
+fn fields() {
+    store(
+        1, 2,    // width
+        3333, // height
+        4,    // depth
+    );
+    let options = (
+        left, right, // bounds
+        top, bottom,
+    );
+    fn nested() {
+        if ready {
+            uniform_buffer_sized(
+                true,
+                // This buffer holds a variable number of entries. Read the capacity from the
+                // layout before writing the first entry.
+                None,
+            );
+        }
+    }
+}
