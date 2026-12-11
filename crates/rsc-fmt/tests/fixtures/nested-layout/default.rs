@@ -70,3 +70,25 @@ fn errors() {
         Ok(x) => done(x),
     }
 }
+fn value() {
+    HandleTemplate::Value(ArcMutexValue(Arc::new(Mutex::new(AssetOrHandle::Value(
+        Some(value.into()),
+    )))));
+    store(ArcMutexValue(Arc::new(Mutex::new(Asset::from_path(Some(
+        item,
+    ))))));
+    store(ArcMutexValue(Arc::new(Mutex::new(Asset::from_paths(
+        Some(item),
+    )))));
+    HandleTemplate::from_pending_registry(AssetOrHandle::from_registered_asset_identifier(Some(
+        item,
+    )));
+    store(
+        AssetOrHandle::from_registered_metadata_and_serialized_content(Some(payload.bytes().len())),
+    );
+    store(
+        AssetOrHandle::from_registered_metadata_and_serialized_contents(Some(
+            payload.bytes().len(),
+        )),
+    );
+}

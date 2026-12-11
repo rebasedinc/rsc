@@ -435,7 +435,8 @@ fn typed_closure_bodies_keep_their_braces() {
     formatter_check::input(source);
 }
 
-/// The outer list can break before its inner calls. A block or a macro argument keeps the following chain aligned.
+/// Nested calls reserve closing parentheses up to the first vertical list. A misplaced break can split an inner call.
+/// A block or a macro argument keeps the following chain aligned.
 #[test]
 fn nested_arguments_and_receivers_share_the_width_budget() {
     let source = include_bytes!("fixtures/nested-layout/source.rs");

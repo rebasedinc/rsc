@@ -422,7 +422,7 @@ impl<'s> Parts<'s> {
                             if self.observed.is_none_or(|n| range.start >= n.range().end)
                                 && let Some(width) = chains::single_tail_width(node, true)
                             {
-                                let (suffix, chained) = closing_punctuation(&self.source[range.end..], true);
+                                let (suffix, chained) = closing_punctuation(&self.source[range.end..], true, &[]);
                                 body = Body::ClosureTail { width: width + suffix, chained };
                             }
                             None
@@ -1852,6 +1852,7 @@ enum ChainIndent {
 
 struct List {
     kind: ListKind,
+    argument_width: u8,
     omit_comma: bool,
     split_return: bool,
     first_comma: usize,
@@ -1866,6 +1867,18 @@ enum ListLayout {
 impl List {
     fn vertical(&self) -> bool {
         matches!(self.layout, ListLayout::Vertical { .. })
+    }
+
+    /// Each nested call inherits the remaining width of its argument line.
+    /// If the opening parenthesis does not fit, the enclosing list decides where to break.
+    fn nested_room(&self, open: usize, line: usize) -> Option<usize> {
+        let ListLayout::Horizontal { start, .. } = self.layout else {
+            return None;
+        };
+        if start < line || !matches!(self.kind, ListKind::SingleArgument { nested_call: true, .. }) {
+            return None;
+        }
+        usize::from(self.argument_width).checked_sub(open - start)
     }
 
     fn trailing_comma(&self) -> bool {
@@ -1939,26 +1952,10 @@ impl List {
                     && start >= lines.start
                     && end.saturating_sub(argument) + (lines.depth + 1) * 4 + 2 <= 100
         });
-        // Each enclosing call with one nested argument shares its remaining argument width.
-        let mut nested_call = false;
-        if self.kind.call() {
-            for (closers, outer) in parents.iter().rev().enumerate() {
-                if closers != 0 && commas.is_empty() {
-                    break;
-                }
-                let ListLayout::Horizontal { start: arg, .. } = outer.layout else {
-                    break;
-                };
-                if arg < lines.start || !matches!(outer.kind, ListKind::SingleArgument { nested_call: true, .. }) {
-                    break;
-                }
-                if start - arg > 61 {
-                    nested_call = false;
-                    break;
-                }
-                nested_call |= end + 1 + closers - arg > 60;
-            }
-        }
+        let nested_call = self.kind.call()
+            && parent
+                .and_then(|outer| outer.nested_room(start, lines.start))
+                .is_some_and(|room| size + 1 > room);
         let full = nested_call
             || !outer_can_wrap && columns + usize::from(record) > 100
             || if record {
@@ -2538,6 +2535,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             Role::ListOpen(kind, vertical) | Role::CallOpen(kind, vertical, _) => {
                 let column = lines.column();
                 let mut vertical = vertical;
+                let mut argument_width = 60;
                 let mut omit_comma = matches!(kind, ListKind::Parameters { variadic: true, .. });
                 if let Role::CallOpen(_, _, call) = part.role {
                     let method = chains::method_call(call);
@@ -2545,7 +2543,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         statements.method(call.range().end, &lines);
                     }
                     if !vertical
-                        && let ListKind::SingleArgument { combine_chain, .. } = kind
+                        && let ListKind::SingleArgument {
+                            combine_chain,
+                            nested_call,
+                        } = kind
                         && !lists
                             .last()
                             .is_some_and(|outer| !outer.vertical() && matches!(outer.kind, ListKind::Arguments { .. }))
@@ -2558,15 +2559,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                 .current
                                 .as_ref()
                                 .is_some_and(|s| s.scope.node.range().start == call.range().start);
+                        let reserve = closing_punctuation(suffix, false, &lists).0;
+                        let room = 100usize.saturating_sub(column + 2 + usize::from(reserve));
+                        let prefix_room = lists
+                            .last()
+                            .and_then(|outer| outer.nested_room(lines.bytes.len() + 1, lines.start))
+                            .map_or(room, |w| w.saturating_sub(1));
+                        if nested_call {
+                            argument_width = u8::try_from(prefix_room.min(60)).expect("default call width");
+                        }
                         if !combine_chain || short_statement {
-                            let room = 100usize.saturating_sub(column + 2 + usize::from(closing_width(suffix)));
-                            vertical = chains::move_argument(
-                                call,
-                                room,
-                                (lines.depth + 1) * 4,
-                                inline_room(&lines, &lists).saturating_sub(1),
-                                short_statement,
-                            );
+                            vertical =
+                                chains::move_argument(call, room, (lines.depth + 1) * 4, prefix_room, short_statement);
                             omit_comma = vertical && short_statement;
                         }
                     }
@@ -2636,6 +2640,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 };
                 lists.push(List {
                     kind,
+                    argument_width,
                     omit_comma,
                     split_return,
                     first_comma: commas.len(),
@@ -3672,16 +3677,25 @@ fn write_macro_group(
 
 /// Reserve the flat closing punctuation. A Rust call drops an optional comma in its flat layout.
 fn closing_width(suffix: &[u8]) -> u8 {
-    closing_punctuation(suffix, false).0
+    closing_punctuation(suffix, false, &[]).0
 }
 
-fn closing_punctuation(mut suffix: &[u8], closure: bool) -> (u8, bool) {
+fn closing_punctuation(mut suffix: &[u8], closure: bool, lists: &[List]) -> (u8, bool) {
     let mut width = 0;
+    let mut parents = lists.iter().rev();
     while let Some((&punct, rest)) = suffix.trim_ascii_start().split_first() {
         match punct {
             b',' if rest.trim_ascii_start().starts_with(b")") => {}
             b',' | b';' => return (width + 1, false),
-            b')' | b']' => width += 1,
+            b')' | b']' => {
+                // A vertical list ends this line with the argument comma.
+                if let Some(parent) = parents.next()
+                    && parent.vertical()
+                {
+                    return (width + u8::from(parent.trailing_comma()), false);
+                }
+                width += 1;
+            }
             // A try also reduces the width available to the closure inside its call.
             b'?' => width += 1 + u8::from(closure),
             _ => return (width, punct == b'.'),

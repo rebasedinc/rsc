@@ -989,11 +989,8 @@ pub(super) fn move_argument(call: SyntaxNode<'_>, room: usize, indent: usize, pr
     if arg.kind() == NodeKind::Binary {
         return (!short || fits) && crate::binary::operator(arg).is_some_and(crate::binary::breakable);
     }
-    if !fits {
-        return false;
-    }
     if method_call(arg) {
-        return inline_chain(arg, width, 100 - indent - 1, false);
+        return fits && inline_chain(arg, width, 100 - indent - 1, false);
     }
     let mut children = arg.children();
     let Some(Element::Node(callee)) = children.next() else {

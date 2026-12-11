@@ -15,3 +15,11 @@ let name=unsafe {std::slice::from_raw_parts(name,name_len)};
 let task=cx.background_spawn({let snapshot=buffer.clone();async move {snapshot.innermost_enclosing_bracket_ranges(head..tail,None)}});
 }
 fn errors(){let cause=io::Error::new(io::ErrorKind::Other,"unsupported platform");Err(Error::Io(io::Error::new(io::ErrorKind::Other,"unsupported platform")));match entry{Err(error)=>result.errors.push(Error::from(error).with_path(path).with_line_number(line_number)),Ok(x)=>done(x),}}
+fn value() {
+HandleTemplate::Value(ArcMutexValue(Arc::new(Mutex::new(AssetOrHandle::Value(Some(value.into()))))));
+store(ArcMutexValue(Arc::new(Mutex::new(Asset::from_path(Some(item))))));
+store(ArcMutexValue(Arc::new(Mutex::new(Asset::from_paths(Some(item))))));
+HandleTemplate::from_pending_registry(AssetOrHandle::from_registered_asset_identifier(Some(item)));
+store(AssetOrHandle::from_registered_metadata_and_serialized_content(Some(payload.bytes().len())));
+store(AssetOrHandle::from_registered_metadata_and_serialized_contents(Some(payload.bytes().len())));
+}
