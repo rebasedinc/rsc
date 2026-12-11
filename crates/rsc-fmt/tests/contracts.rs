@@ -496,6 +496,19 @@ fn calls_fit_tuple_and_closure_arguments() {
     formatter_check::input(source);
 }
 
+/// A wrapped binding, tuple pattern, or call must keep the following argument and `else` at their own indentation.
+#[test]
+fn calls_and_bindings_share_the_line_budget() {
+    let source = include_bytes!("fixtures/assignment-calls/source.rs");
+    let expected = include_bytes!("fixtures/assignment-calls/default.rs");
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
+    }
+    formatter_check::input(source);
+}
+
 /// Match patterns, guards, iterators, and closure headers each need enough space for their first line.
 /// Moving a header must also move its body to the correct indentation.
 #[test]

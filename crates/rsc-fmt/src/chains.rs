@@ -3,24 +3,27 @@
 use core::ops::Range;
 use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode};
 
-pub(super) struct Shape {
+pub(super) struct Shape<'s> {
     pub(super) span: Range<usize>,
     pub(super) receiver: usize,
     pub(super) first_dot: usize,
     pub(super) follow_receiver: bool,
+    root: SyntaxNode<'s>,
     width: usize,
     closure: Option<(usize, ClosureHead)>,
     links: usize,
     assignment_width: Option<usize>,
+    final_call: Option<SyntaxNode<'s>>,
 }
 
-impl Shape {
-    pub(super) fn read(node: SyntaxNode<'_>) -> Option<Self> {
+impl<'s> Shape<'s> {
+    pub(super) fn read(node: SyntaxNode<'s>) -> Option<Self> {
         Self::measure(node, true)
     }
 
-    fn measure(node: SyntaxNode<'_>, inspect_argument: bool) -> Option<Self> {
+    fn measure(node: SyntaxNode<'s>, inspect_argument: bool) -> Option<Self> {
         let mut head = node;
+        let mut root = node;
         let mut first_dot = None;
         let mut last_dot = None;
         let mut links = 0;
@@ -43,6 +46,7 @@ impl Shape {
                 }
                 Some(Element::Node(op)) if op.kind() == NodeKind::Operator && op.text() == b"." => {
                     let at = op.range().start;
+                    root = receiver;
                     first_dot = Some(at);
                     last_dot.get_or_insert(at);
                     links += 1;
@@ -70,9 +74,10 @@ impl Shape {
         let dot = first_dot?;
         let span = node.range();
         // A final call that wraps its arguments leaves only the opening delimiter on the receiver line.
+        let vertical_call = call.is_some_and(|(method, _)| multiline_call(method));
         let end = call
             .filter(|(method, _)| {
-                multiline_call(*method)
+                vertical_call
                     || links == 1
                         && !sole_argument(*method).is_some_and(|arg| {
                             (head.kind() == NodeKind::Expression || is_closure(arg))
@@ -80,7 +85,7 @@ impl Shape {
                         })
             })
             .map_or(span.end, |(_, open)| open);
-        let measured = if multiline_tuple(head) {
+        let mut measured = if multiline_tuple(head) {
             Some((101, 101))
         } else {
             flat_width(node, dot, end, last_dot).or_else(|| {
@@ -89,6 +94,16 @@ impl Shape {
                 (open < end).then(|| flat_width(node, dot, open, last_dot))?
             })
         };
+        if measured.is_none()
+            && let Some(last) = last_dot
+            && node.descendants().take_while(|n| n.range().start < last).any(|n| {
+                n.range().end <= last
+                    && (n.kind() == NodeKind::Literal && n.text().contains(&b'\n')
+                        || n.kind() == NodeKind::Postfix && long_argument_list(n))
+            })
+        {
+            measured = Some((101, flat_width(node, dot, dot, None).map_or(5, |(w, _)| w)));
+        }
         // A receiver with an unknown flat width can still break while its arguments print.
         if measured.is_none() && links == 1 {
             return None;
@@ -129,7 +144,7 @@ impl Shape {
                 .children()
                 .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)));
         let assignment_width = if links == 1 && empty_call && call.is_none() {
-            Some(width)
+            Some(width + 2 * tries)
         } else if links == 1
             && call
                 .and_then(|(method, _)| sole_argument(method))
@@ -142,6 +157,7 @@ impl Shape {
         };
         Some(Self {
             first_dot: dot,
+            root,
             follow_receiver: measured.is_none(),
             closure,
             width: width
@@ -155,6 +171,24 @@ impl Shape {
             receiver: if array_break { 1 } else { receiver },
             links,
             assignment_width,
+            final_call: call
+                .filter(|(method, open)| {
+                    if links != 1 || end == span.end || vertical_call {
+                        return false;
+                    }
+                    let mut count = 0;
+                    let mut short = true;
+                    for child in method.children() {
+                        if let Element::Node(arg) = child
+                            && arg.range().start >= *open
+                        {
+                            count += 1;
+                            short &= short_argument(arg);
+                        }
+                    }
+                    count <= 2 || short
+                })
+                .map(|_| node),
             span,
         })
     }
@@ -167,10 +201,45 @@ impl Shape {
         width + column > 100 || self.links > 1 && width > 60
     }
 
+    pub(super) fn split_at(&self, column: usize, indent: usize, suffix: usize) -> bool {
+        self.wraps(column)
+            || self.receiver > 4
+                && self.final_call.is_some_and(|call| {
+                    call.range().len() > 100usize.saturating_sub(column + suffix) / 3
+                        && operand_width(call).is_some_and(|width| {
+                            column + width + suffix > 100
+                                && indent + width.saturating_sub(self.receiver) + suffix <= 100
+                                && inline_chain(call, width, (100 + self.receiver).saturating_sub(indent + suffix))
+                        })
+                })
+    }
+
     pub(super) fn move_after_assignment(&self, column: usize, indent: usize, suffix: usize) -> bool {
         let overflows = |width| column + width > 100 && indent + width <= 100;
         !self.follow_receiver
-            && (overflows(self.receiver) || self.assignment_width.is_some_and(|width| overflows(width + suffix)))
+            && (overflows(self.receiver) && !(self.root.kind() == NodeKind::Postfix && multiline_call(self.root))
+                || self.assignment_width.is_some_and(|width| overflows(width + suffix)))
+    }
+
+    pub(super) fn block_root(&self) -> bool {
+        if matches!(
+            self.root.kind(),
+            NodeKind::Postfix | NodeKind::Expression | NodeKind::Block
+        ) || self.root.kind() == NodeKind::Aggregate && !self.root.text().starts_with(b"(")
+        {
+            return true;
+        }
+        let mut rows = self.root.text().rsplitn(2, |&b| b == b'\n');
+        self.root.kind() == NodeKind::Literal
+            && rows.next().is_some_and(|last| last.trim_ascii_start().len() <= 4)
+            && rows.next().is_some()
+    }
+
+    pub(super) fn literal_overflows(&self, indent: usize, suffix: usize) -> bool {
+        self.root.kind() == NodeKind::Literal
+            && indent + self.root.range().len() + suffix > 100
+            && self.root.text().is_ascii()
+            && !self.root.text().contains(&b'\n')
     }
 }
 
@@ -179,6 +248,18 @@ pub(super) fn is_closure(value: SyntaxNode<'_>) -> bool {
         && value
             .children()
             .any(|c| matches!(c, Element::Token(Kind::Punct(b'|'), _)))
+}
+
+pub(super) fn short_argument(value: SyntaxNode<'_>) -> bool {
+    value.text().len() <= 10
+        && (value.kind() == NodeKind::Literal
+            || value.kind() == NodeKind::Path
+                && value
+                    .children()
+                    .filter(|c| matches!(c, Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, _)))
+                    .take(2)
+                    .count()
+                    == 1)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -284,6 +365,7 @@ pub(super) fn single_tail_width(block: SyntaxNode<'_>, closure: bool) -> Option<
         })?;
     }
     if !matches!(operand.kind(), NodeKind::Postfix | NodeKind::Path | NodeKind::Literal)
+        && !(expression.kind() == NodeKind::Prefix && free_callee(operand))
         && !(closure
             && operand.kind() == NodeKind::Expression
             && operand.children().any(|c| match c {
@@ -320,6 +402,14 @@ fn argument_break(argument: SyntaxNode<'_>) -> Option<usize> {
     let mut closers = 0;
     let mut nested = None;
     while value.kind() == NodeKind::Postfix {
+        if value
+            .children()
+            .any(|c| matches!(c, Element::Node(op) if op.kind() == NodeKind::Operator && op.text() == b"?"))
+            && let Some(Element::Node(inner)) = value.children().next()
+        {
+            value = inner;
+            continue;
+        }
         if let Some(open) = value.children().find_map(|c| match c {
             Element::Token(Kind::Punct(b'('), r) => Some(r.end),
             _ => None,
@@ -479,6 +569,28 @@ pub(super) fn wide_arguments(node: SyntaxNode<'_>, start: usize) -> bool {
     flat_width(node, start, node.range().end, None).is_some_and(|(width, prefix)| width.saturating_sub(prefix + 1) > 60)
 }
 
+/// Simple arguments alone can require a vertical call even when another argument contains a block.
+pub(super) fn long_argument_list(node: SyntaxNode<'_>) -> bool {
+    if node.range().len() <= 20 {
+        return false;
+    }
+    let mut parts = node.children();
+    if !parts.any(|c| matches!(c, Element::Token(Kind::Punct(b'('), _))) {
+        return false;
+    }
+    let mut width = 0;
+    let mut count = 0;
+    for child in parts {
+        if let Element::Node(arg) = child {
+            count += 1;
+            if matches!(arg.kind(), NodeKind::Path | NodeKind::Literal) {
+                width += operand_width(arg).unwrap_or(0);
+            }
+        }
+    }
+    count > 1 && width + 2 * (count - 1) > 60
+}
+
 pub(super) fn operand_width(node: SyntaxNode<'_>) -> Option<usize> {
     let span = node.range();
     flat_width(node, span.start, span.end, None).map(|(width, _)| width)
@@ -493,11 +605,53 @@ fn free_callee(node: SyntaxNode<'_>) -> bool {
                 .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)))
 }
 
+/// A path receiver and simple arguments can move together without breaking an inner list.
+fn inline_chain(node: SyntaxNode<'_>, width: usize, budget: usize) -> bool {
+    let start = node.range().start;
+    let mut links = 0;
+    for part in node.descendants() {
+        match part.kind() {
+            NodeKind::Postfix if part.range().start == start => {
+                if width > 60 && multiline_call(part) {
+                    return false;
+                }
+                links += usize::from(
+                    part.children()
+                        .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Operator && n.text() == b".")),
+                );
+            }
+            NodeKind::Postfix | NodeKind::Aggregate if operand_width(part).is_some_and(|inner| inner <= 60) => {}
+            NodeKind::Postfix | NodeKind::Aggregate | NodeKind::Expression | NodeKind::Generics => return false,
+            _ => {}
+        }
+    }
+    let tries = node
+        .text()
+        .iter()
+        .rev()
+        .filter(|b| !b.is_ascii_whitespace())
+        .take_while(|&&b| b == b'?')
+        .count();
+    let full = width + tries * if links == 1 { 2 } else { 1 };
+    (links == 1 || links > 1 && full <= 60) && full <= budget
+}
+
 /// Move an assignment value only when its full layout fits the continuation line.
 pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize, suffix: usize) -> bool {
     let room = 100usize.saturating_sub(column + suffix);
     if value.range().len() <= room / 3 {
         return false;
+    }
+    if value.kind() == NodeKind::Expression
+        && let Some(group) = value.children().find_map(|c| match c {
+            Element::Node(n) if n.kind() == NodeKind::TokenTree => Some(n),
+            _ => None,
+        })
+        && let Some(shape) = crate::macro_args::Shape::read(group)
+        && let Some((prefix, _)) = flat_width(value, value.range().start, group.range().start, None)
+    {
+        let width = prefix + shape.width;
+        return (shape.count <= 1 || shape.width <= 62) && width > room && indent + width + suffix <= 100;
     }
     if value.kind() == NodeKind::Postfix
         && matches!(value.children().next(), Some(Element::Node(n)) if free_callee(n))
@@ -511,12 +665,15 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
         // Reserve both braces and the closing parenthesis when measuring the closure header.
         return head + 3 > room && indent + head + 3 + suffix <= 100;
     }
-    if multiline_tuple(value)
-        || !operand_width(value).is_some_and(|width| width > room && indent + width + suffix <= 100)
-    {
+    let Some(width) = operand_width(value).filter(|&width| width > room && indent + width + suffix <= 100) else {
+        return false;
+    };
+    if multiline_tuple(value) {
         return false;
     }
-    if crate::binary::flat_value(value) {
+    if crate::binary::flat_value(value)
+        || value.kind() == NodeKind::Postfix && inline_chain(value, width, 100usize.saturating_sub(indent + suffix))
+    {
         return true;
     }
     while value.kind() == NodeKind::Postfix {
@@ -531,7 +688,9 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
             Some(Element::Token(Kind::Punct(b'('), _)) if free_callee(receiver) => {
                 return !multiline_call(value)
                     && !sole_argument(value).is_some_and(|arg| {
-                        arg.kind() == NodeKind::Postfix && !method_call(arg) && argument_break(arg).is_some()
+                        arg.kind() == NodeKind::Postfix
+                            && (Shape::read(arg).is_some_and(|s| s.wraps(0))
+                                || !method_call(arg) && argument_break(arg).is_some())
                     });
             }
             _ => return false,
@@ -550,6 +709,17 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
     measure_flat(node, mark, end, last_dot, false)
 }
 
+// Child ranges are in source order. Skip subtrees that end before the token.
+fn token_owner(mut node: SyntaxNode<'_>, at: usize) -> SyntaxNode<'_> {
+    while let Some(Element::Node(child)) = node.children().find(|child| match child {
+        Element::Node(n) => n.range().end > at,
+        Element::Token(_, r) => r.end > at,
+    }) {
+        node = child;
+    }
+    node
+}
+
 fn measure_flat(
     node: SyntaxNode<'_>,
     mark: usize,
@@ -566,6 +736,7 @@ fn measure_flat(
     let mut parameters = false;
     let mut closed_pipe = false;
     let mut closure_blocks = 0;
+    let mut record = None;
     let mut previous = &[][..];
     let mut blocks = node.descendants().filter(|n| n.kind() == NodeKind::Block);
     let mut groups = node
@@ -631,19 +802,14 @@ fn measure_flat(
             word = false;
             continue;
         }
+        let owner = matches!(kind, Kind::Punct(b'{' | b';')).then(|| token_owner(node, range.start));
         if kind == Kind::Punct(b'{')
             && last_dot.is_some_and(|at| range.start < at)
-            && node.descendants().any(|b| {
-                match b.kind() {
-                    NodeKind::Block => b.range().start == range.start && single_tail_width(b, false).is_none(),
-                    NodeKind::Expression if b.text().starts_with(b"match") && b.range().contains(&range.start) => {
-                        b.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), r) if r.start == range.start))
-                    }
-                    NodeKind::Aggregate if range.start > mark && b.range().contains(&range.start) => b.children().any(|c| {
-                        matches!(c, Element::Token(Kind::Punct(b'{'), r) if r.start == range.start && crate::layout::wide_fields(b, r.end))
-                    }),
-                    _ => false,
-                }
+            && owner.is_some_and(|n| match n.kind() {
+                NodeKind::Block => n.range().start == range.start && single_tail_width(n, false).is_none(),
+                NodeKind::Expression => n.text().starts_with(b"match"),
+                NodeKind::Aggregate => range.start > mark && crate::layout::wide_fields(n, range.end),
+                _ => false,
             })
         {
             return Some((101, prefix));
@@ -652,6 +818,34 @@ fn measure_flat(
             && last_dot.is_some_and(|last| range.start >= mark && range.start < last)
         {
             return Some((101, prefix));
+        }
+        if kind == Kind::Punct(b'{')
+            && !closed_pipe
+            && record.is_none()
+            && let Some(aggregate) = owner.filter(|n| n.kind() == NodeKind::Aggregate)
+        {
+            width += 3;
+            record = Some((aggregate.range().end, width));
+            word = false;
+            previous = b"{";
+            continue;
+        }
+        if let Some((close, fields)) = record
+            && close == range.end
+            && kind == Kind::Punct(b'}')
+        {
+            if width - fields > 18 {
+                return last_dot.filter(|&dot| close <= dot).map(|_| (101, prefix));
+            }
+            width += usize::from(width != fields) * 2;
+            record = None;
+            comma = false;
+            previous = b"}";
+            word = false;
+            if close <= mark {
+                prefix = width;
+            }
+            continue;
         }
         if !text.is_ascii() || text.contains(&b'\n') {
             return None;
@@ -693,6 +887,7 @@ fn measure_flat(
             width += text.len() + usize::from(word || closes_operand && text == b"as");
         } else {
             width += match kind {
+                Kind::BlockComment(Doc::None) if matches!(previous, b"," | b"(" | b"[") => text.len() + 1,
                 Kind::Punct(b',') => 0,
                 Kind::Punct(p @ (b'&' | b'|'))
                     if !parameters
@@ -726,9 +921,14 @@ fn measure_flat(
                 Kind::Punct(b'=') => 3,
                 Kind::Punct(b'+' | b'-' | b'*' | b'/' | b'%') if word || closes_operand => 3,
                 Kind::Punct(b':')
-                    if parameters
+                    if (parameters || record.is_some())
                         && previous != b":"
                         && !tokens.peek().is_some_and(|(k, _)| *k == Kind::Punct(b':')) =>
+                {
+                    2
+                }
+                Kind::Punct(b';')
+                    if owner.is_some_and(|n| n.kind() == NodeKind::Aggregate && n.text().starts_with(b"[")) =>
                 {
                     2
                 }

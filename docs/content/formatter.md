@@ -39,6 +39,7 @@ An empty trait implementation can place a single `where` predicate on its header
 A const parameter includes its default expression when the formatter measures the list. [Const defaults](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-4816/lib.rs)
 
 Boolean expressions and let chains can break at their operators. A long assignment value can move to the next line. [Binding examples](../../crates/rsc-fmt/tests/fixtures/value-layout)
+A tuple pattern and its initializer use separate line widths. A multiline pattern puts its `else` on a new line. [Assignment and call examples](../../crates/rsc-fmt/tests/fixtures/assignment-calls)
 A match guard can move below its pattern. A `for` loop can move its iterator below `in` when the method chain fits there. [Control flow examples](../../crates/rsc-fmt/tests/fixtures/control-layout)
 When a method call cannot fit a literal, the formatter can retain the enclosing statement. [Examples for both styles](../../crates/rsc-fmt/tests/fixtures/method-literal)
 

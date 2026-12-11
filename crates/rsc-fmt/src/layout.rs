@@ -64,6 +64,7 @@ enum Role<'s> {
         after_where: bool,
     },
     ValueAfter(SyntaxNode<'s>, bool),
+    LetElse,
     Alternative {
         remaining: Option<(usize, bool)>,
         next: Option<SyntaxNode<'s>>,
@@ -146,6 +147,8 @@ struct Frame<'s> {
     node: SyntaxNode<'s>,
     children: Children<'s>,
     body: Body,
+    arm_pattern: bool,
+    after_path: bool,
     saw_pipe: bool,
     saw_comma: bool,
     after_arm_block: bool,
@@ -158,6 +161,8 @@ impl<'s> Frame<'s> {
             node,
             children: node.children(),
             body,
+            arm_pattern: body == Body::ArmPattern,
+            after_path: false,
             saw_pipe: false,
             saw_comma: false,
             after_arm_block: false,
@@ -185,7 +190,7 @@ struct Parts<'s> {
     control_brace: Option<usize>,
     impl_type: Option<u8>,
     next_hash: usize,
-    chain: Option<chains::Shape>,
+    chain: Option<chains::Shape<'s>>,
     binary_groups: Vec<SyntaxNode<'s>>,
     stack: Vec<Frame<'s>>,
     // Only the active frame can look ahead before returning a token.
@@ -220,6 +225,7 @@ impl<'s> Parts<'s> {
             let parent = frame.node.kind();
             match self.next_child.take().or_else(|| frame.children.next()) {
                 Some(Element::Node(node)) => {
+                    frame.after_path = parent == NodeKind::Pattern && node.kind() == NodeKind::Path;
                     let range = node.range();
                     if frame.body == Body::Match {
                         frame.after_arm_block = node.kind() == NodeKind::Block;
@@ -240,6 +246,9 @@ impl<'s> Parts<'s> {
                         && (parent != NodeKind::Postfix || node.range().start != frame.node.range().start)
                     {
                         self.chain = chains::Shape::read(node);
+                    }
+                    if parent == NodeKind::Block && matches!(node.kind(), NodeKind::Postfix | NodeKind::Aggregate) {
+                        self.statement = Some(node);
                     }
                     let mut body = Body::Block;
                     let role = match node.kind() {
@@ -345,7 +354,10 @@ impl<'s> Parts<'s> {
                                 || parent == NodeKind::Expression
                                     && frame.body != Body::AttributedExpression
                                     && (frame.saw_pipe
-                                        || matches!(item_head(frame.node, self.source), b"async" | b"unsafe")) =>
+                                        || matches!(
+                                            item_head(frame.node, self.source),
+                                            b"async" | b"unsafe" | b"const"
+                                        )) =>
                         {
                             if let Some(width) = chains::single_tail_width(node, false) {
                                 let suffix = closing_width(&self.source[range.end..], false);
@@ -380,6 +392,14 @@ impl<'s> Parts<'s> {
                             macro_args::layout(frame.node, self.style),
                         )),
                         NodeKind::Binary if binary::commented_assignment(node) => Some(Role::OriginalExpression),
+                        NodeKind::Operator if parent == NodeKind::Binary && node.text() == b"=" => {
+                            Some(frame.following_node(&mut self.next_child).map_or(Role::Infix, |value| {
+                                Role::ValueAfter(
+                                    value,
+                                    self.source[value.range().end..].trim_ascii_start().starts_with(b";"),
+                                )
+                            }))
+                        }
                         NodeKind::Operator
                             if matches!(parent, NodeKind::Binary | NodeKind::LetChain)
                                 && binary::breakable(node.text()) =>
@@ -445,11 +465,9 @@ impl<'s> Parts<'s> {
                             .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)))
                     {
                         body = Body::Tuple;
-                    } else if matches!(node.kind(), NodeKind::Pattern | NodeKind::Aggregate)
-                        && node.text().starts_with(b"[")
-                    {
+                    } else if node.kind() == NodeKind::Aggregate && node.text().starts_with(b"[") {
                         body = Body::Array;
-                    } else if matches!(node.kind(), NodeKind::Pattern | NodeKind::Aggregate)
+                    } else if node.kind() == NodeKind::Aggregate
                         && node
                             .children()
                             .any(|e| matches!(e, Element::Token(Kind::Punct(b'{'), _)))
@@ -502,6 +520,19 @@ impl<'s> Parts<'s> {
                     }
                 }
                 Some(Element::Token(kind, range)) => {
+                    let named = frame.after_path;
+                    if !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)) {
+                        frame.after_path = false;
+                    }
+                    if parent == NodeKind::Pattern {
+                        match kind {
+                            Kind::Punct(b'{') => frame.body = Body::Record,
+                            Kind::Punct(b'[') => frame.body = Body::Array,
+                            Kind::Punct(b'(') => frame.body = Body::TypeTuple,
+                            Kind::Punct(b'|') => frame.body = Body::Block,
+                            _ => {}
+                        }
+                    }
                     if frame.body == Body::MacroDefinition && &self.source[range.clone()] == b"macro_rules" {
                         let range = range.start..frame.node.range().end;
                         self.stack.pop();
@@ -555,6 +586,10 @@ impl<'s> Parts<'s> {
                             })
                             .unwrap_or(Role::Punct(b':')),
                         Kind::Literal(_) if parent == NodeKind::Postfix => Role::TupleIndex(self.style),
+                        Kind::Punct(b'@') if parent == NodeKind::Pattern => Role::Infix,
+                        Kind::Keyword if parent == NodeKind::Statement && &self.source[range.clone()] == b"else" => {
+                            Role::LetElse
+                        }
                         Kind::Keyword if parent == NodeKind::Type && &self.source[range.clone()] == b"fn" => {
                             frame.body = Body::FunctionPointer;
                             Role::Word
@@ -660,11 +695,11 @@ impl<'s> Parts<'s> {
                                 after_where: first_where.is_some_and(|at| at > range.start),
                             }
                         }
-                        Kind::Punct(b'=') if matches!(parent, NodeKind::Let | NodeKind::Statement) => frame
-                            .following_node(&mut self.next_child)
-                            .map_or(Role::Punct(b'='), |n| {
-                                Role::ValueAfter(n, parent == NodeKind::Statement)
-                            }),
+                        Kind::Punct(b'=') if matches!(parent, NodeKind::Let | NodeKind::Statement | NodeKind::Item) => {
+                            frame
+                                .following_node(&mut self.next_child)
+                                .map_or(Role::Punct(b'='), |n| Role::ValueAfter(n, parent != NodeKind::Let))
+                        }
                         Kind::Punct(b'=') if frame.body == Body::Match => Role::ArmArrow,
                         Kind::Punct(b':') if parent == NodeKind::Path && range.start == frame.node.range().start => {
                             Role::RootColon
@@ -687,10 +722,12 @@ impl<'s> Parts<'s> {
                             false,
                         ),
                         Kind::Punct(b'(') if frame.body == Body::TypeTuple || parent == NodeKind::Path => {
-                            Role::ListOpen(
-                                ListKind::Types(type_width::Group::read(frame.node, range.start, b')', false)),
-                                false,
-                            )
+                            let group = if parent == NodeKind::Pattern {
+                                type_width::Group::pattern(frame.children.clone(), named, frame.arm_pattern)
+                            } else {
+                                type_width::Group::read(frame.node, range.start, b')', false)
+                            };
+                            Role::ListOpen(ListKind::Types(group), false)
                         }
                         Kind::Punct(b',')
                             if matches!(
@@ -767,7 +804,7 @@ impl<'s> Parts<'s> {
                         Kind::Punct(b'}') if frame.body == Body::Record => Role::RecordClose,
                         Kind::Punct(b',') if frame.body == Body::Record => Role::RecordComma,
                         Kind::Punct(b'(') if parent == NodeKind::Postfix => {
-                            list_open(ListKind::Arguments, frame.node, range.end)
+                            list_open(ListKind::Arguments { packed: false }, frame.node, range.end)
                         }
                         Kind::Punct(b',') if parent == NodeKind::Postfix => Role::CallComma,
                         Kind::Punct(b',') if parent == NodeKind::Field && frame.body != Body::Fields => {
@@ -815,9 +852,7 @@ impl<'s> Parts<'s> {
                         }
                         Kind::Punct(b'>') if frame.body == Body::Binder => Role::BinderClose,
                         Kind::Punct(b'<' | b'>') if parent == NodeKind::Generics => Role::Generic,
-                        Kind::Punct(b'|')
-                            if frame.body == Body::ArmPattern && range.start != frame.node.range().start =>
-                        {
+                        Kind::Punct(b'|') if parent == NodeKind::Pattern && range.start != frame.node.range().start => {
                             let remaining = if core::mem::replace(&mut frame.saw_pipe, true) {
                                 None
                             } else {
@@ -828,9 +863,6 @@ impl<'s> Parts<'s> {
                                 next: frame.following_node(&mut self.next_child),
                                 end: frame.node.range().end,
                             }
-                        }
-                        Kind::Punct(b'|') if parent == NodeKind::Pattern && range.start != frame.node.range().start => {
-                            Role::Infix
                         }
                         Kind::Punct(b'|') if parent == NodeKind::Expression => {
                             if core::mem::replace(&mut frame.saw_pipe, true) {
@@ -962,7 +994,7 @@ fn path_alternatives(node: SyntaxNode<'_>, first: usize) -> Option<(usize, bool)
                 }
             }
             Element::Token(Kind::Punct(b'|') | Kind::Whitespace, _) => {}
-            _ => return None,
+            _ => return type_width::flat(node, first + 1).map(|width| (3 + usize::from(width), false)),
         }
     }
     Some((remaining, packed))
@@ -1317,10 +1349,16 @@ fn blank_line(gap: &[u8]) -> bool {
     gap.iter().filter(|&&b| b == b'\n').take(2).count() == 2
 }
 
+struct Statement<'s> {
+    scope: SourceScope<'s>,
+    retain: bool,
+    wrapped_pattern: bool,
+}
+
 #[derive(Default)]
 struct Statements<'s> {
-    current: Option<(SourceScope<'s>, bool)>,
-    enclosing: Vec<(SourceScope<'s>, bool)>,
+    current: Option<Statement<'s>>,
+    enclosing: Vec<Statement<'s>>,
     method: Option<(usize, usize)>,
 }
 
@@ -1329,7 +1367,11 @@ impl<'s> Statements<'s> {
         if self.method.is_none()
             && let Some(node) = node
         {
-            let statement = (SourceScope::start(node, lines), false);
+            let statement = Statement {
+                scope: SourceScope::start(node, lines),
+                retain: false,
+                wrapped_pattern: false,
+            };
             if let Some(previous) = self.current.replace(statement) {
                 self.enclosing.push(previous);
             }
@@ -1351,10 +1393,10 @@ impl<'s> Statements<'s> {
     ) -> Option<Range<usize>> {
         if self.method.is_some_and(|(end, _)| end <= next)
             && let Some((_, start)) = self.method.take()
-            && let Some((_, retain)) = self.current.as_mut()
+            && let Some(statement) = self.current.as_mut()
             && let Some(output) = lines.bytes.get(start..).filter(|out| out.len() > 100)
         {
-            *retain |= output.split(|&b| b == b'\n').any(|line| {
+            statement.retain |= output.split(|&b| b == b'\n').any(|line| {
                 if line.len() <= 100 || !line.is_ascii() {
                     return false;
                 }
@@ -1369,8 +1411,11 @@ impl<'s> Statements<'s> {
             });
         }
         let mut restored = None;
-        while self.current.as_ref().is_some_and(|(s, _)| s.end <= next) {
-            if let Some((scope, true)) = core::mem::replace(&mut self.current, self.enclosing.pop()) {
+        while self.current.as_ref().is_some_and(|s| s.scope.end <= next) {
+            if let Some(Statement {
+                scope, retain: true, ..
+            }) = core::mem::replace(&mut self.current, self.enclosing.pop())
+            {
                 restored = Some(scope.node.range());
                 scope.replace(lines, None);
             }
@@ -1381,7 +1426,7 @@ impl<'s> Statements<'s> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ListKind {
-    Arguments,
+    Arguments { packed: bool },
     SingleArgument { nested_call: bool, field: bool },
     Tuple { singleton: bool, packed: bool },
     ClosureArgument(Option<chains::ClosureHead>),
@@ -1398,7 +1443,7 @@ impl ListKind {
     fn call(self) -> bool {
         matches!(
             self,
-            Self::Arguments | Self::SingleArgument { .. } | Self::ClosureArgument(_)
+            Self::Arguments { .. } | Self::SingleArgument { .. } | Self::ClosureArgument(_)
         )
     }
 
@@ -1409,7 +1454,7 @@ impl ListKind {
             Self::TupleFields { .. } => b')',
             Self::Types(group) => group.close,
             Self::Array | Self::Repeat => b']',
-            Self::Arguments
+            Self::Arguments { .. }
             | Self::SingleArgument { .. }
             | Self::ClosureArgument(_)
             | Self::Tuple { .. }
@@ -1421,12 +1466,23 @@ impl ListKind {
 /// These tokens alone can exceed the inline record limit.
 pub(super) fn wide_fields(node: SyntaxNode<'_>, start: usize) -> bool {
     let mut minimum = 0;
+    let mut nested = 0;
+    let mut comma = false;
     for (token, range) in node.tokens().filter(|(_, r)| r.start >= start) {
-        if matches!(token, Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_)) {
+        match token {
+            Kind::Whitespace => continue,
+            Kind::Punct(b'}') if nested == 0 => break,
+            Kind::Punct(b'{') => nested += 1,
+            Kind::Punct(b'}') => nested -= 1,
+            _ => {}
+        }
+        minimum += usize::from(comma) * 2;
+        comma = token == Kind::Punct(b',');
+        if !comma && !matches!(token, Kind::LineComment(_) | Kind::BlockComment(_)) {
             minimum += range.len();
-            if minimum > 18 {
-                return true;
-            }
+        }
+        if minimum > 18 {
+            return true;
         }
     }
     false
@@ -1448,15 +1504,18 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
     let mut closure = None;
     for child in node.children() {
         if let Element::Node(value) = child
-            && matches!(kind, ListKind::Arguments | ListKind::Array | ListKind::Tuple { .. })
+            && matches!(
+                kind,
+                ListKind::Arguments { .. } | ListKind::Array | ListKind::Tuple { .. }
+            )
             && value.range().start >= start
         {
             arguments += 1;
-            short_elements &= matches!(value.kind(), NodeKind::Path | NodeKind::Literal) && value.text().len() <= 10;
+            short_elements &= chains::short_argument(value);
             if chains::is_closure(value) {
                 closure = Some(value);
             }
-            if arguments == 1 && kind == ListKind::Arguments {
+            if arguments == 1 && kind.call() {
                 field = value.kind() == NodeKind::Postfix
                     && value
                         .children()
@@ -1466,14 +1525,28 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
             nested_call |= prior_record || chains::multiline_tuple(value);
             prior_record = value.kind() == NodeKind::Block
                 && value.children().any(|c| matches!(c, Element::Node(_)))
-                && chains::single_tail_width(value, false).is_none()
-                || value.kind() == NodeKind::Aggregate
-                    && value
-                        .children()
-                        .any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), r) if wide_fields(value, r.end)));
-            nested_list |= matches!(value.kind(), NodeKind::Aggregate | NodeKind::Postfix);
+                && chains::single_tail_width(value, false).is_none();
+            if matches!(
+                value.kind(),
+                NodeKind::Aggregate | NodeKind::Postfix | NodeKind::Expression
+            ) && !chains::is_closure(value)
+                && value.text().contains(&b'{')
+            {
+                nested_call |= value.descendants().any(|n| {
+                    n.kind() == NodeKind::Aggregate
+                        && n.children()
+                            .any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), r) if wide_fields(n, r.end)))
+                        || n.kind() == NodeKind::Expression
+                            && n.text().starts_with(b"match")
+                            && n.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'='), _)))
+                });
+            }
+            nested_list |= matches!(
+                value.kind(),
+                NodeKind::Aggregate | NodeKind::Postfix | NodeKind::Expression | NodeKind::Prefix | NodeKind::Block
+            );
             nested_call |= matches!(kind, ListKind::Tuple { .. }) && binary::has_wide_record(value);
-            if value.kind() == NodeKind::Postfix && value.text().len() > 30 {
+            if value.kind() == NodeKind::Postfix && (value.text().len() > 30 || value.text().contains(&b'\n')) {
                 nested_chain |= chains::Shape::read(value).is_some_and(|shape| shape.wraps(0));
                 nested_call |= chains::multiline_call(value);
             } else if value.kind() == NodeKind::Expression
@@ -1513,6 +1586,8 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
             nested_call: sole_call,
             field,
         }
+    } else if kind.call() {
+        ListKind::Arguments { packed: short_elements }
     } else {
         kind
     };
@@ -1523,7 +1598,10 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
         || arguments > 1 && closure.is_some() && chains::wide_closure_arguments(node, start)
         || nested_chain && !short_callee
         || arguments > 1
-            && (nested_call || nested_list && node.range().end - start > 20 && chains::wide_arguments(node, start));
+            && (nested_call
+                || nested_list
+                    && node.range().end - start > 20
+                    && (chains::wide_arguments(node, start) || chains::long_argument_list(node)));
     if kind.call() && arguments != 0 && chains::method_call(node) {
         Role::MethodOpen(kind, vertical, node.range().end)
     } else {
@@ -1536,6 +1614,7 @@ struct BrokenChain {
     first_dot: usize,
     indent: ChainIndent,
     assignment: bool,
+    root_line: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1571,7 +1650,7 @@ impl List {
     }
 
     fn trailing_comma(&self) -> bool {
-        !self.record_rest && !matches!(self.kind, ListKind::Types(group) if group.variadic)
+        !self.record_rest && !matches!(self.kind, ListKind::Types(group) if !group.trailing_comma)
     }
 
     /// Compare the emitted width with the width available after punctuation and indentation.
@@ -1661,13 +1740,15 @@ impl List {
             lines.depth += 1;
             let ends = commas.iter().map(|n| n - start).chain(core::iter::once(fields.len()));
             let mut from = 0;
-            let packed = matches!(self.kind, ListKind::Tuple { packed: true, .. })
-                || (self.kind == ListKind::Array || nested_call)
-                    && ends.clone().all(|to| {
-                        let item = fields[from..to].trim_ascii_start();
-                        from = to + 1;
-                        item.len() <= 10 && item.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                    });
+            let packed = matches!(
+                self.kind,
+                ListKind::Tuple { packed: true, .. } | ListKind::Arguments { packed: true }
+            ) || (self.kind == ListKind::Array || nested_call)
+                && ends.clone().all(|to| {
+                    let item = fields[from..to].trim_ascii_start();
+                    from = to + 1;
+                    item.len() <= 10 && item.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                });
             from = 0;
             for to in ends {
                 let field = fields[from..to].trim_ascii_start();
@@ -1711,7 +1792,7 @@ fn inline_tail_fits(lines: &Lines<'_>, lists: &[List], width: usize) -> bool {
         if start < lines.start || !list.kind.call() {
             break;
         }
-        let direct = depth == 0 && list.kind == ListKind::Arguments;
+        let direct = depth == 0 && matches!(list.kind, ListKind::Arguments { .. });
         let nested = matches!(list.kind, ListKind::SingleArgument { nested_call: true, .. });
         if depth != 0 && !nested {
             break;
@@ -1760,6 +1841,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             lines.start = lines.bytes.len();
         }
         statements.start(statement, &lines);
+        if matches!(part.role, Role::Word)
+            && part.text.len() > 100
+            && lists.iter().any(|list| list.kind.call())
+            && part
+                .text
+                .split(|&b| b == b'\n')
+                .skip(1)
+                .any(|row| row.len() > 100 && row.is_ascii())
+            && let Some(statement) = statements.current.as_mut()
+        {
+            statement.retain = true;
+        }
         if let Some(brace) = control_brace {
             headers.push((brace, lines.start, lines.column()));
         }
@@ -1812,20 +1905,23 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.column()
             };
             let indent = (lines.depth + 1) * 4;
+            let suffix = usize::from(source[chain.span.end..].trim_ascii_start().starts_with(b";"));
+            if chain.literal_overflows(indent, suffix)
+                && chain.wraps(lines.column())
+                && let Some(statement) = statements.current.as_mut()
+            {
+                statement.retain = true;
+            }
             let assignment = previous.as_ref().is_some_and(|p| {
                 matches!(p.role, Role::Punct(b'=') | Role::Infix | Role::ValueAfter(_, _)) && p.text == b"="
-            }) && chain.move_after_assignment(
-                column,
-                indent,
-                usize::from(source[chain.span.end..].trim_ascii_start().starts_with(b";")),
-            );
+            }) && chain.move_after_assignment(column, indent, suffix);
             if assignment {
                 lines.bytes.truncate(lines.bytes.len() - 1);
                 lines.line();
                 lines.depth += 1;
                 column = indent;
             }
-            let split_links = chain.wraps(column);
+            let split_links = chain.split_at(column, (lines.depth + 1) * 4, suffix);
             if split_links || assignment || chain.follow_receiver {
                 let indent = if !split_links {
                     ChainIndent::Inline
@@ -1835,6 +1931,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     ChainIndent::Pending
                 };
                 chains.push(BrokenChain {
+                    root_line: chain.block_root().then_some(lines.start),
                     span: chain.span,
                     first_dot: chain.first_dot,
                     indent,
@@ -1905,9 +2002,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     if let Some(&(_, column)) = closure_headers.last().filter(|&&(start, _)| start == id) {
                         if lists.last().is_some_and(List::vertical)
                             && lines.column() + 4 > 100
-                            && let Some((_, retain)) = statements.current.as_mut()
+                            && let Some(statement) = statements.current.as_mut()
                         {
-                            *retain = true;
+                            statement.retain = true;
                         }
                         lines.line();
                         lines.bytes.spaces(column);
@@ -1922,9 +2019,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     closure_headers.pop();
                     if lists.last().is_some_and(List::vertical)
                         && lines.column() + 2 + lines.depth * 4 > 100
-                        && let Some((_, retain)) = statements.current.as_mut()
+                        && let Some(statement) = statements.current.as_mut()
                     {
-                        *retain = true;
+                        statement.retain = true;
                     }
                 }
                 lines.space();
@@ -1984,7 +2081,34 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.line();
                 }
             }
+            Role::LetElse => {
+                let row = &lines.bytes[lines.start..];
+                let continued = statements
+                    .current
+                    .as_ref()
+                    .is_some_and(|s| s.scope.line_start != lines.start);
+                if statements.current.as_ref().is_some_and(|s| s.wrapped_pattern)
+                    || lines.column() + 8 > 100
+                    || continued
+                        && !row.trim_ascii_start().starts_with(b"let ")
+                        && (row.len() - row.trim_ascii_start().len() != lines.depth * 4
+                            || !row.ends_with(b")") && !row.ends_with(b"]") && !row.ends_with(b"}"))
+                {
+                    lines.line();
+                } else {
+                    lines.space();
+                }
+                lines.write(b"else");
+            }
             Role::ValueAfter(value, semicolon) => {
+                if part.text == b"="
+                    && let Some(statement) = statements.current.as_mut()
+                    && statement.scope.line_start != lines.start
+                    && !lines.bytes[lines.start..].trim_ascii_start().starts_with(b"let ")
+                    && source[value.range().end..].trim_ascii_start().starts_with(b"else")
+                {
+                    statement.wrapped_pattern = true;
+                }
                 lines.space();
                 lines.write(part.text);
                 let column = lines.bytes.len() - lines.start + 1;
@@ -2003,7 +2127,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             Role::Alternative { remaining, next, end } => {
                 // The pattern reserves five columns for the arm arrow and opening brace.
                 if let Some((width, packed)) = remaining
-                    && lines.column() + width + 5 > 100
+                    && (lines.column() + width + 5 > 100
+                        || matches!(
+                            lines.bytes[lines.start..].trim_ascii_start().first(),
+                            Some(b')' | b']' | b'}')
+                        ))
                 {
                     broken_pattern = Some((end, packed));
                 }
@@ -2162,7 +2290,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if matches!(kind, ListKind::Types(g) if g.close == b')')
                     && previous.as_ref().is_some_and(|p| {
                         matches!(p.role, Role::Word)
-                            && (p.text.starts_with(b"'") || matches!(p.text, b"mut" | b"const" | b"for"))
+                            && (p.text.starts_with(b"'") || matches!(p.text, b"mut" | b"const" | b"for" | b"let"))
                     })
                 {
                     lines.space();
@@ -2278,14 +2406,22 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
                 if kept_macro
                     && bodies.last() == Some(&Body::Match)
-                    && let Some((_, retain)) = statements.current.as_mut()
+                    && let Some(statement) = statements.current.as_mut()
                 {
                     // The legacy arm layout must also fit the retained macro on a continuation line.
                     let mut rows = part.text.split(|&b| b == b'\n');
                     let first = rows.next().expect("macro delimiter");
-                    *retain |= first.trim_ascii_end().len() > 1 || rows.any(|row| row.is_ascii() && row.len() > 100);
+                    statement.retain |=
+                        first.trim_ascii_end().len() > 1 || rows.any(|row| row.is_ascii() && row.len() > 100);
                 }
-                if item && next.as_ref().is_none_or(|p| p.text != b";") {
+                if (item
+                    || part.text.starts_with(b"{")
+                        && statements
+                            .current
+                            .as_ref()
+                            .is_some_and(|s| s.scope.end == part.range.end))
+                    && next.as_ref().is_none_or(|p| p.text != b";")
+                {
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                 }
             }
@@ -2524,6 +2660,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         .last_mut()
                         .filter(|c| c.span.start == receiver && c.first_dot <= part.range.start)
                     {
+                        if chain.first_dot == part.range.start
+                            && chain.root_line.is_some_and(|start| start != lines.start)
+                        {
+                            chain.indent = ChainIndent::Aligned;
+                        }
                         match chain.indent {
                             ChainIndent::Inline | ChainIndent::Pending | ChainIndent::KeepFirst if closes_block => {
                                 chain.indent = ChainIndent::Aligned
@@ -2617,6 +2758,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         }
         if restored.is_none()
             && !kept_macro
+            && !previous.as_ref().is_some_and(|p| {
+                matches!(p.role, Role::ValueAfter(n, _) if n.kind() == NodeKind::Literal && n.range() == part.range)
+            })
             && !matches!(part.role, Role::OriginalExpression)
             && lists.is_empty()
             && lines.bytes.len() - lines.start > if result_line == Some(lines.start) { 102 } else { 100 }
@@ -2671,7 +2815,12 @@ fn write_comment(
     {
         lines.write(b",");
     }
-    let inline = previous.is_some_and(|p| p.shares_line(part, source))
+    let argument_prefix = list.is_some()
+        && matches!(part.role, Role::Comment(Kind::BlockComment(Doc::None)))
+        && !part.text.contains(&b'\n')
+        && previous.is_some_and(|p| matches!(p.text, b"," | b"(" | b"["))
+        && next.is_some_and(|p| part.shares_line(p, source));
+    let inline = (argument_prefix || previous.is_some_and(|p| p.shares_line(part, source)))
         && !lines.at_start()
         && !next.is_some_and(|p| matches!(p.role, Role::WhereStart(_)));
     let alias_indent = next
@@ -2736,7 +2885,7 @@ fn write_comment(
         }
         lines.write(line.trim_ascii());
     }
-    if inline
+    if (inline || argument_prefix)
         && !closes_list
         && !closing_body
         && matches!(part.role, Role::Comment(Kind::BlockComment(_)))
@@ -2837,6 +2986,7 @@ fn write_part(
         Role::RepeatSeparator(_)
         | Role::Binary(_)
         | Role::ValueAfter(_, _)
+        | Role::LetElse
         | Role::Guard(_)
         | Role::ArmArrow
         | Role::Alternative { .. }
@@ -3044,7 +3194,7 @@ fn write_macro_group(
     let text = node.text();
     let Some(shape) = macro_args::Shape::read(node) else {
         lines.write(text);
-        return Ok(false);
+        return Ok(true);
     };
     let mut limit = usize::MAX;
     let mut provisional = false;

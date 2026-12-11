@@ -35,8 +35,12 @@ pub(super) fn arithmetic(op: &[u8]) -> bool {
 }
 
 pub(super) fn flat_value(node: SyntaxNode<'_>) -> bool {
-    operands(node).is_some_and(|(left, op, _)| {
-        arithmetic(op.text()) || op.text() == b"as" && !chains::Shape::read(left).is_some_and(|shape| shape.wraps(0))
+    operands(node).is_some_and(|(left, op, right)| {
+        arithmetic(op.text())
+            || (op.text() == b"as" || breakable(op.text()))
+                && ![left, right]
+                    .iter()
+                    .any(|&n| chains::Shape::read(n).is_some_and(|s| s.wraps(0)))
     })
 }
 

@@ -11,7 +11,7 @@ pub(super) struct Group {
     pub(super) inner_prefix: Option<u8>,
     pub(super) singleton: bool,
     pub(super) multiline: bool,
-    pub(super) variadic: bool,
+    pub(super) trailing_comma: bool,
     pub(super) result: Option<u8>,
 }
 
@@ -46,7 +46,44 @@ impl Group {
                     || close == b'>' && !method && width > 60 && breaks_tuple(node)),
             inner_prefix,
             singleton,
-            variadic: false,
+            trailing_comma: true,
+            result: None,
+        }
+    }
+
+    /// The direct children stop at this pattern's closing parenthesis. A binding can contain several groups.
+    pub(super) fn pattern(children: Children<'_>, named: bool, arm: bool) -> Self {
+        let mut count = 0;
+        let mut comma = false;
+        let mut grouped = false;
+        let mut rest = false;
+        let mut width = Some(2u8);
+        for child in children {
+            match child {
+                Element::Token(Kind::Punct(b')'), _) => break,
+                Element::Token(Kind::Punct(b','), _) => comma = true,
+                Element::Token(Kind::Whitespace, _) => {}
+                Element::Node(n) => {
+                    width = width.and_then(|w| {
+                        flat(n, n.range().start).map(|v| w.saturating_add(v).saturating_add(2 * u8::from(count > 0)))
+                    });
+                    grouped = n.text().starts_with(b"(");
+                    rest = n.text() == b"..";
+                    count += 1;
+                }
+                _ => width = None,
+            }
+        }
+        let singleton = !named && count == 1 && comma && !rest;
+        Self {
+            close: b')',
+            width: width
+                .unwrap_or(0)
+                .saturating_add(u8::from(singleton) + 4 * u8::from(arm)),
+            multiline: false,
+            inner_prefix: (count == 1 && (grouped || !named && !comma)).then_some(1),
+            singleton,
+            trailing_comma: named || comma,
             result: None,
         }
     }
@@ -81,7 +118,7 @@ impl Group {
             inner_prefix: None,
             singleton: false,
             multiline,
-            variadic,
+            trailing_comma: !variadic,
             result,
         }
     }
@@ -151,6 +188,10 @@ pub(super) fn field(node: SyntaxNode<'_>) -> Option<u8> {
     {
         return Some(101);
     }
+    if node.children().any(|c| matches!(c, Element::Node(p) if p.kind() == NodeKind::Pattern
+        && p.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), r) if crate::layout::wide_fields(p, r.end))))) {
+        return Some(101);
+    }
     let width = flat(node, node.range().start)?;
     if width > 60 && breaks_tuple(node) {
         Some(101)
@@ -208,6 +249,12 @@ pub(super) fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Opti
                 return None;
             }
             width += text.len() + usize::from(word || matches!(previous, b">" | b")" | b"]"));
+        } else if kind == Kind::Punct(b'{') && node.kind() == NodeKind::Pattern {
+            width += if tokens.peek().is_some_and(|(k, _)| *k == Kind::Punct(b'}')) {
+                2
+            } else {
+                3
+            };
         } else if kind == Kind::Punct(b'{') {
             let block = blocks.find(|n| n.range().start >= r.start)?;
             if block.range().start != r.start || block.range().end > end {
@@ -229,8 +276,12 @@ pub(super) fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Opti
             width += 4;
         } else {
             width += match kind {
+                Kind::Punct(b'}') if node.kind() == NodeKind::Pattern => 1 + usize::from(previous != b"{"),
+                Kind::Punct(b'|' | b'@') if node.kind() == NodeKind::Pattern => 3,
                 Kind::Punct(b'=' | b'+') => 3,
-                Kind::Punct(b',') if let Some((Kind::Punct(close @ (b'>' | b')' | b']')), end)) = tokens.peek() => {
+                Kind::Punct(b',')
+                    if let Some((Kind::Punct(close @ (b'>' | b')' | b']' | b'}')), end)) = tokens.peek() =>
+                {
                     usize::from(
                         *close == b')'
                             && node.descendants().take_while(|n| n.range().start <= r.start).any(|n| {
