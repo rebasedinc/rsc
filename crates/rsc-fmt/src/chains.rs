@@ -218,7 +218,8 @@ impl<'s> Shape<'s> {
             if width > 60
                 && end == span.end
                 && !argument_chain
-                && argument.is_none_or(|arg| matches!(arg.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix))
+                && argument
+                    .is_none_or(|arg| matches!(arg.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix))
             {
                 let (through_open, before_method) = flat_width(node, last_dot?, open, last_dot)?;
                 let argument_width = width.checked_sub(through_open + 1)?;

@@ -16,9 +16,40 @@ pub(super) struct Import<'s> {
 
 struct Path<'s> {
     absolute: bool,
-    names: Vec<&'s str>,
+    names: Names<'s>,
     group: Option<Vec<Path<'s>>>,
     alias: Option<&'s str>,
+}
+
+/// A group often contains many single names. Only a path with several segments needs a buffer.
+enum Names<'s> {
+    Single(&'s str),
+    Path(Vec<&'s str>),
+}
+
+impl<'s> Names<'s> {
+    fn push(&mut self, name: &'s str) {
+        match self {
+            Self::Path(names) if names.is_empty() => *self = Self::Single(name),
+            Self::Path(names) => names.push(name),
+            Self::Single(first) => {
+                let mut names = Vec::new();
+                names.extend([*first, name]);
+                *self = Self::Path(names);
+            }
+        }
+    }
+}
+
+impl<'s> core::ops::Deref for Names<'s> {
+    type Target = [&'s str];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Single(name) => core::slice::from_ref(name),
+            Self::Path(names) => names,
+        }
+    }
 }
 
 impl<'s> Import<'s> {
@@ -86,7 +117,7 @@ impl<'s> Path<'s> {
         let absolute = separator(tokens, range)?;
         let mut path = Self {
             absolute,
-            names: Vec::new(),
+            names: Names::Path(Vec::new()),
             group: None,
             alias: None,
         };
@@ -112,7 +143,13 @@ impl<'s> Path<'s> {
                         }
                         path.absolute = true;
                     }
-                    path.names.extend(one.names);
+                    if path.names.is_empty() {
+                        path.names = one.names;
+                    } else {
+                        for &name in one.names.iter() {
+                            path.names.push(name);
+                        }
+                    }
                     path.alias = one.alias;
                     path.group = one.group;
                 } else {
@@ -135,7 +172,7 @@ impl<'s> Path<'s> {
     }
 
     fn order(&self, other: &Self, style: StyleEdition) -> Ordering {
-        for (a, b) in self.names.iter().zip(&other.names) {
+        for (a, b) in self.names.iter().zip(other.names.iter()) {
             let by_name = name_order(a, b, style);
             if by_name != Ordering::Equal {
                 return by_name;
