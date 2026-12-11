@@ -57,7 +57,10 @@ enum Role<'s> {
     TupleIndex(crate::StyleEdition),
     Punct(u8),
     RootColon,
-    TypeEquals(u8),
+    TypeEquals {
+        width: u8,
+        after_where: bool,
+    },
     ValueAfter(SyntaxNode<'s>, bool),
     Alternative {
         remaining: Option<(usize, bool)>,
@@ -613,7 +616,14 @@ impl<'s> Parts<'s> {
                                 }
                                 _ => None,
                             });
-                            Role::TypeEquals(width.unwrap_or(0))
+                            let first_where = frame.node.children().find_map(|c| match c {
+                                Element::Node(n) if n.kind() == NodeKind::Where => Some(n.range().start),
+                                _ => None,
+                            });
+                            Role::TypeEquals {
+                                width: width.unwrap_or(0),
+                                after_where: first_where.is_some_and(|at| at > range.start),
+                            }
                         }
                         Kind::Punct(b'=') if matches!(parent, NodeKind::Let | NodeKind::Statement) => frame
                             .following_node(&mut self.next_child)
@@ -2538,8 +2548,14 @@ fn write_comment(
     let inline = previous.is_some_and(|p| p.shares_line(part, source))
         && !lines.at_start()
         && !next.is_some_and(|p| matches!(p.role, Role::WhereStart(_)));
+    let alias_indent = next
+        .is_some_and(|p| matches!(p.role, Role::TypeEquals { after_where: true, .. }))
+        .then_some((lines.depth + 1) * 4);
     if !inline {
         lines.line();
+        if let Some(indent) = alias_indent {
+            lines.bytes.spaces(indent);
+        }
     } else if previous.is_some_and(|p| !matches!(p.text, b"(" | b"[")) {
         lines.space();
     }
@@ -2569,7 +2585,7 @@ fn write_comment(
             _ => column,
         })
     } else {
-        None
+        alias_indent
     };
     let closes_list = closing_list.is_some();
     if let Some(List {
@@ -2714,7 +2730,7 @@ fn write_part(
         Role::WhereComma => {
             if !next.is_some_and(|p| matches!(p.role, Role::WhereEnd)) {
                 lines.write(b",");
-                lines.line();
+                lines.end_line(part.has_trailing_comment(next, source));
             }
         }
         Role::WhereEnd => {
@@ -2811,8 +2827,13 @@ fn write_part(
             lines.write(b":");
             lines.space();
         }
-        Role::TypeEquals(width) => {
-            lines.space();
+        Role::TypeEquals { width, after_where } => {
+            if after_where {
+                lines.line();
+                lines.bytes.spaces((lines.depth + 1) * 4);
+            } else {
+                lines.space();
+            }
             lines.write(b"=");
             let width = usize::from(width);
             let indent = (lines.depth + 1) * 4;

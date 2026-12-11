@@ -8,3 +8,8 @@ impl<T> Host for Store<T> where T:runtime::component::HostWithAdditionalConfigur
 impl<T> Host for Store<T> where T:First,T:Second {}
 impl<T> Host for Store<T> where T:First { /* keep */ }
 }
+trait View { type Item<'a> = &'a Self where Self:'a; }
+type Response<T> // response
+// concrete type
+=Result<T,Error> where T:Send, // worker
+T:Sync;

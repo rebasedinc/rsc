@@ -54,3 +54,15 @@ mod bindings {
         /* keep */
     }
 }
+trait View {
+    type Item<'a>
+        = &'a Self
+    where
+        Self: 'a;
+}
+type Response<T> // response
+    // concrete type
+    = Result<T, Error>
+where
+    T: Send, // worker
+    T: Sync;
