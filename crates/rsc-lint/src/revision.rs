@@ -45,18 +45,18 @@ impl<'rules> Rules<'rules> {
         tree: &'t SyntaxTree<'_>,
         limits: Limits,
     ) -> Result<CheckedFile<'p, 'rules, 't>, CheckError<'rules>> {
-        self.revise(tree, limits, None)
+        self.revise(tree, limits, |evaluation| evaluation.walk(tree.root()))
     }
 
     fn revise<'p, 't>(
         &'p self,
         tree: &'t SyntaxTree<'_>,
         limits: Limits,
-        previous: Option<&CheckedFile<'_, 'rules, '_>>,
+        walk: impl FnOnce(&mut Evaluation<'_, 'rules, 't>) -> Result<(), CheckError<'rules>>,
     ) -> Result<CheckedFile<'p, 'rules, 't>, CheckError<'rules>> {
         let mut work = Work::default();
         let mut events = Vec::new();
-        let findings = self.evaluate(tree, limits, previous, Some(&mut events), &mut work)?;
+        let findings = self.evaluate(tree, limits, Some(&mut events), &mut work, walk)?;
         Ok(CheckedFile {
             rules: self,
             tree,
@@ -106,12 +106,13 @@ impl<'p, 'rules> CheckedFile<'p, 'rules, '_> {
                 work: Work::default(),
             });
         }
-        self.rules.revise(tree, limits, Some(self))
+        self.rules
+            .revise(tree, limits, |evaluation| self.walk(root, evaluation))
     }
 
     // Visit owners in source order. Each changed parent aligns its children from both ends.
     // Equal item bytes are the proof for reuse. Positions only select candidates.
-    pub(super) fn walk<'t>(
+    fn walk<'t>(
         &self,
         root: SyntaxNode<'t>,
         evaluation: &mut Evaluation<'_, 'rules, 't>,
@@ -125,9 +126,7 @@ impl<'p, 'rules> CheckedFile<'p, 'rules, '_> {
                     continue;
                 }
                 Step::Check(None) => {
-                    for node in owner.descendants_pruned(opaque) {
-                        evaluation.visit(node)?;
-                    }
+                    evaluation.walk(owner)?;
                     continue;
                 }
                 Step::Check(Some(parent)) => parent,

@@ -5,7 +5,7 @@ use std::ops::Range;
 use rsc_syntax::{Element, NodeKind, ParseDiagnostic, SyntaxNode, SyntaxTree};
 
 use crate::{
-    CheckedFile, EXPECTATION_INDEX, Finding, Level, Origin, Pattern, Rule, Rules, Work,
+    EXPECTATION_INDEX, Finding, Level, Origin, Pattern, Rule, Rules, Work,
     attribute::{Attribute, trivia},
 };
 
@@ -311,16 +311,18 @@ impl<'a> Rules<'a> {
     /// # Errors
     /// Returns a typed error for invalid syntax, an invalid expectation, or exhausted limits.
     pub fn check(&self, tree: &SyntaxTree<'_>, limits: Limits) -> Result<Vec<Finding<'a>>, CheckError<'a>> {
-        self.evaluate(tree, limits, None, None, &mut Work::default())
+        self.evaluate(tree, limits, None, &mut Work::default(), |evaluation| {
+            evaluation.walk(tree.root())
+        })
     }
 
     pub(super) fn evaluate<'t>(
         &self,
         tree: &'t SyntaxTree<'_>,
         limits: Limits,
-        previous: Option<&CheckedFile<'_, 'a, '_>>,
         events: Option<&mut Vec<Event>>,
         work: &mut Work,
+        walk: impl FnOnce(&mut Evaluation<'_, 'a, 't>) -> Result<(), CheckError<'a>>,
     ) -> Result<Vec<Finding<'a>>, CheckError<'a>> {
         if !self.needs_syntax() {
             return Ok(Vec::new());
@@ -346,13 +348,7 @@ impl<'a> Rules<'a> {
             candidates: Vec::new(),
             work,
         };
-        if let Some(previous) = previous {
-            previous.walk(tree.root(), &mut evaluation)?;
-        } else {
-            for owner in tree.root().descendants_pruned(opaque) {
-                evaluation.visit(owner)?;
-            }
-        }
+        walk(&mut evaluation)?;
         evaluation.finish()
     }
 }
@@ -366,6 +362,13 @@ pub(super) struct Evaluation<'p, 'a, 't> {
 }
 
 impl<'a, 't> Evaluation<'_, 'a, 't> {
+    pub(super) fn walk(&mut self, root: SyntaxNode<'t>) -> Result<(), CheckError<'a>> {
+        for owner in root.descendants_pruned(opaque) {
+            self.visit(owner)?;
+        }
+        Ok(())
+    }
+
     fn enter(&mut self, owner: SyntaxNode<'t>) -> Result<(), CheckError<'a>> {
         self.remaining = self
             .remaining
@@ -420,6 +423,12 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
                 effect: Effect::ExternalModule,
             })?;
         }
+        self.dispatch(owner)
+    }
+
+    fn dispatch(&mut self, owner: SyntaxNode<'t>) -> Result<(), CheckError<'a>> {
+        let registry = self.scopes.registry;
+        let source = self.source;
         for (attr, matching) in &self.candidates {
             let mut reason = None;
             for pattern in matching.iter() {
