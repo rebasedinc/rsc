@@ -82,6 +82,26 @@ fn import_order_uses_style_edition() {
     }
 }
 
+/// The leading double colon affects the first import segment. Dropping it puts external paths after local names.
+#[test]
+fn absolute_import_order_keeps_the_root() {
+    let source = b"use app::start; use ::zed::Config; use crate::X; use _hidden::Key; use ::Zoo::Y;use ::api::T;";
+    for edition in EDITIONS {
+        check(
+            source,
+            b"use crate::X;\nuse ::Zoo::Y;\nuse ::api::T;\nuse ::zed::Config;\nuse _hidden::Key;\nuse app::start;\n",
+            edition,
+            StyleEdition::E2021,
+        );
+        check(
+            source,
+            b"use crate::X;\nuse _hidden::Key;\nuse ::Zoo::Y;\nuse ::api::T;\nuse ::zed::Config;\nuse app::start;\n",
+            edition,
+            StyleEdition::E2024,
+        );
+    }
+}
+
 /// A single-element tuple retains its comma. An argument list permits removal of its trailing comma.
 #[test]
 fn comma_belongs_to_its_list() {

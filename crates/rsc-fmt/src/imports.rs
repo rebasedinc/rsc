@@ -171,9 +171,27 @@ impl<'s> Path<'s> {
         Ok(path)
     }
 
+    fn sort_names(&self) -> impl Iterator<Item = &'s str> + '_ {
+        // An absolute glob or group has an empty first segment before the separator.
+        let root = self.absolute && self.names.first().is_none_or(|&name| name == "*");
+        root.then_some("").into_iter().chain(self.names.iter().copied())
+    }
+
     fn order(&self, other: &Self, style: StyleEdition) -> Ordering {
-        for (a, b) in self.names.iter().zip(other.names.iter()) {
-            let by_name = name_order(a, b, style);
+        for (index, (a, b)) in self.sort_names().zip(other.sort_names()).enumerate() {
+            // Rustfmt compares the leading double colon as part of the first name.
+            let by_name = match (
+                index == 0 && self.absolute && !a.is_empty(),
+                index == 0 && other.absolute && !b.is_empty(),
+            ) {
+                (true, false) => name_order("::", b, style),
+                (false, true) => name_order(a, "::", style),
+                (true, true) => match style {
+                    StyleEdition::E2021 => a.cmp(b),
+                    StyleEdition::E2024 => version_order(a.as_bytes(), b.as_bytes()),
+                },
+                (false, false) => name_order(a, b, style),
+            };
             if by_name != Ordering::Equal {
                 return by_name;
             }
