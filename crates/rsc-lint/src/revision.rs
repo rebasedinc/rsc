@@ -1,4 +1,4 @@
-//! Reuse a completed file on the same policy. The caller owns each tree and decides how long to retain the result.
+//! Reuse a completed file after a source edit or a policy change. The caller owns each tree and decides how long to retain the result.
 
 use std::{ops::Range, sync::Arc};
 
@@ -46,6 +46,26 @@ impl<'rules> Rules<'rules> {
         limits: Limits,
     ) -> Result<CheckedFile<'p, 'rules, 't>, CheckError<'rules>> {
         self.revise(tree, limits, |evaluation| evaluation.walk(tree.root()))
+    }
+
+    /// Apply this policy to the original tree of a completed check.
+    ///
+    /// Reuse matches by qualified name, attribute, and predicate. Only changed or newly enabled
+    /// predicates run. The result borrows the new definitions and the original tree.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Rules::check_file`]. The earlier result stays valid.
+    pub fn recheck<'p, 't>(
+        &'p self,
+        previous: &CheckedFile<'_, '_, 't>,
+        limits: Limits,
+    ) -> Result<CheckedFile<'p, 'rules, 't>, CheckError<'rules>> {
+        if !previous.rules.needs_syntax() || !self.needs_syntax() {
+            return self.check_file(previous.tree, limits);
+        }
+        self.revise(previous.tree, limits, |evaluation| {
+            evaluation.recheck(previous.tree.root(), previous.rules, &previous.completed.events)
+        })
     }
 
     fn revise<'p, 't>(

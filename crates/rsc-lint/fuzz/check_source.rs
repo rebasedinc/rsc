@@ -1,18 +1,15 @@
-//! Check that every emitted finding identifies a selected rule and original source bytes.
+//! Check selected rules and original ranges. Compare edits, policy changes, and undo with clean checks.
 
-use rsc_lint::{CheckError, Level, Limits, Origin, RuleFile, Rules};
-use rsc_syntax::{Edition, parse};
+use rsc_lint::{CheckError, CheckedFile, Level, Limits, Origin, RuleFile, Rules};
+use rsc_syntax::{Edition, SyntaxTree, parse};
+
+const POLICY: RuleFile<'static> = RuleFile {
+    name: "policy",
+    bytes: include_bytes!("../tests/fixtures/repository.rules"),
+};
 
 pub(super) fn input(bytes: &[u8]) {
-    let policy = include_bytes!("../tests/fixtures/repository.rules");
-    let rules = Rules::compile(
-        &[RuleFile {
-            name: "policy",
-            bytes: policy,
-        }],
-        |_, level| level,
-    )
-    .expect("committed rule definitions");
+    let rules = Rules::compile(&[POLICY], |_, level| level).expect("committed rule definitions");
     if let Some(split) = bytes.iter().position(|&b| b == 0) {
         let before = parse(&bytes[..split], Edition::E2024);
         let after = parse(&bytes[split + 1..], Edition::E2024);
@@ -29,6 +26,8 @@ pub(super) fn input(bytes: &[u8]) {
             if let Ok(next) = revised {
                 let restored = next.update(&before, limits).expect("previously checked source");
                 assert_eq!(restored.findings(), previous.findings());
+
+                change_policy(&next, &before, &after, limits);
             }
         }
     }
@@ -55,7 +54,7 @@ pub(super) fn input(bytes: &[u8]) {
                     rule, origin, range, ..
                 } => {
                     if let Origin::Workspace { range, .. } = origin {
-                        assert_eq!(policy.get(range), Some(rule.as_bytes()));
+                        assert_eq!(POLICY.bytes.get(range), Some(rule.as_bytes()));
                     }
                     range
                 }
@@ -63,4 +62,33 @@ pub(super) fn input(bytes: &[u8]) {
             assert!(range.start <= range.end && range.end <= bytes.len());
         }
     }
+}
+
+// Keep the allow rule, change the reason predicate, then disable it and undo the source edit.
+fn change_policy(next: &CheckedFile<'_, '_, '_>, before: &SyntaxTree<'_>, after: &SyntaxTree<'_>, limits: Limits) {
+    let file = RuleFile {
+        name: "edited",
+        bytes: b"v1 workspace::expect_reason attribute expect => Review.\nv1 workspace::handwritten_allow attribute allow => Explain.",
+    };
+    let changed = Rules::compile(&[file], |_, _| Level::Deny).expect("edited policy");
+    let revised = changed.recheck(next, limits).expect("same identities and legal scopes");
+    assert_eq!(
+        revised.findings(),
+        changed.check(after, limits).expect("clean edited policy")
+    );
+
+    let off = Rules::compile(&[POLICY], |name, level| match name {
+        "workspace::expect_reason" => Level::Allow,
+        _ => level,
+    })
+    .expect("reduced policy");
+    let reduced = off.recheck(&revised, limits).expect("disabling one predicate");
+    assert_eq!(reduced.findings(), off.check(after, limits).expect("reduced check"));
+    let undo = reduced
+        .update(before, limits)
+        .expect("original source under reduced policy");
+    assert_eq!(
+        undo.findings(),
+        off.check(before, limits).expect("reduced original check")
+    );
 }

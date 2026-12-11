@@ -74,7 +74,7 @@ pub struct Rule<'a> {
     pub origin: Origin<'a>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Pattern {
     rule: usize,
     without_reason: bool,

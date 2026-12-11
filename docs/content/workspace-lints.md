@@ -61,21 +61,37 @@ The caller must discard an incomplete evaluation. An unchanged source tree can s
 1. Call `Rules::check_file` with the current tree and limits. Keep the returned `CheckedFile` with that revision and policy.
 2. Give readers its `findings()` slice. Concurrent readers can borrow the same storage.
 3. Call `update` with the next tree. Read `work()` for item visits, workspace predicate dispatches, and reused item subtrees.
-4. Start a new check when the compiled policy changes.
+4. Call `new_rules.recheck(&previous, limits)` to apply another compiled policy to the same tree.
 
 An identical tree shares the previous findings with zero lint evaluations. Equal bytes under the same edition also allow reuse.
 After an edit, the evaluator compares siblings at the same position from either end of each changed parent.
 It reuses an item only when the original bytes match. It can reuse a method inside a changed implementation or module.
 Each reused subtree counts once. Items that do not align can require a new check. An edition change requires a clean check.
 
-A retained result records matches, unfulfilled expectations, and external module declarations in evaluation order.
+A retained result records directives, matches, unfulfilled expectations, and external module declarations in evaluation order.
 A reused match keeps its byte range relative to the item. An expectation inside that item still owns its matches.
 The evaluator applies current enclosing expectations to the remaining matches. Removing a file expectation can expose a previously hidden finding.
 An active expectation that reaches an external module still requires the module source.
 
 The work budget covers visits to both trees, each 64 bytes compared, and each event replayed.
-Only `check_file` and `update` retain events. Each event requires a match, a scope check, or a module visit.
+Each `CheckedFile` retains events. Each event requires a match, a scope check, or a module visit.
 The evaluator applies the output limit in evaluation order before it sorts findings for display.
 An incomplete update leaves the previous result available to its readers. A caller must identify the revision before delivering it.
+
+## Change the policy on the same source
+
+`Rules::recheck` borrows the earlier tree and the new rule definitions. The previous answer stays available to other readers.
+A v1 predicate can reuse matches when its qualified name, attribute name, and `without(reason)` setting agree.
+The new policy supplies the message, severity, and definition location. The evaluator checks retained expectations against the new rule identities and levels.
+
+Changing messages, reordering rules, or disabling rules requires no syntax walk.
+A new or changed predicate requires one walk of the retained tree. Only new, changed, or newly enabled predicates run.
+Enabling `sr::unfulfilled_expectation` also requires a walk to recover scopes that previously produced no finding.
+A policy with every rule disabled skips the source. The next active policy starts a clean check.
+
+For example, change one rule from `attribute allow` to `attribute expect`.
+The evaluator checks the new rule on each `expect` attribute. It discards the rule's previous matches on `allow` attributes.
+Another rule on `expect` keeps its matches. The evaluator also knows where that rule did not match.
+The work budget covers the retained events and the new checks. `work().predicates` counts only predicates that ran.
 
 Subrosa owns project selection, the lifetime of shared results, and checked edits. Its CLI integration is private development work.

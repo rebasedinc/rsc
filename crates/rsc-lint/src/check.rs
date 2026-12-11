@@ -1,5 +1,7 @@
 //! Dispatch enabled attribute rules and apply scoped expectations during one tree walk.
 
+mod policy;
+
 use std::ops::Range;
 
 use rsc_syntax::{Element, NodeKind, ParseDiagnostic, SyntaxNode, SyntaxTree};
@@ -12,7 +14,7 @@ use crate::{
 /// Per-request limits. Exhaustion returns an error and discards partial findings.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Limits {
-    /// Maximum total of node visits, attribute bytes, scope checks, diagnostics, and dispatched predicates.
+    /// Budget for node visits, attribute bytes, scope checks, diagnostics, predicate dispatch, comparisons, and replay.
     pub work: usize,
     /// Maximum number of returned findings.
     pub findings: usize,
@@ -86,6 +88,7 @@ pub(super) struct Event {
 
 #[derive(Clone, Copy, Debug)]
 enum Effect {
+    Directive(usize),
     Match(usize),
     Hidden { rule: usize, marker: usize },
     Unfulfilled(usize),
@@ -97,7 +100,7 @@ impl Event {
         match self.effect {
             Effect::Match(rule) => Some((rule, None)),
             Effect::Unfulfilled(target) => Some((EXPECTATION_INDEX, Some(target))),
-            Effect::ExternalModule | Effect::Hidden { .. } => None,
+            Effect::Directive(_) | Effect::ExternalModule | Effect::Hidden { .. } => None,
         }
     }
 
@@ -149,15 +152,16 @@ struct Scopes<'p, 'a> {
 
 impl<'a> Scopes<'_, 'a> {
     fn apply(&mut self, mut event: Event) -> Result<(), CheckError<'a>> {
+        if let Effect::Directive(index) = event.effect
+            && self.registry.rules[index].level == Level::Forbid
+        {
+            return Err(CheckError::ForbiddenExpectation(event.range));
+        }
         if let Effect::Match(index) = event.effect
             && let Some(&Some(active)) = self.for_rule.get(index)
         {
             let expectation = &mut self.active[active];
             expectation.fulfilled = true;
-            if expectation.scope.start == event.at {
-                // The same owner supplies both attributes. No item edit can separate them.
-                return Ok(());
-            }
             event.effect = Effect::Hidden {
                 rule: index,
                 marker: expectation.marker.start,
@@ -232,10 +236,14 @@ impl<'a> Scopes<'_, 'a> {
         if index == EXPECTATION_INDEX {
             return Err(CheckError::InvalidExpectation(marker));
         }
-        match rules.rules[index].level {
-            Level::Allow => return Ok(()),
-            Level::Forbid => return Err(CheckError::ForbiddenExpectation(marker)),
-            Level::Warn | Level::Deny => {}
+        // A later policy can remove or forbid a rule even when this directive produces no finding.
+        self.apply(Event {
+            at: owner.range().start,
+            range: marker.clone(),
+            effect: Effect::Directive(index),
+        })?;
+        if rules.rules[index].level == Level::Allow {
+            return Ok(());
         }
         let supported = if attr.inner {
             matches!(owner.kind(), NodeKind::File | NodeKind::Item | NodeKind::Block)
@@ -381,6 +389,15 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
     }
 
     pub(super) fn visit(&mut self, owner: SyntaxNode<'t>) -> Result<(), CheckError<'a>> {
+        self.inspect(owner)?;
+        for i in 0..self.candidates.len() {
+            let (attr, matching) = self.candidates[i];
+            self.dispatch(owner, attr, matching, &[])?;
+        }
+        Ok(())
+    }
+
+    fn inspect(&mut self, owner: SyntaxNode<'t>) -> Result<(), CheckError<'a>> {
         self.enter(owner)?;
         self.work.visited_items += usize::from(owner.kind() == NodeKind::Item);
         let registry = self.scopes.registry;
@@ -423,17 +440,26 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
                 effect: Effect::ExternalModule,
             })?;
         }
-        self.dispatch(owner)
+        Ok(())
     }
 
-    fn dispatch(&mut self, owner: SyntaxNode<'t>) -> Result<(), CheckError<'a>> {
-        let registry = self.scopes.registry;
-        let source = self.source;
-        for (attr, matching) in &self.candidates {
-            let mut reason = None;
-            for pattern in matching.iter() {
-                let index = pattern.rule;
-                let rule = &registry.rules[index];
+    // Merge fresh predicates and retained matches in declaration order, before applying the output limit.
+    fn dispatch(
+        &mut self,
+        owner: SyntaxNode<'t>,
+        attr: Attribute<'t>,
+        patterns: &[Pattern],
+        retained: &[usize],
+    ) -> Result<(), CheckError<'a>> {
+        let mut reason = None;
+        let mut fresh = patterns.iter().peekable();
+        let mut hits = retained.iter().copied().peekable();
+        // Each step consumes one entry from one of the two slices.
+        loop {
+            let index = if let Some(hit) = hits.next_if(|&i| fresh.peek().is_none_or(|p| i < p.rule)) {
+                hit
+            } else if let Some(pattern) = fresh.next() {
+                let rule = &self.scopes.registry.rules[pattern.rule];
                 self.remaining = self.remaining.checked_sub(1).ok_or_else(|| CheckError::RuleLimit {
                     limit: RuleLimit::Work,
                     rule: rule.name,
@@ -441,15 +467,18 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
                     range: attr.node.range(),
                 })?;
                 self.work.predicates += 1;
-                if pattern.without_reason && *reason.get_or_insert_with(|| attr.has_reason(source)) {
+                if pattern.without_reason && *reason.get_or_insert_with(|| attr.has_reason(self.source)) {
                     continue;
                 }
-                self.scopes.apply(Event {
-                    at: owner.range().start,
-                    range: attr.node.range(),
-                    effect: Effect::Match(index),
-                })?;
-            }
+                pattern.rule
+            } else {
+                break;
+            };
+            self.scopes.apply(Event {
+                at: owner.range().start,
+                range: attr.node.range(),
+                effect: Effect::Match(index),
+            })?;
         }
         Ok(())
     }
