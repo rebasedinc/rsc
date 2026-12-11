@@ -27,6 +27,7 @@ enum Body {
     FunctionBlock,
     FunctionPointer,
     InlineTail(u8),
+    LetElse(u8),
     TypeAlias,
     ReturnType,
     TypeArguments,
@@ -264,6 +265,21 @@ impl<'s> Parts<'s> {
                         }
                         NodeKind::Block if frame.body == Body::Match => {
                             body = Body::MatchArm;
+                            None
+                        }
+                        NodeKind::Block if parent == NodeKind::Statement => {
+                            if (self.style == crate::StyleEdition::E2024
+                                || !frame
+                                    .node
+                                    .children()
+                                    .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Attribute)))
+                                && let Some(width) = chains::block_tail(node)
+                                    .and_then(chains::operand_width)
+                                    .and_then(|w| u8::try_from(w).ok())
+                                && width < 50
+                            {
+                                body = Body::LetElse(width);
+                            }
                             None
                         }
                         NodeKind::Block if parent == NodeKind::Generics => {
@@ -2034,13 +2050,23 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     if next_is_item(next.as_ref(), &headers) {
                         lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                     }
+                } else if let Body::LetElse(width) = body
+                    && previous.as_ref().is_some_and(|p| p.text == b"else")
+                    && {
+                        let row = lines.bytes[lines.start..].trim_ascii_start();
+                        let tail = usize::from(width) + b"  };".len();
+                        row.starts_with(b"let ") && row.len() + tail <= 50 && lines.column() + tail <= 100
+                    }
+                {
+                    bodies.push(body);
+                    lines.space();
                 } else if part.range.start < inline_if_end
                     || matches!(body, Body::InlineTail(width) if inline_tail_fits(&lines, &lists, width))
                 {
                     bodies.push(Body::InlineTail(0));
                     lines.space();
                 } else {
-                    bodies.push(if matches!(body, Body::InlineTail(_)) {
+                    bodies.push(if matches!(body, Body::InlineTail(_) | Body::LetElse(_)) {
                         Body::Block
                     } else {
                         body
@@ -2054,7 +2080,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if needs_body_comma(body, previous.as_ref()) {
                     lines.write(b",");
                 }
-                if matches!(body, Some(Body::InlineTail(_))) {
+                if matches!(body, Some(Body::InlineTail(_) | Body::LetElse(_))) {
                     lines.space();
                 } else {
                     lines.line();
@@ -2526,6 +2552,7 @@ fn write_part(
             lines.write(part.text);
             lines.space();
         }
+        Role::Punct(b';') if part.range.is_empty() && matches!(bodies.last(), Some(Body::LetElse(_))) => {}
         Role::Punct(b';') => {
             lines.write(b";");
             lines.end_line(part.has_trailing_comment(next, source));

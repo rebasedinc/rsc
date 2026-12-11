@@ -83,3 +83,15 @@ fn read() {
     };
     consume(cache, value);
 }
+fn compact() {
+    loop {
+        let Some(x) = aaaaaaaaaaaaaaaaaa() else { break };
+        let Some(x) = aaaaaaaaaaaaaaaaaaa() else {
+            break;
+        };
+        let Some(x) = get() else {
+            continue;
+        };
+        let Some(x) = get() else { return None };
+    }
+}

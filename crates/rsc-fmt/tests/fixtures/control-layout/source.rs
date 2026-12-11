@@ -12,3 +12,4 @@ fn read() {
     let very_long_reference=unsafe{&world.fetch_registered_archetype_state().collect_retained_tables().registered_table_list};
     consume(cache,value);
 }
+fn compact(){loop{let Some(x)=aaaaaaaaaaaaaaaaaa()else{break};let Some(x)=aaaaaaaaaaaaaaaaaaa()else{break};let Some(x)=get()else{continue;};let Some(x)=get()else{return None};}}
