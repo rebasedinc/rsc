@@ -932,12 +932,16 @@ fn item_layout<'s>(
     for child in node.children() {
         match child {
             Element::Node(n) if n.kind() == NodeKind::Attribute => {
-                if skip(n, source) == Skip::Item {
-                    return (Body::Block, Some(Role::ProtectedItem));
+                match skip(n, source) {
+                    Skip::Item => return (Body::Block, Some(Role::ProtectedItem)),
+                    Skip::Scoped => import = false,
+                    Skip::None => {}
                 }
-                import = false;
-                if observable::attribute(n) && observed.is_none_or(|outer| outer.range().end <= node.range().start) {
-                    *observed = Some(node);
+                if observable::attribute(n) {
+                    import = false;
+                    if observed.is_none_or(|outer| outer.range().end <= node.range().start) {
+                        *observed = Some(node);
+                    }
                 }
             }
             Element::Node(n) if n.kind() == NodeKind::Visibility => {}
@@ -951,7 +955,13 @@ fn item_layout<'s>(
             Element::Token(Kind::Ident | Kind::Keyword, range) => {
                 let word = &source[range.clone()];
                 if head.is_none() || word == b"impl" {
-                    if import && word == b"use" {
+                    if import
+                        && word == b"use"
+                        && !(node.text().contains(&b'/')
+                            && node
+                                .children()
+                                .any(|c| matches!(c, Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _))))
+                    {
                         return (Body::Block, Some(Role::Import(node)));
                     }
                     if word == b"macro_rules" {
@@ -2132,7 +2142,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 group.sort_by(|(a, _), (b, _)| a.order(b, options.style_edition));
                 lines.line();
                 for (i, (import, comment)) in group.into_iter().enumerate() {
-                    import.write(&mut lines.bytes, lines.depth);
+                    for prefix in import.prefix() {
+                        if prefix.kind() == NodeKind::Visibility {
+                            lines.write(prefix.text());
+                            lines.space();
+                        } else {
+                            lines.attribute(prefix)?;
+                            lines.line();
+                        }
+                    }
+                    lines.write(b"use ");
+                    import.write_path(&mut lines.bytes, lines.depth);
+                    lines.bytes.push(b';');
                     if let Some(comment) = comment {
                         lines.bytes.push(b' ');
                         lines.bytes.extend_from_slice(comment);

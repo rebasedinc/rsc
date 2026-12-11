@@ -150,11 +150,31 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
     events
 }
 
-/// Expand grouped imports to individual bindings. Keep visibility, absolute paths, aliases, and empty groups.
+/// Expand grouped imports to bindings. Each binding keeps its attributes, visibility, absolute path, and alias.
 fn import_paths<'a>(node: SyntaxNode<'a>, source: &'a [u8]) -> Option<Vec<Vec<&'a [u8]>>> {
     let mut tokens = significant(node);
     let mut head = tokens.next()?;
     let mut path = Vec::new();
+    while let Element::Node(attr) = head
+        && attr.kind() == NodeKind::Attribute
+    {
+        let mut punct_end = None;
+        for (kind, r) in attr.tokens() {
+            if matches!(
+                kind,
+                Kind::Whitespace | Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None)
+            ) {
+                continue;
+            }
+            let punct = matches!(kind, Kind::Punct(b) if !b"()[]{}_".contains(&b));
+            if punct_end == Some(r.start) && (punct || matches!(kind, Kind::Lifetime | Kind::RawLifetime)) {
+                path.push(&[][..]);
+            }
+            punct_end = punct.then_some(r.end);
+            path.push(&source[r]);
+        }
+        head = tokens.next()?;
+    }
     if let Element::Node(visibility) = head {
         if visibility.kind() != NodeKind::Visibility {
             return None;

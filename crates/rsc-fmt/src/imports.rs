@@ -10,7 +10,7 @@ use crate::output::Output;
 type ImportResult<T> = Result<T, Range<usize>>;
 
 pub(super) struct Import<'s> {
-    visibility: &'s [u8],
+    prefix: Option<SyntaxNode<'s>>,
     path: Path<'s>,
 }
 
@@ -24,10 +24,12 @@ struct Path<'s> {
 impl<'s> Import<'s> {
     pub(super) fn read(node: SyntaxNode<'s>, source: &'s [u8], style: StyleEdition) -> Result<Self, Range<usize>> {
         let mut children = node.children();
-        let mut visibility = &[][..];
+        let mut prefix = None;
         loop {
             match children.next() {
-                Some(Element::Node(n)) if n.kind() == NodeKind::Visibility => visibility = n.text(),
+                Some(Element::Node(n)) if matches!(n.kind(), NodeKind::Attribute | NodeKind::Visibility) => {
+                    prefix = Some(node);
+                }
                 Some(Element::Token(Kind::Whitespace, _)) => {}
                 Some(Element::Token(Kind::Keyword, span)) if &source[span.clone()] == b"use" => break,
                 _ => return Err(node.range()),
@@ -47,22 +49,26 @@ impl<'s> Import<'s> {
         if tokens.next().transpose()? != Some(";") || tokens.next().transpose()?.is_some() {
             return Err(node.range());
         }
-        Ok(Self { visibility, path })
+        Ok(Self { prefix, path })
+    }
+
+    pub(super) fn prefix(&self) -> impl Iterator<Item = SyntaxNode<'s>> {
+        self.prefix.into_iter().flat_map(|item| {
+            item.children()
+                .filter(|c| !matches!(c, Element::Token(Kind::Whitespace, _)))
+                .map_while(|child| match child {
+                    Element::Node(n) => Some(n),
+                    _ => None,
+                })
+        })
     }
 
     pub(super) fn order(&self, other: &Self, style: StyleEdition) -> Ordering {
         self.path.order(&other.path, style)
     }
 
-    pub(super) fn write(&self, out: &mut Output<'_>, depth: usize) {
-        out.spaces(depth * 4);
-        if !self.visibility.is_empty() {
-            out.extend_from_slice(self.visibility);
-            out.push(b' ');
-        }
-        out.extend_from_slice(b"use ");
+    pub(super) fn write_path(&self, out: &mut Output<'_>, depth: usize) {
         self.path.write(out, depth);
-        out.push(b';');
     }
 }
 
@@ -155,10 +161,7 @@ impl<'s> Path<'s> {
             }
             (Some(_), None) => Ordering::Greater,
             (None, Some(_)) => Ordering::Less,
-            (None, None) => match (self.alias, other.alias) {
-                (Some(a), Some(b)) => name_order(a, b, style),
-                (a, b) => a.cmp(&b),
-            },
+            (None, None) => Ordering::Equal,
         }
     }
 

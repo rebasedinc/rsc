@@ -64,6 +64,15 @@ fn import_order_uses_style_edition() {
         check(source, b"use foo10;\nuse foo2;\n", edition, StyleEdition::E2021);
         check(source, b"use foo2;\nuse foo10;\n", edition, StyleEdition::E2024);
     }
+    let aliases = b"use path::item as z;use path::item as a;use path::item;";
+    for style in STYLES {
+        check(
+            aliases,
+            b"use path::item as z;\nuse path::item as a;\nuse path::item;\n",
+            Edition::E2021,
+            style,
+        );
+    }
 }
 
 /// A single-element tuple retains its comma. An argument list permits removal of its trailing comma.
@@ -192,7 +201,7 @@ fn comments_stay_with_their_code() {
     }
 }
 
-/// Sorting moves an import's trailing line comment with that import.
+/// Sorted imports keep their attributes and trailing comments. The selected style orders each group.
 #[test]
 fn import_sort_keeps_trailing_comments() {
     let source = b"use z; // z reason\nuse a; // a reason\nuse b;\n\nuse first; // alone\n";
@@ -200,6 +209,14 @@ fn import_sort_keeps_trailing_comments() {
     for style in STYLES {
         check(source, expected, Edition::E2024, style);
     }
+    let source = b"#[cfg(any(unix,test))]\nuse z::{lower,Upper}; // test input\n#[allow(unused_imports)]\npub use a::{Item,Zed};\n";
+    for (style, expected) in [
+        (StyleEdition::E2021, b"#[allow(unused_imports)]\npub use a::{Item, Zed};\n#[cfg(any(unix, test))]\nuse z::{lower, Upper}; // test input\n"),
+        (StyleEdition::E2024, b"#[allow(unused_imports)]\npub use a::{Item, Zed};\n#[cfg(any(unix, test))]\nuse z::{Upper, lower}; // test input\n"),
+    ] {
+        check(source, expected, Edition::E2021, style);
+    }
+    formatter_check::input(source);
 }
 
 /// A line comment ends a list element's line. An inline block comment leaves both neighbors on their line.

@@ -1,24 +1,65 @@
 //! Compares the token trees visible to macros before and after a format request.
 
-use rsc_syntax::{Doc, Edition, Element, Kind, NodeKind, SyntaxTree, lex};
+use rsc_syntax::{Doc, Edition, Element, Kind, NodeKind, SyntaxNode, SyntaxTree, lex};
+use std::iter::Peekable;
 
 #[path = "../crates/rsc-fmt/src/observable.rs"]
 mod observable;
 
 pub(crate) fn preserved(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>, edition: Edition) -> bool {
-    let mut old = groups(before);
-    let mut new = groups(after);
+    let mut old = groups(before).peekable();
+    let mut new = groups(after).peekable();
     loop {
         match (old.next(), new.next()) {
             (None, None) => return true,
-            (Some(left), Some(right)) if tokens(left, edition).eq(tokens(right, edition)) => {}
+            (Some((left, a)), Some((right, b))) if a == b => {
+                if !tokens(left, edition).eq(tokens(right, edition))
+                    && (!a || import_groups(left, &mut old, edition) != import_groups(right, &mut new, edition))
+                {
+                    return false;
+                }
+            }
             _ => return false,
         }
     }
 }
 
-fn groups<'a>(tree: &'a SyntaxTree<'_>) -> impl Iterator<Item = &'a [u8]> {
+/// Compare moved import attributes by token spelling and punctuation spacing. The tree check tests each binding.
+fn import_groups<'a>(
+    first: &'a [u8],
+    groups: &mut Peekable<impl Iterator<Item = (&'a [u8], bool)>>,
+    edition: Edition,
+) -> Vec<Vec<(&'a [u8], bool)>> {
+    let following = std::iter::from_fn(|| groups.next_if(|(_, import)| *import).map(|(text, _)| text));
+    let mut keys: Vec<_> = std::iter::once(first)
+        .chain(following)
+        .map(|group| {
+            tokens(group, edition)
+                .map(|(_, text, joint)| (text, joint))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+fn attributed_import(node: SyntaxNode<'_>, source: &[u8]) -> bool {
+    let mut attributed = false;
+    for child in node.children() {
+        match child {
+            Element::Node(a) if a.kind() == NodeKind::Attribute => attributed = true,
+            Element::Node(v) if v.kind() == NodeKind::Visibility => {}
+            Element::Token(Kind::Whitespace, _) => {}
+            Element::Token(Kind::Keyword, r) => return attributed && &source[r] == b"use",
+            _ => break,
+        }
+    }
+    false
+}
+
+fn groups<'a>(tree: &'a SyntaxTree<'_>) -> impl Iterator<Item = (&'a [u8], bool)> {
     let mut end = 0;
+    let mut import_end = 0;
     tree.root().descendants().filter_map(move |node| {
         if node.range().start < end {
             return None;
@@ -32,10 +73,13 @@ fn groups<'a>(tree: &'a SyntaxTree<'_>) -> impl Iterator<Item = &'a [u8]> {
             _ => observable::fragment(node),
         };
         if !observed {
+            if node.kind() == NodeKind::Item && attributed_import(node, tree.source()) {
+                import_end = node.range().end;
+            }
             return None;
         }
         end = node.range().end;
-        Some(node.text())
+        Some((node.text(), node.range().start < import_end))
     })
 }
 

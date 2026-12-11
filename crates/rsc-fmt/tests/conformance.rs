@@ -9,6 +9,20 @@ mod format_tree;
 #[path = "../../../fuzz/macro_tokens.rs"]
 mod macro_tokens;
 
+/// Reordering conditional imports must keep each attribute and its macro punctuation on the same binding.
+#[test]
+fn imports_keep_the_condition_and_macro_input_on_each_binding() {
+    let edition = Edition::E2021;
+    let before = parse(b"#[doc = m!(a+-b)] use first; #[doc = m!(a+ -b)] use second;", edition);
+    let ordered = parse(b"#[doc = m!(a+ -b)] use second; #[doc = m!(a+-b)] use first;", edition);
+    let rebound = parse(b"#[doc = m!(a+ -b)] use first; #[doc = m!(a+-b)] use second;", edition);
+    let lost = parse(b"#[doc = m!(a+ -b)] use second; #[doc = m!(a+ -b)] use first;", edition);
+    assert!(format_tree::equivalent(&before, &ordered));
+    assert!(macro_tokens::preserved(&before, &ordered, edition));
+    assert!(!format_tree::equivalent(&before, &rebound));
+    assert!(!macro_tokens::preserved(&before, &lost, edition));
+}
+
 /// A style or grammar change must match the pinned bytes and leave its answer stable on a second pass.
 #[test]
 fn pinned_default_styles() -> io::Result<()> {
