@@ -284,3 +284,13 @@ fn type_width_uses_the_enclosing_declaration() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// Borrowed arguments and closures contribute to a method chain. A block in the middle moves the following method.
+#[test]
+fn chains_with_borrows_and_closures() {
+    let source = include_bytes!("fixtures/closure-chains/source.rs");
+    let expected = include_bytes!("fixtures/closure-chains/default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

@@ -6,7 +6,8 @@ use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode};
 pub(super) struct Group {
     pub(super) close: u8,
     pub(super) width: u8,
-    pub(super) nested: bool,
+    pub(super) inner_prefix: Option<u8>,
+    pub(super) singleton: bool,
 }
 
 impl Group {
@@ -15,23 +16,37 @@ impl Group {
             Element::Node(n) if n.kind() == NodeKind::Type => Some(n),
             _ => None,
         });
-        let nested = close == b'>'
-            && children
-                .next()
-                .is_some_and(|n| n.text().starts_with(b"(") || n.text().starts_with(b"dyn Fn"))
-            && children.next().is_none();
+        let first = children.next();
+        let last = children.last();
+        let inner_prefix = last
+            .or(first)
+            .filter(|n| close == b'>' && (n.text().starts_with(b"(") || n.text().starts_with(b"dyn Fn")))
+            .and_then(|n| flat_until(node, start, n.range().start));
+        let singleton = close == b')'
+            && node.kind() == NodeKind::Type
+            && first.is_some()
+            && last.is_none()
+            && node
+                .children()
+                .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)));
         Self {
             close,
-            width: flat(node, start).unwrap_or(0),
-            nested,
+            width: flat(node, start).unwrap_or(0).saturating_add(u8::from(singleton)),
+            inner_prefix,
+            singleton,
         }
     }
 }
 
 /// A width above 100 has the same layout decision as 101. Each step consumes a physical token.
 pub(super) fn flat(node: SyntaxNode<'_>, start: usize) -> Option<u8> {
+    flat_until(node, start, node.range().end)
+}
+
+fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Option<u8> {
     let mut tokens = node
         .tokens()
+        .take_while(|(_, r)| r.start < end)
         .filter(|(k, r)| r.start >= start && *k != Kind::Whitespace)
         .peekable();
     let bytes = node.text();

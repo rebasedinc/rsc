@@ -41,3 +41,20 @@ fn punctuation() {
         "a string whose width forces a break inside the macro body"
     ));
 }
+fn f() {
+    assert_ne!(
+        timestep,
+        Duration::ZERO,
+        "attempted to set fixed timestep to zero"
+    );
+    assert_eq!(
+        left.member,
+        libc::SIG_DFL,
+        "the previous value should match at this particular point"
+    );
+    fn nested() {
+        table.set_header(vec![
+            "ID", "Created", "Name", "Size (B)", "Messages", "Topics",
+        ]);
+    }
+}

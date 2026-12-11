@@ -26,6 +26,9 @@ The formatter uses the source storage while the emitted bytes match. Import sort
 `#[rustfmt::skip]` protects its item. The formatter reads the directive from its parsed attribute path.
 It treats the word `skip` in a documentation comment as text.
 
+Long types can break inside their argument lists. A method chain can break before a method or inside its final call.
+The tests cover one-element tuples, borrowed arguments, and closures under both default styles. [Type examples](../../crates/rsc-fmt/tests/fixtures/type-width) · [Method examples](../../crates/rsc-fmt/tests/fixtures/closure-chains)
+
 ## Qualification
 
 The pinned rustfmt executable supplies reference output. The formatter uses the shared rsc tree and performs no file I/O.
@@ -56,6 +59,8 @@ It checks a macro's delimiters, punctuation spacing, and literal spellings separ
 Removing parentheses from `p!(((x)))` can select a different `macro_rules!` arm.
 Changing `a+-b` to `a + -b` can change the punctuation spacing visible to a procedural macro.
 The native formatter preserves both token sequences while formatting the caller.
+For supported comma-separated macro arguments, the formatter can break the line inside the macro call.
+It keeps the original delimiters, literal spellings, and trailing comma. [Nested macro examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap)
 An attribute macro can inspect its entire item. A derive macro can inspect all fields of its input type.
 For a changed item with a possible procedural macro, the formatter checks the candidate against the tree's original tokens.
 It restores observable punctuation spacing. When a rewrite changes a token or delimiter, the item keeps its original spelling.

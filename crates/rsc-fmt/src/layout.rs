@@ -20,7 +20,8 @@ enum Body {
     Match,
     Record,
     Function,
-    FunctionBody,
+    FunctionBlock,
+    Async(u8),
     TypeAlias,
     ReturnType,
     TypeArguments,
@@ -59,7 +60,7 @@ enum Role<'s> {
     Generic,
     Brace(Body),
     Attribute,
-    Macro(SyntaxNode<'s>, bool, Option<u8>),
+    Macro(SyntaxNode<'s>, bool, macro_args::Layout),
     ProtectedItem,
     Import(SyntaxNode<'s>),
     Comment(Kind),
@@ -174,7 +175,18 @@ impl<'s> Parts<'s> {
                         }
                         NodeKind::Attribute => return Err(node.range()),
                         NodeKind::Block if frame.body == Body::Function => {
-                            body = Body::FunctionBody;
+                            body = Body::FunctionBlock;
+                            None
+                        }
+                        NodeKind::Block
+                            if parent == NodeKind::Expression
+                                && item_head(frame.node, self.source) == b"async"
+                                && !chains::is_closure(frame.node) =>
+                        {
+                            if let Some(width) = chains::async_tail(node) {
+                                let suffix = closing_width(&self.source[range.end..]);
+                                body = Body::Async(width + suffix);
+                            }
                             None
                         }
                         NodeKind::Type if parent == NodeKind::Item && frame.body == Body::Function => {
@@ -184,7 +196,7 @@ impl<'s> Parts<'s> {
                         NodeKind::TokenTree => Some(Role::Macro(
                             node,
                             parent == NodeKind::Item,
-                            macro_args::format_index(frame.node, self.style),
+                            macro_args::layout(frame.node, self.style),
                         )),
                         NodeKind::Operator => Some(match parent {
                             NodeKind::Prefix => Role::Prefix,
@@ -201,15 +213,13 @@ impl<'s> Parts<'s> {
                             range: node.range(),
                         }));
                     }
-                    if node.kind() == NodeKind::Generics && parent == NodeKind::Path {
+                    if node.kind() == NodeKind::Generics && matches!(parent, NodeKind::Path | NodeKind::Postfix) {
                         body = Body::TypeArguments;
                     } else if node.kind() == NodeKind::Type
                         && node.text().starts_with(b"(")
                         && node
                             .children()
-                            .filter(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Type))
-                            .nth(1)
-                            .is_some()
+                            .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)))
                     {
                         body = Body::TypeTuple;
                     } else if matches!(node.kind(), NodeKind::Pattern | NodeKind::Aggregate)
@@ -649,6 +659,7 @@ fn blank_line(gap: &[u8]) -> bool {
 enum ListKind {
     Arguments,
     SingleArgument,
+    ClosureArgument,
     Record,
     Parameters { suffix: u8, flat: u8 },
     Array,
@@ -658,7 +669,7 @@ enum ListKind {
 
 impl ListKind {
     fn call(self) -> bool {
-        matches!(self, Self::Arguments | Self::SingleArgument)
+        matches!(self, Self::Arguments | Self::SingleArgument | Self::ClosureArgument)
     }
 
     fn closer(self) -> u8 {
@@ -666,22 +677,36 @@ impl ListKind {
             Self::Record => b'}',
             Self::Types(group) => group.close,
             Self::Array | Self::Repeat => b']',
-            Self::Arguments | Self::SingleArgument | Self::Parameters { .. } => b')',
+            Self::Arguments | Self::SingleArgument | Self::ClosureArgument | Self::Parameters { .. } => b')',
         }
     }
 }
 
 fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
+    // These tokens alone exceed the inline record limit. Select the field layout before rendering its values.
+    if kind == ListKind::Record {
+        let mut minimum = 0;
+        for (token, range) in node.tokens().filter(|(_, r)| r.start >= start) {
+            if matches!(token, Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_)) {
+                minimum += range.len();
+                if minimum > 18 {
+                    return Role::ListOpen(kind, true);
+                }
+            }
+        }
+    }
     let mut line_comment = false;
     let mut nested_call = false;
     let mut nested_chain = false;
     let mut arguments = 0;
+    let mut closure = false;
     for child in node.children() {
         if let Element::Node(value) = child
             && kind == ListKind::Arguments
             && value.range().start >= start
         {
             arguments += 1;
+            closure |= chains::is_closure(value);
             if value.kind() == NodeKind::Postfix && value.text().len() > 30 {
                 nested_chain |= chains::Shape::read(value).is_some_and(|shape| shape.wraps(0));
                 nested_call |= chains::multiline_call(value);
@@ -707,18 +732,34 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
             }
         }
     }
-    let kind = if kind.call() && arguments == 1 {
+    let kind = if kind.call() && arguments == 1 && closure {
+        ListKind::ClosureArgument
+    } else if kind.call() && arguments == 1 {
         ListKind::SingleArgument
     } else {
         kind
     };
-    Role::ListOpen(kind, line_comment || nested_chain || nested_call && arguments > 1)
+    let short_callee = kind == ListKind::SingleArgument
+        && matches!(node.children().next(), Some(Element::Node(n)) if n.kind() == NodeKind::Path && n.text().len() < 4);
+    Role::ListOpen(
+        kind,
+        line_comment || nested_chain && !short_callee || nested_call && arguments > 1,
+    )
 }
 
 struct BrokenChain {
     span: Range<usize>,
-    keep_first: bool,
-    indented: bool,
+    indent: ChainIndent,
+    assignment: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChainIndent {
+    Inline,
+    KeepFirst,
+    Pending,
+    Continuation,
+    Aligned,
 }
 
 struct List {
@@ -765,13 +806,16 @@ impl List {
             lines.write(&[self.kind.closer()]);
             return;
         };
-        if matches!(self.kind, ListKind::Types(_)) {
+        if let ListKind::Types(group) = self.kind {
+            if group.singleton {
+                lines.write(b",");
+            }
             lines.write(&[self.kind.closer()]);
             return;
         }
         let suffix = match self.kind {
             ListKind::Parameters { suffix, .. } => usize::from(suffix),
-            _ => usize::from(next.is_some_and(|p| p.text == b";")),
+            _ => usize::from(next.is_some_and(|p| matches!(p.text, b";" | b"?"))),
         };
         let jump = lines.bytes[lines.start..].trim_ascii_start().starts_with(b"return ");
         let chain = self.kind.call()
@@ -858,18 +902,41 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         }
         if let Some(chain) = chain {
             // A horizontal list can still split at its own commas and reset the receiver column.
-            let column = if lists.last().is_some_and(|list| !list.vertical()) {
+            let mut column = if lists.last().is_some_and(|list| !list.vertical()) {
                 0
             } else if lines.at_start() {
                 lines.depth * 4
             } else {
                 lines.bytes.len() - lines.start
             };
-            if chain.wraps(column) {
+            let indent = (lines.depth + 1) * 4;
+            let assignment = previous
+                .as_ref()
+                .is_some_and(|p| matches!(p.role, Role::Punct(b'=') | Role::Infix) && p.text == b"=")
+                && chain.move_after_assignment(
+                    column,
+                    indent,
+                    usize::from(source[chain.span.end..].trim_ascii_start().starts_with(b";")),
+                );
+            if assignment {
+                lines.bytes.truncate(lines.bytes.len() - 1);
+                lines.line();
+                lines.depth += 1;
+                column = indent;
+            }
+            let split_links = chain.wraps(column);
+            if split_links || assignment {
+                let indent = if !split_links {
+                    ChainIndent::Inline
+                } else if lines.at_start() && chain.receiver <= 4 {
+                    ChainIndent::KeepFirst
+                } else {
+                    ChainIndent::Pending
+                };
                 chains.push(BrokenChain {
                     span: chain.span,
-                    keep_first: lines.at_start() && chain.receiver <= 4,
-                    indented: false,
+                    indent,
+                    assignment,
                 });
             }
         }
@@ -889,7 +956,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             flat != 0 && column + 2 + usize::from(flat) + usize::from(suffix) > 100
                         }
                         ListKind::Types(g) => {
-                            !g.nested
+                            g.inner_prefix
+                                .is_none_or(|prefix| column + usize::from(prefix) + 1 > 100)
                                 && column + usize::from(g.width) + 1 > 100
                                 && !lists
                                     .last()
@@ -961,11 +1029,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     .ok_or_else(|| part.range.clone())?
                     .close(&mut lines, next.as_ref());
             }
-            Role::Macro(node, item, format_index) => {
+            Role::Macro(node, item, layout) => {
                 if part.text.starts_with(b"{") {
                     lines.space();
                 }
-                write_macro_group(&mut lines, node, &lists, next.as_ref(), format_index)?;
+                write_macro_group(&mut lines, node, &lists, &source[part.range.end..], layout)?;
                 if item && next.as_ref().is_none_or(|p| p.text != b";") {
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                 }
@@ -1010,7 +1078,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.write(b"{");
                 if next.as_ref().is_some_and(|n| n.text == b"}") {
                     if previous.as_ref().is_some_and(|p| matches!(p.role, Role::WhereEnd))
-                        || body == Body::FunctionBody && lines.bytes[lines.start..].trim_ascii_start().starts_with(b")")
+                        || body == Body::FunctionBlock
+                            && lines.bytes[lines.start..].trim_ascii_start().starts_with(b")")
                     {
                         lines.line();
                     }
@@ -1020,8 +1089,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     if next_is_item(next.as_ref()) {
                         lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                     }
-                } else {
+                } else if matches!(body, Body::Async(width) if lines.bytes.len() - lines.start + usize::from(width) + 3 <= 100)
+                {
                     bodies.push(body);
+                    lines.space();
+                } else {
+                    bodies.push(if matches!(body, Body::Async(_)) {
+                        Body::Block
+                    } else {
+                        body
+                    });
                     lines.depth += 1;
                     lines.line();
                 }
@@ -1031,8 +1108,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if needs_body_comma(body, previous.as_ref()) {
                     lines.write(b",");
                 }
-                lines.line();
-                lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
+                if matches!(body, Some(Body::Async(_))) {
+                    lines.space();
+                } else {
+                    lines.line();
+                    lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
+                }
                 lines.write(b"}");
                 let last_variant =
                     bodies.last() == Some(&Body::Fields) && next.as_ref().is_some_and(|p| p.text == b"}");
@@ -1078,6 +1159,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if let Role::Postfix(receiver) = part.role
                     && part.text == b"."
                 {
+                    let closes_block = !lines.at_start()
+                        && previous.as_ref().is_some_and(|p| {
+                            matches!(p.role, Role::CallClose | Role::ArrayClose | Role::RecordClose)
+                                && lines.bytes[lines.start..]
+                                    .trim_ascii_start()
+                                    .iter()
+                                    .all(|b| matches!(b, b')' | b']' | b'}' | b'?'))
+                        });
+                    if closes_block {
+                        lines.line();
+                    }
                     if let Some(List {
                         layout: ListLayout::Horizontal { first_dot, .. },
                         ..
@@ -1086,13 +1178,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         first_dot.get_or_insert(lines.bytes.len());
                     }
                     if let Some(chain) = chains.last_mut().filter(|c| c.span.start == receiver) {
-                        if chain.keep_first {
-                            chain.keep_first = false;
-                        } else {
-                            lines.line();
-                            if !chain.indented {
+                        match chain.indent {
+                            ChainIndent::Inline => {}
+                            ChainIndent::Pending | ChainIndent::KeepFirst if closes_block => {
+                                chain.indent = ChainIndent::Aligned
+                            }
+                            ChainIndent::KeepFirst => chain.indent = ChainIndent::Pending,
+                            ChainIndent::Continuation | ChainIndent::Aligned => lines.line(),
+                            ChainIndent::Pending => {
+                                lines.line();
                                 lines.depth += 1;
-                                chain.indented = true;
+                                chain.indent = ChainIndent::Continuation;
                             }
                         }
                     }
@@ -1127,8 +1223,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             .last()
             .is_some_and(|c| next.as_ref().is_none_or(|n| n.range.start >= c.span.end))
         {
-            if chains.pop().is_some_and(|c| c.indented) {
-                lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
+            if let Some(chain) = chains.pop() {
+                let extra = usize::from(chain.indent == ChainIndent::Continuation) + usize::from(chain.assignment);
+                lines.depth = lines.depth.checked_sub(extra).ok_or_else(|| part.range.clone())?;
             }
         }
         if scope
@@ -1450,8 +1547,8 @@ fn write_macro_group(
     lines: &mut Lines<'_>,
     node: SyntaxNode<'_>,
     lists: &[List],
-    next: Option<&Part<'_>>,
-    format_index: Option<u8>,
+    suffix: &[u8],
+    layout: macro_args::Layout,
 ) -> LayoutResult<()> {
     let text = node.text();
     let Some(shape) = macro_args::Shape::read(node) else {
@@ -1460,7 +1557,6 @@ fn write_macro_group(
     };
     let mut limit = usize::MAX;
     let mut provisional = false;
-    let mut pending = 0;
     for (closers, list) in lists.iter().rev().enumerate() {
         let ListLayout::Horizontal { start, .. } = list.layout else {
             break;
@@ -1468,43 +1564,54 @@ fn write_macro_group(
         if start < lines.start {
             break;
         }
+        if list.kind == ListKind::ClosureArgument {
+            break;
+        }
         if list.kind != ListKind::SingleArgument {
             provisional = true;
             break;
         }
         limit = limit.min(60usize.saturating_sub(lines.bytes.len() - start + closers));
-        pending = closers + 1;
     }
     if !provisional {
-        let suffix = if pending == 0 {
-            usize::from(next.is_some_and(|p| matches!(p.text, b"," | b";")))
-        } else {
-            pending + 1
-        };
-        limit = limit.min(100usize.saturating_sub(lines.bytes.len() - lines.start + suffix));
+        limit =
+            limit.min(100usize.saturating_sub(lines.bytes.len() - lines.start + usize::from(closing_width(suffix))));
     }
     let vertical = shape.count != 0 && (shape.width > limit || shape.count > 1 && shape.width - 2 > 60);
-    let format_index = format_index.map(usize::from).filter(|&index| {
-        vertical
-            && shape.count > index
-            && macro_args::rows_fit(node, index, 100usize.saturating_sub((lines.depth + 1) * 4))
-    });
+    let layout = match layout {
+        macro_args::Layout::Array if vertical && shape.short_values && text[0] == b'[' => layout,
+        macro_args::Layout::Format(index)
+            if vertical
+                && shape.count > usize::from(index)
+                && macro_args::rows_fit(node, usize::from(index), 100usize.saturating_sub((lines.depth + 1) * 4)) =>
+        {
+            layout
+        }
+        _ => macro_args::Layout::Separate,
+    };
     lines.write(&text[..1]);
     if vertical {
         lines.line();
         lines.depth += 1;
     }
     let mut index = 0;
-    macro_args::arguments(node, |value, comma| {
+    macro_args::arguments(node, |arg| {
         if index != 0 {
-            if vertical && format_index.is_none_or(|fmt| index == fmt || index == fmt + 1) {
+            let split = match layout {
+                macro_args::Layout::Format(fmt) => index == usize::from(fmt) || index == usize::from(fmt) + 1,
+                macro_args::Layout::Array => {
+                    lines.bytes.len() - lines.start + 1 + arg.text.len() + usize::from(arg.comma) > 100
+                }
+                macro_args::Layout::Separate => vertical,
+            };
+            if split {
                 lines.line();
             } else {
                 lines.space();
             }
         }
-        lines.write(value);
-        if comma {
+        lines.write(arg.text);
+        if arg.comma {
             lines.write(b",");
         }
         index += 1;
@@ -1516,4 +1623,22 @@ fn write_macro_group(
     }
     lines.write(&text[text.len() - 1..]);
     Ok(())
+}
+
+/// Reserve the flat closing punctuation. A Rust call drops an optional comma in its flat layout.
+fn closing_width(mut suffix: &[u8]) -> u8 {
+    let mut width = 0;
+    while let Some((&punct, rest)) = suffix.trim_ascii_start().split_first() {
+        match punct {
+            b',' if rest.trim_ascii_start().starts_with(b")") => {}
+            b',' | b';' => return width + 1,
+            b')' | b']' | b'?' => width += 1,
+            _ => break,
+        }
+        if width >= 100 {
+            break;
+        }
+        suffix = rest;
+    }
+    width
 }

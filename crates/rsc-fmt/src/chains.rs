@@ -1,30 +1,41 @@
 //! Measure method chains and nested calls with single-line paths, literals, and arguments.
 
 use core::ops::Range;
-use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode};
+use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode};
 
 pub(super) struct Shape {
     pub(super) span: Range<usize>,
     pub(super) receiver: usize,
     width: usize,
     links: usize,
+    closure_line: Option<usize>,
 }
 
 impl Shape {
     pub(super) fn read(node: SyntaxNode<'_>) -> Option<Self> {
         let mut head = node;
         let mut first_dot = None;
+        let mut last_dot = None;
         let mut links = 0;
+        let mut tries = 0;
         let mut call = None;
         while head.kind() == NodeKind::Postfix {
             let mut children = head.children();
             let Some(Element::Node(receiver)) = children.next() else {
                 return None;
             };
-            let suffix = children.find(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
+            let suffix =
+                children.find(|e| !matches!(e, Element::Token(Kind::Whitespace | Kind::LineComment(Doc::None), _)));
             match suffix {
+                Some(Element::Node(op))
+                    if first_dot.is_none() && op.kind() == NodeKind::Operator && op.text() == b"?" =>
+                {
+                    tries += 1;
+                }
                 Some(Element::Node(op)) if op.kind() == NodeKind::Operator && op.text() == b"." => {
-                    first_dot = Some(op.range().start);
+                    let at = op.range().start;
+                    first_dot = Some(at);
+                    last_dot.get_or_insert(at);
                     links += 1;
                 }
                 Some(Element::Token(Kind::Punct(b'('), r)) if first_dot.is_none() && call.is_none() => {
@@ -45,18 +56,115 @@ impl Shape {
         let end = call
             .filter(|(method, _)| links == 1 || multiline_call(*method))
             .map_or(span.end, |(_, open)| open);
-        let (width, receiver) = flat_width(node, dot, end)?;
+        let (mut width, receiver) = flat_width(node, dot, end, last_dot)?;
+        if links > 1
+            && width > 60
+            && let Some((method, open)) = call
+            && end > open
+            && let Some(group) = sole_argument(method).and_then(macro_break)
+        {
+            width = flat_width(node, dot, group, last_dot)?.0;
+        }
+        let array_break = head.kind() == NodeKind::Aggregate
+            && head.text().starts_with(b"[")
+            && receiver > 62
+            && head
+                .children()
+                .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)));
+        let closure_line = if links == 1
+            && call
+                .and_then(|(method, _)| sole_argument(method))
+                .is_some_and(is_closure)
+        {
+            flat_width(node, dot, span.end, last_dot).map(|(width, _)| width)
+        } else {
+            None
+        };
         Some(Self {
             span,
-            width,
-            receiver,
+            width: width + if links > 1 { tries } else { 0 },
+            receiver: if array_break { 1 } else { receiver },
             links,
+            closure_line,
         })
     }
 
     pub(super) fn wraps(&self, column: usize) -> bool {
         self.width + column > 100 || self.links > 1 && self.width > 60
     }
+
+    pub(super) fn move_after_assignment(&self, column: usize, indent: usize, suffix: usize) -> bool {
+        let overflows = |width| column + width > 100 && indent + width <= 100;
+        overflows(self.receiver) || self.closure_line.is_some_and(|width| overflows(width + suffix))
+    }
+}
+
+pub(super) fn is_closure(value: SyntaxNode<'_>) -> bool {
+    value.kind() == NodeKind::Expression
+        && value
+            .children()
+            .any(|c| matches!(c, Element::Token(Kind::Punct(b'|'), _)))
+}
+
+/// A short async block can keep a single tail expression between its braces.
+pub(super) fn async_tail(block: SyntaxNode<'_>) -> Option<u8> {
+    let mut children = block
+        .children()
+        .filter(|c| !matches!(c, Element::Token(Kind::Whitespace | Kind::Punct(b'{' | b'}'), _)));
+    let Element::Node(statement) = children.next()? else {
+        return None;
+    };
+    if children.next().is_some() || statement.kind() != NodeKind::Statement || statement.text().ends_with(b";") {
+        return None;
+    }
+    let mut items = statement
+        .children()
+        .filter(|c| !matches!(c, Element::Token(Kind::Whitespace, _)));
+    let Element::Node(expression) = items.next()? else {
+        return None;
+    };
+    if items.next().is_some()
+        || !matches!(
+            expression.kind(),
+            NodeKind::Postfix | NodeKind::Path | NodeKind::Literal
+        )
+    {
+        return None;
+    }
+    let span = expression.range();
+    let (width, _) = flat_width(expression, span.start, span.end, None)?;
+    u8::try_from(width).ok().filter(|&n| n <= 60)
+}
+
+fn sole_argument(call: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
+    let mut children = call.children();
+    children.find(|c| matches!(c, Element::Token(Kind::Punct(b'('), _)))?;
+    let mut values = children.filter(|c| !matches!(c, Element::Token(Kind::Whitespace | Kind::Punct(b',' | b')'), _)));
+    let Element::Node(value) = values.next()? else {
+        return None;
+    };
+    values.next().is_none().then_some(value)
+}
+
+/// A sole argument can break inside a macro, through any intervening calls with one argument.
+fn macro_break(argument: SyntaxNode<'_>) -> Option<usize> {
+    let mut value = argument;
+    let mut closers = 0;
+    while value.kind() == NodeKind::Postfix {
+        value = sole_argument(value)?;
+        closers += 1;
+    }
+    if value.kind() != NodeKind::Expression {
+        return None;
+    }
+    let group = value.children().find_map(|c| match c {
+        Element::Node(n) if n.kind() == NodeKind::TokenTree => Some(n),
+        _ => None,
+    })?;
+    let width = crate::macro_args::Shape::read(group)?.width;
+    let at = group.range().start;
+    let (prefix, _) = flat_width(argument, argument.range().start, at, None)?;
+    (prefix + width + closers > 60).then_some(at + 1)
 }
 
 /// A call with several arguments wraps when its argument text exceeds the default call width.
@@ -72,44 +180,81 @@ pub(super) fn multiline_call(node: SyntaxNode<'_>) -> bool {
     }
     arguments > 1
         && start.is_some_and(|at| {
-            flat_width(node, at, node.range().end).is_some_and(|(width, prefix)| width.saturating_sub(prefix + 1) > 60)
+            flat_width(node, at, node.range().end, None)
+                .is_some_and(|(width, prefix)| width.saturating_sub(prefix + 1) > 60)
         })
 }
 
 // The flat form has one space after an internal comma. Other grammatical forms use their existing layout owner.
-fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize) -> Option<(usize, usize)> {
+fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<usize>) -> Option<(usize, usize)> {
     let start = node.range().start;
     let source = node.text();
     let mut width = 0;
     let mut prefix = 0;
     let mut comma = false;
     let mut word = false;
-    for (kind, range) in node.tokens().take_while(|(_, r)| r.start < end) {
-        if kind == Kind::Whitespace {
-            continue;
-        }
+    let mut parameters = false;
+    let mut closed_pipe = false;
+    let mut previous = &[][..];
+    let mut tokens = node
+        .tokens()
+        .take_while(|(_, r)| r.start < end)
+        .filter(|(k, _)| *k != Kind::Whitespace)
+        .peekable();
+    while let Some((kind, range)) = tokens.next() {
         let text = &source[range.start - start..range.end - start];
+        if kind == Kind::LineComment(Doc::None)
+            && last_dot.is_some_and(|last| range.start >= mark && range.start < last)
+        {
+            return Some((101, prefix));
+        }
         if !text.is_ascii() || text.contains(&b'\n') {
             return None;
         }
-        let next_word = match kind {
-            Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_) | Kind::Punct(b'_') => true,
-            Kind::Punct(b'(' | b')' | b'[' | b']' | b'<' | b'>' | b',' | b'.' | b'?' | b':') => false,
-            _ => return None,
-        };
-        if word && next_word {
-            return None;
+        if kind == Kind::Punct(b'{') && closed_pipe && range.start > mark {
+            // A following method starts after the block's closing line. A final closure needs only its header here.
+            return Some((if range.start < last_dot? { 101 } else { width + 1 }, prefix));
         }
+        closed_pipe = false;
+        let next_word = matches!(
+            kind,
+            Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_) | Kind::Punct(b'_')
+        );
         if comma && !matches!(kind, Kind::Punct(b')' | b']' | b'>')) {
             width += 2;
         }
         comma = kind == Kind::Punct(b',');
-        if !comma {
-            width += text.len();
+        if next_word {
+            width += text.len() + usize::from(word);
+        } else {
+            width += match kind {
+                Kind::Punct(b',') => 0,
+                Kind::Punct(b'|') if parameters => {
+                    parameters = false;
+                    closed_pipe = true;
+                    2
+                }
+                Kind::Punct(b'|') if matches!(previous, b"(" | b"," | b"move") => {
+                    parameters = true;
+                    1 + usize::from(previous == b"move")
+                }
+                Kind::Punct(b'=')
+                    if tokens
+                        .next_if(|(k, r)| *k == Kind::Punct(b'=') && r.start == range.end)
+                        .is_some() =>
+                {
+                    4
+                }
+                Kind::Punct(b'&' | b'*' | b'-') if !word => 1,
+                Kind::Punct(b'+' | b'-' | b'*' | b'/') if word => 3,
+                Kind::Punct(b'(' | b')' | b'[' | b']' | b'<' | b'>' | b'.' | b'?' | b':' | b'!') => 1,
+                _ => return None,
+            };
         }
         if range.end <= mark {
             prefix = width;
         }
+        previous = text;
         word = next_word;
     }
     Some((width, prefix))

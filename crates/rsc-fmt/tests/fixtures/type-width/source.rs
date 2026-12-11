@@ -8,3 +8,7 @@ type LoadStoreAllSizes=wasmtime::component::__internal::Vec<(wasmtime::component
 type MyVersionOfTheCustomMap=std::collections::HashMap<String, custom::SpecializedName, std::hash::BuildHasherDefault<u16>>;
 fn typed(v: Outer<First,Second<Left,Right>, long_namespaced_type::LongIdentifierHere>){}
 pub fn exit_on_all_closed(mut app_exit_writer:MessageWriter<AppExit>,windows:Query<(),With<Window>>){}
+mod e{mod a{mod b{mod c{impl Guest{fn load(){
+let roundtrip_flag1=*_instance.get_typed_func::<(Flag1,), (Flag1,),>(&mut store,&self.roundtrip_flag1)?.func();
+let tuple_string_list=*_instance.get_typed_func::<(&[(u8,wasmtime::component::__internal::String)],), (wasmtime::component::__internal::Vec<(wasmtime::component::__internal::String,u8)>,),>(&mut store,&self.tuple_string_list)?.func();
+}}}}}}

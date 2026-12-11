@@ -5,22 +5,35 @@ use rsc_syntax::{Element, Kind, SyntaxNode};
 pub(super) struct Shape {
     pub(super) width: usize,
     pub(super) count: usize,
+    pub(super) short_values: bool,
 }
 
 impl Shape {
     pub(super) fn read(node: SyntaxNode<'_>) -> Option<Self> {
         let mut width = 2;
         let mut count = 0;
-        arguments(node, |text, comma| {
-            width += usize::from(count != 0) + text.len() + usize::from(comma);
+        let mut short_values = true;
+        arguments(node, |arg| {
+            width += usize::from(count != 0) + arg.text.len() + usize::from(arg.comma);
+            short_values &= arg.simple && arg.text.len() <= 10;
             count += 1;
         })?;
-        Some(Self { width, count })
+        Some(Self {
+            width,
+            count,
+            short_values,
+        })
     }
 }
 
+pub(super) struct Argument<'s> {
+    pub(super) text: &'s [u8],
+    pub(super) comma: bool,
+    simple: bool,
+}
+
 /// Visit the original spelling of each value. A comma belongs to the value before it.
-pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(&[u8], bool)) -> Option<()> {
+pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)) -> Option<()> {
     let text = node.text();
     let start = node.range().start;
     let mut children = node
@@ -33,6 +46,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(&[u8], bool))
     let mut first = None;
     let mut end = 0;
     let mut need_name = true;
+    let mut simple = true;
     while let Some(child) = children.next() {
         match child {
             Element::Token(Kind::Punct(p), _) if p == close || p == b',' => {
@@ -44,7 +58,11 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(&[u8], bool))
                     if value.contains(&b'\n') {
                         return None;
                     }
-                    emit(value, p == b',');
+                    emit(Argument {
+                        text: value,
+                        comma: p == b',',
+                        simple,
+                    });
                 } else if p == b',' {
                     return None;
                 }
@@ -52,6 +70,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(&[u8], bool))
                     return Some(());
                 }
                 need_name = true;
+                simple = true;
             }
             Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_), r) if need_name => {
                 first.get_or_insert(r.start);
@@ -63,6 +82,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(&[u8], bool))
                 if !matches!(children.next(), Some(Element::Token(Kind::Punct(b':'), s)) if r.end == s.start) {
                     return None;
                 }
+                simple = false;
                 need_name = true;
             }
             _ => return None,
@@ -71,19 +91,27 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(&[u8], bool))
     None
 }
 
-/// The default styles group operands around the format string of these unqualified macro calls.
-pub(super) fn format_index(owner: SyntaxNode<'_>, style: crate::StyleEdition) -> Option<u8> {
+#[derive(Clone, Copy)]
+pub(super) enum Layout {
+    Separate,
+    Array,
+    Format(u8),
+}
+
+/// The default styles group short array elements and operands around a format string.
+pub(super) fn layout(owner: SyntaxNode<'_>, style: crate::StyleEdition) -> Layout {
     let path = owner.children().find_map(|e| match e {
-        Element::Node(n) if n.kind() == rsc_syntax::NodeKind::Path => Some(n),
+        Element::Node(n) if n.kind() == rsc_syntax::NodeKind::Path => Some(n.text()),
         _ => None,
-    })?;
-    match path.text() {
+    });
+    match path.unwrap_or_default() {
+        b"vec" => Layout::Array,
         b"format" | b"format_args" | b"print" | b"println" | b"eprint" | b"eprintln" | b"panic" | b"unreachable"
-        | b"debug" | b"error" | b"info" | b"warn" => Some(0),
-        b"trace" if style == crate::StyleEdition::E2024 => Some(0),
-        b"write" | b"writeln" | b"assert" | b"debug_assert" => Some(1),
-        b"assert_eq" | b"assert_ne" | b"debug_assert_eq" | b"debug_assert_ne" => Some(2),
-        _ => None,
+        | b"debug" | b"error" | b"info" | b"warn" => Layout::Format(0),
+        b"trace" if style == crate::StyleEdition::E2024 => Layout::Format(0),
+        b"write" | b"writeln" | b"assert" | b"debug_assert" => Layout::Format(1),
+        b"assert_eq" | b"assert_ne" | b"debug_assert_eq" | b"debug_assert_ne" => Layout::Format(2),
+        _ => Layout::Separate,
     }
 }
 
@@ -91,14 +119,17 @@ pub(super) fn rows_fit(node: SyntaxNode<'_>, format: usize, available: usize) ->
     let mut index = 0;
     let mut before = 0;
     let mut after = 0;
-    arguments(node, |value, comma| {
+    let mut simple = true;
+    arguments(node, |arg| {
         if index != format {
+            simple &= arg.simple;
             let row = if index < format { &mut before } else { &mut after };
-            *row += usize::from(*row != 0) + value.len() + usize::from(comma);
+            *row += usize::from(*row != 0) + arg.text.len() + usize::from(arg.comma);
         }
         index += 1;
     })
     .is_some()
+        && simple
         && before <= available
         && after <= available
 }

@@ -37,3 +37,29 @@ pub fn exit_on_all_closed(
     windows: Query<(), With<Window>>,
 ) {
 }
+mod e {
+    mod a {
+        mod b {
+            mod c {
+                impl Guest {
+                    fn load() {
+                        let roundtrip_flag1 = *_instance
+                            .get_typed_func::<(Flag1,), (Flag1,)>(
+                                &mut store,
+                                &self.roundtrip_flag1,
+                            )?
+                            .func();
+                        let tuple_string_list = *_instance
+                            .get_typed_func::<(&[(u8, wasmtime::component::__internal::String)],), (
+                                wasmtime::component::__internal::Vec<(
+                                    wasmtime::component::__internal::String,
+                                    u8,
+                                )>,
+                            )>(&mut store, &self.tuple_string_list)?
+                            .func();
+                    }
+                }
+            }
+        }
+    }
+}
