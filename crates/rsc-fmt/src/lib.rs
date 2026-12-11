@@ -13,6 +13,7 @@ mod macro_args;
 mod macro_input;
 mod observable;
 mod output;
+mod type_width;
 
 use alloc::borrow::Cow;
 use core::ops::Range;

@@ -274,3 +274,13 @@ fn macro_arguments_wrap_with_their_caller() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A long type can move after an alias or break at its own generic, tuple, or function arguments.
+#[test]
+fn type_width_uses_the_enclosing_declaration() {
+    let source = include_bytes!("fixtures/type-width/source.rs");
+    let expected = include_bytes!("fixtures/type-width/default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
