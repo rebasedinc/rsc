@@ -353,3 +353,13 @@ fn match_arm_commas_follow_the_body() {
     }
     formatter_check::input(source);
 }
+
+/// A closure with a return type keeps its braces. Only a short tail expression can share their line.
+#[test]
+fn typed_closure_bodies_keep_their_braces() {
+    let source = include_bytes!("fixtures/typed-closure/source.rs");
+    let expected = include_bytes!("fixtures/typed-closure/default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

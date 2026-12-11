@@ -197,8 +197,14 @@ impl<'s> Parts<'s> {
                         }
                         NodeKind::Block
                             if parent == NodeKind::Expression
-                                && item_head(frame.node, self.source) == b"async"
-                                && !chains::is_closure(frame.node) =>
+                                && if frame.saw_pipe {
+                                    frame
+                                        .node
+                                        .children()
+                                        .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Type))
+                                } else {
+                                    item_head(frame.node, self.source) == b"async"
+                                } =>
                         {
                             if let Some(width) = chains::single_tail_width(node) {
                                 let suffix = closing_width(&self.source[range.end..]);
