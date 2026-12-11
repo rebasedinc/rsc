@@ -208,7 +208,27 @@ impl<'s> Shape<'s> {
         };
         let last_method = call.and_then(|(_, open)| {
             let arg = argument?;
-            if links < 2 || arg.kind() != NodeKind::Expression || !arg.text().ends_with(b"}") {
+            if links < 2 || !inspect_argument {
+                return None;
+            }
+            // Moving the final method cannot save a line when its argument still needs a separate line.
+            if width > 60
+                && end == span.end
+                && !argument_chain
+                && matches!(arg.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix)
+            {
+                let (through_open, before_method) = flat_width(node, last_dot?, open, last_dot)?;
+                let argument_width = width.checked_sub(through_open + 1)?;
+                if through_open > 60 || argument_width > 60 {
+                    return None;
+                }
+                return Some(LastMethod {
+                    width: width - before_method,
+                    through_open,
+                    macro_width: 0,
+                });
+            }
+            if arg.kind() != NodeKind::Expression || !arg.text().ends_with(b"}") {
                 return None;
             }
             let group = arg.children().find_map(|c| match c {
@@ -375,7 +395,7 @@ impl<'s> Shape<'s> {
         let receiver_indent = if at_start { column } else { indent };
         self.last_method
             .as_ref()
-            .is_some_and(|method| receiver_indent + method.macro_width + 1 > 100)
+            .is_some_and(|method| method.macro_width != 0 && receiver_indent + method.macro_width + 1 > 100)
             || (self.root.kind() == NodeKind::Literal
                 || self.root.kind() == NodeKind::Path && self.root.single_token().is_some())
                 && receiver_indent + self.root.range().len() + suffix > 100
@@ -1054,7 +1074,7 @@ pub(super) fn move_argument(call: SyntaxNode<'_>, room: usize, indent: usize, pr
         return if fits {
             inline_chain(arg, width, 100 - indent - 1, false)
         } else {
-            Shape::read(arg).is_some_and(|shape| shape.receiver > 60 && shape.wraps(indent + 1))
+            Shape::read(arg).is_some_and(|shape| (shape.receiver > 60 || shape.links > 1) && shape.wraps(indent + 1))
         };
     }
     let mut children = arg.children();
