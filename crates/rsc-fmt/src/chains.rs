@@ -73,6 +73,9 @@ impl<'s> Shape<'s> {
                     }
                 }
                 Some(Element::Token(Kind::Punct(b'('), r)) if first_dot.is_none() && call.is_none() => {
+                    if receiver.kind() != NodeKind::Postfix {
+                        return None;
+                    }
                     if children
                         .find(|e| !matches!(e, Element::Token(Kind::Whitespace, _)))
                         .is_some_and(|e| matches!(e, Element::Node(_)))
@@ -90,8 +93,8 @@ impl<'s> Shape<'s> {
         let dot = first_dot?;
         let span = node.range();
         // A final call that wraps its arguments leaves only the opening delimiter on the receiver line.
-        let vertical_call = call.is_some_and(|(method, _)| multiline_call(method));
         let argument = call.and_then(|(method, _)| sole_argument(method));
+        let vertical_call = argument.is_none() && call.is_some_and(|(method, _)| multiline_call(method));
         let end = call
             .filter(|_| {
                 vertical_call

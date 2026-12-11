@@ -1932,6 +1932,8 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
     } else {
         kind
     };
+    // Check long, simple calls before writing the first argument. Short lists can defer to the closing delimiter.
+    let list_bytes = node.range().end - start;
     let vertical = line_comment
         || matches!(kind, ListKind::Tuple { packed: false, .. }) && chains::multiline_tuple(node)
         || arguments > 1 && closure.is_some() && chains::wide_closure_arguments(node, start)
@@ -1939,9 +1941,11 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
         || arguments > 1
             && !short_elements
             && (nested_call
-                || nested_list
-                    && node.range().end - start > 20
-                    && (chains::wide_arguments(node, start) || chains::long_argument_list(node)));
+                || if nested_list {
+                    list_bytes > 20 && (chains::wide_arguments(node, start) || chains::long_argument_list(node))
+                } else {
+                    kind.call() && list_bytes > 60 && chains::long_argument_list(node)
+                });
     if kind.call() && arguments != 0 {
         Role::CallOpen(kind, vertical, node, receiver_call)
     } else {
