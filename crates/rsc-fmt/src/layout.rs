@@ -1543,7 +1543,12 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
             }
             nested_list |= matches!(
                 value.kind(),
-                NodeKind::Aggregate | NodeKind::Postfix | NodeKind::Expression | NodeKind::Prefix | NodeKind::Block
+                NodeKind::Aggregate
+                    | NodeKind::Postfix
+                    | NodeKind::Expression
+                    | NodeKind::Prefix
+                    | NodeKind::Block
+                    | NodeKind::Binary
             );
             nested_call |= matches!(kind, ListKind::Tuple { .. }) && binary::has_wide_record(value);
             if value.kind() == NodeKind::Postfix && (value.text().len() > 30 || value.text().contains(&b'\n')) {

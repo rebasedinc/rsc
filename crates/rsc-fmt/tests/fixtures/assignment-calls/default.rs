@@ -26,6 +26,12 @@ fn main() {
         /* first */ value,
         /* second */ second_value_from_the_source_sequence,
     ) + third_value_from_the_source_sequence;
+    let mut flags = vec![false];
+    flags.insert(
+        0,
+        first_value_from_the_source_sequence == 2 && second_value_from_the_source_sequence == 3,
+    );
+    assert!(flags[0]);
     println!(
         "{} {} {} {}",
         RESULT_DESCRIPTION_FOR_THE_CALLER.len(),
