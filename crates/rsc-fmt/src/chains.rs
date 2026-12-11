@@ -195,6 +195,33 @@ pub(super) fn operand_width(node: SyntaxNode<'_>) -> Option<usize> {
     flat_width(node, span.start, span.end, None).map(|(width, _)| width)
 }
 
+/// Move an assignment value only when its full layout fits the continuation line.
+pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize, suffix: usize) -> bool {
+    let room = 100usize.saturating_sub(column + suffix);
+    if value.range().len() <= room / 3
+        || !operand_width(value).is_some_and(|width| width > room && indent + width + suffix <= 100)
+    {
+        return false;
+    }
+    while value.kind() == NodeKind::Postfix {
+        let mut children = value
+            .children()
+            .filter(|c| !matches!(c, Element::Token(Kind::Whitespace, _)));
+        let Some(Element::Node(receiver)) = children.next() else {
+            return false;
+        };
+        match children.next() {
+            Some(Element::Node(op)) if op.kind() == NodeKind::Operator && op.text() == b"?" => value = receiver,
+            Some(Element::Token(Kind::Punct(b'('), _)) if receiver.kind() == NodeKind::Path => {
+                return !multiline_call(value);
+            }
+            _ => return false,
+        }
+    }
+    matches!(value.kind(), NodeKind::Path | NodeKind::Literal)
+        || value.kind() == NodeKind::Aggregate && value.text().starts_with(b"(")
+}
+
 // The flat form has one space after an internal comma. Other grammatical forms use their existing layout owner.
 fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<usize>) -> Option<(usize, usize)> {
     let start = node.range().start;

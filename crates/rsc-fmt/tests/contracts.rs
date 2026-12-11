@@ -332,3 +332,13 @@ fn let_conditions_and_range_endpoints_keep_their_scope() {
         check(source, expected, Edition::E2024, style);
     }
 }
+
+/// A long value can move after its binding. An argument list and a multiline control header keep their own breaks.
+#[test]
+fn bindings_and_control_headers_fit_their_values() {
+    let source = include_bytes!("fixtures/value-layout/source.rs");
+    let expected = include_bytes!("fixtures/value-layout/default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
