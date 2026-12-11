@@ -114,10 +114,7 @@ impl Scopes {
         findings: &mut Vec<Finding<'a>>,
         limit: usize,
     ) -> Result<(), CheckError<'a>> {
-        while self.active.last().is_some_and(|e| e.scope.end <= until) {
-            let Some(expectation) = self.active.pop() else {
-                break;
-            };
+        while let Some(expectation) = self.active.pop_if(|e| e.scope.end <= until) {
             self.for_rule[expectation.rule] = expectation.previous;
             let builtin = &rules.rules[EXPECTATION_INDEX];
             if !expectation.fulfilled && builtin.level != Level::Allow {
@@ -233,6 +230,10 @@ fn external_module<'a>(owner: SyntaxNode<'_>, source: &[u8], remaining: &mut usi
     Ok(false)
 }
 
+pub(super) fn owners(node: SyntaxNode<'_>) -> impl Iterator<Item = SyntaxNode<'_>> {
+    node.descendants_pruned(|kind| matches!(kind, NodeKind::Attribute | NodeKind::TokenTree))
+}
+
 impl<'a> Rules<'a> {
     /// Check authored attributes on a tree that the caller already holds.
     /// Findings use physical byte ranges in source order. Equal ranges sort by rule name.
@@ -240,7 +241,16 @@ impl<'a> Rules<'a> {
     /// # Errors
     /// Returns a typed error for invalid syntax, an invalid expectation, or exhausted limits.
     pub fn check(&self, tree: &SyntaxTree<'_>, limits: Limits) -> Result<Vec<Finding<'a>>, CheckError<'a>> {
-        let mut findings = Vec::new();
+        self.evaluate(tree, limits, owners(tree.root()), Vec::new())
+    }
+
+    pub(super) fn evaluate<'t>(
+        &self,
+        tree: &SyntaxTree<'_>,
+        limits: Limits,
+        owners: impl Iterator<Item = SyntaxNode<'t>>,
+        mut findings: Vec<Finding<'a>>,
+    ) -> Result<Vec<Finding<'a>>, CheckError<'a>> {
         if !self.needs_syntax() {
             return Ok(findings);
         }
@@ -257,10 +267,7 @@ impl<'a> Rules<'a> {
             for_rule: Vec::new(),
         };
         let mut candidates = Vec::new();
-        for owner in tree
-            .root()
-            .descendants_pruned(|kind| matches!(kind, NodeKind::Attribute | NodeKind::TokenTree))
-        {
+        for owner in owners {
             remaining = remaining
                 .checked_sub(1)
                 .ok_or_else(|| CheckError::Work(owner.range()))?;
