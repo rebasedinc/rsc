@@ -18,6 +18,14 @@ impl<const N: usize> Buffer<N> {
 fn report(value: usize, label: &str) -> usize {
     value + label.len()
 }
+fn visit(pending_component_values: &[Option<usize>]) -> impl Iterator<Item = usize> + '_ {
+    (0..3).filter_map(
+        move |index| match pending_component_values.get(index).copied().flatten() {
+            Some(value) => Some(value + index),
+            None => None,
+        },
+    )
+}
 fn main() {
     let world = Query;
     let query_size = world.query::<(
@@ -40,6 +48,16 @@ fn main() {
     let parsed = "495"
         .parse::<usize>()
         .map_err(|err| format!("could not parse a complete decimal field from the header: {err}"));
+    let pending_component_values = [Some(3usize), None, Some(7)];
+    let selected = pending_component_values
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, entry)| match entry {
+            Some(value) => Some(value + index),
+            None => None,
+        });
+    let visited = visit(&pending_component_values);
+    println!("{} {}", selected.sum::<usize>(), visited.sum::<usize>());
     let detail = Some(11).map(|value| {
         format!(
             "the formatted closure includes a runtime value at the end of the diagnostic: {}",

@@ -1494,7 +1494,9 @@ impl<'s> SourceScope<'s> {
 }
 
 fn blank_line(gap: &[u8]) -> bool {
-    gap.iter().filter(|&&b| b == b'\n').take(2).count() == 2
+    gap.split_inclusive(|&b| b == b'\n')
+        .skip(1)
+        .any(|row| row.ends_with(b"\n") && row.trim_ascii_start().is_empty())
 }
 
 struct Statement<'s> {

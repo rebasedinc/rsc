@@ -165,7 +165,7 @@ impl<'s> Shape<'s> {
             && let Some(argument) = argument
         {
             if is_closure(argument) {
-                if let Some(header) = closure_head(argument).filter(|h| h.block) {
+                if let Some(header) = closure_head(argument).filter(|h| h.block || h.wide_match) {
                     closure = Some((flat_width(node, dot, open, last_dot)?.0, header));
                 }
             } else if inspect_argument
@@ -432,16 +432,18 @@ fn simple_operand(node: SyntaxNode<'_>) -> bool {
 pub(super) struct ClosureHead {
     width: u8,
     block: bool,
+    wide_match: bool,
 }
 
 impl ClosureHead {
     pub(super) fn wraps(self, after_open: usize) -> bool {
         let width = usize::from(self.width);
-        if self.block {
-            width + 1 > 60 || after_open + width + 4 > 100
-        } else {
-            after_open + width + 2 > 100
-        }
+        self.wide_match
+            || if self.block {
+                width + 1 > 60 || after_open + width + 4 > 100
+            } else {
+                after_open + width + 2 > 100
+            }
     }
 }
 
@@ -455,14 +457,31 @@ pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
         })
         .nth(1)?;
     let (width, _) = flat_width(value, value.range().start, end, None)?;
-    let block = value.children().any(|c| {
-        matches!(c, Element::Node(n)
-        if n.kind() == NodeKind::Block && n.text().len() > 2 && block_tail(n).is_none())
-    });
+    let body = value
+        .children()
+        .filter_map(|c| match c {
+            Element::Node(n) => Some(n),
+            _ => None,
+        })
+        .last()?;
+    let block = body.kind() == NodeKind::Block && body.range().len() > 2 && block_tail(body).is_none();
+    let wide_match = is_match(body)
+        && body
+            .children()
+            .find_map(|c| match c {
+                Element::Token(Kind::Punct(b'{'), r) => flat_width(value, value.range().start, r.start, None),
+                _ => None,
+            })
+            .is_some_and(|(w, _)| w + 2 > 60);
     Some(ClosureHead {
         width: u8::try_from(width).unwrap_or(u8::MAX),
         block,
+        wide_match,
     })
+}
+
+fn is_match(node: SyntaxNode<'_>) -> bool {
+    node.kind() == NodeKind::Expression && node.text().starts_with(b"match")
 }
 
 fn method_suffix(callee: SyntaxNode<'_>) -> Option<&[u8]> {
@@ -1193,10 +1212,15 @@ fn measure_flat(
         }
         let owner = matches!(kind, Kind::Punct(b'{' | b';')).then(|| token_owner(node, range.start));
         if kind == Kind::Punct(b'{')
+            && let Some(dot) = last_dot
+            && owner.is_some_and(is_match)
+        {
+            return Some((if range.start < dot { 101 } else { width + 2 }, prefix));
+        }
+        if kind == Kind::Punct(b'{')
             && last_dot.is_some_and(|at| range.start < at)
             && owner.is_some_and(|n| match n.kind() {
                 NodeKind::Block => n.range().start == range.start && single_tail_width(n, false).is_none(),
-                NodeKind::Expression => n.text().starts_with(b"match"),
                 NodeKind::Aggregate => range.start > mark && crate::layout::wide_fields(n, range.end),
                 _ => false,
             })
