@@ -2037,7 +2037,7 @@ impl ListStart {
             self.argument_width = u8::try_from(prefix_room.min(60)).expect("default call width");
         }
         if !*combine_chain || short_statement {
-            self.vertical = chains::move_argument(call, room, indent, prefix_room, short_statement);
+            self.vertical = chains::move_argument(call, room, indent, prefix_room, lines.column() + 1, short_statement);
             self.omit_comma = self.vertical && short_statement;
         }
     }

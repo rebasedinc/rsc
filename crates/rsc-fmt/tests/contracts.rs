@@ -366,6 +366,16 @@ fn nested_method_arguments_keep_their_breaks() {
     }
 }
 
+/// A single method can exceed the chain width. Breaking inside its argument wastes space on the next line.
+#[test]
+fn nested_method_uses_the_available_argument_line() {
+    let source = b"fn draw(){sink.push_command(encoder.prepare(renderer.render_frame(current_view, previous_frame_descriptor)));}\n";
+    let expected = b"fn draw() {\n    sink.push_command(\n        encoder.prepare(renderer.render_frame(current_view, previous_frame_descriptor)),\n    );\n}\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+}
+
 /// An import group reserves its closing columns. A nested path can end a row of simple names.
 #[test]
 fn grouped_imports_wrap_and_pack_names() {

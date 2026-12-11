@@ -324,7 +324,7 @@ impl<'s> Shape<'s> {
                                         call,
                                         width,
                                         (100 + self.receiver).saturating_sub(indent + suffix),
-                                        false,
+                                        column != 0,
                                     ))
                         })
                 })
@@ -986,7 +986,7 @@ fn free_callee(node: SyntaxNode<'_>) -> bool {
 }
 
 /// A path receiver and simple arguments can move together without breaking an inner list.
-fn inline_chain(node: SyntaxNode<'_>, width: usize, budget: usize, assignment: bool) -> bool {
+fn inline_chain(node: SyntaxNode<'_>, width: usize, budget: usize, wide_methods: bool) -> bool {
     let start = node.range().start;
     let mut links = 0;
     let mut indexed = false;
@@ -1008,7 +1008,7 @@ fn inline_chain(node: SyntaxNode<'_>, width: usize, budget: usize, assignment: b
             NodeKind::Postfix | NodeKind::Aggregate
                 if operand_width(part).is_some_and(|inner| {
                     inner <= 60
-                        || assignment
+                        || wide_methods
                             && inner <= budget
                             && part.kind() == NodeKind::Postfix
                             && method_call(part)
@@ -1057,7 +1057,14 @@ fn flat_method_argument(arg: SyntaxNode<'_>) -> bool {
 }
 
 /// Keep a binary expression or method call intact when it fits on its own argument line.
-pub(super) fn move_argument(call: SyntaxNode<'_>, room: usize, indent: usize, prefix_room: usize, short: bool) -> bool {
+pub(super) fn move_argument(
+    call: SyntaxNode<'_>,
+    room: usize,
+    indent: usize,
+    prefix_room: usize,
+    column: usize,
+    short: bool,
+) -> bool {
     if call.range().len() <= room / 3 {
         return false;
     }
@@ -1074,11 +1081,18 @@ pub(super) fn move_argument(call: SyntaxNode<'_>, room: usize, indent: usize, pr
         return (!short || fits) && crate::binary::operator(arg).is_some_and(crate::binary::breakable);
     }
     if method_call(arg) {
-        return if fits {
-            inline_chain(arg, width, 100 - indent - 1, false)
-        } else {
-            Shape::read(arg).is_some_and(|shape| (shape.receiver > 60 || shape.links > 1) && shape.wraps(indent + 1))
+        if fits && prefix_room >= room {
+            return !tall_arguments(arg) && inline_chain(arg, width, 100 - indent - 1, true);
+        }
+        let Some(shape) = Shape::read(arg) else {
+            return false;
         };
+        if !fits && (shape.receiver > 60 || shape.links > 1) {
+            return shape.wraps(indent + 1);
+        }
+        // The receiver can stay behind when the method fits the continuation with the parent's closing punctuation.
+        let budget = (column + prefix_room.min(room) + shape.receiver).saturating_sub(indent);
+        return !short && width <= budget && !tall_arguments(arg) && inline_chain(arg, width, budget, true);
     }
     let mut children = arg.children();
     let Some(Element::Node(callee)) = children.next() else {
