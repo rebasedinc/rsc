@@ -18,7 +18,7 @@ let bytes = format(&tree, options).expect("supported layout");
 assert_eq!(&*bytes, b"fn answer() -> i32 {\n    42\n}\n");
 ```
 
-An unchanged result borrows the source bytes.
+An unchanged result borrows the source bytes. The first four syntax frames use stack storage.
 The formatter uses the source storage while the emitted bytes match. Import sorting and list wrapping can require temporary storage.
 `FormatError::Syntax` carries the first rejecting diagnostic and its original byte range.
 `FormatError::Unqualified` identifies a layout that still needs implementation. Either error discards the whole candidate.

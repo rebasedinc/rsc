@@ -194,6 +194,41 @@ impl<'s> Frame<'s> {
     }
 }
 
+/// Shallow syntax fits in four frames. Deeper branches allocate only their extra frames.
+#[derive(Default)]
+struct Frames<'s> {
+    inline: [Option<Frame<'s>>; 4],
+    extra: Vec<Frame<'s>>,
+    depth: usize,
+}
+
+impl<'s> Frames<'s> {
+    fn last_mut(&mut self) -> Option<&mut Frame<'s>> {
+        match self.inline.get_mut(self.depth.checked_sub(1)?) {
+            Some(slot) => slot.as_mut(),
+            None => self.extra.last_mut(),
+        }
+    }
+
+    fn push(&mut self, frame: Frame<'s>) {
+        if let Some(slot) = self.inline.get_mut(self.depth) {
+            *slot = Some(frame);
+        } else {
+            self.extra.push(frame);
+        }
+        self.depth += 1;
+    }
+
+    fn pop(&mut self) {
+        self.depth = self.depth.checked_sub(1).expect("an active syntax frame");
+        if let Some(slot) = self.inline.get_mut(self.depth) {
+            *slot = None;
+        } else {
+            self.extra.pop();
+        }
+    }
+}
+
 struct Parts<'s> {
     source: &'s [u8],
     edition: Edition,
@@ -205,7 +240,7 @@ struct Parts<'s> {
     next_hash: usize,
     chain: Option<chains::Shape<'s>>,
     binary_groups: Vec<SyntaxNode<'s>>,
-    stack: Vec<Frame<'s>>,
+    stack: Frames<'s>,
     // Only the active frame can look ahead before returning a token.
     next_child: Option<Element<'s>>,
 }
@@ -1128,7 +1163,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
             }
         }
     }
-    let mut stack = Vec::with_capacity(4);
+    let mut stack = Frames::default();
     stack.push(Frame::new(root, Body::Block, false));
     let mut parts = Parts {
         source,
