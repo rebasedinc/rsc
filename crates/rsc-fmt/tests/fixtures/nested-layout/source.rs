@@ -23,3 +23,8 @@ HandleTemplate::from_pending_registry(AssetOrHandle::from_registered_asset_ident
 store(AssetOrHandle::from_registered_metadata_and_serialized_content(Some(payload.bytes().len())));
 store(AssetOrHandle::from_registered_metadata_and_serialized_contents(Some(payload.bytes().len())));
 }
+fn prepare(){
+new("layout", &Entries::with_indices(Stages::VERTEX, (first, // The next entry holds the joint transforms.
+ second)));
+ctx.render_device().create_bind_group(None,&layouts.entries,&Entries::sequential((&a,&b,&c,BufferBinding{buffer:globals_buffer,size:None,offset:0})));
+}

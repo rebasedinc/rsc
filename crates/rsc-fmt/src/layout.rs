@@ -1672,18 +1672,28 @@ pub(super) fn wide_fields(node: SyntaxNode<'_>, start: usize) -> bool {
 
 pub(super) fn block_argument(mut value: SyntaxNode<'_>) -> bool {
     if value.kind() == NodeKind::Prefix {
-        let Some(Element::Node(record)) = value.children().last() else {
+        let Some(Element::Node(operand)) = value.children().last() else {
             return false;
         };
-        if record.kind() != NodeKind::Aggregate
-            || !record.text().contains(&b'{')
-            || record
-                .descendants()
-                .any(|n| matches!(n.kind(), NodeKind::Binary | NodeKind::Block | NodeKind::Expression))
+        if operand.kind() != NodeKind::Postfix
+            && (operand.kind() != NodeKind::Aggregate
+                || !operand.text().contains(&b'{')
+                || operand
+                    .descendants()
+                    .any(|n| matches!(n.kind(), NodeKind::Binary | NodeKind::Block | NodeKind::Expression)))
         {
             return false;
         }
-        value = record;
+        value = operand;
+    }
+    // A call that contains a multiline tuple needs its own line in the enclosing list.
+    if value.kind() == NodeKind::Postfix
+        && value.children().any(|c| {
+            matches!(c, Element::Node(n)
+            if n.kind() == NodeKind::Aggregate && chains::multiline_tuple(n))
+        })
+    {
+        return true;
     }
     matches!(
         value.kind(),

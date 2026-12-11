@@ -1335,6 +1335,7 @@ fn measure_flat(
                 }
                 Kind::Punct(b'&' | b'*') if previous == b"as" => 2,
                 Kind::Punct(b'&' | b'*' | b'-') if !word && !closes_operand => 1,
+                Kind::Punct(b'=') if source[..range.start - start].ends_with(b"..") => 1,
                 Kind::Punct(b'=') => 3,
                 Kind::Punct(b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^') if word || closes_operand => 3,
                 Kind::Punct(p @ (b'<' | b'>'))
