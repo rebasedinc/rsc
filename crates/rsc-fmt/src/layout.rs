@@ -46,6 +46,7 @@ enum Body {
     TypeTuple,
     Tuple,
     Array,
+    PackedArray,
     IfValue,
 }
 
@@ -93,6 +94,7 @@ enum Role<'s> {
     ParametersComma,
     ParametersClose,
     ArrayComma,
+    ArrayValues(SyntaxNode<'s>),
     ArrayClose,
     RepeatSeparator(bool),
     WhereStart(Option<(u8, usize)>),
@@ -278,6 +280,19 @@ impl<'s> Parts<'s> {
         while let Some(frame) = self.stack.last_mut() {
             let parent = frame.node.kind();
             match self.next_child.take().or_else(|| frame.children.next()) {
+                Some(Element::Node(_)) if frame.body == Body::PackedArray => {
+                    let array = frame.node;
+                    let Some(close @ Element::Token(Kind::Punct(b']'), _)) = frame.children.by_ref().last() else {
+                        return Err(array.range());
+                    };
+                    self.next_child = Some(close);
+                    let range = array.range().start + 1..array.range().end - 1;
+                    return Ok(Some(Part {
+                        text: &self.source[range.clone()],
+                        range,
+                        role: Role::ArrayValues(array),
+                    }));
+                }
                 Some(Element::Node(mut node)) => {
                     if node.kind() == NodeKind::Aggregate
                         && self.observed.is_none_or(|s| s.range().end <= node.range().start)
@@ -855,10 +870,15 @@ impl<'s> Parts<'s> {
                         Kind::Punct(b'[' | b'(') if parent == NodeKind::Type => Role::TypeOpen,
                         Kind::Punct(b'[') if parent == NodeKind::Postfix => Role::IndexOpen(frame.node),
                         Kind::Punct(b'[') if frame.body == Body::Array => {
-                            list_open(ListKind::Array { packed: false }, frame.node, range.end)
+                            if packed_literals(frame.node) {
+                                frame.body = Body::PackedArray;
+                                Role::ListOpen(ListKind::Array { packed: true }, true)
+                            } else {
+                                list_open(ListKind::Array { packed: false }, frame.node, range.end)
+                            }
                         }
                         Kind::Punct(b',') if frame.body == Body::Array => Role::ArrayComma,
-                        Kind::Punct(b']') if frame.body == Body::Array => Role::ArrayClose,
+                        Kind::Punct(b']') if matches!(frame.body, Body::Array | Body::PackedArray) => Role::ArrayClose,
                         Kind::Punct(b';') if frame.body == Body::Array || parent == NodeKind::Type => {
                             Role::RepeatSeparator(frame.body == Body::Array)
                         }
@@ -1298,6 +1318,16 @@ impl<'s> Lines<'s> {
         }
     }
 
+    fn packed_separator(&mut self, width: usize) {
+        if !self.at_start() {
+            if self.column() + width + 2 > 100 {
+                self.line();
+            } else {
+                self.space();
+            }
+        }
+    }
+
     fn line(&mut self) {
         if !self.at_start() {
             self.bytes.push(b'\n');
@@ -1665,6 +1695,29 @@ pub(super) fn block_argument(mut value: SyntaxNode<'_>) -> bool {
         })
 }
 
+/// Short literals with a combined flat width above 60 always occupy packed rows.
+fn packed_literals(array: SyntaxNode<'_>) -> bool {
+    if array.kind() != NodeKind::Aggregate || array.range().len() <= 40 {
+        return false;
+    }
+    let mut width = 0usize;
+    for child in array.children() {
+        match child {
+            Element::Node(n)
+                if n.kind() == NodeKind::Literal
+                    && matches!(n.single_token(), Some(Kind::Literal(_)))
+                    && chains::short_argument(n)
+                    && !n.text().contains(&b'\n') =>
+            {
+                width = width.saturating_add(n.text().len() + 2);
+            }
+            Element::Token(Kind::Punct(b'[' | b']' | b',') | Kind::Whitespace, _) => {}
+            _ => return false,
+        }
+    }
+    width.saturating_sub(2) > 60
+}
+
 fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
     if kind == ListKind::Record && wide_fields(node, start) {
         return Role::ListOpen(kind, true);
@@ -1930,12 +1983,8 @@ impl List {
             let mut from = 0;
             for to in ends {
                 let field = fields[from..to].trim_ascii_start();
-                if packed && !lines.at_start() {
-                    if lines.bytes.len() - lines.start + field.len() + 2 > 100 {
-                        lines.line();
-                    } else {
-                        lines.space();
-                    }
+                if packed {
+                    lines.packed_separator(field.len());
                 }
                 lines.write(field);
                 if !(chain || self.omit_comma && to == fields.len()) {
@@ -3264,6 +3313,16 @@ fn write_part(
 ) -> LayoutResult<()> {
     let prior = previous.map_or(&[][..], |p| p.text);
     match part.role {
+        Role::ArrayValues(array) => {
+            for child in array.children() {
+                if let Element::Node(value) = child {
+                    lines.packed_separator(value.text().len());
+                    lines.write(value.text());
+                    lines.write(b",");
+                }
+            }
+            lines.line();
+        }
         Role::ProtectedItem => {
             lines.write(part.text);
             lines.end_line(part.has_trailing_comment(next, source));
