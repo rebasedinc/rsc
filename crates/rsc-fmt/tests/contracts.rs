@@ -497,6 +497,7 @@ fn calls_fit_tuple_and_closure_arguments() {
 }
 
 /// A wrapped binding, tuple pattern, or call must keep the following argument and `else` at their own indentation.
+/// A comma or borrow can push the final argument past column 100.
 #[test]
 fn calls_and_bindings_share_the_line_budget() {
     let source = include_bytes!("fixtures/assignment-calls/source.rs");
@@ -522,6 +523,7 @@ fn control_layout_fits_each_header() {
 }
 
 /// A multiline tuple type splits its field list. The style controls the indentation of long impl parameters.
+/// Long empty parameter lists and blank lines between predicates also depend on the style.
 #[test]
 fn signatures_keep_tuple_fields_and_impl_indentation() {
     let source = include_bytes!("fixtures/signatures/source.rs");

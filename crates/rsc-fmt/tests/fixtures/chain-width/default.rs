@@ -106,3 +106,42 @@ fn last_call() {
         return_value_count,
     );
 }
+fn last_argument() {
+    ast.generics
+        .make_where_clause()
+        .predicates
+        .push(parse_quote! { Self: #SendSync + Send + Sync + 'static });
+    let result = storage
+        .read_all(&mut bytes)
+        .await
+        .map_err(|error| ReadError::Io {
+            source: error,
+            path: path.to_path_buf(),
+            operation: Operation::Open,
+        });
+}
+fn scalar_arguments() {
+    self.register_resource(
+        Diagnostic::new(Self::ENTITY_COUNT).with_max_history_length(self.max_history_length),
+    );
+    let active_resource_writer =
+        provider.clients[client_id].get_writer(camera_count, &render_device, &render_queue);
+}
+fn group_layout() {
+    let resolved_resource_pipeline_for_the_requested_descriptor = pipeline.variants.specialize(
+        &cache,
+        &Key {
+            first: first_render_input,
+            second: second_render_input,
+        },
+    );
+    let resolved_render_pipeline_for_the_current_frame =
+        pipeline.variants.specialize(&cache, |value| Key {
+            first: value,
+            second: second_render_input,
+        });
+}
+fn texture_binding() {
+    texture_2d(TextureSampleType::Float { filterable: true })
+        .count(NonZero::<u32>::new(MAX_TEXTURE_COUNT as u32).unwrap());
+}

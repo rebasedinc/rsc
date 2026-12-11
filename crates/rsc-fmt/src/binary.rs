@@ -20,23 +20,35 @@ pub(super) fn operator(node: SyntaxNode<'_>) -> Option<&[u8]> {
     operands(node).map(|(_, op, _)| op.text())
 }
 
+pub(super) fn assignment(op: &[u8]) -> bool {
+    matches!(
+        op,
+        b"=" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"<<=" | b">>="
+    )
+}
+
 /// Rustfmt retains an assignment when rewriting its operands would lose a comment beside the operator.
 pub(super) fn commented_assignment(node: SyntaxNode<'_>) -> bool {
     node.children()
         .any(|c| matches!(c, Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _)))
-        && matches!(
-            operator(node),
-            Some(b"=" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"<<=" | b">>=")
-        )
+        && operator(node).is_some_and(assignment)
 }
 
-pub(super) fn arithmetic(op: &[u8]) -> bool {
-    matches!(op, b"+" | b"-" | b"*" | b"/" | b"%")
+pub(super) fn arithmetic_or_bitwise(op: &[u8]) -> bool {
+    matches!(
+        op,
+        b"+" | b"-" | b"*" | b"/" | b"%" | b"&" | b"|" | b"^" | b"<<" | b">>"
+    )
+}
+
+pub(super) fn left_value_broke(node: SyntaxNode<'_>, at: usize) -> bool {
+    operands(node)
+        .is_some_and(|(left, _, _)| left.range().contains(&at) && operator(left).is_some_and(arithmetic_or_bitwise))
 }
 
 pub(super) fn flat_value(node: SyntaxNode<'_>) -> bool {
     operands(node).is_some_and(|(left, op, right)| {
-        arithmetic(op.text())
+        arithmetic_or_bitwise(op.text())
             || (op.text() == b"as" || breakable(op.text()))
                 && ![left, right]
                     .iter()
@@ -62,7 +74,7 @@ pub(super) fn has_wide_record(node: SyntaxNode<'_>) -> bool {
 }
 
 pub(super) fn breakable(op: &[u8]) -> bool {
-    matches!(op, b"&&" | b"||" | b"==" | b"!=" | b"<" | b"<=" | b">" | b">=") || arithmetic(op)
+    matches!(op, b"&&" | b"||" | b"==" | b"!=" | b"<" | b"<=" | b">" | b">=") || arithmetic_or_bitwise(op)
 }
 
 /// Count the remaining operands from the right. Each operator consumes part of the available line.
@@ -83,7 +95,8 @@ pub(super) fn wraps(mut group: SyntaxNode<'_>, first: usize, mut room: usize) ->
             return true;
         }
         if right.kind() == NodeKind::Postfix && chains::Shape::read(right).is_some_and(|chain| chain.wraps(0)) {
-            return !arithmetic(op.text()) || chains::operand_width(left).is_none_or(|w| w + 2 + op.text().len() > 4);
+            return !arithmetic_or_bitwise(op.text())
+                || chains::operand_width(left).is_none_or(|w| w + 2 + op.text().len() > 4);
         }
         let Some(width) = chains::operand_width(right) else {
             return wide_record(right) && chains::operand_width(left).is_some_and(|width| width > 4);

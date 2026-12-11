@@ -79,3 +79,21 @@ impl<'w, 's, D: IterQueryData, F: QueryFilter, const K: usize>
 {
     fn new() {}
 }
+mod tests {
+    fn given_populated_permissions_when_snapshot_round_trip_should_rebuild_index_and_persist_empty_vecs()
+    -> u32 {
+        7
+    }
+}
+mod boundaries {
+
+    pub fn evaluate<T>()
+    where
+        T: Clone,
+        T: Copy,
+    {
+        let first = 1;
+
+        let _second = first + 1;
+    }
+}

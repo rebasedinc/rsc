@@ -16,3 +16,21 @@ struct Callbacks {
 }
 pub struct QueryManyIter<'w,'s,D:QueryData,F:QueryFilter,I:Iterator<Item:EntityEquivalent>> { world: UnsafeWorldCell<'w>, }
 impl<'w,'s,D:IterQueryData,F:QueryFilter,const K:usize> QueryCombinationIter<'w,'s,D,F,K> { fn new(){} }
+mod tests {fn given_populated_permissions_when_snapshot_round_trip_should_rebuild_index_and_persist_empty_vecs()->u32{7}}
+mod boundaries {
+
+pub fn evaluate<T>() where
+
+T: Clone,
+
+T: Copy,
+
+{
+
+    let first=1;
+
+    let _second=first+1;
+
+}
+
+}
