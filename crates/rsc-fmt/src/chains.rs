@@ -6,6 +6,8 @@ use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode};
 pub(super) struct Shape {
     pub(super) span: Range<usize>,
     pub(super) receiver: usize,
+    pub(super) first_dot: usize,
+    pub(super) follow_receiver: bool,
     width: usize,
     links: usize,
     assignment_width: Option<usize>,
@@ -17,6 +19,7 @@ impl Shape {
         let mut first_dot = None;
         let mut last_dot = None;
         let mut links = 0;
+        let mut link_width = 0;
         let mut tries = 0;
         let mut call = None;
         let mut empty_call = false;
@@ -38,6 +41,11 @@ impl Shape {
                     first_dot = Some(at);
                     last_dot.get_or_insert(at);
                     links += 1;
+                    if let Some(Element::Token(Kind::Ident | Kind::Keyword | Kind::Literal(_), name)) =
+                        children.find(|c| !matches!(c, Element::Token(Kind::Whitespace, _)))
+                    {
+                        link_width += 1 + name.len();
+                    }
                 }
                 Some(Element::Token(Kind::Punct(b'('), r)) if first_dot.is_none() && call.is_none() => {
                     if children
@@ -49,6 +57,7 @@ impl Shape {
                         empty_call = true;
                     }
                 }
+                Some(Element::Token(Kind::Punct(b'['), _)) => break,
                 _ => {}
             }
             head = receiver;
@@ -59,12 +68,23 @@ impl Shape {
         let end = call
             .filter(|(method, _)| links == 1 || multiline_call(*method))
             .map_or(span.end, |(_, open)| open);
-        let (mut width, receiver) = flat_width(node, dot, end, last_dot).or_else(|| {
+        let measured = flat_width(node, dot, end, last_dot).or_else(|| {
             // A multiline final argument can still leave a receiver and method names that exceed the chain width.
             let (_, open) = call?;
             (open < end).then(|| flat_width(node, dot, open, last_dot))?
-        })?;
-        if links > 1
+        });
+        // A receiver with an unknown flat width can still break while its arguments print.
+        if measured.is_none() && links == 1 {
+            return None;
+        }
+        let (mut width, receiver) = measured.unwrap_or_else(|| {
+            (
+                link_width,
+                flat_width(node, dot, dot, None).map_or(5, |(width, _)| width),
+            )
+        });
+        if measured.is_some()
+            && links > 1
             && width > 60
             && let Some((method, open)) = call
             && end > open
@@ -91,6 +111,8 @@ impl Shape {
         };
         Some(Self {
             span,
+            first_dot: dot,
+            follow_receiver: measured.is_none(),
             width: width + if links > 1 { tries } else { 0 },
             receiver: if array_break { 1 } else { receiver },
             links,
@@ -104,7 +126,8 @@ impl Shape {
 
     pub(super) fn move_after_assignment(&self, column: usize, indent: usize, suffix: usize) -> bool {
         let overflows = |width| column + width > 100 && indent + width <= 100;
-        overflows(self.receiver) || self.assignment_width.is_some_and(|width| overflows(width + suffix))
+        !self.follow_receiver
+            && (overflows(self.receiver) || self.assignment_width.is_some_and(|width| overflows(width + suffix)))
     }
 }
 
@@ -147,7 +170,10 @@ pub(super) fn single_tail_width(block: SyntaxNode<'_>) -> Option<u8> {
     }
     let span = expression.range();
     let (width, _) = flat_width(expression, span.start, span.end, None)?;
-    u8::try_from(width).ok().filter(|&n| n <= 100)
+    if width > 100 || width > 60 && Shape::read(expression).is_some_and(|shape| shape.wraps(0)) {
+        return None;
+    }
+    u8::try_from(width).ok()
 }
 
 fn sole_argument(call: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
@@ -280,8 +306,26 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
         }
         if kind == Kind::Punct(b'{')
             && last_dot.is_some_and(|at| range.start < at)
+            && let Some((_, close)) = tokens.next_if(|(k, _)| *k == Kind::Punct(b'}'))
+        {
+            width += 2 + usize::from(word);
+            if close.end <= mark {
+                prefix = width;
+            }
+            previous = b"}";
+            word = false;
+            continue;
+        }
+        if kind == Kind::Punct(b'{')
+            && last_dot.is_some_and(|at| range.start < at)
             && node.descendants().any(|b| {
-                b.range().start == range.start && b.kind() == NodeKind::Block && single_tail_width(b).is_none()
+                match b.kind() {
+                    NodeKind::Block => b.range().start == range.start && single_tail_width(b).is_none(),
+                    NodeKind::Aggregate if range.start > mark && b.range().contains(&range.start) => b.children().any(|c| {
+                        matches!(c, Element::Token(Kind::Punct(b'{'), r) if r.start == range.start && crate::layout::wide_fields(b, r.end))
+                    }),
+                    _ => false,
+                }
             })
         {
             return Some((101, prefix));

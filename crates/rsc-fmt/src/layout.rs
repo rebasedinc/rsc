@@ -19,6 +19,7 @@ enum Body {
     Fields,
     Match,
     MacroDefinition,
+    AttributedExpression,
     Record,
     Function,
     FunctionBlock,
@@ -192,12 +193,19 @@ impl<'s> Parts<'s> {
                             Some(Role::Attribute(node))
                         }
                         NodeKind::Attribute => return Err(node.range()),
+                        NodeKind::Expression
+                            if parent == NodeKind::Statement && follows_attribute(frame.node, range.start) =>
+                        {
+                            body = Body::AttributedExpression;
+                            None
+                        }
                         NodeKind::Block if frame.body == Body::Function => {
                             body = Body::FunctionBlock;
                             None
                         }
                         NodeKind::Block
                             if parent == NodeKind::Expression
+                                && frame.body != Body::AttributedExpression
                                 && if frame.saw_pipe {
                                     frame
                                         .node
@@ -559,6 +567,17 @@ fn parameters(node: SyntaxNode<'_>) -> ListKind {
     }
 }
 
+fn follows_attribute(parent: SyntaxNode<'_>, start: usize) -> bool {
+    parent.text().starts_with(b"#")
+        && parent
+            .children()
+            .find(|child| match child {
+                Element::Node(n) => n.kind() != NodeKind::Attribute,
+                Element::Token(k, _) => *k != Kind::Whitespace,
+            })
+            .is_some_and(|child| matches!(child, Element::Node(n) if n.range().start == start))
+}
+
 fn item_head<'s>(node: SyntaxNode<'s>, source: &'s [u8]) -> &'s [u8] {
     node.children()
         .find_map(|c| match c {
@@ -708,30 +727,60 @@ impl<'s> Lines<'s> {
     }
 
     /// Align a block comment's stars or preserve the relative indentation of its prose.
-    fn block_comment(&mut self, text: &str, indent: usize) {
+    fn block_comment(&mut self, text: &str, column: usize, inline: bool, edition: Edition, style: crate::StyleEdition) {
+        let modern = style == crate::StyleEdition::E2024;
+        let indent = if inline && !modern { column } else { self.depth * 4 };
+        let keep_first = inline && modern;
         let mut rows = text.lines();
-        self.write(rows.next().unwrap_or_default().trim_end().as_bytes());
-        let bare = rows.clone().any(|row| {
-            let row = row.trim_start();
-            !(row.starts_with('*') || row.starts_with("//") || row.starts_with("/*"))
-        });
+        let first = rows.next().unwrap_or_default();
+        self.write(if keep_first { first } else { first.trim_end() }.as_bytes());
+        let bare = !keep_first
+            && rows.any(|row| {
+                let row = row.trim_start();
+                !(row.starts_with('*') || row.starts_with("//") || row.starts_with("/*"))
+            });
         let leading = |row: &str| {
             row.bytes()
                 .take_while(|b| matches!(b, b' ' | b'\t'))
                 .map(|b| if b == b'\t' { 4 } else { 1 })
                 .sum::<usize>()
         };
+        let body = &text.as_bytes()[2..text.len() - 2];
+        let quoted = bare && modern && body.contains(&b'"');
+        let rows = || {
+            let mut literals = rsc_syntax::lex(body, edition)
+                .filter(|t| {
+                    matches!(t.kind, Kind::Literal(_)) && t.error.is_none() && body[t.range.clone()].contains(&b'\n')
+                })
+                .peekable();
+            let mut offset = 0;
+            text.split_inclusive('\n')
+                .map(move |line| {
+                    let start = offset;
+                    offset += line.len();
+                    let keep = quoted && {
+                        while literals.next_if(|t| t.range.end + 2 <= start).is_some() {}
+                        literals.peek().is_some_and(|t| t.range.start + 2 < start)
+                    };
+                    (line.trim_end_matches(['\n', '\r']), keep)
+                })
+                .skip(1)
+        };
         let common = if bare {
-            rows.clone()
-                .filter(|r| !r.trim().is_empty())
-                .map(leading)
+            rows()
+                .filter(|(row, keep)| !keep && !row.trim().is_empty())
+                .map(|(row, _)| leading(row))
                 .min()
                 .unwrap_or(0)
         } else {
             0
         };
-        for row in rows {
+        for (row, keep) in rows() {
             self.raw(b"\n");
+            if keep {
+                self.raw(row.as_bytes());
+                continue;
+            }
             let content = row.trim();
             if !content.is_empty() {
                 let offset = if bare {
@@ -855,7 +904,7 @@ impl<'s> Statements<'s> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ListKind {
     Arguments,
-    SingleArgument,
+    SingleArgument { nested_call: bool },
     ClosureArgument,
     Record,
     Parameters { suffix: u8, flat: u8 },
@@ -866,7 +915,10 @@ enum ListKind {
 
 impl ListKind {
     fn call(self) -> bool {
-        matches!(self, Self::Arguments | Self::SingleArgument | Self::ClosureArgument)
+        matches!(
+            self,
+            Self::Arguments | Self::SingleArgument { .. } | Self::ClosureArgument
+        )
     }
 
     fn closer(self) -> u8 {
@@ -874,13 +926,13 @@ impl ListKind {
             Self::Record => b'}',
             Self::Types(group) => group.close,
             Self::Array | Self::Repeat => b']',
-            Self::Arguments | Self::SingleArgument | Self::ClosureArgument | Self::Parameters { .. } => b')',
+            Self::Arguments | Self::SingleArgument { .. } | Self::ClosureArgument | Self::Parameters { .. } => b')',
         }
     }
 }
 
 /// These tokens alone can exceed the inline record limit.
-fn wide_fields(node: SyntaxNode<'_>, start: usize) -> bool {
+pub(super) fn wide_fields(node: SyntaxNode<'_>, start: usize) -> bool {
     let mut minimum = 0;
     for (token, range) in node.tokens().filter(|(_, r)| r.start >= start) {
         if matches!(token, Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_)) {
@@ -903,6 +955,7 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
     let mut nested_list = false;
     let mut prior_record = false;
     let mut arguments = 0;
+    let mut sole_call = false;
     let mut closure = false;
     for child in node.children() {
         if let Element::Node(value) = child
@@ -911,6 +964,12 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
         {
             arguments += 1;
             closure |= chains::is_closure(value);
+            if arguments == 1 && kind == ListKind::Arguments && value.kind() == NodeKind::Postfix {
+                sole_call = value
+                    .children()
+                    .any(|c| matches!(c, Element::Token(Kind::Punct(b'('), _)))
+                    && !chains::method_call(value);
+            }
             nested_call |= prior_record;
             prior_record = value.kind() == NodeKind::Aggregate
                 && value
@@ -945,11 +1004,11 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
     let kind = if kind.call() && arguments == 1 && closure {
         ListKind::ClosureArgument
     } else if kind.call() && arguments == 1 {
-        ListKind::SingleArgument
+        ListKind::SingleArgument { nested_call: sole_call }
     } else {
         kind
     };
-    let short_callee = kind == ListKind::SingleArgument
+    let short_callee = matches!(kind, ListKind::SingleArgument { .. })
         && matches!(node.children().next(), Some(Element::Node(n)) if n.kind() == NodeKind::Path && n.text().len() < 4);
     let vertical = line_comment
         || nested_chain && !short_callee
@@ -964,6 +1023,7 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
 
 struct BrokenChain {
     span: Range<usize>,
+    first_dot: usize,
     indent: ChainIndent,
     assignment: bool,
 }
@@ -1085,6 +1145,31 @@ impl List {
     }
 }
 
+/// A single block argument can use the line. A nested call or several arguments share the call width.
+fn inline_tail_fits(lines: &Lines<'_>, lists: &[List], width: u8) -> bool {
+    let end = lines.bytes.len() + usize::from(width) + 3;
+    if end - lines.start > 100 {
+        return false;
+    }
+    for (depth, list) in lists.iter().rev().enumerate() {
+        let ListLayout::Horizontal { start, .. } = list.layout else {
+            break;
+        };
+        if start < lines.start || !list.kind.call() {
+            break;
+        }
+        let direct = depth == 0 && list.kind == ListKind::Arguments;
+        let nested = list.kind == ListKind::SingleArgument { nested_call: true };
+        if depth != 0 && !nested {
+            break;
+        }
+        if (direct || nested) && end - start > 60 {
+            return false;
+        }
+    }
+    true
+}
+
 fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> LayoutResult<Cow<'s, [u8]>> {
     let mut lines = Lines::new(source);
     let mut bodies = Vec::new();
@@ -1165,7 +1250,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 column = indent;
             }
             let split_links = chain.wraps(column);
-            if split_links || assignment {
+            if split_links || assignment || chain.follow_receiver {
                 let indent = if !split_links {
                     ChainIndent::Inline
                 } else if lines.at_start() && chain.receiver <= 4 {
@@ -1175,6 +1260,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 };
                 chains.push(BrokenChain {
                     span: chain.span,
+                    first_dot: chain.first_dot,
                     indent,
                     assignment,
                 });
@@ -1333,7 +1419,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     let import = Import::read(node, source, options.style_edition)?;
                     part.role = Role::ProtectedItem;
                     let comment = if next.as_ref().is_some_and(|p| {
-                        matches!(p.role, Role::Comment(Kind::LineComment(Doc::None))) && part.shares_line(p, source)
+                        matches!(
+                            p.role,
+                            Role::Comment(Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None))
+                        ) && !p.text.contains(&b'\n')
+                            && part.shares_line(p, source)
                     }) {
                         part = next.take().expect("the following part is the import comment");
                         next = parts.read()?;
@@ -1350,17 +1440,30 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     part = next.take().expect("the following part is an import");
                     next = parts.read()?;
                 }
+                // Keep an attached multiline comment with its import when sorting preserves that position.
+                let trailing = next.as_ref().is_some_and(|p| {
+                    matches!(p.role, Role::Comment(Kind::BlockComment(Doc::None))) && part.shares_line(p, source)
+                }) && group
+                    .last()
+                    .is_some_and(|(last, _)| group.iter().all(|(i, _)| !i.order(last, options.style_edition).is_gt()));
+                let count = group.len();
                 group.sort_by(|(a, _), (b, _)| a.order(b, options.style_edition));
                 lines.line();
-                for (import, comment) in group {
+                for (i, (import, comment)) in group.into_iter().enumerate() {
                     import.write(&mut lines.bytes, lines.depth);
                     if let Some(comment) = comment {
                         lines.bytes.push(b' ');
                         lines.bytes.extend_from_slice(comment);
                     }
-                    lines.bytes.push(b'\n');
+                    if trailing && i + 1 == count {
+                        if let Some(at) = lines.bytes[lines.start..].iter().rposition(|&b| b == b'\n') {
+                            lines.start += at + 1;
+                        }
+                    } else {
+                        lines.bytes.push(b'\n');
+                        lines.start = lines.bytes.len();
+                    }
                 }
-                lines.start = lines.bytes.len();
             }
             Role::Brace(body) if part.text == b"{" => {
                 if !previous.as_ref().is_some_and(|p| matches!(p.text, b"(" | b"[")) {
@@ -1380,8 +1483,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     if next_is_item(next.as_ref()) {
                         lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                     }
-                } else if matches!(body, Body::InlineTail(width) if lines.bytes.len() - lines.start + usize::from(width) + 3 <= 100)
-                {
+                } else if matches!(body, Body::InlineTail(width) if inline_tail_fits(&lines, &lists, width)) {
                     bodies.push(body);
                     lines.space();
                 } else {
@@ -1468,12 +1570,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     {
                         first_dot.get_or_insert(lines.bytes.len());
                     }
-                    if let Some(chain) = chains.last_mut().filter(|c| c.span.start == receiver) {
+                    if let Some(chain) = chains
+                        .last_mut()
+                        .filter(|c| c.span.start == receiver && c.first_dot <= part.range.start)
+                    {
                         match chain.indent {
-                            ChainIndent::Inline => {}
-                            ChainIndent::Pending | ChainIndent::KeepFirst if closes_block => {
+                            ChainIndent::Inline | ChainIndent::Pending | ChainIndent::KeepFirst if closes_block => {
                                 chain.indent = ChainIndent::Aligned
                             }
+                            ChainIndent::Inline => {}
                             ChainIndent::KeepFirst => chain.indent = ChainIndent::Pending,
                             ChainIndent::Continuation | ChainIndent::Aligned => lines.line(),
                             ChainIndent::Pending => {
@@ -1641,12 +1746,7 @@ fn write_comment(
         && part.text.contains(&b'\n')
         && let Ok(text) = core::str::from_utf8(part.text)
     {
-        let indent = if inline && parts.style == crate::StyleEdition::E2021 {
-            column
-        } else {
-            lines.depth * 4
-        };
-        lines.block_comment(text, indent);
+        lines.block_comment(text, column, inline, parts.edition, parts.style);
     } else {
         lines.write(part.text.trim_ascii_end());
     }
@@ -1917,7 +2017,7 @@ fn write_macro_group(
         if list.kind == ListKind::ClosureArgument {
             break;
         }
-        if list.kind != ListKind::SingleArgument {
+        if !matches!(list.kind, ListKind::SingleArgument { .. }) {
             provisional = true;
             break;
         }

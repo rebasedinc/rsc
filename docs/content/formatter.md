@@ -29,6 +29,7 @@ The formatter spaces attribute paths and literal values. Nested metadata lists c
 Custom attribute arguments keep their punctuation, including a trailing comma. [Attribute examples](../../crates/rsc-fmt/tests/fixtures/attribute-layout)
 
 Long types can break inside their argument lists. A method chain can break before a method or inside its final call.
+An outer call can break before its nested arguments. An index stays with its receiver when the next method wraps. [Nested calls](../../crates/rsc-fmt/tests/fixtures/nested-layout) · [Indexed receivers](../../crates/rsc-fmt/tests/fixtures/chain-receivers)
 The tests cover one-element tuples, borrowed arguments, and closures under both default styles. [Type examples](../../crates/rsc-fmt/tests/fixtures/type-width) · [Method examples](../../crates/rsc-fmt/tests/fixtures/closure-chains)
 
 Boolean expressions and let chains can break at their operators. A long assignment value can move to the next line. [Binding examples](../../crates/rsc-fmt/tests/fixtures/value-layout)
@@ -83,7 +84,8 @@ It restores observable punctuation spacing. When a rewrite changes a token or de
 An inner attribute on a function can read its signature. An attribute on a statement or expression can read its operands.
 The compiler tests cover these locations, conditional attributes, and derives. [Compiler examples](../../crates/rsc-fmt/tests/fixtures/attribute-input)
 Rust passes a block documentation comment to a derive as a string. Changing the indentation before `*/` can change that string.
-The formatter keeps the documentation text. Ordinary block comments use the selected style's indentation. [Block comment examples](../../crates/rsc-fmt/tests/fixtures/block-indentation)
+The formatter keeps the documentation text. Ordinary block comments use the selected style's indentation.
+Style 2024 preserves multiline strings in standalone blocks of commented-out code. [Block comment examples](../../crates/rsc-fmt/tests/fixtures/block-indentation)
 The pinned compiler verifies these examples. A related upstream issue covers trailing commas in macro calls. [Related rustfmt issue](https://github.com/rust-lang/rustfmt/issues/1419)
 
 ## Stable output when the reference changes twice

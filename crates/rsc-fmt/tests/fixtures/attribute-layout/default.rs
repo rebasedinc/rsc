@@ -33,3 +33,5 @@ fn conditional() {}
     fourth_large_setting
 )]
 fn large() {}
+#[unsafe(export_name = "[callback][async-lift]local:local/backpressure#inc-then-later-dec-backpressure")]
+fn exported() {}

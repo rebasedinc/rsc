@@ -408,3 +408,14 @@ fn attribute_lists_keep_their_tokens() {
     }
     formatter_check::input(source);
 }
+
+/// A block argument can use the available line. An index or a multiline receiver determines where the next method starts.
+#[test]
+fn block_arguments_and_indexed_receivers() {
+    let source = include_bytes!("fixtures/chain-receivers/source.rs");
+    let expected = include_bytes!("fixtures/chain-receivers/default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+    formatter_check::input(source);
+}

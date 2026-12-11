@@ -121,9 +121,15 @@ pub(super) fn write_meta(node: SyntaxNode<'_>, column: usize, mut write: impl Fn
     if metadata(node, prefix, |text, space, _| width += text.len() + usize::from(space)).is_none() {
         return false;
     }
-    let derive = node
-        .children()
-        .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Path && n.text() == b"derive"));
+    let path = node.children().find_map(|child| match child {
+        Element::Node(n) if n.kind() == NodeKind::Path => Some(n.text()),
+        _ => None,
+    });
+    let derive = path == Some(b"derive");
+    let safety_wrapper = node.children().any(|c| {
+        matches!(c, Element::Token(Kind::Keyword, r)
+        if &raw[r.start - node.range().start..r.end - node.range().start] == b"unsafe")
+    });
     // Rustfmt packs a long derive list on its own lines.
     if derive && column + width + 3 > 100 {
         return false;
@@ -196,7 +202,9 @@ pub(super) fn write_meta(node: SyntaxNode<'_>, column: usize, mut write: impl Fn
         newline = false;
         if text == b"(" && !groups.is_empty() {
             let group = &mut groups[next];
-            group.vertical |= (group.multiple || !group.has_child) && col + group.width + depth + 2 > 100;
+            group.vertical |= !(safety_wrapper && group.parent.is_none())
+                && (group.multiple || !group.has_child)
+                && col + group.width + depth + 2 > 100;
             newline = group.vertical;
             indent += usize::from(newline);
             current = Some(next);

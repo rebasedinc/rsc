@@ -21,3 +21,5 @@ fn portable(){}
 fn conditional(){}
 #[allow(first_large_setting,second_large_setting,third_large_setting,fourth_large_setting)]
 fn large(){}
+#[unsafe(export_name="[callback][async-lift]local:local/backpressure#inc-then-later-dec-backpressure")]
+fn exported(){}
