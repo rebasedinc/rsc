@@ -21,7 +21,7 @@ enum Body {
     Record,
     Function,
     FunctionBlock,
-    Async(u8),
+    InlineTail(u8),
     TypeAlias,
     ReturnType,
     TypeArguments,
@@ -200,9 +200,9 @@ impl<'s> Parts<'s> {
                                 && item_head(frame.node, self.source) == b"async"
                                 && !chains::is_closure(frame.node) =>
                         {
-                            if let Some(width) = chains::async_tail(node) {
+                            if let Some(width) = chains::single_tail_width(node) {
                                 let suffix = closing_width(&self.source[range.end..]);
-                                body = Body::Async(width + suffix);
+                                body = Body::InlineTail(width + suffix);
                             }
                             None
                         }
@@ -1304,12 +1304,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     if next_is_item(next.as_ref()) {
                         lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                     }
-                } else if matches!(body, Body::Async(width) if lines.bytes.len() - lines.start + usize::from(width) + 3 <= 100)
+                } else if matches!(body, Body::InlineTail(width) if lines.bytes.len() - lines.start + usize::from(width) + 3 <= 100)
                 {
                     bodies.push(body);
                     lines.space();
                 } else {
-                    bodies.push(if matches!(body, Body::Async(_)) {
+                    bodies.push(if matches!(body, Body::InlineTail(_)) {
                         Body::Block
                     } else {
                         body
@@ -1323,7 +1323,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if needs_body_comma(body, previous.as_ref()) {
                     lines.write(b",");
                 }
-                if matches!(body, Some(Body::Async(_))) {
+                if matches!(body, Some(Body::InlineTail(_))) {
                     lines.space();
                 } else {
                     lines.line();

@@ -111,8 +111,8 @@ pub(super) fn method_call(call: SyntaxNode<'_>) -> bool {
         && receiver.children().any(|c| matches!(c, Element::Node(op) if op.kind() == NodeKind::Operator && op.text() == b".")))
 }
 
-/// A short async block can keep a single tail expression between its braces.
-pub(super) fn async_tail(block: SyntaxNode<'_>) -> Option<u8> {
+/// Measure a block that can keep a single tail expression between its braces.
+pub(super) fn single_tail_width(block: SyntaxNode<'_>) -> Option<u8> {
     let mut children = block
         .children()
         .filter(|c| !matches!(c, Element::Token(Kind::Whitespace | Kind::Punct(b'{' | b'}'), _)));
