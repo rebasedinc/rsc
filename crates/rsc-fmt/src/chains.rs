@@ -194,8 +194,16 @@ impl<'s> Shape<'s> {
             && head
                 .children()
                 .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)));
-        let assignment_width = if links == 1 && empty_call && call.is_none() {
-            Some(width + 2 * tries)
+        // A field or await reserves each try once. A single method also reserves it when fitting the call.
+        let try_width = if links > 1 || call.is_none() && !empty_call {
+            tries
+        } else if end == span.end {
+            2 * tries
+        } else {
+            0
+        };
+        let assignment_width = if links == 1 && call.is_none() && (empty_call || tries != 0) && !multiline_call(root) {
+            Some(width + try_width)
         } else if links == 1
             && closure_body.is_none()
             && argument.is_some_and(|arg| {
@@ -261,14 +269,7 @@ impl<'s> Shape<'s> {
             closure,
             flat_closure,
             argument_chain,
-            width: width
-                + if links == 1 && end == span.end {
-                    2 * tries
-                } else if links > 1 {
-                    tries
-                } else {
-                    0
-                },
+            width: width + try_width,
             receiver: if array_break { 1 } else { receiver },
             links,
             assignment_width,
@@ -314,9 +315,9 @@ impl<'s> Shape<'s> {
         if let Some(method) = &self.last_method
             && (indent + method.width + suffix > 100 || method.tall && column + self.width + suffix > 100)
         {
-            return column + method.through_open > 100 || method.through_open > 60;
+            return column + method.through_open + suffix > 100 || method.through_open > 60;
         }
-        self.wraps(column)
+        self.wraps(column + suffix)
             || self.receiver > 4
                 && self.final_call.is_some_and(|call| {
                     call.range().len() > 100usize.saturating_sub(column + suffix) / 3

@@ -396,6 +396,43 @@ fn nested_method_uses_the_available_argument_line() {
     }
 }
 
+/// An await expression reserves one extra column for a try. Charging it twice separates await from the receiver.
+/// A receiver that already wraps its arguments can stay beside the binding.
+#[test]
+fn await_moves_with_its_receiver_after_an_assignment() {
+    let source = b"async fn run(){
+let root_client=create_client(&address,DEFAULT_ROOT_USERNAME,DEFAULT_ROOT_PASSWORD).await?;
+let admin_client=create_client(&address,DEFAULT_ROOT_USERNAME,DEFAULT_ROOT_PASSWORD).await?;
+let (sources,failed_sources)=source::init(sources_config.clone(),&iggy_clients.producer,&state_factory).await?;
+}
+";
+    let expected = b"async fn run() {
+    let root_client = create_client(&address, DEFAULT_ROOT_USERNAME, DEFAULT_ROOT_PASSWORD).await?;
+    let admin_client =
+        create_client(&address, DEFAULT_ROOT_USERNAME, DEFAULT_ROOT_PASSWORD).await?;
+    let (sources, failed_sources) = source::init(
+        sources_config.clone(),
+        &iggy_clients.producer,
+        &state_factory,
+    )
+    .await?;
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+}
+
+/// The comma follows the last argument line. Charging it only to the receiver lets the method exceed 100 columns.
+#[test]
+fn nested_method_reserves_the_argument_comma() {
+    let source = b"fn draw(){sink.push_command(encoder.prepare(renderer.render_frame(current_view, previous_frame_and_scene_view_descriptors)));}\n";
+    let expected = b"fn draw() {\n    sink.push_command(\n        encoder.prepare(\n            renderer.render_frame(current_view, previous_frame_and_scene_view_descriptors),\n        ),\n    );\n}\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+}
+
 /// Three long arguments can break inside a nested method. Moving the outer argument hides that break.
 #[test]
 fn nested_method_wraps_its_own_arguments() {

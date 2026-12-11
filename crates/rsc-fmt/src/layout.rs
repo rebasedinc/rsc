@@ -1991,7 +1991,9 @@ impl ListStart {
             if method
                 && !self.vertical
                 && matches!(self.kind, ListKind::Arguments { packed: false })
-                && lists.last().is_some_and(|list| !list.vertical() && matches!(list.kind, ListKind::SingleArgument { .. }))
+                && lists
+                    .last()
+                    .is_some_and(|list| !list.vertical() && matches!(list.kind, ListKind::SingleArgument { .. }))
             {
                 let reserve = closing_punctuation(&source[end..], false, lists).0;
                 let used = lines.column() + 2 + usize::from(reserve);
@@ -2406,7 +2408,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.depth += 1;
                 column = indent;
             }
-            let split_links = chain.split_at(column + usize::from(argument_comma), (lines.depth + 1) * 4, suffix);
+            let split_links = chain.split_at(column, (lines.depth + 1) * 4, suffix + usize::from(argument_comma));
             if split_links || assignment || chain.follow_receiver {
                 let indent = if !split_links {
                     ChainIndent::Inline
