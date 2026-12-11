@@ -21,12 +21,14 @@
 mod attribute;
 mod check;
 mod definition;
+mod revision;
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 
 pub use check::{CheckError, Limits, RuleLimit};
 pub use definition::{DefinitionError, DefinitionProblem, RuleFile};
+pub use revision::{CheckedFile, Work};
 
 /// The built-in finding for an expectation that matched nothing in its scope.
 pub const UNFULFILLED_EXPECTATION: &str = "sr::unfulfilled_expectation";

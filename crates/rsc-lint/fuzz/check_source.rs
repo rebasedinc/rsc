@@ -13,6 +13,19 @@ pub(super) fn input(bytes: &[u8]) {
         |_, level| level,
     )
     .expect("committed rule definitions");
+    if let Some(split) = bytes.iter().position(|&b| b == 0) {
+        let before = parse(&bytes[..split], Edition::E2024);
+        let after = parse(&bytes[split + 1..], Edition::E2024);
+        // The target caps source size. Compare complete answers without an artificial work or output cutoff.
+        let limits = Limits {
+            work: usize::MAX,
+            findings: bytes.len(),
+        };
+        if let Ok(previous) = rules.check_file(&before, limits) {
+            let revised = previous.update(&after, limits).map(|next| next.findings().to_vec());
+            assert_eq!(revised, rules.check(&after, limits));
+        }
+    }
     let tree = parse(bytes, Edition::E2024);
     match rules.check(&tree, Limits::default()) {
         Ok(findings) => {

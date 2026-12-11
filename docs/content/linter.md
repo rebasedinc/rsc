@@ -16,6 +16,12 @@ A person should see the matching code, the policy reason, and a proposed edit in
 An agent should get the same rule identity, byte range, source revision, and effective policy in structured output.
 A clean result names the checked scope. A stale edit requires a new proposal.
 
+Rust's compiler performance survey identifies the wait after a small edit as the most frequent complaint in its open responses.
+The annual survey also identifies storage use. Measure an edit beside an active editor and ordinary warm builds. [Compiler survey](https://blog.rust-lang.org/2025/09/10/rust-compiler-performance-survey-2025-results/) · [Annual survey](https://blog.rust-lang.org/2026/03/02/2025-State-Of-Rust-Survey-results/)
+
+Cargo documents contention between an editor check and a terminal build. It also describes the storage cost of keeping every intermediate result.
+Subrosa should give equal requests one execution claim. Keep an editor's unsaved bytes private and release superseded results when their last reader finishes. [Cargo development report](https://blog.rust-lang.org/inside-rust/2026/01/07/this-development-cycle-in-cargo-1.93/)
+
 | Authoring form | Author work | Work in a fresh checkout |
 | --- | --- | --- |
 | Structural pattern | Write the pattern and run its examples. | The evaluator validates the definition and dispatches it on matching syntax. |

@@ -56,4 +56,18 @@ The default output budget is 16,384 findings. A caller can set both budgets usin
 Exhaustion returns a typed error. For a named rule, the error includes the rule, origin, and source range.
 The caller must discard an incomplete evaluation. An unchanged source tree can serve a new policy without another parse.
 
-The current library checks one source tree per call. Subrosa owns selection across files, result reuse across requests, and checked edits.
+## Reuse findings after an edit
+
+1. Call `Rules::check_file` with the current tree and limits. Keep the returned `CheckedFile` with that revision and policy.
+2. Give readers its `findings()` slice. Concurrent readers can borrow the same storage.
+3. Call `update` with the next tree. Read `work()` for item visits, workspace predicate dispatches, and reused top-level items.
+4. Start a new check when the compiled policy changes.
+
+An identical tree shares the previous findings with zero lint evaluations. Equal bytes under the same edition also allow reuse.
+Across an edit, the evaluator compares top-level items at their positions from each end of the file.
+An item matching either position keeps its findings at their new offsets. Other items run again.
+A changed top-level module includes its nested items. A file-wide conditional attribute or an edition change selects a clean evaluation.
+An incomplete update leaves the previous result available to its readers. A caller must identify the revision before delivering it.
+The budget charges each compared 64 bytes, each top-level item visit, and each copied finding.
+
+Subrosa owns project selection, the lifetime of shared results, and checked edits. Its CLI integration is private development work.

@@ -5,7 +5,7 @@ use std::ops::Range;
 use rsc_syntax::{Element, NodeKind, ParseDiagnostic, SyntaxNode, SyntaxTree};
 
 use crate::{
-    EXPECTATION_INDEX, Finding, Level, Origin, Rule, Rules,
+    EXPECTATION_INDEX, Finding, Level, Origin, Rule, Rules, Work,
     attribute::{Attribute, trivia},
 };
 
@@ -241,7 +241,7 @@ impl<'a> Rules<'a> {
     /// # Errors
     /// Returns a typed error for invalid syntax, an invalid expectation, or exhausted limits.
     pub fn check(&self, tree: &SyntaxTree<'_>, limits: Limits) -> Result<Vec<Finding<'a>>, CheckError<'a>> {
-        self.evaluate(tree, limits, owners(tree.root()), Vec::new())
+        self.evaluate(tree, limits, owners(tree.root()), Vec::new(), &mut Work::default())
     }
 
     pub(super) fn evaluate<'t>(
@@ -250,6 +250,7 @@ impl<'a> Rules<'a> {
         limits: Limits,
         owners: impl Iterator<Item = SyntaxNode<'t>>,
         mut findings: Vec<Finding<'a>>,
+        work: &mut Work,
     ) -> Result<Vec<Finding<'a>>, CheckError<'a>> {
         if !self.needs_syntax() {
             return Ok(findings);
@@ -268,6 +269,7 @@ impl<'a> Rules<'a> {
         };
         let mut candidates = Vec::new();
         for owner in owners {
+            work.visited_items += usize::from(owner.kind() == NodeKind::Item);
             remaining = remaining
                 .checked_sub(1)
                 .ok_or_else(|| CheckError::Work(owner.range()))?;
@@ -313,6 +315,7 @@ impl<'a> Rules<'a> {
                         origin: rule.origin.clone(),
                         range: attr.node.range(),
                     })?;
+                    work.predicates += 1;
                     if pattern.without_reason && *reason.get_or_insert_with(|| attr.has_reason(source)) {
                         continue;
                     }
