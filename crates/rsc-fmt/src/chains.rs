@@ -16,13 +16,13 @@ pub(super) struct Shape<'s> {
     links: usize,
     assignment_width: Option<usize>,
     final_call: Option<SyntaxNode<'s>>,
-    macro_argument: Option<MacroArgument>,
+    last_method: Option<LastMethod>,
 }
 
-struct MacroArgument {
+struct LastMethod {
     width: usize,
     through_open: usize,
-    method: usize,
+    macro_width: usize,
 }
 
 impl<'s> Shape<'s> {
@@ -206,7 +206,7 @@ impl<'s> Shape<'s> {
         } else {
             None
         };
-        let macro_argument = call.and_then(|(_, open)| {
+        let last_method = call.and_then(|(_, open)| {
             let arg = argument?;
             if links < 2 || arg.kind() != NodeKind::Expression || !arg.text().ends_with(b"}") {
                 return None;
@@ -220,10 +220,11 @@ impl<'s> Shape<'s> {
             }
             let name = flat_width(arg, arg.range().start, group.range().start, None)?.0;
             let (through_open, before_method) = flat_width(node, last_dot?, open, last_dot)?;
-            Some(MacroArgument {
-                width: name + 1 + group.range().len(),
+            let macro_width = name + 1 + group.range().len();
+            Some(LastMethod {
+                width: through_open - before_method + macro_width + 1,
                 through_open,
-                method: through_open - before_method,
+                macro_width,
             })
         });
         Some(Self {
@@ -244,7 +245,7 @@ impl<'s> Shape<'s> {
             receiver: if array_break { 1 } else { receiver },
             links,
             assignment_width,
-            macro_argument,
+            last_method,
             final_call: call
                 .filter(|(method, _)| {
                     links == 1
@@ -283,10 +284,10 @@ impl<'s> Shape<'s> {
     }
 
     pub(super) fn split_at(&self, column: usize, indent: usize, suffix: usize) -> bool {
-        if let Some(arg) = &self.macro_argument
-            && indent + arg.method + arg.width + 1 + suffix > 100
+        if let Some(method) = &self.last_method
+            && indent + method.width + suffix > 100
         {
-            return column + arg.through_open > 100 || arg.through_open > 60;
+            return column + method.through_open > 100 || method.through_open > 60;
         }
         self.wraps(column)
             || self.receiver > 4
@@ -372,9 +373,9 @@ impl<'s> Shape<'s> {
             return true;
         }
         let receiver_indent = if at_start { column } else { indent };
-        self.macro_argument
+        self.last_method
             .as_ref()
-            .is_some_and(|arg| receiver_indent + arg.width + 1 > 100)
+            .is_some_and(|method| receiver_indent + method.macro_width + 1 > 100)
             || (self.root.kind() == NodeKind::Literal
                 || self.root.kind() == NodeKind::Path && self.root.single_token().is_some())
                 && receiver_indent + self.root.range().len() + suffix > 100
