@@ -84,7 +84,7 @@ enum Role<'s> {
     ClosePipe(SyntaxNode<'s>),
     EmptyCall(Option<SyntaxNode<'s>>),
     ListOpen(ListKind, bool),
-    CallOpen(ListKind, bool, SyntaxNode<'s>),
+    CallOpen(ListKind, bool, SyntaxNode<'s>, u8),
     ElementComma(Children<'s>),
     CallClose,
     TupleClose,
@@ -1797,6 +1797,8 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
     let mut short_elements = true;
     let mut sole_call = false;
     let mut field = false;
+    let mut wide_receiver = false;
+    let mut receiver_call = 0;
     let mut closure = None;
     for child in node.children() {
         if let Element::Node(value) = child
@@ -1834,7 +1836,16 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
             );
             nested_call |= matches!(kind, ListKind::Tuple { .. }) && binary::has_wide_record(value);
             if value.kind() == NodeKind::Postfix && (value.text().len() > 30 || value.text().contains(&b'\n')) {
-                nested_chain |= chains::Shape::read(value).is_some_and(|shape| shape.wraps(0));
+                if let Some(shape) = chains::Shape::read(value) {
+                    let split = shape.receiver_wraps();
+                    if arguments == 1 && shape.receiver > 60 && !split {
+                        wide_receiver = true;
+                        if kind.call() && shape.receiver_call() {
+                            receiver_call = u8::try_from(shape.receiver.min(101)).expect("bounded receiver width");
+                        }
+                    }
+                    nested_chain |= split || shape.wraps(0);
+                }
                 nested_call |= chains::multiline_call(value);
             } else if value.kind() == NodeKind::Expression
                 && value.text().len() > 30
@@ -1855,6 +1866,10 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
         }
     }
     let short_callee = kind.call() && arguments == 1 && closure.is_none() && chains::short_callee(node);
+    if !short_callee || field || line_comment {
+        receiver_call = 0;
+    }
+    let short_callee = short_callee && !wide_receiver;
     let kind = if matches!(kind, ListKind::Array { .. }) {
         ListKind::Array { packed: short_elements }
     } else if matches!(kind, ListKind::Tuple { .. }) {
@@ -1888,7 +1903,7 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
                     && node.range().end - start > 20
                     && (chains::wide_arguments(node, start) || chains::long_argument_list(node)));
     if kind.call() && arguments != 0 {
-        Role::CallOpen(kind, vertical, node)
+        Role::CallOpen(kind, vertical, node, receiver_call)
     } else {
         Role::ListOpen(kind, vertical)
     }
@@ -1954,7 +1969,14 @@ impl List {
     }
 
     /// Compare the emitted width with the width available after punctuation and indentation.
-    fn close(&self, lines: &mut Lines<'_>, next: Option<&Part<'_>>, parents: &[List], offsets: &[usize]) {
+    fn close(
+        &self,
+        lines: &mut Lines<'_>,
+        next: Option<&Part<'_>>,
+        parents: &[List],
+        offsets: &[usize],
+        receiver_comma: bool,
+    ) {
         let end = lines.bytes.len();
         if self.kind == ListKind::Repeat {
             lines.write(b"]");
@@ -1993,7 +2015,8 @@ impl List {
                 matches!(p.text, b";" | b"?")
                     || parent.is_some_and(|outer| {
                         outer.vertical()
-                            && (p.text == b"," || p.text == [outer.kind.closer()] && outer.trailing_comma())
+                            && (p.text == b","
+                                || (p.text == [outer.kind.closer()] || receiver_comma) && outer.trailing_comma())
                     })
             })),
         };
@@ -2200,11 +2223,23 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.column()
             };
             let indent = (lines.depth + 1) * 4;
-            let suffix = usize::from(source[chain.span.end..].trim_ascii_start().starts_with(b";"));
+            let following = source[chain.span.end..].trim_ascii_start().first().copied();
+            let argument_comma = lines.at_start()
+                && lists.last().is_some_and(|list| {
+                    list.vertical()
+                        && list.trailing_comma()
+                        && following.is_some_and(|b| b == b',' || b == list.kind.closer())
+                });
+            let suffix = usize::from(following == Some(b';'));
             if let Some(statement) = statements.current.as_mut() {
                 let direct = statement.scope.node.range().start == chain.span.start;
-                let receiver_indent = if lines.at_start() { lines.column() } else { indent };
-                statement.retain |= chain.retain_statement(lines.column(), receiver_indent, suffix, direct);
+                statement.retain |= chain.retain_statement(
+                    lines.column(),
+                    indent,
+                    suffix + usize::from(argument_comma),
+                    direct,
+                    lines.at_start(),
+                );
             }
             let assignment = previous.as_ref().is_some_and(|p| {
                 matches!(p.role, Role::ValueAfter(value, _) if value.range() == chain.span)
@@ -2216,7 +2251,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.depth += 1;
                 column = indent;
             }
-            let split_links = chain.split_at(column, (lines.depth + 1) * 4, suffix);
+            let split_links = chain.split_at(column + usize::from(argument_comma), (lines.depth + 1) * 4, suffix);
             if split_links || assignment || chain.follow_receiver {
                 let indent = if !split_links {
                     ChainIndent::Inline
@@ -2595,12 +2630,25 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     }
                 }
             }
-            Role::ListOpen(kind, vertical) | Role::CallOpen(kind, vertical, _) => {
+            Role::ListOpen(kind, vertical) | Role::CallOpen(kind, vertical, _, _) => {
+                let mut kind = kind;
                 let column = lines.column();
                 let mut vertical = vertical;
                 let mut argument_width = 60;
                 let mut omit_comma = matches!(kind, ListKind::Parameters { variadic: true, .. });
-                if let Role::CallOpen(_, _, call) = part.role {
+                if let Role::CallOpen(_, _, call, receiver_call) = part.role {
+                    // A receiver that breaks inside its own call can share a short callee's line.
+                    if receiver_call != 0 {
+                        let reserve = closing_punctuation(&source[call.range().end..], false, &lists).0;
+                        let jump = lines.bytes[lines.start..].trim_ascii_start().starts_with(b"return ");
+                        if column + 2 + usize::from(receiver_call) + usize::from(reserve) + usize::from(jump) > 100 {
+                            vertical = false;
+                            kind = ListKind::SingleArgument {
+                                nested_call: true,
+                                combine_chain: true,
+                            };
+                        }
+                    }
                     let method = chains::method_call(call);
                     if method {
                         statements.method(call.range().end, &lines);
@@ -2623,7 +2671,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                 .as_ref()
                                 .is_some_and(|s| s.scope.node.range().start == call.range().start);
                         let reserve = closing_punctuation(suffix, false, &lists).0;
-                        let room = 100usize.saturating_sub(column + 2 + usize::from(reserve));
+                        let mut room = 100usize.saturating_sub(column + 2 + usize::from(reserve));
+                        // A separate argument must also fit at its indentation with a trailing comma.
+                        if room + (lines.depth + 1) * 4 >= 100 && !combine_chain && chains::short_callee(call) {
+                            room = room.min(100usize.saturating_sub((lines.depth + 1) * 4 + 1));
+                        }
                         let prefix_room = lists
                             .last()
                             .and_then(|outer| outer.nested_room(lines.bytes.len() + 1, lines.start))
@@ -2794,7 +2846,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 let list = lists.pop().ok_or_else(|| part.range.clone())?;
                 let split_return = list.split_return && next.as_ref().is_some_and(|p| p.text == b"-");
                 let kind = list.kind;
-                list.close(&mut lines, next.as_ref(), &lists, &commas);
+                let receiver_comma = chains
+                    .last()
+                    .is_some_and(|chain| next.as_ref().is_some_and(|p| p.range.start == chain.first_dot));
+                list.close(&mut lines, next.as_ref(), &lists, &commas, receiver_comma);
                 commas.truncate(list.first_comma);
                 if matches!(kind, ListKind::Parameters { result: Some(w), .. } if lines.depth * 4 + 3 + usize::from(w) <= 100)
                     && lines.bytes[lines.start..].trim_ascii_start() == b")"
@@ -3663,7 +3718,7 @@ fn write_part(
         | Role::ClosureComma(_)
         | Role::ClosePipe(_)
         | Role::ListOpen(_, _)
-        | Role::CallOpen(_, _, _)
+        | Role::CallOpen(_, _, _, _)
         | Role::Comment(_)
         | Role::ElementComma(_)
         | Role::CallClose

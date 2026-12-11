@@ -145,3 +145,33 @@ fn texture_binding() {
     texture_2d(TextureSampleType::Float { filterable: true })
         .count(NonZero::<u32>::new(MAX_TEXTURE_COUNT as u32).unwrap());
 }
+fn receivers() {
+    Err(
+        "the operation requires a valid token with permission to read the user account".to_string(),
+    );
+    Err(
+        "the operation requires a valid token with permission to read the user account."
+            .to_string(),
+    );
+    Err(
+        "the operation requires a valid token with permission to read the user account"
+            .as_bytes()
+            .to_vec(),
+    );
+    if limit {
+        if exceeded {
+            return Err(
+                ConcurrencyLimitError::new("too many connections for the current account").into(),
+            );
+            return Err(ConcurrencyLimitError::new(
+                "too many connections for the current account.",
+            )
+            .into());
+            return Err(PoolConcurrencyLimitError::new(
+                usize::try_from(self.stack_limit).unwrap(),
+                "fibers",
+            )
+            .into());
+        }
+    }
+}

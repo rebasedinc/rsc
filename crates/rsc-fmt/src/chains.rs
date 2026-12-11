@@ -252,6 +252,20 @@ impl<'s> Shape<'s> {
         })
     }
 
+    /// A short outer call can share the first line of a receiver that breaks inside its own arguments.
+    pub(super) fn receiver_wraps(&self) -> bool {
+        self.receiver > 60 && (multiline_call(self.root) || crate::layout::block_argument(self.root))
+    }
+
+    pub(super) fn receiver_call(&self) -> bool {
+        self.root.kind() == NodeKind::Postfix && self.root.text().ends_with(b")")
+            || self.root.kind() == NodeKind::Expression
+                && self
+                    .root
+                    .children()
+                    .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::TokenTree))
+    }
+
     pub(super) fn wraps(&self, column: usize) -> bool {
         let width = self
             .closure
@@ -316,7 +330,14 @@ impl<'s> Shape<'s> {
             && rows.next().is_some()
     }
 
-    pub(super) fn retain_statement(&self, column: usize, indent: usize, suffix: usize, direct: bool) -> bool {
+    pub(super) fn retain_statement(
+        &self,
+        column: usize,
+        indent: usize,
+        suffix: usize,
+        direct: bool,
+        at_start: bool,
+    ) -> bool {
         if direct
             && self.receiver <= 4
             && self.root.kind() == NodeKind::Path
@@ -331,15 +352,27 @@ impl<'s> Shape<'s> {
         {
             return true;
         }
-        self.wraps(column)
-            && (self
-                .macro_argument
-                .as_ref()
-                .is_some_and(|arg| indent + arg.width + 1 > 100)
-                || self.root.kind() == NodeKind::Literal
-                    && indent + self.root.range().len() + suffix > 100
-                    && self.root.text().is_ascii()
-                    && !self.root.text().contains(&b'\n'))
+        if !self.wraps(column) {
+            return false;
+        }
+        // An argument that consists of one token still needs its comma after the receiver call breaks.
+        if self.root.kind() == NodeKind::Postfix
+            && indent + self.root.range().len() > 100
+            && let Some(arg) = sole_argument(self.root)
+            && arg.single_token().is_some_and(is_word)
+            && operand_width(arg).is_some_and(|width| indent + width + 1 > 100)
+        {
+            return true;
+        }
+        let receiver_indent = if at_start { column } else { indent };
+        self.macro_argument
+            .as_ref()
+            .is_some_and(|arg| receiver_indent + arg.width + 1 > 100)
+            || (self.root.kind() == NodeKind::Literal
+                || self.root.kind() == NodeKind::Path && self.root.single_token().is_some())
+                && receiver_indent + self.root.range().len() + suffix > 100
+                && self.root.text().is_ascii()
+                && !self.root.text().contains(&b'\n')
     }
 }
 
@@ -990,7 +1023,11 @@ pub(super) fn move_argument(call: SyntaxNode<'_>, room: usize, indent: usize, pr
         return (!short || fits) && crate::binary::operator(arg).is_some_and(crate::binary::breakable);
     }
     if method_call(arg) {
-        return fits && inline_chain(arg, width, 100 - indent - 1, false);
+        return if fits {
+            inline_chain(arg, width, 100 - indent - 1, false)
+        } else {
+            Shape::read(arg).is_some_and(|shape| shape.receiver > 60 && shape.wraps(indent + 1))
+        };
     }
     let mut children = arg.children();
     let Some(Element::Node(callee)) = children.next() else {
