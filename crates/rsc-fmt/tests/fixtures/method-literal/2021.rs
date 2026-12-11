@@ -19,3 +19,10 @@ fn controls() {
     };
     let tail = 77;
 }
+fn render() {
+    let before = 0;
+    match  input{Some(key)=>{let value=key;consume(value);}_=>warn!(
+            "The selected shader compiler cannot use this combination of integer definitions and module parameters.",
+        ),}
+    let after = 1;
+}

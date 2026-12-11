@@ -1939,6 +1939,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         options.style_edition,
                     )?;
                 }
+                if kept_macro
+                    && bodies.last() == Some(&Body::Match)
+                    && let Some((_, retain)) = statements.current.as_mut()
+                {
+                    // The legacy arm layout must also fit the retained macro on a continuation line.
+                    let mut rows = part.text.split(|&b| b == b'\n');
+                    let first = rows.next().expect("macro delimiter");
+                    *retain |= first.trim_ascii_end().len() > 1 || rows.any(|row| row.is_ascii() && row.len() > 100);
+                }
                 if item && next.as_ref().is_none_or(|p| p.text != b";") {
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                 }
