@@ -97,7 +97,7 @@ The pinned compiler verifies these examples. A related upstream issue covers tra
 
 In upstream issue 2973, pinned rustfmt changes the indentation inside a multiline string literal in a macro argument.
 Under both styles, `stringify!` returns 30 bytes for the source and 37 bytes for the pinned output.
-The native formatter indents the braced macro items and preserves the literal. Every other output byte matches the pinned fixture. [Upstream fixture](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-2973.rs)
+Both styles use the target that preserves the original literal. Every other output byte matches the pinned fixture. [Upstream fixture](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-2973.rs) · [Accepted target](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2973.rs)
 
 ## Stable output when the reference changes twice
 
