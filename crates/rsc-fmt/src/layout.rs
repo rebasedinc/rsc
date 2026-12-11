@@ -191,6 +191,24 @@ impl<'s> Frame<'s> {
         }
     }
 
+    /// Consume the script header only when the parser found a complete frontmatter fence.
+    fn script_header(&mut self) -> Option<Range<usize>> {
+        let mut children = self.children.clone();
+        let mut start = 0;
+        while let Some(Element::Token(kind, range)) = children.next() {
+            match kind {
+                Kind::Bom => start = range.end,
+                Kind::Whitespace | Kind::Shebang => {}
+                Kind::Frontmatter => {
+                    self.children = children;
+                    return Some(start..range.end);
+                }
+                _ => break,
+            }
+        }
+        None
+    }
+
     fn following_node(&mut self, next: &mut Option<Element<'s>>) -> Option<SyntaxNode<'s>> {
         *next = self
             .children
@@ -1298,6 +1316,20 @@ impl<'s> Lines<'s> {
         }
     }
 
+    fn script_header(&mut self, source: &[u8], header: Range<usize>) {
+        let tail = &source[header.end..];
+        self.raw(&source[header]);
+        self.line();
+        // Keep blank lines before the Rust body. Discard trailing whitespace in a script with no body.
+        let body = tail.trim_ascii_start();
+        if !body.is_empty() {
+            for _ in tail[..tail.len() - body.len()].iter().filter(|&&b| b == b'\n').skip(1) {
+                self.bytes.push(b'\n');
+            }
+            self.start = self.bytes.len();
+        }
+    }
+
     fn at_start(&self) -> bool {
         self.start == self.bytes.len()
     }
@@ -2234,6 +2266,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut previous: Option<Part<'_>> = None;
     let mut scope: Option<SourceScope<'_>> = None;
     let mut statements = Statements::default();
+    if let Some(header) = parts.stack.last_mut().and_then(Frame::script_header) {
+        lines.script_header(source, header);
+    }
     let mut current = parts.read()?;
     let mut kept_macro = false;
     while let Some(mut part) = current {

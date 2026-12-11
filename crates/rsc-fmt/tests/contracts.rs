@@ -241,6 +241,28 @@ fn return_receiver_reserves_the_inserted_semicolon() {
     }
 }
 
+/// A script keeps its frontmatter and blank lines. Rejecting the header prevents edits to the Rust body.
+#[test]
+fn script_frontmatter_preserves_the_manifest() {
+    let source =
+        b"#!/usr/bin/env cargo\n\n\n---cargo\n[dependencies]\nregex = \"1\"\n---\n\n\n   fn main () {let a=5;}";
+    let expected =
+        b"#!/usr/bin/env cargo\n\n\n---cargo\n[dependencies]\nregex = \"1\"\n---\n\n\nfn main() {\n    let a = 5;\n}\n";
+    for edition in EDITIONS {
+        let tree = parse(source, edition);
+        let formatted = parse(expected, edition);
+        assert!(
+            matches!(formatted.diagnostics(), [d] if d.reason == rsc_syntax::ParseError::RequiresFeature("frontmatter"))
+        );
+        assert_eq!(tree.diagnostics(), formatted.diagnostics());
+        for style_edition in STYLES {
+            let options = Options { style_edition };
+            assert_eq!(format(&tree, options).unwrap().as_ref(), expected);
+            assert!(matches!(format(&formatted, options), Ok(Cow::Borrowed(b)) if b == expected));
+        }
+    }
+}
+
 /// A statement or field keeps its trailing comment. The final field needs its comma before the comment.
 #[test]
 fn comments_stay_with_their_code() {
