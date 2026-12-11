@@ -1987,6 +1987,16 @@ impl ListStart {
             nested_call,
         } = &mut self.kind
         else {
+            // A nested method shares its last line with the closing punctuation of its callers.
+            if method
+                && !self.vertical
+                && matches!(self.kind, ListKind::Arguments { packed: false })
+                && lists.last().is_some_and(|list| !list.vertical() && matches!(list.kind, ListKind::SingleArgument { .. }))
+            {
+                let reserve = closing_punctuation(&source[end..], false, lists).0;
+                let used = lines.column() + 2 + usize::from(reserve);
+                self.argument_width = u8::try_from(100usize.saturating_sub(used).min(60)).expect("default call width");
+            }
             return;
         };
         if self.vertical && receiver_call == 0 {
@@ -2195,7 +2205,7 @@ impl List {
             } else {
                 (self.kind.call() || matches!(self.kind, ListKind::Array { .. } | ListKind::Tuple { .. }))
                     && !commas.is_empty()
-                    && size > 60
+                    && size > usize::from(self.argument_width)
             };
         let vertical = start >= lines.start && end > start && full;
         if vertical {

@@ -279,7 +279,7 @@ impl<'s> Shape<'s> {
                         && end != span.end
                         && closure_body.is_none()
                         && !vertical_call
-                        && !tall_arguments(*method)
+                        && (argument.is_some() || !tall_arguments(*method))
                 })
                 .map(|_| node),
             span,
@@ -1085,8 +1085,16 @@ pub(super) fn move_argument(
         return (!short || fits) && crate::binary::operator(arg).is_some_and(crate::binary::breakable);
     }
     if method_call(arg) {
+        // A method inside a sequence of single arguments can supply all the required breaks.
+        let mut last = arg;
+        while let Some(inner) = sole_argument(last).filter(|n| n.kind() == NodeKind::Postfix && method_call(*n)) {
+            last = inner;
+        }
+        if tall_arguments(last) {
+            return false;
+        }
         if fits && prefix_room >= room {
-            return !tall_arguments(arg) && inline_chain(arg, width, 100 - indent - 1, true);
+            return inline_chain(arg, width, 100 - indent - 1, true);
         }
         let Some(shape) = Shape::read(arg) else {
             return false;
@@ -1096,7 +1104,7 @@ pub(super) fn move_argument(
         }
         // The receiver can stay behind when the method fits the continuation with the parent's closing punctuation.
         let budget = (column + prefix_room.min(room) + shape.receiver).saturating_sub(indent);
-        return !short && width <= budget && !tall_arguments(arg) && inline_chain(arg, width, budget, true);
+        return !short && width <= budget && inline_chain(arg, width, budget, true);
     }
     let mut children = arg.children();
     let Some(Element::Node(callee)) = children.next() else {

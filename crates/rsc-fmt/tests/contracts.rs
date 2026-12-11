@@ -396,6 +396,16 @@ fn nested_method_uses_the_available_argument_line() {
     }
 }
 
+/// Three long arguments can break inside a nested method. Moving the outer argument hides that break.
+#[test]
+fn nested_method_wraps_its_own_arguments() {
+    let source = b"fn draw(){sink.push_command(encoder.prepare(renderer.render_frame(current_view, previous_view, frame_descriptor)));}\n";
+    let expected = b"fn draw() {\n    sink.push_command(encoder.prepare(renderer.render_frame(\n        current_view,\n        previous_view,\n        frame_descriptor,\n    )));\n}\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+}
+
 /// A final method can keep its receiver when the arguments need separate lines.
 /// Checking only the full chain width splits every method, even when that adds lines.
 #[test]
