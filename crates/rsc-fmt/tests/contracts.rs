@@ -427,6 +427,29 @@ fn macro_arguments_wrap_with_their_caller() {
     }
 }
 
+/// The first row of a multiline macro counts toward the chain width. Stopping at the method hides the overflow.
+#[test]
+fn final_method_counts_the_macro_opening_line() {
+    let source = br##"fn write(){context.temp_dir.child("pyproject.toml").write_str(indoc! {r#"
+    [features]
+    enabled = true
+    "#});}
+"##;
+    let expected = br##"fn write() {
+    context
+        .temp_dir
+        .child("pyproject.toml")
+        .write_str(indoc! {r#"
+    [features]
+    enabled = true
+    "#});
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// A braced macro moves with its module. Line breaks inside its literal keep their original whitespace.
 #[test]
 fn braced_macro_items_keep_their_literal_spelling() {

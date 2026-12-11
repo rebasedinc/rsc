@@ -1271,7 +1271,12 @@ fn measure_flat(
             if let Some(group) = groups.next_if(|g| g.range().start == range.start && g.range().end <= end) {
                 let raw = group.text();
                 if raw.contains(&b'\n') {
-                    return last_dot.filter(|&dot| range.start < dot).map(|_| (101, prefix));
+                    if range.start < last_dot? {
+                        return Some((101, prefix));
+                    }
+                    // The final method shares its line with the space after ! and the first row of the macro.
+                    let (_, first) = crate::macro_args::braced_rows(group).next()?;
+                    return first.is_ascii().then_some((width + 1 + first.len(), prefix));
                 }
                 if !raw.is_ascii() {
                     return None;
