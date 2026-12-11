@@ -23,7 +23,7 @@ The formatter uses the source storage while the emitted bytes match. Import sort
 `FormatError::Syntax` carries the first rejecting diagnostic and its original byte range.
 `FormatError::Unqualified` identifies a layout that still needs implementation. Either error discards the whole candidate.
 
-`#[rustfmt::skip]` protects its item. The formatter reads the directive from its parsed attribute path.
+`#[rustfmt::skip]` protects the item, statement, or field that carries it. The formatter reads the directive from its parsed attribute path.
 It treats the word `skip` in a documentation comment as text.
 The formatter spaces attribute paths and literal values. Nested metadata lists can break across lines.
 Custom attribute arguments keep their punctuation, including a trailing comma. [Attribute examples](../../crates/rsc-fmt/tests/fixtures/attribute-layout)
@@ -114,6 +114,10 @@ Rustfmt changes one return expression twice in the PNM decoder in `image` 0.25.1
 Its first pass adds a semicolon. Its second pass wraps the call. Its third pass keeps the same bytes.
 The stable second output is the approved target. The native layout includes the terminating punctuation when it measures the call.
 The compiler accepts the reduced source and both reference outputs. [Reduced regression](../../crates/rsc-fmt/tests/fixtures/return-width) · [Original decoder](https://github.com/image-rs/image/blob/76e57184f22772dad1138e96954e57945406b15e/src/codecs/pnm/decoder.rs)
+
+A caller can define `vec!` with separate rules for lists with and without a trailing comma.
+Rustfmt adds a comma to the upstream array example. This selects a different rule.
+The native formatter keeps the list on one line when it fits and a line break would change observable spacing. [Array example](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/configs/indent_style/block_array.rs)
 
 Run `cargo xtask compare-fmt --manifest FILE` to compare project files under both styles.
 Each manifest line contains the Rust language edition, a tab, and a file path.

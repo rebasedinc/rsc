@@ -510,6 +510,20 @@ fn calls_and_bindings_share_the_line_budget() {
     formatter_check::input(source);
 }
 
+/// A call at the width limit must retain its original spelling. A longer argument can move to its own line.
+/// A skipped statement must keep its bytes while neighboring statements take their final layout.
+#[test]
+fn statement_layout_preserves_calls_at_the_width_limit() {
+    let source = include_bytes!("fixtures/statement-layout/source.rs");
+    let expected = include_bytes!("fixtures/statement-layout/default.rs");
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
+    }
+    formatter_check::input(source);
+}
+
 /// Match patterns, guards, iterators, and closure headers each need enough space for their first line.
 /// Moving a header must also move its body to the correct indentation.
 #[test]

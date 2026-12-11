@@ -15,3 +15,6 @@ The test loads the fixtures as data. [Apache-2.0 license](LICENSE-APACHE) · [MI
 Both profiles of issue 2973 use one target that preserves the original macro input.
 The pinned formatter adds seven spaces inside one literal. Rust exposes those spaces through `stringify!`.
 The target restores that literal and keeps every other reference byte. [Pinned target](expected/issue-2973.rs) · [Preserved target](preserved/issue-2973.rs)
+
+Both profiles of the block array example use the source as the expected output.
+The pinned formatter adds a trailing comma. A caller-defined `vec!` macro can select a different rule when it sees that comma. [Source](source/configs/indent_style/block_array.rs) · [Pinned target](expected/configs/indent_style/block_array.rs)

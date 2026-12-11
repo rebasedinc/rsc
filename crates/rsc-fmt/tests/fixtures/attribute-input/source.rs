@@ -42,3 +42,10 @@ const _: [();10] = [(); concat!(alpha,beta).len()];
 #[derive(observe::SeeDerive)]
 #[derive(Clone)]
 struct Sequence;
+
+mod array_rule {
+    macro_rules! vec {
+        ($($value:literal),+) => { [$($value),+] };
+    }
+    const _: [&str; 7] = vec!["ipsum","dolor","sit","amet","consectetur","adipiscing","elit"];
+}

@@ -200,6 +200,43 @@ pub(super) fn field(node: SyntaxNode<'_>) -> Option<u8> {
     }
 }
 
+fn fields(node: SyntaxNode<'_>) -> impl Iterator<Item = SyntaxNode<'_>> {
+    node.children().filter_map(|c| match c {
+        Element::Node(n) if n.kind() == NodeKind::Field => Some(n),
+        _ => None,
+    })
+}
+
+fn attributed(node: SyntaxNode<'_>) -> bool {
+    node.children()
+        .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Attribute))
+}
+
+pub(super) fn variant_width(variant: SyntaxNode<'_>) -> Option<usize> {
+    fields(variant).try_fold(0, |width, f| {
+        if attributed(f) {
+            return None;
+        }
+        Some(width + 2 * usize::from(width != 0) + usize::from(field(f)?))
+    })
+}
+
+/// A mix of single-line and multiline variants expands all named field lists.
+pub(super) fn compact_variants(item: SyntaxNode<'_>) -> bool {
+    let mut first = None;
+    fields(item).all(|v| {
+        let multiline = attributed(v)
+            || variant_width(v).is_none_or(|width| {
+                if v.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), _))) {
+                    width > 35
+                } else {
+                    width > 60 && (fields(v).nth(1).is_some() || flat(v, v.range().start).is_none_or(|w| w > 95))
+                }
+            });
+        *first.get_or_insert(multiline) == multiline
+    })
+}
+
 pub(super) fn breaks_tuple(node: SyntaxNode<'_>) -> bool {
     node.descendants().any(|n| {
         n.kind() == NodeKind::Type

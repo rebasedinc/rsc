@@ -41,6 +41,7 @@ pub(super) struct Shape {
     pub(super) width: usize,
     pub(super) count: usize,
     pub(super) short_values: bool,
+    pub(super) separated: bool,
 }
 
 impl Shape {
@@ -48,8 +49,10 @@ impl Shape {
         let mut width = 2;
         let mut count = 0;
         let mut short_values = true;
+        let mut separated = false;
         arguments(node, |arg| {
             width += usize::from(arg.separated) + arg.text.len() + usize::from(arg.comma);
+            separated |= arg.separated;
             short_values &= arg.simple && arg.text.len() <= 10;
             count += 1;
         })?;
@@ -57,6 +60,7 @@ impl Shape {
             width,
             count,
             short_values,
+            separated,
         })
     }
 }
@@ -82,13 +86,13 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
     let mut first = None;
     let mut previous_comma = None;
     let mut end = 0;
-    let mut need_name = true;
+    let mut need_operand = true;
     let mut simple = true;
     while let Some(child) = children.next() {
         match child {
             Element::Token(Kind::Punct(p), range) if p == close || p == b',' => {
                 if let Some(begin) = first.take() {
-                    if need_name {
+                    if need_operand {
                         return None;
                     }
                     let value = &text[begin - start..end - start];
@@ -108,25 +112,56 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                     return Some(());
                 }
                 previous_comma = Some(range.end);
-                need_name = true;
+                need_operand = true;
                 simple = true;
             }
-            Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_), r) if need_name => {
+            Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_), r) if need_operand => {
                 first.get_or_insert(r.start);
                 end = r.end;
-                need_name = false;
+                need_operand = false;
             }
-            Element::Token(Kind::Punct(b'.'), _) if !need_name => need_name = true,
-            Element::Node(group) if !need_name && group.text().starts_with(b"(") && group.text().is_ascii() => {
-                end = group.range().end;
+            Element::Token(Kind::Punct(b'.'), _) if !need_operand => need_operand = true,
+            Element::Token(Kind::Punct(b'-' | b'!' | b'&' | b'*'), r) if need_operand => {
+                first.get_or_insert(r.start);
+            }
+            Element::Token(Kind::Punct(b'+' | b'-' | b'*' | b'/' | b'%'), _) if !need_operand => {
+                need_operand = true;
                 simple = false;
             }
-            Element::Token(Kind::Punct(b':'), r) if !need_name => {
+            Element::Token(Kind::Punct(p @ (b'&' | b'|' | b'=' | b'!')), r) if !need_operand => {
+                let second = if matches!(p, b'!' | b'=') { b'=' } else { p };
+                let adjacent = r.end;
+                if !matches!(children.next(), Some(Element::Token(Kind::Punct(b), r)) if b == second && r.start == adjacent)
+                {
+                    return None;
+                }
+                need_operand = true;
+                simple = false;
+            }
+            Element::Node(group)
+                if !need_operand && matches!(group.text().first(), Some(b'(' | b'[')) && group.text().is_ascii() =>
+            {
+                end = group.range().end;
+                simple &= group.text().starts_with(b"[") && {
+                    let mut index = group
+                        .children()
+                        .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)))
+                        .skip(1);
+                    matches!(
+                        index.next(),
+                        Some(Element::Token(
+                            Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_),
+                            _
+                        ))
+                    ) && matches!(index.next(), Some(Element::Token(Kind::Punct(b']'), _)))
+                };
+            }
+            Element::Token(Kind::Punct(b':'), r) if !need_operand => {
                 if !matches!(children.next(), Some(Element::Token(Kind::Punct(b':'), s)) if r.end == s.start) {
                     return None;
                 }
                 simple = false;
-                need_name = true;
+                need_operand = true;
             }
             _ => return None,
         }
