@@ -450,6 +450,48 @@ fn final_method_counts_the_macro_opening_line() {
     }
 }
 
+/// A braced macro argument moves with its method. Copying the entire group leaves the closing brace behind.
+#[test]
+fn macro_argument_follows_the_method_indent() {
+    let source = br##"fn write(){context.temp_dir.child("pyproject.toml").write_str(indoc! {
+        r#"example"#
+    }).unwrap();}
+"##;
+    let expected = br##"fn write() {
+    context
+        .temp_dir
+        .child("pyproject.toml")
+        .write_str(indoc! {
+            r#"example"#
+        })
+        .unwrap();
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A method keeps its original statement when the macro cannot fit. Moving only the opening row splits the literal layout.
+#[test]
+fn method_keeps_an_overwide_macro_argument() {
+    let source = br##"fn test(){build().add(x! {
+            r#"head
+            123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890"#,
+        });}
+"##;
+    let expected = br##"fn test() {
+    build().add(x! {
+            r#"head
+            123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890"#,
+        });
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// A braced macro moves with its module. Line breaks inside its literal keep their original whitespace.
 #[test]
 fn braced_macro_items_keep_their_literal_spelling() {

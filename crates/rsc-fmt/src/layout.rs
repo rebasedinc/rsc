@@ -1399,15 +1399,16 @@ impl<'s> Lines<'s> {
         }
     }
 
-    fn braced_macro(&mut self, node: SyntaxNode<'_>) {
+    /// Return whether the continuation rows fit at the new indentation.
+    fn braced_macro(&mut self, node: SyntaxNode<'_>) -> bool {
         let text = node.text();
         if text[1..text.len() - 1].trim_ascii().is_empty() {
             self.write(b"{}");
-            return;
+            return true;
         }
         if !text.contains(&b'\n') {
             self.write(text);
-            return;
+            return true;
         }
         let common = macro_args::braced_rows(node)
             .skip(1)
@@ -1415,17 +1416,22 @@ impl<'s> Lines<'s> {
             .min();
         let Some(common) = common else {
             self.write(text);
-            return;
+            return true;
         };
+        let mut fits = true;
         let mut rows = macro_args::braced_rows(node);
         self.write(rows.next().expect("opening brace").1);
         for (indent, row) in rows {
             self.raw(b"\n");
+            // Measure the block shift even for rows whose literal spelling prevents a change.
+            let width = indent.unwrap_or(0) + row.len();
+            fits &= self.depth * 4 + width.saturating_sub(common) <= 100 || !row.is_ascii();
             if let Some(indent) = indent {
                 self.bytes.spaces(self.depth * 4 + indent - common);
             }
             self.raw(row);
         }
+        fits
     }
 
     /// Align a block comment's stars or preserve the relative indentation of its prose.
@@ -2999,8 +3005,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if matches!(layout, macro_args::Layout::Verbatim) {
                     lines.write(part.text);
                     kept_macro = true;
-                } else if item && part.text.starts_with(b"{") {
-                    lines.braced_macro(node);
+                } else if part.text.starts_with(b"{") {
+                    if !lines.braced_macro(node)
+                        && !item
+                        && statements.method.is_some()
+                        && let Some(statement) = statements.current.as_mut()
+                    {
+                        statement.retain = true;
+                    }
+                    kept_macro = !item;
                 } else {
                     kept_macro = write_macro_group(
                         &mut lines,
