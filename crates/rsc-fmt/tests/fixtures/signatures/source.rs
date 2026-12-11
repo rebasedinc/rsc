@@ -7,3 +7,4 @@ fn borrow<'a>(lines:&'a [u8],take:&'a (u16,u16),raw:&'a mut [u8])->&'a [u8]{line
 impl<'a> IntoIterator for &'a DynamicArray{type Item=&'a dyn PartialReflect;}
 fn handle<AlphaConfiguration:FirstTrait,BetaConfiguration:SecondTrait,GammaConfiguration:ThirdTrait>(a:AlphaConfiguration,b:BetaConfiguration,c:GammaConfiguration){}
 impl<AlphaConfiguration:FirstTrait,BetaConfiguration:SecondTrait,GammaConfiguration:ThirdTrait> Marker for Target<AlphaConfiguration,BetaConfiguration,GammaConfiguration>{}
+unsafe impl<'w,'s,F:QueryFilter,I:Iterator<Item=Entity>> EntitySetIterator for QuerySortedIter<'w,'s,Entity,F,I>{}

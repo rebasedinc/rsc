@@ -47,3 +47,7 @@ impl<AlphaConfiguration: FirstTrait, BetaConfiguration: SecondTrait, GammaConfig
     Marker for Target<AlphaConfiguration, BetaConfiguration, GammaConfiguration>
 {
 }
+unsafe impl<'w, 's, F: QueryFilter, I: Iterator<Item = Entity>> EntitySetIterator
+    for QuerySortedIter<'w, 's, Entity, F, I>
+{
+}

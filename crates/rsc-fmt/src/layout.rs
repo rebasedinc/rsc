@@ -456,6 +456,13 @@ impl<'s> Parts<'s> {
                             });
                             Role::Word
                         }
+                        Kind::Punct(b'!') if frame.body == Body::Impl => {
+                            let trait_width = frame
+                                .following_node(&mut self.next_child)
+                                .and_then(|n| type_width::flat(n, n.range().start));
+                            self.impl_type = Some(1 + trait_width.unwrap_or(0));
+                            Role::Punct(b'!')
+                        }
                         Kind::Keyword if frame.body == Body::Impl && &self.source[range.clone()] == b"for" => {
                             let mut suffix = 2;
                             let mut width = 0;
@@ -857,7 +864,7 @@ fn item_layout<'s>(
             Element::Token(Kind::Whitespace, _) => {}
             Element::Token(Kind::Ident | Kind::Keyword, range) => {
                 let word = &source[range.clone()];
-                if head.is_none() {
+                if head.is_none() || word == b"impl" {
                     if import && word == b"use" {
                         return (Body::Block, Some(Role::Import(node)));
                     }
@@ -1521,7 +1528,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             }
         }
         if let Some(width) = impl_type
-            && !previous.as_ref().is_some_and(|p| matches!(p.role, Role::ImplFor(_)))
+            && !previous
+                .as_ref()
+                .is_some_and(|p| p.text == b"!" || matches!(p.role, Role::ImplFor(_)))
         {
             if lines.bytes.len() - lines.start + 1 + usize::from(width) > 100 {
                 lines.line();
