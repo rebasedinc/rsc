@@ -1,5 +1,6 @@
 //! Identify formatting directives from attribute paths and argument groups.
 
+use alloc::vec::Vec;
 use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -101,4 +102,192 @@ fn spelling<'s>(element: Element<'s>, source: &'s [u8]) -> &'s [u8] {
         Element::Token(_, span) => &source[span],
         Element::Node(node) => node.text(),
     }
+}
+
+/// Format paths, literal values, and parenthesized metadata. Other attribute inputs keep their original bytes.
+pub(super) fn write_meta(node: SyntaxNode<'_>, column: usize, mut write: impl FnMut(&[u8])) -> bool {
+    let raw = node.text();
+    let prefix = if raw.starts_with(b"#[") {
+        2
+    } else if raw.starts_with(b"#![") {
+        3
+    } else {
+        return false;
+    };
+    if !raw.iter().any(|b| matches!(b, b'(' | b'=' | b' ' | b'\t' | b'\n')) {
+        return false;
+    }
+    let mut width = prefix;
+    if metadata(node, prefix, |text, space, _| width += text.len() + usize::from(space)).is_none() {
+        return false;
+    }
+    let derive = node
+        .children()
+        .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Path && n.text() == b"derive"));
+    // Rustfmt packs a long derive list on its own lines.
+    if derive && column + width + 3 > 100 {
+        return false;
+    }
+    let mut groups = Vec::new();
+    if !derive && (column + width > 100 || width - prefix > 70) {
+        let mut current: Option<usize> = None;
+        let mut offset = prefix;
+        let mut after_comma = false;
+        metadata(node, prefix, |text, space, _| {
+            if let Some(i) = current {
+                let group: &mut MetaGroup = &mut groups[i];
+                group.multiple |= after_comma && text != b")";
+                group.has_child |= text == b"(";
+            }
+            if text == b"(" {
+                groups.push(MetaGroup {
+                    parent: current,
+                    width: offset + 1,
+                    multiple: false,
+                    has_child: false,
+                    vertical: false,
+                });
+                current = Some(groups.len() - 1);
+            } else if text == b")"
+                && let Some(i) = current
+            {
+                let group = &mut groups[i];
+                group.width = offset - group.width;
+                group.vertical = group.multiple && (group.vertical || group.width > 70);
+                current = group.parent;
+                if group.vertical
+                    && let Some(p) = current
+                {
+                    groups[p].vertical = true;
+                }
+            }
+            after_comma = text == b",";
+            offset += text.len() + usize::from(space);
+        })
+        .expect("the metadata passed validation");
+        if groups.is_empty() && column + width > 100 {
+            return false;
+        }
+    }
+
+    write(&raw[..prefix]);
+    let mut current: Option<usize> = None;
+    let mut next = 0;
+    let mut col = column + prefix;
+    let mut indent = 0;
+    let mut newline = false;
+    metadata(node, prefix, |text, space, depth| {
+        let closing = text == b")" && current.is_some_and(|i| groups[i].vertical);
+        if closing {
+            indent -= 1;
+        }
+        if newline || closing {
+            write(b"\n");
+            for _ in 0..indent {
+                write(b"    ");
+            }
+            col = column + indent * 4;
+        } else if space {
+            write(b" ");
+            col += 1;
+        }
+        write(text);
+        col += text.len();
+        newline = false;
+        if text == b"(" && !groups.is_empty() {
+            let group = &mut groups[next];
+            group.vertical |= (group.multiple || !group.has_child) && col + group.width + depth + 2 > 100;
+            newline = group.vertical;
+            indent += usize::from(newline);
+            current = Some(next);
+            next += 1;
+        } else if text == b")"
+            && let Some(i) = current
+        {
+            current = groups[i].parent;
+        } else if text == b"," {
+            newline = current.is_some_and(|i| groups[i].vertical);
+        }
+    })
+    .expect("the same attribute passed metadata validation");
+    true
+}
+
+struct MetaGroup {
+    parent: Option<usize>,
+    width: usize,
+    multiple: bool,
+    has_child: bool,
+    vertical: bool,
+}
+
+/// Each token comes from the parsed attribute. Accept the complete metadata grammar subset before emitting any text.
+fn metadata(node: SyntaxNode<'_>, prefix: usize, mut visit: impl FnMut(&[u8], bool, usize)) -> Option<()> {
+    let start = node.range().start;
+    let raw = node.text();
+    let mut tokens = node
+        .tokens()
+        .filter(|(k, r)| r.start >= start + prefix && *k != Kind::Whitespace);
+    let mut previous = &b"["[..];
+    let mut name = false;
+    let mut value = false;
+    let mut depth = 0usize;
+    while let Some((kind, r)) = tokens.next() {
+        let mut text = &raw[r.start - start..r.end - start];
+        let atom = name || value || previous == b")";
+        match kind {
+            Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_)
+                if matches!(previous, b"[" | b"(" | b"," | b"::" | b"=") =>
+            {
+                value = matches!(kind, Kind::Literal(_)) || previous == b"=";
+                if previous == b"=" && !matches!(kind, Kind::Literal(_)) && !matches!(text, b"true" | b"false") {
+                    return None;
+                }
+                name = !value;
+            }
+            Kind::Punct(b':') if name => {
+                let (Kind::Punct(b':'), next) = tokens.next()? else {
+                    return None;
+                };
+                if r.end != next.start {
+                    return None;
+                }
+                text = b"::";
+                name = false;
+                value = false;
+            }
+            Kind::Punct(b'(' | b'=') if name => {
+                name = false;
+                value = false;
+            }
+            Kind::Punct(b',') if depth != 0 && atom => {
+                name = false;
+                value = false;
+            }
+            Kind::Punct(b')') if depth != 0 && (atom || matches!(previous, b"(" | b",")) => {
+                name = false;
+                value = false;
+            }
+            Kind::Punct(b']') if depth == 0 && atom => {
+                visit(text, false, depth);
+                return (r.end == node.range().end).then_some(());
+            }
+            _ => return None,
+        }
+        if !text.is_ascii() || text.contains(&b'\n') {
+            return None;
+        }
+        visit(
+            text,
+            text == b"=" || previous == b"=" || previous == b"," && text != b")",
+            depth,
+        );
+        if text == b"(" {
+            depth += 1;
+        } else if text == b")" {
+            depth -= 1;
+        }
+        previous = text;
+    }
+    None
 }

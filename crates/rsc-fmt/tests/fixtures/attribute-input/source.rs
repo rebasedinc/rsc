@@ -28,3 +28,5 @@ macro_rules! check_doc {
 *
 */
 struct Documented;
+#[observe::options(first,second,)]
+fn with_trailing_comma() {}

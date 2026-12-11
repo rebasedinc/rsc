@@ -18,6 +18,7 @@ enum Body {
     Block,
     Fields,
     Match,
+    MacroDefinition,
     Record,
     Function,
     FunctionBlock,
@@ -62,7 +63,7 @@ enum Role<'s> {
     Range,
     Generic,
     Brace(Body),
-    Attribute,
+    Attribute(SyntaxNode<'s>),
     Macro(SyntaxNode<'s>, bool, macro_args::Layout),
     ProtectedItem,
     Import(SyntaxNode<'s>),
@@ -188,7 +189,7 @@ impl<'s> Parts<'s> {
                             {
                                 return Err(node.range());
                             }
-                            Some(Role::Attribute)
+                            Some(Role::Attribute(node))
                         }
                         NodeKind::Attribute => return Err(node.range()),
                         NodeKind::Block if frame.body == Body::Function => {
@@ -297,6 +298,15 @@ impl<'s> Parts<'s> {
                     }
                 }
                 Some(Element::Token(kind, range)) => {
+                    if frame.body == Body::MacroDefinition && &self.source[range.clone()] == b"macro_rules" {
+                        let range = range.start..frame.node.range().end;
+                        self.stack.pop();
+                        return Ok(Some(Part {
+                            text: &self.source[range.clone()],
+                            range,
+                            role: Role::ProtectedItem,
+                        }));
+                    }
                     if kind == Kind::Punct(b'.') && (parent == NodeKind::Pattern || frame.body == Body::Record) {
                         let bytes = &self.source[range.start..frame.node.range().end];
                         if bytes.starts_with(b"..") {
@@ -586,13 +596,17 @@ fn item_layout<'s>(
             }
             Element::Token(Kind::Whitespace, _) => {}
             Element::Token(Kind::Ident | Kind::Keyword, range) => {
-                let word = &source[range];
+                let word = &source[range.clone()];
                 if head.is_none() {
                     if import && word == b"use" {
                         return (Body::Block, Some(Role::Import(node)));
                     }
                     if word == b"macro_rules" {
-                        return (Body::Block, Some(Role::ProtectedItem));
+                        return if range.start == node.range().start {
+                            (Body::Block, Some(Role::ProtectedItem))
+                        } else {
+                            (Body::MacroDefinition, None)
+                        };
                     }
                     head = Some(word);
                 }
@@ -1664,7 +1678,7 @@ fn write_comment(
 fn needs_body_comma(body: Option<Body>, previous: Option<&Part<'_>>) -> bool {
     matches!(body, Some(Body::Fields | Body::Match))
         && previous.is_some_and(|p| {
-            !matches!(p.role, Role::Comment(_) | Role::Attribute)
+            !matches!(p.role, Role::Comment(_) | Role::Attribute(_))
                 && !matches!(p.text, b"," | b"{")
                 && (body != Some(Body::Match) || p.text != b"}")
         })
@@ -1700,7 +1714,7 @@ fn write_part(
             lines.write(part.text);
             lines.end_line(part.has_trailing_comment(next, source));
         }
-        Role::Attribute => {
+        Role::Attribute(node) => {
             if !part.text.starts_with(b"#[")
                 && !part.text.starts_with(b"#![")
                 && !part.text.starts_with(b"//")
@@ -1708,7 +1722,14 @@ fn write_part(
             {
                 return Err(part.range.clone());
             }
-            lines.write(part.text);
+            let column = if lines.at_start() {
+                lines.depth * 4
+            } else {
+                lines.bytes.len() - lines.start
+            };
+            if !crate::attributes::write_meta(node, column, |text| lines.write(text)) {
+                lines.write(part.text);
+            }
             lines.end_line(part.has_trailing_comment(next, source));
         }
         Role::RepeatSeparator(_) | Role::Binary(_) | Role::ValueEquals(_, _) => return Err(part.range.clone()),

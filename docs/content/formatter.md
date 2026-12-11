@@ -25,6 +25,8 @@ The formatter uses the source storage while the emitted bytes match. Import sort
 
 `#[rustfmt::skip]` protects its item. The formatter reads the directive from its parsed attribute path.
 It treats the word `skip` in a documentation comment as text.
+The formatter spaces attribute paths and literal values. Nested metadata lists can break across lines.
+Custom attribute arguments keep their punctuation, including a trailing comma. [Attribute examples](../../crates/rsc-fmt/tests/fixtures/attribute-layout)
 
 Long types can break inside their argument lists. A method chain can break before a method or inside its final call.
 The tests cover one-element tuples, borrowed arguments, and closures under both default styles. [Type examples](../../crates/rsc-fmt/tests/fixtures/type-width) · [Method examples](../../crates/rsc-fmt/tests/fixtures/closure-chains)

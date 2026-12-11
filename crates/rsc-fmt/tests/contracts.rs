@@ -397,3 +397,14 @@ fn block_comments_keep_their_text_and_relative_indentation() {
         check(source, target, Edition::E2021, style);
     }
 }
+
+/// Metadata lists share the available columns. A custom attribute can use punctuation outside the metadata grammar.
+#[test]
+fn attribute_lists_keep_their_tokens() {
+    let source = include_bytes!("fixtures/attribute-layout/source.rs");
+    let expected = include_bytes!("fixtures/attribute-layout/default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+    formatter_check::input(source);
+}

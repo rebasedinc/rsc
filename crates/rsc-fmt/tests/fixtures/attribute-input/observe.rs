@@ -44,3 +44,12 @@ pub fn read_doc(input: TokenStream) -> TokenStream {
     }
     "compile_error!(\"expected a documentation attribute\");".parse().expect("fixed diagnostic")
 }
+
+#[proc_macro_attribute]
+pub fn options(args: TokenStream, item: TokenStream) -> TokenStream {
+    if args.into_iter().map(|token| token.to_string()).eq(["first", ",", "second", ","]) {
+        item
+    } else {
+        "compile_error!(\"attribute arguments changed\");".parse().expect("fixed diagnostic")
+    }
+}
