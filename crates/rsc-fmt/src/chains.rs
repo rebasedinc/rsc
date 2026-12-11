@@ -303,8 +303,22 @@ pub(super) fn operand_width(node: SyntaxNode<'_>) -> Option<usize> {
 /// Move an assignment value only when its full layout fits the continuation line.
 pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize, suffix: usize) -> bool {
     let room = 100usize.saturating_sub(column + suffix);
-    if value.range().len() <= room / 3
-        || multiline_tuple(value)
+    if value.range().len() <= room / 3 {
+        return false;
+    }
+    if value.kind() == NodeKind::Postfix
+        && matches!(value.children().next(), Some(Element::Node(n)) if n.kind() == NodeKind::Path)
+        && let Some(closure) = sole_argument(value).filter(|&n| is_closure(n))
+        && let Some(block) = closure.children().find_map(|c| match c {
+            Element::Node(n) if n.kind() == NodeKind::Block => Some(n),
+            _ => None,
+        })
+        && let Some((head, _)) = flat_width(value, value.range().start, block.range().start, None)
+    {
+        // Reserve both braces and the closing parenthesis when measuring the closure header.
+        return head + 3 > room && indent + head + 3 + suffix <= 100;
+    }
+    if multiline_tuple(value)
         || !operand_width(value).is_some_and(|width| width > room && indent + width + suffix <= 100)
     {
         return false;
@@ -456,6 +470,13 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
                 Kind::Punct(b'&' | b'*' | b'-') if !word => 1,
                 Kind::Punct(b'=') => 3,
                 Kind::Punct(b'+' | b'-' | b'*' | b'/') if word => 3,
+                Kind::Punct(b':')
+                    if parameters
+                        && previous != b":"
+                        && !tokens.peek().is_some_and(|(k, _)| *k == Kind::Punct(b':')) =>
+                {
+                    2
+                }
                 Kind::Punct(b'(' | b')' | b'[' | b']' | b'<' | b'>' | b'.' | b'?' | b':' | b'!') => 1,
                 _ => return None,
             };

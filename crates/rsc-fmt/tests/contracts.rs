@@ -430,3 +430,34 @@ fn calls_fit_tuple_and_closure_arguments() {
     }
     formatter_check::input(source);
 }
+
+/// Match patterns, guards, iterators, and closure headers each need enough space for their first line.
+/// Moving a header must also move its body to the correct indentation.
+#[test]
+fn control_layout_fits_each_header() {
+    let source = include_bytes!("fixtures/control-layout/source.rs");
+    let expected = include_bytes!("fixtures/control-layout/default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+    formatter_check::input(source);
+}
+
+/// A multiline tuple type splits its field list. The style controls the indentation of long impl parameters.
+#[test]
+fn signatures_keep_tuple_fields_and_impl_indentation() {
+    let source = include_bytes!("fixtures/signatures/source.rs");
+    for (style, expected) in [
+        (
+            StyleEdition::E2021,
+            include_bytes!("fixtures/signatures/2021.rs").as_slice(),
+        ),
+        (
+            StyleEdition::E2024,
+            include_bytes!("fixtures/signatures/2024.rs").as_slice(),
+        ),
+    ] {
+        check(source, expected, Edition::E2021, style);
+    }
+    formatter_check::input(source);
+}

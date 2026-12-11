@@ -1,0 +1,9 @@
+pub struct Benchmark<'w>(World,QueryState<(&'w Velocity<0>,&'w mut Position<0>,&'w Velocity<1>,&'w mut Position<1>,&'w Velocity<2>,&'w mut Position<2>,&'w Velocity<3>,&'w mut Position<3>)>);
+enum Header<'a>{Bytes(&'a [u8]),Triple(AlphaConversionResult,BetaConversionResult,GammaConversionResult),Tiny(usize)}
+pub struct Pair(pub usize,pub bool);
+type Types=(FirstNamespacedIdentifier,SecondNamespacedIdentifier,ThirdNamespacedIdentifier);
+type Single=(u32,);
+fn borrow<'a>(lines:&'a [u8],take:&'a (u16,u16),raw:&'a mut [u8])->&'a [u8]{lines}
+impl<'a> IntoIterator for &'a DynamicArray{type Item=&'a dyn PartialReflect;}
+fn handle<AlphaConfiguration:FirstTrait,BetaConfiguration:SecondTrait,GammaConfiguration:ThirdTrait>(a:AlphaConfiguration,b:BetaConfiguration,c:GammaConfiguration){}
+impl<AlphaConfiguration:FirstTrait,BetaConfiguration:SecondTrait,GammaConfiguration:ThirdTrait> Marker for Target<AlphaConfiguration,BetaConfiguration,GammaConfiguration>{}

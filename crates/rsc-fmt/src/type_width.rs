@@ -8,6 +8,7 @@ pub(super) struct Group {
     pub(super) width: u8,
     pub(super) inner_prefix: Option<u8>,
     pub(super) singleton: bool,
+    pub(super) multiline: bool,
 }
 
 impl Group {
@@ -29,13 +30,43 @@ impl Group {
             && node
                 .children()
                 .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)));
+        let width = flat(node, start).unwrap_or(0).saturating_add(u8::from(singleton));
         Self {
             close,
-            width: flat(node, start).unwrap_or(0).saturating_add(u8::from(singleton)),
+            width,
+            multiline: close == b')' && node.kind() == NodeKind::Type && last.is_some() && width > 62,
             inner_prefix,
             singleton,
         }
     }
+}
+
+/// Return the flat width of a parameter or tuple field. A multiline type also splits the enclosing list.
+pub(super) fn field(node: SyntaxNode<'_>) -> Option<u8> {
+    let mut attributes = node.children().filter_map(|c| match c {
+        Element::Node(n) if n.kind() == NodeKind::Attribute => Some(n),
+        _ => None,
+    });
+    if let Some(attr) = attributes.next()
+        && (!attr.text().starts_with(b"#[") || attributes.next().is_some())
+    {
+        return Some(101);
+    }
+    let width = flat(node, node.range().start)?;
+    if width > 60 && breaks_tuple(node) {
+        Some(101)
+    } else {
+        Some(width)
+    }
+}
+
+pub(super) fn breaks_tuple(node: SyntaxNode<'_>) -> bool {
+    node.descendants().any(|n| {
+        n.kind() == NodeKind::Type
+            && n.text().starts_with(b"(")
+            && n.range().len() >= 20
+            && Group::read(n, n.range().start, b')').multiline
+    })
 }
 
 /// A width above 100 has the same layout decision as 101. Each step consumes a physical token.
@@ -94,7 +125,10 @@ fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Option<u8> {
                     0
                 }
                 Kind::Punct(b',' | b';' | b':') => 2,
-                Kind::Punct(b'[' | b'(' | b'&' | b'*') => 1 + usize::from(matches!(previous, b"mut" | b"const")),
+                Kind::Punct(b'[' | b'(' | b'&' | b'*') => {
+                    1 + usize::from(matches!(previous, b"mut" | b"const" | b"for") || previous.starts_with(b"'"))
+                }
+                Kind::Punct(b'#') => 1,
                 Kind::Punct(b'<' | b'>' | b']' | b')' | b'!') => 1,
                 _ => return None,
             };
