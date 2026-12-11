@@ -282,6 +282,18 @@ fn macro_arguments_wrap_with_their_caller() {
     }
 }
 
+/// A braced macro moves with its module. Line breaks inside its literal keep their original whitespace.
+#[test]
+fn braced_macro_items_keep_their_literal_spelling() {
+    let source =
+        b"mod m{\n  report! {\n    key,\n    r\"first\n  inside  \nend\",\n    nested(aa+-bb),\n  }\n  empty! {  }\n}";
+    let expected = b"mod m {\n    report! {\n      key,\n      r\"first\n  inside  \nend\",\n      nested(aa+-bb),\n    }\n    empty! {}\n}\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+    formatter_check::input(source);
+}
+
 /// A long type can move after an alias or break at its own generic, tuple, or function arguments.
 #[test]
 fn type_width_uses_the_enclosing_declaration() {

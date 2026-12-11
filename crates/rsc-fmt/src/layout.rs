@@ -1031,6 +1031,35 @@ impl<'s> Lines<'s> {
         }
     }
 
+    fn braced_macro(&mut self, node: SyntaxNode<'_>) {
+        let text = node.text();
+        if text[1..text.len() - 1].trim_ascii().is_empty() {
+            self.write(b"{}");
+            return;
+        }
+        if !text.contains(&b'\n') {
+            self.write(text);
+            return;
+        }
+        let common = macro_args::braced_rows(node)
+            .skip(1)
+            .filter_map(|(indent, _)| indent)
+            .min();
+        let Some(common) = common else {
+            self.write(text);
+            return;
+        };
+        let mut rows = macro_args::braced_rows(node);
+        self.write(rows.next().expect("opening brace").1);
+        for (indent, row) in rows {
+            self.raw(b"\n");
+            if let Some(indent) = indent {
+                self.bytes.spaces(self.depth * 4 + indent - common);
+            }
+            self.raw(row);
+        }
+    }
+
     /// Align a block comment's stars or preserve the relative indentation of its prose.
     fn block_comment(&mut self, text: &str, column: usize, inline: bool, edition: Edition, style: crate::StyleEdition) {
         let modern = style == crate::StyleEdition::E2024;
@@ -1898,14 +1927,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if part.text.starts_with(b"{") {
                     lines.space();
                 }
-                kept_macro = write_macro_group(
-                    &mut lines,
-                    node,
-                    &lists,
-                    &source[part.range.end..],
-                    layout,
-                    options.style_edition,
-                )?;
+                if item && part.text.starts_with(b"{") {
+                    lines.braced_macro(node);
+                } else {
+                    kept_macro = write_macro_group(
+                        &mut lines,
+                        node,
+                        &lists,
+                        &source[part.range.end..],
+                        layout,
+                        options.style_edition,
+                    )?;
+                }
                 if item && next.as_ref().is_none_or(|p| p.text != b";") {
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                 }

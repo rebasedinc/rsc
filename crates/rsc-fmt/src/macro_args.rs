@@ -1,6 +1,41 @@
 //! Read comma-separated macro arguments whose boundary whitespace can change without affecting their tokens.
 
-use rsc_syntax::{Element, Kind, SyntaxNode};
+use rsc_syntax::{Doc, Element, Kind, SyntaxNode};
+
+/// Return each row of a braced macro and its indentation. Lines inside a literal or doc comment keep their prefix.
+pub(super) fn braced_rows(node: SyntaxNode<'_>) -> impl Iterator<Item = (Option<usize>, &[u8])> {
+    let mut start = node.range().start;
+    let mut protected = node
+        .tokens()
+        .filter(|(k, _)| {
+            matches!(
+                k,
+                Kind::Literal(_)
+                    | Kind::LineComment(Doc::Inner | Doc::Outer)
+                    | Kind::BlockComment(Doc::Inner | Doc::Outer)
+            )
+        })
+        .peekable();
+    node.text().split(|&b| b == b'\n').map(move |row| {
+        let end = start + row.len();
+        while protected.next_if(|(_, r)| r.end <= start).is_some() {}
+        let inside = protected.peek().is_some_and(|(_, r)| r.start < start);
+        let trimmed = row.trim_ascii_end();
+        while protected.next_if(|(_, r)| r.end <= start + trimmed.len()).is_some() {}
+        let keep_end = protected.peek().is_some_and(|(_, r)| r.start < end);
+        let row = if keep_end { row } else { trimmed };
+        start = end + 1;
+        if inside || row.is_empty() {
+            return (None, row);
+        }
+        let body = row.trim_ascii_start();
+        let indent = row[..row.len() - body.len()]
+            .iter()
+            .map(|&b| if b == b'\t' { 4 } else { 1 })
+            .sum();
+        (Some(indent), body)
+    })
+}
 
 pub(super) struct Shape {
     pub(super) width: usize,
