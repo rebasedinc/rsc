@@ -63,3 +63,50 @@ mod e {
         }
     }
 }
+mod a {
+    mod b {
+        mod c {
+            mod d {
+                trait Boundary {
+                    fn result(
+                        &self,
+                        long_parameter: Outer<Outer<AnExistingType>>,
+                        other: AnotherLongParameter,
+                    ) -> wasmtime::component::__internal::Vec<
+                        wasmtime::component::__internal::Vec<u32>,
+                    >;
+                }
+                impl Guest {
+                    fn result(
+                        &self,
+                        long_parameter: Outer<Outer<AnExistingType>>,
+                        other: AnotherLongParameter,
+                    ) -> wasmtime::component::__internal::Vec<
+                        wasmtime::component::__internal::Vec<u32>,
+                    > {
+                        run()
+                    }
+                    fn typed(
+                        &self,
+                    ) -> wasmtime::component::TypedFunc<
+                        (&[u32], &[u32]),
+                        ((
+                            wasmtime::component::__internal::Vec<u32>,
+                            wasmtime::component::__internal::Vec<u32>,
+                        ),),
+                    > {
+                        unsafe {
+                            wasmtime::component::TypedFunc::<
+                                (&[u32], &[u32]),
+                                ((
+                                    wasmtime::component::__internal::Vec<u32>,
+                                    wasmtime::component::__internal::Vec<u32>,
+                                ),),
+                            >::new_unchecked(self.simple_list3)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

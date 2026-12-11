@@ -381,6 +381,7 @@ fn typed_closure_bodies_keep_their_braces() {
     for style in STYLES {
         check(source, expected, Edition::E2021, style);
     }
+    formatter_check::input(source);
 }
 
 /// The outer list can break before its inner calls. A block or a macro argument keeps the following chain aligned.

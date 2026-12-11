@@ -16,17 +16,13 @@ pub(super) struct Group {
 }
 
 impl Group {
-    pub(super) fn read(node: SyntaxNode<'_>, start: usize, close: u8) -> Self {
+    pub(super) fn read(node: SyntaxNode<'_>, start: usize, close: u8, method: bool) -> Self {
         let mut children = node.children().filter_map(|e| match e {
             Element::Node(n) if n.kind() == NodeKind::Type => Some(n),
             _ => None,
         });
         let first = children.next();
         let last = children.last();
-        let inner_prefix = last
-            .or(first)
-            .filter(|n| close == b'>' && (n.text().starts_with(b"(") || n.text().starts_with(b"dyn Fn")))
-            .and_then(|n| flat_until(node, start, n.range().start));
         let singleton = close == b')'
             && node.kind() == NodeKind::Type
             && first.is_some()
@@ -34,11 +30,20 @@ impl Group {
             && node
                 .children()
                 .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)));
-        let width = flat(node, start).unwrap_or(0).saturating_add(u8::from(singleton));
+        let inner_prefix = last
+            .or(first)
+            .filter(|n| {
+                (method || last.is_none() && (close == b'>' || singleton))
+                    && (n.text().starts_with(b"(") || n.text().starts_with(b"dyn Fn"))
+            })
+            .and_then(|n| flat_until(node, start, n.range().start));
+        let width = flat(node, start).unwrap_or(0);
         Self {
             close,
             width,
-            multiline: close == b')' && node.kind() == NodeKind::Type && last.is_some() && width > 62,
+            multiline: last.is_some()
+                && (close == b')' && node.kind() == NodeKind::Type && width > 62
+                    || close == b'>' && !method && width > 60 && breaks_tuple(node)),
             inner_prefix,
             singleton,
             variadic: false,
@@ -138,7 +143,7 @@ pub(super) fn breaks_tuple(node: SyntaxNode<'_>) -> bool {
         n.kind() == NodeKind::Type
             && n.text().starts_with(b"(")
             && n.range().len() >= 20
-            && Group::read(n, n.range().start, b')').multiline
+            && Group::read(n, n.range().start, b')', false).multiline
     })
 }
 
@@ -204,12 +209,16 @@ fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Option<u8> {
         } else {
             width += match kind {
                 Kind::Punct(b'=' | b'+') => 3,
-                Kind::Punct(b',')
-                    if tokens
-                        .peek()
-                        .is_some_and(|(k, _)| matches!(k, Kind::Punct(b'>' | b')' | b']'))) =>
-                {
-                    0
+                Kind::Punct(b',') if let Some((Kind::Punct(close @ (b'>' | b')' | b']')), end)) = tokens.peek() => {
+                    usize::from(
+                        *close == b')'
+                            && node.descendants().take_while(|n| n.range().start <= r.start).any(|n| {
+                                n.range().end == end.end
+                                    && matches!(n.kind(), NodeKind::Type | NodeKind::Pattern)
+                                    && n.text().starts_with(b"(")
+                                    && n.children().filter(|c| matches!(c, Element::Node(_))).take(2).count() == 1
+                            }),
+                    )
                 }
                 Kind::Punct(b',' | b';' | b':') => 2,
                 Kind::Punct(b'[' | b'(' | b'&' | b'*') => {

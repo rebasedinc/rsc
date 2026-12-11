@@ -9,6 +9,7 @@ pub(super) struct Shape {
     pub(super) first_dot: usize,
     pub(super) follow_receiver: bool,
     width: usize,
+    closure: Option<(usize, ClosureHead)>,
     links: usize,
     assignment_width: Option<usize>,
 }
@@ -92,14 +93,21 @@ impl Shape {
                 flat_width(node, dot, dot, None).map_or(5, |(width, _)| width),
             )
         });
+        let mut closure = None;
         if measured.is_some()
             && links > 1
             && width > 60
             && let Some((method, open)) = call
             && end > open
-            && let Some(group) = sole_argument(method).and_then(argument_break)
+            && let Some(argument) = sole_argument(method)
         {
-            width = flat_width(node, dot, group, last_dot)?.0;
+            if is_closure(argument) {
+                if let Some(header) = closure_head(argument).filter(|h| h.block) {
+                    closure = Some((flat_width(node, dot, open, last_dot)?.0, header));
+                }
+            } else if let Some(group) = argument_break(argument) {
+                width = flat_width(node, dot, group, last_dot)?.0;
+            }
         }
         let array_break = head.kind() == NodeKind::Aggregate
             && head.text().starts_with(b"[")
@@ -122,6 +130,7 @@ impl Shape {
             span,
             first_dot: dot,
             follow_receiver: measured.is_none(),
+            closure,
             width: width + if links > 1 { tries } else { 0 },
             receiver: if array_break { 1 } else { receiver },
             links,
@@ -130,7 +139,11 @@ impl Shape {
     }
 
     pub(super) fn wraps(&self, column: usize) -> bool {
-        self.width + column > 100 || self.links > 1 && self.width > 60
+        let width = self
+            .closure
+            .filter(|(open, head)| head.wraps(column + open))
+            .map_or(self.width, |(open, _)| open);
+        width + column > 100 || self.links > 1 && width > 60
     }
 
     pub(super) fn move_after_assignment(&self, column: usize, indent: usize, suffix: usize) -> bool {
@@ -145,6 +158,43 @@ pub(super) fn is_closure(value: SyntaxNode<'_>) -> bool {
         && value
             .children()
             .any(|c| matches!(c, Element::Token(Kind::Punct(b'|'), _)))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ClosureHead {
+    width: u8,
+    block: bool,
+}
+
+impl ClosureHead {
+    pub(super) fn wraps(self, after_open: usize) -> bool {
+        let width = usize::from(self.width);
+        if self.block {
+            width + 1 > 60 || after_open + width + 4 > 100
+        } else {
+            after_open + width + 2 > 100
+        }
+    }
+}
+
+/// Measure a closure through its closing pipe and the space that follows it.
+pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
+    let end = value
+        .children()
+        .filter_map(|child| match child {
+            Element::Token(Kind::Punct(b'|'), r) => Some(r.end),
+            _ => None,
+        })
+        .nth(1)?;
+    let (width, _) = flat_width(value, value.range().start, end, None)?;
+    let block = value.children().any(|c| {
+        matches!(c, Element::Node(n)
+        if n.kind() == NodeKind::Block && n.text().len() > 2 && block_tail(n).is_none())
+    });
+    Some(ClosureHead {
+        width: u8::try_from(width).unwrap_or(u8::MAX),
+        block,
+    })
 }
 
 pub(super) fn method_call(call: SyntaxNode<'_>) -> bool {
@@ -519,7 +569,7 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
                 Kind::Punct(b',') => 0,
                 Kind::Punct(p @ (b'&' | b'|'))
                     if !parameters
-                        && !matches!(previous, b"" | b"(" | b"[" | b"," | b"move")
+                        && !matches!(previous, b"" | b"(" | b"[" | b"," | b"move" | b"async")
                         && tokens
                             .next_if(|(k, r)| *k == Kind::Punct(p) && r.start == range.end)
                             .is_some() =>
@@ -531,9 +581,9 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
                     closed_pipe = true;
                     2
                 }
-                Kind::Punct(b'|') if matches!(previous, b"" | b"(" | b"," | b"move") => {
+                Kind::Punct(b'|') if matches!(previous, b"" | b"(" | b"," | b"move" | b"async") => {
                     parameters = true;
-                    1 + usize::from(previous == b"move")
+                    1 + usize::from(matches!(previous, b"move" | b"async"))
                 }
                 Kind::Punct(b'=' | b'!' | b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^')
                     if tokens

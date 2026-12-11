@@ -43,6 +43,7 @@ enum Previous {
     Other,
     Extern,
     MatchBlock,
+    ClosureParameter,
 }
 
 fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
@@ -57,6 +58,8 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                     && matches!(significant(*node).next(), Some(Element::Token(Kind::Keyword, r)) if &tree.source()[r.clone()] == b"match")
                 {
                     Previous::MatchBlock
+                } else if node.kind() == NodeKind::Expression && inner.kind() == NodeKind::Parameter {
+                    Previous::ClosureParameter
                 } else {
                     Previous::Other
                 };
@@ -117,6 +120,7 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                     let last = match children.peek() {
                         None => node.kind() == NodeKind::Where,
                         Some(Element::Token(Kind::Punct(b')' | b']' | b'>' | b'}'), _)) => true,
+                        Some(Element::Token(Kind::Punct(b'|'), _)) => *prior == Previous::ClosureParameter,
                         _ => false,
                     };
                     if last && !singleton || *prior == Previous::MatchBlock {
