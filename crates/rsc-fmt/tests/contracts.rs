@@ -376,6 +376,17 @@ fn nested_method_uses_the_available_argument_line() {
     }
 }
 
+/// A final method can keep its receiver when the arguments need separate lines.
+/// Checking only the full chain width splits every method, even when that adds lines.
+#[test]
+fn final_method_accounts_for_argument_lines() {
+    let source = include_bytes!("fixtures/chain-width/arguments.rs");
+    let expected = include_bytes!("fixtures/chain-width/arguments-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+}
+
 /// An import group reserves its closing columns. A nested path can end a row of simple names.
 #[test]
 fn grouped_imports_wrap_and_pack_names() {

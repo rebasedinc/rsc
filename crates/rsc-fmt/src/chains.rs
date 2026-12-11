@@ -23,6 +23,7 @@ struct LastMethod {
     width: usize,
     through_open: usize,
     macro_width: usize,
+    tall: bool,
 }
 
 impl<'s> Shape<'s> {
@@ -209,16 +210,15 @@ impl<'s> Shape<'s> {
         } else {
             None
         };
-        let last_method = call.and_then(|(_, open)| {
-            let arg = argument?;
+        let last_method = call.and_then(|(method, open)| {
             if links < 2 || !inspect_argument {
                 return None;
             }
-            // Moving the final method cannot save a line when its argument still needs a separate line.
+            // Moving the final method cannot save a line when its arguments still need separate lines.
             if width > 60
                 && end == span.end
                 && !argument_chain
-                && matches!(arg.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix)
+                && argument.is_none_or(|arg| matches!(arg.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix))
             {
                 let (through_open, before_method) = flat_width(node, last_dot?, open, last_dot)?;
                 let argument_width = width.checked_sub(through_open + 1)?;
@@ -229,8 +229,10 @@ impl<'s> Shape<'s> {
                     width: width - before_method,
                     through_open,
                     macro_width: 0,
+                    tall: argument.is_none() && tall_arguments(method),
                 });
             }
+            let arg = argument?;
             if arg.kind() != NodeKind::Expression || !arg.text().ends_with(b"}") {
                 return None;
             }
@@ -248,6 +250,7 @@ impl<'s> Shape<'s> {
                 width: through_open - before_method + macro_width + 1,
                 through_open,
                 macro_width,
+                tall: false,
             })
         });
         Some(Self {
@@ -308,7 +311,7 @@ impl<'s> Shape<'s> {
 
     pub(super) fn split_at(&self, column: usize, indent: usize, suffix: usize) -> bool {
         if let Some(method) = &self.last_method
-            && indent + method.width + suffix > 100
+            && (indent + method.width + suffix > 100 || method.tall && column + self.width + suffix > 100)
         {
             return column + method.through_open > 100 || method.through_open > 60;
         }
