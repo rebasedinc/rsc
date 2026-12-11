@@ -2,7 +2,7 @@
 
 use alloc::{borrow::Cow, vec::Vec};
 use core::ops::Range;
-use rsc_syntax::{Children, Doc, Edition, Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
+use rsc_syntax::{Children, Doc, Edition, Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
 
 use crate::Options;
 use crate::attributes::{Skip, skip};
@@ -88,6 +88,7 @@ enum Role<'s> {
     ElementComma(Children<'s>),
     CallClose,
     TupleClose,
+    RecordValue(SyntaxNode<'s>),
     RecordComma,
     RecordClose,
     RecordRest,
@@ -659,6 +660,10 @@ impl<'s> Parts<'s> {
                     }
                     let role = match kind {
                         Kind::Bom => continue,
+                        Kind::Punct(b':') if frame.body == Body::Record && parent == NodeKind::Aggregate => frame
+                            .following_node(&mut self.next_child)
+                            .filter(|n| matches!(n.kind(), NodeKind::Path | NodeKind::Literal))
+                            .map_or(Role::Punct(b':'), Role::RecordValue),
                         Kind::Punct(b':') if parent == NodeKind::Where => {
                             Role::WhereColon(type_width::where_bounds(frame.children.clone()))
                         }
@@ -2368,6 +2373,37 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     closure_blocks.push(body.range().end);
                 }
             }
+            Role::RecordValue(value) => {
+                lines.write(b":");
+                let column = lines.column() + 1;
+                if column + value.range().len() + 1 > 100
+                    && lists.last().is_some_and(List::vertical)
+                    && let Some(width) = chains::operand_width(value)
+                    && column + width + 1 > 100
+                {
+                    let receiver = chains.last().is_some_and(|chain| part.range.start < chain.first_dot);
+                    // Raw strings stay beside the field name. Style 2024 also keeps quoted strings there.
+                    let keep_literal = match value.single_token() {
+                        Some(Kind::Literal(Literal::RawStr)) => true,
+                        Some(Kind::Literal(Literal::Str)) => options.style_edition == crate::StyleEdition::E2024,
+                        _ => false,
+                    };
+                    let indent = (lines.depth + 1) * 4;
+                    if !keep_literal && indent + width + usize::from(receiver) <= 100 {
+                        lines.line();
+                        lines.bytes.spaces(indent);
+                    } else {
+                        if (receiver || !keep_literal)
+                            && let Some(statement) = statements.current.as_mut()
+                        {
+                            statement.retain = true;
+                        }
+                        lines.space();
+                    }
+                } else {
+                    lines.space();
+                }
+            }
             Role::WhereColon(bounds) => {
                 lines.write(b":");
                 let column = lines.column() + 1;
@@ -3723,6 +3759,7 @@ fn write_part(
         | Role::ElementComma(_)
         | Role::CallClose
         | Role::TupleClose
+        | Role::RecordValue(_)
         | Role::RecordComma
         | Role::RecordClose
         | Role::RecordRest

@@ -30,6 +30,8 @@ Custom attribute arguments keep their punctuation, including a trailing comma. [
 
 Long types can break inside their argument lists. A method chain can break before a method or inside its final call.
 An outer call can break before its nested arguments. An index stays with its receiver when the next method wraps. [Nested calls](../../crates/rsc-fmt/tests/fixtures/nested-layout) · [Indexed receivers](../../crates/rsc-fmt/tests/fixtures/chain-receivers)
+Nested calls reserve the closing parentheses that share their line. An argument on its own line reserves space for its comma.
+Short array and tuple elements can share a line up to a trailing comment.
 The tests cover one-element tuples, borrowed arguments, and closures under both default styles. [Type examples](../../crates/rsc-fmt/tests/fixtures/type-width) · [Method examples](../../crates/rsc-fmt/tests/fixtures/closure-chains)
 
 A multiline tuple type can split its enclosing field list. A multiline field attribute ends before the field type.
@@ -41,6 +43,8 @@ A const parameter includes its default expression when the formatter measures th
 Boolean expressions and let chains can break at their operators. A long assignment value can move to the next line. [Binding examples](../../crates/rsc-fmt/tests/fixtures/value-layout)
 A tuple pattern and its initializer use separate line widths. A multiline pattern puts its `else` on a new line. [Assignment and call examples](../../crates/rsc-fmt/tests/fixtures/assignment-calls)
 A match guard can move below its pattern. A `for` loop can move its iterator below `in` when the method chain fits there. [Control flow examples](../../crates/rsc-fmt/tests/fixtures/control-layout)
+A record field can break after its colon. Both styles keep raw strings beside the field name.
+Style 2024 also keeps ordinary string literals there.
 When a method call cannot fit a literal, the formatter can retain the enclosing statement. [Examples for both styles](../../crates/rsc-fmt/tests/fixtures/method-literal)
 
 ## Qualification

@@ -376,7 +376,8 @@ fn boolean_groups_break_at_their_operators() {
     }
 }
 
-/// An overwide literal in a method can preserve its statement. Free calls and both style boundaries have separate outputs.
+/// An overwide literal in a method can preserve its statement. Free calls use a different width.
+/// A field path can break after the colon. Treating every literal as a string misplaces byte strings.
 #[test]
 fn a_method_retains_its_statement_when_a_literal_cannot_fit() {
     let source = include_bytes!("fixtures/method-literal/source.rs");
