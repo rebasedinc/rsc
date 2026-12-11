@@ -2106,6 +2106,7 @@ impl List {
         parents: &[List],
         offsets: &[usize],
         receiver_comma: bool,
+        scratch: &mut Vec<u8>,
     ) {
         let end = lines.bytes.len();
         if self.kind == ListKind::Repeat {
@@ -2188,7 +2189,7 @@ impl List {
             };
         let vertical = start >= lines.start && end > start && full;
         if vertical {
-            let fields = lines.bytes.split_off(start);
+            let fields = lines.bytes.take_suffix(start, scratch);
             lines.line();
             lines.depth += 1;
             let ends = commas.iter().map(|n| n - start).chain(core::iter::once(fields.len()));
@@ -2247,6 +2248,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut lines = Lines::new(source);
     let mut bodies = Vec::new();
     let mut lists: Vec<List> = Vec::new();
+    let mut list_scratch = Vec::new();
     let mut commas = Vec::new();
     let mut chains: Vec<BrokenChain> = Vec::new();
     let mut continuations = Vec::new();
@@ -2965,7 +2967,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 let receiver_comma = chains
                     .last()
                     .is_some_and(|chain| next.as_ref().is_some_and(|p| p.range.start == chain.first_dot));
-                list.close(&mut lines, next.as_ref(), &lists, &commas, receiver_comma);
+                list.close(
+                    &mut lines,
+                    next.as_ref(),
+                    &lists,
+                    &commas,
+                    receiver_comma,
+                    &mut list_scratch,
+                );
                 commas.truncate(list.first_comma);
                 if matches!(kind, ListKind::Parameters { result: Some(w), .. } if lines.depth * 4 + 3 + usize::from(w) <= 100)
                     && lines.bytes[lines.start..].trim_ascii_start() == b")"

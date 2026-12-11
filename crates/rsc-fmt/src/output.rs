@@ -58,14 +58,23 @@ impl<'s> Output<'s> {
         }
     }
 
-    pub(super) fn split_off(&mut self, at: usize) -> Cow<'s, [u8]> {
+    /// Borrow a list from the source or reuse the file's one buffer for lists that need new line breaks.
+    pub(super) fn take_suffix<'a>(&mut self, at: usize, scratch: &'a mut Vec<u8>) -> &'a [u8]
+    where
+        's: 'a,
+    {
         match self {
             Self::Source(source, end) => {
                 let suffix = &source[at..*end];
                 *end = at;
-                Cow::Borrowed(suffix)
+                suffix
             }
-            Self::Edited(out) => Cow::Owned(out.split_off(at)),
+            Self::Edited(out) => {
+                scratch.clear();
+                scratch.extend_from_slice(&out[at..]);
+                out.truncate(at);
+                scratch
+            }
         }
     }
 
