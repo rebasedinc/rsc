@@ -740,7 +740,8 @@ fn blank_line(gap: &[u8]) -> bool {
 
 #[derive(Default)]
 struct Statements<'s> {
-    active: Vec<(SourceScope<'s>, bool)>,
+    current: Option<(SourceScope<'s>, bool)>,
+    enclosing: Vec<(SourceScope<'s>, bool)>,
     method: Option<(usize, usize)>,
 }
 
@@ -749,12 +750,15 @@ impl<'s> Statements<'s> {
         if self.method.is_none()
             && let Some(node) = node
         {
-            self.active.push((SourceScope::start(node, lines), false));
+            let statement = (SourceScope::start(node, lines), false);
+            if let Some(previous) = self.current.replace(statement) {
+                self.enclosing.push(previous);
+            }
         }
     }
 
     fn method(&mut self, end: usize, lines: &Lines<'_>) {
-        if !self.active.is_empty() {
+        if self.current.is_some() {
             self.method.get_or_insert((end, lines.start));
         }
     }
@@ -768,7 +772,7 @@ impl<'s> Statements<'s> {
     ) -> Option<Range<usize>> {
         if self.method.is_some_and(|(end, _)| end <= next)
             && let Some((_, start)) = self.method.take()
-            && let Some((_, retain)) = self.active.last_mut()
+            && let Some((_, retain)) = self.current.as_mut()
             && let Some(output) = lines.bytes.get(start..).filter(|out| out.len() > 100)
         {
             *retain |= output.split(|&b| b == b'\n').any(|line| {
@@ -786,8 +790,8 @@ impl<'s> Statements<'s> {
             });
         }
         let mut restored = None;
-        while self.active.last().is_some_and(|(s, _)| s.end <= next) {
-            if let Some((scope, true)) = self.active.pop() {
+        while self.current.as_ref().is_some_and(|(s, _)| s.end <= next) {
+            if let Some((scope, true)) = core::mem::replace(&mut self.current, self.enclosing.pop()) {
                 restored = Some(scope.node.range());
                 scope.replace(lines, None);
             }
