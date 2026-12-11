@@ -20,6 +20,7 @@ assert_eq!(&*bytes, b"fn answer() -> i32 {\n    42\n}\n");
 
 An unchanged result borrows the source bytes. The first four syntax frames use stack storage.
 The formatter uses the source storage while the emitted bytes match. Import sorting and list wrapping can require temporary storage.
+An import group stores each single name directly. Only paths with several segments need a separate name buffer.
 Lists that wrap after an edit share one temporary buffer for the file.
 The formatter preserves a Rust script's frontmatter and formats the Rust code after the closing fence.
 `FormatError::Syntax` carries the first rejecting diagnostic and its original byte range.
@@ -60,15 +61,24 @@ When a method call cannot fit a literal, the formatter can retain the enclosing 
 | Decision | Function |
 | --- | --- |
 | Measure a receiver, its methods and the final argument | [`chains::Shape::measure`](../../crates/rsc-fmt/src/chains.rs) |
+| Measure the final method on its own line | [`chains::LastMethod::measure`](../../crates/rsc-fmt/src/chains.rs) |
 | Decide whether a method break saves a line | [`chains::Shape::split_at`](../../crates/rsc-fmt/src/chains.rs) |
+| Decide whether to move the entire argument or break an inner call | [`chains::move_argument`](../../crates/rsc-fmt/src/chains.rs) |
 | Identify lists that already require separate lines | [`layout::list_open`](../../crates/rsc-fmt/src/layout.rs) |
 | Fit an argument at the actual column with closing punctuation | [`ListStart::fit_call`](../../crates/rsc-fmt/src/layout.rs) |
 | Wrap a list after its final width becomes known | [`List::close`](../../crates/rsc-fmt/src/layout.rs) |
+| Distinguish a macro's indentation from whitespace in a literal | [`macro_args::braced_rows`](../../crates/rsc-fmt/src/macro_args.rs) |
+| Compare absolute and relative imports under each style | [`imports::Path::order`](../../crates/rsc-fmt/src/imports.rs) |
 | Measure a predicate and group its trailing lifetime bounds | [`type_width::where_bounds`](../../crates/rsc-fmt/src/type_width.rs) |
 
 For example, the [nested method test](../../crates/rsc-fmt/tests/fixtures/chain-width/overload.rs) checks nested calls to `with_overload` at different indentation levels.
 A method can fit on a separate line near the left margin. Deeper in the block, its argument needs another line either way.
 The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/overload-default.rs) keeps the method beside its receiver in that case.
+
+The [multiple argument test](../../crates/rsc-fmt/tests/fixtures/chain-width/arguments.rs) checks three final calls.
+The formatter measures the chain through the opening parenthesis. It also measures the method on a separate line.
+Each measurement includes the closing punctuation. A trailing comma moves with the argument.
+The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/arguments-default.rs) shows when a break before the method saves space.
 
 ## Qualification
 
