@@ -1,6 +1,6 @@
 # Native lint rules for TC2
 
-I recommend versioned structural patterns as the first form for workspace rules.
+Workspace rules use versioned structural patterns (owner, 2026-12-11).
 A maintainer or an agent should be able to try a rule on one file and promote the same definition to CI.
 The first private milestone runs rules offline in a checkout with a type error. One `sr` executable supplies the analysis.
 
@@ -25,7 +25,7 @@ A clean result names the checked scope. A stale edit requires a new proposal.
 The first two forms ran in the local comparison. Dylint documents its build and loading requirements. [Dylint library requirements](https://github.com/trailofbits/dylint#library-requirements)
 
 The comparison uses two repository policies. One reports a handwritten `#[allow(...)]`. The other requires a `reason` on `#[expect(...)]`.
-The experiment reads these definitions. Their spelling is still open.
+The private rule reader accepts these definitions. [Workspace rule reference](workspace-lints.md)
 
 ```text
 v1 workspace::handwritten_allow attribute allow => Use an expectation for a scoped exception.
@@ -38,6 +38,7 @@ A comment, string, macro body, and scoped expectation produced no extra finding.
 A harder migration rule would identify calls to a retired API through an import alias.
 It must also accept an unrelated local binding with the same spelling. That rule needs the resolved identity of the callee.
 Add qualified inputs when a real rule requires them. The TC2 evaluator reports a definition error when a rule requests unavailable type information.
+The two repository policies remain workspace rules. The first built-in finding identifies an obsolete native expectation. [Unfulfilled expectations](unfulfilled-expectation.md)
 
 Adoption should start on an existing Cargo checkout. Teams can compare findings under their current policy and move one rule at a time.
 A trial should compare the selected Cargo targets, features, artifacts, and test identities. Formatting must match rustfmt bytes under the project's configuration.
@@ -139,7 +140,7 @@ These measurements belong to the application's qualification workload. Ordinary 
 
 ## Source suppressions
 
-I recommend the inert attribute candidate. Rust already attaches it to an item, and rsc sees its original syntax.
+Native expectations use the inert attribute (owner, 2026-12-11). Rust attaches it to an item, and rsc sees its original syntax.
 Rust skips the payload. The native evaluator must validate the rule identity, scope, and whether the expectation still matches.
 The following names illustrate the two rule namespaces.
 
@@ -160,6 +161,6 @@ pub fn workspace() {}
 
 The matrix covered stock rustc 1.78.0, stable 1.100.1, and nightlies 2026-04-01 and 2026-12-05.
 The stable and pinned nightly Clippy components were available. The 1.78.0 and 2026-04-01 Clippy components were absent.
-The suppression decision remains open. [Rust conditional attributes](https://doc.rust-lang.org/reference/conditional-compilation.html#the-cfg_attr-attribute)
+The older Clippy compatibility checks remain open. [Rust conditional attributes](https://doc.rust-lang.org/reference/conditional-compilation.html#the-cfg_attr-attribute)
 
 The local record and replay commands are in `~/.local/state/subrosa/qualification/toolchain-TC2-linter-20261211/README.md`.

@@ -7,12 +7,12 @@ unmaintained = "all"
 unsound = "all"
 unused-ignored-advisory = "deny"
 
-# The two private workspace crates have no external dependencies.
+# The private workspace crates have no external dependencies.
 [licenses.private]
 ignore = true
 
 [bans]
-allow = [{ crate = "rsc-syntax" }, { crate = "xtask" }]
+allow = [{ crate = "rsc-lint" }, { crate = "rsc-syntax" }, { crate = "xtask" }]
 wildcards = "deny"
 
 [sources]

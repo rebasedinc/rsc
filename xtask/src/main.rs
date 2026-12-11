@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const USAGE: &str = "Usage: cargo xtask fix [Cargo options]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare PATH...\n       cargo xtask compare-parse EDITION PATH... | --manifest FILE\n       cargo xtask fuzz [lexer|parser] --build | --runs COUNT --seed SEED\n       cargo xtask unicode UCD_DIRECTORY";
+const USAGE: &str = "Usage: cargo xtask fix [Cargo options]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare PATH...\n       cargo xtask compare-parse EDITION PATH... | --manifest FILE\n       cargo xtask fuzz [lexer|parser|lint_rules|lint] --build | --runs COUNT --seed SEED\n       cargo xtask unicode UCD_DIRECTORY";
 const TOOLCHAIN: &str = include_str!("../../rust-toolchain.toml");
 const STEP_LIMIT: Duration = Duration::from_secs(600);
 

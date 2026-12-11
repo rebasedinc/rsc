@@ -1,0 +1,2 @@
+#[cfg_attr(any(), expect(workspace::expect_reason, reason = "open"))]
+mod outer;

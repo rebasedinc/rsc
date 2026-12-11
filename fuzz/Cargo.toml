@@ -11,6 +11,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
+rsc-lint = { path = "../crates/rsc-lint" }
 rsc-syntax = { path = "../crates/rsc-syntax" }
 
 [[bin]]
@@ -23,6 +24,20 @@ bench = false
 [[bin]]
 name = "parser"
 path = "fuzz_targets/parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lint_rules"
+path = "../crates/rsc-lint/fuzz/rules.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lint"
+path = "../crates/rsc-lint/fuzz/source.rs"
 test = false
 doc = false
 bench = false

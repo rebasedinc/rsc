@@ -1,0 +1,174 @@
+//! Read direct attribute paths and top-level meta arguments from the shared tree.
+
+use rsc_syntax::{Doc, Element, Kind, Literal, NodeKind, SyntaxNode};
+
+pub(super) fn trivia(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Whitespace
+            | Kind::Bom
+            | Kind::Shebang
+            | Kind::Frontmatter
+            | Kind::LineComment(Doc::None)
+            | Kind::BlockComment(Doc::None)
+    )
+}
+
+#[derive(Clone, Copy)]
+enum Part<'a> {
+    Text(&'a [u8]),
+    Colon(usize),
+    String,
+    Node(SyntaxNode<'a>),
+}
+
+fn parts<'a>(node: SyntaxNode<'a>, source: &'a [u8]) -> impl Iterator<Item = Part<'a>> {
+    node.children().filter_map(move |element| match element {
+        Element::Node(n) => Some(Part::Node(n)),
+        Element::Token(k, _) if trivia(k) => None,
+        Element::Token(k, range) => {
+            let start = range.start;
+            let bytes = &source[range];
+            if matches!(k, Kind::Literal(Literal::Str | Literal::RawStr))
+                && bytes
+                    .iter()
+                    .rposition(|&b| b == b'"')
+                    .is_some_and(|last| bytes[last + 1..].iter().all(|&b| b == b'#'))
+            {
+                Some(Part::String)
+            } else if bytes == b":" {
+                Some(Part::Colon(start))
+            } else if k == Kind::RawIdent {
+                Some(Part::Text(bytes.strip_prefix(b"r#").unwrap_or(bytes)))
+            } else {
+                Some(Part::Text(bytes))
+            }
+        }
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Attribute<'a> {
+    pub name: &'a [u8],
+    pub inner: bool,
+    pub node: SyntaxNode<'a>,
+    args: SyntaxNode<'a>,
+}
+
+impl<'a> Attribute<'a> {
+    pub(super) fn cast(node: SyntaxNode<'a>, source: &'a [u8]) -> Option<Self> {
+        let mut fields = parts(node, source);
+        if !matches!(fields.next(), Some(Part::Text(b"#"))) {
+            return None;
+        }
+        let next = fields.next();
+        let inner = matches!(next, Some(Part::Text(b"!")));
+        let open = if inner { fields.next() } else { next };
+        if !matches!(open, Some(Part::Text(b"["))) {
+            return None;
+        }
+        let (Some(Part::Node(path)), Some(Part::Node(args)), Some(Part::Text(b"]")), None) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return None;
+        };
+        if path.kind() != NodeKind::Path || args.kind() != NodeKind::TokenTree || !args.text().starts_with(b"(") {
+            return None;
+        }
+        let name = path.text();
+        Some(Self {
+            name: name.strip_prefix(b"r#").unwrap_or(name),
+            inner,
+            node,
+            args,
+        })
+    }
+
+    pub(super) fn has_reason(self, source: &'a [u8]) -> bool {
+        let mut field = 0;
+        for part in parts(self.args, source) {
+            match part {
+                Part::Text(b"(") => {}
+                Part::Text(b"," | b")") => {
+                    if field == 3 {
+                        return true;
+                    }
+                    field = 0;
+                }
+                other => {
+                    field = match (field, other) {
+                        (0, Part::Text(b"reason")) => 1,
+                        (1, Part::Text(b"=")) => 2,
+                        (2, Part::String) => 3,
+                        _ => 4,
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Recognize only a native expectation in the approved inert wrapper.
+    /// A native expectation with invalid arguments is a policy error.
+    pub(super) fn expectation(self, source: &'a [u8]) -> Result<Option<(&'a str, &'a str)>, ()> {
+        if self.name != b"cfg_attr" {
+            return Ok(None);
+        }
+        let mut outer = parts(self.args, source);
+        let [
+            Some(Part::Text(b"(")),
+            Some(Part::Text(b"any")),
+            Some(Part::Node(any)),
+            Some(Part::Text(b",")),
+            Some(Part::Text(b"expect")),
+            Some(Part::Node(expect)),
+        ] = std::array::from_fn(|_| outer.next())
+        else {
+            return Ok(None);
+        };
+        let mut empty = parts(any, source);
+        if !matches!(
+            (empty.next(), empty.next(), empty.next()),
+            (Some(Part::Text(b"(")), Some(Part::Text(b")")), None)
+        ) {
+            return Ok(None);
+        }
+        let mut arguments = parts(expect, source);
+        let (Some(Part::Text(b"(")), Some(Part::Text(prefix @ (b"sr" | b"workspace")))) =
+            (arguments.next(), arguments.next())
+        else {
+            return Ok(None);
+        };
+        let [
+            Some(Part::Colon(first)),
+            Some(Part::Colon(second)),
+            Some(Part::Text(name)),
+            Some(Part::Text(b",")),
+            Some(Part::Text(b"reason")),
+            Some(Part::Text(b"=")),
+            Some(Part::String),
+        ] = std::array::from_fn(|_| arguments.next())
+        else {
+            return Err(());
+        };
+        if second - first != 1 {
+            return Err(());
+        }
+        let end = |it: &mut dyn Iterator<Item = Part<'a>>| {
+            let close = match it.next() {
+                Some(Part::Text(b",")) => it.next(),
+                other => other,
+            };
+            matches!((close, it.next()), (Some(Part::Text(b")")), None))
+        };
+        if !end(&mut arguments) || !end(&mut outer) {
+            return Err(());
+        }
+        let name = str::from_utf8(name).map_err(|_| ())?;
+        if !crate::definition::identifier(name) {
+            return Err(());
+        }
+        let namespace = if prefix == b"sr" { "sr" } else { "workspace" };
+        Ok(Some((namespace, name)))
+    }
+}

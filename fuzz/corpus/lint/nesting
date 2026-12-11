@@ -1,0 +1,7 @@
+#[cfg_attr(any(), expect(workspace::handwritten_allow, reason = "probe"))]
+mod module {
+    #[allow(dead_code)]
+    fn f() {}
+}
+#[expect(dead_code)]
+fn g() {}

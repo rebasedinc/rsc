@@ -193,9 +193,48 @@ impl<'a> SyntaxNode<'a> {
         }
     }
 
+    /// Visits only immediate child nodes. Each step skips the child's subtree and all intervening tokens.
+    pub fn child_nodes(self) -> impl Iterator<Item = Self> {
+        let end = self.record().edge;
+        let mut next = self.id + 1;
+        core::iter::from_fn(move || {
+            if next >= end {
+                return None;
+            }
+            let child = Self {
+                tree: self.tree,
+                id: next,
+            };
+            next = child.record().edge;
+            Some(child)
+        })
+    }
+
     /// Visits this node and its descendants in source order without recursion.
     pub fn descendants(self) -> impl Iterator<Item = Self> {
         (self.id..self.record().edge).map(move |id| Self { tree: self.tree, id })
+    }
+
+    /// Visits this node and its descendants in source order. Omits each selected node and its entire subtree.
+    pub fn descendants_pruned(self, mut skip: impl FnMut(NodeKind) -> bool) -> impl Iterator<Item = Self> {
+        let end = self.record().edge;
+        let mut next = self.id;
+        core::iter::from_fn(move || {
+            while next < end {
+                let node = Self {
+                    tree: self.tree,
+                    id: next,
+                };
+                let record = node.record();
+                if skip(record.kind) {
+                    next = record.edge;
+                } else {
+                    next += 1;
+                    return Some(node);
+                }
+            }
+            None
+        })
     }
 
     /// Visits expression operators and their physical ranges without copying the tree.

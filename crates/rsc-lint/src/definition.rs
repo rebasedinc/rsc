@@ -1,0 +1,225 @@
+//! Read versioned rule definitions from captured bytes.
+
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    ops::Range,
+};
+
+use crate::{Level, Origin, Pattern, Rule, Rules, UNFULFILLED_EXPECTATION};
+
+/// The maximum total definition size for one selection.
+const MAX_BYTES: usize = 1024 * 1024;
+/// The maximum number of definitions and files for one selection.
+const MAX_RULES: usize = 1024;
+
+/// The caller's name and captured bytes for a workspace rule file.
+#[derive(Clone, Copy, Debug)]
+pub struct RuleFile<'a> {
+    /// The path or request label to use in diagnostics.
+    pub name: &'a str,
+    /// UTF-8 rule definitions, one per line.
+    pub bytes: &'a [u8],
+}
+
+/// A reason that the definition reader rejected a selection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DefinitionProblem<'a> {
+    /// The selection exceeds the rule-file count, rule count, or byte limit.
+    Limit,
+    /// The definition contains invalid UTF-8.
+    Encoding,
+    /// The reader does not implement this version.
+    Version,
+    /// The rule name does not use the required namespace or identifier syntax.
+    Name,
+    /// The supplied definitions already contain the same identity.
+    Duplicate(Origin<'a>),
+    /// The rule requests an unavailable input.
+    Input,
+    /// The attribute name is invalid.
+    Attribute,
+    /// The predicate is invalid or unavailable.
+    Predicate,
+    /// The rule needs a finding message after the arrow.
+    Message,
+}
+
+/// A definition error with a physical range in the failing input.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DefinitionError<'a> {
+    /// The definition file or request label.
+    pub file: &'a str,
+    /// The rule identity, when the line supplies one.
+    pub rule: Option<&'a str>,
+    /// The invalid bytes, or an empty range for a missing token.
+    pub range: Range<usize>,
+    /// The reason for refusal.
+    pub problem: DefinitionProblem<'a>,
+}
+
+struct Line<'a> {
+    rest: &'a str,
+    end: usize,
+}
+
+impl<'a> Line<'a> {
+    fn word(&mut self) -> (&'a str, Range<usize>) {
+        self.rest = self.rest.trim_start_matches([' ', '\t']);
+        let start = self.end - self.rest.len();
+        let (word, rest) = self
+            .rest
+            .split_at(self.rest.find([' ', '\t']).unwrap_or(self.rest.len()));
+        self.rest = rest;
+        (word, start..start + word.len())
+    }
+}
+
+pub(super) fn identifier(word: &str) -> bool {
+    let mut bytes = word.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+impl<'a> Rules<'a> {
+    /// Compile the selected definitions. Call `level` with the rule name and its default level.
+    ///
+    /// # Errors
+    /// Returns the first invalid definition in file and line order. No partial registry is returned.
+    pub fn compile(
+        files: &[RuleFile<'a>],
+        mut level: impl FnMut(&str, Level) -> Level,
+    ) -> Result<Self, DefinitionError<'a>> {
+        let builtin = Rule {
+            name: UNFULFILLED_EXPECTATION,
+            level: level(UNFULFILLED_EXPECTATION, Level::Warn),
+            message: "The expected rule produced no finding in this scope.",
+            origin: Origin::BuiltIn,
+        };
+        let mut registry = Self {
+            rules: vec![builtin],
+            by_name: BTreeMap::from([(("sr", "unfulfilled_expectation"), crate::EXPECTATION_INDEX)]),
+            by_attribute: BTreeMap::new(),
+        };
+        let mut total = 0usize;
+        for (index, &file) in files.iter().enumerate() {
+            if index >= MAX_RULES || file.bytes.len() > MAX_BYTES - total {
+                return Err(DefinitionError {
+                    file: file.name,
+                    rule: None,
+                    range: 0..0,
+                    problem: DefinitionProblem::Limit,
+                });
+            }
+            total += file.bytes.len();
+            registry.read(file, &mut level)?;
+        }
+        Ok(registry)
+    }
+
+    fn read(
+        &mut self,
+        file: RuleFile<'a>,
+        level: &mut impl FnMut(&str, Level) -> Level,
+    ) -> Result<(), DefinitionError<'a>> {
+        let mut offset = 0;
+        for bytes in file.bytes.split_inclusive(|&b| b == b'\n') {
+            let line = str::from_utf8(bytes).map_err(|err| {
+                let start = offset + err.valid_up_to();
+                let end = err.error_len().map_or(offset + bytes.len(), |n| start + n);
+                let name = bytes
+                    .split(|&b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+                    .filter(|word| !word.is_empty())
+                    .nth(1)
+                    .and_then(|word| str::from_utf8(word).ok());
+                DefinitionError {
+                    file: file.name,
+                    rule: name,
+                    range: start..end,
+                    problem: DefinitionProblem::Encoding,
+                }
+            })?;
+            let content = line.strip_suffix('\n').unwrap_or(line);
+            let content = content.strip_suffix('\r').unwrap_or(content);
+            let mut words = Line {
+                rest: content,
+                end: offset + content.len(),
+            };
+            offset += line.len();
+            let (version, version_range) = words.word();
+            if version.is_empty() {
+                continue;
+            }
+            let (name, name_range) = words.word();
+            let error = |problem, range| DefinitionError {
+                file: file.name,
+                rule: (!name.is_empty()).then_some(name),
+                range,
+                problem,
+            };
+            if version != "v1" {
+                return Err(error(DefinitionProblem::Version, version_range));
+            }
+            let Some((prefix, local)) = name
+                .split_once("::")
+                .filter(|(prefix, local)| *prefix == "workspace" && identifier(local))
+            else {
+                return Err(error(DefinitionProblem::Name, name_range));
+            };
+            let index = self.rules.len();
+            if index > MAX_RULES {
+                return Err(error(DefinitionProblem::Limit, name_range));
+            }
+            let (input, input_range) = words.word();
+            if input != "attribute" {
+                return Err(error(DefinitionProblem::Input, input_range));
+            }
+            let (attribute, attr_range) = words.word();
+            if !identifier(attribute) {
+                return Err(error(DefinitionProblem::Attribute, attr_range));
+            }
+            let (predicate, span) = words.word();
+            let without_reason = predicate == "without(reason)";
+            let (arrow, span) = if without_reason {
+                words.word()
+            } else {
+                (predicate, span)
+            };
+            if arrow != "=>" {
+                return Err(error(DefinitionProblem::Predicate, span));
+            }
+            let message = words.rest.trim_matches([' ', '\t']);
+            if message.is_empty() || message.chars().any(char::is_control) {
+                return Err(error(DefinitionProblem::Message, span.end..words.end));
+            }
+            match self.by_name.entry((prefix, local)) {
+                Entry::Occupied(prior) => {
+                    let prior = self.rules[*prior.get()].origin.clone();
+                    return Err(error(DefinitionProblem::Duplicate(prior), name_range));
+                }
+                Entry::Vacant(slot) => {
+                    slot.insert(index);
+                }
+            }
+            let level = level(name, Level::Warn);
+            if level != Level::Allow {
+                self.by_attribute
+                    .entry(attribute.as_bytes())
+                    .or_default()
+                    .push(Pattern {
+                        rule: index,
+                        without_reason,
+                    });
+            }
+            self.rules.push(Rule {
+                name,
+                message,
+                level,
+                origin: Origin::Workspace {
+                    file: file.name,
+                    range: name_range,
+                },
+            });
+        }
+        Ok(())
+    }
+}

@@ -16,7 +16,9 @@ assert_eq!(&source[condition.range()], b"a + 2 == b");
 ```
 
 To visit direct children, call `children()`. Each child is a node or a token with its original byte range.
-`descendants()` walks nodes in source order. Macro delimiters contain token trees, so an operator inside a macro argument retains its original tokens.
+Use `child_nodes()` when you need only the direct grammatical children. Each step skips intervening tokens and the previous child's subtree.
+`descendants()` walks nodes in source order. Use `descendants_pruned()` to skip a node kind and its entire subtree.
+Macro delimiters contain token trees, so an operator inside a macro argument retains its original tokens.
 
 ## Work with incomplete input
 

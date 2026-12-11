@@ -1,0 +1,2 @@
+v1 workspace::no_allow attribute allow => Explain exceptions.
+v1 workspace::why attribute expect without(reason) => Give the reason.

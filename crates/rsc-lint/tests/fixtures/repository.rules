@@ -1,0 +1,2 @@
+v1 workspace::handwritten_allow attribute allow => Use an expectation for a scoped exception.
+v1 workspace::expect_reason attribute expect without(reason) => Give the expectation a reason.
