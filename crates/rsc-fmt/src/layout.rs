@@ -98,7 +98,7 @@ enum Role<'s> {
     ArrayClose,
     RepeatSeparator(bool),
     WhereStart(Option<(u8, usize)>),
-    WhereColon(Option<(u8, u8)>),
+    WhereColon(Option<type_width::WhereBounds>),
     WhereBound,
     WhereComma,
     WhereEnd,
@@ -683,7 +683,7 @@ impl<'s> Parts<'s> {
                             .filter(|n| matches!(n.kind(), NodeKind::Path | NodeKind::Literal))
                             .map_or(Role::Punct(b':'), Role::RecordValue),
                         Kind::Punct(b':') if parent == NodeKind::Where => {
-                            Role::WhereColon(type_width::where_bounds(frame.children.clone()))
+                            Role::WhereColon(type_width::where_bounds(frame.children.clone(), self.source))
                         }
                         Kind::Punct(b'+') if parent == NodeKind::Where => Role::WhereBound,
                         Kind::Punct(b':') if frame.body == Body::Trait => frame
@@ -2268,7 +2268,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut headers = Vec::new();
     let mut result_line = None;
     let mut empty_impl_where = None;
-    let mut where_bound_indent = 0;
+    let mut where_wrap = None;
     let mut previous: Option<Part<'_>> = None;
     let mut scope: Option<SourceScope<'_>> = None;
     let mut statements = Statements::default();
@@ -2538,18 +2538,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.space();
                 }
             }
-            Role::WhereColon(bounds) => {
+            Role::WhereColon(ref bounds) => {
                 lines.write(b":");
                 let column = lines.column() + 1;
                 let indent = (lines.depth + 1) * 4;
-                where_bound_indent = 0;
-                if let Some((first, width)) = bounds
-                    && column + usize::from(width) + 1 > 100
+                where_wrap = None;
+                if let Some(bounds) = bounds
+                    && column + usize::from(bounds.width) + 1 > 100
                 {
-                    let fits = indent + usize::from(width) < 100;
-                    let move_first = fits || column + usize::from(first) + 1 > 100;
+                    let fits = indent + usize::from(bounds.width) < 100;
+                    let move_first = fits || column + usize::from(bounds.first) + 1 > 100;
                     if !fits {
-                        where_bound_indent = indent + 4 * usize::from(move_first);
+                        where_wrap = Some((indent + 4 * usize::from(move_first), bounds.break_until));
                     }
                     if move_first {
                         lines.line();
@@ -2559,9 +2559,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.space();
             }
             Role::WhereBound => {
-                if where_bound_indent != 0 {
+                if let Some((indent, end)) = where_wrap
+                    && part.range.start < end
+                {
                     lines.line();
-                    lines.bytes.spaces(where_bound_indent);
+                    lines.bytes.spaces(indent);
                 } else {
                     lines.space();
                 }

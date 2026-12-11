@@ -156,10 +156,18 @@ pub(super) fn single_where(node: SyntaxNode<'_>) -> Option<u8> {
     flat_until(node, range.start, end).filter(|&width| width <= 60 || !breaks_tuple(node))
 }
 
+pub(super) struct WhereBounds {
+    pub(super) first: u8,
+    pub(super) width: u8,
+    pub(super) break_until: usize,
+}
+
 /// Measure the first bound and all bounds of one predicate. Stop at its comma.
-pub(super) fn where_bounds(children: Children<'_>) -> Option<(u8, u8)> {
+pub(super) fn where_bounds(children: Children<'_>, source: &[u8]) -> Option<WhereBounds> {
     let mut width = 0u8;
     let mut first = None;
+    let mut first_lifetime = None;
+    let mut last_trait = 0;
     for child in children {
         let size = match child {
             Element::Token(Kind::Whitespace, _) => continue,
@@ -169,12 +177,26 @@ pub(super) fn where_bounds(children: Children<'_>) -> Option<(u8, u8)> {
                 3
             }
             Element::Token(Kind::Punct(b'?'), _) => 1,
-            Element::Node(n) if n.kind() == NodeKind::Path => flat(n, n.range().start)?,
+            Element::Token(Kind::Lifetime | Kind::RawLifetime, r) if source[r.clone()].is_ascii() => {
+                first_lifetime.get_or_insert(r.start);
+                u8::try_from(r.len()).unwrap_or(101)
+            }
+            // Count the space after the binder with the keyword. Its generic parameters have their own width.
+            Element::Token(Kind::Keyword, r) if &source[r.clone()] == b"for" => 4,
+            Element::Node(n) if matches!(n.kind(), NodeKind::Path | NodeKind::Generics) => {
+                last_trait = n.range().start;
+                flat(n, last_trait)?
+            }
             _ => return None,
         };
         width = width.saturating_add(size);
     }
-    Some((first.unwrap_or(width), width))
+    Some(WhereBounds {
+        first: first.unwrap_or(width),
+        width,
+        // Only group lifetime bounds when every trait comes before them.
+        break_until: first_lifetime.filter(|&at| at > last_trait).unwrap_or(source.len()),
+    })
 }
 
 /// Return the flat width of a parameter or tuple field. A multiline type also splits the enclosing list.

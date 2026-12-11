@@ -14,3 +14,6 @@ type Response<T> // response
 =Result<T,Error> where T:Send, // worker
 T:Sync;
 fn combine<D,T>() where D:component::first::HostWithStore<T>+component::second::HostWithStore<T>+component::third::HostWithStore<T>+Send,for<'a> D::Data<'a>:component::first::Host+component::second::Host+component::third::Host+Send,T:Send {}
+fn serve<F>() where F:Fn(hyper::Request<hyper::body::Incoming>)->Result<StreamingResponse,http::Error>+Send+Sync+'static {}
+fn listen<'b,F>() where F:for<'a> Fn(&'a str)->Result<StreamingResponse,NetworkTransportError>+Send+Sync+'b+'static {}
+fn mixed<'a,F>() where F:Fn(&str, RequestId)->Result<StreamingResponse,NetworkTransportError>+Send+'a+'static+Sync {}

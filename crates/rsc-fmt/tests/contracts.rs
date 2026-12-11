@@ -120,7 +120,7 @@ fn tuple_fields_keep_their_indices() {
 }
 
 /// A where clause can follow a multiline parameter list. The semicolon terminates a trait method's last bound.
-/// An empty impl can share its header with one predicate.
+/// An empty impl can share its header with one predicate. A lifetime bound can force the other bounds onto separate lines.
 #[test]
 fn where_clause_ends_at_its_owner() {
     let source = b"trait A{fn foo<T>(&self) where T:X;}fn f<T>(v:T) where T: Copy+Clone {}";

@@ -77,3 +77,28 @@ where
     T: Send,
 {
 }
+fn serve<F>()
+where
+    F: Fn(hyper::Request<hyper::body::Incoming>) -> Result<StreamingResponse, http::Error>
+        + Send
+        + Sync
+        + 'static,
+{
+}
+fn listen<'b, F>()
+where
+    F: for<'a> Fn(&'a str) -> Result<StreamingResponse, NetworkTransportError>
+        + Send
+        + Sync
+        + 'b + 'static,
+{
+}
+fn mixed<'a, F>()
+where
+    F: Fn(&str, RequestId) -> Result<StreamingResponse, NetworkTransportError>
+        + Send
+        + 'a
+        + 'static
+        + Sync,
+{
+}
