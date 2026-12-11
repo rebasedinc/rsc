@@ -1,6 +1,6 @@
 //! Measure the flat spelling of Rust types up to the default line limit.
 
-use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode};
+use rsc_syntax::{Children, Element, Kind, NodeKind, SyntaxNode};
 
 use crate::chains;
 
@@ -117,6 +117,27 @@ pub(super) fn single_where(node: SyntaxNode<'_>) -> Option<u8> {
         range.end
     };
     flat_until(node, range.start, end).filter(|&width| width <= 60 || !breaks_tuple(node))
+}
+
+/// Measure the first bound and all bounds of one predicate. Stop at its comma.
+pub(super) fn where_bounds(children: Children<'_>) -> Option<(u8, u8)> {
+    let mut width = 0u8;
+    let mut first = None;
+    for child in children {
+        let size = match child {
+            Element::Token(Kind::Whitespace, _) => continue,
+            Element::Token(Kind::Punct(b','), _) => break,
+            Element::Token(Kind::Punct(b'+'), _) => {
+                first.get_or_insert(width);
+                3
+            }
+            Element::Token(Kind::Punct(b'?'), _) => 1,
+            Element::Node(n) if n.kind() == NodeKind::Path => flat(n, n.range().start)?,
+            _ => return None,
+        };
+        width = width.saturating_add(size);
+    }
+    Some((first.unwrap_or(width), width))
 }
 
 /// Return the flat width of a parameter or tuple field. A multiline type also splits the enclosing list.

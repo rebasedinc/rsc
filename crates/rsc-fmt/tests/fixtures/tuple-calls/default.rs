@@ -105,3 +105,36 @@ fn outer() {
             .cast::<QueryIterationCursor<'w, 's, D, F>>();
     }
 }
+fn call_layout() {
+    bench(
+        BenchmarkId::from_parameter(size),
+        &size,
+        |bencher, &size| {
+            prepare(bencher);
+            finish(size);
+        },
+    );
+    batch(
+        || (src.clone(), dst.clone()),
+        |(src, mut dst)| {
+            for entry in src {
+                dst.push(entry);
+            }
+        },
+        size,
+    );
+    let value = (
+        {
+            let item = read();
+            record(item);
+            item
+        },
+        true,
+    );
+    return Self::locate_orientation_entry::<LittleEndian>(&mut reader)
+        .map(|(orient, offset)| (orient, offset, ExifEndian::Little));
+}
+fn nested_closures() {
+    let _ = || move || 42;
+    let _ = lookup(key).ok_or_else(|| make_error!("missing key"));
+}

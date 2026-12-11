@@ -53,3 +53,13 @@ pub fn options(args: TokenStream, item: TokenStream) -> TokenStream {
         "compile_error!(\"attribute arguments changed\");".parse().expect("fixed diagnostic")
     }
 }
+
+/// Rust passes the remaining derive attributes to the first derive.
+#[proc_macro_derive(SeeDerive)]
+pub fn see_derive(input: TokenStream) -> TokenStream {
+    if input.to_string().contains("#[derive(Clone)]") {
+        TokenStream::new()
+    } else {
+        "compile_error!(\"the first derive lost the following attribute\");".parse().expect("fixed diagnostic")
+    }
+}

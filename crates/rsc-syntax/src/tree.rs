@@ -369,7 +369,7 @@ pub enum Element<'a> {
 }
 
 /// Immediate children of one syntax node.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Children<'a> {
     tree: &'a SyntaxTree<'a>,
     node: u32,

@@ -22,6 +22,45 @@ fn tuple_field_comparison_distinguishes_indices_and_floats() {
     ));
 }
 
+/// Only a single tail expression can lose its block in an untyped closure.
+#[test]
+fn closure_comparison_keeps_statements_and_required_braces() {
+    let tree = |s: &'static [u8]| parse(s, Edition::E2021);
+    let flat = tree(b"fn f(){call(|| value());}");
+    assert!(format_tree::equivalent(&flat, &tree(b"fn f(){call(|| { value() });}")));
+    assert!(!format_tree::equivalent(
+        &flat,
+        &tree(b"fn f(){call(|| { value(); });}")
+    ));
+    assert!(!format_tree::equivalent(
+        &flat,
+        &tree(b"fn f(){call(|| { run(); value() });}")
+    ));
+    assert!(!format_tree::equivalent(
+        &flat,
+        &tree(b"fn f(){call(|| -> i32 { value() });}")
+    ));
+}
+
+/// Removing a match-arm block must keep its value and leave each pattern with its original body.
+#[test]
+fn match_arm_comparison_keeps_values_and_order() {
+    let tree = |s: &'static [u8]| parse(s, Edition::E2021);
+    let flat = tree(b"fn f(){match n{0=>a(),_=>b(),}}");
+    assert!(format_tree::equivalent(
+        &flat,
+        &tree(b"fn f(){match n{0=>{a()} _=>{b()}}}")
+    ));
+    assert!(!format_tree::equivalent(
+        &flat,
+        &tree(b"fn f(){match n{0=>{a();} _=>{b()}}}")
+    ));
+    assert!(!format_tree::equivalent(
+        &flat,
+        &tree(b"fn f(){match n{0=>{b()} _=>{a()}}}")
+    ));
+}
+
 /// Reordering conditional imports must keep each attribute and its macro punctuation on the same binding.
 #[test]
 fn imports_keep_the_condition_and_macro_input_on_each_binding() {
@@ -93,6 +132,9 @@ fn pinned_default_styles() -> io::Result<()> {
                 }
                 if !matches!(format(&again, options), Ok(second) if second.as_ref() == actual.as_ref()) {
                     unstable += 1;
+                    if unstable <= 5 {
+                        eprintln!("second pass changed or declined {input} in {style_edition:?}");
+                    }
                 }
             }
             Err(rsc_fmt::FormatError::Syntax(_)) => syntax_errors += 1,

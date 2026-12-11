@@ -46,7 +46,7 @@ fn preserve_macro_input_and_format_its_caller() {
             check(
                 br##"fn f(){p!( "a,b",x,r#","# );}"##,
                 br##"fn f() {
-    p!("a,b", x, r#","#);
+    p!("a,b",x,r#","#);
 }
 "##,
                 edition,

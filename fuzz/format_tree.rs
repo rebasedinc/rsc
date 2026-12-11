@@ -38,11 +38,58 @@ fn grouping(node: SyntaxNode<'_>) -> bool {
         && children.next().is_none()
 }
 
+/// A match arm or untyped closure can omit a block around one tail expression.
+fn tail_value<'a>(node: SyntaxNode<'a>, block: SyntaxNode<'a>, arm: bool) -> Option<SyntaxNode<'a>> {
+    if block.kind() != NodeKind::Block
+        || node.kind() != NodeKind::Expression
+        || !arm
+            && (!node
+                .children()
+                .any(|c| matches!(c, Element::Token(Kind::Punct(b'|'), _)))
+                || node
+                    .children()
+                    .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Type)))
+    {
+        return None;
+    }
+    let mut body = significant(block);
+    let (
+        Some(Element::Token(Kind::Punct(b'{'), _)),
+        Some(Element::Node(stmt)),
+        Some(Element::Token(Kind::Punct(b'}'), _)),
+        None,
+    ) = (body.next(), body.next(), body.next(), body.next())
+    else {
+        return None;
+    };
+    let mut children = significant(stmt);
+    match (stmt.kind(), children.next(), children.next()) {
+        (NodeKind::Statement, Some(Element::Node(expr)), None)
+            if matches!(
+                expr.kind(),
+                NodeKind::Path
+                    | NodeKind::Literal
+                    | NodeKind::Postfix
+                    | NodeKind::Aggregate
+                    | NodeKind::Prefix
+                    | NodeKind::Binary
+            ) || !arm && expr.kind() == NodeKind::Expression && expr.children().any(|c| {
+                matches!(c, Element::Token(Kind::Punct(b'|'), _))
+                    || matches!(c, Element::Node(n) if n.kind() == NodeKind::TokenTree && n.text().starts_with(b"("))
+            }) =>
+        {
+            Some(expr)
+        }
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Previous {
     Other,
     Extern,
-    MatchBlock,
+    ArmArrow,
+    ArmBody,
     ClosureParameter,
 }
 
@@ -53,11 +100,10 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
     while let Some((node, children, parentheses, saw_comma, prior)) = stack.last_mut() {
         match children.next() {
             Some(Element::Node(inner)) => {
-                *prior = if inner.kind() == NodeKind::Block
-                    && node.kind() == NodeKind::Expression
-                    && matches!(significant(*node).next(), Some(Element::Token(Kind::Keyword, r)) if &tree.source()[r.clone()] == b"match")
-                {
-                    Previous::MatchBlock
+                let arm = *prior == Previous::ArmArrow;
+                let inner = tail_value(*node, inner, arm).unwrap_or(inner);
+                *prior = if arm {
+                    Previous::ArmBody
                 } else if node.kind() == NodeKind::Expression && inner.kind() == NodeKind::Parameter {
                     Previous::ClosureParameter
                 } else {
@@ -149,13 +195,18 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                         Some(Element::Token(Kind::Punct(b'|'), _)) => *prior == Previous::ClosureParameter,
                         _ => false,
                     };
-                    if last && !singleton || *prior == Previous::MatchBlock {
+                    if last && !singleton || *prior == Previous::ArmBody {
                         continue;
                     }
                 }
                 events.push(Event::Token(kind, text));
                 *prior = if text == b"extern" {
                     Previous::Extern
+                } else if text == b">"
+                    && node.kind() == NodeKind::Expression
+                    && matches!(significant(*node).next(), Some(Element::Token(Kind::Keyword, r)) if &tree.source()[r.clone()] == b"match")
+                {
+                    Previous::ArmArrow
                 } else {
                     Previous::Other
                 };

@@ -14,3 +14,4 @@ let sink=timeout(duration,async {run();let result=evaluate();result}).await.expe
 let name=unsafe {std::slice::from_raw_parts(name,name_len)};
 let task=cx.background_spawn({let snapshot=buffer.clone();async move {snapshot.innermost_enclosing_bracket_ranges(head..tail,None)}});
 }
+fn errors(){let cause=io::Error::new(io::ErrorKind::Other,"unsupported platform");Err(Error::Io(io::Error::new(io::ErrorKind::Other,"unsupported platform")));match entry{Err(error)=>result.errors.push(Error::from(error).with_path(path).with_line_number(line_number)),Ok(x)=>done(x),}}

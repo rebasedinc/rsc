@@ -30,9 +30,35 @@ pub(super) fn commented_assignment(node: SyntaxNode<'_>) -> bool {
         )
 }
 
-pub(super) fn breakable(op: &[u8], in_const_block: bool) -> bool {
-    matches!(op, b"&&" | b"||" | b"==" | b"!=" | b"<" | b"<=" | b">" | b">=")
-        || in_const_block && matches!(op, b"+" | b"-" | b"*" | b"/" | b"%")
+pub(super) fn arithmetic(op: &[u8]) -> bool {
+    matches!(op, b"+" | b"-" | b"*" | b"/" | b"%")
+}
+
+pub(super) fn flat_value(node: SyntaxNode<'_>) -> bool {
+    operands(node).is_some_and(|(left, op, _)| {
+        arithmetic(op.text()) || op.text() == b"as" && !chains::Shape::read(left).is_some_and(|shape| shape.wraps(0))
+    })
+}
+
+fn wide_record(mut value: SyntaxNode<'_>) -> bool {
+    while value.kind() == NodeKind::Prefix {
+        let Some(Element::Node(inner)) = value.children().last() else {
+            return false;
+        };
+        value = inner;
+    }
+    value.kind() == NodeKind::Aggregate
+        && value
+            .children()
+            .any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), r) if crate::layout::wide_fields(value, r.end)))
+}
+
+pub(super) fn has_wide_record(node: SyntaxNode<'_>) -> bool {
+    operands(node).is_some_and(|(_, _, right)| wide_record(right))
+}
+
+pub(super) fn breakable(op: &[u8]) -> bool {
+    matches!(op, b"&&" | b"||" | b"==" | b"!=" | b"<" | b"<=" | b">" | b">=") || arithmetic(op)
 }
 
 /// Count the remaining operands from the right. Each operator consumes part of the available line.
@@ -53,10 +79,10 @@ pub(super) fn wraps(mut group: SyntaxNode<'_>, first: usize, mut room: usize) ->
             return true;
         }
         if right.kind() == NodeKind::Postfix && chains::Shape::read(right).is_some_and(|chain| chain.wraps(0)) {
-            return true;
+            return !arithmetic(op.text()) || chains::operand_width(left).is_none_or(|w| w + 2 + op.text().len() > 4);
         }
         let Some(width) = chains::operand_width(right) else {
-            return false;
+            return wide_record(right) && chains::operand_width(left).is_some_and(|width| width > 4);
         };
         let spaces = if group.kind() == NodeKind::Range { 0 } else { 2 };
         let Some(remaining) = room.checked_sub(op.text().len() + spaces + width) else {

@@ -30,3 +30,11 @@ macro_rules! check_doc {
 struct Documented;
 #[observe::options(first,second,)]
 fn with_trailing_comma() {}
+macro_rules! spelling { ($($t:tt)*) => {stringify!($($t)*)}; }
+const _: [();10] = [(); stringify!(alpha,beta).len()];
+const _: [();10] = [(); spelling!(alpha,beta).len()];
+macro_rules! concat { ($($t:tt)*) => {stringify!($($t)*)}; }
+const _: [();10] = [(); concat!(alpha,beta).len()];
+#[derive(observe::SeeDerive)]
+#[derive(Clone)]
+struct Sequence;

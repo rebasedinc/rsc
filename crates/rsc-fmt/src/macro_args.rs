@@ -113,6 +113,10 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                 need_name = false;
             }
             Element::Token(Kind::Punct(b'.'), _) if !need_name => need_name = true,
+            Element::Node(group) if !need_name && group.text().starts_with(b"(") && group.text().is_ascii() => {
+                end = group.range().end;
+                simple = false;
+            }
             Element::Token(Kind::Punct(b':'), r) if !need_name => {
                 if !matches!(children.next(), Some(Element::Token(Kind::Punct(b':'), s)) if r.end == s.start) {
                     return None;
@@ -129,24 +133,44 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
 #[derive(Clone, Copy)]
 pub(super) enum Layout {
     Separate,
+    Verbatim,
+    Compact,
     Array,
     Format(u8),
 }
 
 /// The default styles group short array elements and operands around a format string.
-pub(super) fn layout(owner: SyntaxNode<'_>, style: crate::StyleEdition) -> Layout {
+pub(super) fn layout(owner: SyntaxNode<'_>, group: SyntaxNode<'_>, style: crate::StyleEdition) -> Layout {
     let path = owner.children().find_map(|e| match e {
         Element::Node(n) if n.kind() == rsc_syntax::NodeKind::Path => Some(n.text()),
         _ => None,
     });
-    match path.unwrap_or_default() {
+    let path = path.unwrap_or_default();
+    if path
+        .rsplit(|&b| b == b':')
+        .next()
+        .is_some_and(|s| matches!(s.trim_ascii(), b"stringify" | b"r#stringify"))
+    {
+        return Layout::Verbatim;
+    }
+    match path {
         b"vec" => Layout::Array,
         b"format" | b"format_args" | b"print" | b"println" | b"eprint" | b"eprintln" | b"panic" | b"unreachable"
         | b"debug" | b"error" | b"info" | b"warn" => Layout::Format(0),
         b"trace" if style == crate::StyleEdition::E2024 => Layout::Format(0),
         b"write" | b"writeln" | b"assert" | b"debug_assert" => Layout::Format(1),
         b"assert_eq" | b"assert_ne" | b"debug_assert_eq" | b"debug_assert_ne" => Layout::Format(2),
-        _ => Layout::Separate,
+        _ => {
+            let text = group.text();
+            let start = group.range().start;
+            // A macro can pass its tokens to stringify!. A space after a comma can appear in its output.
+            if group.children().any(|c| matches!(c, Element::Token(Kind::Punct(b','), r)
+                if text.get(r.end - start).is_some_and(|b| !b.is_ascii_whitespace() && !matches!(b, b')' | b']' | b'}')))) {
+                Layout::Compact
+            } else {
+                Layout::Separate
+            }
+        }
     }
 }
 

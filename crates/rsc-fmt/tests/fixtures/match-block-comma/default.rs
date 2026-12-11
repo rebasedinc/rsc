@@ -13,3 +13,9 @@ fn evaluate(value: u8) {
         _ => take(value),
     }
 }
+fn pair(value: Option<u8>) {
+    match value {
+        Some(x) => (Some(x), true),
+        None => (None, false),
+    }
+}

@@ -16,6 +16,10 @@ pub(super) struct Shape {
 
 impl Shape {
     pub(super) fn read(node: SyntaxNode<'_>) -> Option<Self> {
+        Self::measure(node, true)
+    }
+
+    fn measure(node: SyntaxNode<'_>, inspect_argument: bool) -> Option<Self> {
         let mut head = node;
         let mut first_dot = None;
         let mut last_dot = None;
@@ -70,8 +74,10 @@ impl Shape {
             .filter(|(method, _)| {
                 multiline_call(*method)
                     || links == 1
-                        && !(head.kind() == NodeKind::Expression
-                            && sole_argument(*method).and_then(operand_width).is_some_and(|w| w <= 60))
+                        && !sole_argument(*method).is_some_and(|arg| {
+                            (head.kind() == NodeKind::Expression || is_closure(arg))
+                                && operand_width(arg).is_some_and(|width| width <= 60)
+                        })
             })
             .map_or(span.end, |(_, open)| open);
         let measured = if multiline_tuple(head) {
@@ -105,6 +111,13 @@ impl Shape {
                 if let Some(header) = closure_head(argument).filter(|h| h.block) {
                     closure = Some((flat_width(node, dot, open, last_dot)?.0, header));
                 }
+            } else if inspect_argument
+                && argument.kind() == NodeKind::Postfix
+                && Self::measure(argument, false)
+                    .is_some_and(|s| s.wraps(0) && (s.links >= 3 || s.links == 2 && s.receiver > 4))
+            {
+                // Three argument lines plus both delimiters let the final method overflow on its receiver.
+                width = flat_width(node, dot, open, last_dot)?.0;
             } else if let Some(group) = argument_break(argument) {
                 width = flat_width(node, dot, group, last_dot)?.0;
             }
@@ -122,19 +135,27 @@ impl Shape {
                 .and_then(|(method, _)| sole_argument(method))
                 .is_some_and(is_closure)
         {
-            flat_width(node, dot, span.end, last_dot).map(|(width, _)| width)
+            // Rustfmt reserves each try when it fits the receiver and again when it fits the method.
+            flat_width(node, dot, span.end, last_dot).map(|(width, _)| width + 2 * tries)
         } else {
             None
         };
         Some(Self {
-            span,
             first_dot: dot,
             follow_receiver: measured.is_none(),
             closure,
-            width: width + if links > 1 { tries } else { 0 },
+            width: width
+                + if links == 1 && end == span.end {
+                    2 * tries
+                } else if links > 1 {
+                    tries
+                } else {
+                    0
+                },
             receiver: if array_break { 1 } else { receiver },
             links,
             assignment_width,
+            span,
         })
     }
 
@@ -202,6 +223,36 @@ pub(super) fn method_call(call: SyntaxNode<'_>) -> bool {
         && receiver.children().any(|c| matches!(c, Element::Node(op) if op.kind() == NodeKind::Operator && op.text() == b".")))
 }
 
+/// A function or macro call keeps its argument budget through borrows, casts, and try operators.
+pub(super) fn nested_argument(mut node: SyntaxNode<'_>) -> bool {
+    loop {
+        let mut children = node.children();
+        match node.kind() {
+            NodeKind::Expression => {
+                return children.any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::TokenTree));
+            }
+            NodeKind::Prefix => {}
+            NodeKind::Binary if crate::binary::operator(node) == Some(b"as") => {}
+            NodeKind::Postfix => {
+                if children.any(|c| matches!(c, Element::Token(Kind::Punct(b'('), _))) {
+                    return !method_call(node);
+                }
+                if !node.text().ends_with(b"?") {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        let Some(inner) = node.children().find_map(|c| match c {
+            Element::Node(n) if n.kind() != NodeKind::Operator => Some(n),
+            _ => None,
+        }) else {
+            return false;
+        };
+        node = inner;
+    }
+}
+
 /// Return the only tail expression in a block with no comments or other statements.
 pub(super) fn block_tail(block: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     let mut children = block
@@ -223,7 +274,7 @@ pub(super) fn block_tail(block: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
 }
 
 /// Measure a block that can keep a single tail expression between its braces.
-pub(super) fn single_tail_width(block: SyntaxNode<'_>) -> Option<u8> {
+pub(super) fn single_tail_width(block: SyntaxNode<'_>, closure: bool) -> Option<u8> {
     let expression = block_tail(block)?;
     let mut operand = expression;
     while operand.kind() == NodeKind::Prefix {
@@ -232,10 +283,21 @@ pub(super) fn single_tail_width(block: SyntaxNode<'_>) -> Option<u8> {
             _ => None,
         })?;
     }
-    if !matches!(operand.kind(), NodeKind::Postfix | NodeKind::Path | NodeKind::Literal) {
+    if !matches!(operand.kind(), NodeKind::Postfix | NodeKind::Path | NodeKind::Literal)
+        && !(closure
+            && operand.kind() == NodeKind::Expression
+            && operand.children().any(|c| match c {
+                Element::Token(Kind::Punct(b'|'), _) => true,
+                Element::Node(n) if n.kind() == NodeKind::TokenTree && n.text().starts_with(b"(") => {
+                    crate::macro_args::Shape::read(n).is_some_and(|s| s.count == 1)
+                }
+                _ => false,
+            }))
+    {
         return None;
     }
-    let width = operand_width(expression)?;
+    let range = expression.range();
+    let width = measure_flat(expression, range.start, range.end, None, closure)?.0;
     if width > 100 || width > 60 && Shape::read(operand).is_some_and(|shape| shape.wraps(0)) {
         return None;
     }
@@ -344,18 +406,54 @@ pub(super) fn multiline_tuple(mut node: SyntaxNode<'_>) -> bool {
 /// Measure the arguments through the opening brace of a final closure.
 pub(super) fn wide_closure_arguments(call: SyntaxNode<'_>, start: usize) -> bool {
     let mut width = 0;
-    for arg in call.children().filter_map(|c| match c {
-        Element::Node(n) if n.range().start >= start => Some(n),
-        _ => None,
-    }) {
+    let mut args = call
+        .children()
+        .filter_map(|c| match c {
+            Element::Node(n) if n.range().start >= start => Some(n),
+            _ => None,
+        })
+        .peekable();
+    while let Some(arg) = args.next() {
         if is_closure(arg)
             && let Some(block) = arg.children().find_map(|c| match c {
                 Element::Node(n) if n.kind() == NodeKind::Block => Some(n),
                 _ => None,
             })
         {
-            return flat_width(arg, arg.range().start, block.range().start, None)
-                .is_some_and(|(head, _)| width + head + 1 > 60);
+            let head = if let Some(result) = arg.children().find_map(|c| match c {
+                Element::Node(n) if n.kind() == NodeKind::Type => Some(n),
+                _ => None,
+            }) {
+                closure_head(arg).and_then(|h| {
+                    crate::type_width::flat(result, result.range().start)
+                        .map(|w| usize::from(h.width) + 4 + usize::from(w))
+                })
+            } else {
+                flat_width(arg, arg.range().start, block.range().start, None).map(|(head, _)| head)
+            };
+            let Some(head) = head else { return false };
+            if args.peek().is_none() {
+                // A single parameter can occupy its own line between both pipes. A parameter list needs a separator.
+                let mut params = arg.children().filter_map(|c| match c {
+                    Element::Node(n) if n.kind() == NodeKind::Parameter => Some(n),
+                    _ => None,
+                });
+                let reserve = match params.next() {
+                    None => 3,
+                    Some(p) if params.next().is_some() || p.tokens().any(|(k, _)| k == Kind::Punct(b',')) => 2,
+                    Some(_) => 1,
+                };
+                return width + head + reserve > 60;
+            }
+            let size = if block.text()[1..block.text().len() - 1].trim_ascii().is_empty() {
+                2
+            } else if let Some(size) = block_tail(block).and_then(operand_width) {
+                size
+            } else {
+                return true;
+            };
+            width += head + size + 2;
+            continue;
         }
         let Some(size) = operand_width(arg) else { return false };
         width += size + 2;
@@ -418,6 +516,9 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
     {
         return false;
     }
+    if crate::binary::flat_value(value) {
+        return true;
+    }
     while value.kind() == NodeKind::Postfix {
         let mut children = value
             .children()
@@ -428,7 +529,10 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
         match children.next() {
             Some(Element::Node(op)) if op.kind() == NodeKind::Operator && op.text() == b"?" => value = receiver,
             Some(Element::Token(Kind::Punct(b'('), _)) if free_callee(receiver) => {
-                return !multiline_call(value);
+                return !multiline_call(value)
+                    && !sole_argument(value).is_some_and(|arg| {
+                        arg.kind() == NodeKind::Postfix && !method_call(arg) && argument_break(arg).is_some()
+                    });
             }
             _ => return false,
         }
@@ -443,6 +547,16 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
 
 // The flat form has one space after an internal comma. Other grammatical forms use their existing layout owner.
 fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<usize>) -> Option<(usize, usize)> {
+    measure_flat(node, mark, end, last_dot, false)
+}
+
+fn measure_flat(
+    node: SyntaxNode<'_>,
+    mark: usize,
+    end: usize,
+    last_dot: Option<usize>,
+    closure: bool,
+) -> Option<(usize, usize)> {
     let start = node.range().start;
     let source = node.text();
     let mut width = 0;
@@ -451,7 +565,9 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
     let mut word = false;
     let mut parameters = false;
     let mut closed_pipe = false;
+    let mut closure_blocks = 0;
     let mut previous = &[][..];
+    let mut blocks = node.descendants().filter(|n| n.kind() == NodeKind::Block);
     let mut groups = node
         .descendants()
         .filter(|n| n.kind() == NodeKind::TokenTree)
@@ -504,10 +620,8 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
             continue;
         }
         if block_receiver {
-            let block = node
-                .descendants()
-                .find(|n| n.kind() == NodeKind::Block && n.range().start == range.start)?;
-            width += 5 + usize::from(single_tail_width(block)?);
+            let block = blocks.find(|n| n.range().start == range.start)?;
+            width += 5 + usize::from(single_tail_width(block, false)?);
             let close = block.range().end;
             while tokens.next_if(|(_, r)| r.start < close).is_some() {}
             if close <= mark {
@@ -521,7 +635,7 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
             && last_dot.is_some_and(|at| range.start < at)
             && node.descendants().any(|b| {
                 match b.kind() {
-                    NodeKind::Block => b.range().start == range.start && single_tail_width(b).is_none(),
+                    NodeKind::Block => b.range().start == range.start && single_tail_width(b, false).is_none(),
                     NodeKind::Expression if b.text().starts_with(b"match") && b.range().contains(&range.start) => {
                         b.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), r) if r.start == range.start))
                     }
@@ -541,6 +655,18 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
         }
         if !text.is_ascii() || text.contains(&b'\n') {
             return None;
+        }
+        if closure && closed_pipe && kind == Kind::Punct(b'{') {
+            // Count the tail as it will print. Nested closures can lose several pairs of braces in the same pass.
+            let block = blocks.find(|n| n.range().start == range.start)?;
+            block_tail(block)?;
+            closure_blocks += 1;
+            closed_pipe = false;
+            continue;
+        }
+        if closure_blocks != 0 && kind == Kind::Punct(b'}') {
+            closure_blocks -= 1;
+            continue;
         }
         if kind == Kind::Punct(b'{') && closed_pipe && range.start > mark {
             // A following method starts after the block's closing line. A final closure needs only its header here.
@@ -562,6 +688,7 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
         }
         comma = kind == Kind::Punct(b',');
         let closes_operand = matches!(previous, b")" | b"]" | b"?");
+        let closure_prefix = matches!(previous, b"move" | b"async") || closure && previous == b"use";
         if next_word {
             width += text.len() + usize::from(word || closes_operand && text == b"as");
         } else {
@@ -569,7 +696,8 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
                 Kind::Punct(b',') => 0,
                 Kind::Punct(p @ (b'&' | b'|'))
                     if !parameters
-                        && !matches!(previous, b"" | b"(" | b"[" | b"," | b"move" | b"async")
+                        && !matches!(previous, b"" | b"(" | b"[" | b",")
+                        && !closure_prefix
                         && tokens
                             .next_if(|(k, r)| *k == Kind::Punct(p) && r.start == range.end)
                             .is_some() =>
@@ -581,9 +709,9 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
                     closed_pipe = true;
                     2
                 }
-                Kind::Punct(b'|') if matches!(previous, b"" | b"(" | b"," | b"move" | b"async") => {
+                Kind::Punct(b'|') if matches!(previous, b"" | b"(" | b",") || closure_prefix => {
                     parameters = true;
-                    1 + usize::from(matches!(previous, b"move" | b"async"))
+                    1 + usize::from(closure_prefix)
                 }
                 Kind::Punct(b'=' | b'!' | b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^')
                     if tokens

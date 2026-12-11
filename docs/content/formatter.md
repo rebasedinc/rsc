@@ -73,9 +73,10 @@ It checks a macro's delimiters, punctuation spacing, and literal spellings separ
 | --- | --- |
 | Imports | Expand grouped imports. Compare each binding with its attributes, visibility, absolute path, and alias. Keep empty groups visible. [Pinned import normalization](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/imports.rs#L554) |
 | Parentheses | Ignore grouping around a single expression when its grammatical structure agrees. [Pinned parentheses layout](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/expr.rs#L1687) |
-| Match arms | Ignore an optional comma after an ordinary block. Preserve arm order and the body of each arm. [Pinned match arm layout](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/matches.rs#L179) |
+| Match arms | Compare each arm in order. Permit a single tail expression to lose its enclosing block and acquire its arm comma. [Pinned match arm layout](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/matches.rs#L342) |
 | Commas | Compare list elements across optional trailing commas. Keep the comma that makes a one-element tuple. [Pinned list implementation](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/lists.rs) |
 | Closure parameters | Permit the optional comma after the last parameter before the closing pipe. Preserve tuple arity inside each parameter. [Pinned closure layout](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/closures.rs#L319) |
+| Closure bodies | An untyped closure can omit braces around one tail expression. Keep a statement semicolon and any required return-type braces. [Pinned closure logic](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/closures.rs#L60) |
 | Tuple fields | Compare each numeric field in order. Style 2021 separates adjacent fields with a space. Style 2024 joins them. [Pinned field layout](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/chains.rs#L319) |
 | Empty statements | Ignore a statement that consists solely of a semicolon. Permit a final semicolon on a return, break, or continue statement. [Pinned statement visitor](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/visitor.rs#L190) · [Jump terminators](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/utils.rs#L341) |
 | External ABI | Compare an implicit C ABI with an explicit `extern "C"`. [Pinned ABI option](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/Configurations.md#force_explicit_abi) |
@@ -87,6 +88,8 @@ Changing `a+-b` to `a + -b` can change the punctuation spacing visible to a proc
 The native formatter preserves both token sequences while formatting the caller.
 For supported comma-separated macro arguments, the formatter can break the line inside the macro call.
 It keeps the original delimiters, literal spellings, and trailing comma. [Nested macro examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap)
+The formatter keeps the spelling inside `stringify!`. An unknown macro can forward its input there.
+For these calls, an adjacent comma and argument keep their spacing. [Compiler examples](../../crates/rsc-fmt/tests/fixtures/attribute-input)
 An attribute macro can inspect its entire item. A derive macro can inspect all fields of its input type.
 For a changed item with a possible procedural macro, the formatter checks the candidate against the tree's original tokens.
 It restores observable punctuation spacing. When a rewrite changes a token or delimiter, the item keeps its original spelling.

@@ -13,3 +13,4 @@ type Response<T> // response
 // concrete type
 =Result<T,Error> where T:Send, // worker
 T:Sync;
+fn combine<D,T>() where D:component::first::HostWithStore<T>+component::second::HostWithStore<T>+component::third::HostWithStore<T>+Send,for<'a> D::Data<'a>:component::first::Host+component::second::Host+component::third::Host+Send,T:Send {}

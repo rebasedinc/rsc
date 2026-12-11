@@ -47,3 +47,16 @@ fn check() {
     let v = (first_condition_with_a_long_name(input) || second_condition_with_a_long_name(input))
         && ok();
 }
+fn cursor() {
+    if active {
+        if ready {
+            let vertex_id =
+                position_only_vertex_remap[meshlet.vertices[*index as usize] as usize] as usize;
+            let index = ((rect.min.y as usize + src_y)
+                * image.texture_descriptor.size.width as usize
+                + (rect.min.x as usize + src_x))
+                * 4;
+            let src_y = if flip_y { height - 1 - y } else { y };
+        }
+    }
+}

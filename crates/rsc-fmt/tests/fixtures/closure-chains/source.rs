@@ -31,7 +31,7 @@ mod ext{fn compile(){let output=util::command::new_command("cargo").args(["build
 mod editor{fn snapshot(){EditorSnapshot{mode:self.mode,show_gutter:self.show_gutter,display_snapshot:self.display_map.update(cx,|map,cx|map.snapshot(cx)),scroll_anchor:self.scroll_manager.anchor(),current_line_highlight:self.current_line_highlight.unwrap_or_else(||EditorSettings::get_global(cx).current_line_highlight),gutter_hovered:self.gutter_hovered,}}}
 fn main(){
 Ok(Response::builder().status(200).body(AsyncBody::from(body))?);
-Ok(Response::builder().status(200).body(AsyncBody::from(concat!("data: error: type: usage_limit_reached,","message: The usage limit has been reached\n\n")))?);
+Ok(Response::builder().status(200).body(AsyncBody::from(concat!("data: error: type: usage_limit_reached,", "message: The usage limit has been reached\n\n")))?);
 let looks_like_ci=[EnvVars::BUILD_BUILDID,EnvVars::BUILD_ID,EnvVars::CI,EnvVars::PIP_IS_CI,].iter().find_map(|&var_name| env::var(var_name).ok().map(|_| true));
 xs.map(|i|{IggyMessage::builder().payload(Bytes::from(format!("msg-{}", sent + i as u64))).build().unwrap()});
 }
