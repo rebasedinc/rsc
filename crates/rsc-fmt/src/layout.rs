@@ -1917,6 +1917,96 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
     }
 }
 
+/// Resolve a list at its actual opening column before the renderer emits its first element.
+struct ListStart {
+    kind: ListKind,
+    vertical: bool,
+    argument_width: u8,
+    omit_comma: bool,
+}
+
+impl ListStart {
+    fn fit_call(
+        &mut self,
+        call: SyntaxNode<'_>,
+        receiver_call: u8,
+        lines: &Lines<'_>,
+        lists: &[List],
+        statements: &mut Statements<'_>,
+        source: &[u8],
+    ) {
+        let end = call.range().end;
+        let method = chains::method_call(call);
+        if method {
+            statements.method(end, lines);
+        }
+        let ListKind::SingleArgument {
+            combine_chain,
+            nested_call,
+        } = &mut self.kind
+        else {
+            return;
+        };
+        if self.vertical && receiver_call == 0 {
+            return;
+        }
+
+        // Measure the semicolon that the statement will emit, even when the source omits it.
+        let suffix: &[u8] = if statements
+            .current
+            .as_ref()
+            .is_some_and(|statement| statement.scope.end == end && needs_semicolon(statement.scope.node, source))
+        {
+            b";"
+        } else {
+            &source[end..]
+        };
+        let reserve = closing_punctuation(suffix, false, lists).0;
+        let used = lines.column() + 2 + usize::from(reserve);
+        // A receiver that breaks inside its own call can share a short callee's line.
+        if receiver_call != 0 {
+            let jump = lines.bytes[lines.start..].trim_ascii_start().starts_with(b"return ");
+            if used + usize::from(receiver_call) + usize::from(jump) > 100 {
+                self.vertical = false;
+                *nested_call = true;
+                *combine_chain = true;
+            }
+        }
+        if self.vertical
+            || lists
+                .last()
+                .is_some_and(|outer| !outer.vertical() && matches!(outer.kind, ListKind::Arguments { .. }))
+        {
+            return;
+        }
+
+        let short_statement = *combine_chain
+            && method
+            && suffix.trim_ascii_start().starts_with(b";")
+            && statements
+                .current
+                .as_ref()
+                .is_some_and(|s| s.scope.node.range().start == call.range().start);
+        let indent = (lines.depth + 1) * 4;
+        let mut room = 100usize.saturating_sub(used);
+        // A separate argument must also fit at its indentation with a trailing comma.
+        if room + indent >= 100 && !*combine_chain && chains::short_callee(call) {
+            room = 100usize.saturating_sub(indent + 1);
+        }
+        let prefix_room = lists
+            .last()
+            .and_then(|outer| outer.nested_room(lines.bytes.len() + 1, lines.start))
+            .map_or(room, |w| w.saturating_sub(1));
+        if *nested_call {
+            self.argument_width = u8::try_from(prefix_room.min(60)).expect("default call width");
+        }
+        if !*combine_chain || short_statement {
+            self.vertical = chains::move_argument(call, room, indent, prefix_room, short_statement);
+            self.omit_comma = self.vertical && short_statement;
+        }
+    }
+}
+
 struct BrokenChain {
     span: Range<usize>,
     first_dot: usize,
@@ -2670,74 +2760,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
             }
             Role::ListOpen(kind, vertical) | Role::CallOpen(kind, vertical, _, _) => {
-                let mut kind = kind;
-                let column = lines.column();
-                let mut vertical = vertical;
-                let mut argument_width = 60;
-                let mut omit_comma = matches!(kind, ListKind::Parameters { variadic: true, .. });
+                let mut start = ListStart {
+                    kind,
+                    vertical,
+                    argument_width: 60,
+                    omit_comma: matches!(kind, ListKind::Parameters { variadic: true, .. }),
+                };
                 if let Role::CallOpen(_, _, call, receiver_call) = part.role {
-                    // Measure the semicolon that the statement will emit, even when the source omits it.
-                    let end = call.range().end;
-                    let suffix: &[u8] = if statements.current.as_ref().is_some_and(|statement| {
-                        statement.scope.end == end && needs_semicolon(statement.scope.node, source)
-                    }) {
-                        b";"
-                    } else {
-                        &source[end..]
-                    };
-                    // A receiver that breaks inside its own call can share a short callee's line.
-                    if receiver_call != 0 {
-                        let reserve = closing_punctuation(suffix, false, &lists).0;
-                        let jump = lines.bytes[lines.start..].trim_ascii_start().starts_with(b"return ");
-                        if column + 2 + usize::from(receiver_call) + usize::from(reserve) + usize::from(jump) > 100 {
-                            vertical = false;
-                            kind = ListKind::SingleArgument {
-                                nested_call: true,
-                                combine_chain: true,
-                            };
-                        }
-                    }
-                    let method = chains::method_call(call);
-                    if method {
-                        statements.method(call.range().end, &lines);
-                    }
-                    if !vertical
-                        && let ListKind::SingleArgument {
-                            combine_chain,
-                            nested_call,
-                        } = kind
-                        && !lists
-                            .last()
-                            .is_some_and(|outer| !outer.vertical() && matches!(outer.kind, ListKind::Arguments { .. }))
-                    {
-                        let short_statement = combine_chain
-                            && method
-                            && suffix.trim_ascii_start().starts_with(b";")
-                            && statements
-                                .current
-                                .as_ref()
-                                .is_some_and(|s| s.scope.node.range().start == call.range().start);
-                        let reserve = closing_punctuation(suffix, false, &lists).0;
-                        let mut room = 100usize.saturating_sub(column + 2 + usize::from(reserve));
-                        // A separate argument must also fit at its indentation with a trailing comma.
-                        if room + (lines.depth + 1) * 4 >= 100 && !combine_chain && chains::short_callee(call) {
-                            room = room.min(100usize.saturating_sub((lines.depth + 1) * 4 + 1));
-                        }
-                        let prefix_room = lists
-                            .last()
-                            .and_then(|outer| outer.nested_room(lines.bytes.len() + 1, lines.start))
-                            .map_or(room, |w| w.saturating_sub(1));
-                        if nested_call {
-                            argument_width = u8::try_from(prefix_room.min(60)).expect("default call width");
-                        }
-                        if !combine_chain || short_statement {
-                            vertical =
-                                chains::move_argument(call, room, (lines.depth + 1) * 4, prefix_room, short_statement);
-                            omit_comma = vertical && short_statement;
-                        }
-                    }
+                    start.fit_call(call, receiver_call, &lines, &lists, &mut statements, source);
                 }
-                let vertical = vertical
+                let kind = start.kind;
+                let column = lines.column();
+                let vertical = start.vertical
                     || match kind {
                         ListKind::ClosureArgument(head) => head.is_some_and(|h| h.wraps(column + 1)),
                         ListKind::Generics { width, owner } => {
@@ -2802,8 +2836,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 };
                 lists.push(List {
                     kind,
-                    argument_width,
-                    omit_comma,
+                    argument_width: start.argument_width,
+                    omit_comma: start.omit_comma,
                     split_return,
                     first_comma: commas.len(),
                     layout: if vertical {
