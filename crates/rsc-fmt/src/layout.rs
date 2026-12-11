@@ -484,6 +484,9 @@ impl<'s> Parts<'s> {
                         {
                             Some(Role::Binary(*self.binary_groups.last().ok_or_else(|| range.clone())?))
                         }
+                        NodeKind::Operator if parent == NodeKind::Binary && node.text() == b"as" => {
+                            Some(Role::Binary(frame.node))
+                        }
                         NodeKind::Operator => Some(match parent {
                             NodeKind::Prefix => Role::Prefix,
                             NodeKind::Range if binary::operator(frame.node).is_some() => Role::Binary(frame.node),
@@ -2140,7 +2143,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             let suffix = usize::from(source[chain.span.end..].trim_ascii_start().starts_with(b";"));
             if let Some(statement) = statements.current.as_mut() {
                 let direct = statement.scope.node.range().start == chain.span.start;
-                statement.retain |= chain.retain_statement(lines.column(), indent, suffix, direct);
+                let receiver_indent = if lines.at_start() { lines.column() } else { indent };
+                statement.retain |= chain.retain_statement(lines.column(), receiver_indent, suffix, direct);
             }
             let assignment = previous.as_ref().is_some_and(|p| {
                 matches!(p.role, Role::ValueAfter(value, _) if value.range() == chain.span)
@@ -2359,7 +2363,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 let iterator = part.text == b"in"
                     && value.kind() == NodeKind::Postfix
                     && chains::Shape::read(value).is_some_and(|s| s.wraps(column) && !s.wraps(indent));
-                if iterator || chains::move_value(value, column, indent, usize::from(semicolon)) {
+                let first_overflows = value.kind() == NodeKind::Binary
+                    && next.as_ref().is_some_and(|first| {
+                        matches!(first.role, Role::Word)
+                            && first.range.start == value.range().start
+                            && column + first.text.len() > 100
+                            && indent + first.text.len() <= 100
+                            && !first.text.contains(&b'\n')
+                    });
+                if iterator || first_overflows || chains::move_value(value, column, indent, usize::from(semicolon)) {
                     lines.line();
                     lines.depth += 1;
                     continuations.push((value.range(), false));
@@ -2434,7 +2446,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     .last()
                     .is_some_and(|(group, binary)| *binary && *group == span);
                 let value_operator = binary::arithmetic_or_bitwise(part.text);
-                let outer_list = value_operator
+                let outer_list = (value_operator || part.text == b"as")
                     && lists.last().is_some_and(|list| {
                         matches!(list.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
                             && (list.kind.call()
@@ -3120,6 +3132,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             && !matches!(part.role, Role::OriginalExpression)
             && lists.is_empty()
             && lines.bytes.len() - lines.start > if result_line == Some(lines.start) { 102 } else { 100 }
+            && !statements.current.iter().chain(&statements.enclosing).any(|s| s.retain)
             && !empty_impl_where.is_some_and(|(end, used)| used <= 100 && part.range.start <= end)
         {
             let final_bound = matches!(part.role, Role::ReturnBound)

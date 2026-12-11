@@ -23,8 +23,12 @@ fn main() {
     let selected = pending_component_values.iter().enumerate().filter_map(move |(index, entry)| match entry {Some(value) => Some(value + index), None => None});
     let visited = visit(&pending_component_values);
     println!("{} {}", selected.sum::<usize>(), visited.sum::<usize>());
+    if parsed.is_ok() {
+        let expected = "The diagnostic includes the original receiver and identifies each missing field here".to_string() + ": " + "name";
+        let retained = "The diagnostic includes the complete original receiver and identifies each missing field in the response".to_string() + ": " + "name";
+        println!("{} {}", expected.len(), retained.len());
+    }
     let detail = Some(11).map(|value| format!("the formatted closure includes a runtime value at the end of the diagnostic: {}", value));
     println!("{}", detail.unwrap().len());
     println!("{query_size} {header:?} {length} {result:?} {parsed:?}");
 }
-
