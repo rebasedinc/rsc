@@ -28,7 +28,7 @@ use std::ops::Range;
 
 pub use check::{CheckError, Limits, RuleLimit};
 pub use definition::{DefinitionError, DefinitionProblem, RuleFile};
-pub use revision::{CheckedFile, Work};
+pub use revision::{CheckedFile, ExampleError, Work};
 
 /// The built-in finding for an expectation that matched nothing in its scope.
 pub const UNFULFILLED_EXPECTATION: &str = "sr::unfulfilled_expectation";

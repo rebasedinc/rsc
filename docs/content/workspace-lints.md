@@ -40,6 +40,32 @@ A duplicate also identifies the first definition. A rejected Rust parse gives a 
 A source with an unresolved name or type can still produce complete structural findings.
 The evaluator borrows messages from the rule definitions. The caller owns source access and edits.
 
+## Verify a rule's examples
+
+1. Write the expected byte ranges by hand. Use source order and exclude the end byte.
+2. Compile the candidate rules with their default levels. Keep the workspace policy separate until the examples pass.
+3. Call `Rules::check_file` once per example source. Keep its result for every rule that uses this example.
+4. Call `verify_example` with the qualified rule name and all expected ranges. Use `&[]` for a negative example.
+
+For this source, the first rule reports one match. The second rule finds a reason and stays silent.
+
+```rust
+#[allow(dead_code)] fn a() {}
+#[expect(dead_code, reason = "Private fixture.")] fn b() {}
+```
+
+Use the completed result for both assertions.
+
+```rust
+checked.verify_example("workspace::handwritten_allow", std::slice::from_ref(&(0..19)))?;
+checked.verify_example("workspace::expect_reason", &[])?;
+```
+
+An unknown or disabled rule fails even a negative example.
+A mismatch identifies the rule definition, the next expected range, and the actual finding when available.
+An unfulfilled expectation that names the rule also fails its example when the policy reports it.
+Findings for other rules stay available. Verification reads the completed result without parsing the source or running predicates again.
+
 ## Scope and resources
 
 An outer expectation can cover an item, field, parameter, or statement. An inner expectation can cover a file, item, or block.

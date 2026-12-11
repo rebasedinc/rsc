@@ -5,7 +5,7 @@ use std::{ops::Range, sync::Arc};
 use rsc_syntax::{NodeKind, SyntaxNode, SyntaxTree};
 
 use crate::{
-    CheckError, Finding, Limits, Rules,
+    CheckError, Finding, Level, Limits, Rule, Rules,
     check::{Evaluation, Event, opaque},
 };
 
@@ -18,6 +18,24 @@ pub struct Work {
     pub predicates: usize,
     /// Item subtrees reused as a unit, including those inside changed items.
     pub reused_items: usize,
+}
+
+/// The selected policy or its findings disagree with a rule author's example.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExampleError<'a> {
+    /// The example names a rule outside the selected registry.
+    UnknownRule(&'a str),
+    /// A disabled rule cannot validate even a negative example.
+    Disabled(&'a Rule<'a>),
+    /// The first difference in source order. A missing side means the other side has an extra entry.
+    Mismatch {
+        /// The rule under test, including its definition location.
+        rule: &'a Rule<'a>,
+        /// The next byte range from the author.
+        expected: Option<Range<usize>>,
+        /// The next finding or an unfulfilled expectation for this rule.
+        actual: Option<&'a Finding<'a>>,
+    },
 }
 
 #[derive(Debug)]
@@ -95,6 +113,46 @@ impl<'p, 'rules> CheckedFile<'p, 'rules, '_> {
     /// Return the work of the request that produced this result.
     pub fn work(&self) -> Work {
         self.work
+    }
+
+    /// Compare one enabled rule with the author's exact byte ranges in source order.
+    /// Supply an empty slice for a negative example. Other rules can share the same checked file.
+    ///
+    /// # Errors
+    /// Reject unknown or disabled rules. Report the first missing, unexpected, or misplaced finding.
+    /// A reported unfulfilled expectation for this rule also fails its example.
+    pub fn verify_example<'a>(&'a self, name: &'a str, expected: &[Range<usize>]) -> Result<(), ExampleError<'a>> {
+        let index = name
+            .split_once("::")
+            .and_then(|key| self.rules.by_name.get(&key))
+            .ok_or(ExampleError::UnknownRule(name))?;
+        let rule = &self.rules.rules[*index];
+        if rule.level == Level::Allow {
+            return Err(ExampleError::Disabled(rule));
+        }
+        let mut ranges = expected.iter();
+        for finding in self.findings() {
+            let own = finding.rule == name;
+            if !own && finding.expected_rule != Some(name) {
+                continue;
+            }
+            let next = ranges.next();
+            if !own || next != Some(&finding.range) {
+                return Err(ExampleError::Mismatch {
+                    rule,
+                    expected: next.cloned(),
+                    actual: Some(finding),
+                });
+            }
+        }
+        if let Some(range) = ranges.next() {
+            return Err(ExampleError::Mismatch {
+                rule,
+                expected: Some(range.clone()),
+                actual: None,
+            });
+        }
+        Ok(())
     }
 
     /// Check a new tree under this result's policy. An unchanged tree shares the original findings.
