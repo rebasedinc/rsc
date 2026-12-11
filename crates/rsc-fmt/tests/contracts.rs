@@ -254,3 +254,13 @@ fn nested_calls_and_method_chains() {
         check(source, expected, Edition::E2024, style);
     }
 }
+
+/// An import group reserves its closing columns. A nested path can end a row of simple names.
+#[test]
+fn grouped_imports_wrap_and_pack_names() {
+    let source = include_bytes!("fixtures/group-width/source.rs");
+    let expected = include_bytes!("fixtures/group-width/default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

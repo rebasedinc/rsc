@@ -178,35 +178,40 @@ impl<'s> Path<'s> {
             }
             out.push(b'{');
             let line_start = out.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-            let linear = group.iter().all(|p| p.group.is_none());
             let column = out.len() - line_start;
-            let width = || {
-                group
-                    .iter()
-                    .map(|p| {
-                        p.names.iter().map(|n| n.len()).sum::<usize>()
-                            + p.names.len().saturating_sub(1) * 2
-                            + p.alias.map_or(0, |a| a.len() + 4)
-                            + usize::from(p.absolute) * 2
-                    })
-                    .sum::<usize>()
-                    + group.len().saturating_sub(1) * 2
-            };
-            if !linear || column + width() + 2 > 100 {
-                out.push(b'\n');
-                for p in group {
-                    out.spaces((depth + 1) * 4);
-                    p.write(out, depth + 1);
-                    out.extend_from_slice(b",\n");
-                }
-                out.spaces(depth * 4);
-            } else {
+            let nested = group.iter().any(|p| p.group.is_some());
+            let separators = group.len().saturating_sub(1) * 2;
+            // Both launch profiles use at most 98 columns for the flat declaration, including its final two delimiters.
+            let flat_width = || column + separators + group.iter().map(Self::path_width).sum::<usize>() + 2;
+            if !nested && flat_width() <= 98 {
                 for (i, p) in group.iter().enumerate() {
                     if i > 0 {
                         out.extend_from_slice(b", ");
                     }
                     p.write(out, depth + 1);
                 }
+            } else {
+                let indent = (depth + 1) * 4;
+                let mut previous_packable = false;
+                let mut used = indent;
+                for path in group {
+                    let packable = !nested || path.group.is_none() && path.names.len() == 1 && !path.absolute;
+                    let width = path.path_width() + 1; // Include the comma after this path.
+                    if previous_packable && packable && used + 1 + width <= 100 {
+                        out.push(b' ');
+                        used += 1;
+                    } else {
+                        out.push(b'\n');
+                        out.spaces(indent);
+                        used = indent;
+                    }
+                    path.write(out, depth + 1);
+                    out.push(b',');
+                    used += width;
+                    previous_packable = packable;
+                }
+                out.push(b'\n');
+                out.spaces(depth * 4);
             }
             out.push(b'}');
         }
@@ -214,6 +219,13 @@ impl<'s> Path<'s> {
             out.extend_from_slice(b" as ");
             out.extend_from_slice(alias.as_bytes());
         }
+    }
+
+    fn path_width(&self) -> usize {
+        self.names.iter().map(|n| n.len()).sum::<usize>()
+            + self.names.len().saturating_sub(1) * 2
+            + self.alias.map_or(0, |a| a.len() + 4)
+            + usize::from(self.absolute) * 2
     }
 }
 
