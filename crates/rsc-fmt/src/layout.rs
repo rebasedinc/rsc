@@ -827,18 +827,23 @@ impl ListKind {
     }
 }
 
-fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
-    // These tokens alone exceed the inline record limit. Select the field layout before rendering its values.
-    if kind == ListKind::Record {
-        let mut minimum = 0;
-        for (token, range) in node.tokens().filter(|(_, r)| r.start >= start) {
-            if matches!(token, Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_)) {
-                minimum += range.len();
-                if minimum > 18 {
-                    return Role::ListOpen(kind, true);
-                }
+/// These tokens alone can exceed the inline record limit.
+fn wide_fields(node: SyntaxNode<'_>, start: usize) -> bool {
+    let mut minimum = 0;
+    for (token, range) in node.tokens().filter(|(_, r)| r.start >= start) {
+        if matches!(token, Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_)) {
+            minimum += range.len();
+            if minimum > 18 {
+                return true;
             }
         }
+    }
+    false
+}
+
+fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
+    if kind == ListKind::Record && wide_fields(node, start) {
+        return Role::ListOpen(kind, true);
     }
     let mut line_comment = false;
     let mut nested_call = false;

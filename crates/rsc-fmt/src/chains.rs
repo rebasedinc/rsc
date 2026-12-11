@@ -183,11 +183,11 @@ pub(super) fn multiline_call(node: SyntaxNode<'_>) -> bool {
             _ => {}
         }
     }
-    arguments > 1
-        && start.is_some_and(|at| {
-            flat_width(node, at, node.range().end, None)
-                .is_some_and(|(width, prefix)| width.saturating_sub(prefix + 1) > 60)
-        })
+    arguments > 1 && start.is_some_and(|at| wide_arguments(node, at))
+}
+
+pub(super) fn wide_arguments(node: SyntaxNode<'_>, start: usize) -> bool {
+    flat_width(node, start, node.range().end, None).is_some_and(|(width, prefix)| width.saturating_sub(prefix + 1) > 60)
 }
 
 pub(super) fn operand_width(node: SyntaxNode<'_>) -> Option<usize> {
