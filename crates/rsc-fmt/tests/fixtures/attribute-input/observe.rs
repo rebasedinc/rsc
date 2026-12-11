@@ -27,3 +27,20 @@ pub fn derive(input: TokenStream) -> TokenStream {
         "compile_error!(\"derive punctuation changed\");".parse().expect("fixed diagnostic")
     }
 }
+
+#[proc_macro_derive(ReadDoc)]
+pub fn read_doc(input: TokenStream) -> TokenStream {
+    for token in input {
+        if let TokenTree::Group(group) = token {
+            let mut attr = group.stream().into_iter();
+            if matches!(attr.next(), Some(TokenTree::Ident(n)) if n.to_string() == "doc")
+                && matches!(attr.next(), Some(TokenTree::Punct(p)) if p.as_char() == '=')
+            {
+                if let Some(TokenTree::Literal(text)) = attr.next() {
+                    return format!("check_doc!({text});").parse().expect("compiler literal");
+                }
+            }
+        }
+    }
+    "compile_error!(\"expected a documentation attribute\");".parse().expect("fixed diagnostic")
+}

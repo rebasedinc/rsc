@@ -379,3 +379,21 @@ fn nested_arguments_and_receivers_share_the_width_budget() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// Ordinary block comments retain their relative indentation. The style controls the continuation of a trailing comment.
+#[test]
+fn block_comments_keep_their_text_and_relative_indentation() {
+    let source = include_bytes!("fixtures/block-indentation/source.rs");
+    for (style, target) in [
+        (
+            StyleEdition::E2021,
+            include_bytes!("fixtures/block-indentation/2021.rs").as_slice(),
+        ),
+        (
+            StyleEdition::E2024,
+            include_bytes!("fixtures/block-indentation/2024.rs").as_slice(),
+        ),
+    ] {
+        check(source, target, Edition::E2021, style);
+    }
+}

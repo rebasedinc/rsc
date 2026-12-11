@@ -692,6 +692,44 @@ impl<'s> Lines<'s> {
             self.start = self.bytes.len() - (text.len() - last - 1);
         }
     }
+
+    /// Align a block comment's stars or preserve the relative indentation of its prose.
+    fn block_comment(&mut self, text: &str, indent: usize) {
+        let mut rows = text.lines();
+        self.write(rows.next().unwrap_or_default().trim_end().as_bytes());
+        let bare = rows.clone().any(|row| {
+            let row = row.trim_start();
+            !(row.starts_with('*') || row.starts_with("//") || row.starts_with("/*"))
+        });
+        let leading = |row: &str| {
+            row.bytes()
+                .take_while(|b| matches!(b, b' ' | b'\t'))
+                .map(|b| if b == b'\t' { 4 } else { 1 })
+                .sum::<usize>()
+        };
+        let common = if bare {
+            rows.clone()
+                .filter(|r| !r.trim().is_empty())
+                .map(leading)
+                .min()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        for row in rows {
+            self.raw(b"\n");
+            let content = row.trim();
+            if !content.is_empty() {
+                let offset = if bare {
+                    leading(row).saturating_sub(common)
+                } else {
+                    usize::from(content.starts_with('*'))
+                };
+                self.bytes.spaces(indent + offset);
+                self.raw(content.as_bytes());
+            }
+        }
+    }
 }
 
 struct SourceScope<'s> {
@@ -1388,7 +1426,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     next.as_ref(),
                     body,
                     lists.last_mut(),
-                    source,
+                    parts,
                 )?;
                 if let Some(separator) = moved {
                     part.range.end = separator.range.end;
@@ -1520,8 +1558,9 @@ fn write_comment(
     next: Option<&Part<'_>>,
     body: Option<Body>,
     list: Option<&mut List>,
-    source: &[u8],
+    parts: &Parts<'_>,
 ) -> LayoutResult<()> {
+    let source = parts.source;
     let closing_body = next.is_some_and(|p| matches!(p.role, Role::Brace(_)) && p.text == b"}");
     let closing_list = list.as_deref().filter(|list| {
         list.vertical()
@@ -1584,7 +1623,19 @@ fn write_comment(
     {
         *comment_column = (inline && !grouped && previous.is_some_and(|p| p.text == b",")).then_some(column);
     }
-    lines.write(part.text.trim_ascii_end());
+    if matches!(part.role, Role::Comment(Kind::BlockComment(Doc::None)))
+        && part.text.contains(&b'\n')
+        && let Ok(text) = core::str::from_utf8(part.text)
+    {
+        let indent = if inline && parts.style == crate::StyleEdition::E2021 {
+            column
+        } else {
+            lines.depth * 4
+        };
+        lines.block_comment(text, indent);
+    } else {
+        lines.write(part.text.trim_ascii_end());
+    }
     for line in source[first_end..part.range.end].split(|&b| b == b'\n').skip(1) {
         lines.line();
         if let Some(column) = continuation {

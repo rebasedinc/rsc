@@ -19,3 +19,12 @@ fn statements()->i32 {
     let next=#[observe::spacing(joint)] {value+-1};
     next
 }
+macro_rules! check_doc {
+    ("First comment.\n*\n") => {};
+    ($other:literal) => {compile_error!("documentation text changed");};
+}
+#[derive(observe::ReadDoc)]
+/**First comment.
+*
+*/
+struct Documented;

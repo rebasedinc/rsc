@@ -15,7 +15,7 @@ use rsc_syntax::{Edition, parse};
 #[path = "../../rsc-syntax/tests/support/rustc.rs"]
 mod support;
 
-/// An attribute and a derive read the whole item. Formatting must preserve both joint and separate punctuation.
+/// A macro can read punctuation spacing and the exact string from a documentation comment on its input.
 #[test]
 fn compiler_observes_attribute_input() -> Result<(), Box<dyn std::error::Error>> {
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
