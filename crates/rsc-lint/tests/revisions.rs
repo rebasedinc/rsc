@@ -1,12 +1,23 @@
 //! Revision isolation and equivalence to a clean evaluation through the public library.
 
-use rsc_lint::{CheckError, Level, Limits, RuleFile, RuleLimit, Rules, Work};
+use std::ops::Range;
+
+use rsc_lint::{CheckError, Finding, Level, Limits, RuleFile, RuleLimit, Rules, Work};
 use rsc_syntax::{Edition, parse};
 
 const POLICY: RuleFile<'static> = RuleFile {
     name: "team",
     bytes: include_bytes!("fixtures/repository.rules"),
 };
+
+const RULE: RuleFile<'static> = RuleFile {
+    name: "team",
+    bytes: b"v1 workspace::a attribute allow => Review.",
+};
+
+fn locations<'a>(rows: &[Finding<'a>]) -> Vec<(&'a str, Range<usize>)> {
+    rows.iter().map(|f| (f.rule, f.range.clone())).collect()
+}
 
 /// An edit moves each retained finding to its new byte range. Deleted items leave no findings.
 /// A middle edit must keep equal siblings and report exactly the clean result.
@@ -87,14 +98,7 @@ fn concurrent_readers_keep_their_revision_and_policy() {
 /// File-wide expectations can change the answer for an untouched item. An edition or a new parse error can also invalidate a result.
 #[test]
 fn changes_in_file_context_require_clean_answers() {
-    let rules = Rules::compile(
-        &[RuleFile {
-            name: "team",
-            bytes: b"v1 workspace::a attribute allow => Review.",
-        }],
-        |_, l| l,
-    )
-    .unwrap();
+    let rules = Rules::compile(&[RULE], |_, level| level).unwrap();
     let old = parse(
         b"#![cfg_attr(any(), expect(workspace::a, reason = \"case\"))]\n#[allow(dead_code)] fn a() {}\n",
         Edition::E2024,
@@ -112,14 +116,7 @@ fn changes_in_file_context_require_clean_answers() {
         let tree = parse(src, Edition::E2024);
         let update = prior.update(&tree, Limits::default()).unwrap();
         assert_eq!(update.findings(), rules.check(&tree, Limits::default()).unwrap());
-        assert_eq!(
-            update
-                .findings()
-                .iter()
-                .map(|f| (f.rule, f.range.clone()))
-                .collect::<Vec<_>>(),
-            [(id, expected)]
-        );
+        assert_eq!(locations(update.findings()), [(id, expected)]);
     }
     let old = parse(b"fn try() {}", Edition::E2015);
     let prior = rules.check_file(&old, Limits::default()).unwrap();
@@ -132,4 +129,187 @@ fn changes_in_file_context_require_clean_answers() {
         assert!(matches!(clean, CheckError::Syntax(_)));
         assert_eq!(prior.update(&tree, Limits::default()).unwrap_err(), clean);
     }
+}
+
+/// Editing one method must skip its unchanged siblings and other nested items.
+/// Reusing an entire changed module loses the new finding. Rechecking the whole module repeats unrelated work.
+#[test]
+fn nested_edits_visit_only_changed_items() {
+    let rules = Rules::compile(&[POLICY], |_, level| level).unwrap();
+    let original = b"mod m { impl T { #[allow(dead_code)] fn a() {} #[allow(dead_code)] fn b() {} } fn c() {} }";
+    let edited =
+        b"mod m { impl T { fn new() {} #[allow(dead_code)] fn a() {} #[allow(dead_code)] fn b() {} } fn c() {} }";
+    let changed =
+        b"mod m { impl T { fn new() {} #[expect(unused)] fn a() {} #[allow(dead_code)] fn b() {} } fn c() {} }";
+    for edition in [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024] {
+        let first = parse(original, edition);
+        let next = parse(edited, edition);
+        let last = parse(changed, edition);
+        let saved = rules.check_file(&first, Limits::default()).unwrap();
+        let inserted = saved.update(&next, Limits::default()).unwrap();
+        assert_eq!(inserted.findings(), rules.check(&next, Limits::default()).unwrap());
+        assert_eq!(
+            locations(inserted.findings()),
+            [
+                ("workspace::handwritten_allow", 29..48),
+                ("workspace::handwritten_allow", 59..78)
+            ]
+        );
+        assert_eq!(
+            inserted.work(),
+            Work {
+                visited_items: 3,
+                predicates: 0,
+                reused_items: 3
+            }
+        );
+        let updated = inserted.update(&last, Limits::default()).unwrap();
+        assert_eq!(updated.findings(), rules.check(&last, Limits::default()).unwrap());
+        assert_eq!(
+            locations(updated.findings()),
+            [
+                ("workspace::expect_reason", 29..46),
+                ("workspace::handwritten_allow", 57..76),
+            ]
+        );
+        assert_eq!(
+            updated.work(),
+            Work {
+                visited_items: 3,
+                predicates: 1,
+                reused_items: 3
+            }
+        );
+    }
+}
+
+/// Reused matches must fulfill the nearest expectation, even after moving the item.
+/// Removing a file expectation must reveal only the matches that it suppressed.
+#[test]
+fn reused_matches_follow_the_current_scope() {
+    let rules = Rules::compile(&[RULE], |_, level| level).unwrap();
+    let outer = "#![cfg_attr(any(), expect(workspace::a, reason = \"case\"))]\n";
+    let inner = "#[cfg_attr(any(), expect(workspace::a, reason = \"case\"))]\n";
+    let sibling = "#[allow(dead_code)] fn b() {}";
+    let local = format!("{inner}mod sub {{ #[allow(dead_code)] fn a() {{}} }}");
+    let plain = format!("mod m {{ {local} {sibling} }}");
+    let both = format!("{outer}{plain}");
+    let shifted = format!("{outer}mod m {{ fn new() {{}} {local} {sibling} }}");
+    let removed = format!("{outer}mod m {{ fn new() {{}} {local} }}");
+    let exposed = format!("mod m {{ fn new() {{}} {local} {sibling} }}");
+    let initial = parse(plain.as_bytes(), Edition::E2024);
+    let scoped = parse(both.as_bytes(), Edition::E2024);
+    let moved = parse(shifted.as_bytes(), Edition::E2024);
+    let one = parse(removed.as_bytes(), Edition::E2024);
+    let visible = parse(exposed.as_bytes(), Edition::E2024);
+    let saved = rules.check_file(&initial, Limits::default()).unwrap();
+    let scoped_result = saved.update(&scoped, Limits::default()).unwrap();
+    assert_eq!(scoped_result.findings(), []);
+    assert_eq!(scoped_result.work().predicates, 0);
+    let moved_result = scoped_result.update(&moved, Limits::default()).unwrap();
+    assert_eq!(moved_result.findings(), []);
+    assert_eq!(moved_result.work().predicates, 0);
+    let stale = moved_result.update(&one, Limits::default()).unwrap();
+    assert_eq!(stale.findings(), rules.check(&one, Limits::default()).unwrap());
+    assert_eq!(
+        stale
+            .findings()
+            .iter()
+            .map(|f| (f.range.clone(), f.expected_rule))
+            .collect::<Vec<_>>(),
+        [(0..58, Some("workspace::a"))]
+    );
+    assert_eq!(stale.work().predicates, 0);
+    let restored = moved_result.update(&visible, Limits::default()).unwrap();
+    assert_eq!(restored.findings(), rules.check(&visible, Limits::default()).unwrap());
+    assert_eq!(locations(restored.findings()), [("workspace::a", 120..139)]);
+    assert_eq!(restored.work().predicates, 0);
+}
+
+/// A new expectation can reach a previously independent external module.
+/// A failed update must leave the earlier revision available to other readers.
+#[test]
+fn reused_modules_still_require_their_sources() {
+    let rules = Rules::compile(&[RULE], |_, level| level).unwrap();
+    let initial = parse(b"mod m { mod child; }", Edition::E2024);
+    let next = parse(
+        b"#![cfg_attr(any(), expect(workspace::a, reason = \"case\"))]\nmod m { mod child; }",
+        Edition::E2024,
+    );
+    let saved = rules.check_file(&initial, Limits::default()).unwrap();
+    assert_eq!(
+        saved.update(&next, Limits::default()).unwrap_err(),
+        CheckError::ExternalModule(67..77)
+    );
+    assert_eq!(saved.findings(), []);
+}
+
+/// Lifting an expectation must apply the output limit in the same order as a clean check.
+/// Processing all hidden matches first would blame the earlier, already visible attribute.
+#[test]
+fn exposed_matches_keep_their_output_order() {
+    let rules = Rules::compile(&[POLICY], |_, level| level).unwrap();
+    let initial = parse(
+        b"#![cfg_attr(any(), expect(workspace::handwritten_allow, reason = \"case\"))]\n#[expect(unused)] #[allow(dead_code)] fn f() {}",
+        Edition::E2024,
+    );
+    let next = parse(b"#[expect(unused)] #[allow(dead_code)] fn f() {}", Edition::E2024);
+    let limits = Limits {
+        findings: 1,
+        ..Limits::default()
+    };
+    let saved = rules.check_file(&initial, limits).unwrap();
+    let err = rules.check(&next, limits).unwrap_err();
+    assert!(
+        matches!(&err, CheckError::RuleLimit { limit: RuleLimit::Findings, rule: "workspace::handwritten_allow", range, .. } if *range == (18..37))
+    );
+    assert_eq!(saved.update(&next, limits).unwrap_err(), err);
+}
+
+/// A file with no trailing newline can end at the same offset as its last item.
+/// Only the item's own stale expectation moves when the enclosing expectation disappears.
+#[test]
+fn a_shared_end_offset_does_not_transfer_a_file_diagnostic() {
+    let rules = Rules::compile(&[RULE], |_, level| level).unwrap();
+    let initial = parse(
+        b"#![cfg_attr(any(), expect(workspace::a, reason = \"file\"))]\n#[cfg_attr(any(), expect(workspace::a, reason = \"case\"))]\nfn a() {}",
+        Edition::E2024,
+    );
+    let next = parse(
+        b"#[cfg_attr(any(), expect(workspace::a, reason = \"case\"))]\nfn a() {}",
+        Edition::E2024,
+    );
+    let saved = rules.check_file(&initial, Limits::default()).unwrap();
+    let updated = saved.update(&next, Limits::default()).unwrap();
+    assert_eq!(updated.findings(), rules.check(&next, Limits::default()).unwrap());
+    assert_eq!(
+        locations(updated.findings()),
+        [(rsc_lint::UNFULFILLED_EXPECTATION, 0..57)]
+    );
+    assert_eq!(updated.work().reused_items, 1);
+}
+
+/// A stricter limit must identify the same excess finding on a cache hit and a clean check.
+/// The stale file expectation sorts first for display but runs after the item.
+#[test]
+fn cached_limits_follow_evaluation_order() {
+    let rules = Rules::compile(&[POLICY], |_, level| level).unwrap();
+    let tree = parse(
+        b"#![cfg_attr(any(), expect(workspace::handwritten_allow, reason = \"case\"))]\n#[expect(unused)] fn f() {}",
+        Edition::E2024,
+    );
+    let saved = rules.check_file(&tree, Limits::default()).unwrap();
+    let err = rules
+        .check(
+            &tree,
+            Limits {
+                findings: 1,
+                ..Limits::default()
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(&err, CheckError::RuleLimit {
+        limit: RuleLimit::Findings, rule: rsc_lint::UNFULFILLED_EXPECTATION, range, ..
+    } if *range == (0..74)));
+    assert_eq!(saved.update(&tree, Limits { work: 0, findings: 1 }).unwrap_err(), err);
 }

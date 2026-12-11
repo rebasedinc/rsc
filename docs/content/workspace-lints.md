@@ -60,14 +60,22 @@ The caller must discard an incomplete evaluation. An unchanged source tree can s
 
 1. Call `Rules::check_file` with the current tree and limits. Keep the returned `CheckedFile` with that revision and policy.
 2. Give readers its `findings()` slice. Concurrent readers can borrow the same storage.
-3. Call `update` with the next tree. Read `work()` for item visits, workspace predicate dispatches, and reused top-level items.
+3. Call `update` with the next tree. Read `work()` for item visits, workspace predicate dispatches, and reused item subtrees.
 4. Start a new check when the compiled policy changes.
 
 An identical tree shares the previous findings with zero lint evaluations. Equal bytes under the same edition also allow reuse.
-Across an edit, the evaluator compares top-level items at their positions from each end of the file.
-An item matching either position keeps its findings at their new offsets. Other items run again.
-A changed top-level module includes its nested items. A file-wide conditional attribute or an edition change selects a clean evaluation.
+After an edit, the evaluator compares siblings at the same position from either end of each changed parent.
+It reuses an item only when the original bytes match. It can reuse a method inside a changed implementation or module.
+Each reused subtree counts once. Items that do not align can require a new check. An edition change requires a clean check.
+
+A retained result records matches, unfulfilled expectations, and external module declarations in evaluation order.
+A reused match keeps its byte range relative to the item. An expectation inside that item still owns its matches.
+The evaluator applies current enclosing expectations to the remaining matches. Removing a file expectation can expose a previously hidden finding.
+An active expectation that reaches an external module still requires the module source.
+
+The work budget covers visits to both trees, each 64 bytes compared, and each event replayed.
+Only `check_file` and `update` retain events. Each event requires a match, a scope check, or a module visit.
+The evaluator applies the output limit in evaluation order before it sorts findings for display.
 An incomplete update leaves the previous result available to its readers. A caller must identify the revision before delivering it.
-The budget charges each compared 64 bytes, each top-level item visit, and each copied finding.
 
 Subrosa owns project selection, the lifetime of shared results, and checked edits. Its CLI integration is private development work.

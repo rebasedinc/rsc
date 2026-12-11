@@ -22,8 +22,14 @@ pub(super) fn input(bytes: &[u8]) {
             findings: bytes.len(),
         };
         if let Ok(previous) = rules.check_file(&before, limits) {
-            let revised = previous.update(&after, limits).map(|next| next.findings().to_vec());
-            assert_eq!(revised, rules.check(&after, limits));
+            let revised = previous.update(&after, limits);
+            let clean = rules.check(&after, limits);
+            assert_eq!(revised.as_ref().map(|next| next.findings()), clean.as_deref());
+            // A moved match can acquire a new enclosing expectation. Undo must restore its original scope.
+            if let Ok(next) = revised {
+                let restored = next.update(&before, limits).expect("previously checked source");
+                assert_eq!(restored.findings(), previous.findings());
+            }
         }
     }
     let tree = parse(bytes, Edition::E2024);

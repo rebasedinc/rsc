@@ -5,7 +5,7 @@ use std::ops::Range;
 use rsc_syntax::{Element, NodeKind, ParseDiagnostic, SyntaxNode, SyntaxTree};
 
 use crate::{
-    EXPECTATION_INDEX, Finding, Level, Origin, Pattern, Rule, Rules, Work,
+    CheckedFile, EXPECTATION_INDEX, Finding, Level, Origin, Pattern, Rule, Rules, Work,
     attribute::{Attribute, trivia},
 };
 
@@ -68,31 +68,6 @@ pub enum RuleLimit {
     Findings,
 }
 
-fn report<'a>(
-    findings: &mut Vec<Finding<'a>>,
-    limit: usize,
-    rule: &Rule<'a>,
-    range: Range<usize>,
-    expected_rule: Option<&'a str>,
-) -> Result<(), CheckError<'a>> {
-    if findings.len() == limit {
-        return Err(CheckError::RuleLimit {
-            limit: RuleLimit::Findings,
-            rule: rule.name,
-            origin: rule.origin.clone(),
-            range,
-        });
-    }
-    findings.push(Finding {
-        rule: rule.name,
-        level: rule.level,
-        message: rule.message,
-        range,
-        expected_rule,
-    });
-    Ok(())
-}
-
 struct Expectation {
     rule: usize,
     scope: Range<usize>,
@@ -101,53 +76,131 @@ struct Expectation {
     fulfilled: bool,
 }
 
-#[derive(Default)]
-struct Scopes {
+// Keep effects in evaluation order. A scope closes after its last child, even when its marker precedes the child.
+#[derive(Debug)]
+pub(super) struct Event {
+    at: usize,
+    range: Range<usize>,
+    effect: Effect,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Effect {
+    Match(usize),
+    Hidden { rule: usize, marker: usize },
+    Unfulfilled(usize),
+    ExternalModule,
+}
+
+impl Event {
+    fn output(&self) -> Option<(usize, Option<usize>)> {
+        match self.effect {
+            Effect::Match(rule) => Some((rule, None)),
+            Effect::Unfulfilled(target) => Some((EXPECTATION_INDEX, Some(target))),
+            Effect::ExternalModule | Effect::Hidden { .. } => None,
+        }
+    }
+
+    fn limit<'a>(&self, rule: &Rule<'a>) -> CheckError<'a> {
+        CheckError::RuleLimit {
+            limit: RuleLimit::Findings,
+            rule: rule.name,
+            origin: rule.origin.clone(),
+            range: self.range.clone(),
+        }
+    }
+
+    pub(super) fn first_excess<'a>(events: &[Self], limit: usize, registry: &Rules<'a>) -> CheckError<'a> {
+        let (event, index) = events
+            .iter()
+            .filter_map(|event| event.output().map(|(index, _)| (event, index)))
+            .nth(limit)
+            .expect("each completed finding has an event");
+        event.limit(&registry.rules[index])
+    }
+
+    fn relocated(&self, prior: &Range<usize>, start: usize) -> Self {
+        let shift = |offset: usize| start + (offset - prior.start);
+        let effect = match self.effect {
+            // A marker inside the item still owns its match. Otherwise the new ancestors decide.
+            Effect::Hidden { rule, marker } if prior.contains(&marker) => Effect::Hidden {
+                rule,
+                marker: shift(marker),
+            },
+            Effect::Hidden { rule, .. } => Effect::Match(rule),
+            other => other,
+        };
+        Self {
+            at: shift(self.at),
+            range: shift(self.range.start)..shift(self.range.end),
+            effect,
+        }
+    }
+}
+
+struct Scopes<'p, 'a> {
+    registry: &'p Rules<'a>,
+    limit: usize,
+    findings: Vec<Finding<'a>>,
+    events: Option<&'p mut Vec<Event>>,
     active: Vec<Expectation>,
     for_rule: Vec<Option<usize>>,
 }
 
-impl Scopes {
-    fn matched<'a>(
-        &mut self,
-        index: usize,
-        rule: &Rule<'a>,
-        range: Range<usize>,
-        findings: &mut Vec<Finding<'a>>,
-        limit: usize,
-    ) -> Result<(), CheckError<'a>> {
-        if let Some(&Some(active)) = self.for_rule.get(index) {
-            self.active[active].fulfilled = true;
-            Ok(())
-        } else {
-            report(findings, limit, rule, range, None)
+impl<'a> Scopes<'_, 'a> {
+    fn apply(&mut self, mut event: Event) -> Result<(), CheckError<'a>> {
+        if let Effect::Match(index) = event.effect
+            && let Some(&Some(active)) = self.for_rule.get(index)
+        {
+            let expectation = &mut self.active[active];
+            expectation.fulfilled = true;
+            if expectation.scope.start == event.at {
+                // The same owner supplies both attributes. No item edit can separate them.
+                return Ok(());
+            }
+            event.effect = Effect::Hidden {
+                rule: index,
+                marker: expectation.marker.start,
+            };
         }
+        if matches!(event.effect, Effect::ExternalModule) && !self.active.is_empty() {
+            return Err(CheckError::ExternalModule(event.range));
+        }
+        if let Some((index, target)) = event.output() {
+            let rule = &self.registry.rules[index];
+            if self.findings.len() == self.limit {
+                return Err(event.limit(rule));
+            }
+            self.findings.push(Finding {
+                rule: rule.name,
+                level: rule.level,
+                message: rule.message,
+                range: event.range.clone(),
+                expected_rule: target.map(|i| self.registry.rules[i].name),
+            });
+        }
+        if let Some(events) = &mut self.events {
+            assert!(events.last().is_none_or(|last| last.at <= event.at));
+            events.push(event);
+        }
+        Ok(())
     }
 
-    fn close<'a>(
-        &mut self,
-        until: usize,
-        rules: &Rules<'a>,
-        findings: &mut Vec<Finding<'a>>,
-        limit: usize,
-    ) -> Result<(), CheckError<'a>> {
+    fn close(&mut self, until: usize) -> Result<(), CheckError<'a>> {
         while let Some(expectation) = self.active.pop_if(|e| e.scope.end <= until) {
             self.for_rule[expectation.rule] = expectation.previous;
-            let builtin = &rules.rules[EXPECTATION_INDEX];
-            if !expectation.fulfilled && builtin.level != Level::Allow {
-                report(
-                    findings,
-                    limit,
-                    builtin,
-                    expectation.marker,
-                    Some(rules.rules[expectation.rule].name),
-                )?;
+            if !expectation.fulfilled && self.registry.rules[EXPECTATION_INDEX].level != Level::Allow {
+                self.apply(Event {
+                    at: expectation.scope.end - 1,
+                    range: expectation.marker,
+                    effect: Effect::Unfulfilled(expectation.rule),
+                })?;
             }
         }
         Ok(())
     }
 
-    fn add<'a>(&mut self, rule: usize, scope: Range<usize>, marker: Range<usize>) -> Result<(), CheckError<'a>> {
+    fn add(&mut self, rule: usize, scope: Range<usize>, marker: Range<usize>) -> Result<(), CheckError<'a>> {
         let previous = self.for_rule[rule];
         if previous.is_some_and(|index| self.active[index].scope == scope) {
             return Err(CheckError::DuplicateExpectation(marker));
@@ -163,15 +216,15 @@ impl Scopes {
         Ok(())
     }
 
-    fn register<'a>(
+    fn register(
         &mut self,
         name: (&str, &str),
         attr: Attribute<'_>,
         owner: SyntaxNode<'_>,
         leading: &mut Option<usize>,
         remaining: &mut usize,
-        rules: &Rules<'a>,
     ) -> Result<(), CheckError<'a>> {
+        let rules = self.registry;
         let marker = attr.node.range();
         let Some(&index) = rules.by_name.get(&name) else {
             return Err(CheckError::UnknownExpectation(marker));
@@ -247,8 +300,8 @@ fn external_module<'a>(owner: SyntaxNode<'_>, source: &[u8], remaining: &mut usi
     Ok(false)
 }
 
-pub(super) fn owners(node: SyntaxNode<'_>) -> impl Iterator<Item = SyntaxNode<'_>> {
-    node.descendants_pruned(|kind| matches!(kind, NodeKind::Attribute | NodeKind::TokenTree))
+pub(super) fn opaque(kind: NodeKind) -> bool {
+    matches!(kind, NodeKind::Attribute | NodeKind::TokenTree)
 }
 
 impl<'a> Rules<'a> {
@@ -258,19 +311,19 @@ impl<'a> Rules<'a> {
     /// # Errors
     /// Returns a typed error for invalid syntax, an invalid expectation, or exhausted limits.
     pub fn check(&self, tree: &SyntaxTree<'_>, limits: Limits) -> Result<Vec<Finding<'a>>, CheckError<'a>> {
-        self.evaluate(tree, limits, owners(tree.root()), Vec::new(), &mut Work::default())
+        self.evaluate(tree, limits, None, None, &mut Work::default())
     }
 
     pub(super) fn evaluate<'t>(
         &self,
         tree: &'t SyntaxTree<'_>,
         limits: Limits,
-        owners: impl Iterator<Item = SyntaxNode<'t>>,
-        findings: Vec<Finding<'a>>,
+        previous: Option<&CheckedFile<'_, 'a, '_>>,
+        events: Option<&mut Vec<Event>>,
         work: &mut Work,
     ) -> Result<Vec<Finding<'a>>, CheckError<'a>> {
         if !self.needs_syntax() {
-            return Ok(findings);
+            return Ok(Vec::new());
         }
         let remaining = limits
             .work
@@ -280,44 +333,54 @@ impl<'a> Rules<'a> {
             return Err(CheckError::Syntax(error.clone()));
         }
         let mut evaluation = Evaluation {
-            registry: self,
             source: tree.source(),
             remaining,
-            limit: limits.findings,
-            scopes: Scopes::default(),
+            scopes: Scopes {
+                registry: self,
+                limit: limits.findings,
+                findings: Vec::new(),
+                events,
+                active: Vec::new(),
+                for_rule: Vec::new(),
+            },
             candidates: Vec::new(),
-            findings,
             work,
         };
-        for owner in owners {
-            evaluation.visit(owner)?;
+        if let Some(previous) = previous {
+            previous.walk(tree.root(), &mut evaluation)?;
+        } else {
+            for owner in tree.root().descendants_pruned(opaque) {
+                evaluation.visit(owner)?;
+            }
         }
         evaluation.finish()
     }
 }
 
-struct Evaluation<'p, 'a, 't> {
-    registry: &'p Rules<'a>,
+pub(super) struct Evaluation<'p, 'a, 't> {
     source: &'t [u8],
-    remaining: usize,
-    limit: usize,
-    scopes: Scopes,
+    pub(super) remaining: usize,
+    scopes: Scopes<'p, 'a>,
     candidates: Vec<(Attribute<'t>, &'p [Pattern])>,
-    findings: Vec<Finding<'a>>,
     work: &'p mut Work,
 }
 
 impl<'a, 't> Evaluation<'_, 'a, 't> {
-    fn visit(&mut self, owner: SyntaxNode<'t>) -> Result<(), CheckError<'a>> {
-        self.work.visited_items += usize::from(owner.kind() == NodeKind::Item);
+    fn enter(&mut self, owner: SyntaxNode<'t>) -> Result<(), CheckError<'a>> {
         self.remaining = self
             .remaining
             .checked_sub(1)
             .ok_or_else(|| CheckError::Work(owner.range()))?;
         if !self.scopes.active.is_empty() {
-            self.scopes
-                .close(owner.range().start, self.registry, &mut self.findings, self.limit)?;
+            self.scopes.close(owner.range().start)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn visit(&mut self, owner: SyntaxNode<'t>) -> Result<(), CheckError<'a>> {
+        self.enter(owner)?;
+        self.work.visited_items += usize::from(owner.kind() == NodeKind::Item);
+        let registry = self.scopes.registry;
         let source = self.source;
         let mut leading = None;
 
@@ -342,20 +405,26 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
                 .map_err(|()| CheckError::InvalidExpectation(node.range()))?
             {
                 self.scopes
-                    .register(name, attr, owner, &mut leading, &mut self.remaining, self.registry)?;
+                    .register(name, attr, owner, &mut leading, &mut self.remaining)?;
             }
-            if let Some(matching) = self.registry.by_attribute.get(attr.name) {
+            if let Some(matching) = registry.by_attribute.get(attr.name) {
                 self.candidates.push((attr, matching));
             }
         }
-        if !self.scopes.active.is_empty() && external_module(owner, source, &mut self.remaining)? {
-            return Err(CheckError::ExternalModule(owner.range()));
+        if (self.scopes.events.is_some() || !self.scopes.active.is_empty())
+            && external_module(owner, source, &mut self.remaining)?
+        {
+            self.scopes.apply(Event {
+                at: owner.range().start,
+                range: owner.range(),
+                effect: Effect::ExternalModule,
+            })?;
         }
         for (attr, matching) in &self.candidates {
             let mut reason = None;
             for pattern in matching.iter() {
                 let index = pattern.rule;
-                let rule = &self.registry.rules[index];
+                let rule = &registry.rules[index];
                 self.remaining = self.remaining.checked_sub(1).ok_or_else(|| CheckError::RuleLimit {
                     limit: RuleLimit::Work,
                     rule: rule.name,
@@ -366,18 +435,43 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
                 if pattern.without_reason && *reason.get_or_insert_with(|| attr.has_reason(source)) {
                     continue;
                 }
-                self.scopes
-                    .matched(index, rule, attr.node.range(), &mut self.findings, self.limit)?;
+                self.scopes.apply(Event {
+                    at: owner.range().start,
+                    range: attr.node.range(),
+                    effect: Effect::Match(index),
+                })?;
             }
         }
         Ok(())
     }
 
+    pub(super) fn reuse(
+        &mut self,
+        item: SyntaxNode<'t>,
+        prior: Range<usize>,
+        events: &[Event],
+    ) -> Result<(), CheckError<'a>> {
+        self.enter(item)?;
+        let first = events.partition_point(|e| e.at < prior.start);
+        for event in events[first..].iter().take_while(|e| e.at < prior.end) {
+            self.remaining = self
+                .remaining
+                .checked_sub(1)
+                .ok_or_else(|| CheckError::Work(item.range()))?;
+            // Enclosing scopes can close at the same byte. Only the item's own markers move with it.
+            if prior.contains(&event.range.start) {
+                self.scopes.apply(event.relocated(&prior, item.range().start))?;
+            }
+        }
+        self.work.reused_items += 1;
+        Ok(())
+    }
+
     fn finish(mut self) -> Result<Vec<Finding<'a>>, CheckError<'a>> {
-        self.scopes
-            .close(usize::MAX, self.registry, &mut self.findings, self.limit)?;
-        self.findings
+        self.scopes.close(usize::MAX)?;
+        let mut findings = self.scopes.findings;
+        findings
             .sort_unstable_by(|a, b| (a.range.start, a.range.end, a.rule).cmp(&(b.range.start, b.range.end, b.rule)));
-        Ok(self.findings)
+        Ok(findings)
     }
 }
