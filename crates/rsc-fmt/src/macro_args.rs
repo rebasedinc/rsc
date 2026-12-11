@@ -1,6 +1,6 @@
 //! Read comma-separated macro arguments whose boundary whitespace can change without affecting their tokens.
 
-use rsc_syntax::{Doc, Element, Kind, SyntaxNode};
+use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode};
 
 /// Return each row of a braced macro and its indentation. Lines inside a literal or doc comment keep their prefix.
 pub(super) fn braced_rows(node: SyntaxNode<'_>) -> impl Iterator<Item = (Option<usize>, &[u8])> {
@@ -41,18 +41,38 @@ pub(super) struct Shape {
     pub(super) width: usize,
     pub(super) count: usize,
     pub(super) short_values: bool,
-    pub(super) separated: bool,
+    pub(super) wraps_arguments: bool,
 }
 
 impl Shape {
+    pub(super) fn call(owner: SyntaxNode<'_>) -> Option<(SyntaxNode<'_>, Self)> {
+        if owner.kind() != NodeKind::Expression {
+            return None;
+        }
+        let mut parts = owner.children();
+        let Element::Node(path) = parts.next()? else {
+            return None;
+        };
+        if path.kind() != NodeKind::Path || is_stringify(path.text()) {
+            return None;
+        }
+        let group = parts.find_map(|c| match c {
+            Element::Node(n) if n.kind() == NodeKind::TokenTree => Some(n),
+            _ => None,
+        })?;
+        Some((group, Self::read(group)?))
+    }
+
     pub(super) fn read(node: SyntaxNode<'_>) -> Option<Self> {
         let mut width = 2;
         let mut count = 0;
         let mut short_values = true;
         let mut separated = false;
+        let mut trailing_comma = false;
         arguments(node, |arg| {
             width += usize::from(arg.separated) + arg.text.len() + usize::from(arg.comma);
             separated |= arg.separated;
+            trailing_comma = arg.comma;
             short_values &= arg.simple && arg.text.len() <= 10;
             count += 1;
         })?;
@@ -60,7 +80,7 @@ impl Shape {
             width,
             count,
             short_values,
-            separated,
+            wraps_arguments: separated && width - 2 - usize::from(trailing_comma) > 60,
         })
     }
 }
@@ -177,6 +197,12 @@ pub(super) enum Layout {
     Format(u8),
 }
 
+fn is_stringify(path: &[u8]) -> bool {
+    path.rsplit(|&b| b == b':')
+        .next()
+        .is_some_and(|s| matches!(s.trim_ascii(), b"stringify" | b"r#stringify"))
+}
+
 /// The default styles group short array elements and operands around a format string.
 pub(super) fn layout(owner: SyntaxNode<'_>, style: crate::StyleEdition) -> Layout {
     let path = owner.children().find_map(|e| match e {
@@ -184,11 +210,7 @@ pub(super) fn layout(owner: SyntaxNode<'_>, style: crate::StyleEdition) -> Layou
         _ => None,
     });
     let path = path.unwrap_or_default();
-    if path
-        .rsplit(|&b| b == b':')
-        .next()
-        .is_some_and(|s| matches!(s.trim_ascii(), b"stringify" | b"r#stringify"))
-    {
+    if is_stringify(path) {
         return Layout::Verbatim;
     }
     match path {

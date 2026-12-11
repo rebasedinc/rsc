@@ -90,26 +90,26 @@ impl<'s> Shape<'s> {
         let span = node.range();
         // A final call that wraps its arguments leaves only the opening delimiter on the receiver line.
         let vertical_call = call.is_some_and(|(method, _)| multiline_call(method));
+        let argument = call.and_then(|(method, _)| sole_argument(method));
         let end = call
-            .filter(|(method, _)| {
+            .filter(|_| {
                 vertical_call
                     || links == 1
-                        && !sole_argument(*method).is_some_and(|arg| {
+                        && !argument.is_some_and(|arg| {
                             (head.kind() == NodeKind::Expression || is_closure(arg))
                                 && operand_width(arg).is_some_and(|width| width <= 60)
                         })
             })
             .map_or(span.end, |(_, open)| open);
         let end = generic_break.map_or(end, |open| open.min(end));
-        let closure_body = if links > 1 && end == span.end {
-            call.and_then(|(method, _)| sole_argument(method))
-                .and_then(multiline_closure_body)
+        let closure_body = if links == 1 || end == span.end {
+            argument.and_then(multiline_closure_body)
         } else {
             None
         };
         let mut measured = if multiline_tuple(head) {
             Some((101, 101))
-        } else if let Some(body) = closure_body {
+        } else if let Some(body) = closure_body.filter(|_| end == span.end) {
             flat_width(node, dot, body.range().start, last_dot).map(|(width, receiver)| (width + 1, receiver))
         } else {
             flat_width(node, dot, end, last_dot).or_else(|| {
@@ -139,7 +139,7 @@ impl<'s> Shape<'s> {
             )
         });
         let flat_closure = if links > 1 && width <= 60 && end == span.end {
-            call.and_then(|(method, _)| sole_argument(method))
+            argument
                 .filter(|&arg| is_closure(arg))
                 .and_then(|arg| {
                     for child in arg.children() {
@@ -160,9 +160,9 @@ impl<'s> Shape<'s> {
         if measured.is_some()
             && links > 1
             && width > 60
-            && let Some((method, open)) = call
+            && let Some((_, open)) = call
             && end > open
-            && let Some(argument) = sole_argument(method)
+            && let Some(argument) = argument
         {
             if is_closure(argument) {
                 if let Some(header) = closure_head(argument).filter(|h| h.block) {
@@ -188,7 +188,8 @@ impl<'s> Shape<'s> {
         let assignment_width = if links == 1 && empty_call && call.is_none() {
             Some(width + 2 * tries)
         } else if links == 1
-            && call.and_then(|(method, _)| sole_argument(method)).is_some_and(|arg| {
+            && closure_body.is_none()
+            && argument.is_some_and(|arg| {
                 is_closure(arg)
                     || matches!(arg.kind(), NodeKind::Literal | NodeKind::Path)
                         && !multiline_tuple(root)
@@ -200,8 +201,8 @@ impl<'s> Shape<'s> {
         } else {
             None
         };
-        let macro_argument = call.and_then(|(method, open)| {
-            let arg = sole_argument(method)?;
+        let macro_argument = call.and_then(|(_, open)| {
+            let arg = argument?;
             if links < 2 || arg.kind() != NodeKind::Expression || !arg.text().ends_with(b"}") {
                 return None;
             }
@@ -239,7 +240,13 @@ impl<'s> Shape<'s> {
             assignment_width,
             macro_argument,
             final_call: call
-                .filter(|(method, _)| links == 1 && end != span.end && !vertical_call && !tall_arguments(*method))
+                .filter(|(method, _)| {
+                    links == 1
+                        && end != span.end
+                        && closure_body.is_none()
+                        && !vertical_call
+                        && !tall_arguments(*method)
+                })
                 .map(|_| node),
             span,
         })
@@ -351,12 +358,19 @@ pub(super) fn multiline_closure_body(value: SyntaxNode<'_>) -> Option<SyntaxNode
     let Element::Node(body) = value.children().last()? else {
         return None;
     };
-    (body.kind() == NodeKind::Postfix
-        && body.range().len() > 20
-        && matches!(body.children().next(), Some(Element::Node(callee))
+    if body.range().len() <= 20 {
+        return None;
+    }
+    let wraps = match body.kind() {
+        NodeKind::Postfix => {
+            matches!(body.children().next(), Some(Element::Node(callee))
             if matches!(callee.kind(), NodeKind::Path | NodeKind::Postfix))
-        && multiline_call(body))
-    .then_some(body)
+                && multiline_call(body)
+        }
+        NodeKind::Expression => crate::macro_args::Shape::call(body).is_some_and(|(_, s)| s.wraps_arguments),
+        _ => false,
+    };
+    wraps.then_some(body)
 }
 
 pub(super) fn short_argument(value: SyntaxNode<'_>) -> bool {
@@ -668,12 +682,7 @@ fn argument_break(argument: SyntaxNode<'_>, as_argument: bool) -> Option<usize> 
     if as_argument && multiline_tuple(value) {
         return Some(value.range().start + 1);
     }
-    if value.kind() == NodeKind::Expression
-        && let Some(group) = value.children().find_map(|c| match c {
-            Element::Node(n) if n.kind() == NodeKind::TokenTree => Some(n),
-            _ => None,
-        })
-        && let Some(shape) = crate::macro_args::Shape::read(group)
+    if let Some((group, shape)) = crate::macro_args::Shape::call(value)
         && let Some((prefix, _)) = flat_width(argument, argument.range().start, group.range().start, None)
         && prefix + shape.width + closers > 60
     {
@@ -984,12 +993,7 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
     if value.range().len() <= room / 3 {
         return false;
     }
-    if value.kind() == NodeKind::Expression
-        && let Some(group) = value.children().find_map(|c| match c {
-            Element::Node(n) if n.kind() == NodeKind::TokenTree => Some(n),
-            _ => None,
-        })
-        && let Some(shape) = crate::macro_args::Shape::read(group)
+    if let Some((group, shape)) = crate::macro_args::Shape::call(value)
         && let Some((prefix, _)) = flat_width(value, value.range().start, group.range().start, None)
     {
         let width = prefix + shape.width;

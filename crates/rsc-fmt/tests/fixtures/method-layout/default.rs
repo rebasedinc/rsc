@@ -40,5 +40,12 @@ fn main() {
     let parsed = "495"
         .parse::<usize>()
         .map_err(|err| format!("could not parse a complete decimal field from the header: {err}"));
+    let detail = Some(11).map(|value| {
+        format!(
+            "the formatted closure includes a runtime value at the end of the diagnostic: {}",
+            value
+        )
+    });
+    println!("{}", detail.unwrap().len());
     println!("{query_size} {header:?} {length} {result:?} {parsed:?}");
 }

@@ -1772,11 +1772,7 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
                 nested_call |= chains::multiline_call(value);
             } else if value.kind() == NodeKind::Expression
                 && value.text().len() > 30
-                && let Some(group) = value.children().find_map(|e| match e {
-                    Element::Node(n) if n.kind() == NodeKind::TokenTree => Some(n),
-                    _ => None,
-                })
-                && let Some(shape) = macro_args::Shape::read(group)
+                && let Some((group, shape)) = macro_args::Shape::call(value)
             {
                 nested_call |= group.range().start - value.range().start + shape.width > 60;
             }
@@ -3600,9 +3596,7 @@ fn write_macro_group(
         limit =
             limit.min(100usize.saturating_sub(lines.bytes.len() - lines.start + usize::from(closing_width(suffix))));
     }
-    let trailing_comma = text[..text.len() - 1].trim_ascii_end().ends_with(b",");
-    let vertical = shape.count != 0
-        && (shape.width > limit || shape.separated && shape.width - 2 - usize::from(trailing_comma) > 60);
+    let vertical = shape.count != 0 && (shape.width > limit || shape.wraps_arguments);
     if vertical
         && style == crate::StyleEdition::E2021
         && node.children().any(|e| {
