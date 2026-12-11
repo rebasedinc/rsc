@@ -2676,9 +2676,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 let mut argument_width = 60;
                 let mut omit_comma = matches!(kind, ListKind::Parameters { variadic: true, .. });
                 if let Role::CallOpen(_, _, call, receiver_call) = part.role {
+                    // Measure the semicolon that the statement will emit, even when the source omits it.
+                    let end = call.range().end;
+                    let suffix: &[u8] = if statements.current.as_ref().is_some_and(|statement| {
+                        statement.scope.end == end && needs_semicolon(statement.scope.node, source)
+                    }) {
+                        b";"
+                    } else {
+                        &source[end..]
+                    };
                     // A receiver that breaks inside its own call can share a short callee's line.
                     if receiver_call != 0 {
-                        let reserve = closing_punctuation(&source[call.range().end..], false, &lists).0;
+                        let reserve = closing_punctuation(suffix, false, &lists).0;
                         let jump = lines.bytes[lines.start..].trim_ascii_start().starts_with(b"return ");
                         if column + 2 + usize::from(receiver_call) + usize::from(reserve) + usize::from(jump) > 100 {
                             vertical = false;
@@ -2701,7 +2710,6 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             .last()
                             .is_some_and(|outer| !outer.vertical() && matches!(outer.kind, ListKind::Arguments { .. }))
                     {
-                        let suffix = &source[call.range().end..];
                         let short_statement = combine_chain
                             && method
                             && suffix.trim_ascii_start().starts_with(b";")

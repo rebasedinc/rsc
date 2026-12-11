@@ -119,6 +119,11 @@ Its first pass adds a semicolon. Its second pass wraps the call. Its third pass 
 The stable second output is the approved target. The native layout includes the terminating punctuation when it measures the call.
 The compiler accepts the reduced source and both reference outputs. [Reduced regression](../../crates/rsc-fmt/tests/fixtures/return-width) · [Original decoder](https://github.com/image-rs/image/blob/76e57184f22772dad1138e96954e57945406b15e/src/codecs/pnm/decoder.rs)
 
+Both styles also change a nested `return Err(String::from(...).into())` twice.
+The first pass inserts the semicolon. Its width moves the break inside `String::from` on the second pass.
+The third pass keeps that layout. The native formatter reserves the semicolon before it measures the receiver.
+The source and both reference outputs produce the same error string. [Receiver example](../../crates/rsc-fmt/tests/fixtures/return-receiver)
+
 A caller can define `vec!` with separate rules for lists with and without a trailing comma.
 Rustfmt adds a comma to the upstream array example. This selects a different rule.
 The native formatter keeps the list on one line when it fits and a line break would change observable spacing. [Array example](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/configs/indent_style/block_array.rs)
@@ -126,4 +131,5 @@ The native formatter keeps the list on one line when it fits and a line break wo
 Run `cargo xtask compare-fmt --manifest FILE` to compare project files under both styles.
 Each manifest line contains the Rust language edition, a tab, and a file path.
 The command runs the pinned rustfmt on isolated file copies.
-It checks the exact approved decoder change and its third pass. Any other second-pass difference fails qualification.
+It checks the approved decoder change and the exact receiver example. Both must stay stable on the third reference pass.
+Any other second-pass difference fails qualification.

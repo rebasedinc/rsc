@@ -225,6 +225,22 @@ fn return_width_includes_its_terminator() {
     }
 }
 
+/// A new semicolon leaves one less column for the receiver. Ignoring it moves the break on the second pass.
+#[test]
+fn return_receiver_reserves_the_inserted_semicolon() {
+    let stable = include_bytes!("fixtures/return-receiver/stable.rs");
+    for source in [
+        include_bytes!("fixtures/return-receiver/source.rs").as_slice(),
+        include_bytes!("fixtures/return-receiver/first.rs").as_slice(),
+    ] {
+        for edition in EDITIONS {
+            for style in STYLES {
+                check(source, stable, edition, style);
+            }
+        }
+    }
+}
+
 /// A statement or field keeps its trailing comment. The final field needs its comma before the comment.
 #[test]
 fn comments_stay_with_their_code() {
