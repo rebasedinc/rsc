@@ -9,7 +9,7 @@ use crate::attributes::{Skip, skip};
 use crate::chains;
 use crate::imports::Import;
 use crate::output::Output;
-use crate::{macro_input, observable};
+use crate::{macro_args, macro_input, observable};
 
 type LayoutResult<T> = Result<T, Range<usize>>;
 
@@ -51,7 +51,7 @@ enum Role<'s> {
     Generic,
     Brace(Body),
     Attribute,
-    Macro(SyntaxNode<'s>, bool),
+    Macro(SyntaxNode<'s>, bool, Option<u8>),
     ProtectedItem,
     Import(SyntaxNode<'s>),
     Comment(Kind),
@@ -98,6 +98,7 @@ impl<'s> Frame<'s> {
 struct Parts<'s> {
     source: &'s [u8],
     edition: Edition,
+    style: crate::StyleEdition,
     observed: Option<SyntaxNode<'s>>,
     next_hash: usize,
     chain: Option<chains::Shape>,
@@ -164,7 +165,11 @@ impl<'s> Parts<'s> {
                             Some(Role::Attribute)
                         }
                         NodeKind::Attribute => return Err(node.range()),
-                        NodeKind::TokenTree => Some(Role::Macro(node, parent == NodeKind::Item)),
+                        NodeKind::TokenTree => Some(Role::Macro(
+                            node,
+                            parent == NodeKind::Item,
+                            macro_args::format_index(frame.node, self.style),
+                        )),
                         NodeKind::Operator => Some(match parent {
                             NodeKind::Prefix => Role::Prefix,
                             NodeKind::Range => Role::Range,
@@ -471,6 +476,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
     let mut parts = Parts {
         source,
         edition: tree.edition(),
+        style: options.style_edition,
         observed,
         next_hash: source.iter().position(|&b| b == b'#').unwrap_or(source.len()),
         chain: None,
@@ -567,6 +573,7 @@ fn blank_line(gap: &[u8]) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ListKind {
     Arguments,
+    SingleArgument,
     Record,
     Parameters(usize),
     Array,
@@ -574,11 +581,15 @@ enum ListKind {
 }
 
 impl ListKind {
+    fn call(self) -> bool {
+        matches!(self, Self::Arguments | Self::SingleArgument)
+    }
+
     fn closer(self) -> u8 {
         match self {
             Self::Record => b'}',
             Self::Array | Self::Repeat => b']',
-            Self::Arguments | Self::Parameters(_) => b')',
+            Self::Arguments | Self::SingleArgument | Self::Parameters(_) => b')',
         }
     }
 }
@@ -597,6 +608,15 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
             if value.kind() == NodeKind::Postfix && value.text().len() > 30 {
                 nested_chain |= chains::Shape::read(value).is_some_and(|shape| shape.wraps(0));
                 nested_call |= chains::multiline_call(value);
+            } else if value.kind() == NodeKind::Expression
+                && value.text().len() > 30
+                && let Some(group) = value.children().find_map(|e| match e {
+                    Element::Node(n) if n.kind() == NodeKind::TokenTree => Some(n),
+                    _ => None,
+                })
+                && let Some(shape) = macro_args::Shape::read(group)
+            {
+                nested_call |= group.range().start - value.range().start + shape.width > 60;
             }
         }
         if let Element::Token(token, range) = child
@@ -610,6 +630,11 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
             }
         }
     }
+    let kind = if kind.call() && arguments == 1 {
+        ListKind::SingleArgument
+    } else {
+        kind
+    };
     Role::ListOpen(kind, line_comment || nested_chain || nested_call && arguments > 1)
 }
 
@@ -668,7 +693,7 @@ impl List {
             _ => usize::from(next.is_some_and(|p| p.text == b";")),
         };
         let jump = lines.bytes[lines.start..].trim_ascii_start().starts_with(b"return ");
-        let chain = self.kind == ListKind::Arguments
+        let chain = self.kind.call()
             && commas.is_empty()
             && first_dot.is_some_and(|at| at >= lines.start && at - start <= 60 && at - lines.start + 2 <= 100);
         let columns = end - lines.start + 1 + suffix + usize::from(jump && suffix != 0 && !chain);
@@ -677,7 +702,7 @@ impl List {
             || if record {
                 size.saturating_sub(1) > 18
             } else {
-                matches!(self.kind, ListKind::Arguments | ListKind::Array) && !commas.is_empty() && size > 60
+                (self.kind.call() || self.kind == ListKind::Array) && !commas.is_empty() && size > 60
             };
         let vertical = start >= lines.start && end > start && full;
         if vertical {
@@ -840,12 +865,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     .ok_or_else(|| part.range.clone())?
                     .close(&mut lines, next.as_ref());
             }
-            Role::Macro(node, item) => {
+            Role::Macro(node, item, format_index) => {
                 if part.text.starts_with(b"{") {
                     lines.space();
                 }
-                let bytes = macro_arguments(node);
-                lines.write(&bytes);
+                write_macro_group(&mut lines, node, &lists, next.as_ref(), format_index)?;
                 if item && next.as_ref().is_none_or(|p| p.text != b";") {
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                 }
@@ -1074,7 +1098,7 @@ fn write_comment(
             return Err(part.range.clone());
         }
         Some(match closing_list {
-            Some(list) if list.kind == ListKind::Arguments => {
+            Some(list) if list.kind.call() => {
                 if let ListLayout::Vertical {
                     comment_column: Some(prior_column),
                 } = list.layout
@@ -1296,44 +1320,79 @@ fn write_part(
         | Role::ArrayClose
         | Role::Brace(_)
         | Role::Import(_)
-        | Role::Macro(_, _) => return Err(part.range.clone()),
+        | Role::Macro(_, _, _) => return Err(part.range.clone()),
     }
     Ok(())
 }
 
-/// Only isolated names and literals can move here. A macro can observe adjacent punctuation.
-fn macro_arguments(node: SyntaxNode<'_>) -> Cow<'_, [u8]> {
+fn write_macro_group(
+    lines: &mut Lines<'_>,
+    node: SyntaxNode<'_>,
+    lists: &[List],
+    next: Option<&Part<'_>>,
+    format_index: Option<u8>,
+) -> LayoutResult<()> {
     let text = node.text();
-    let mut tokens = node
-        .children()
-        .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
-    let Some(Element::Token(Kind::Punct(open @ (b'(' | b'[')), _)) = tokens.next() else {
-        return Cow::Borrowed(text);
+    let Some(shape) = macro_args::Shape::read(node) else {
+        lines.write(text);
+        return Ok(());
     };
-    let close = if open == b'(' { b')' } else { b']' };
-    let offset = node.range().start;
-    let mut out = Output::new(text);
-    out.push(open);
-    let mut expect_value = true;
-    for token in tokens {
-        match token {
-            Element::Token(Kind::Punct(b), _) if b == close => {
-                out.push(close);
-                return out.finish(text);
-            }
-            Element::Token(Kind::Punct(b','), _) if !expect_value => {
-                out.push(b',');
-                expect_value = true;
-            }
-            Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_), range) if expect_value => {
-                if out.last() == Some(&b',') {
-                    out.push(b' ');
-                }
-                out.extend_from_slice(&text[range.start - offset..range.end - offset]);
-                expect_value = false;
-            }
-            _ => return Cow::Borrowed(text),
+    let mut limit = usize::MAX;
+    let mut provisional = false;
+    let mut pending = 0;
+    for (closers, list) in lists.iter().rev().enumerate() {
+        let ListLayout::Horizontal { start, .. } = list.layout else {
+            break;
+        };
+        if start < lines.start {
+            break;
         }
+        if list.kind != ListKind::SingleArgument {
+            provisional = true;
+            break;
+        }
+        limit = limit.min(60usize.saturating_sub(lines.bytes.len() - start + closers));
+        pending = closers + 1;
     }
-    Cow::Borrowed(text)
+    if !provisional {
+        let suffix = if pending == 0 {
+            usize::from(next.is_some_and(|p| matches!(p.text, b"," | b";")))
+        } else {
+            pending + 1
+        };
+        limit = limit.min(100usize.saturating_sub(lines.bytes.len() - lines.start + suffix));
+    }
+    let vertical = shape.count != 0 && (shape.width > limit || shape.count > 1 && shape.width - 2 > 60);
+    let format_index = format_index.map(usize::from).filter(|&index| {
+        vertical
+            && shape.count > index
+            && macro_args::rows_fit(node, index, 100usize.saturating_sub((lines.depth + 1) * 4))
+    });
+    lines.write(&text[..1]);
+    if vertical {
+        lines.line();
+        lines.depth += 1;
+    }
+    let mut index = 0;
+    macro_args::arguments(node, |value, comma| {
+        if index != 0 {
+            if vertical && format_index.is_none_or(|fmt| index == fmt || index == fmt + 1) {
+                lines.line();
+            } else {
+                lines.space();
+            }
+        }
+        lines.write(value);
+        if comma {
+            lines.write(b",");
+        }
+        index += 1;
+    })
+    .ok_or_else(|| node.range())?;
+    if vertical {
+        lines.line();
+        lines.depth -= 1;
+    }
+    lines.write(&text[text.len() - 1..]);
+    Ok(())
 }

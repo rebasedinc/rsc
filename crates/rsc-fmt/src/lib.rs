@@ -9,6 +9,7 @@ mod attributes;
 mod chains;
 mod imports;
 mod layout;
+mod macro_args;
 mod macro_input;
 mod observable;
 mod output;

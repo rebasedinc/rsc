@@ -264,3 +264,13 @@ fn grouped_imports_wrap_and_pack_names() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A sole macro argument can wrap inside its delimiters. Its literal and trailing comma keep their original tokens.
+#[test]
+fn macro_arguments_wrap_with_their_caller() {
+    let source = include_bytes!("fixtures/macro-wrap/source.rs");
+    let expected = include_bytes!("fixtures/macro-wrap/default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
