@@ -6,7 +6,7 @@ fn chains(){
  let z=source.get().map(|row|{let x=row.value;x+x}).unwrap();
  let y=value.map(|x|{use_it(x);x});
  let z=builder.step().map(|x|{use_it(x);x});
- let user=client.get_user(&self.user_id).await.with_context(||format!("Problem getting user with ID: {}",self.user_id))?;
+ let user=client.get_user(&self.user_id).await.with_context(||format!("Problem getting user with ID: {}", self.user_id))?;
 }
 mod nested {
  mod api {
@@ -22,8 +22,8 @@ mod extension {
  }
 }
 mod a{fn verify_command(command_state: Assert){
-command_state.success().stdout(contains(format!("context '{}' created successfully",self.new_context_name)));
-command_state.success().stdout(diff(format!("Executing logout command\nSuccessfully logged out from Iggy server {}\n",self.server_address)));
+command_state.success().stdout(contains(format!("context '{}' created successfully", self.new_context_name)));
+command_state.success().stdout(diff(format!("Executing logout command\nSuccessfully logged out from Iggy server {}\n", self.server_address)));
 }}
 mod ext{fn compile(){let output=util::command::new_command("cargo").args(["build","--target",RUST_TARGET]).args(options.release.then_some("--release")).arg("--target-dir").arg(extension_dir.join("target"))
 // Disable the wrapper for this build.

@@ -377,7 +377,7 @@ impl<'s> Parts<'s> {
                         NodeKind::TokenTree => Some(Role::Macro(
                             node,
                             parent == NodeKind::Item,
-                            macro_args::layout(frame.node, node, self.style),
+                            macro_args::layout(frame.node, self.style),
                         )),
                         NodeKind::Binary if binary::commented_assignment(node) => Some(Role::OriginalExpression),
                         NodeKind::Operator
@@ -3046,12 +3046,6 @@ fn write_macro_group(
         lines.write(text);
         return Ok(false);
     };
-    if matches!(layout, macro_args::Layout::Compact) {
-        lines.write(&text[..1]);
-        lines.write(text[1..text.len() - 1].trim_ascii());
-        lines.write(&text[text.len() - 1..]);
-        return Ok(true);
-    }
     let mut limit = usize::MAX;
     let mut provisional = false;
     for (closers, list) in lists.iter().rev().enumerate() {
@@ -3109,7 +3103,8 @@ fn write_macro_group(
     }
     let mut index = 0;
     macro_args::arguments(node, |arg| {
-        if index != 0 {
+        // Stringification can distinguish adjacent macro arguments from arguments separated by whitespace.
+        if arg.separated {
             let split = match layout {
                 macro_args::Layout::Format(fmt) => index == usize::from(fmt) || index == usize::from(fmt) + 1,
                 macro_args::Layout::Array => {

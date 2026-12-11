@@ -49,7 +49,7 @@ impl Shape {
         let mut count = 0;
         let mut short_values = true;
         arguments(node, |arg| {
-            width += usize::from(count != 0) + arg.text.len() + usize::from(arg.comma);
+            width += usize::from(arg.separated) + arg.text.len() + usize::from(arg.comma);
             short_values &= arg.simple && arg.text.len() <= 10;
             count += 1;
         })?;
@@ -64,6 +64,7 @@ impl Shape {
 pub(super) struct Argument<'s> {
     pub(super) text: &'s [u8],
     pub(super) comma: bool,
+    pub(super) separated: bool,
     simple: bool,
 }
 
@@ -79,12 +80,13 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
     };
     let close = if open == b'(' { b')' } else { b']' };
     let mut first = None;
+    let mut previous_comma = None;
     let mut end = 0;
     let mut need_name = true;
     let mut simple = true;
     while let Some(child) = children.next() {
         match child {
-            Element::Token(Kind::Punct(p), _) if p == close || p == b',' => {
+            Element::Token(Kind::Punct(p), range) if p == close || p == b',' => {
                 if let Some(begin) = first.take() {
                     if need_name {
                         return None;
@@ -96,6 +98,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                     emit(Argument {
                         text: value,
                         comma: p == b',',
+                        separated: previous_comma.is_some_and(|end| end < begin),
                         simple,
                     });
                 } else if p == b',' {
@@ -104,6 +107,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                 if p == close {
                     return Some(());
                 }
+                previous_comma = Some(range.end);
                 need_name = true;
                 simple = true;
             }
@@ -134,13 +138,12 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
 pub(super) enum Layout {
     Separate,
     Verbatim,
-    Compact,
     Array,
     Format(u8),
 }
 
 /// The default styles group short array elements and operands around a format string.
-pub(super) fn layout(owner: SyntaxNode<'_>, group: SyntaxNode<'_>, style: crate::StyleEdition) -> Layout {
+pub(super) fn layout(owner: SyntaxNode<'_>, style: crate::StyleEdition) -> Layout {
     let path = owner.children().find_map(|e| match e {
         Element::Node(n) if n.kind() == rsc_syntax::NodeKind::Path => Some(n.text()),
         _ => None,
@@ -160,17 +163,7 @@ pub(super) fn layout(owner: SyntaxNode<'_>, group: SyntaxNode<'_>, style: crate:
         b"trace" if style == crate::StyleEdition::E2024 => Layout::Format(0),
         b"write" | b"writeln" | b"assert" | b"debug_assert" => Layout::Format(1),
         b"assert_eq" | b"assert_ne" | b"debug_assert_eq" | b"debug_assert_ne" => Layout::Format(2),
-        _ => {
-            let text = group.text();
-            let start = group.range().start;
-            // A macro can pass its tokens to stringify!. A space after a comma can appear in its output.
-            if group.children().any(|c| matches!(c, Element::Token(Kind::Punct(b','), r)
-                if text.get(r.end - start).is_some_and(|b| !b.is_ascii_whitespace() && !matches!(b, b')' | b']' | b'}')))) {
-                Layout::Compact
-            } else {
-                Layout::Separate
-            }
-        }
+        _ => Layout::Separate,
     }
 }
 
@@ -183,7 +176,7 @@ pub(super) fn rows_fit(node: SyntaxNode<'_>, format: usize, available: usize) ->
         if index != format {
             simple &= arg.simple;
             let row = if index < format { &mut before } else { &mut after };
-            *row += usize::from(*row != 0) + arg.text.len() + usize::from(arg.comma);
+            *row += usize::from(*row != 0 && arg.separated) + arg.text.len() + usize::from(arg.comma);
         }
         index += 1;
     })

@@ -33,6 +33,10 @@ fn with_trailing_comma() {}
 macro_rules! spelling { ($($t:tt)*) => {stringify!($($t)*)}; }
 const _: [();10] = [(); stringify!(alpha,beta).len()];
 const _: [();10] = [(); spelling!(alpha,beta).len()];
+use spelling as vec;
+use spelling as assert_eq;
+const _: [();3] = [(); vec![1,2].len()];
+const _: [();8] = [(); assert_eq!(1,2, 3,4).len()];
 macro_rules! concat { ($($t:tt)*) => {stringify!($($t)*)}; }
 const _: [();10] = [(); concat!(alpha,beta).len()];
 #[derive(observe::SeeDerive)]

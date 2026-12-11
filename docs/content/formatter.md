@@ -88,8 +88,8 @@ Changing `a+-b` to `a + -b` can change the punctuation spacing visible to a proc
 The native formatter preserves both token sequences while formatting the caller.
 For supported comma-separated macro arguments, the formatter can break the line inside the macro call.
 It keeps the original delimiters, literal spellings, and trailing comma. [Nested macro examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap)
-The formatter keeps the spelling inside `stringify!`. An unknown macro can forward its input there.
-For these calls, an adjacent comma and argument keep their spacing. [Compiler examples](../../crates/rsc-fmt/tests/fixtures/attribute-input)
+The formatter keeps the spelling inside `stringify!`. Any macro can forward its input there, including one imported as `vec!`.
+A comma adjacent to the next argument stays adjacent. A space after a comma can become a line break. [Compiler examples](../../crates/rsc-fmt/tests/fixtures/attribute-input)
 An attribute macro can inspect its entire item. A derive macro can inspect all fields of its input type.
 For a changed item with a possible procedural macro, the formatter checks the candidate against the tree's original tokens.
 It restores observable punctuation spacing. When a rewrite changes a token or delimiter, the item keeps its original spelling.

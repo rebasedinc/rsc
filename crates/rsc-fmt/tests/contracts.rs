@@ -37,6 +37,13 @@ fn preserve_macro_input_and_format_its_caller() {
                 edition,
                 style,
             );
+            // The including module can supply its own vec! macro.
+            check(
+                b"fn observed()->usize{vec![1,2].len()}",
+                b"fn observed() -> usize {\n    vec![1,2].len()\n}\n",
+                edition,
+                style,
+            );
             check(
                 b"fn f(){p!(# # #);p!(x, ,y);}",
                 b"fn f() {\n    p!(# # #);\n    p!(x, ,y);\n}\n",
