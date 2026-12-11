@@ -2,6 +2,8 @@
 
 use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode};
 
+use crate::chains;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Group {
     pub(super) close: u8,
@@ -69,6 +71,12 @@ pub(super) fn breaks_tuple(node: SyntaxNode<'_>) -> bool {
     })
 }
 
+/// Measure the expression between the braces of a const argument or default.
+pub(super) fn const_tail(block: SyntaxNode<'_>) -> Option<u8> {
+    let width = chains::operand_width(chains::block_tail(block)?)?;
+    u8::try_from(width.min(101)).ok()
+}
+
 /// A width above 100 has the same layout decision as 101. Each step consumes a physical token.
 pub(super) fn flat(node: SyntaxNode<'_>, start: usize) -> Option<u8> {
     flat_until(node, start, node.range().end)
@@ -85,6 +93,7 @@ fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Option<u8> {
     let mut width: usize = 0;
     let mut previous: &[u8] = b"";
     let mut word = false;
+    let mut blocks = node.descendants().filter(|n| n.kind() == NodeKind::Block);
     while let Some((kind, r)) = tokens.next() {
         let text = &bytes[r.start - base..r.end - base];
         let next_word = matches!(
@@ -102,6 +111,13 @@ fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Option<u8> {
                 return None;
             }
             width += text.len() + usize::from(word || matches!(previous, b">" | b")" | b"]"));
+        } else if kind == Kind::Punct(b'{') {
+            let block = blocks.find(|n| n.range().start >= r.start)?;
+            if block.range().start != r.start || block.range().end > end {
+                return None;
+            }
+            width += 4 + usize::from(const_tail(block).unwrap_or(101));
+            while tokens.next_if(|(_, r)| r.start < block.range().end).is_some() {}
         } else if text == b":"
             && tokens
                 .next_if(|(k, s)| *k == Kind::Punct(b':') && r.end == s.start)

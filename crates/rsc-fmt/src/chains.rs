@@ -92,7 +92,7 @@ impl Shape {
             && width > 60
             && let Some((method, open)) = call
             && end > open
-            && let Some(group) = sole_argument(method).and_then(macro_break)
+            && let Some(group) = sole_argument(method).and_then(argument_break)
         {
             width = flat_width(node, dot, group, last_dot)?.0;
         }
@@ -194,11 +194,17 @@ fn sole_argument(call: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     values.next().is_none().then_some(value)
 }
 
-/// A sole argument can break inside a macro, through any intervening calls with one argument.
-fn macro_break(argument: SyntaxNode<'_>) -> Option<usize> {
+/// Find the first line break inside a call or macro, through intervening calls with one argument.
+fn argument_break(argument: SyntaxNode<'_>) -> Option<usize> {
     let mut value = argument;
     let mut closers = 0;
     while value.kind() == NodeKind::Postfix {
+        if multiline_call(value) {
+            return value.children().find_map(|c| match c {
+                Element::Token(Kind::Punct(b'('), r) => Some(r.end),
+                _ => None,
+            });
+        }
         value = sole_argument(value)?;
         closers += 1;
     }
@@ -440,8 +446,9 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
             width += 2;
         }
         comma = kind == Kind::Punct(b',');
+        let closes_operand = matches!(previous, b")" | b"]" | b"?");
         if next_word {
-            width += text.len() + usize::from(word);
+            width += text.len() + usize::from(word || closes_operand && text == b"as");
         } else {
             width += match kind {
                 Kind::Punct(b',') => 0,
@@ -471,9 +478,10 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
                     4
                 }
                 Kind::Punct(b'&' | b'*') if previous == b"as" => 2,
-                Kind::Punct(b'&' | b'*' | b'-') if !word => 1,
+                Kind::Punct(b'&') if closes_operand => 3,
+                Kind::Punct(b'&' | b'*' | b'-') if !word && !closes_operand => 1,
                 Kind::Punct(b'=') => 3,
-                Kind::Punct(b'+' | b'-' | b'*' | b'/') if word => 3,
+                Kind::Punct(b'+' | b'-' | b'*' | b'/' | b'%') if word || closes_operand => 3,
                 Kind::Punct(b':')
                     if parameters
                         && previous != b":"

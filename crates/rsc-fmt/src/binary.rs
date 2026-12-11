@@ -1,4 +1,4 @@
-//! Select line breaks between Boolean operands, comparisons, and range endpoints.
+//! Select line breaks between operands in conditions, ranges, and const expressions.
 
 use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode};
 
@@ -20,8 +20,9 @@ pub(super) fn operator(node: SyntaxNode<'_>) -> Option<&[u8]> {
     operands(node).map(|(_, op, _)| op.text())
 }
 
-pub(super) fn comparison_or_boolean(op: &[u8]) -> bool {
+pub(super) fn breakable(op: &[u8], in_const_block: bool) -> bool {
     matches!(op, b"&&" | b"||" | b"==" | b"!=" | b"<" | b"<=" | b">" | b">=")
+        || in_const_block && matches!(op, b"+" | b"-" | b"*" | b"/" | b"%")
 }
 
 /// Count the remaining operands from the right. Each operator consumes part of the available line.

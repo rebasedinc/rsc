@@ -159,6 +159,7 @@ struct Parts<'s> {
     observed: Option<SyntaxNode<'s>>,
     statement: Option<SyntaxNode<'s>>,
     control_brace: Option<usize>,
+    const_block_end: usize,
     impl_type: Option<u8>,
     next_hash: usize,
     chain: Option<chains::Shape>,
@@ -265,6 +266,14 @@ impl<'s> Parts<'s> {
                             body = Body::MatchArm;
                             None
                         }
+                        NodeKind::Block if parent == NodeKind::Generics => {
+                            self.const_block_end = self.const_block_end.max(range.end);
+                            if let Some(width) = type_width::const_tail(node) {
+                                // Reserve the separator or closing bracket of the generic list.
+                                body = Body::InlineTail(width + 1);
+                            }
+                            None
+                        }
                         NodeKind::Block
                             if parent == NodeKind::Expression
                                 && frame.body != Body::AttributedExpression
@@ -298,7 +307,7 @@ impl<'s> Parts<'s> {
                         )),
                         NodeKind::Operator
                             if matches!(parent, NodeKind::Binary | NodeKind::LetChain)
-                                && binary::comparison_or_boolean(node.text()) =>
+                                && binary::breakable(node.text(), range.start < self.const_block_end) =>
                         {
                             Some(Role::Binary(*self.binary_groups.last().ok_or_else(|| range.clone())?))
                         }
@@ -389,7 +398,7 @@ impl<'s> Parts<'s> {
                             _ => false,
                         };
                     if let Some(op) = binary::operator(node)
-                        && binary::comparison_or_boolean(op)
+                        && binary::breakable(op, range.start < self.const_block_end)
                         && binary::operator(frame.node) != Some(op)
                     {
                         self.binary_groups.push(node);
@@ -906,6 +915,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
         observed,
         statement: None,
         control_brace: None,
+        const_block_end: 0,
         impl_type: None,
         next_hash: source.iter().position(|&b| b == b'#').unwrap_or(source.len()),
         chain: None,
