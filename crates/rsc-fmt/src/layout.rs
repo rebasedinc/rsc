@@ -1982,6 +1982,10 @@ impl ListStart {
         if method {
             statements.method(end, lines);
         }
+        let occupied = |suffix: &[u8]| {
+            let reserve = closing_punctuation(suffix, false, lists).0;
+            lines.column() + 2 + usize::from(reserve)
+        };
         let ListKind::SingleArgument {
             combine_chain,
             nested_call,
@@ -1995,8 +1999,7 @@ impl ListStart {
                     .last()
                     .is_some_and(|list| !list.vertical() && matches!(list.kind, ListKind::SingleArgument { .. }))
             {
-                let reserve = closing_punctuation(&source[end..], false, lists).0;
-                let used = lines.column() + 2 + usize::from(reserve);
+                let used = occupied(&source[end..]);
                 self.argument_width = u8::try_from(100usize.saturating_sub(used).min(60)).expect("default call width");
             }
             return;
@@ -2015,8 +2018,7 @@ impl ListStart {
         } else {
             &source[end..]
         };
-        let reserve = closing_punctuation(suffix, false, lists).0;
-        let used = lines.column() + 2 + usize::from(reserve);
+        let used = occupied(suffix);
         // A receiver that breaks inside its own call can share a short callee's line.
         if receiver_call != 0 {
             let jump = lines.bytes[lines.start..].trim_ascii_start().starts_with(b"return ");

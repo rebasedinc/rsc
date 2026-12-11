@@ -26,6 +26,55 @@ struct LastMethod {
     tall: bool,
 }
 
+impl LastMethod {
+    /// Measure the final method on a continuation line. Only a flat chain supplies the full argument width.
+    fn measure(
+        node: SyntaxNode<'_>,
+        dot: usize,
+        (method, open): (SyntaxNode<'_>, usize),
+        argument: Option<SyntaxNode<'_>>,
+        chain_width: Option<usize>,
+    ) -> Option<Self> {
+        let header = || flat_width(node, dot, open, Some(dot));
+        // Moving the final method cannot save a line when its arguments still need separate lines.
+        if let Some(width) = chain_width.filter(|&w| w > 60)
+            && argument.is_none_or(|arg| matches!(arg.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix))
+        {
+            let (through_open, before_method) = header()?;
+            let argument_width = width.checked_sub(through_open + 1)?;
+            if through_open > 60 || argument_width > 60 {
+                return None;
+            }
+            return Some(Self {
+                width: width - before_method,
+                through_open,
+                macro_width: 0,
+                tall: argument.is_none() && tall_arguments(method),
+            });
+        }
+        let arg = argument?;
+        if arg.kind() != NodeKind::Expression || !arg.text().ends_with(b"}") {
+            return None;
+        }
+        let group = arg.children().find_map(|c| match c {
+            Element::Node(n) if n.kind() == NodeKind::TokenTree && n.text().starts_with(b"{") => Some(n),
+            _ => None,
+        })?;
+        if !group.text().is_ascii() || group.text().contains(&b'\n') {
+            return None;
+        }
+        let name = flat_width(arg, arg.range().start, group.range().start, None)?.0;
+        let (through_open, before_method) = header()?;
+        let macro_width = name + 1 + group.range().len();
+        Some(Self {
+            width: through_open - before_method + macro_width + 1,
+            through_open,
+            macro_width,
+            tall: false,
+        })
+    }
+}
+
 impl<'s> Shape<'s> {
     pub(super) fn read(node: SyntaxNode<'s>) -> Option<Self> {
         Self::measure(node, true)
@@ -218,49 +267,9 @@ impl<'s> Shape<'s> {
         } else {
             None
         };
-        let last_method = call.and_then(|(method, open)| {
-            if links < 2 || !inspect_argument {
-                return None;
-            }
-            // Moving the final method cannot save a line when its arguments still need separate lines.
-            if width > 60
-                && end == span.end
-                && !argument_chain
-                && argument
-                    .is_none_or(|arg| matches!(arg.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix))
-            {
-                let (through_open, before_method) = flat_width(node, last_dot?, open, last_dot)?;
-                let argument_width = width.checked_sub(through_open + 1)?;
-                if through_open > 60 || argument_width > 60 {
-                    return None;
-                }
-                return Some(LastMethod {
-                    width: width - before_method,
-                    through_open,
-                    macro_width: 0,
-                    tall: argument.is_none() && tall_arguments(method),
-                });
-            }
-            let arg = argument?;
-            if arg.kind() != NodeKind::Expression || !arg.text().ends_with(b"}") {
-                return None;
-            }
-            let group = arg.children().find_map(|c| match c {
-                Element::Node(n) if n.kind() == NodeKind::TokenTree && n.text().starts_with(b"{") => Some(n),
-                _ => None,
-            })?;
-            if !group.text().is_ascii() || group.text().contains(&b'\n') {
-                return None;
-            }
-            let name = flat_width(arg, arg.range().start, group.range().start, None)?.0;
-            let (through_open, before_method) = flat_width(node, last_dot?, open, last_dot)?;
-            let macro_width = name + 1 + group.range().len();
-            Some(LastMethod {
-                width: through_open - before_method + macro_width + 1,
-                through_open,
-                macro_width,
-                tall: false,
-            })
+        let last_method = call.filter(|_| inspect_argument && links > 1).and_then(|call| {
+            let chain_width = (end == span.end && !argument_chain).then_some(width);
+            LastMethod::measure(node, last_dot?, call, argument, chain_width)
         });
         Some(Self {
             first_dot: dot,
