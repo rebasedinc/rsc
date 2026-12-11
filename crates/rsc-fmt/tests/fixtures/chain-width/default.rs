@@ -175,3 +175,15 @@ fn receivers() {
         }
     }
 }
+fn curves() {
+    let previous_curve_for_this_layer =
+        CubicBezier::new([[vec2(0.0, 0.0), vec2(0.0, 1.0), vec2(1.0, 0.0)]]).unwrap();
+    let previous_curve_for_this_layer = CubicBezier::new([[
+        vec2(0.0, 0.0),
+        vec2(0.0, 1.0),
+        vec2(1.0, 0.0),
+        vec2(1.0, 1.0),
+    ]])
+    .to_curve()
+    .unwrap();
+}

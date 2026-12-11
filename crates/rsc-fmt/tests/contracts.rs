@@ -305,6 +305,7 @@ fn attributes_keep_the_macro_visible_item() {
 
 /// A chain shares the available line with its receiver. An argument comma can push the method past column 100.
 /// When the receiver breaks inside its call, a short outer call can keep the receiver on its first line.
+/// Measuring a multiline array at its full width can move the constructor below the assignment operator.
 #[test]
 fn nested_calls_and_method_chains() {
     let source = include_bytes!("fixtures/chain-width/source.rs");

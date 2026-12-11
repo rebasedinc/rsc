@@ -311,6 +311,7 @@ impl<'s> Shape<'s> {
         !self.follow_receiver
             && (overflows(self.receiver) && !(self.root.kind() == NodeKind::Postfix && multiline_call(self.root))
                 || self.assignment_width.is_some_and(|width| overflows(width + suffix)))
+            && !(self.receiver > 60 && sole_argument(self.root).is_some_and(multiline_array))
     }
 
     pub(super) fn block_root(&self) -> bool {
@@ -746,6 +747,26 @@ fn argument_break(argument: SyntaxNode<'_>, as_argument: bool) -> Option<usize> 
 /// A nested function has 60 columns when its callee fits before the opening parenthesis.
 pub(super) fn nested_call_wraps(prefix: usize, width: usize) -> bool {
     prefix <= 61 && width > 60
+}
+
+/// A single array can enclose another array. The first list with several elements sets the break.
+fn multiline_array(mut node: SyntaxNode<'_>) -> bool {
+    while node.kind() == NodeKind::Aggregate && node.text().starts_with(b"[") {
+        let mut first = None;
+        for child in node.children() {
+            match child {
+                Element::Token(Kind::Punct(b';'), _) => return false,
+                Element::Node(_) if first.is_some() => return operand_width(node).is_some_and(|width| width > 62),
+                Element::Node(element) => first = Some(element),
+                _ => {}
+            }
+        }
+        let Some(inner) = first else {
+            return false;
+        };
+        node = inner;
+    }
+    false
 }
 
 /// A tuple needs its own lines when its entries exceed the call width or a line comment separates them.
