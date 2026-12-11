@@ -1005,12 +1005,7 @@ impl<'s> Parts<'s> {
                         self.binary_groups.pop();
                     }
                     let wrapped = frame.wrapped;
-                    let terminator = parent == NodeKind::Statement
-                        && !frame.node.text().ends_with(b";")
-                        && frame.node.children().any(|e| {
-                            matches!(e, Element::Node(expr) if expr.kind() == NodeKind::Expression
-                            && matches!(item_head(expr,self.source), b"return" | b"break" | b"continue"))
-                        });
+                    let terminator = parent == NodeKind::Statement && needs_semicolon(frame.node, self.source);
                     self.stack.pop();
                     if terminator {
                         return Ok(Some(Part {
@@ -1154,6 +1149,14 @@ pub(super) fn nested_group(node: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
         }
     }
     value.then_some(inner)
+}
+
+fn needs_semicolon(statement: SyntaxNode<'_>, source: &[u8]) -> bool {
+    !statement.text().ends_with(b";")
+        && statement.children().any(|e| {
+            matches!(e, Element::Node(expr) if expr.kind() == NodeKind::Expression
+                && matches!(item_head(expr, source), b"return" | b"break" | b"continue"))
+        })
 }
 
 fn item_head<'s>(node: SyntaxNode<'s>, source: &'s [u8]) -> &'s [u8] {
