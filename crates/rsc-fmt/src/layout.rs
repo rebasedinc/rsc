@@ -1648,7 +1648,13 @@ fn write_part(
         }
         Role::RepeatSeparator(_) | Role::Binary(_) | Role::ValueEquals(_, _) => return Err(part.range.clone()),
         Role::WhereStart => {
-            lines.line();
+            if previous.is_some_and(|p| matches!(p.role, Role::ParametersClose))
+                && lines.bytes[lines.start..].trim_ascii_start() == b")"
+            {
+                lines.space();
+            } else {
+                lines.line();
+            }
             lines.write(b"where");
             lines.line();
             lines.depth += 1;

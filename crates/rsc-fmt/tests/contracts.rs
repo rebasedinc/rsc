@@ -76,13 +76,19 @@ fn comma_belongs_to_its_list() {
     }
 }
 
-/// A where clause ends at the function body. The semicolon terminates a trait method's last bound.
+/// A where clause can follow a multiline parameter list. The semicolon terminates a trait method's last bound.
 #[test]
 fn where_clause_ends_at_its_owner() {
     let source = b"trait A{fn foo<T>(&self) where T:X;}fn f<T>(v:T) where T: Copy+Clone {}";
     let expected = b"trait A {\n    fn foo<T>(&self)\n    where\n        T: X;\n}\nfn f<T>(v: T)\nwhere\n    T: Copy + Clone,\n{\n}\n";
     for style in STYLES {
         check(source, expected, Edition::E2024, style);
+        check(
+            include_bytes!("fixtures/where-layout/source.rs"),
+            include_bytes!("fixtures/where-layout/default.rs"),
+            Edition::E2021,
+            style,
+        );
     }
 }
 
