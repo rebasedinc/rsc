@@ -1,11 +1,11 @@
-//! Select line breaks between Boolean operands and comparisons.
+//! Select line breaks between Boolean operands, comparisons, and range endpoints.
 
-use rsc_syntax::{Element, NodeKind, SyntaxNode};
+use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode};
 
 use crate::chains;
 
 fn operands(node: SyntaxNode<'_>) -> Option<(SyntaxNode<'_>, SyntaxNode<'_>, SyntaxNode<'_>)> {
-    if node.kind() != NodeKind::Binary {
+    if !matches!(node.kind(), NodeKind::Binary | NodeKind::LetChain | NodeKind::Range) {
         return None;
     }
     let mut nodes = node.children().filter_map(|c| match c {
@@ -30,13 +30,25 @@ pub(super) fn wraps(mut group: SyntaxNode<'_>, first: usize, mut room: usize) ->
         if op.range().start < first {
             break;
         }
+        if group.kind() == NodeKind::LetChain
+            && !(right.kind() == NodeKind::Let
+                && (matches!(left.text(), b"true" | b"false")
+                    || left.kind() == NodeKind::Path
+                        && left
+                            .tokens()
+                            .next()
+                            .is_some_and(|(k, r)| matches!(k, Kind::Ident | Kind::RawIdent) && r == left.range())))
+        {
+            return true;
+        }
         if right.kind() == NodeKind::Postfix && chains::Shape::read(right).is_some_and(|chain| chain.wraps(0)) {
             return true;
         }
         let Some(width) = chains::operand_width(right) else {
             return false;
         };
-        let Some(remaining) = room.checked_sub(op.text().len() + 2 + width) else {
+        let spaces = if group.kind() == NodeKind::Range { 0 } else { 2 };
+        let Some(remaining) = room.checked_sub(op.text().len() + spaces + width) else {
             return true;
         };
         room = remaining;

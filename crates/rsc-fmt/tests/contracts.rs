@@ -322,3 +322,13 @@ fn a_method_retains_its_statement_when_a_literal_cannot_fit() {
         StyleEdition::E2024,
     );
 }
+
+/// A let chain retains the scope of its bindings. A range keeps each endpoint beside its original operator.
+#[test]
+fn let_conditions_and_range_endpoints_keep_their_scope() {
+    let source = include_bytes!("fixtures/let-chain-range/source.rs");
+    let expected = include_bytes!("fixtures/let-chain-range/default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+}

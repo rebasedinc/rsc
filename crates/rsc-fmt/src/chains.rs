@@ -257,7 +257,7 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
                     parameters = true;
                     1 + usize::from(previous == b"move")
                 }
-                Kind::Punct(b'=' | b'!' | b'<' | b'>')
+                Kind::Punct(b'=' | b'!' | b'<' | b'>' | b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^')
                     if tokens
                         .next_if(|(k, r)| *k == Kind::Punct(b'=') && r.start == range.end)
                         .is_some() =>
@@ -265,6 +265,7 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
                     4
                 }
                 Kind::Punct(b'&' | b'*' | b'-') if !word => 1,
+                Kind::Punct(b'=') => 3,
                 Kind::Punct(b'+' | b'-' | b'*' | b'/') if word => 3,
                 Kind::Punct(b'(' | b')' | b'[' | b']' | b'<' | b'>' | b'.' | b'?' | b':' | b'!') => 1,
                 _ => return None,

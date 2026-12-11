@@ -208,12 +208,14 @@ impl<'s> Parts<'s> {
                             macro_args::layout(frame.node, self.style),
                         )),
                         NodeKind::Operator
-                            if parent == NodeKind::Binary && binary::comparison_or_boolean(node.text()) =>
+                            if matches!(parent, NodeKind::Binary | NodeKind::LetChain)
+                                && binary::comparison_or_boolean(node.text()) =>
                         {
                             Some(Role::Binary(*self.binary_groups.last().ok_or_else(|| range.clone())?))
                         }
                         NodeKind::Operator => Some(match parent {
                             NodeKind::Prefix => Role::Prefix,
+                            NodeKind::Range if binary::operator(frame.node).is_some() => Role::Binary(frame.node),
                             NodeKind::Range => Role::Range,
                             NodeKind::Postfix => Role::Postfix(frame.node.range().start),
                             _ => Role::Infix,
@@ -436,7 +438,7 @@ impl<'s> Parts<'s> {
                 }
                 None => {
                     let end = frame.node.range().end;
-                    if parent == NodeKind::Binary
+                    if matches!(parent, NodeKind::Binary | NodeKind::LetChain)
                         && self
                             .binary_groups
                             .last()
@@ -1045,6 +1047,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         match part.role {
             Role::Binary(root) => {
                 let span = root.range();
+                let range = root.kind() == NodeKind::Range;
                 let active = pairs.last() == Some(&span);
                 let suffix = source[span.end..].trim_ascii_start();
                 let reserve = if suffix.starts_with(b"{") {
@@ -1059,11 +1062,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         lines.depth += 1;
                     }
                     lines.line();
-                } else {
+                } else if !range || previous.as_ref().is_some_and(|p| p.text.ends_with(b".")) {
                     lines.space();
                 }
                 lines.write(part.text);
-                lines.space();
+                if !range {
+                    lines.space();
+                }
             }
             Role::RepeatSeparator(array) => {
                 if array {
