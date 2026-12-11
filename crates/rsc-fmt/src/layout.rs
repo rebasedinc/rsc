@@ -37,6 +37,7 @@ enum Role<'s> {
     OpenPipe,
     ClosePipe,
     ListOpen(ListKind, bool),
+    MethodOpen(ListKind, bool, usize),
     CallComma,
     CallClose,
     RecordComma,
@@ -110,6 +111,7 @@ struct Parts<'s> {
     edition: Edition,
     style: crate::StyleEdition,
     observed: Option<SyntaxNode<'s>>,
+    statement: Option<SyntaxNode<'s>>,
     next_hash: usize,
     chain: Option<chains::Shape>,
     binary_groups: Vec<SyntaxNode<'s>>,
@@ -137,6 +139,7 @@ impl<'s> Parts<'s> {
     /// Each visit consumes a child or closes its owner. The stack holds only active ancestors.
     fn read(&mut self) -> LayoutResult<Option<Part<'s>>> {
         self.chain = None;
+        self.statement = None;
         while let Some(frame) = self.stack.last_mut() {
             let parent = frame.node.kind();
             match frame.children.next() {
@@ -162,6 +165,10 @@ impl<'s> Parts<'s> {
                     let mut body = Body::Block;
                     let role = match node.kind() {
                         NodeKind::Statement if node.text() == b";" => continue,
+                        NodeKind::Statement => {
+                            self.statement = Some(node);
+                            None
+                        }
                         NodeKind::Item => {
                             let (item_body, role) = item_layout(node, self.source, &mut self.observed);
                             body = item_body;
@@ -584,6 +591,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
         edition: tree.edition(),
         style: options.style_edition,
         observed,
+        statement: None,
         next_hash: source.iter().position(|&b| b == b'#').unwrap_or(source.len()),
         chain: None,
         binary_groups: Vec::new(),
@@ -654,7 +662,12 @@ struct SourceScope<'s> {
 
 impl<'s> SourceScope<'s> {
     fn start(node: SyntaxNode<'s>, lines: &Lines<'_>) -> Self {
-        Self { node, end: node.range().end, output: lines.bytes.len(), line_start: lines.start }
+        Self {
+            node,
+            end: node.range().end,
+            output: lines.bytes.len(),
+            line_start: lines.start,
+        }
     }
 
     fn check_macro(self, lines: &mut Lines<'_>, source: &[u8], edition: Edition) {
@@ -682,6 +695,64 @@ impl<'s> SourceScope<'s> {
 
 fn blank_line(gap: &[u8]) -> bool {
     gap.iter().filter(|&&b| b == b'\n').take(2).count() == 2
+}
+
+#[derive(Default)]
+struct Statements<'s> {
+    active: Vec<(SourceScope<'s>, bool)>,
+    method: Option<(usize, usize)>,
+}
+
+impl<'s> Statements<'s> {
+    fn start(&mut self, node: Option<SyntaxNode<'s>>, lines: &Lines<'_>) {
+        if self.method.is_none()
+            && let Some(node) = node
+        {
+            self.active.push((SourceScope::start(node, lines), false));
+        }
+    }
+
+    fn method(&mut self, end: usize, lines: &Lines<'_>) {
+        if !self.active.is_empty() {
+            self.method.get_or_insert((end, lines.start));
+        }
+    }
+
+    fn finish(
+        &mut self,
+        next: usize,
+        lines: &mut Lines<'_>,
+        edition: Edition,
+        style: crate::StyleEdition,
+    ) -> Option<Range<usize>> {
+        if self.method.is_some_and(|(end, _)| end <= next)
+            && let Some((_, start)) = self.method.take()
+            && let Some((_, retain)) = self.active.last_mut()
+            && let Some(output) = lines.bytes.get(start..).filter(|out| out.len() > 100)
+        {
+            *retain |= output.split(|&b| b == b'\n').any(|line| {
+                if line.len() <= 100 || !line.is_ascii() {
+                    return false;
+                }
+                let content = line.trim_ascii_start();
+                let indent = line.len() - content.len();
+                let value = content.strip_suffix(b",").unwrap_or(content);
+                rsc_syntax::lex(value, edition).any(|t| {
+                    matches!(t.kind, Kind::Literal(_))
+                        && (t.range.len() == value.len()
+                            || style == crate::StyleEdition::E2021 && indent + 4 + t.range.len() + 1 > 100)
+                })
+            });
+        }
+        let mut restored = None;
+        while self.active.last().is_some_and(|(s, _)| s.end <= next) {
+            if let Some((scope, true)) = self.active.pop() {
+                restored = Some(scope.node.range());
+                scope.replace(lines, None);
+            }
+        }
+        restored
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -770,10 +841,12 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
     };
     let short_callee = kind == ListKind::SingleArgument
         && matches!(node.children().next(), Some(Element::Node(n)) if n.kind() == NodeKind::Path && n.text().len() < 4);
-    Role::ListOpen(
-        kind,
-        line_comment || nested_chain && !short_callee || nested_call && arguments > 1,
-    )
+    let vertical = line_comment || nested_chain && !short_callee || nested_call && arguments > 1;
+    if kind.call() && arguments != 0 && chains::method_call(node) {
+        Role::MethodOpen(kind, vertical, node.range().end)
+    } else {
+        Role::ListOpen(kind, vertical)
+    }
 }
 
 struct BrokenChain {
@@ -907,10 +980,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut pairs: Vec<Range<usize>> = Vec::new();
     let mut previous: Option<Part<'_>> = None;
     let mut scope: Option<SourceScope<'_>> = None;
+    let mut statements = Statements::default();
     let mut current = parts.read()?;
     while let Some(mut part) = current {
         let observed = parts.observed;
+        let statement = parts.statement;
         let chain = parts.chain.take();
+        let mut kept_macro = false;
         let mut next = parts.read()?;
         let gap = previous
             .as_ref()
@@ -919,6 +995,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             lines.bytes.push(b'\n');
             lines.start = lines.bytes.len();
         }
+        statements.start(statement, &lines);
         if scope.is_none()
             && let Some(node) = observed
             && node.range().contains(&part.range.start)
@@ -995,7 +1072,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.write(b";");
                 lines.space();
             }
-            Role::ListOpen(kind, vertical) => {
+            Role::ListOpen(kind, vertical) | Role::MethodOpen(kind, vertical, _) => {
+                if let Role::MethodOpen(_, _, end) = part.role {
+                    statements.method(end, &lines);
+                }
                 let column = lines.bytes.len() - lines.start;
                 let vertical = vertical
                     || match kind {
@@ -1080,7 +1160,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if part.text.starts_with(b"{") {
                     lines.space();
                 }
-                write_macro_group(&mut lines, node, &lists, &source[part.range.end..], layout)?;
+                kept_macro = write_macro_group(
+                    &mut lines,
+                    node,
+                    &lists,
+                    &source[part.range.end..],
+                    layout,
+                    options.style_edition,
+                )?;
                 if item && next.as_ref().is_none_or(|p| p.text != b";") {
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                 }
@@ -1288,6 +1375,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.line();
             }
         }
+        let restored = statements.finish(
+            next.as_ref().map_or(usize::MAX, |n| n.range.start),
+            &mut lines,
+            parts.edition,
+            options.style_edition,
+        );
         if scope
             .as_ref()
             .is_some_and(|s| next.as_ref().is_none_or(|p| p.range.start >= s.end))
@@ -1296,9 +1389,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             if parts.observed.is_some_and(|n| n.range().end == finished.end) {
                 parts.observed = None;
             }
-            finished.check_macro(&mut lines, source, parts.edition);
+            if !restored
+                .as_ref()
+                .is_some_and(|r| r.start <= finished.node.range().start && finished.end <= r.end)
+            {
+                finished.check_macro(&mut lines, source, parts.edition);
+            }
         }
-        if lists.is_empty() && lines.bytes.len() - lines.start > 100 {
+        if restored.is_none() && !kept_macro && lists.is_empty() && lines.bytes.len() - lines.start > 100 {
             let final_bound = matches!(part.role, Role::ReturnBound)
                 || matches!(part.role, Role::Word)
                     && previous.as_ref().is_some_and(|p| matches!(p.role, Role::ReturnBound));
@@ -1586,6 +1684,7 @@ fn write_part(
             }
         }
         Role::ListOpen(_, _)
+        | Role::MethodOpen(_, _, _)
         | Role::Comment(_)
         | Role::CallComma
         | Role::CallClose
@@ -1609,11 +1708,12 @@ fn write_macro_group(
     lists: &[List],
     suffix: &[u8],
     layout: macro_args::Layout,
-) -> LayoutResult<()> {
+    style: crate::StyleEdition,
+) -> LayoutResult<bool> {
     let text = node.text();
     let Some(shape) = macro_args::Shape::read(node) else {
         lines.write(text);
-        return Ok(());
+        return Ok(false);
     };
     let mut limit = usize::MAX;
     let mut provisional = false;
@@ -1638,6 +1738,17 @@ fn write_macro_group(
             limit.min(100usize.saturating_sub(lines.bytes.len() - lines.start + usize::from(closing_width(suffix))));
     }
     let vertical = shape.count != 0 && (shape.width > limit || shape.count > 1 && shape.width - 2 > 60);
+    if vertical
+        && style == crate::StyleEdition::E2021
+        && shape.count == 1
+        && node.children().any(|e| {
+            matches!(e, Element::Token(Kind::Literal(_), r)
+            if (lines.depth + 1) * 4 + r.len() + 1 > 100)
+        })
+    {
+        lines.write(text);
+        return Ok(true);
+    }
     let layout = match layout {
         macro_args::Layout::Array if vertical && shape.short_values && text[0] == b'[' => layout,
         macro_args::Layout::Format(index)
@@ -1682,7 +1793,7 @@ fn write_macro_group(
         lines.depth -= 1;
     }
     lines.write(&text[text.len() - 1..]);
-    Ok(())
+    Ok(false)
 }
 
 /// Reserve the flat closing punctuation. A Rust call drops an optional comma in its flat layout.

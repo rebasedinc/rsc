@@ -304,3 +304,21 @@ fn boolean_groups_break_at_their_operators() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// An overwide literal in a method can preserve its statement. Free calls and both style boundaries have separate outputs.
+#[test]
+fn a_method_retains_its_statement_when_a_literal_cannot_fit() {
+    let source = include_bytes!("fixtures/method-literal/source.rs");
+    check(
+        source,
+        include_bytes!("fixtures/method-literal/2021.rs"),
+        Edition::E2021,
+        StyleEdition::E2021,
+    );
+    check(
+        source,
+        include_bytes!("fixtures/method-literal/2024.rs"),
+        Edition::E2021,
+        StyleEdition::E2024,
+    );
+}

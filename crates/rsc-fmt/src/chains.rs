@@ -106,6 +106,11 @@ pub(super) fn is_closure(value: SyntaxNode<'_>) -> bool {
             .any(|c| matches!(c, Element::Token(Kind::Punct(b'|'), _)))
 }
 
+pub(super) fn method_call(call: SyntaxNode<'_>) -> bool {
+    matches!(call.children().next(), Some(Element::Node(receiver)) if receiver.kind() == NodeKind::Postfix
+        && receiver.children().any(|c| matches!(c, Element::Node(op) if op.kind() == NodeKind::Operator && op.text() == b".")))
+}
+
 /// A short async block can keep a single tail expression between its braces.
 pub(super) fn async_tail(block: SyntaxNode<'_>) -> Option<u8> {
     let mut children = block
