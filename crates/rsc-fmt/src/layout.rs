@@ -840,6 +840,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     .ok_or_else(|| part.range.clone())?
                     .close(&mut lines, next.as_ref());
             }
+            Role::Macro(node, item) => {
+                if part.text.starts_with(b"{") {
+                    lines.space();
+                }
+                let bytes = macro_arguments(node);
+                lines.write(&bytes);
+                if item && next.as_ref().is_none_or(|p| p.text != b";") {
+                    lines.end_line(part.has_trailing_comment(next.as_ref(), source));
+                }
+            }
             Role::Import(_) => {
                 let mut group = Vec::new();
                 while let Role::Import(node) = part.role {
@@ -1142,16 +1152,6 @@ fn write_part(
 ) -> LayoutResult<()> {
     let prior = previous.map_or(&[][..], |p| p.text);
     match part.role {
-        Role::Macro(node, item) => {
-            if part.text.starts_with(b"{") {
-                lines.space();
-            }
-            let bytes = macro_arguments(node);
-            lines.write(&bytes);
-            if item && next.is_none_or(|p| p.text != b";") {
-                lines.end_line(part.has_trailing_comment(next, source));
-            }
-        }
         Role::ProtectedItem => {
             lines.write(part.text);
             lines.end_line(part.has_trailing_comment(next, source));
@@ -1295,7 +1295,8 @@ fn write_part(
         | Role::ArrayComma
         | Role::ArrayClose
         | Role::Brace(_)
-        | Role::Import(_) => return Err(part.range.clone()),
+        | Role::Import(_)
+        | Role::Macro(_, _) => return Err(part.range.clone()),
     }
     Ok(())
 }
