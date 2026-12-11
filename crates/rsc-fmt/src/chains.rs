@@ -310,6 +310,15 @@ pub(super) fn operand_width(node: SyntaxNode<'_>) -> Option<usize> {
     flat_width(node, span.start, span.end, None).map(|(width, _)| width)
 }
 
+fn free_callee(node: SyntaxNode<'_>) -> bool {
+    node.kind() == NodeKind::Path
+        || node.kind() == NodeKind::Aggregate
+            && node.text().starts_with(b"(")
+            && !node
+                .children()
+                .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)))
+}
+
 /// Move an assignment value only when its full layout fits the continuation line.
 pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize, suffix: usize) -> bool {
     let room = 100usize.saturating_sub(column + suffix);
@@ -317,7 +326,7 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
         return false;
     }
     if value.kind() == NodeKind::Postfix
-        && matches!(value.children().next(), Some(Element::Node(n)) if n.kind() == NodeKind::Path)
+        && matches!(value.children().next(), Some(Element::Node(n)) if free_callee(n))
         && let Some(closure) = sole_argument(value).filter(|&n| is_closure(n))
         && let Some(block) = closure.children().find_map(|c| match c {
             Element::Node(n) if n.kind() == NodeKind::Block => Some(n),
@@ -342,7 +351,7 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
         };
         match children.next() {
             Some(Element::Node(op)) if op.kind() == NodeKind::Operator && op.text() == b"?" => value = receiver,
-            Some(Element::Token(Kind::Punct(b'('), _)) if receiver.kind() == NodeKind::Path => {
+            Some(Element::Token(Kind::Punct(b'('), _)) if free_callee(receiver) => {
                 return !multiline_call(value);
             }
             _ => return false,
@@ -416,6 +425,9 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
             && node.descendants().any(|b| {
                 match b.kind() {
                     NodeKind::Block => b.range().start == range.start && single_tail_width(b).is_none(),
+                    NodeKind::Expression if b.text().starts_with(b"match") && b.range().contains(&range.start) => {
+                        b.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), r) if r.start == range.start))
+                    }
                     NodeKind::Aggregate if range.start > mark && b.range().contains(&range.start) => b.children().any(|c| {
                         matches!(c, Element::Token(Kind::Punct(b'{'), r) if r.start == range.start && crate::layout::wide_fields(b, r.end))
                     }),

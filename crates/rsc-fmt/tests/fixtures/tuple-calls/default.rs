@@ -64,3 +64,16 @@ fn inputs() {
         build_something_long_for_the_right_parameter(),
     ));
 }
+impl Cache {
+    fn build(&self) {
+        let values = items
+            .iter()
+            .map(|v| match v {
+                Some(x) => x,
+                None => 0,
+            })
+            .collect::<Vec<_>>();
+        let compiled_shader_module =
+            (self.load_module)(&self.device, shader_source, &shader.validate_shader)?;
+    }
+}
