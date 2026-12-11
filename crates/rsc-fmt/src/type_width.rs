@@ -158,7 +158,7 @@ pub(super) fn flat(node: SyntaxNode<'_>, start: usize) -> Option<u8> {
     flat_until(node, start, node.range().end)
 }
 
-fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Option<u8> {
+pub(super) fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Option<u8> {
     let mut tokens = node
         .tokens()
         .take_while(|(_, r)| r.start < end)

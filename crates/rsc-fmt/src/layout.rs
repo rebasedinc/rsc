@@ -30,6 +30,7 @@ enum Body {
     InlineTail(u8),
     LetElse(u8),
     TypeAlias,
+    Trait,
     ReturnType,
     TypeArguments(bool),
     Binder,
@@ -97,6 +98,12 @@ enum Role<'s> {
     Infix,
     Binary(SyntaxNode<'s>),
     ReturnBound,
+    AssociatedBound(SyntaxNode<'s>),
+    TraitColon {
+        width: u8,
+        end: usize,
+    },
+    TraitBound,
     Postfix(usize),
     Range,
     Generic,
@@ -496,6 +503,19 @@ impl<'s> Parts<'s> {
                     }
                     let role = match kind {
                         Kind::Whitespace | Kind::Bom => continue,
+                        Kind::Punct(b':') if frame.body == Body::Trait => frame
+                            .node
+                            .children()
+                            .find_map(|child| {
+                                let end = match child {
+                                    Element::Token(Kind::Punct(b'{'), r) => r.start,
+                                    Element::Node(n) if n.kind() == NodeKind::Where => n.range().start,
+                                    _ => return None,
+                                };
+                                type_width::flat_until(frame.node, range.end, end)
+                                    .map(|width| Role::TraitColon { width, end })
+                            })
+                            .unwrap_or(Role::Punct(b':')),
                         Kind::Literal(_) if parent == NodeKind::Postfix => Role::TupleIndex(self.style),
                         Kind::Keyword if parent == NodeKind::Type && &self.source[range.clone()] == b"fn" => {
                             frame.body = Body::FunctionPointer;
@@ -743,8 +763,13 @@ impl<'s> Parts<'s> {
                             }
                         }
                         Kind::Punct(b'+') if frame.body == Body::ReturnType => Role::ReturnBound,
+                        Kind::Punct(b'+') if frame.body == Body::TypeAlias => Role::AssociatedBound(frame.node),
+                        Kind::Punct(b'+') if frame.body == Body::Trait => Role::TraitBound,
                         Kind::Punct(b'+')
-                            if matches!(parent, NodeKind::Where | NodeKind::Type | NodeKind::Generics) =>
+                            if matches!(
+                                parent,
+                                NodeKind::Item | NodeKind::Where | NodeKind::Type | NodeKind::Generics
+                            ) =>
                         {
                             Role::Infix
                         }
@@ -956,7 +981,7 @@ fn item_layout<'s>(
             Element::Token(Kind::Whitespace, _) => {}
             Element::Token(Kind::Ident | Kind::Keyword, range) => {
                 let word = &source[range.clone()];
-                if head.is_none() || word == b"impl" {
+                if head.is_none() || matches!(word, b"impl" | b"trait") {
                     if import
                         && word == b"use"
                         && !(node.text().contains(&b'/')
@@ -991,6 +1016,7 @@ fn item_layout<'s>(
         }
         Some(b"struct" | b"enum" | b"union") => Body::Fields,
         Some(b"type") => Body::TypeAlias,
+        Some(b"trait") => Body::Trait,
         _ if function => Body::Function,
         _ => Body::Block,
     };
@@ -1650,6 +1676,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut continuations: Vec<Range<usize>> = Vec::new();
     let mut guard_end = None;
     let mut closure_headers = Vec::new();
+    let mut associated_bounds = (0, false);
+    let mut supertraits: Option<(usize, bool)> = None;
     let mut inline_if_end = 0;
     let mut broken_pattern = None;
     let mut headers = Vec::new();
@@ -1755,7 +1783,50 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 });
             }
         }
+        let ends_supertraits = supertraits.take_if(|bounds| bounds.0 == part.range.start).is_some();
+        if ends_supertraits {
+            lines.depth -= 1;
+            lines.line();
+        }
         match part.role {
+            Role::TraitColon { width, end } => {
+                lines.write(b":");
+                let header = lines.bytes[lines.start..].trim_ascii_start();
+                let prefix = header.windows(6).position(|w| w == b"trait ").map_or(6, |at| at + 6);
+                if lines.column() + 1 + usize::from(width) + prefix > 100 {
+                    lines.depth += 1;
+                    lines.line();
+                    supertraits = Some((end, lines.column() + usize::from(width) > 100));
+                } else {
+                    lines.space();
+                }
+            }
+            Role::TraitBound => {
+                if supertraits.is_some_and(|(_, split)| split) {
+                    lines.line();
+                } else {
+                    lines.space();
+                }
+                lines.write(b"+ ");
+            }
+            Role::AssociatedBound(item) => {
+                let end = item.range().end;
+                if associated_bounds.0 != end {
+                    // Rustfmt fits the bounds before its semicolon. The flat measure includes two columns for it.
+                    associated_bounds = (
+                        end,
+                        type_width::flat(item, part.range.start)
+                            .is_some_and(|width| lines.column() + usize::from(width) > 102),
+                    );
+                }
+                if associated_bounds.1 {
+                    lines.line();
+                    lines.bytes.spaces((lines.depth + 1) * 4);
+                } else {
+                    lines.space();
+                }
+                lines.write(b"+ ");
+            }
             Role::OpenPipe(node) => {
                 if previous.as_ref().is_some_and(|p| matches!(p.role, Role::Word)) {
                     lines.space();
@@ -1961,7 +2032,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         }
                         ListKind::Types(g) => {
                             // Rustfmt first measures a function result without the preceding closing parenthesis and space.
-                            let limit = if result_line == Some(lines.start) { 103 } else { 100 };
+                            let limit = if result_line == Some(lines.start) {
+                                103
+                            } else if part.range.start < associated_bounds.0 && !associated_bounds.1 {
+                                101
+                            } else {
+                                100
+                            };
                             !next.as_ref().is_some_and(|p| matches!(p.role, Role::ParametersClose))
                                 && (g.multiline
                                     || g.inner_prefix
@@ -2191,6 +2268,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         used > 100
                     } else {
                         after_where
+                            || ends_supertraits
                             || body == Body::EmptyStruct && lines.column() + 3 > 100
                             || body == Body::Impl && lines.bytes[lines.start..].trim_ascii_start() == b"{"
                             || body == Body::FunctionBlock && {
@@ -2780,6 +2858,9 @@ fn write_part(
             }
         }
         Role::EmptyCall
+        | Role::AssociatedBound(_)
+        | Role::TraitColon { .. }
+        | Role::TraitBound
         | Role::OpenPipe(_)
         | Role::ClosureComma(_)
         | Role::ClosePipe(_)

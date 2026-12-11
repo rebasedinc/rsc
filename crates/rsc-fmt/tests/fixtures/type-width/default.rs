@@ -110,3 +110,15 @@ mod a {
         }
     }
 }
+trait ServiceBounds: Send + Sync {
+    type WsService: 'static
+        + Service<Request = WsCommand, Response = WsResponse, Error = ServerError>;
+    type Brief: Send + Sync;
+}
+trait LongProvider:
+    FirstLongSupertrait + AnotherLongSupertrait + YetAnotherLongSupertrait + FinalProviderTrait
+{
+}
+trait SizedAlias {
+    type Complex: 'static + Service<Request = WsCommand, Response = WsResponse, Error = ServerError>;
+}
