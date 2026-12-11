@@ -44,6 +44,16 @@ The upstream examples and licenses reside under the formatter's tests. [Fixture 
 The conformance test counts refusals, byte differences, second-pass changes, tree differences, and changes to macro input.
 Each difference keeps the task open.
 
+Subrosa v0.1.0 can run the formatter contracts in this Cargo checkout. Use the installed workspace toolchain for an offline run.
+
+```sh
+pinned_sysroot=$(rustc +nightly-2026-12-05 --print sysroot)
+sr --offline -j 1 --set "toolchains.nightly-2026-12-05=$pinned_sysroot" --set dist= \
+    test --locked -p rsc-fmt 'crate:contracts'
+```
+
+Use `crate:attribute_macros` to run the procedural macro compiler test.
+
 ## Tree comparison
 
 The comparison retains grammatical roles, token spellings, and documentation comments. It ignores ordinary trivia.
