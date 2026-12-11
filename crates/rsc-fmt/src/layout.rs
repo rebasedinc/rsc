@@ -1051,6 +1051,20 @@ impl<'s> Lines<'s> {
         }
     }
 
+    fn attribute(&mut self, node: SyntaxNode<'_>) -> LayoutResult<()> {
+        let text = node.text();
+        if ![b"#[".as_slice(), b"#![", b"//", b"/*"]
+            .iter()
+            .any(|p| text.starts_with(p))
+        {
+            return Err(node.range());
+        }
+        if !crate::attributes::write_meta(node, self.column(), |text| self.write(text)) {
+            self.write(text);
+        }
+        Ok(())
+    }
+
     fn space(&mut self) {
         if !self.at_start() && self.bytes.last() != Some(&b' ') {
             self.bytes.push(b' ');
@@ -2550,22 +2564,8 @@ fn write_part(
             lines.write(part.text);
         }
         Role::Attribute(node, inline) => {
-            if !part.text.starts_with(b"#[")
-                && !part.text.starts_with(b"#![")
-                && !part.text.starts_with(b"//")
-                && !part.text.starts_with(b"/*")
-            {
-                return Err(part.range.clone());
-            }
-            let column = if lines.at_start() {
-                lines.depth * 4
-            } else {
-                lines.bytes.len() - lines.start
-            };
             let start = lines.start;
-            if !crate::attributes::write_meta(node, column, |text| lines.write(text)) {
-                lines.write(part.text);
-            }
+            lines.attribute(node)?;
             if inline && start == lines.start {
                 lines.space();
             } else {
