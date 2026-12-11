@@ -11,6 +11,8 @@ pub(super) struct Group {
     pub(super) inner_prefix: Option<u8>,
     pub(super) singleton: bool,
     pub(super) multiline: bool,
+    pub(super) variadic: bool,
+    pub(super) result: Option<u8>,
 }
 
 impl Group {
@@ -39,8 +41,59 @@ impl Group {
             multiline: close == b')' && node.kind() == NodeKind::Type && last.is_some() && width > 62,
             inner_prefix,
             singleton,
+            variadic: false,
+            result: None,
         }
     }
+
+    /// The result type shares the line budget with the inputs of a function pointer.
+    pub(super) fn function(node: SyntaxNode<'_>, start: usize) -> Self {
+        let width = flat(node, start).unwrap_or(0);
+        let mut multiline = width > 60 && breaks_tuple(node);
+        let mut variadic = false;
+        let mut attribute = false;
+        let mut after_inputs = false;
+        let mut result = None;
+        for child in node.children() {
+            match child {
+                Element::Token(Kind::Punct(b','), _) => attribute = false,
+                Element::Token(Kind::Punct(b'.'), _) => variadic = true,
+                Element::Token(Kind::Punct(b')'), _) => after_inputs = true,
+                Element::Node(n) if after_inputs && n.kind() == NodeKind::Type => {
+                    result = flat(n, n.range().start).filter(|&w| w <= 60 || !breaks_tuple(n));
+                }
+                Element::Token(Kind::LineComment(_), _) => multiline = true,
+                Element::Node(n) if n.kind() == NodeKind::Attribute => {
+                    multiline |= attribute || !n.text().starts_with(b"#[");
+                    attribute = true;
+                }
+                _ => {}
+            }
+        }
+        Self {
+            close: b')',
+            width,
+            inner_prefix: None,
+            singleton: false,
+            multiline,
+            variadic,
+            result,
+        }
+    }
+}
+
+/// Function pointer parameters share one parent. Each comma ends the attributes of one parameter.
+pub(super) fn single_attribute(node: SyntaxNode<'_>, at: usize) -> bool {
+    let mut count = 0;
+    for child in node.children() {
+        match child {
+            Element::Token(Kind::Punct(b','), r) if r.start < at => count = 0,
+            Element::Token(Kind::Punct(b','), _) => break,
+            Element::Node(n) if n.kind() == NodeKind::Attribute => count += 1,
+            _ => {}
+        }
+    }
+    count == 1
 }
 
 /// Return the flat width of a parameter or tuple field. A multiline type also splits the enclosing list.
@@ -144,7 +197,7 @@ fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Option<u8> {
                 Kind::Punct(b'[' | b'(' | b'&' | b'*') => {
                     1 + usize::from(matches!(previous, b"mut" | b"const" | b"for") || previous.starts_with(b"'"))
                 }
-                Kind::Punct(b'#') => 1,
+                Kind::Punct(b'#' | b'.') => 1,
                 Kind::Punct(b'<' | b'>' | b']' | b')' | b'!') => 1,
                 _ => return None,
             };

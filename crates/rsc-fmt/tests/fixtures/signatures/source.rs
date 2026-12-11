@@ -8,3 +8,9 @@ impl<'a> IntoIterator for &'a DynamicArray{type Item=&'a dyn PartialReflect;}
 fn handle<AlphaConfiguration:FirstTrait,BetaConfiguration:SecondTrait,GammaConfiguration:ThirdTrait>(a:AlphaConfiguration,b:BetaConfiguration,c:GammaConfiguration){}
 impl<AlphaConfiguration:FirstTrait,BetaConfiguration:SecondTrait,GammaConfiguration:ThirdTrait> Marker for Target<AlphaConfiguration,BetaConfiguration,GammaConfiguration>{}
 unsafe impl<'w,'s,F:QueryFilter,I:Iterator<Item=Entity>> EntitySetIterator for QuerySortedIter<'w,'s,Entity,F,I>{}
+struct Callbacks {
+    load_module:fn(&RenderDevice,ShaderCacheSource,&ValidateShader)->Result<ShaderModule,ShaderCacheError>,
+    pub add:fn(Box<dyn PartialReflect>,Box<dyn PartialReflect>)->Result<Box<dyn Reflect>,(Box<dyn PartialReflect>,Box<dyn PartialReflect>)>,
+    foreign:unsafe extern "C" fn(FirstVeryLongNamespaceType,SecondVeryLongNamespaceType,ThirdVeryLongNamespaceType,...),
+    attributes:fn(#[cfg(a)] u8,#[cfg(b)] u16),
+}
