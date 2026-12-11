@@ -29,6 +29,9 @@ It treats the word `skip` in a documentation comment as text.
 Long types can break inside their argument lists. A method chain can break before a method or inside its final call.
 The tests cover one-element tuples, borrowed arguments, and closures under both default styles. [Type examples](../../crates/rsc-fmt/tests/fixtures/type-width) · [Method examples](../../crates/rsc-fmt/tests/fixtures/closure-chains)
 
+Boolean expressions and let chains can break at their operators. A long assignment value can move to the next line. [Binding examples](../../crates/rsc-fmt/tests/fixtures/value-layout)
+When a method call cannot fit a literal, the formatter can retain the enclosing statement. [Examples for both styles](../../crates/rsc-fmt/tests/fixtures/method-literal)
+
 ## Qualification
 
 The pinned rustfmt executable supplies reference output. The formatter uses the shared rsc tree and performs no file I/O.
@@ -50,6 +53,7 @@ It checks a macro's delimiters, punctuation spacing, and literal spellings separ
 | --- | --- |
 | Imports | Expand grouped imports. Compare adjacent imports by binding, visibility, absolute path, and alias. Keep empty groups visible. [Pinned import normalization](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/imports.rs#L554) |
 | Parentheses | Ignore grouping around a single expression when its grammatical structure agrees. [Pinned parentheses layout](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/expr.rs#L1687) |
+| Match arms | Ignore an optional comma after an ordinary block. Preserve arm order and the body of each arm. [Pinned match arm layout](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/matches.rs#L179) |
 | Commas | Compare list elements across optional trailing commas. Keep the comma that makes a one-element tuple. [Pinned list implementation](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/lists.rs) |
 | Empty statements | Ignore a statement that consists solely of a semicolon. Permit a final semicolon on a return, break, or continue statement. [Pinned statement visitor](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/visitor.rs#L190) · [Jump terminators](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/utils.rs#L341) |
 | External ABI | Compare an implicit C ABI with an explicit `extern "C"`. [Pinned ABI option](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/Configurations.md#force_explicit_abi) |

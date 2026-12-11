@@ -342,3 +342,14 @@ fn bindings_and_control_headers_fit_their_values() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// An ordinary match block drops its comma. An unsafe block and a struct expression each retain theirs.
+#[test]
+fn match_arm_commas_follow_the_body() {
+    let source = include_bytes!("fixtures/match-block-comma/source.rs");
+    let expected = include_bytes!("fixtures/match-block-comma/default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+    formatter_check::input(source);
+}

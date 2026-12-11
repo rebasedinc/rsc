@@ -62,3 +62,11 @@ fn prepare() {
         take(position_map);
     }
 }
+fn prepare_fields() {
+    let struct_ty = StructType::new(
+        store.engine(),
+        [FieldType::new(Mutability::Const, ValType::I32.into())],
+    )?;
+    let single_value = construct([FieldType::new(a, b)])?;
+    let short = construct(a, [FieldType::new(b, c)]);
+}

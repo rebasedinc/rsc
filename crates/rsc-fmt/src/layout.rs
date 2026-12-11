@@ -53,7 +53,7 @@ enum Role<'s> {
     WhereComma,
     WhereEnd,
     ListComma(bool),
-    ArmComma,
+    ArmComma { after_block: bool },
     Prefix,
     Infix,
     Binary(SyntaxNode<'s>),
@@ -91,6 +91,7 @@ struct Frame<'s> {
     body: Body,
     saw_pipe: bool,
     saw_comma: bool,
+    after_arm_block: bool,
     wrapped: bool,
 }
 
@@ -102,6 +103,7 @@ impl<'s> Frame<'s> {
             body,
             saw_pipe: false,
             saw_comma: false,
+            after_arm_block: false,
             wrapped,
         }
     }
@@ -148,6 +150,9 @@ impl<'s> Parts<'s> {
             match frame.children.next() {
                 Some(Element::Node(node)) => {
                     let range = node.range();
+                    if frame.body == Body::Match {
+                        frame.after_arm_block = node.kind() == NodeKind::Block;
+                    }
                     if self.next_hash < range.start {
                         self.next_hash = self.source[range.start..]
                             .iter()
@@ -409,7 +414,9 @@ impl<'s> Parts<'s> {
                         Kind::Punct(b')') if parent == NodeKind::Postfix => Role::CallClose,
                         Kind::Punct(b',') if parent == NodeKind::Where => Role::WhereComma,
                         Kind::Punct(b',') if parent == NodeKind::Expression && frame.body == Body::Match => {
-                            Role::ArmComma
+                            Role::ArmComma {
+                                after_block: frame.after_arm_block,
+                            }
                         }
                         Kind::Punct(b',')
                             if matches!(
@@ -826,6 +833,7 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
     let mut line_comment = false;
     let mut nested_call = false;
     let mut nested_chain = false;
+    let mut aggregate = false;
     let mut arguments = 0;
     let mut closure = false;
     for child in node.children() {
@@ -835,6 +843,7 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
         {
             arguments += 1;
             closure |= chains::is_closure(value);
+            aggregate |= value.kind() == NodeKind::Aggregate;
             if value.kind() == NodeKind::Postfix && value.text().len() > 30 {
                 nested_chain |= chains::Shape::read(value).is_some_and(|shape| shape.wraps(0));
                 nested_call |= chains::multiline_call(value);
@@ -869,7 +878,9 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
     };
     let short_callee = kind == ListKind::SingleArgument
         && matches!(node.children().next(), Some(Element::Node(n)) if n.kind() == NodeKind::Path && n.text().len() < 4);
-    let vertical = line_comment || nested_chain && !short_callee || nested_call && arguments > 1;
+    let vertical = line_comment
+        || nested_chain && !short_callee
+        || arguments > 1 && (nested_call || aggregate && chains::multiline_call(node));
     if kind.call() && arguments != 0 && chains::method_call(node) {
         Role::MethodOpen(kind, vertical, node.range().end)
     } else {
@@ -1648,8 +1659,10 @@ fn write_part(
             }
             lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
         }
-        Role::ArmComma => {
-            lines.write(b",");
+        Role::ArmComma { after_block } => {
+            if !after_block {
+                lines.write(b",");
+            }
             lines.end_line(part.has_trailing_comment(next, source));
         }
         Role::OpenPipe => {

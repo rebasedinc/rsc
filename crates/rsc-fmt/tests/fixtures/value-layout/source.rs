@@ -12,3 +12,5 @@ match bus0.send_to_replica(2,header_only(Command::Prepare,0,0).into_frozen()).aw
 fn prepare(){let typed_value=construct(first_option_name,second_option_name,third_option_name,fourth_option_name)?;
 if let (Some(previous_scroll_position),Some(position_map))=(previous_scroll_position,self.last_position_map.as_ref()){take(position_map);}
 }
+fn prepare_fields(){let struct_ty=StructType::new(store.engine(),[FieldType::new(Mutability::Const,ValType::I32.into())])?;
+let single_value=construct([FieldType::new(a,b)])?;let short=construct(a,[FieldType::new(b,c)]);}

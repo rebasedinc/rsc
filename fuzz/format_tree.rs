@@ -38,14 +38,28 @@ fn grouping(node: SyntaxNode<'_>) -> bool {
         && children.next().is_none()
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Previous {
+    Other,
+    Extern,
+    MatchBlock,
+}
+
 fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
     let mut events = Vec::new();
     let root = tree.root();
-    let mut stack = vec![(root, significant(root).peekable(), false, false, &[][..])];
+    let mut stack = vec![(root, significant(root).peekable(), false, false, Previous::Other)];
     while let Some((node, children, parentheses, saw_comma, prior)) = stack.last_mut() {
         match children.next() {
             Some(Element::Node(inner)) => {
-                *prior = &[];
+                *prior = if inner.kind() == NodeKind::Block
+                    && node.kind() == NodeKind::Expression
+                    && matches!(significant(*node).next(), Some(Element::Token(Kind::Keyword, r)) if &tree.source()[r.clone()] == b"match")
+                {
+                    Previous::MatchBlock
+                } else {
+                    Previous::Other
+                };
                 if inner.kind() == NodeKind::Statement && inner.text() == b";" {
                     continue;
                 }
@@ -67,7 +81,13 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                     // The macro comparator checks delimiters, leaves, literal spellings, and joint punctuation.
                     events.push(Event::Leave);
                 } else {
-                    stack.push((inner, significant(inner).peekable(), transparent, false, &[][..]));
+                    stack.push((
+                        inner,
+                        significant(inner).peekable(),
+                        transparent,
+                        false,
+                        Previous::Other,
+                    ));
                 }
             }
             Some(Element::Token(kind, range)) => {
@@ -86,7 +106,7 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                 if *parentheses && matches!(kind, Kind::Punct(b'(' | b')')) {
                     continue;
                 }
-                if text == b"\"C\"" && *prior == b"extern" {
+                if text == b"\"C\"" && *prior == Previous::Extern {
                     continue;
                 }
                 if kind == Kind::Punct(b',') {
@@ -99,12 +119,16 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                         Some(Element::Token(Kind::Punct(b')' | b']' | b'>' | b'}'), _)) => true,
                         _ => false,
                     };
-                    if last && !singleton {
+                    if last && !singleton || *prior == Previous::MatchBlock {
                         continue;
                     }
                 }
                 events.push(Event::Token(kind, text));
-                *prior = text;
+                *prior = if text == b"extern" {
+                    Previous::Extern
+                } else {
+                    Previous::Other
+                };
             }
             None => {
                 if !*parentheses && node.kind() != NodeKind::File {
