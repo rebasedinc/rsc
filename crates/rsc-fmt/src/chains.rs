@@ -147,8 +147,8 @@ pub(super) fn method_call(call: SyntaxNode<'_>) -> bool {
         && receiver.children().any(|c| matches!(c, Element::Node(op) if op.kind() == NodeKind::Operator && op.text() == b".")))
 }
 
-/// Measure a block that can keep a single tail expression between its braces.
-pub(super) fn single_tail_width(block: SyntaxNode<'_>) -> Option<u8> {
+/// Return the only tail expression in a block with no comments or other statements.
+pub(super) fn block_tail(block: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     let mut children = block
         .children()
         .filter(|c| !matches!(c, Element::Token(Kind::Whitespace | Kind::Punct(b'{' | b'}'), _)));
@@ -164,12 +164,16 @@ pub(super) fn single_tail_width(block: SyntaxNode<'_>) -> Option<u8> {
     let Element::Node(expression) = items.next()? else {
         return None;
     };
-    if items.next().is_some()
-        || !matches!(
-            expression.kind(),
-            NodeKind::Postfix | NodeKind::Path | NodeKind::Literal
-        )
-    {
+    items.next().is_none().then_some(expression)
+}
+
+/// Measure a block that can keep a single tail expression between its braces.
+pub(super) fn single_tail_width(block: SyntaxNode<'_>) -> Option<u8> {
+    let expression = block_tail(block)?;
+    if !matches!(
+        expression.kind(),
+        NodeKind::Postfix | NodeKind::Path | NodeKind::Literal
+    ) {
         return None;
     }
     let span = expression.range();
