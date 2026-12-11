@@ -35,3 +35,15 @@ mod nested {
         dddddddddddddddddddddddd, eeeeeeeeeeeeeeeeeeeeeeee,
     };
 }
+
+use crate::{
+    other::One,
+    query::{
+        ArchetypeFilter, ArchetypeQueryData, ContiguousQueryData, DebugCheckedUnwrap,
+        IterQueryData, QueryState, SingleEntityQueryData, StorageId,
+    },
+};
+
+use bevy_render::{
+    extract_component::ExtractComponent, render_resource::ShaderType, sync_component::SyncComponent,
+};

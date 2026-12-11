@@ -193,14 +193,17 @@ impl<'s> Path<'s> {
             } else {
                 let indent = (depth + 1) * 4;
                 let mut previous_packable = false;
+                let mut wrapped = false;
                 let mut used = indent;
-                for path in group {
+                for (i, path) in group.iter().enumerate() {
                     let packable = !nested || path.group.is_none() && path.names.len() == 1 && !path.absolute;
-                    let width = path.path_width() + 1; // Include the comma after this path.
-                    if previous_packable && packable && used + 1 + width <= 100 {
+                    // The final comma enters the budget once the names span more than one row.
+                    let width = path.path_width() + usize::from(wrapped || i + 1 < group.len());
+                    if previous_packable && packable && used + 1 + width < 100 {
                         out.push(b' ');
                         used += 1;
                     } else {
+                        wrapped |= i != 0;
                         out.push(b'\n');
                         out.spaces(indent);
                         used = indent;
