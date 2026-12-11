@@ -5,7 +5,7 @@ use std::ops::Range;
 use rsc_syntax::{Element, NodeKind, ParseDiagnostic, SyntaxNode, SyntaxTree};
 
 use crate::{
-    EXPECTATION_INDEX, Finding, Level, Origin, Rule, Rules, Work,
+    EXPECTATION_INDEX, Finding, Level, Origin, Pattern, Rule, Rules, Work,
     attribute::{Attribute, trivia},
 };
 
@@ -101,12 +101,29 @@ struct Expectation {
     fulfilled: bool,
 }
 
+#[derive(Default)]
 struct Scopes {
     active: Vec<Expectation>,
     for_rule: Vec<Option<usize>>,
 }
 
 impl Scopes {
+    fn matched<'a>(
+        &mut self,
+        index: usize,
+        rule: &Rule<'a>,
+        range: Range<usize>,
+        findings: &mut Vec<Finding<'a>>,
+        limit: usize,
+    ) -> Result<(), CheckError<'a>> {
+        if let Some(&Some(active)) = self.for_rule.get(index) {
+            self.active[active].fulfilled = true;
+            Ok(())
+        } else {
+            report(findings, limit, rule, range, None)
+        }
+    }
+
     fn close<'a>(
         &mut self,
         until: usize,
@@ -246,90 +263,121 @@ impl<'a> Rules<'a> {
 
     pub(super) fn evaluate<'t>(
         &self,
-        tree: &SyntaxTree<'_>,
+        tree: &'t SyntaxTree<'_>,
         limits: Limits,
         owners: impl Iterator<Item = SyntaxNode<'t>>,
-        mut findings: Vec<Finding<'a>>,
+        findings: Vec<Finding<'a>>,
         work: &mut Work,
     ) -> Result<Vec<Finding<'a>>, CheckError<'a>> {
         if !self.needs_syntax() {
             return Ok(findings);
         }
-        let mut remaining = limits
+        let remaining = limits
             .work
             .checked_sub(tree.diagnostics().len())
             .ok_or_else(|| CheckError::Work(tree.root().range()))?;
         if let Some(error) = tree.diagnostics().iter().find(|d| d.rejects_parse()) {
             return Err(CheckError::Syntax(error.clone()));
         }
-        let source = tree.source();
-        let mut scopes = Scopes {
-            active: Vec::new(),
-            for_rule: Vec::new(),
+        let mut evaluation = Evaluation {
+            registry: self,
+            source: tree.source(),
+            remaining,
+            limit: limits.findings,
+            scopes: Scopes::default(),
+            candidates: Vec::new(),
+            findings,
+            work,
         };
-        let mut candidates = Vec::new();
         for owner in owners {
-            work.visited_items += usize::from(owner.kind() == NodeKind::Item);
-            remaining = remaining
+            evaluation.visit(owner)?;
+        }
+        evaluation.finish()
+    }
+}
+
+struct Evaluation<'p, 'a, 't> {
+    registry: &'p Rules<'a>,
+    source: &'t [u8],
+    remaining: usize,
+    limit: usize,
+    scopes: Scopes,
+    candidates: Vec<(Attribute<'t>, &'p [Pattern])>,
+    findings: Vec<Finding<'a>>,
+    work: &'p mut Work,
+}
+
+impl<'a, 't> Evaluation<'_, 'a, 't> {
+    fn visit(&mut self, owner: SyntaxNode<'t>) -> Result<(), CheckError<'a>> {
+        self.work.visited_items += usize::from(owner.kind() == NodeKind::Item);
+        self.remaining = self
+            .remaining
+            .checked_sub(1)
+            .ok_or_else(|| CheckError::Work(owner.range()))?;
+        if !self.scopes.active.is_empty() {
+            self.scopes
+                .close(owner.range().start, self.registry, &mut self.findings, self.limit)?;
+        }
+        let source = self.source;
+        let mut leading = None;
+
+        self.candidates.clear();
+        for node in owner.child_nodes() {
+            self.remaining = self
+                .remaining
                 .checked_sub(1)
                 .ok_or_else(|| CheckError::Work(owner.range()))?;
-            if !scopes.active.is_empty() {
-                scopes.close(owner.range().start, self, &mut findings, limits.findings)?;
+            if node.kind() != NodeKind::Attribute {
+                continue;
             }
-            let mut leading = None;
-            candidates.clear();
-            for node in owner.child_nodes() {
-                remaining = remaining
-                    .checked_sub(1)
-                    .ok_or_else(|| CheckError::Work(owner.range()))?;
-                if node.kind() != NodeKind::Attribute {
-                    continue;
-                }
-                remaining = remaining
-                    .checked_sub(node.range().len())
-                    .ok_or_else(|| CheckError::Work(node.range()))?;
-                let Some(attr) = Attribute::cast(node, source) else {
-                    continue;
-                };
-                if let Some(name) = attr
-                    .expectation(source)
-                    .map_err(|()| CheckError::InvalidExpectation(node.range()))?
-                {
-                    scopes.register(name, attr, owner, &mut leading, &mut remaining, self)?;
-                }
-                if let Some(matching) = self.by_attribute.get(attr.name) {
-                    candidates.push((attr, matching));
-                }
+            self.remaining = self
+                .remaining
+                .checked_sub(node.range().len())
+                .ok_or_else(|| CheckError::Work(node.range()))?;
+            let Some(attr) = Attribute::cast(node, source) else {
+                continue;
+            };
+            if let Some(name) = attr
+                .expectation(source)
+                .map_err(|()| CheckError::InvalidExpectation(node.range()))?
+            {
+                self.scopes
+                    .register(name, attr, owner, &mut leading, &mut self.remaining, self.registry)?;
             }
-            if !scopes.active.is_empty() && external_module(owner, source, &mut remaining)? {
-                return Err(CheckError::ExternalModule(owner.range()));
-            }
-            for (attr, matching) in &candidates {
-                let mut reason = None;
-                for pattern in matching.iter() {
-                    let index = pattern.rule;
-                    let rule = &self.rules[index];
-                    remaining = remaining.checked_sub(1).ok_or_else(|| CheckError::RuleLimit {
-                        limit: RuleLimit::Work,
-                        rule: rule.name,
-                        origin: rule.origin.clone(),
-                        range: attr.node.range(),
-                    })?;
-                    work.predicates += 1;
-                    if pattern.without_reason && *reason.get_or_insert_with(|| attr.has_reason(source)) {
-                        continue;
-                    }
-                    if let Some(&Some(active)) = scopes.for_rule.get(index) {
-                        scopes.active[active].fulfilled = true;
-                    } else {
-                        report(&mut findings, limits.findings, rule, attr.node.range(), None)?;
-                    }
-                }
+            if let Some(matching) = self.registry.by_attribute.get(attr.name) {
+                self.candidates.push((attr, matching));
             }
         }
-        scopes.close(usize::MAX, self, &mut findings, limits.findings)?;
-        findings
+        if !self.scopes.active.is_empty() && external_module(owner, source, &mut self.remaining)? {
+            return Err(CheckError::ExternalModule(owner.range()));
+        }
+        for (attr, matching) in &self.candidates {
+            let mut reason = None;
+            for pattern in matching.iter() {
+                let index = pattern.rule;
+                let rule = &self.registry.rules[index];
+                self.remaining = self.remaining.checked_sub(1).ok_or_else(|| CheckError::RuleLimit {
+                    limit: RuleLimit::Work,
+                    rule: rule.name,
+                    origin: rule.origin.clone(),
+                    range: attr.node.range(),
+                })?;
+                self.work.predicates += 1;
+                if pattern.without_reason && *reason.get_or_insert_with(|| attr.has_reason(source)) {
+                    continue;
+                }
+                self.scopes
+                    .matched(index, rule, attr.node.range(), &mut self.findings, self.limit)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<Vec<Finding<'a>>, CheckError<'a>> {
+        self.scopes
+            .close(usize::MAX, self.registry, &mut self.findings, self.limit)?;
+        self.findings
             .sort_unstable_by(|a, b| (a.range.start, a.range.end, a.rule).cmp(&(b.range.start, b.range.end, b.rule)));
-        Ok(findings)
+        Ok(self.findings)
     }
 }
