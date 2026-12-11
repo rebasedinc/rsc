@@ -96,6 +96,24 @@ pub(super) fn single_attribute(node: SyntaxNode<'_>, at: usize) -> bool {
     count == 1
 }
 
+/// Measure one where predicate with its keyword. An optional trailing comma consumes no space.
+pub(super) fn single_where(node: SyntaxNode<'_>) -> Option<u8> {
+    let range = node.range();
+    let comma = node.children().find_map(|c| match c {
+        Element::Token(Kind::Punct(b','), r) => Some(r),
+        _ => None,
+    });
+    let end = if let Some(comma) = comma {
+        if !node.text()[comma.end - range.start..].trim_ascii().is_empty() {
+            return None;
+        }
+        comma.start
+    } else {
+        range.end
+    };
+    flat_until(node, range.start, end).filter(|&width| width <= 60 || !breaks_tuple(node))
+}
+
 /// Return the flat width of a parameter or tuple field. A multiline type also splits the enclosing list.
 pub(super) fn field(node: SyntaxNode<'_>) -> Option<u8> {
     let mut attributes = node.children().filter_map(|c| match c {

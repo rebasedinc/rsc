@@ -77,6 +77,7 @@ fn comma_belongs_to_its_list() {
 }
 
 /// A where clause can follow a multiline parameter list. The semicolon terminates a trait method's last bound.
+/// An empty impl can share its header with one predicate.
 #[test]
 fn where_clause_ends_at_its_owner() {
     let source = b"trait A{fn foo<T>(&self) where T:X;}fn f<T>(v:T) where T: Copy+Clone {}";

@@ -35,3 +35,22 @@ trait Work {
         A: Copy,
         C: Debug;
 }
+mod bindings {
+    impl<H: ?Sized, T> HostWithStore<T> for H where H: wasmtime::component::HasData {}
+    impl<T> Host for Store<T> where
+        T: runtime::component::HostWithAdditionalConfigurationAndCallbackSupport
+    {
+    }
+    impl<T> Host for Store<T>
+    where
+        T: First,
+        T: Second,
+    {
+    }
+    impl<T> Host for Store<T>
+    where
+        T: First,
+    {
+        /* keep */
+    }
+}

@@ -34,6 +34,7 @@ enum Body {
     TupleFields,
     TupleField,
     Impl,
+    EmptyImplWhere(u8),
     TypeTuple,
     Tuple,
     Array,
@@ -79,7 +80,7 @@ enum Role<'s> {
     ArrayComma,
     ArrayClose,
     RepeatSeparator(bool),
-    WhereStart,
+    WhereStart(Option<(u8, usize)>),
     WhereComma,
     WhereEnd,
     ListComma(bool),
@@ -290,6 +291,15 @@ impl<'s> Parts<'s> {
                         }
                         NodeKind::Type if frame.body == Body::Impl => {
                             self.impl_type = type_width::flat(node, range.start);
+                            None
+                        }
+                        NodeKind::Where if frame.body == Body::Impl => {
+                            let tail = self.source[range.end..frame.node.range().end].trim_ascii();
+                            if tail.strip_prefix(b"{").is_some_and(|s| s.trim_ascii() == b"}")
+                                && let Some(width) = type_width::single_where(node)
+                            {
+                                body = Body::EmptyImplWhere(width);
+                            }
                             None
                         }
                         NodeKind::Type if parent == NodeKind::Item && frame.body == Body::Function => {
@@ -518,7 +528,10 @@ impl<'s> Parts<'s> {
                             Role::Brace(frame.body)
                         }
                         Kind::Keyword if parent == NodeKind::Where && &self.source[range.clone()] == b"where" => {
-                            Role::WhereStart
+                            Role::WhereStart(match frame.body {
+                                Body::EmptyImplWhere(width) => Some((width, frame.node.range().end)),
+                                _ => None,
+                            })
                         }
                         Kind::Punct(b'=') if frame.body == Body::TypeAlias => {
                             let width = frame.node.children().find_map(|c| match c {
@@ -1494,6 +1507,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut inline_if_end = 0;
     let mut broken_pattern = None;
     let mut headers = Vec::new();
+    let mut empty_impl_where = None;
     let mut previous: Option<Part<'_>> = None;
     let mut scope: Option<SourceScope<'_>> = None;
     let mut statements = Statements::default();
@@ -1522,7 +1536,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             };
             headers.push((brace, lines.start, column));
         }
-        while headers.last().is_some_and(|&(at, _, _)| at <= part.range.start) {
+        while headers.last().is_some_and(|&(at, _, _)| {
+            at < part.range.start || at == part.range.start && matches!(part.role, Role::Brace(_))
+        }) {
             if let Some((at, start, column)) = headers.pop()
                 && at == part.range.start
                 && start != lines.start
@@ -1600,6 +1616,32 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             }
         }
         match part.role {
+            Role::WhereStart(Some((width, end)))
+                if headers.last().is_some_and(|&(_, start, _)| start == lines.start) =>
+            {
+                // Rustfmt measures this header without its block indentation or its braces.
+                let used = lines.bytes[lines.start..].trim_ascii_start().len() + usize::from(width);
+                empty_impl_where = Some((end, used));
+                lines.space();
+                lines.write(b"where");
+                if used > 100 {
+                    lines.line();
+                    lines.depth += 1;
+                } else {
+                    lines.space();
+                }
+            }
+            Role::WhereEnd
+                if let Some((end, used)) = empty_impl_where
+                    && end == part.range.start =>
+            {
+                if used > 100 {
+                    lines.depth -= 1;
+                }
+                if used >= 100 {
+                    lines.line();
+                }
+            }
             Role::ValueAfter(value, semicolon) => {
                 lines.space();
                 lines.write(part.text);
@@ -1910,13 +1952,20 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
                 lines.write(b"{");
                 if next.as_ref().is_some_and(|n| n.text == b"}") {
-                    if previous.as_ref().is_some_and(|p| matches!(p.role, Role::WhereEnd))
-                        || body == Body::Impl && lines.bytes[lines.start..].trim_ascii_start() == b"{"
-                        || body == Body::FunctionBlock && {
-                            let tail = lines.bytes[lines.start..].trim_ascii_start();
-                            tail.starts_with(b")") || tail.starts_with(b">()")
-                        }
+                    let after_where = previous.as_ref().is_some_and(|p| matches!(p.role, Role::WhereEnd));
+                    let split = if let Some((_, used)) = empty_impl_where
+                        .take_if(|(end, _)| after_where && previous.as_ref().is_some_and(|p| p.range.start == *end))
                     {
+                        used > 100
+                    } else {
+                        after_where
+                            || body == Body::Impl && lines.bytes[lines.start..].trim_ascii_start() == b"{"
+                            || body == Body::FunctionBlock && {
+                                let tail = lines.bytes[lines.start..].trim_ascii_start();
+                                tail.starts_with(b")") || tail.starts_with(b">()")
+                            }
+                    };
+                    if split {
                         lines.line();
                     }
                     lines.write(b"}");
@@ -2109,7 +2158,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 finished.check_macro(&mut lines, source, parts.edition);
             }
         }
-        if restored.is_none() && !kept_macro && lists.is_empty() && lines.bytes.len() - lines.start > 100 {
+        if restored.is_none()
+            && !kept_macro
+            && lists.is_empty()
+            && lines.bytes.len() - lines.start > 100
+            && !empty_impl_where.is_some_and(|(end, used)| used <= 100 && part.range.start <= end)
+        {
             let final_bound = matches!(part.role, Role::ReturnBound)
                 || matches!(part.role, Role::Word)
                     && previous.as_ref().is_some_and(|p| matches!(p.role, Role::ReturnBound));
@@ -2157,7 +2211,7 @@ fn write_comment(
     }
     let inline = previous.is_some_and(|p| p.shares_line(part, source))
         && !lines.at_start()
-        && !next.is_some_and(|p| matches!(p.role, Role::WhereStart));
+        && !next.is_some_and(|p| matches!(p.role, Role::WhereStart(_)));
     if !inline {
         lines.line();
     } else if previous.is_some_and(|p| !matches!(p.text, b"(" | b"[")) {
@@ -2325,7 +2379,7 @@ fn write_part(
         | Role::ArmArrow
         | Role::Alternative { .. }
         | Role::ShortIf { .. } => return Err(part.range.clone()),
-        Role::WhereStart => {
+        Role::WhereStart(_) => {
             if previous.is_some_and(|p| matches!(p.role, Role::ParametersClose))
                 && lines.bytes[lines.start..].trim_ascii_start() == b")"
             {
@@ -2344,7 +2398,7 @@ fn write_part(
             }
         }
         Role::WhereEnd => {
-            if previous.is_none_or(|p| matches!(p.role, Role::WhereStart | Role::Comment(_))) {
+            if previous.is_none_or(|p| matches!(p.role, Role::WhereStart(_) | Role::Comment(_))) {
                 return Err(part.range.clone());
             }
             if !next.is_some_and(|p| p.text == b";") {
