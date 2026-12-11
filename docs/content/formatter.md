@@ -32,7 +32,12 @@ Long types can break inside their argument lists. A method chain can break befor
 An outer call can break before its nested arguments. An index stays with its receiver when the next method wraps. [Nested calls](../../crates/rsc-fmt/tests/fixtures/nested-layout) · [Indexed receivers](../../crates/rsc-fmt/tests/fixtures/chain-receivers)
 The tests cover one-element tuples, borrowed arguments, and closures under both default styles. [Type examples](../../crates/rsc-fmt/tests/fixtures/type-width) · [Method examples](../../crates/rsc-fmt/tests/fixtures/closure-chains)
 
+A multiline tuple type can split its enclosing field list. A multiline field attribute ends before the field type.
+Style 2021 uses one more indentation level for a wrapped `impl` parameter list than style 2024. [Signature examples](../../crates/rsc-fmt/tests/fixtures/signatures)
+A const parameter includes its default expression when the formatter measures the list. [Const defaults](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-4816/lib.rs)
+
 Boolean expressions and let chains can break at their operators. A long assignment value can move to the next line. [Binding examples](../../crates/rsc-fmt/tests/fixtures/value-layout)
+A match guard can move below its pattern. A `for` loop can move its iterator below `in` when the method chain fits there. [Control flow examples](../../crates/rsc-fmt/tests/fixtures/control-layout)
 When a method call cannot fit a literal, the formatter can retain the enclosing statement. [Examples for both styles](../../crates/rsc-fmt/tests/fixtures/method-literal)
 
 ## Qualification
@@ -87,6 +92,9 @@ Rust passes a block documentation comment to a derive as a string. Changing the 
 The formatter keeps the documentation text. Ordinary block comments use the selected style's indentation.
 Style 2024 preserves multiline strings in standalone blocks of commented-out code. [Block comment examples](../../crates/rsc-fmt/tests/fixtures/block-indentation)
 The pinned compiler verifies these examples. A related upstream issue covers trailing commas in macro calls. [Related rustfmt issue](https://github.com/rust-lang/rustfmt/issues/1419)
+
+In upstream issue 2973, pinned rustfmt changes the indentation inside a multiline string literal in a macro argument.
+Under both styles, `stringify!` returns 30 bytes for the source and 37 bytes for the pinned output. The native formatter preserves the 30 bytes. [Upstream fixture](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-2973.rs)
 
 ## Stable output when the reference changes twice
 
