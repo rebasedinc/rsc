@@ -1,11 +1,13 @@
 //! Layout and ordering of use declarations from the tokens of a parsed item.
 
 use alloc::vec::Vec;
-use core::{cmp::Ordering, ops::Range, str};
+use core::{cmp::Ordering, iter::Peekable, ops::Range, str};
 use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode};
 
 use crate::StyleEdition;
 use crate::output::Output;
+
+type ImportResult<T> = Result<T, Range<usize>>;
 
 pub(super) struct Import<'s> {
     visibility: &'s [u8],
@@ -31,25 +33,21 @@ impl<'s> Import<'s> {
                 _ => return Err(node.range()),
             }
         }
-        let mut tokens = Vec::new();
-        for child in children {
-            match child {
-                Element::Token(Kind::Whitespace, _) => {}
+        let mut tokens = children
+            .filter_map(|child| match child {
+                Element::Token(Kind::Whitespace, _) => None,
                 Element::Token(Kind::Ident | Kind::Keyword | Kind::RawIdent | Kind::Punct(_), span) => {
-                    let Ok(text) = str::from_utf8(&source[span.clone()]) else {
-                        return Err(span);
-                    };
-                    tokens.push(text);
+                    Some(str::from_utf8(&source[span.clone()]).map_err(|_| span))
                 }
-                Element::Token(_, span) => return Err(span),
-                Element::Node(n) => return Err(n.range()),
-            }
+                Element::Token(_, span) => Some(Err(span)),
+                Element::Node(n) => Some(Err(n.range())),
+            })
+            .peekable();
+        let path = Path::read(&mut tokens, style, 0, &node.range())?;
+        if tokens.next().transpose()? != Some(";") || tokens.next().transpose()?.is_some() {
+            return Err(node.range());
         }
-        let mut remaining = tokens.as_slice();
-        Path::read(&mut remaining, style, 0)
-            .filter(|_| remaining == [";"])
-            .map(|path| Self { visibility, path })
-            .ok_or_else(|| node.range())
+        Ok(Self { visibility, path })
     }
 
     pub(super) fn order(&self, other: &Self, style: StyleEdition) -> Ordering {
@@ -69,12 +67,17 @@ impl<'s> Import<'s> {
 }
 
 impl<'s> Path<'s> {
-    fn read(tokens: &mut &[&'s str], style: StyleEdition, depth: usize) -> Option<Self> {
+    fn read(
+        tokens: &mut Peekable<impl Iterator<Item = ImportResult<&'s str>>>,
+        style: StyleEdition,
+        depth: usize,
+        range: &Range<usize>,
+    ) -> ImportResult<Self> {
         // The parser also bounds nested import lists. Keep the layout stack bounded independently.
         if depth > 64 {
-            return None;
+            return Err(range.clone());
         }
-        let absolute = eat_pair(tokens);
+        let absolute = separator(tokens, range)?;
         let mut path = Self {
             absolute,
             names: Vec::new(),
@@ -82,25 +85,24 @@ impl<'s> Path<'s> {
             alias: None,
         };
         loop {
-            let (first, rest) = tokens.split_first()?;
-            *tokens = rest;
-            if *first == "{" {
+            let first = tokens.next().transpose()?.ok_or_else(|| range.clone())?;
+            if first == "{" {
                 let mut list = Vec::new();
-                while tokens.first() != Some(&"}") {
-                    list.push(Self::read(tokens, style, depth + 1)?);
-                    if !eat(tokens, ",") {
+                while tokens.peek() != Some(&Ok("}")) {
+                    list.push(Self::read(tokens, style, depth + 1, range)?);
+                    if tokens.next_if_eq(&Ok(",")).is_none() {
                         break;
                     }
                 }
-                if !eat(tokens, "}") {
-                    return None;
+                if tokens.next().transpose()? != Some("}") {
+                    return Err(range.clone());
                 }
                 list.sort_by(|a, b| a.order(b, style));
                 if list.len() == 1 && list[0].names.first() != Some(&"self") {
-                    let one = list.pop()?;
+                    let one = list.pop().expect("the group has one path");
                     if one.absolute {
                         if !path.names.is_empty() {
-                            return None;
+                            return Err(range.clone());
                         }
                         path.absolute = true;
                     }
@@ -112,20 +114,18 @@ impl<'s> Path<'s> {
                 }
                 break;
             }
-            if matches!(*first, "," | "}" | ";" | ":" | "as") {
-                return None;
+            if matches!(first, "," | "}" | ";" | ":" | "as") {
+                return Err(range.clone());
             }
-            path.names.push(*first);
-            if !eat_pair(tokens) {
-                if eat(tokens, "as") {
-                    let (name, rest) = tokens.split_first()?;
-                    path.alias = Some(*name);
-                    *tokens = rest;
+            path.names.push(first);
+            if !separator(tokens, range)? {
+                if tokens.next_if_eq(&Ok("as")).is_some() {
+                    path.alias = Some(tokens.next().transpose()?.ok_or_else(|| range.clone())?);
                 }
                 break;
             }
         }
-        Some(path)
+        Ok(path)
     }
 
     fn order(&self, other: &Self, style: StyleEdition) -> Ordering {
@@ -229,20 +229,17 @@ impl<'s> Path<'s> {
     }
 }
 
-fn eat(tokens: &mut &[&str], expected: &str) -> bool {
-    if tokens.first() != Some(&expected) {
-        return false;
+fn separator<'s>(
+    tokens: &mut Peekable<impl Iterator<Item = ImportResult<&'s str>>>,
+    range: &Range<usize>,
+) -> ImportResult<bool> {
+    if tokens.next_if_eq(&Ok(":")).is_none() {
+        return Ok(false);
     }
-    *tokens = &tokens[1..];
-    true
-}
-
-fn eat_pair(tokens: &mut &[&str]) -> bool {
-    if !tokens.starts_with(&[":", ":"]) {
-        return false;
+    if tokens.next().transpose()? != Some(":") {
+        return Err(range.clone());
     }
-    *tokens = &tokens[2..];
-    true
+    Ok(true)
 }
 
 fn name_order(a: &str, b: &str, style: StyleEdition) -> Ordering {
