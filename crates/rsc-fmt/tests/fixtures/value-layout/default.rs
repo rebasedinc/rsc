@@ -70,3 +70,13 @@ fn prepare_fields() {
     let single_value = construct([FieldType::new(a, b)])?;
     let short = construct(a, [FieldType::new(b, c)]);
 }
+fn apply() {
+    let mark = 0;
+    result  =
+  // keep the source comment
+  unsafe { self.fold(left,right) };
+    slot /* left */ += rhs .value ( );
+    let ordinary = call(one, /* argument */ two);
+    let binding = wrap(slot   = /* right */ rhs .value ( ), more);
+    let after = 1;
+}

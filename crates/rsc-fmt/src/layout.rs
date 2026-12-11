@@ -102,6 +102,7 @@ enum Role<'s> {
     TypeOpen,
     Macro(SyntaxNode<'s>, bool, macro_args::Layout),
     ProtectedItem,
+    OriginalExpression,
     Import(SyntaxNode<'s>),
     Comment(Kind),
 }
@@ -313,6 +314,7 @@ impl<'s> Parts<'s> {
                             parent == NodeKind::Item,
                             macro_args::layout(frame.node, self.style),
                         )),
+                        NodeKind::Binary if binary::commented_assignment(node) => Some(Role::OriginalExpression),
                         NodeKind::Operator
                             if matches!(parent, NodeKind::Binary | NodeKind::LetChain)
                                 && binary::breakable(node.text(), range.start < self.const_block_end) =>
@@ -2029,7 +2031,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.write(b"}");
                     part = next.take().expect("closing brace");
                     next = parts.read()?;
-                    if next_is_item(next.as_ref()) {
+                    if next_is_item(next.as_ref(), &headers) {
                         lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                     }
                 } else if part.range.start < inline_if_end
@@ -2061,7 +2063,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.write(b"}");
                 let last_variant =
                     bodies.last() == Some(&Body::Fields) && next.as_ref().is_some_and(|p| p.text == b"}");
-                if !last_variant && next_is_item(next.as_ref()) {
+                if !last_variant && next_is_item(next.as_ref(), &headers) {
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                 }
             }
@@ -2218,6 +2220,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         }
         if restored.is_none()
             && !kept_macro
+            && !matches!(part.role, Role::OriginalExpression)
             && lists.is_empty()
             && lines.bytes.len() - lines.start > 100
             && !empty_impl_where.is_some_and(|(end, used)| used <= 100 && part.range.start <= end)
@@ -2353,17 +2356,19 @@ fn needs_body_comma(body: Option<Body>, previous: Option<&Part<'_>>) -> bool {
         })
 }
 
-fn next_is_item(next: Option<&Part<'_>>) -> bool {
+fn next_is_item(next: Option<&Part<'_>>, headers: &[(usize, usize, usize)]) -> bool {
     next.is_some_and(|p| {
-        !matches!(
-            p.role,
-            Role::Generic
-                | Role::Infix
-                | Role::Binary(_)
-                | Role::Postfix(_)
-                | Role::RecordClose
-                | Role::ParametersClose
-        ) && !matches!(p.text, b";" | b"," | b"." | b"?" | b")" | b"]" | b"else")
+        !headers.last().is_some_and(|&(brace, _, _)| brace == p.range.start)
+            && !matches!(
+                p.role,
+                Role::Generic
+                    | Role::Infix
+                    | Role::Binary(_)
+                    | Role::Postfix(_)
+                    | Role::RecordClose
+                    | Role::ParametersClose
+            )
+            && !matches!(p.text, b";" | b"," | b"." | b"?" | b")" | b"]" | b"else")
     })
 }
 
@@ -2387,6 +2392,12 @@ fn write_part(
         Role::ProtectedItem => {
             lines.write(part.text);
             lines.end_line(part.has_trailing_comment(next, source));
+        }
+        Role::OriginalExpression => {
+            if previous.is_some_and(|p| matches!(p.role, Role::Word)) {
+                lines.space();
+            }
+            lines.write(part.text);
         }
         Role::Attribute(node, inline) => {
             if !part.text.starts_with(b"#[")

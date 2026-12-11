@@ -20,6 +20,16 @@ pub(super) fn operator(node: SyntaxNode<'_>) -> Option<&[u8]> {
     operands(node).map(|(_, op, _)| op.text())
 }
 
+/// Rustfmt retains an assignment when rewriting its operands would lose a comment beside the operator.
+pub(super) fn commented_assignment(node: SyntaxNode<'_>) -> bool {
+    node.children()
+        .any(|c| matches!(c, Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _)))
+        && matches!(
+            operator(node),
+            Some(b"=" | b"+=" | b"-=" | b"*=" | b"/=" | b"%=" | b"&=" | b"|=" | b"^=" | b"<<=" | b">>=")
+        )
+}
+
 pub(super) fn breakable(op: &[u8], in_const_block: bool) -> bool {
     matches!(op, b"&&" | b"||" | b"==" | b"!=" | b"<" | b"<=" | b">" | b">=")
         || in_const_block && matches!(op, b"+" | b"-" | b"*" | b"/" | b"%")

@@ -170,15 +170,18 @@ pub(super) fn block_tail(block: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
 /// Measure a block that can keep a single tail expression between its braces.
 pub(super) fn single_tail_width(block: SyntaxNode<'_>) -> Option<u8> {
     let expression = block_tail(block)?;
-    if !matches!(
-        expression.kind(),
-        NodeKind::Postfix | NodeKind::Path | NodeKind::Literal
-    ) {
+    let mut operand = expression;
+    while operand.kind() == NodeKind::Prefix {
+        operand = operand.children().find_map(|c| match c {
+            Element::Node(n) if n.kind() != NodeKind::Operator => Some(n),
+            _ => None,
+        })?;
+    }
+    if !matches!(operand.kind(), NodeKind::Postfix | NodeKind::Path | NodeKind::Literal) {
         return None;
     }
-    let span = expression.range();
-    let (width, _) = flat_width(expression, span.start, span.end, None)?;
-    if width > 100 || width > 60 && Shape::read(expression).is_some_and(|shape| shape.wraps(0)) {
+    let width = operand_width(expression)?;
+    if width > 100 || width > 60 && Shape::read(operand).is_some_and(|shape| shape.wraps(0)) {
         return None;
     }
     u8::try_from(width).ok()

@@ -66,3 +66,20 @@ fn paths(mode: Mode) {
         _ => rest(),
     }
 }
+fn read() {
+    let cache = Cache {
+        tables: unsafe { &world.storages().tables },
+    };
+    let value = unsafe { *entities.get_unchecked(row as usize) };
+    if let Some(item) = unsafe { self.fetch_next_impl(entity) } {
+        consume(item);
+    }
+    let typed = |value| -> bool { !value };
+    let very_long_reference = unsafe {
+        &world
+            .fetch_registered_archetype_state()
+            .collect_retained_tables()
+            .registered_table_list
+    };
+    consume(cache, value);
+}
