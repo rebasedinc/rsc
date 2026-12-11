@@ -20,6 +20,8 @@ assert_eq!(&*bytes, b"fn answer() -> i32 {\n    42\n}\n");
 
 An unchanged result borrows the source bytes. The first four syntax frames use stack storage.
 The formatter uses the source storage while the emitted bytes match. Import sorting and list wrapping can require temporary storage.
+Lists that wrap after an edit share one temporary buffer for the file.
+The formatter preserves a Rust script's frontmatter and formats the Rust code after the closing fence.
 `FormatError::Syntax` carries the first rejecting diagnostic and its original byte range.
 `FormatError::Unqualified` identifies a layout that still needs implementation. Either error discards the whole candidate.
 
@@ -46,6 +48,27 @@ A match guard can move below its pattern. A `for` loop can move its iterator bel
 A record field can break after its colon. Both styles keep raw strings beside the field name.
 Style 2024 also keeps ordinary string literals there.
 When a method call cannot fit a literal, the formatter can retain the enclosing statement. [Examples for both styles](../../crates/rsc-fmt/tests/fixtures/method-literal)
+
+## Extend a layout rule
+
+1. Reduce the failing file to the smallest example that still gives different bytes.
+2. Record both passes of pinned rustfmt for each style. Ask the owner to resolve any new disagreement.
+3. Add the example to a [contract test](../../crates/rsc-fmt/tests/contracts.rs) through `rsc_fmt::format`.
+4. Change the function that makes the decision. Check both sides of the width limit.
+5. Run the contract tests. Check the fixture and project comparisons for lost matches.
+
+| Decision | Function |
+| --- | --- |
+| Measure a receiver, its methods and the final argument | [`chains::Shape::measure`](../../crates/rsc-fmt/src/chains.rs) |
+| Decide whether a method break saves a line | [`chains::Shape::split_at`](../../crates/rsc-fmt/src/chains.rs) |
+| Identify lists that already require separate lines | [`layout::list_open`](../../crates/rsc-fmt/src/layout.rs) |
+| Fit an argument at the actual column with closing punctuation | [`ListStart::fit_call`](../../crates/rsc-fmt/src/layout.rs) |
+| Wrap a list after its final width becomes known | [`List::close`](../../crates/rsc-fmt/src/layout.rs) |
+| Measure a predicate and group its trailing lifetime bounds | [`type_width::where_bounds`](../../crates/rsc-fmt/src/type_width.rs) |
+
+For example, the [nested method test](../../crates/rsc-fmt/tests/fixtures/chain-width/overload.rs) checks nested calls to `with_overload` at different indentation levels.
+A method can fit on a separate line near the left margin. Deeper in the block, its argument needs another line either way.
+The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/overload-default.rs) keeps the method beside its receiver in that case.
 
 ## Qualification
 
