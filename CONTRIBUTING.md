@@ -32,6 +32,16 @@ To select an edition per file, pass `--manifest FILE` after `compare-parse`. Eac
 The comparator verifies source coverage, acceptance, and the first error range. An acceptance difference fails the command.
 The local gate compares the committed parser seeds in all four editions.
 
+## Native lint expectations
+
+The gate checks both native namespaces under `-Dwarnings` with the pinned compiler and Clippy.
+A control also checks that the native marker preserves Clippy findings and the fixture's `clippy.toml` policy.
+
+1. Use the installed 1.78.0, stable, `nightly-2026-04-01`, and pinned toolchains with their matching Clippy components.
+2. Run `cargo xtask compare-lint` to check all four pairs. A missing compiler or driver fails the command.
+
+The command installs nothing. The fixture uses edition 2021, which all four compilers support.
+
 ## Fuzz targets
 
 1. Select `lexer`, `parser`, `lint_rules`, or `lint` for TARGET.

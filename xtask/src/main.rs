@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const USAGE: &str = "Usage: cargo xtask fix [Cargo options]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare PATH...\n       cargo xtask compare-parse EDITION PATH... | --manifest FILE\n       cargo xtask fuzz [lexer|parser|lint_rules|lint] --build | --runs COUNT --seed SEED\n       cargo xtask unicode UCD_DIRECTORY";
+const USAGE: &str = "Usage: cargo xtask fix [Cargo options]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare-lint\n       cargo xtask compare PATH...\n       cargo xtask compare-parse EDITION PATH... | --manifest FILE\n       cargo xtask fuzz [lexer|parser|lint_rules|lint] --build | --runs COUNT --seed SEED\n       cargo xtask unicode UCD_DIRECTORY";
 const TOOLCHAIN: &str = include_str!("../../rust-toolchain.toml");
 const STEP_LIMIT: Duration = Duration::from_secs(600);
 
@@ -35,12 +35,18 @@ fn run(args: &[OsString]) -> Result<(), String> {
         return Ok(());
     };
     let _lease = match verb.to_str() {
-        Some("gate" | "test" | "compare" | "compare-parse" | "fuzz") => Some(machine_lease()?),
+        Some("gate" | "test" | "compare" | "compare-parse" | "compare-lint" | "fuzz") => Some(machine_lease()?),
         _ => None,
     };
     match verb.to_str() {
         Some("--help" | "-h") if options.is_empty() => {
             println!("{USAGE}");
+            Ok(())
+        }
+        Some("compare-lint") if options.is_empty() => {
+            for channel in ["1.78.0", "stable", "nightly-2026-04-01", pinned_channel()?] {
+                compare::lint(channel)?;
+            }
             Ok(())
         }
         Some("compare-parse") if !options.is_empty() => {
@@ -126,6 +132,7 @@ fn check() -> Result<(), String> {
     ] {
         cargo(args, &[])?;
     }
+    compare::lint(pinned_channel()?)?;
     compare::run(&["crates/rsc-syntax/tests/fixtures".into(), "fuzz/corpus/lexer".into()])?;
     compare::run(&["--parse".into(), "--all-editions".into(), "fuzz/corpus/parser".into()])
 }

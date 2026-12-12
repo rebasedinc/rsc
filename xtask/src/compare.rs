@@ -1,4 +1,4 @@
-//! Links the dev-only oracle to the component named by the pinned compiler installation.
+//! Check lexical and parser decisions with the pinned compiler and native markers with stock drivers.
 
 use std::{ffi::OsString, fs, io::Read as _, path::Path, process::Stdio};
 
@@ -49,4 +49,71 @@ pub(super) fn run(paths: &[OsString]) -> Result<(), String> {
         ])
         .args(paths);
     step("compare with the pinned compiler", &mut cargo)
+}
+
+/// Check both native namespaces. A driver that skips Clippy would also accept the control case.
+pub(super) fn lint(channel: &str) -> Result<(), String> {
+    let compiler = |tool| {
+        let mut command = crate::command_on(channel, tool);
+        // Rust 1.78 predates stable --check-cfg.
+        if channel != "1.78.0" {
+            command.arg("--check-cfg=cfg(clippy_control)");
+        }
+        command
+            .env_remove("CLIPPY_ARGS")
+            .env("CLIPPY_CONF_DIR", "crates/rsc-lint/tests/fixtures/stock")
+            .env_remove("CARGO_PRIMARY_PACKAGE")
+            .args([
+                "--edition=2021",
+                "--crate-type=lib",
+                "--emit=metadata=-",
+                "-Dwarnings",
+                "crates/rsc-lint/tests/fixtures/stock/suppressions.rs",
+            ])
+            .stdout(Stdio::null());
+        command
+    };
+    step(&format!("{channel} rustc native expectations"), &mut compiler("rustc"))?;
+    let mut clippy = compiler("clippy-driver");
+    step(&format!("{channel} Clippy native expectations"), &mut clippy)?;
+
+    let label = format!("{channel} Clippy control");
+    let mut child = clippy
+        .args([
+            "--cfg",
+            "clippy_control",
+            "-Dclippy::eq_op",
+            "-Dclippy::disallowed_names",
+            "--error-format=json",
+        ])
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{label}: {e}"))?;
+    let mut diagnostics = String::new();
+    let stderr = child.stderr.take().ok_or("missing Clippy diagnostics")?;
+    // Drain the pipe while waiting. The control has two small diagnostics.
+    let status = std::thread::scope(|scope| {
+        let reader = scope.spawn(|| stderr.take(16_384).read_to_string(&mut diagnostics));
+        let status = crate::exit_status(&label, &mut child)?;
+        reader
+            .join()
+            .map_err(|_| "Clippy diagnostic reader failed")?
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>(status)
+    })?;
+    if diagnostics.len() == 16_384 {
+        return Err(format!("{label}: diagnostics exceeded the 16 KiB buffer"));
+    }
+    // rustc emits one JSON object per diagnostic. Reject extra coded errors as well as missing ones.
+    if status.code() != Some(1)
+        || diagnostics.matches(r#""code":""#).count() != 2
+        || !diagnostics.contains(r#""code":"clippy::eq_op""#)
+        || !diagnostics.contains(r#""code":"clippy::disallowed_names""#)
+    {
+        return Err(format!(
+            "{label}: expected clippy::eq_op and clippy::disallowed_names, received {status}\n{diagnostics}"
+        ));
+    }
+    eprintln!("{label} reported clippy::eq_op and clippy::disallowed_names");
+    Ok(())
 }

@@ -160,13 +160,15 @@ pub fn workspace() {}
 
 | Candidate | Local result under `-Dwarnings` | Cost |
 | --- | --- | --- |
-| `cfg_attr(any(), expect(...))` | Accepted on every available compiler and Clippy driver. | Longer spelling. Rust supplies item attachment. |
+| `cfg_attr(any(), expect(...))` | Accepted by all four compilers and their matching Clippy drivers. | Longer spelling. Rust supplies item attachment. |
 | A leading `// sr:expect(...)` comment | Accepted on the same tools. | Shorter spelling. The linter must define attachment, movement, and orphan comments. |
 | `cfg_attr(sr, expect(...))` | Modern strict cfg checks reported `unexpected_cfgs`. | Each workspace would need to register the cfg. |
 | `#[allow(sr::empty_else)]` | Every tested tool reported `E0710`. | Stock Rust rejects the unregistered tool. |
 
 The matrix covered stock rustc 1.78.0, stable 1.100.1, and nightlies 2026-04-01 and 2026-12-05.
-The stable and pinned nightly Clippy components were available. The 1.78.0 and 2026-04-01 Clippy components were absent.
-The older Clippy compatibility checks remain open. [Rust conditional attributes](https://doc.rust-lang.org/reference/conditional-compilation.html#the-cfg_attr-attribute)
+Each matching Clippy driver accepted both inert attributes. Rust 1.78 rejected an active stock `#[expect]` with `E0658`.
+The [conditional attribute](https://doc.rust-lang.org/reference/conditional-compilation.html#the-cfg_attr-attribute) lets that compiler skip the payload.
 
-The local record and replay commands are in `~/.local/state/subrosa/qualification/toolchain-TC2-linter-20261211/README.md`.
+Run `cargo xtask compare-lint` to check all four pairs. A missing driver fails the comparison.
+The fixture supplies its own `clippy.toml`. Its control must report both `clippy::eq_op` and the configured `clippy::disallowed_names` finding.
+This checks coexistence with Clippy. A native replacement still requires the full comparison for its rule.

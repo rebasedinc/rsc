@@ -1,0 +1,2 @@
+# Only the selected fixture policy rejects this name.
+disallowed-names = ["configuration_probe"]
