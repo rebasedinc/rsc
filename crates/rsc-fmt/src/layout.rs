@@ -2564,6 +2564,7 @@ struct List {
     argument_width: u8,
     omit_comma: bool,
     split_return: bool,
+    split_closure: bool,
     first_comma: usize,
     layout: ListLayout,
 }
@@ -3584,6 +3585,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     argument_width: 60,
                     omit_comma: matches!(kind, ListKind::Parameters { variadic: true, .. }),
                 };
+                let mut split_closure = false;
                 if let Role::CallOpen(_, _, call, fit) = part.role {
                     // Do not introduce a trailing comma around opaque input visible to an attribute macro.
                     start.vertical |= scope.is_none() && matches!(fit, CallFit::OpaqueGroup);
@@ -3612,6 +3614,23 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             u8::try_from(100usize.saturating_sub(used).min(60)).expect("default call width");
                     }
                     start.fit_call(call, fit, &lines, &lists, &mut statements, &source[..limit]);
+                    // The final method first tries to extend the receiver's closing row.
+                    // If the method itself cannot fit there, it gets a full continuation line.
+                    if !start.vertical
+                        && let CallFit::Closure(open, head) = fit
+                        && chains
+                            .last()
+                            .is_some_and(|chain| chain.indent == ChainIndent::Aligned && chain.span == call.range())
+                    {
+                        let after_open = lines.column() + 1 + lines.depth * 4 + 1;
+                        let reserve =
+                            usize::from(closing_punctuation(&source[call.range().end..limit], false, &lists).0);
+                        if after_open + reserve <= 100 {
+                            let inner = after_open + usize::from(open);
+                            start.vertical = inner + reserve + 1 > 100;
+                            split_closure = !start.vertical && head.wraps(inner);
+                        }
+                    }
                 }
                 let kind = start.kind;
                 if matches!(kind, ListKind::Types(g) if g.close == b')')
@@ -3624,7 +3643,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 let column = lines.column();
                 let vertical = start.vertical
                     || match kind {
-                        ListKind::ClosureArgument(head) => head.is_some_and(|h| h.wraps(column + 1)),
+                        ListKind::ClosureArgument(head) => {
+                            lists.last().is_some_and(|list| list.split_closure)
+                                || head.is_some_and(|h| h.wraps(column + 1))
+                        }
                         ListKind::Generics { width, owner } => {
                             let reserve = match owner {
                                 GenericOwner::Function => 4,
@@ -3682,6 +3704,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     argument_width: start.argument_width,
                     omit_comma: start.omit_comma,
                     split_return,
+                    split_closure,
                     first_comma: commas.len(),
                     layout: if vertical {
                         ListLayout::Vertical {
@@ -3843,6 +3866,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                 .position(|&b| b == b'\n')
                                 .is_some_and(|end| text[..end].is_ascii() && (lines.depth + 1) * 4 + end > 100)
                     })
+                {
+                    statement.retain = true;
+                }
+                // A closure cannot move the tokens of an opaque macro to a shorter line.
+                if kept_macro
+                    && statements.method.is_some()
+                    && lines.column() > 100
+                    && part.text.is_ascii()
+                    && !part.text.contains(&b'\n')
+                    && lists
+                        .iter()
+                        .any(|list| matches!(list.kind, ListKind::ClosureArgument(_)))
+                    && let Some(statement) = statements.current.as_mut()
                 {
                     statement.retain = true;
                 }

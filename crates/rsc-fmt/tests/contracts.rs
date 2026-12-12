@@ -1770,3 +1770,79 @@ widget.when(open, |this| {this.child(Label::new(sha).size(LabelSize::Small).colo
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A closing row can extend into a final method. Ignoring that row can leave a nested closure beside both method names.
+#[test]
+fn closure_after_a_multiline_receiver() {
+    let source = br##"fn view(){
+if available {
+if enabled {
+if visible {
+if active {
+if selected {
+if current {
+builder(first_argument,second_argument,third_argument,another_argument,final_argument).size(size).on_click(cx.listener(move |view, event, window, cx| {handler(view, event, window, cx);}))
+}
+}
+}
+}
+}
+}
+}
+"##;
+    let expected = br##"fn view() {
+    if available {
+        if enabled {
+            if visible {
+                if active {
+                    if selected {
+                        if current {
+                            builder(
+                                first_argument,
+                                second_argument,
+                                third_argument,
+                                another_argument,
+                                final_argument,
+                            )
+                            .size(size)
+                            .on_click(cx.listener(
+                                move |view, event, window, cx| {
+                                    handler(view, event, window, cx);
+                                },
+                            ))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A method keeps the original expression if an opaque macro exceeds the margin. Partial edits would split the surrounding calls.
+#[test]
+fn keep_method_when_the_closure_macro_cannot_fit() {
+    let source = br##"fn check(){
+widget.update(cx, |view, cx| {
+    view.pending.iter().any(|item| { item.id == id }) && view.seen.iter().any(|item| {
+        matches!(item, SomeLongPath::LongEntryName { worktree, .. } if worktree.absolute_path == *expected_path)
+    })
+})
+}
+"##;
+    let expected = br##"fn check() {
+    widget.update(cx, |view, cx| {
+    view.pending.iter().any(|item| { item.id == id }) && view.seen.iter().any(|item| {
+        matches!(item, SomeLongPath::LongEntryName { worktree, .. } if worktree.absolute_path == *expected_path)
+    })
+})
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
