@@ -1502,3 +1502,16 @@ fn closure_comparisons_share_the_final_method_line() {
         formatter_check::input(source);
     }
 }
+
+/// The match subject can force a separate argument. A long binding can also split the chain before that call.
+#[test]
+fn match_closures_fit_the_call_and_its_binding() {
+    let source = include_bytes!("fixtures/closure-chains/subjects.rs");
+    let expected = include_bytes!("fixtures/closure-chains/subjects-default.rs");
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
+    }
+    formatter_check::input(source);
+}

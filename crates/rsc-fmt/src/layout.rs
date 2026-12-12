@@ -492,12 +492,14 @@ impl<'s> Parts<'s> {
                                     .children()
                                     .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Type)) =>
                         {
-                            if self.observed.is_none_or(|n| range.start >= n.range().end)
-                                && let Some(width) = chains::single_tail_width(node, true)
-                                    .or_else(|| chains::closure_match_width(frame.node, node))
-                            {
-                                let (suffix, chained) = closing_punctuation(&self.source[range.end..], true, &[]);
-                                body = Body::ClosureTail { width: width + suffix, chained };
+                            if self.observed.is_none_or(|n| range.start >= n.range().end) {
+                                if let Some(width) = chains::single_tail_width(node, true) {
+                                    let (suffix, chained) = closing_punctuation(&self.source[range.end..], true, &[]);
+                                    body = Body::ClosureTail { width: width + suffix, chained };
+                                } else if let Some(width) = chains::match_width(node) {
+                                    // The punctuation after the last arm does not use space on the match line.
+                                    body = Body::ClosureTail { width: chains::line_width(width), chained: false };
+                                }
                             }
                             None
                         }
@@ -2316,6 +2318,19 @@ impl ListStart {
             statements.method(end, lines);
         }
         let reserve = |suffix: &[u8]| usize::from(closing_punctuation(suffix, false, lists).0);
+        if let ListKind::ClosureArgument(Some(head)) = self.kind
+            && head.match_width != 0
+        {
+            let tail = &source[end..];
+            let tries = if method {
+                tail.trim_ascii_start().iter().take_while(|&&b| b == b'?').count()
+            } else {
+                0
+            };
+            if let Some(layout) = head.match_layout(lines.column() + 1, reserve(tail) + tries * 2, tries) {
+                self.vertical |= layout == chains::MatchLayout::Vertical;
+            }
+        }
         let ListKind::SingleArgument {
             combine_chain,
             nested_call,
@@ -2494,6 +2509,12 @@ enum ListLayout {
 }
 
 impl List {
+    fn match_block(&self, lines: &Lines<'_>) -> bool {
+        matches!((self.kind, &self.layout), (ListKind::ClosureArgument(Some(head)), ListLayout::Horizontal { start, .. })
+            if *start >= lines.start
+                && head.match_layout(start - lines.start, 0, 0) == Some(chains::MatchLayout::Block))
+    }
+
     fn vertical(&self) -> bool {
         matches!(self.layout, ListLayout::Vertical { .. })
     }
@@ -2675,6 +2696,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut guard_end = None;
     let mut commented_arm: Option<SyntaxNode<'_>> = None;
     let mut closure_headers = Vec::new();
+    let mut keep_closure_block = None;
     let mut inserted_blocks = Vec::new();
     let mut associated_bounds = (0, false);
     let mut supertraits: Option<(usize, bool)> = None;
@@ -3042,6 +3064,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     .is_some_and(|&(start, _)| start == node.range().start)
                 {
                     closure_headers.pop();
+                    // A split parameter list keeps the original block around a match.
+                    keep_closure_block = next.as_ref().map(|p| p.range.start);
                     if lists.last().is_some_and(List::vertical)
                         && lines.column() + 2 + lines.depth * 4 > 100
                         && let Some(statement) = statements.current.as_mut()
@@ -3053,8 +3077,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if scope.is_none()
                     && let Some(body) = chains::closure_tail(node)
                     && (chains::multiline_closure_body(body)
+                        || lists.last().is_none_or(List::vertical)
+                            && chains::match_width(body).is_some_and(|w| lines.column() + w > 100)
                         || lists.last().is_some_and(|list| {
                             let suffix = source[node.range().end..].trim_ascii_start();
+                            if list.match_block(&lines) && chains::is_match(body) {
+                                return true;
+                            }
                             if matches!(list.kind, ListKind::ClosureArgument(_))
                                 && let Some(width) = chains::comparison_width(body)
                                 && lines.column() + width + usize::from(closing_punctuation(suffix, true, &lists).0)
@@ -3793,11 +3822,25 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             }
             Role::Brace(body @ Body::ClosureTail { width, chained })
                 if part.text == b"{"
-                    && !lists
-                        .last()
-                        .is_some_and(|l| l.vertical() && matches!(l.kind, ListKind::ClosureArgument(_)))
-                    && usize::from(width) + statements.chain_suffix(chained, &lines)
-                        <= inline_room(&lines, &lists, false) =>
+                    && !(keep_closure_block == Some(part.range.start)
+                        && next.as_ref().is_some_and(|p| p.text == b"match"))
+                    && match lists.last() {
+                        Some(list)
+                            if !list.vertical()
+                                && matches!(list.kind, ListKind::ClosureArgument(_))
+                                && next.as_ref().is_some_and(|p| p.text == b"match") =>
+                        {
+                            !list.match_block(&lines)
+                        }
+                        Some(list) if list.vertical() && matches!(list.kind, ListKind::ClosureArgument(_)) => {
+                            next.as_ref().is_some_and(|p| p.text == b"match")
+                                && usize::from(width) + lines.column() <= 100
+                        }
+                        _ => {
+                            usize::from(width) + statements.chain_suffix(chained, &lines)
+                                <= inline_room(&lines, &lists, false)
+                        }
+                    } =>
             {
                 bodies.push(body);
             }
