@@ -2497,9 +2497,10 @@ impl ListStart {
             }
         }
         if self.vertical
-            || lists
-                .last()
-                .is_some_and(|outer| !outer.vertical() && matches!(outer.kind, ListKind::Arguments { .. }))
+            || lists.last().is_some_and(|outer| {
+                matches!(outer.kind, ListKind::Arguments { .. })
+                    && matches!(outer.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
+            })
         {
             return;
         }

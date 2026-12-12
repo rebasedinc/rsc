@@ -1696,3 +1696,77 @@ struct InvalidTarget;
     check(source, source, Edition::E2021, StyleEdition::E2021);
     check(source, wrapped, Edition::E2021, StyleEdition::E2024);
 }
+
+/// A non-ASCII label still has a width. Counting bytes can split a fitting chain, and skipping the label can hide overflow.
+#[test]
+fn chain_width_counts_display_columns() {
+    let source = r##"fn render(){
+this.child(Label::new("Delete…").size(LabelSize::Small).color(Color::C));
+this.child(Label::new("Delete…").size(LabelSize::Small).color(Color::CC));
+this.child(Label::new("中文文字").size(LabelSize::Small).color(Color::C));
+}"##
+    .as_bytes();
+    let expected = r##"fn render() {
+    this.child(Label::new("Delete…").size(LabelSize::Small).color(Color::C));
+    this.child(
+        Label::new("Delete…")
+            .size(LabelSize::Small)
+            .color(Color::CC),
+    );
+    this.child(
+        Label::new("中文文字")
+            .size(LabelSize::Small)
+            .color(Color::C),
+    );
+}
+"##
+    .as_bytes();
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A closure body starts a new line. Deferring to the enclosing argument list can split a nested method instead.
+#[test]
+fn closure_body_starts_a_new_argument_line() {
+    let source = br##"fn render(){
+if ready {
+if visible {
+if available {
+if active {
+if selected {
+if enabled {
+widget.when(open, |this| {this.child(Label::new(sha).size(LabelSize::Small).color(Color::Muted)).child(other)})
+}
+}
+}
+}
+}
+}
+}
+"##;
+    let expected = br##"fn render() {
+    if ready {
+        if visible {
+            if available {
+                if active {
+                    if selected {
+                        if enabled {
+                            widget.when(open, |this| {
+                                this.child(
+                                    Label::new(sha).size(LabelSize::Small).color(Color::Muted),
+                                )
+                                .child(other)
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

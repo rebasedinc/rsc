@@ -1747,10 +1747,30 @@ pub(super) fn guard_width(condition: SyntaxNode<'_>) -> Option<usize> {
     measure_flat(condition, span.start, span.end, None, true).map(|(width, _)| width)
 }
 
+/// Count single-column Latin letters and punctuation, and double-column ideographs and emoticons.
+/// Leave combining sequences and other unsupported characters to the enclosing layout.
+fn token_width(text: &[u8]) -> Option<usize> {
+    if text.contains(&b'\n') {
+        return None;
+    }
+    if text.is_ascii() {
+        return Some(text.len());
+    }
+    core::str::from_utf8(text).ok()?.chars().try_fold(0, |width, ch| {
+        let cells = match ch {
+            ' '..='~' | '\u{a0}'..='\u{2ff}' | '\u{2010}'..='\u{2027}' | '\u{2600}'..='\u{2613}' => 1,
+            '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}' | '\u{1f600}'..='\u{1f64f}' => {
+                2
+            }
+            _ => return None,
+        };
+        Some(width + cells)
+    })
+}
+
 pub(super) fn operand_width(node: SyntaxNode<'_>) -> Option<usize> {
     if node.single_token().is_some_and(is_word) {
-        let text = node.text();
-        return (text.is_ascii() && !text.contains(&b'\n')).then_some(text.len());
+        return token_width(node.text());
     }
     let span = node.range();
     flat_width(node, span.start, span.end, None).map(|(width, _)| width)
@@ -2546,9 +2566,7 @@ fn measure_flat(
             }
             continue;
         }
-        if !text.is_ascii() || text.contains(&b'\n') {
-            return None;
-        }
+        let columns = token_width(text)?;
         if text == b"if" && last_dot.is_some_and(|dot| range.start < dot) {
             let branch = token_owner(node, range.start);
             if !is_if(branch) {
@@ -2605,10 +2623,10 @@ fn measure_flat(
         let closes_operand = matches!(previous, b")" | b"]" | b"?");
         let closure_prefix = matches!(previous, b"move" | b"async" | b"mut") || closure && previous == b"use";
         if next_word {
-            width += text.len() + usize::from(word || closes_operand && text == b"as");
+            width += columns + usize::from(word || closes_operand && text == b"as");
         } else {
             width += match kind {
-                Kind::BlockComment(Doc::None) if matches!(previous, b"," | b"(" | b"[") => text.len() + 1,
+                Kind::BlockComment(Doc::None) if matches!(previous, b"," | b"(" | b"[") => columns + 1,
                 Kind::Punct(b',') => 0,
                 Kind::Punct(p @ (b'&' | b'|'))
                     if !parameters
