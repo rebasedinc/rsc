@@ -12,6 +12,8 @@ use crate::{
     tree::{Leaf, Record},
 };
 
+// Start flattening common nesting patterns before the native stack reaches its limit.
+const FLATTEN_DEPTH: usize = 24;
 const DEPTH_LIMIT: usize = 64;
 const GROUP_LIMIT: usize = 4096;
 

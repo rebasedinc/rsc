@@ -361,10 +361,7 @@ impl Parser<'_> {
             self.bump();
             frames.push((path, args));
         }
-        let leaf = self.mark();
-        self.bump();
-        self.finish(leaf, N::Path);
-        self.finish(leaf, N::Type);
+        self.simple_type_name();
         while let Some((path, args)) = frames.pop() {
             self.bump();
             self.finish(args, N::Generics);
@@ -376,8 +373,15 @@ impl Parser<'_> {
         true
     }
 
+    fn simple_type_name(&mut self) {
+        let name = self.mark();
+        self.bump();
+        self.finish(name, N::Path);
+        self.finish(name, N::Type);
+    }
+
     fn type_body(&mut self, bounds: bool) {
-        if self.depth >= 24 && self.name() && self.simple_type_chain() {
+        if self.depth >= super::FLATTEN_DEPTH && self.name() && self.simple_type_chain() {
             return;
         }
         if self.current() == Some(Kind::ForcedKeyword)

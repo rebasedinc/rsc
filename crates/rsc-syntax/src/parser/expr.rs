@@ -101,7 +101,7 @@ impl Parser<'_> {
     fn binary_inner(&mut self, min: u8, structs: bool, boundary: Boundary) -> bool {
         let m = self.mark();
         self.attrs();
-        let blocklike = if self.depth >= 24 && self.simple_call_or_paren() {
+        let blocklike = if self.depth >= super::FLATTEN_DEPTH && self.simple_call_or_paren() {
             self.parenthesis_chain();
             false
         } else {
