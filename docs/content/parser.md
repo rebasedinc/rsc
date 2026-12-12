@@ -31,6 +31,9 @@ For example, in `m!("a\q");` the invalid escape points to `q` at `6..7`. The str
 A diagnostic can also cover several tokens, such as a complete `try!(value)` call in Rust 2021.
 The diagnostic list stays in source order.
 
+An empty diagnostic range can identify an insertion point before a trailing comment.
+For example, in `const X /* note */ = 1;`, the missing type annotation belongs at `7..7`.
+For a missing statement semicolon before a new line, the range can point just after the last token of the statement.
 A missing token can produce an empty error node. A depth limit produces `ParseError::DepthLimit` and retains the remaining bytes.
 
 `ParseError::RequiresFeature(name)` identifies syntax that requires a nightly feature.

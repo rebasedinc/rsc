@@ -105,6 +105,7 @@ impl Parser<'_> {
     }
 
     fn item_body(&mut self) {
+        let start = self.pos;
         let visible = self.at(b"pub");
         self.visibility();
         let restricted = self.at(b"impl")
@@ -210,6 +211,7 @@ impl Parser<'_> {
                 self.block_inner(false);
             }
             b"const" | b"static" => {
+                let previous = self.tree.errors.len();
                 let is_const = self.at(b"const");
                 if is_const && self.scope == Scope::Foreign {
                     self.missing("foreign static");
@@ -225,8 +227,15 @@ impl Parser<'_> {
                     self.unstable("generic_const_items");
                     self.generics(true);
                 }
-                self.expect(":");
-                self.ty();
+                let colon = self.eat(b":");
+                if matches!(self.word(), b"=" | b";") && !self.rejected_since(previous) {
+                    self.missing_after(if colon { "type" } else { "type annotation" });
+                } else {
+                    if !colon {
+                        self.missing(":");
+                    }
+                    self.ty();
+                }
                 let has_where = self.at(b"where");
                 self.where_clause();
                 if self.eat(b"=") {
@@ -236,7 +245,14 @@ impl Parser<'_> {
                     self.expr();
                     self.where_clause();
                 }
-                self.expect(";");
+                if !self.eat(b";") {
+                    self.missing_semicolon(";", previous);
+                } else if !is_const
+                    && matches!(self.scope, Scope::Trait | Scope::Impl)
+                    && !self.rejected_since(previous)
+                {
+                    self.diagnostic_span(start, self.end, super::E::Expected("associated item"));
+                }
             }
             b"type" => {
                 if self.scope == Scope::Foreign {

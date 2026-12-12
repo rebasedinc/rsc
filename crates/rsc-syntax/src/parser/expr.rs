@@ -79,6 +79,7 @@ impl Parser<'_> {
             self.unstable("super_let");
             self.bump();
         }
+        let previous = self.tree.errors.len();
         if self.eat(b"let") {
             self.pattern(false);
             if self.eat(b":") {
@@ -99,14 +100,31 @@ impl Parser<'_> {
                 self.bump();
                 self.block();
             }
-            self.expect(";");
+            if !self.eat(b";") {
+                self.missing_semicolon(";", previous);
+            }
         } else if !self.eat(b";") {
             let blocklike = self.group_operand(Boundary::Statement);
             if !self.eat(b";") && !blocklike && !self.at(b"}") {
-                self.missing("semicolon");
+                self.missing_semicolon("semicolon", previous);
             }
         }
         self.finish(m, N::Statement);
+    }
+
+    pub(super) fn missing_semicolon(&mut self, expected: &'static str, previous: usize) {
+        let gap = &self.tree.source[self.tree.offset(self.end)..self.tree.offset(self.pos)];
+        if gap.contains(&b'\n')
+            && !self.rejected_since(previous)
+            && (self.at(b"}") && self.scope != Scope::File
+                || self.at(b"#")
+                || self.item_starts()
+                || self.expr_starts() && !matches!(self.word(), b"_" | b"$") && !self.at(b"->"))
+        {
+            self.missing_after(expected);
+        } else {
+            self.missing(expected);
+        }
     }
 
     // A block or parenthesis already bounds its first path. Calls, operators and nested

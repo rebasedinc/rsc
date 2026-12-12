@@ -491,3 +491,73 @@ fn unexpected_punctuation() {
     let valid = b"fn f(){ let _: Vec<Vec<u8>>=vec![]; }";
     assert_eq!(parse(valid, Edition::E2024).diagnostics(), []);
 }
+
+/// A missing type belongs after the name or colon. Replacing the initializer token would corrupt the item.
+#[test]
+fn missing_item_type_preserves_the_initializer() {
+    for (source, reason, at) in [
+        ("const X /* why */ = 1; fn next() {}", "type annotation", 7),
+        ("static mut É: // note\r\n = 1; fn next() {}", "type", 14),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(
+            tree.diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::Expected(reason),
+                range: at..at
+            }]
+        );
+        assert_eq!(tree.root().child_nodes().last().unwrap().text(), b"fn next() {}");
+        assert!(
+            tree.root()
+                .descendants()
+                .any(|n| n.kind() == NodeKind::Literal && n.text() == b"1")
+        );
+    }
+}
+
+/// A static cannot be an associated item. A local static inside a method remains legal.
+/// The invalid item must exclude attributes and retain any visibility qualifier.
+#[test]
+fn static_in_an_associated_item_list() {
+    for (source, range) in [
+        ("trait A { static X: usize = 0; }", 10..30),
+        ("impl S { #[doc = \"ok\"] pub static X: usize = 0; }", 23..47),
+    ] {
+        assert_eq!(
+            parse(source.as_bytes(), Edition::E2024).diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::Expected("associated item"),
+                range
+            }]
+        );
+    }
+    let valid = b"trait A { const X: usize; fn f() { static X: usize = 0; } }";
+    assert_eq!(parse(valid, Edition::E2024).diagnostics(), []);
+}
+
+/// An insertion before trailing comments must preserve the next statement and the comment.
+/// A continuation line can still belong to the same expression.
+#[test]
+fn missing_statement_semicolon() {
+    for (source, reason, range) in [
+        ("fn f(){ let x = 3 // note\r\n let y = 4; }", ";", 17..17),
+        ("fn f(){ run() /* note\n */ finish(); }", "semicolon", 13..13),
+        ("fn f(){ let x = 3\n}", ";", 17..17),
+        ("const N: u8 = 3\nconst M: u8 = 4;", ";", 15..15),
+        ("mod m { const X: u8 = 1\n}", ";", 23..23),
+        ("const N: u8 = 3\n}", ";", 16..17),
+        ("fn f(){ run() finish(); }", "semicolon", 14..20),
+        ("fn f(){ run()\n, finish(); }", "semicolon", 14..15),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(
+            tree.diagnostics().first(),
+            Some(&ParseDiagnostic {
+                reason: ParseError::Expected(reason),
+                range
+            })
+        );
+    }
+    assert_eq!(parse(b"fn f(){ let x = 3\n + 1; }", Edition::E2024).diagnostics(), []);
+}

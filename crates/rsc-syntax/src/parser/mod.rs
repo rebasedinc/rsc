@@ -178,6 +178,7 @@ struct Mark {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Scope {
+    File,
     Module,
     Trait,
     Impl,
@@ -213,7 +214,7 @@ impl<'s> Parser<'s> {
                 errors: Vec::new(),
             },
             edition,
-            scope: Scope::Module,
+            scope: Scope::File,
             in_condition: false,
             chain_allowed: edition >= Edition::E2024,
             pos: 0,
@@ -396,6 +397,23 @@ impl<'s> Parser<'s> {
             range: self.tree.offset(first)..self.tree.offset(end),
             reason,
         });
+    }
+    fn rejected_since(&self, previous: usize) -> bool {
+        self.tree.errors[previous..].iter().any(ParseDiagnostic::rejects_parse)
+    }
+    // Point to the insertion before any trailing whitespace or comments.
+    fn missing_after(&mut self, expected: &'static str) {
+        if self.halted {
+            return;
+        }
+        self.diagnostic_span(self.end, self.end, E::Expected(expected));
+        self.finish(
+            Mark {
+                token: self.end,
+                ..self.mark()
+            },
+            N::Error,
+        );
     }
     fn missing(&mut self, expected: &'static str) {
         if self.halted {
