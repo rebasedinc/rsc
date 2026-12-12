@@ -1427,6 +1427,8 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
 
 struct Lines<'s> {
     bytes: Output<'s>,
+    // Source end and output column of the current group of trailing comments.
+    comments: (usize, usize),
     start: usize,
     depth: usize,
 }
@@ -1435,6 +1437,7 @@ impl<'s> Lines<'s> {
     fn new(source: &'s [u8]) -> Self {
         Self {
             bytes: Output::new(source),
+            comments: (0, 0),
             start: 0,
             depth: 0,
         }
@@ -1484,6 +1487,53 @@ impl<'s> Lines<'s> {
         if !self.at_start() && self.bytes.last() != Some(&b' ') {
             self.bytes.push(b' ');
         }
+    }
+
+    /// Inspect each run once. Stop at a blank line, a separate comment or a field without a comment.
+    fn align_comments(&mut self, children: Children<'_>, first: &Part<'_>, source: &[u8]) {
+        let mut rest = children.filter(|e| !matches!(e, Element::Token(Kind::Whitespace | Kind::Punct(b','), _)));
+        let mut end = first.range.end;
+        let mut column = self.column() + 1;
+        // The first element, comma and comment limit how far the group can move right.
+        let reserved = self.column().saturating_sub(self.depth * 4) + first.text.len();
+        let mut fixed = false;
+        while let Some(element) = rest.next() {
+            let (start, prefix, value) = match element {
+                Element::Node(n) => (n.range().start, 0, n),
+                Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, name) => {
+                    let (Some(Element::Token(Kind::Punct(b':'), _)), Some(Element::Node(n))) =
+                        (rest.next(), rest.next())
+                    else {
+                        break;
+                    };
+                    (name.start, name.len() + 2, n)
+                }
+                _ => break,
+            };
+            let Some(Element::Token(Kind::LineComment(Doc::None), range)) = rest.next() else {
+                break;
+            };
+            if blank_line(&source[end..start]) || source[value.range().end..range.start].contains(&b'\n') {
+                break;
+            }
+            end = range.end;
+            if fixed {
+                continue;
+            }
+            let Some(width) = (if value.kind() == NodeKind::Field {
+                type_width::field(value).map(usize::from)
+            } else {
+                chains::operand_width(value)
+            }) else {
+                fixed = true;
+                continue;
+            };
+            fixed = reserved + prefix + width > 100;
+            if !fixed {
+                column = column.max(self.depth * 4 + prefix + width + 2);
+            }
+        }
+        self.comments = (end, column);
     }
 
     fn packed_separator(&mut self, width: usize) {
@@ -2594,6 +2644,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 .or_else(|| chains::Shape::read(node))
         });
         kept_macro &= part.text == b"?";
+        // The next read can enter another field. Take the iterator while the comment still owns it.
+        if matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
+            && part.range.start >= lines.comments.0
+            && lines.bytes.last() == Some(&b',')
+            && previous.as_ref().is_some_and(|p| p.shares_line(&part, source))
+            && let Some(frame) = parts.stack.last_mut()
+            && (matches!(frame.body, Body::Fields | Body::Enum)
+                || matches!(frame.node.kind(), NodeKind::Aggregate | NodeKind::Postfix)
+                    && lists.last().is_some_and(|l| l.vertical() && !l.kind.packed()))
+        {
+            lines.align_comments(frame.children.clone(), &part, source);
+        }
         let mut next = parts.read()?;
         if lines.at_start()
             && !lines.bytes.is_empty()
@@ -4060,6 +4122,13 @@ fn write_comment(
     } else if previous.is_some_and(|p| !matches!(p.text, b"(" | b"[")) {
         lines.space();
     }
+    if inline
+        && part.range.start < lines.comments.0
+        && matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
+        && lines.comments.1 + part.text.len() <= 100
+    {
+        lines.bytes.spaces(lines.comments.1.saturating_sub(lines.column()));
+    }
     let first_end = part.range.start + part.text.len();
     let grouped = first_end < part.range.end;
     // Style 2021 gives a continuing comment one extra space, independent of the pattern width.
@@ -4076,7 +4145,11 @@ fn write_comment(
         Some(lines.depth.saturating_sub(1) * 4)
     } else if grouped
         && inline
-        && (closing_list.is_some() || closing_body && matches!(body, Some(Body::Fields | Body::Match)))
+        && (closing_list.is_some()
+            || closing_body && matches!(body, Some(Body::Fields | Body::Match))
+            || parts.style == crate::StyleEdition::E2021
+                && matches!(body, Some(Body::Block | Body::FunctionBlock))
+                && (closing_body || previous.is_some_and(|p| matches!(p.text, b";" | b"}"))))
     {
         let line = &lines.bytes[lines.start..];
         if !line.is_ascii() {

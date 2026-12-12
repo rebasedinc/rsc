@@ -117,15 +117,19 @@ pub(super) fn write_meta(node: SyntaxNode<'_>, column: usize, mut write: impl Fn
     if !raw.iter().any(|b| matches!(b, b'(' | b'=' | b' ' | b'\t' | b'\n')) {
         return false;
     }
-    let mut width = prefix;
-    if metadata(node, prefix, |text, space, _| width += text.len() + usize::from(space)).is_none() {
-        return false;
-    }
     let path = node.children().find_map(|child| match child {
         Element::Node(n) if n.kind() == NodeKind::Path => Some(n.text()),
         _ => None,
     });
     let derive = path == Some(b"derive");
+    let mut width = prefix;
+    if metadata(node, prefix, derive, |text, space, _| {
+        width += text.len() + usize::from(space)
+    })
+    .is_none()
+    {
+        return false;
+    }
     let safety_wrapper = node.children().any(|c| {
         matches!(c, Element::Token(Kind::Keyword, r)
         if &raw[r.start - node.range().start..r.end - node.range().start] == b"unsafe")
@@ -139,7 +143,7 @@ pub(super) fn write_meta(node: SyntaxNode<'_>, column: usize, mut write: impl Fn
         let mut current: Option<usize> = None;
         let mut offset = prefix;
         let mut after_comma = false;
-        metadata(node, prefix, |text, space, _| {
+        metadata(node, prefix, derive, |text, space, _| {
             if let Some(i) = current {
                 let group: &mut MetaGroup = &mut groups[i];
                 group.multiple |= after_comma && text != b")";
@@ -182,7 +186,7 @@ pub(super) fn write_meta(node: SyntaxNode<'_>, column: usize, mut write: impl Fn
     let mut col = column + prefix;
     let mut indent = 0;
     let mut newline = false;
-    metadata(node, prefix, |text, space, depth| {
+    metadata(node, prefix, derive, |text, space, depth| {
         let closing = text == b")" && current.is_some_and(|i| groups[i].vertical);
         if closing {
             indent -= 1;
@@ -230,7 +234,12 @@ struct MetaGroup {
 }
 
 /// Each token comes from the parsed attribute. Accept the complete metadata grammar subset before emitting any text.
-fn metadata(node: SyntaxNode<'_>, prefix: usize, mut visit: impl FnMut(&[u8], bool, usize)) -> Option<()> {
+fn metadata(
+    node: SyntaxNode<'_>,
+    prefix: usize,
+    derive: bool,
+    mut visit: impl FnMut(&[u8], bool, usize),
+) -> Option<()> {
     let start = node.range().start;
     let raw = node.text();
     let mut tokens = node
@@ -240,8 +249,15 @@ fn metadata(node: SyntaxNode<'_>, prefix: usize, mut visit: impl FnMut(&[u8], bo
     let mut name = false;
     let mut value = false;
     let mut depth = 0usize;
+    let mut after_comment = false;
     while let Some((kind, r)) = tokens.next() {
         let mut text = &raw[r.start - start..r.end - start];
+        // A comment does not replace a derive name or consume its comma.
+        if derive && depth == 1 && kind == Kind::BlockComment(Doc::None) && text.is_ascii() && !text.contains(&b'\n') {
+            visit(text, after_comment || previous != b"(", depth);
+            after_comment = true;
+            continue;
+        }
         let atom = name || value || previous == b")";
         match kind {
             Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_)
@@ -287,9 +303,13 @@ fn metadata(node: SyntaxNode<'_>, prefix: usize, mut visit: impl FnMut(&[u8], bo
         }
         visit(
             text,
-            text == b"=" || previous == b"=" || previous == b"," && text != b")",
+            text == b"="
+                || previous == b"="
+                || previous == b"," && text != b")"
+                || after_comment && !matches!(text, b"," | b")"),
             depth,
         );
+        after_comment = false;
         if text == b"(" {
             depth += 1;
         } else if text == b")" {

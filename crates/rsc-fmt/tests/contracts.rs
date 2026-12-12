@@ -287,9 +287,20 @@ fn script_frontmatter_preserves_the_manifest() {
 #[test]
 fn comments_stay_with_their_code() {
     let source = b"fn f(){ // body\n let a=1; // one\n // separate\n call(a /* left */ + 2); /* end */\n if a>0{} // empty\n}\nstruct A{first:u8, // first\n last:u8 // last\n}\n";
-    let expected = b"fn f() {\n    // body\n    let a = 1; // one\n    // separate\n    call(a /* left */ + 2); /* end */\n    if a > 0 {} // empty\n}\nstruct A {\n    first: u8, // first\n    last: u8, // last\n}\n";
+    let legacy = b"fn f() {\n    // body\n    let a = 1; // one\n               // separate\n    call(a /* left */ + 2); /* end */\n    if a > 0 {} // empty\n}\nstruct A {\n    first: u8, // first\n    last: u8,  // last\n}\n";
+    let current = b"fn f() {\n    // body\n    let a = 1; // one\n    // separate\n    call(a /* left */ + 2); /* end */\n    if a > 0 {} // empty\n}\nstruct A {\n    first: u8, // first\n    last: u8,  // last\n}\n";
+    check(source, legacy, Edition::E2024, StyleEdition::E2021);
+    check(source, current, Edition::E2024, StyleEdition::E2024);
+}
+
+/// Consecutive trailing comments share a column. A blank line separates groups.
+/// A long comment can leave too little space for alignment.
+#[test]
+fn field_and_argument_comments_share_a_column() {
+    let source = include_bytes!("fixtures/chain-width/field-comments.rs");
+    let expected = include_bytes!("fixtures/chain-width/field-comments-default.rs");
     for style in STYLES {
-        check(source, expected, Edition::E2024, style);
+        check(source, expected, Edition::E2021, style);
     }
 }
 
@@ -1032,6 +1043,25 @@ fn block_tails_fit_their_enclosing_braces() {
         check(source, expected, Edition::E2021, style);
     }
     formatter_check::input(source);
+}
+
+/// A derive list separates block comments from its names. A custom attribute keeps its input.
+/// Only style 2021 aligns a comment with the trailing comment that precedes it.
+#[test]
+fn comments_follow_their_attribute_and_statement() {
+    let source = include_bytes!("fixtures/attribute-layout/comments.rs");
+    for (style, expected) in [
+        (
+            StyleEdition::E2021,
+            include_bytes!("fixtures/attribute-layout/comments-2021.rs").as_slice(),
+        ),
+        (
+            StyleEdition::E2024,
+            include_bytes!("fixtures/attribute-layout/comments-2024.rs").as_slice(),
+        ),
+    ] {
+        check(source, expected, Edition::E2021, style);
+    }
 }
 
 /// A closure with a return type keeps its braces. Only a short tail expression can share their line.
