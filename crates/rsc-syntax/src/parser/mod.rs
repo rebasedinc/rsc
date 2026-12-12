@@ -583,6 +583,10 @@ impl<'s> Parser<'s> {
     fn closing(&self) -> bool {
         matches!(self.word(), b")" | b"]" | b"}")
     }
+    fn has_damage(&self, start: u32, end: u32) -> bool {
+        let first = self.damaged.partition_point(|&token| token < start);
+        self.damaged.get(first).is_some_and(|&token| token < end)
+    }
     // Only a balanced group can support a diagnostic about the entire invocation.
     fn token_tree(&mut self) -> bool {
         self.record(edit::Entry::Tokens);
@@ -605,8 +609,7 @@ impl<'s> Parser<'s> {
         if !self.eat(end.as_bytes()) {
             if balanced {
                 // A broken literal can swallow a closing delimiter. Do not blame its opener.
-                let first = self.damaged.partition_point(|&token| token < m.token);
-                let damaged = self.damaged.get(first).is_some_and(|&token| token < self.pos);
+                let damaged = self.has_damage(m.token, self.pos);
                 self.diagnostic_at(if self.eof() || damaged { self.pos } else { m.token }, E::Delimiter);
             }
             self.finish(self.mark(), N::Error);
