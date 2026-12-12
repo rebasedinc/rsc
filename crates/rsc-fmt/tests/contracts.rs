@@ -4334,3 +4334,13 @@ fn opaque_assignments_and_long_tail_strings() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A qualified call can exhaust the line before its arguments. Preserve the affected statement and format its siblings.
+#[test]
+fn qualified_calls_measure_the_full_path() {
+    let source = include_bytes!("fixtures/chain-width/path-calls.rs");
+    let expected = include_bytes!("fixtures/chain-width/path-calls-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

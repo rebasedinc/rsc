@@ -426,6 +426,17 @@ impl<'s> Parts<'s> {
         {
             return false;
         }
+        // A qualified call has no break between its final path segments and the opening parenthesis.
+        if lists.is_empty()
+            && lines.column() + part.text.len() >= 100
+            && lines.bytes[lines.start..].ends_with(b"::")
+            && self.source[part.range.end..]
+                .trim_ascii_start()
+                .first()
+                .is_some_and(|b| matches!(b, b'(' | b':'))
+        {
+            return true;
+        }
         if statement.kind() == NodeKind::Item && self.stack.iter().any(|f| f.node.kind() == NodeKind::Field) {
             // A field type can use a continuation. A function pointer fits its inputs without reserving a comma.
             let nested = lists.last().is_some_and(|list| list.vertical());
@@ -4460,12 +4471,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 } else {
                     false
                 };
-                let condition = signature.is_none()
-                    && lines.column() + 2 > 100
-                    && headers
-                        .last()
-                        .is_some_and(|&(brace, _, _)| next.as_ref().is_some_and(|p| p.range.start == brace));
-                if condition || split && options.style_edition == crate::StyleEdition::E2021 {
+                let call = signature.is_none()
+                    && after >= 100
+                    && lines.printed_width(0) + 2 + usize::from(next.as_ref().is_some_and(|p| p.text == b";")) > 100
+                    && (lists.is_empty()
+                        || headers
+                            .last()
+                            .is_some_and(|&(brace, _, _)| next.as_ref().is_some_and(|p| p.range.start == brace)));
+                if call || split && options.style_edition == crate::StyleEdition::E2021 {
                     lines.write(b"(");
                     lines.line();
                     lines.write(b")");
@@ -4581,6 +4594,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             // Rustfmt first measures a function result without the preceding closing parenthesis and space.
                             let limit = if result_line == Some(lines.start) {
                                 103
+                            } else if g.close == b'>' && lines.bytes[lines.start..].ends_with(b"::")
+                                || g.close == b')'
+                                    && lists.last().is_some_and(|list| {
+                                        matches!(list.layout,
+                                    ListLayout::Horizontal { start, .. } if lines.bytes[..start].ends_with(b"::<"))
+                                    })
+                            {
+                                // Rustfmt measures expression path arguments before inserting the two colons.
+                                102
                             } else if part.range.start < associated_bounds.0 && !associated_bounds.1 {
                                 101
                             } else {
@@ -5469,7 +5491,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             && !empty_impl_where.is_some_and(|(end, used)| used <= 100 && part.range.start <= end)
         {
             let final_bound = matches!(part.role, Role::ReturnBound)
-                || matches!(part.role, Role::ParametersClose) && captures.is_some_and(|c| part.range.end <= c.end)
+                || matches!(part.role, Role::ParametersClose)
+                    && (captures.is_some_and(|c| part.range.end <= c.end)
+                        || part.text == b">" && next.as_ref().is_some_and(|p| matches!(p.text, b":" | b"(")))
                 || matches!(part.role, Role::Word)
                     && previous.as_ref().is_some_and(|p| matches!(p.role, Role::ReturnBound));
             let field_header = matches!(part.role, Role::Word)
@@ -5478,8 +5502,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     .is_some_and(|p| matches!(p.role, Role::Brace(Body::Fields | Body::EmptyStruct)) && p.text == b"{");
             let function_name = previous.as_ref().is_some_and(|p| p.text == b"fn")
                 && next.as_ref().is_some_and(|p| matches!(p.role, Role::EmptyCall(Some(_)) | Role::ListOpen(ListKind::Parameters { .. }, _)));
+            // The path separator can overflow even before the function name.
+            if part.text == b":" && lines.bytes[lines.start..].ends_with(b"::")
+                && let Some(statement) = statements.current.as_mut()
+            {
+                statement.retain = true;
             // An indivisible string can exceed the line limit. The older style keeps the original match.
-            if matches!(part.role, Role::Word) && part.text.starts_with(b"\"")
+            } else if matches!(part.role, Role::Word) && part.text.starts_with(b"\"")
                 && next.as_ref().is_some_and(|p| matches!(p.text, b"}" | b";"))
             {
                 if options.style_edition == crate::StyleEdition::E2021

@@ -2418,10 +2418,24 @@ pub(super) fn free_call_head(value: SyntaxNode<'_>, room: usize) -> Option<usize
     let Element::Node(path) = call.children().next()? else {
         return None;
     };
-    if path.kind() != NodeKind::Path || path.range().len() + tries < room || path.text().contains(&b'(') {
+    if path.kind() != NodeKind::Path || path.range().len() + tries < room {
         return None;
     }
     call_open(call)?;
+    if path.text().contains(&b'(') {
+        // A tuple can belong to the type arguments of a qualified function. If those
+        // arguments already need their own lines, the path can break before the function.
+        let end = path.children().find_map(|c| match c {
+            Element::Node(n) if n.kind() == NodeKind::Generics => Some(n.range().end),
+            _ => None,
+        })?;
+        if end == path.range().end
+            || usize::from(crate::type_width::flat_until(path, path.range().start, end)?) > room + 2
+        {
+            return None;
+        }
+        return Some(usize::from(crate::type_width::flat(path, path.range().start)?) + 1 + tries);
+    }
     Some(operand_width(path)? + 1 + tries)
 }
 
