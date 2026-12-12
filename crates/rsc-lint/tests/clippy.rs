@@ -502,3 +502,31 @@ fn command_line_warnings() {
         (Some(1), Decision::Level(Deny))
     );
 }
+
+/// A macro argument can survive as a literal expression. A partial suffix or digits in a string must never supply an edit.
+#[test]
+fn numeric_arguments() {
+    use rsc_lint::clippy::numeric_token;
+    let src = r#"fn f() { let _ = vec![0u8; 4]; let _ = "0u8"; }"#;
+    let tree = rsc_syntax::parse(src.as_bytes(), rsc_syntax::Edition::E2024);
+    let start = src.find("0u8").unwrap();
+    let quoted = src.rfind("0u8").unwrap();
+    let mut found = Vec::new();
+    let mut check = |range| numeric_token(&tree, range, 16_384, |m| found.push((m.rule, m.suggestions().next())));
+    check(start..start + 3).unwrap();
+    for site in [
+        start..start + 1,
+        start..start + 4,
+        quoted..quoted + 3,
+        src.len()..usize::MAX,
+    ] {
+        assert_eq!(check(site.clone()), Err(site));
+    }
+    assert_eq!(
+        found,
+        [(
+            "clippy::unseparated_literal_suffix",
+            Some(("MachineApplicable", "0_u8".into()))
+        )]
+    );
+}

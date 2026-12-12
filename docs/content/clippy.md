@@ -60,10 +60,16 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 
 ## Numeric literals
 
-1. Pass each eligible `LiteralExpr` to `numeric_literal` once. Exclude inactive sources and macro expansions.
+1. Pass each eligible `LiteralExpr` to `numeric_literal` once. Exclude inactive sources and generated tokens.
 2. Use the package's `literal-representation-threshold`. The default is 16,384. The threshold includes its lower endpoint.
 3. Apply `SourcePolicy::at` to each candidate at the start of the literal. One literal can trigger several rules.
 4. Compare the entire original range, including the suffix. Call `suggestions()` only when the comparison needs the alternatives.
+
+An authored argument such as `0u8` in `vec![0u8; n]` can survive expansion as an expression.
+The parser preserves the argument in a token tree. The host must verify the expression and its original range.
+Use `numeric_token` for that range and for a number in a match pattern.
+Exclude the unary minus. Keep the suffix. A partial token makes the comparison incomplete.
+A macro such as `stringify!` can accept identical text without producing a numeric expression.
 
 The two suffix rules express opposite preferences. An underscore before an exponent differs from a suffix separator.
 A mixed-case hexadecimal literal has no suggested replacement. A leading zero can produce both decimal and octal alternatives.

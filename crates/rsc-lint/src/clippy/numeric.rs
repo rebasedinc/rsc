@@ -1,6 +1,8 @@
 //! Spelling checks on authored numeric expressions. An integer token can have a float suffix.
 
-use rsc_syntax::LiteralExpr;
+use std::ops::Range;
+
+use rsc_syntax::{Kind, Literal, LiteralExpr, SyntaxTree};
 
 /// One candidate on the entire literal. Use the literal's range to resolve source levels.
 #[derive(Debug)]
@@ -233,6 +235,28 @@ fn grouping(n: Number<'_>) -> Result<(), Issue> {
 /// The callback borrows the spelling. No replacement text is built during the scan.
 pub fn numeric_literal<'a>(literal: LiteralExpr<'a>, threshold: u64, emit: impl FnMut(NumericMatch<'a>)) {
     spelling(literal.text(), threshold, emit);
+}
+
+/// Check an authored number in a compiler-validated expression or pattern. Exclude the unary minus.
+/// A macro can consume a number as data. Only pass active numeric ranges from this revision.
+///
+/// # Errors
+///
+/// Return the input range if it does not identify one complete number, including its suffix.
+pub fn numeric_token<'a>(
+    tree: &SyntaxTree<'a>,
+    range: Range<usize>,
+    threshold: u64,
+    emit: impl FnMut(NumericMatch<'a>),
+) -> Result<(), Range<usize>> {
+    if !matches!(
+        tree.token_kind(&range),
+        Some(Kind::Literal(Literal::Integer(_) | Literal::Float))
+    ) {
+        return Err(range);
+    }
+    spelling(&tree.source()[range], threshold, emit);
+    Ok(())
 }
 
 fn spelling<'a>(bytes: &'a [u8], threshold: u64, mut emit: impl FnMut(NumericMatch<'a>)) {
