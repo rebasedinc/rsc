@@ -833,6 +833,7 @@ impl<'s> Parts<'s> {
                             NodeKind::Prefix => Role::Prefix,
                             NodeKind::Range if binary::operator(frame.node).is_some() => Role::Binary(frame.node),
                             NodeKind::Range => Role::Range,
+                            NodeKind::Expression if frame.body == Body::Match && node.text() == b"." => Role::Punct(b'.'),
                             NodeKind::Postfix => Role::Postfix(frame.node.range().start),
                             _ => Role::Infix,
                         }),
@@ -3909,6 +3910,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             lines.line();
         }
         match part.role {
+            // An explicit field pattern starts one level below its attribute. A shorthand name stays aligned.
+            Role::Word
+                if previous
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.role, Role::Attribute { .. }))
+                    && next.as_ref().is_some_and(|p| p.text == b":")
+                    && parts.stack.last().is_some_and(|f| f.node.kind() == NodeKind::Pattern) =>
+            {
+                lines.bytes.spaces((lines.depth + 1) * 4);
+                lines.write(part.text);
+            }
             Role::TraitColon { width, end } => {
                 lines.write(b":");
                 let header = lines.bytes[lines.start..].trim_ascii_start();
@@ -5981,9 +5993,20 @@ fn write_part(
             if previous.is_some_and(|p| matches!(p.role, Role::Word)) {
                 lines.space();
             }
-            lines.write(part.text);
-            if part.text.last().is_some_and(u8::is_ascii_alphabetic) {
-                lines.space();
+            if let Some(words) = part.text.strip_prefix(b"&")
+                && words.iter().any(u8::is_ascii_whitespace)
+                && !words.contains(&b'/')
+            {
+                lines.write(b"&");
+                for word in words.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty()) {
+                    lines.write(word);
+                    lines.space();
+                }
+            } else {
+                lines.write(part.text);
+                if part.text.last().is_some_and(u8::is_ascii_alphabetic) {
+                    lines.space();
+                }
             }
         }
         Role::Infix | Role::ReturnBound => {

@@ -4344,3 +4344,13 @@ fn qualified_calls_measure_the_full_path() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// An attributed field pattern needs one extra level only when it binds a separate pattern.
+#[test]
+fn patterns_align_attributed_fields() {
+    let source = include_bytes!("fixtures/chain-width/attrpat.rs");
+    let expected = include_bytes!("fixtures/chain-width/attrpat-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
