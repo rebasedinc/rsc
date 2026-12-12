@@ -33,7 +33,7 @@ impl<'a> Changes<'a> {
         for (&name, &slot) in &old.by_attribute {
             for pattern in &old.patterns[slot].all {
                 if let Some(index) = current[pattern.rule] {
-                    previous[index] = Some((name, pattern.without_reason, pattern.including_cfg_attr));
+                    previous[index] = Some((name, pattern.predicate, pattern.including_cfg_attr));
                 }
             }
         }
@@ -42,7 +42,7 @@ impl<'a> Changes<'a> {
         for (&name, &slot) in &new.by_attribute {
             for pattern in &new.patterns[slot].all {
                 reusable[pattern.rule] =
-                    previous[pattern.rule] == Some((name, pattern.without_reason, pattern.including_cfg_attr));
+                    previous[pattern.rule] == Some((name, pattern.predicate, pattern.including_cfg_attr));
                 if !reusable[pattern.rule] {
                     fresh.entry((name, false)).or_default().push(*pattern);
                     if pattern.including_cfg_attr {

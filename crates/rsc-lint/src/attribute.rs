@@ -47,6 +47,11 @@ fn parts<'a>(node: SyntaxNode<'a>, source: &'a [u8]) -> impl Iterator<Item = Par
     })
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Arguments {
+    pub reason: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Attribute<'a> {
     pub name: &'a [u8],
@@ -138,28 +143,31 @@ impl<'a> Attribute<'a> {
         }
     }
 
-    pub(super) fn has_reason(self, source: &'a [u8]) -> bool {
-        let mut field = 0;
-        for part in parts(self.args, source) {
-            match part {
-                Part::Text(b"(") => {}
-                Part::Text(b"," | b")") => {
-                    if field == 3 {
-                        return true;
-                    }
-                    field = 0;
-                }
-                other => {
-                    field = match (field, other) {
-                        (0, Part::Text(b"reason")) => 1,
-                        (1, Part::Text(b"=")) => 2,
-                        (2, Part::String) => 3,
-                        _ => 4,
-                    }
-                }
+    // The parser supplies one parenthesized token tree. Only direct commas separate fields.
+    pub(super) fn arguments(self, source: &'a [u8]) -> Arguments {
+        let mut fields = parts(self.args, source).skip(1).peekable();
+        let mut args = Arguments::default();
+        while fields.peek().is_some() {
+            let mut field = fields
+                .by_ref()
+                .take_while(|part| !matches!(part, Part::Text(b"," | b")")));
+            let key = field.next();
+            let equal = field.next();
+            let value = field.next();
+            if matches!(
+                (key, equal, value, field.count()),
+                (
+                    Some(Part::Text(b"reason")),
+                    Some(Part::Text(b"=")),
+                    Some(Part::String),
+                    0
+                )
+            ) {
+                args.reason = true;
+                break;
             }
         }
-        false
+        args
     }
 
     /// Recognize only a native expectation in the approved inert wrapper.

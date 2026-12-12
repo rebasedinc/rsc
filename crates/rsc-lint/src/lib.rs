@@ -75,10 +75,16 @@ pub struct Rule<'a> {
     pub origin: Origin<'a>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Predicate {
+    Any,
+    WithoutReason,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Pattern {
     rule: usize,
-    without_reason: bool,
+    predicate: Predicate,
     including_cfg_attr: bool,
 }
 
@@ -90,8 +96,8 @@ struct Patterns {
 }
 
 impl Patterns {
-    fn select(&self, reason: bool) -> &[Pattern] {
-        if reason { &self.with_reason } else { &self.all }
+    fn select(&self, args: attribute::Arguments) -> &[Pattern] {
+        if args.reason { &self.with_reason } else { &self.all }
     }
 }
 

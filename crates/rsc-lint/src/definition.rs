@@ -5,12 +5,18 @@ use std::{
     ops::Range,
 };
 
-use crate::{Level, Origin, Pattern, Rule, Rules, UNFULFILLED_EXPECTATION};
+use crate::{Level, Origin, Pattern, Predicate, Rule, Rules, UNFULFILLED_EXPECTATION};
 
 /// The maximum total definition size for one selection.
 const MAX_BYTES: usize = 1024 * 1024;
 /// The maximum number of definitions and files for one selection.
 const MAX_RULES: usize = 1024;
+
+// The workspace budget excludes all built-ins, including disabled ones.
+const BUILTINS: &[(&str, &str)] = &[(
+    UNFULFILLED_EXPECTATION,
+    "The expected rule produced no finding in this scope.",
+)];
 
 /// The caller's name and captured bytes for a workspace rule file.
 #[derive(Clone, Copy, Debug)]
@@ -89,19 +95,25 @@ impl<'a> Rules<'a> {
         files: &[RuleFile<'a>],
         mut level: impl FnMut(&str, Level) -> Level,
     ) -> Result<Self, DefinitionError<'a>> {
-        let builtin = Rule {
-            name: UNFULFILLED_EXPECTATION,
-            level: level(UNFULFILLED_EXPECTATION, Level::Warn),
-            message: "The expected rule produced no finding in this scope.",
-            origin: Origin::BuiltIn,
-        };
         let mut registry = Self {
-            rules: vec![builtin],
-            by_name: BTreeMap::from([(("sr", "unfulfilled_expectation"), crate::EXPECTATION_INDEX)]),
+            rules: Vec::with_capacity(BUILTINS.len()),
+            by_name: BTreeMap::new(),
             by_attribute: BTreeMap::new(),
             by_payload: BTreeMap::new(),
             patterns: Vec::new(),
         };
+        for &(name, message) in BUILTINS {
+            let key = name.split_once("::").expect("qualified built-in name");
+            let index = registry.rules.len();
+            assert!(registry.by_name.insert(key, index).is_none());
+            registry.rules.push(Rule {
+                name,
+                level: level(name, Level::Warn),
+                message,
+                origin: Origin::BuiltIn,
+            });
+        }
+        assert_eq!(registry.rules[crate::EXPECTATION_INDEX].name, UNFULFILLED_EXPECTATION);
         let mut total = 0usize;
         for (index, &file) in files.iter().enumerate() {
             if index >= MAX_RULES || file.bytes.len() > MAX_BYTES - total {
@@ -168,7 +180,7 @@ impl<'a> Rules<'a> {
                 return Err(error(DefinitionProblem::Name, name_range));
             };
             let index = self.rules.len();
-            if index > MAX_RULES {
+            if index - BUILTINS.len() >= MAX_RULES {
                 return Err(error(DefinitionProblem::Limit, name_range));
             }
             let (input, input_range) = words.word();
@@ -210,15 +222,19 @@ impl<'a> Rules<'a> {
             }
             let level = level(name, Level::Warn);
             if level != Level::Allow {
-                let pattern = Pattern {
-                    rule: index,
-                    without_reason,
-                    including_cfg_attr,
+                let predicate = if without_reason {
+                    Predicate::WithoutReason
+                } else {
+                    Predicate::Any
                 };
-                self.index(attribute.as_bytes(), pattern, false);
-                if including_cfg_attr {
-                    self.index(attribute.as_bytes(), pattern, true);
-                }
+                self.index(
+                    attribute.as_bytes(),
+                    Pattern {
+                        rule: index,
+                        predicate,
+                        including_cfg_attr,
+                    },
+                );
             }
             self.rules.push(Rule {
                 name,
@@ -233,7 +249,14 @@ impl<'a> Rules<'a> {
         Ok(())
     }
 
-    fn index(&mut self, name: &'a [u8], pattern: Pattern, conditional: bool) {
+    fn index(&mut self, name: &'a [u8], pattern: Pattern) {
+        self.add(name, pattern, false);
+        if pattern.including_cfg_attr {
+            self.add(name, pattern, true);
+        }
+    }
+
+    fn add(&mut self, name: &'a [u8], pattern: Pattern, conditional: bool) {
         let index = if conditional {
             &mut self.by_payload
         } else {
@@ -245,7 +268,7 @@ impl<'a> Rules<'a> {
         });
         let group = &mut self.patterns[slot];
         group.all.push(pattern);
-        if !pattern.without_reason {
+        if pattern.predicate != Predicate::WithoutReason {
             group.with_reason.push(pattern);
         }
     }

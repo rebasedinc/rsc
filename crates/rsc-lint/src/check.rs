@@ -9,7 +9,7 @@ use rsc_syntax::{Element, NodeKind, ParseDiagnostic, SyntaxNode, SyntaxTree};
 
 use self::modules::Inputs;
 use crate::{
-    EXPECTATION_INDEX, Finding, Level, Origin, Pattern, Rule, Rules, Work,
+    EXPECTATION_INDEX, Finding, Level, Origin, Pattern, Predicate, Rule, Rules, Work,
     attribute::{Attribute, trivia},
 };
 
@@ -527,7 +527,7 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
         patterns: &[Pattern],
         retained: &[usize],
     ) -> Result<(), CheckError<'a>> {
-        let mut reason = None;
+        let mut arguments = None;
         let mut fresh = patterns.iter().peekable();
         let mut hits = retained.iter().copied().peekable();
         // Each step consumes one entry from one of the two slices.
@@ -543,7 +543,9 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
                     range: attr.range(),
                 })?;
                 self.work.predicates += 1;
-                if pattern.without_reason && *reason.get_or_insert_with(|| attr.has_reason(self.source)) {
+                if pattern.predicate == Predicate::WithoutReason
+                    && arguments.get_or_insert_with(|| attr.arguments(self.source)).reason
+                {
                     continue;
                 }
                 pattern.rule
