@@ -702,6 +702,8 @@ impl<'s> Parts<'s> {
                         }
                         NodeKind::Block
                             if matches!(parent, NodeKind::Aggregate | NodeKind::Postfix | NodeKind::Statement)
+                                || parent == NodeKind::Item
+                                    && self.source[range.end..frame.node.range().end].trim_ascii() == b";"
                                 || parent == NodeKind::Expression
                                     && frame.body != Body::AttributedExpression
                                     && (frame.saw_pipe
@@ -1581,6 +1583,15 @@ fn mixed_initializer(source: &[u8], comment: Range<usize>) -> bool {
     let before = source[..comment.start].iter().rev().find(|b| !horizontal(b));
     let mut after = source[comment.end..].iter().skip_while(|b| horizontal(b));
     before == Some(&b'=') && after.next() == Some(&b'/') && after.next() == Some(&b'/')
+}
+
+/// A block or a conditional must fit on one line to share the comment's line.
+fn initializer_width(value: SyntaxNode<'_>) -> Option<usize> {
+    match value.kind() {
+        NodeKind::Block => chains::inline_block_width(value).map(|w| 4 + usize::from(w)),
+        NodeKind::Expression if value.text().starts_with(b"if") => short_if_width(value).map(usize::from),
+        _ => chains::operand_width(value),
+    }
 }
 
 fn item_layout<'s>(
@@ -4006,7 +4017,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     .as_ref()
                     .filter(|p| part.text == b"=" && matches!(p.role, Role::Comment(_)))
                 {
-                    let inline = part.shares_line(comment, source);
+                    let mut inline = part.shares_line(comment, source);
+                    let mut separate = false;
+                    if inline
+                        && parts.stack.last().is_some_and(|f| f.node.kind() == NodeKind::Item)
+                        && let Some(width) = chains::token_width(comment.text)
+                    {
+                        // Reserve one continuation indent and the semicolon before fitting either part.
+                        let used = column + width + 4 + usize::from(semicolon);
+                        inline = used <= 100;
+                        separate = inline
+                            && matches!(comment.role, Role::Comment(Kind::BlockComment(_)))
+                            && initializer_width(value).is_none_or(|w| used + 1 + w > 100);
+                    }
                     if inline
                         && matches!(comment.role, Role::Comment(Kind::BlockComment(_)))
                         && mixed_initializer(source, comment.range.clone())
@@ -4015,6 +4038,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         statement.retain = true;
                     }
                     if !inline
+                        || separate
                         || matches!(comment.role, Role::Comment(Kind::LineComment(_)))
                         || source[comment.range.end..value.range().start]
                             .trim_ascii_start()
@@ -5001,7 +5025,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     &mut lines,
                     &part,
                     previous.as_ref(),
-                    next.as_ref(),
+                    next.as_ref().filter(|p| {
+                        !continuations
+                            .last()
+                            .is_some_and(|(span, _)| span.start == p.range.start)
+                    }),
                     body,
                     lists.last_mut(),
                     parts,
@@ -5467,7 +5495,7 @@ fn write_comment(
                 || previous.is_some_and(|prev| matches!(prev.role, Role::ValueAfter(n, _) if prev.text == b"=" && n.range().start == p.range.start))
         })
     {
-        if matches!(p.role, Role::Word | Role::Prefix | Role::VisibilityEnd) {
+        if matches!(p.role, Role::Word | Role::Prefix | Role::VisibilityEnd | Role::ShortIf { .. }) {
             lines.space();
         }
     } else {

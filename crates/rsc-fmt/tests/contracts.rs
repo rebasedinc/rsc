@@ -4021,3 +4021,61 @@ fn capture_bounds_use_the_style_indent() {
         check(source.as_bytes(), expected.as_bytes(), Edition::E2024, style);
     }
 }
+
+/// An initializer can wrap after the comment or before it. An inline comment caused the formatter to decline the item.
+#[test]
+fn comments_and_values_use_separate_line_budgets() {
+    let v70 = "x".repeat(70);
+    let v71 = "x".repeat(71);
+    let v72 = "x".repeat(72);
+    let v73 = "x".repeat(73);
+    let source = format!(
+        r#"const C:usize = /* {v70} */ 5;
+const C:usize = /* {v71} */ 5;
+const C:usize = /* {v72} */ 5;
+const C:usize = /* {v73} */ 5;
+const D:usize=/* purpose */match n{{true=>3,false=>0}};
+"#
+    );
+    let expected = format!(
+        r#"const C: usize = /* {v70} */ 5;
+const C: usize = /* {v71} */
+    5;
+const C: usize = /* {v72} */
+    5;
+const C: usize =
+    /* {v73} */
+    5;
+const D: usize = /* purpose */
+    match n {{
+        true => 3,
+        false => 0,
+    }};
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// A short initializer block can fit on the next line. Its line comment must stay with the equals sign.
+#[test]
+fn a_static_initializer_keeps_its_line_comment() {
+    let source = br##"pub static DATA:Vec<u8> = // data
+{
+vec![]};
+const N:usize = { 5 };
+const X:usize = {let x=5;x};
+"##;
+    let expected = br##"pub static DATA: Vec<u8> = // data
+    { vec![] };
+const N: usize = { 5 };
+const X: usize = {
+    let x = 5;
+    x
+};
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
