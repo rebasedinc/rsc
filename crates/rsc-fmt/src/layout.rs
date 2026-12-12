@@ -79,7 +79,7 @@ enum Role<'s> {
     LetElse,
     Alternative {
         remaining: Option<(usize, bool)>,
-        next: Option<SyntaxNode<'s>>,
+        next: Option<usize>,
         end: usize,
     },
     Guard(SyntaxNode<'s>),
@@ -1444,7 +1444,7 @@ impl<'s> Parts<'s> {
                             };
                             Role::Alternative {
                                 remaining,
-                                next: frame.following_node(&mut self.next_child),
+                                next: alternative_width(&mut frame.children.clone()),
                                 end: frame.node.range().end,
                             }
                         }
@@ -1630,39 +1630,56 @@ pub(super) fn short_if_width(node: SyntaxNode<'_>) -> Option<u8> {
     u8::try_from(width).ok().filter(|&n| blocks == 2 && n <= 50)
 }
 
-/// Measure the remaining alternatives from the first separator. Only short, unqualified names pack together.
-fn path_alternatives(node: SyntaxNode<'_>, first: usize) -> Option<(usize, bool)> {
-    let mut remaining = 0;
-    let mut packed = true;
-    for child in node.children() {
-        match child {
-            Element::Node(path) if path.kind() == NodeKind::Path => {
-                let size = type_width::flat(path, path.range().start)?;
-                packed &= size <= 20 && path.single_token().is_some();
-                if path.range().start > first {
-                    remaining += 3 + usize::from(size);
-                }
+/// Measure one simple pattern through its separator. A minus sign belongs to the following literal.
+fn alternative_width(children: &mut Children<'_>) -> Option<usize> {
+    let mut width = 0;
+    for child in children {
+        width += match child {
+            Element::Token(Kind::Whitespace, _) => continue,
+            Element::Token(Kind::Punct(b'|'), _) if width == 0 => continue,
+            Element::Token(Kind::Punct(b'|'), _) => break,
+            Element::Token(Kind::Punct(b'-' | b'(' | b')' | b'&'), _) => 1,
+            Element::Node(n)
+                if matches!(n.kind(), NodeKind::Literal | NodeKind::Path) && n.single_token().is_some() =>
+            {
+                chains::token_width(n.text())?
             }
-            Element::Token(Kind::Punct(b'|') | Kind::Whitespace, _) => {}
-            _ => {
-                // Each multiline record starts its own alternative.
-                if node
-                    .children()
-                    .any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), r) if wide_fields(node, r.end)))
-                {
-                    return Some((101, false));
-                }
-                return type_width::flat(node, first + 1)
-                    .map(|width| (3 + usize::from(width), false))
-                    .or_else(|| {
-                        node.tokens()
-                            .any(|(k, _)| matches!(k, Kind::LineComment(_)))
-                            .then_some((101, false))
-                    });
-            }
-        }
+            Element::Node(n) if n.kind() == NodeKind::Pattern => usize::from(type_width::flat(n, n.range().start)?),
+            _ => return None,
+        };
     }
-    Some((remaining, packed))
+    Some(width)
+}
+
+fn path_alternatives(node: SyntaxNode<'_>, first: usize) -> Option<(usize, bool)> {
+    let mut children = node.children();
+    let mut packed = true;
+    let mut remaining = 0;
+    let mut initial = true;
+    while let Some(width) = alternative_width(&mut children) {
+        if width == 0 {
+            return Some((remaining, packed));
+        }
+        packed &= width <= 20;
+        if !initial {
+            remaining += 3 + width;
+        }
+        initial = false;
+    }
+    // Each multiline record starts its own alternative.
+    if node
+        .children()
+        .any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), r) if wide_fields(node, r.end)))
+    {
+        return Some((101, false));
+    }
+    type_width::flat(node, first + 1)
+        .map(|width| (3 + usize::from(width), false))
+        .or_else(|| {
+            node.tokens()
+                .any(|(k, _)| matches!(k, Kind::LineComment(_)))
+                .then_some((101, false))
+        })
 }
 
 fn follows_attribute(parent: SyntaxNode<'_>, start: usize) -> bool {
@@ -4502,11 +4519,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     broken_pattern = Some((end, packed));
                 }
                 if broken_pattern.is_some_and(|(stop, packed)| {
-                    stop == end
-                        && (!packed
-                            || next
-                                .and_then(|n| type_width::flat(n, n.range().start))
-                                .is_some_and(|width| lines.column() + 3 + usize::from(width) + 5 > 100))
+                    stop == end && (!packed || next.is_some_and(|width| lines.column() + 3 + width + 5 > 100))
                 }) {
                     lines.line();
                 } else {
@@ -5676,8 +5689,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         } else if let Role::ArmArrow(Some(tail)) = part.role
                             && scope.is_none()
                             && (chains::is_if(tail) && short_if_width(tail).is_some()
-                                || (matches!(tail.kind(), NodeKind::Postfix | NodeKind::Path)
-                                    || block_guard && tail.kind() == NodeKind::Literal)
+                                || matches!(tail.kind(), NodeKind::Postfix | NodeKind::Path | NodeKind::Literal)
                                     && (split_guard
                                         || tail.range().len() > 100usize.saturating_sub(lines.column() + 2) / 3)
                                     && chains::arm_tail_width(tail).is_some_and(|width| {

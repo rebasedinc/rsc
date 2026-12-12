@@ -4563,3 +4563,15 @@ fn measure_a_record_before_splitting_its_enclosing_chain() {
 fn parameter_comments_follow_their_values() {
     check_default_styles!("chain-width/signature-notes");
 }
+
+/// The minus sign belongs to its literal. Long runs of negative alternatives used to exceed the line limit and return an error.
+#[test]
+fn signed_pattern_alternatives_wrap_before_the_literal() {
+    check_default_styles!("chain-width/signed-patterns");
+}
+
+/// Short tuple patterns can share a line. The old layout put each variant on its own line.
+#[test]
+fn pack_short_tuple_struct_alternatives() {
+    check_default_styles!("chain-width/mixed-patterns");
+}
