@@ -255,6 +255,14 @@ impl<T, const N: usize> Stack<T, N> {
         }
     }
 
+    fn is_empty(&self) -> bool {
+        self.depth == 0
+    }
+
+    fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
+        self.inline[..self.depth.min(N)].iter().flatten().chain(&self.extra)
+    }
+
     fn last(&self) -> Option<&T> {
         match self.inline.get(self.depth.checked_sub(1)?) {
             Some(slot) => slot.as_ref(),
@@ -278,6 +286,10 @@ impl<T, const N: usize> Stack<T, N> {
         self.depth += 1;
     }
 
+    fn pop_if(&mut self, predicate: impl FnOnce(&T) -> bool) -> Option<T> {
+        if predicate(self.last()?) { self.pop() } else { None }
+    }
+
     fn pop(&mut self) -> Option<T> {
         self.depth = self.depth.checked_sub(1)?;
         match self.inline.get_mut(self.depth) {
@@ -288,6 +300,7 @@ impl<T, const N: usize> Stack<T, N> {
 }
 
 type Bodies = Stack<Body, 8>;
+type Lists = Stack<List, 4>;
 type Headers = Stack<(usize, usize, usize), 2>;
 
 struct Parts<'s> {
@@ -516,7 +529,7 @@ impl<'s> Parts<'s> {
                         }
                         NodeKind::Block if closure_block => {
                                 if let Some(width) = chains::single_tail_width(node, true) {
-                                    let (suffix, chained) = closing_punctuation(&self.source[range.end..], true, &[]);
+                                    let (suffix, chained) = closing_punctuation(&self.source[range.end..], true, core::iter::empty());
                                     body = Body::ClosureTail { width: width + suffix, chained };
                                 } else if let Some(width) = chains::match_width(node) {
                                     // The punctuation after the last arm does not use space on the match line.
@@ -535,7 +548,7 @@ impl<'s> Parts<'s> {
                                         )) =>
                         {
                             if let Some(width) = chains::inline_block_width(node) {
-                                let (suffix, chained) = closing_punctuation(&self.source[range.end..], false, &[]);
+                                let (suffix, chained) = closing_punctuation(&self.source[range.end..], false, core::iter::empty());
                                 body = Body::InlineTail { width: width + suffix, chained };
                             }
                             None
@@ -2381,7 +2394,7 @@ impl ListStart {
         call: SyntaxNode<'_>,
         fit: CallFit,
         lines: &Lines<'_>,
-        lists: &[List],
+        lists: &Lists,
         statements: &mut Statements<'_>,
         source: &[u8],
     ) {
@@ -2390,7 +2403,7 @@ impl ListStart {
         if method {
             statements.method(end, lines);
         }
-        let reserve = |suffix: &[u8]| usize::from(closing_punctuation(suffix, false, lists).0);
+        let reserve = |suffix: &[u8]| usize::from(closing_punctuation(suffix, false, lists.iter().rev()).0);
         if let ListKind::ClosureArgument(Some(head)) = &mut self.kind
             && head.match_width != 0
         {
@@ -2613,7 +2626,7 @@ impl List {
         &self,
         lines: &mut Lines<'_>,
         next: Option<&Part<'_>>,
-        parents: &[List],
+        parents: &Lists,
         offsets: &[usize],
         receiver_comma: bool,
         scratch: &mut Vec<u8>,
@@ -2732,7 +2745,7 @@ impl List {
 }
 
 /// A single block argument can use the line. A nested call or several arguments share the call width.
-fn inline_room(lines: &Lines<'_>, lists: &[List], block: bool) -> usize {
+fn inline_room(lines: &Lines<'_>, lists: &Lists, block: bool) -> usize {
     let end = lines.bytes.len();
     let mut room = 100usize.saturating_sub(end - lines.start);
     for (depth, list) in lists.iter().rev().enumerate() {
@@ -2758,19 +2771,19 @@ fn inline_room(lines: &Lines<'_>, lists: &[List], block: bool) -> usize {
 fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> LayoutResult<Cow<'s, [u8]>> {
     let mut lines = Lines::new(source, options.style_edition);
     let mut bodies = Bodies::new();
-    let mut lists: Vec<List> = Vec::new();
+    let mut lists = Lists::new();
     let mut list_scratch = Vec::new();
     let mut imports = Vec::new();
     let mut commas = Vec::new();
-    let mut chains: Vec<BrokenChain> = Vec::new();
+    let mut chains = Stack::<BrokenChain, 2>::new();
     let mut continuations = Stack::<(Range<usize>, bool), 2>::new();
     let mut last_binary_break = 0;
     let mut last_line_break = 0;
     let mut guard_end = None;
     let mut commented_arm: Option<SyntaxNode<'_>> = None;
-    let mut closure_headers = Vec::new();
+    let mut closure_headers = Stack::<(usize, usize), 2>::new();
     let mut keep_closure_block = None;
-    let mut inserted_blocks = Vec::new();
+    let mut inserted_blocks = Stack::<(usize, InsertedBlock), 2>::new();
     let mut associated_bounds = (0, false);
     let mut supertraits: Option<(usize, bool)> = None;
     let mut inline_if_end = 0;
@@ -3036,7 +3049,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 {
                     column = lines.column();
                 }
-                usize::from(closing_punctuation(&source[chain.span.end..], false, &lists).0)
+                usize::from(closing_punctuation(&source[chain.span.end..], false, lists.iter().rev()).0)
             } else {
                 suffix + usize::from(argument_comma)
             };
@@ -3157,7 +3170,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             && chains::binary_tail_width(body).is_some_and(|width| {
                                 lines.column()
                                     + width
-                                    + usize::from(closing_punctuation(&source[node.range().end..], true, &lists).0)
+                                    + usize::from(
+                                        closing_punctuation(&source[node.range().end..], true, lists.iter().rev()).0,
+                                    )
                                     > 100
                             })
                         || lists.last().is_none_or(List::vertical)
@@ -3169,7 +3184,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             }
                             if matches!(list.kind, ListKind::ClosureArgument(_))
                                 && let Some(width) = chains::comparison_width(body)
-                                && lines.column() + width + usize::from(closing_punctuation(suffix, true, &lists).0)
+                                && lines.column()
+                                    + width
+                                    + usize::from(closing_punctuation(suffix, true, lists.iter().rev()).0)
                                     > 100
                             {
                                 return true;
@@ -3607,7 +3624,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                     && source[chain.span.end..].trim_ascii_start().starts_with(b";")
                             }))
                         } else {
-                            usize::from(closing_punctuation(suffix, false, &lists).0)
+                            usize::from(closing_punctuation(suffix, false, lists.iter().rev()).0)
                         };
                         let used = lines.column() + 2 + reserve;
                         start.argument_width =
@@ -3623,8 +3640,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             .is_some_and(|chain| chain.indent == ChainIndent::Aligned && chain.span == call.range())
                     {
                         let after_open = lines.column() + 1 + lines.depth * 4 + 1;
-                        let reserve =
-                            usize::from(closing_punctuation(&source[call.range().end..limit], false, &lists).0);
+                        let reserve = usize::from(
+                            closing_punctuation(&source[call.range().end..limit], false, lists.iter().rev()).0,
+                        );
                         if after_open + reserve <= 100 {
                             let inner = after_open + usize::from(open);
                             start.vertical = inner + reserve + 1 > 100;
@@ -4360,20 +4378,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
             }
         }
-        while chains
-            .last()
-            .is_some_and(|c| next.as_ref().is_none_or(|n| n.range.start >= c.span.end))
-        {
-            if let Some(chain) = chains.pop() {
-                let extra = usize::from(chain.indent == ChainIndent::Continuation) + usize::from(chain.assignment);
-                lines.depth = lines.depth.checked_sub(extra).ok_or_else(|| part.range.clone())?;
-            }
+        while let Some(chain) = chains.pop_if(|c| next.as_ref().is_none_or(|n| n.range.start >= c.span.end)) {
+            let extra = usize::from(chain.indent == ChainIndent::Continuation) + usize::from(chain.assignment);
+            lines.depth = lines.depth.checked_sub(extra).ok_or_else(|| part.range.clone())?;
         }
         while continuations
-            .last()
-            .is_some_and(|(group, _)| next.as_ref().is_none_or(|n| n.range.start >= group.end))
+            .pop_if(|(group, _)| next.as_ref().is_none_or(|n| n.range.start >= group.end))
+            .is_some()
         {
-            continuations.pop();
             lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
         }
         while let Some((_, kind)) = inserted_blocks.pop_if(|(end, _)| part.range.end >= *end) {
@@ -4944,7 +4956,7 @@ fn write_part(
 fn write_macro_group(
     lines: &mut Lines<'_>,
     node: SyntaxNode<'_>,
-    lists: &[List],
+    lists: &Lists,
     source: &[u8],
     layout: macro_args::Layout,
     style: crate::StyleEdition,
@@ -5134,12 +5146,15 @@ fn write_macro_group(
 
 /// Reserve the flat closing punctuation. A Rust call drops an optional comma in its flat layout.
 fn closing_width(suffix: &[u8]) -> u8 {
-    closing_punctuation(suffix, false, &[]).0
+    closing_punctuation(suffix, false, core::iter::empty()).0
 }
 
-fn closing_punctuation(mut suffix: &[u8], closure: bool, lists: &[List]) -> (u8, bool) {
+fn closing_punctuation<'a>(
+    mut suffix: &[u8],
+    closure: bool,
+    mut parents: impl Iterator<Item = &'a List>,
+) -> (u8, bool) {
     let mut width = 0;
-    let mut parents = lists.iter().rev();
     while let Some((&punct, rest)) = suffix.trim_ascii_start().split_first() {
         match punct {
             b',' if rest.trim_ascii_start().starts_with(b")") => {}
