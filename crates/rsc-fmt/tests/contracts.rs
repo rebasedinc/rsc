@@ -4450,3 +4450,15 @@ fn field_comments_respect_variant_delimiters() {
 fn tuple_attributes_reserve_comment_width() {
     check_default_styles!("chain-width/mixed-params");
 }
+
+/// A block can move when its header fits below the binding. Macros in the body used to prevent this break.
+#[test]
+fn control_header_fits_independently_of_body_macros() {
+    check_default_styles!("chain-width/control-limits");
+}
+
+/// A mutable borrow needs one space before a dereference. Counting multiplication split a match subject.
+#[test]
+fn dereference_after_a_mutable_borrow() {
+    check_default_styles!("chain-width/match-deref");
+}

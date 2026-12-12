@@ -2369,7 +2369,7 @@ pub(super) fn move_argument(
 }
 
 /// Compare the condition or match operand at both columns. The body has its own lines.
-fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize) -> Option<bool> {
+fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize, style: crate::StyleEdition) -> Option<bool> {
     let mut children = value.children();
     let Element::Token(Kind::Keyword, keyword) = children.next()? else {
         return None;
@@ -2399,10 +2399,8 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize) -> Option<b
     let Some(width) = operand_width(header) else {
         return Some(false);
     };
-    if column + prefix + width <= 100 {
-        return Some(false);
-    }
-    if indent + prefix + width > 100 {
+    // The new line must also fit the space, opening brace and statement suffix.
+    if column + prefix + width <= 100 || indent + prefix + width + 3 > 100 {
         return Some(false);
     }
     let operand = if header.kind() == NodeKind::Condition {
@@ -2413,10 +2411,6 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize) -> Option<b
     } else {
         header
     };
-    // A split condition keeps the brace on another line. Include the space, brace and statement suffix.
-    if matches!(operand.kind(), NodeKind::Binary | NodeKind::Let) && indent + prefix + width + 3 > 100 {
-        return Some(false);
-    }
     let test = if operand.kind() == NodeKind::Let {
         operand
             .children()
@@ -2438,35 +2432,51 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize) -> Option<b
         }
         NodeKind::Binary => crate::binary::flat_value(test),
         NodeKind::Literal | NodeKind::Path => true,
+        NodeKind::Expression => crate::macro_args::Shape::call(test).is_some_and(|(_, shape)| !shape.wraps_arguments),
         _ => false,
     };
-    // Moving the body can cost the line saved on the header. A macro controls its own layout.
-    Some(
-        flat && !value.descendants().any(|n| {
-            if n.range().start < header.range().end {
-                return false;
+    // Only a statement that fits at the original indentation can cost an extra line.
+    let end = header.range().end;
+    let minimum = 100usize.saturating_sub(indent + 4) / 3;
+    Some(flat && !value.descendants().any(|n| {
+        let span = n.range();
+        if span.start < end || span.len() <= minimum {
+            return false;
+        }
+        match n.kind() {
+            // The 2021 layout reserves a comma after a literal on its own line.
+            NodeKind::TokenTree => n.children().any(|child| matches!(child,
+                Element::Token(Kind::Literal(_), r) if indent + 8 + r.len() + usize::from(style == crate::StyleEdition::E2021) > 100)),
+            NodeKind::Statement => {
+                let tail = usize::from(n.text().ends_with(b";"));
+                flat_width(n, span.start, span.end - tail, None)
+                    .is_some_and(|(width, _)| (97..=100).contains(&(indent + width + tail)))
+                    && !matches!(n.children().next(), Some(Element::Node(expr)) if multiline_tuple(expr)
+                        || expr.kind() == NodeKind::Postfix && Shape::read(expr).is_some_and(|s| s.links > 1 && s.wraps(indent))
+                        || crate::macro_args::Shape::call(expr).is_some_and(|(_, s)| s.wraps_arguments))
             }
-            match n.kind() {
-                NodeKind::TokenTree => true,
-                NodeKind::Statement if n.range().len() > 100usize.saturating_sub(indent + 4) / 3 => {
-                    let tail = usize::from(n.text().ends_with(b";"));
-                    let span = n.range();
-                    // A chain that already breaks at the original indentation costs no extra line here.
-                    if operand.kind() == NodeKind::Let
-                        && let Some(Element::Node(expr)) = n.children().next()
-                        && (multiline_tuple(expr)
-                            || expr.kind() == NodeKind::Postfix
-                                && Shape::read(expr).is_some_and(|s| s.links > 1 && s.wraps(indent)))
-                    {
-                        return false;
-                    }
-                    flat_width(n, span.start, span.end - tail, None)
-                        .is_none_or(|(width, _)| indent + 4 + width + tail > 100)
-                }
-                _ => false,
-            }
-        }),
-    )
+            NodeKind::Expression if is_closure(n) => operand_width(n)
+                .is_some_and(|w| callback_overflows(value, span.start, indent + w + 1)),
+            _ => false,
+        }
+    }))
+}
+
+/// Count only the blocks and argument lists that enclose this callback.
+fn callback_overflows(mut parent: SyntaxNode<'_>, at: usize, mut used: usize) -> bool {
+    while used <= 100
+        && parent.range().start < at
+        && let Some(child) = child_at(parent, at)
+    {
+        if matches!(parent.kind(), NodeKind::Block | NodeKind::Aggregate)
+            || parent.kind() == NodeKind::Postfix && child.range().start > parent.range().start
+            || parent.kind() == NodeKind::Expression && parent.text().starts_with(b"match")
+        {
+            used += 4;
+        }
+        parent = child;
+    }
+    used > 100
 }
 
 /// The array limit includes the space and opening brace of its only record.
@@ -2757,7 +2767,13 @@ fn block_call_width(call: SyntaxNode<'_>, arg: SyntaxNode<'_>, tries: usize) -> 
 }
 
 /// Move an assignment value when its first line fits below the binding.
-pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize, suffix: usize) -> bool {
+pub(super) fn move_value(
+    mut value: SyntaxNode<'_>,
+    column: usize,
+    indent: usize,
+    suffix: usize,
+    style: crate::StyleEdition,
+) -> bool {
     let room = 100usize.saturating_sub(column + suffix);
     if value.range().len() <= room / 3 {
         return false;
@@ -2797,7 +2813,7 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
     let control = grouped.unwrap_or(value);
     let offset = usize::from(grouped.is_some());
     if control.kind() == NodeKind::Expression
-        && let Some(moved) = move_control(control, column + offset, indent + offset)
+        && let Some(moved) = move_control(control, column + offset, indent + offset, style)
     {
         return moved;
     }
@@ -3059,11 +3075,18 @@ fn flat_width(node: SyntaxNode<'_>, mark: usize, end: usize, last_dot: Option<us
 }
 
 // Child ranges are in source order. Skip subtrees that end before the token.
-fn token_owner(mut node: SyntaxNode<'_>, at: usize) -> SyntaxNode<'_> {
-    while let Some(Element::Node(child)) = node.children().find(|child| match child {
+fn child_at(node: SyntaxNode<'_>, at: usize) -> Option<SyntaxNode<'_>> {
+    match node.children().find(|child| match child {
         Element::Node(n) => n.range().end > at,
         Element::Token(_, r) => r.end > at,
     }) {
+        Some(Element::Node(n)) => Some(n),
+        _ => None,
+    }
+}
+
+fn token_owner(mut node: SyntaxNode<'_>, at: usize) -> SyntaxNode<'_> {
+    while let Some(child) = child_at(node, at) {
         node = child;
     }
     node
@@ -3394,7 +3417,7 @@ fn measure_flat(
                 {
                     4
                 }
-                Kind::Punct(b'&' | b'*') if previous == b"as" => 2,
+                Kind::Punct(b'&' | b'*') if matches!(previous, b"as" | b"mut" | b"const") => 2,
                 Kind::Punct(b'&' | b'*' | b'-') if !word && !closes_operand => 1,
                 Kind::Punct(b'=') if source[..range.start - start].ends_with(b"..") => 1,
                 Kind::Punct(b'=') => 3,

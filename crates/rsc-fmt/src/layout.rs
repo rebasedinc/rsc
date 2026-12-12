@@ -4441,7 +4441,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     || iterator
                     || first_overflows
                     || call.is_some_and(|head| column + head > 100)
-                    || chains::move_value(value, column, indent, usize::from(semicolon))
+                    || chains::move_value(value, column, indent, usize::from(semicolon), options.style_edition)
                 {
                     lines.line();
                     lines.depth += 1;
