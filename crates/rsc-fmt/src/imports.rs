@@ -2,7 +2,7 @@
 
 use alloc::{boxed::Box, vec::Vec};
 use core::{cmp::Ordering, iter::Peekable, ops::Range, str};
-use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode};
+use rsc_syntax::{Children, Doc, Element, Kind, NodeKind, SyntaxNode};
 
 use crate::StyleEdition;
 use crate::output::Output;
@@ -32,51 +32,106 @@ enum Tail<'s> {
 #[derive(Default)]
 struct Comments<'s> {
     before: &'s [u8],
+    prefix: &'s [u8],
+    post: &'s [u8],
     inline: &'s [u8],
-    after: &'s [u8],
+    after: [&'s [u8]; 2],
+    extra: &'s [u8],
 }
 
 impl<'s> Comments<'s> {
-    /// Each comma ends one name. Borrow consecutive standalone comments as one slice.
-    fn attach(node: SyntaxNode<'s>, group: &mut [Path<'s>]) -> ImportResult<()> {
+    /// Walk source order once. Sort a group only after its comments have owners.
+    fn attach(
+        node: SyntaxNode<'s>,
+        children: &mut Children<'s>,
+        parent: &mut Path<'s>,
+        style: StyleEdition,
+    ) -> ImportResult<()> {
         let base = node.range().start;
+        let Tail::Group(group) = &mut parent.tail else {
+            return Err(node.range());
+        };
         let mut count = 0;
+        let mut named = false;
         let mut newline = false;
         let mut run = None;
-        for child in node.children() {
+        while let Some(child) = children.next() {
             match child {
                 Element::Token(Kind::Whitespace, r) => {
                     newline = node.text()[r.start - base..r.end - base].contains(&b'\n');
                     continue;
                 }
-                Element::Token(Kind::LineComment(_), r) => {
-                    let last = count == group.len();
-                    let index = count
-                        .checked_sub(usize::from(!newline || last))
-                        .ok_or_else(|| node.range())?;
-                    let path = group.get_mut(index).ok_or_else(|| node.range())?;
-                    let notes = path.notes.get_or_insert_with(Box::default);
-                    if newline {
-                        let start = *run.get_or_insert(r.start);
-                        let rows = &node.text()[start - base..r.end - base];
-                        if last {
-                            notes.after = rows;
-                        } else {
-                            notes.before = rows;
-                        }
-                    } else {
-                        notes.inline = node.text()[r.start - base..r.end - base].trim_ascii_end();
-                    }
-                }
-                Element::Token(Kind::Punct(b','), _) => {
-                    count += 1;
+                Element::Token(Kind::Punct(b'{'), _) => {
+                    Self::attach(node, children, group.get_mut(count).ok_or_else(|| node.range())?, style)?;
+                    named = true;
                     run = None;
                 }
-                _ => {}
+                Element::Token(Kind::Punct(b'}'), _) => return parent.normalize(style, &node.range()),
+                Element::Token(Kind::Punct(b','), _) => {
+                    count += 1;
+                    named = false;
+                    run = None;
+                }
+                Element::Token(kind @ (Kind::LineComment(_) | Kind::BlockComment(_)), r) => {
+                    parent.commented = true;
+                    let last = count == group.len();
+                    let line = matches!(kind, Kind::LineComment(_));
+                    let previous = !named
+                        && count != 0
+                        && (last
+                            || line
+                                && !newline
+                                && run.is_none()
+                                && group[count - 1].notes.as_ref().is_none_or(|n| n.inline.is_empty()));
+                    let single = group.len() == 1;
+                    let path = group
+                        .get_mut(count - usize::from(previous))
+                        .ok_or_else(|| node.range())?;
+                    let notes = path.notes.get_or_insert_with(Box::default);
+                    if last && newline && !notes.extra.is_empty() && notes.after[1].is_empty() {
+                        run = None;
+                    }
+                    let start = *run.get_or_insert(r.start);
+                    let rows = node.text()[start - base..r.end - base].trim_ascii_end();
+                    if !named && !previous {
+                        // A standalone block between sorted names must not become the next name's prefix.
+                        let tail = &node.text()[r.end - base..];
+                        if !line && (single || !tail[..tail.len() - tail.trim_ascii_start().len()].contains(&b'\n')) {
+                            let split = rows.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+                            notes.before = rows[..split].trim_ascii_end();
+                            notes.prefix = rows[split..].trim_ascii_start();
+                        } else {
+                            notes.before = rows;
+                            notes.prefix = b"";
+                        }
+                    } else if !notes.inline.is_empty() || last && (newline || !notes.after[1].is_empty()) {
+                        // The comma can separate two independent runs. Neither run owns the other.
+                        notes.after[usize::from(last)] = rows;
+                    } else if line {
+                        notes.inline = node.text()[r.start - base..r.end - base].trim_ascii_end();
+                        run = None;
+                    } else if last {
+                        notes.extra = rows;
+                    } else {
+                        notes.post = rows;
+                    }
+                }
+                _ => {
+                    named = true;
+                    run = None;
+                }
             }
             newline = false;
         }
-        Ok(())
+        Err(node.range())
+    }
+
+    fn flat(&self) -> bool {
+        self.inline.is_empty()
+            && self.after.iter().all(|r| r.is_empty())
+            && self.before.is_empty()
+            && !self.post.contains(&b'\n')
+            && !self.extra.contains(&b'\n')
     }
 
     fn write(rows: &[u8], out: &mut Output<'_>, indent: usize) {
@@ -127,45 +182,61 @@ impl<'s> core::ops::Deref for Names<'s> {
 }
 
 impl<'s> Import<'s> {
-    /// The ordinary layout still owns nested groups and comments within a path.
+    /// Keep comments inside a compound name or an alias with the ordinary item layout.
     pub(super) fn comments(node: SyntaxNode<'_>) -> Option<bool> {
         if !node.text().contains(&b'/') {
             return Some(false);
         }
-        let mut group = false;
-        let mut names = 0;
-        let mut expects_name = false;
-        let mut newline = false;
+        enum Position {
+            Open,
+            Comma,
+            Separator,
+            Name,
+            AfterName,
+        }
+        let mut position = Position::Name;
+        let mut depth = 0;
         let mut commented = false;
-        let mut simple = true;
+        let base = node.range().start;
         for child in node.children() {
-            match child {
-                Element::Token(Kind::Whitespace, r) => {
-                    let base = node.range().start;
-                    newline = node.text()[r.start - base..r.end - base].contains(&b'\n');
+            position = match child {
+                Element::Token(Kind::Whitespace, _) => continue,
+                Element::Token(Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None), r)
+                    if depth != 0 && !matches!(position, Position::Separator) =>
+                {
+                    if node.text()[r.start - base..r.end - base].contains(&b'\n') {
+                        return None;
+                    }
+                    commented = true;
+                    if matches!(position, Position::Name) {
+                        position = Position::AfterName;
+                    }
                     continue;
                 }
-                Element::Token(Kind::LineComment(Doc::None), _) if group && expects_name && (newline || names > 0) => {
-                    commented = true
+                Element::Token(Kind::BlockComment(Doc::None), r)
+                    if !commented && depth == 0 && node.text()[r.end - base..].trim_ascii() == b";" =>
+                {
+                    return Some(true);
                 }
                 Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _) => return None,
-                Element::Token(Kind::Punct(b'{'), _) if !group => {
-                    group = true;
-                    expects_name = true;
+                Element::Token(Kind::Punct(b','), _) => Position::Comma,
+                Element::Token(Kind::Punct(b'}'), _) => {
+                    if matches!(position, Position::Open) && commented {
+                        return None;
+                    }
+                    depth -= 1;
+                    Position::Name
                 }
-                Element::Token(Kind::Punct(b'}'), _) => group = false,
-                Element::Token(Kind::Punct(b','), _) if group => expects_name = true,
-                Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, _) if group && expects_name => {
-                    names += 1;
-                    expects_name = false;
+                _ if matches!(position, Position::AfterName) => return None,
+                Element::Token(Kind::Punct(b'{'), _) => {
+                    depth += 1;
+                    Position::Open
                 }
-                _ if group => simple = false,
-                _ => {}
-            }
-            newline = false;
+                Element::Token(Kind::Punct(b':'), _) => Position::Separator,
+                _ => Position::Name,
+            };
         }
-        // A slash in a leading attribute does not restrict the path grammar.
-        (!commented || simple && names > 1).then_some(commented)
+        Some(commented)
     }
 
     pub(super) fn read(
@@ -186,9 +257,17 @@ impl<'s> Import<'s> {
                 _ => return Err(node.range()),
             }
         }
+        let trailing = commented
+            && node
+                .text()
+                .strip_suffix(b";")
+                .is_some_and(|s| s.trim_ascii_end().ends_with(b"*/"));
+        let mut notes = commented.then(|| children.clone());
         let mut tokens = children
             .filter_map(|child| match child {
-                Element::Token(Kind::Whitespace | Kind::LineComment(Doc::None), _) => None,
+                Element::Token(Kind::Whitespace | Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None), _) => {
+                    None
+                }
                 Element::Token(Kind::Ident | Kind::Keyword | Kind::RawIdent | Kind::Punct(_), span) => {
                     Some(str::from_utf8(&source[span.clone()]).map_err(|_| span))
                 }
@@ -196,7 +275,22 @@ impl<'s> Import<'s> {
                 Element::Node(n) => Some(Err(n.range())),
             })
             .peekable();
-        let path = Path::read(&mut tokens, style, 0, &node.range(), commented.then_some(node))?;
+        let mut path = Path::read(&mut tokens, style, 0, &node.range(), commented && !trailing)?;
+        if let Some(ref mut children) = notes {
+            if trailing {
+                let Some(Element::Token(_, r)) =
+                    children.find(|c| matches!(c, Element::Token(Kind::BlockComment(_), _)))
+                else {
+                    return Err(node.range());
+                };
+                path.notes.get_or_insert_with(Box::default).inline = &source[r];
+            } else {
+                children
+                    .find(|c| matches!(c, Element::Token(Kind::Punct(b'{'), _)))
+                    .ok_or_else(|| node.range())?;
+                Comments::attach(node, children, &mut path, style)?;
+            }
+        }
         if tokens.next().transpose()? != Some(";") || tokens.next().transpose()?.is_some() {
             return Err(node.range());
         }
@@ -220,6 +314,11 @@ impl<'s> Import<'s> {
 
     pub(super) fn write_path(&self, out: &mut Output<'_>, depth: usize) {
         self.path.write(out, depth);
+        out.push(b';');
+        if let Some(note) = &self.path.notes {
+            out.push(b' ');
+            out.extend_from_slice(note.inline);
+        }
     }
 }
 
@@ -229,7 +328,7 @@ impl<'s> Path<'s> {
         style: StyleEdition,
         depth: usize,
         range: &Range<usize>,
-        comments: Option<SyntaxNode<'s>>,
+        commented: bool,
     ) -> ImportResult<Self> {
         // The parser also bounds nested import lists. Keep the layout stack bounded independently.
         if depth > 64 {
@@ -238,7 +337,7 @@ impl<'s> Path<'s> {
         let absolute = separator(tokens, range)?;
         let mut path = Self {
             absolute,
-            commented: comments.is_some(),
+            commented: false,
             names: Names::Path(Vec::new()),
             tail: Tail::Binding(None),
             notes: None,
@@ -248,7 +347,7 @@ impl<'s> Path<'s> {
             if first == "{" {
                 let mut list = Vec::new();
                 while tokens.peek() != Some(&Ok("}")) {
-                    list.push(Self::read(tokens, style, depth + 1, range, None)?);
+                    list.push(Self::read(tokens, style, depth + 1, range, commented)?);
                     if tokens.next_if_eq(&Ok(",")).is_none() {
                         break;
                     }
@@ -256,28 +355,9 @@ impl<'s> Path<'s> {
                 if tokens.next().transpose()? != Some("}") {
                     return Err(range.clone());
                 }
-                if let Some(node) = comments {
-                    Comments::attach(node, &mut list)?;
-                }
-                list.sort_by(|a, b| a.order(b, style));
-                if list.len() == 1 && list[0].names.first() != Some(&"self") {
-                    let one = list.pop().expect("the group has one path");
-                    if one.absolute {
-                        if !path.names.is_empty() {
-                            return Err(range.clone());
-                        }
-                        path.absolute = true;
-                    }
-                    if path.names.is_empty() {
-                        path.names = one.names;
-                    } else {
-                        for &name in one.names.iter() {
-                            path.names.push(name);
-                        }
-                    }
-                    path.tail = one.tail;
-                } else {
-                    path.tail = Tail::Group(list);
+                path.tail = Tail::Group(list);
+                if !commented {
+                    path.normalize(style, range)?;
                 }
                 break;
             }
@@ -293,6 +373,32 @@ impl<'s> Path<'s> {
             }
         }
         Ok(path)
+    }
+
+    fn normalize(&mut self, style: StyleEdition, range: &Range<usize>) -> ImportResult<()> {
+        let Tail::Group(list) = &mut self.tail else {
+            return Err(range.clone());
+        };
+        list.sort_by(|a, b| a.order(b, style));
+        if !self.commented && list.len() == 1 && list[0].names.first() != Some(&"self") {
+            let one = list.pop().expect("the group has one path");
+            if one.absolute {
+                if !self.names.is_empty() {
+                    return Err(range.clone());
+                }
+                self.absolute = true;
+            }
+            if self.names.is_empty() {
+                self.names = one.names;
+            } else {
+                for &name in one.names.iter() {
+                    self.names.push(name);
+                }
+            }
+            self.tail = one.tail;
+            self.commented = one.commented;
+        }
+        Ok(())
     }
 
     fn sort_names(&self) -> impl Iterator<Item = &'s str> + '_ {
@@ -345,6 +451,11 @@ impl<'s> Path<'s> {
     }
 
     fn write(&self, out: &mut Output<'_>, depth: usize) {
+        let notes = self.notes.as_deref();
+        if let Some(prefix) = notes.map(|n| n.prefix).filter(|p| !p.is_empty()) {
+            out.extend_from_slice(prefix);
+            out.push(b' ');
+        }
         if self.absolute {
             out.extend_from_slice(b"::");
         }
@@ -366,7 +477,10 @@ impl<'s> Path<'s> {
             let separators = group.len().saturating_sub(1) * 2;
             // Both launch profiles use at most 98 columns for the flat declaration, including its final two delimiters.
             let flat_width = || column + separators + group.iter().map(Self::path_width).sum::<usize>() + 2;
-            if !commented && !nested && flat_width() <= 98 {
+            if !nested
+                && (!commented || group.iter().all(|p| p.notes.as_deref().is_none_or(Comments::flat)))
+                && flat_width() <= 98
+            {
                 for (i, p) in group.iter().enumerate() {
                     if i > 0 {
                         out.extend_from_slice(b", ");
@@ -404,7 +518,14 @@ impl<'s> Path<'s> {
                             out.push(b' ');
                             out.extend_from_slice(notes.inline);
                         }
-                        Comments::write(notes.after, out, indent);
+                        let mut column = indent;
+                        if !notes.inline.is_empty() && i + 1 == group.len() && notes.after.iter().any(|r| !r.is_empty())
+                        {
+                            column = out.iter().rev().take_while(|&&b| b != b'\n').count() - notes.inline.len();
+                        }
+                        for rows in notes.after {
+                            Comments::write(rows, out, column);
+                        }
                     }
                     used += width;
                     previous_packable = packable;
@@ -417,6 +538,14 @@ impl<'s> Path<'s> {
             out.extend_from_slice(b" as ");
             out.extend_from_slice(alias.as_bytes());
         }
+        if let Some(notes) = notes {
+            for text in [notes.post, notes.extra] {
+                if !text.is_empty() {
+                    out.push(b' ');
+                    out.extend_from_slice(text);
+                }
+            }
+        }
     }
 
     fn path_width(&self) -> usize {
@@ -427,6 +556,12 @@ impl<'s> Path<'s> {
             } else {
                 0
             }
+            + self.notes.as_deref().map_or(0, |n| {
+                [n.prefix, n.post, n.extra]
+                    .iter()
+                    .map(|s| s.len() + usize::from(!s.is_empty()))
+                    .sum::<usize>()
+            })
             + usize::from(self.absolute) * 2
     }
 }

@@ -24,7 +24,8 @@ It holds two enclosing statements and eight comma positions across open lists.
 When an inner list closes, the outer list keeps its comma positions.
 Each stack allocates a separate buffer only when the input exceeds its capacity.
 The formatter uses the source storage while the emitted bytes match. Import sorting and list wrapping can require temporary storage.
-An import group stores each single name directly. Only paths with several segments need a separate name buffer.
+An import path stores up to two segments directly. Only longer paths need a segment buffer.
+A path ends in a binding or a group. The formatter attaches comments before it sorts each group.
 Import groups reuse one sorting buffer per file. Lists that wrap after an edit share one other buffer.
 The renderer reuses the first argument measurement when the list and the renderer inspect the same chain.
 The formatter preserves a Rust script's frontmatter and formats the Rust code after the closing fence.
@@ -382,6 +383,22 @@ The test checks the exact bytes in both styles and verifies that a second pass c
 
 1. Run `cargo xtask test -p rsc-fmt --test contracts match_arm_comment_keeps_one_separator`.
 2. Recheck both rustfmt passes when the toolchain pin changes. Keep each exception only while its failure remains.
+
+### Closing brace inside an import comment
+
+Both styles of `nightly-2026-12-05` produce invalid Rust for this import.
+
+```rust
+use library::{a /*a*/, // note
+};
+```
+
+Rustfmt puts `};` after `// note`. The next pass reports an unclosed delimiter.
+The [native test](../../crates/rsc-fmt/tests/contracts.rs) keeps both comments and puts the closing brace on its own line.
+The comparison records the byte difference. This case has no exception.
+
+Both styles also drop the comment from `use library::item /* inline */;` at the end of a file.
+The native formatter keeps the comment after the semicolon.
 
 ## Stable output when the reference changes twice
 

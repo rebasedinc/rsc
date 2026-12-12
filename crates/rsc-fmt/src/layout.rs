@@ -5171,7 +5171,6 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     }
                     lines.write(b"use ");
                     import.write_path(&mut lines.bytes, lines.depth);
-                    lines.bytes.push(b';');
                     if let Some(comment) = comment {
                         lines.bytes.push(b' ');
                         lines.bytes.extend_from_slice(comment);

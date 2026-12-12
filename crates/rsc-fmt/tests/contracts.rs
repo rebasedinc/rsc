@@ -4462,3 +4462,26 @@ fn control_header_fits_independently_of_body_macros() {
 fn dereference_after_a_mutable_borrow() {
     check_default_styles!("chain-width/match-deref");
 }
+
+/// Sorting must preserve every comment in nested groups. Moving a name used to drop or duplicate its final comment.
+#[test]
+fn sorted_paths_own_their_comments() {
+    let source = b"use api::{z, a::{x // note\n}, /* one */\n/* two */};";
+    let expected = b"use api::{\n    a::{\n        x, // note\n    } /* one */,\n    /* two */\n    z,\n};\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A line comment must end before the closing brace. Both pinned styles put the brace inside the comment.
+#[test]
+fn an_import_comment_cannot_hide_the_closing_brace() {
+    for style in STYLES {
+        check(
+            b"use library::{a /*a*/, // note\n};",
+            b"use library::{\n    a /*a*/, // note\n};\n",
+            Edition::E2021,
+            style,
+        );
+    }
+}
