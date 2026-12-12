@@ -199,7 +199,17 @@ impl Group {
 /// A named parameter can put its attribute on a separate line if the type cannot fit.
 pub(super) fn parameter(node: SyntaxNode<'_>) -> Option<(u8, u8)> {
     let mut parts = node.children().filter_map(|c| match c {
-        Element::Node(n) if n.kind() != NodeKind::Attribute => flat(n, n.range().start),
+        Element::Node(n) if n.kind() == NodeKind::Pattern => flat(n, n.range().start),
+        Element::Node(n) if n.kind() == NodeKind::Type => {
+            // Generic arguments can wrap below the attribute.
+            let r = n.range();
+            let end = n
+                .text()
+                .iter()
+                .position(|&b| b == b'<')
+                .map_or(r.end, |i| r.start + i + 1);
+            flat_until(n, r.start, end)
+        }
         _ => None,
     });
     Some((parts.next()?, parts.next()?))
@@ -388,10 +398,7 @@ pub(super) fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Opti
         let text = &bytes[r.start - base..r.end - base];
         let next_word = chains::is_word(kind);
         if next_word {
-            if !text.is_ascii() || text.contains(&b'\n') {
-                return None;
-            }
-            width += text.len() + usize::from(word || matches!(previous, b">" | b")" | b"]"));
+            width += chains::token_width(text)? + usize::from(word || matches!(previous, b">" | b")" | b"]"));
         } else if kind == Kind::Punct(b'{') && node.kind() == NodeKind::Pattern {
             width += if tokens.peek().is_some_and(|(k, _)| *k == Kind::Punct(b'}')) {
                 2

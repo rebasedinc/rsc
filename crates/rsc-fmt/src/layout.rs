@@ -1971,18 +1971,10 @@ impl<'s> Lines<'s> {
         None
     }
 
-    fn attribute(&mut self, node: SyntaxNode<'_>) -> LayoutResult<()> {
-        let text = node.text();
-        if ![b"#[".as_slice(), b"#![", b"//", b"/*"]
-            .iter()
-            .any(|p| text.starts_with(p))
-        {
-            return Err(node.range());
-        }
+    fn attribute(&mut self, node: SyntaxNode<'_>) {
         if !crate::attributes::write_meta(node, self.column(), self.style, |text| self.write(text)) {
-            self.write(text);
+            self.write(node.text());
         }
-        Ok(())
     }
 
     fn space(&mut self) {
@@ -2249,12 +2241,13 @@ impl<'s> SourceScope<'s> {
         }
     }
 
-    fn check_macro(self, lines: &mut Lines<'_>, source: &[u8], edition: Edition) {
+    fn check_macro(self, lines: &mut Lines<'_>, source: &[u8], edition: Edition) -> bool {
         match macro_input::compare(self.node, source, &lines.bytes[self.output..], edition) {
-            macro_input::Edit::Keep => {}
+            macro_input::Edit::Keep => return false,
             macro_input::Edit::Spacing(bytes) => self.replace(lines, Some(&bytes)),
             macro_input::Edit::Original => self.replace(lines, None),
         }
+        true
     }
 
     fn replace(self, lines: &mut Lines<'_>, replacement: Option<&[u8]>) {
@@ -4861,7 +4854,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             lines.write(prefix.text());
                             lines.space();
                         } else {
-                            lines.attribute(prefix)?;
+                            lines.attribute(prefix);
                             lines.line();
                         }
                     }
@@ -5056,7 +5049,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if matches!(body, Some(Body::MatchArm | Body::ArmComments)) {
                     part.role = Role::Brace(Body::MatchArm);
                 }
-                if needs_body_comma(body, previous.as_ref()) {
+                if scope.is_none() && needs_body_comma(body, previous.as_ref()) {
                     lines.write(b",");
                 }
                 if matches!(body, Some(Body::InlineTail { .. } | Body::LetElse(_))) {
@@ -5387,7 +5380,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 .as_ref()
                 .is_some_and(|r| r.start <= finished.node.range().start && finished.end <= r.end)
             {
-                finished.check_macro(&mut lines, source, parts.edition);
+                // The macro can require an original line that exceeds the layout budget.
+                kept_macro |= finished.check_macro(&mut lines, source, parts.edition);
             }
         }
         if restored.is_none()
@@ -5743,7 +5737,7 @@ fn write_part(
         } => {
             let start = lines.start;
             if let Some(node) = node {
-                lines.attribute(node)?;
+                lines.attribute(node);
             } else {
                 lines.write(part.text);
             }

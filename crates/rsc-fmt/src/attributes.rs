@@ -210,13 +210,16 @@ pub(super) fn write_meta(
     mut write: impl FnMut(&[u8]),
 ) -> bool {
     let raw = node.text();
-    let prefix = if raw.starts_with(b"#[") {
-        2
-    } else if raw.starts_with(b"#![") {
-        3
-    } else {
+    let Some(tail) = raw.strip_prefix(b"#") else {
         return false;
     };
+    let (open, tail) = tail
+        .strip_prefix(b"!")
+        .map_or((b"#[".as_slice(), tail), |rest| (b"#![".as_slice(), rest));
+    let Some(body) = tail.trim_ascii_start().strip_prefix(b"[") else {
+        return false;
+    };
+    let prefix = raw.len() - body.len();
     if !raw.iter().any(|b| matches!(b, b'(' | b'=' | b' ' | b'\t' | b'\n')) {
         return false;
     }
@@ -225,7 +228,7 @@ pub(super) fn write_meta(
         _ => None,
     });
     let derive = path == Some(b"derive");
-    let mut width = prefix;
+    let mut width = open.len();
     let mut assigned = false;
     let mut overlong = false;
     if metadata(node, prefix, derive, |text, space, depth| {
@@ -253,9 +256,9 @@ pub(super) fn write_meta(
         return false;
     }
     let mut groups = Vec::new();
-    if !derive && (column + width > 100 || width - prefix > 70) {
+    if !derive && (column + width > 100 || width - open.len() > 70) {
         let mut current: Option<usize> = None;
-        let mut offset = prefix;
+        let mut offset = open.len();
         let mut after_comma = false;
         metadata(node, prefix, derive, |text, space, _| {
             if let Some(i) = current {
@@ -289,15 +292,15 @@ pub(super) fn write_meta(
             offset += text.len() + usize::from(space);
         })
         .expect("the metadata passed validation");
-        if groups.is_empty() && column + width > 100 {
+        if groups.is_empty() && column + width > 100 && path != Some(b"doc") {
             return false;
         }
     }
 
-    write(&raw[..prefix]);
+    write(open);
     let mut current: Option<usize> = None;
     let mut next = 0;
-    let mut col = column + prefix;
+    let mut col = column + open.len();
     let mut indent = 0;
     let mut newline = false;
     metadata(node, prefix, derive, |text, space, depth| {

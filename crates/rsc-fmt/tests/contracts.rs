@@ -4281,3 +4281,26 @@ fn multiline_arm_jump_uses_the_style_edition() {
         check(source, expected.as_bytes(), Edition::E2021, style);
     }
 }
+
+/// A generic parameter type can wrap after its opening bracket. Its attribute must stay beside the name.
+#[test]
+fn attribute_with_generic_parameter() {
+    let source = include_bytes!("fixtures/chain-width/generic-attr.rs");
+    let expected = include_bytes!("fixtures/chain-width/generic-attr-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A spaced attribute still applies to the item. Adding the final field comma changes the derive input.
+#[test]
+fn spaced_derive_keeps_the_original_field_tokens() {
+    for style in STYLES {
+        check(
+            b"# [ derive ( Copy , Clone ) ] struct A { x: i32 }fn end(){}",
+            b"#[derive(Copy, Clone)]\nstruct A {\n    x: i32\n}\nfn end() {}\n",
+            Edition::E2021,
+            style,
+        );
+    }
+}
