@@ -766,13 +766,18 @@ impl<'s> Parts<'s> {
                             None
                         }
                         NodeKind::Block if closure_block => {
-                                if let Some(width) = chains::single_tail_width(node, true) {
-                                    let (suffix, chained) = closing_punctuation(&self.source[range.end..], true, core::iter::empty());
-                                    body = Body::ClosureTail { width: width + suffix, suffix, chained };
-                                } else if let Some(width) = chains::match_width(node) {
-                                    // The punctuation after the last arm does not use space on the match line.
-                                    body = Body::ClosureTail { width: chains::line_width(width), suffix: 0, chained: false };
-                                }
+                            let rest = &self.source[range.end..];
+                            let tail = chains::single_tail_width(node, true).or_else(|| {
+                                let record = chains::block_tail(node)?;
+                                record_closure_width(record, rest).map(chains::line_width)
+                            });
+                            if let Some(width) = tail {
+                                let (suffix, chained) = closing_punctuation(rest, true, core::iter::empty());
+                                body = Body::ClosureTail { width: width + suffix, suffix, chained };
+                            } else if let Some(width) = chains::match_width(node) {
+                                // The punctuation after the last arm does not use space on the match line.
+                                body = Body::ClosureTail { width: chains::line_width(width), suffix: 0, chained: false };
+                            }
                             None
                         }
                         NodeKind::Block
@@ -3679,6 +3684,16 @@ impl List {
     }
 }
 
+// A method reserves its tries twice more when deciding whether to keep a block around a record.
+fn record_closure_width(body: SyntaxNode<'_>, suffix: &[u8]) -> Option<usize> {
+    let header = chains::record_start(body)?;
+    let tries = suffix
+        .trim_ascii_start()
+        .strip_prefix(b")")
+        .map_or(0, |s| s.trim_ascii_start().iter().take_while(|&&b| b == b'?').count());
+    Some(header + 2 * tries)
+}
+
 /// A single block argument can use the line. A nested call or several arguments share the call width.
 fn inline_room(lines: &Lines<'_>, lists: &Lists, suffix: u8) -> usize {
     let end = lines.bytes.len();
@@ -3960,10 +3975,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         if let (Some(chain), Some(node)) = (shape, chain) {
             // A call in a block has its own column even while the outer list stays open.
             // A horizontal argument list can still split at its commas and reset the receiver column.
-            let mut column = if lists.last().is_some_and(|list| {
-                matches!(list.layout, ListLayout::Horizontal { start, .. }
+            let mut column = if !chain.record_closure()
+                && lists.last().is_some_and(|list| {
+                    matches!(list.layout, ListLayout::Horizontal { start, .. }
                     if start >= lines.start || !lines.at_start() && !chain.receiver_call())
-            }) {
+                }) {
                 0
             } else {
                 lines.column()
@@ -4197,10 +4213,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         || lists.last().is_some_and(|list| {
                             let suffix = source[node.range().end..].trim_ascii_start();
                             if list.kind.call()
-                                && chains::flat_closure_body(body).is_some_and(|width| {
-                                    let end = closing_punctuation(suffix, true, lists.iter().rev()).0;
-                                    width + usize::from(end) > inline_room(&lines, &lists, end)
-                                })
+                                && chains::flat_closure_body(body)
+                                    .or_else(|| record_closure_width(body, suffix))
+                                    .is_some_and(|width| {
+                                        let end = closing_punctuation(suffix, true, lists.iter().rev()).0;
+                                        width + usize::from(end) > inline_room(&lines, &lists, end)
+                                    })
                             {
                                 return true;
                             }

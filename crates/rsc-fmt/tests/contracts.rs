@@ -4545,3 +4545,15 @@ fn closure_binding_uses_the_printed_body() {
 fn wrapper_counts_the_printed_method_once() {
     check_default_styles!("chain-width/cb-binding");
 }
+
+/// A closure can return a record directly. The old layout kept a block around both short and wide records.
+#[test]
+fn closure_records_lose_only_the_outer_braces() {
+    check_default_styles!("chain-width/closure-record");
+}
+
+/// Both passes must use the printed record header. Removing the closure braces used to split the chain on the next pass.
+#[test]
+fn measure_a_record_before_splitting_its_enclosing_chain() {
+    check_default_styles!("chain-width/nested-closure-record");
+}

@@ -27,6 +27,7 @@ pub(super) struct Shape<'s> {
 
 enum ClosureWidth {
     Value(u8),
+    Record { full: u8, tries: u8 },
     Method { full: u8, method: u8 },
     MatchHeader { full: u8, head: ClosureHead, tries: u8 },
 }
@@ -464,6 +465,14 @@ impl<'s> Shape<'s> {
             Some((prefix + usize::from(tail) + 1 + tries, receiver))
         });
         let match_head = closure_body.and_then(match_width);
+        let record_head = closure_body.filter(|_| links > 1 && end == span.end).and_then(|body| {
+            let record = if body.kind() == NodeKind::Block {
+                block_tail(body)?
+            } else {
+                body
+            };
+            Some((body.range().start, record_start(record)?))
+        });
         let macro_tail = closure_body
             .filter(|_| links > 1)
             .and_then(|body| Some((body.range().start, macro_tail_width(body)?)));
@@ -499,11 +508,13 @@ impl<'s> Shape<'s> {
             && let Some(first) = closure_list.as_ref().and_then(|args| args.first)
         {
             flat_width(node, dot, end, last_dot).map(|(width, receiver)| (width + usize::from(first), receiver))
+        } else if let Some((start, _)) = record_head {
+            flat_width(node, dot, start, last_dot).map(|(width, receiver)| (width + 1, receiver))
         } else if links > 1
             && end == span.end
             && let Some((brace, _)) = argument.and_then(record_header)
         {
-            flat_width(node, dot, brace, last_dot).map(|(width, receiver)| (width + 2, receiver))
+            measure_flat(node, dot, brace, last_dot, true).map(|(width, receiver)| (width + 2, receiver))
         } else if let Some(body) = closure_body.filter(|_| end == span.end) {
             flat_width(node, dot, body.range().start, last_dot).map(|(width, receiver)| (width + 1, receiver))
         } else {
@@ -547,6 +558,12 @@ impl<'s> Shape<'s> {
         });
         let flat_closure = if links > 1 && width <= 60 && end == span.end && macro_tail.is_none() {
             argument.filter(|&arg| is_closure(arg)).and_then(|arg| {
+                if let Some((_, head)) = record_head {
+                    return Some(ClosureWidth::Record {
+                        full: line_width(width + head - 1),
+                        tries: line_width(tries),
+                    });
+                }
                 if let Some(head) = match_head {
                     return Some(ClosureWidth::MatchHeader {
                         full: line_width(width + head - 1),
@@ -754,6 +771,11 @@ impl<'s> Shape<'s> {
                 Some(ClosureWidth::Value(full) | ClosureWidth::Method { full, .. }) => {
                     full > 60 && column + usize::from(full) <= 100
                 }
+                Some(ClosureWidth::Record { full, tries }) => {
+                    column != 0
+                        && usize::from(full) + usize::from(tries) > 60
+                        && column + usize::from(full) + 1 + 3 * usize::from(tries) <= 100
+                }
                 // An outer call can still put the arguments on separate lines during a provisional measurement.
                 Some(ClosureWidth::MatchHeader { full, .. }) => {
                     column != 0 && full > 60 && column + usize::from(full) < 100
@@ -768,6 +790,10 @@ impl<'s> Shape<'s> {
             Some(ClosureWidth::Value(width) | ClosureWidth::Method { full: width, .. }) => Some(usize::from(width)),
             _ => None,
         }
+    }
+
+    pub(super) fn record_closure(&self) -> bool {
+        matches!(self.flat_closure, Some(ClosureWidth::Record { .. }))
     }
 
     pub(super) fn argument_method(&self) -> Option<LastMethod> {
@@ -1534,6 +1560,11 @@ pub(super) fn single_tail_width(block: SyntaxNode<'_>, closure: bool) -> Option<
         && matches!(expression.kind(), NodeKind::Binary | NodeKind::Aggregate)
         && !expression.descendants().any(is_closure)
     {
+        if expression.kind() == NodeKind::Aggregate && expression.text().ends_with(b"}") {
+            return operand_width(expression)
+                .filter(|_| record_start(expression).is_none())
+                .map(line_width);
+        }
         return inline_block_width(block);
     }
     let mut operand = expression;
@@ -1661,13 +1692,15 @@ fn record_header(mut arg: SyntaxNode<'_>) -> Option<(usize, usize)> {
     }
     let mut closers = 0;
     while arg.kind() == NodeKind::Postfix {
-        arg = sole_argument(arg)?;
-        closers += 1;
+        let (call, tries) = before_tries(arg)?;
+        arg = sole_argument(call)?;
+        closers += 1 + tries * if method_call(call) { 3 } else { 1 };
     }
-    if is_closure(arg)
-        && let Some(Element::Node(body)) = arg.children().last()
-    {
-        arg = body;
+    if is_closure(arg) {
+        arg = closure_tail(arg)?;
+        if arg.kind() == NodeKind::Block {
+            arg = block_tail(arg)?;
+        }
     }
     Some((crate::layout::record_open(arg)? - 1, closers))
 }
@@ -2319,7 +2352,7 @@ pub(super) fn move_argument(
                 .is_some_and(|end| end > room && arg.text()[..end].is_ascii());
     }
     if let Some((brace, closers)) = record_header(arg)
-        && let Some((width, _)) = flat_width(arg, arg.range().start, brace, None)
+        && let Some((width, _)) = measure_flat(arg, arg.range().start, brace, None, true)
     {
         // A nested function inherits the caller's budget. A method can use the full line before it wraps.
         return if closers == 0 {
@@ -2859,17 +2892,16 @@ pub(super) fn move_value(
             return column + usize::from(head.match_width) > 102
                 && indent + usize::from(head.match_width) + suffix <= 100;
         }
-        if body.kind() == NodeKind::Aggregate
-            && body.text().ends_with(b"}")
-            && let Some(first) = record_start(body).or_else(|| operand_width(body))
-        {
-            return fits_below(width + first);
-        }
         let tail = if body.kind() == NodeKind::Block {
             block_tail(body)
         } else {
             Some(body)
         };
+        if let Some(record) = tail.filter(|n| n.kind() == NodeKind::Aggregate && n.text().ends_with(b"}"))
+            && let Some(first) = record_start(record).or_else(|| operand_width(record))
+        {
+            return fits_below(width + first);
+        }
         if body.kind() == NodeKind::Postfix
             && let Some(call) = operand_width(body)
             && fits_below(width + call)
@@ -2942,18 +2974,30 @@ pub(super) fn move_value(
                         || !Shape::read(call).is_some_and(|s| s.links > 1));
             }
             if let Some((brace, closers)) = record_header(arg)
-                && let Some((head, prefix)) = flat_width(call, arg.range().start, brace, None)
+                && let Some((head, prefix)) = measure_flat(call, arg.range().start, brace, None, true)
             {
                 // Moving the call can recover line width, but cannot increase the argument limit.
                 let header = head + 2 + closers;
                 let width = header + 1 + suffix + tries * if method_call(call) { 3 } else { 1 };
-                if header.saturating_sub(prefix) > 60 || column + width <= 100 || indent + width > 100 {
+                if header.saturating_sub(prefix) > 60 || column + width <= 100 {
                     return false;
                 }
-                // If even a braced closure breaks the chain, the method already has a separate line.
-                return !is_closure(arg)
-                    || !Shape::read(call).is_some_and(|s| s.links > 1)
-                    || closure_head(arg).is_some_and(|h| prefix + usize::from(h.width) + 1 + tries <= 60);
+                if is_closure(arg)
+                    && let Some(head) = closure_head(arg)
+                    && let Some(chain) = Shape::read(call).filter(|shape| shape.links > 1)
+                {
+                    let braced = prefix + usize::from(head.width) + 1;
+                    if braced + tries > 60 {
+                        return false;
+                    }
+                    let fits = column + prefix + suffix + tries <= 100;
+                    // A block can keep more than two links together even if the opening call must move.
+                    if indent + width > 100 {
+                        return (fits || chain.links > 2) && column + braced + 1 + suffix + 3 * tries > 100;
+                    }
+                    return header + tries <= 60 || fits;
+                }
+                return indent + width <= 100;
             }
         }
     }
