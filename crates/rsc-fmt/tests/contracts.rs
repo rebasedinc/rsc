@@ -1472,3 +1472,16 @@ fn assignments_fit_the_first_line_of_a_multiline_value() {
     }
     formatter_check::input(source);
 }
+
+/// One long name cannot split. An annotation that cannot fit must only preserve its own statement.
+#[test]
+fn binding_names_keep_their_statement_boundary() {
+    let source = include_bytes!("fixtures/assignment-calls/bindings.rs");
+    let expected = include_bytes!("fixtures/assignment-calls/bindings-default.rs");
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
+    }
+    formatter_check::input(source);
+}

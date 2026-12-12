@@ -2805,6 +2805,41 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         {
             scope = Some(SourceScope::start(node, &lines));
         }
+        // A binding can split after its modifiers. A single identifier has no internal break.
+        let mut binding_name = false;
+        if matches!(part.role, Role::Word)
+            && previous
+                .as_ref()
+                .is_some_and(|p| matches!(p.text, b"let" | b"mut" | b"ref"))
+            && let Some(after) = next.as_ref().filter(|p| matches!(p.text, b";" | b"=" | b":"))
+            && let used = lines.column() + 1 + part.text.len()
+            && (used >= 100 || after.text == b":")
+            && let Some(statement) = statements.current.as_mut()
+            && let prefix = lines.bytes[lines.start..].trim_ascii_start()
+            && matches!(prefix, b"let" | b"let mut" | b"let ref" | b"let ref mut")
+            && part.text.is_ascii()
+        {
+            if after.text == b":" {
+                // Reserve the colon, space and assignment operator before choosing a type layout.
+                if let Some(width) = statement.scope.node.children().find_map(|c| match c {
+                    Element::Node(ty)
+                        if ty.kind() == NodeKind::Type
+                            && ty.range().len() > 100usize.saturating_sub(used + 4) / 3
+                            && !ty.text().contains(&b'(') =>
+                    {
+                        type_width::flat(ty, ty.range().start)
+                    }
+                    _ => None,
+                }) {
+                    statement.retain |= used + 4 + usize::from(width) > 100;
+                }
+            } else {
+                if prefix != b"let" {
+                    lines.line();
+                }
+                binding_name = true;
+            }
+        }
         // Include the space before measuring a call that starts the condition.
         if matches!(part.role, Role::Word)
             && let Some(keyword) = previous
@@ -4179,7 +4214,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 && let Some(statement) = statements.current.as_mut()
             {
                 statement.retain = true;
-            } else if !final_bound && !field_header && !function_name {
+            } else if !final_bound && !field_header && !function_name && !binding_name {
                 return Err(part.range);
             }
         }
