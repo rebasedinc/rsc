@@ -18,55 +18,12 @@ pub(crate) fn file(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
     if source.len() >= u32::MAX as usize {
         return oversized(source, edition);
     }
-    let mut tree = SyntaxTree {
-        source,
-        edition,
-        leaves: Vec::new(),
-        nodes: Vec::new(),
-        errors: Vec::new(),
-    };
+    let mut p = Parser::new(source, edition);
     let mut damaged = Vec::new();
     for token in lex(source, edition) {
-        let start = u32::try_from(token.range.start).expect("source fits in a 32-bit offset");
-        push_syntax(
-            &mut tree.leaves,
-            Leaf {
-                start,
-                kind: token.kind,
-            },
-        );
-        let feature = match token.kind {
-            Kind::ForcedKeyword => Some("forced_keywords"),
-            Kind::Frontmatter => Some("frontmatter"),
-            _ => None,
-        };
-        if let Some(feature) = feature {
-            tree.errors.push(ParseDiagnostic {
-                range: token.range.clone(),
-                reason: E::RequiresFeature(feature),
-            });
-        }
-        if let Some(error) = token.error {
-            damaged.push(u32::try_from(tree.leaves.len() - 1).expect("each token occupies a byte"));
-            tree.errors.push(ParseDiagnostic {
-                range: token.range,
-                reason: E::Lexical(error),
-            });
-        }
+        p.push_token(token, &mut damaged);
     }
-    tree.leaves.shrink_to_fit();
-    let mut p = Parser {
-        tree,
-        edition,
-        scope: Scope::Module,
-        in_condition: false,
-        chain_allowed: edition >= Edition::E2024,
-        pos: 0,
-        end: 0,
-        depth: 0,
-        overflow: false,
-        halted: false,
-    };
+    p.tree.leaves.shrink_to_fit();
     p.skip_trivia();
     let root = Mark { token: 0, node: 0 };
     p.items(false);
@@ -225,6 +182,56 @@ struct Parser<'s> {
 }
 
 impl<'s> Parser<'s> {
+    fn new(source: &'s [u8], edition: Edition) -> Self {
+        Self {
+            tree: SyntaxTree {
+                source,
+                edition,
+                leaves: Vec::new(),
+                nodes: Vec::new(),
+                errors: Vec::new(),
+            },
+            edition,
+            scope: Scope::Module,
+            in_condition: false,
+            chain_allowed: edition >= Edition::E2024,
+            pos: 0,
+            end: 0,
+            depth: 0,
+            overflow: false,
+            halted: false,
+        }
+    }
+
+    fn push_token(&mut self, token: crate::Token, damaged: &mut Vec<u32>) {
+        let start = u32::try_from(token.range.start).expect("source fits in a 32-bit offset");
+        push_syntax(
+            &mut self.tree.leaves,
+            Leaf {
+                start,
+                kind: token.kind,
+            },
+        );
+        let feature = match token.kind {
+            Kind::ForcedKeyword => Some("forced_keywords"),
+            Kind::Frontmatter => Some("frontmatter"),
+            _ => None,
+        };
+        if let Some(feature) = feature {
+            self.tree.errors.push(ParseDiagnostic {
+                range: token.range.clone(),
+                reason: E::RequiresFeature(feature),
+            });
+        }
+        if let Some(error) = token.error {
+            damaged.push(u32::try_from(self.tree.leaves.len() - 1).expect("each token occupies a byte"));
+            self.tree.errors.push(ParseDiagnostic {
+                range: token.range,
+                reason: E::Lexical(error),
+            });
+        }
+    }
+
     fn len(&self) -> u32 {
         u32::try_from(self.tree.leaves.len()).expect("each leaf owns at least one byte")
     }

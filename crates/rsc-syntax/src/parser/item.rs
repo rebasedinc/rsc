@@ -7,30 +7,35 @@ impl Parser<'_> {
     pub(super) fn items(&mut self, in_body: bool) {
         self.inner_attrs();
         while !self.eof() && !(in_body && self.at(b"}")) {
-            let m = self.mark();
-            self.attrs();
-            if self.eof() || in_body && self.at(b"}") {
-                if m.token != self.pos {
-                    self.missing("item after attribute");
-                }
-                break;
+            let before = self.pos;
+            self.declaration(in_body);
+            if before == self.pos {
+                self.recover("item");
             }
-            if self.item_starts() || self.at(b"const") {
-                self.item(m);
-            } else if self.path_start() {
-                self.path(false);
-                if self.eat(b"!") {
-                    self.macro_item();
-                } else {
-                    self.missing("item");
-                }
-                self.finish(m, N::Item);
+        }
+    }
+
+    pub(super) fn declaration(&mut self, in_body: bool) {
+        let m = self.mark();
+        self.attrs();
+        if self.eof() || in_body && self.at(b"}") {
+            if m.token != self.pos {
+                self.missing("item after attribute");
+            }
+            return;
+        }
+        if self.item_starts() || self.at(b"const") {
+            self.item(m);
+        } else if self.path_start() {
+            self.path(false);
+            if self.eat(b"!") {
+                self.macro_item();
             } else {
-                self.recover("item");
+                self.missing("item");
             }
-            if self.pos == m.token {
-                self.recover("item");
-            }
+            self.finish(m, N::Item);
+        } else {
+            self.recover("item");
         }
     }
 
