@@ -285,18 +285,104 @@ fn links(node: SyntaxNode<'_>, receiver: usize) -> impl Iterator<Item = &[u8]> {
     })
 }
 
-pub(super) struct Assertion {
+/// The last method can take a closure whose body is a two-argument macro.
+/// Keep both arguments and the original comma. Only existing whitespace can become a line break.
+pub(super) struct Predicate<'s> {
+    suffix: usize,
+    pub(super) header: &'s [u8],
+    pub(super) first: &'s [u8],
+    pub(super) second: &'s [u8],
+    pub(super) layout: PredicateLayout,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PredicateLayout {
+    Inline,
+    Closure,
+    Arguments,
+}
+
+impl<'s> Predicate<'s> {
+    fn read(call: SyntaxNode<'s>) -> Option<Self> {
+        let mut parts = call
+            .children()
+            .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
+        let [
+            Some(Element::Token(Kind::Punct(b'('), _)),
+            Some(Element::Token(Kind::Punct(b'|'), _)),
+            Some(Element::Token(Kind::Ident, _)),
+            Some(Element::Token(Kind::Punct(b'|'), _)),
+            Some(Element::Token(Kind::Ident | Kind::RawIdent, name)),
+            Some(Element::Token(Kind::Punct(b'!'), _)),
+            Some(Element::Node(group)),
+            Some(Element::Token(Kind::Punct(b')'), _)),
+            None,
+        ] = core::array::from_fn(|_| parts.next())
+        else {
+            return None;
+        };
+        let start = call.range().start;
+        if is_stringify(&call.text()[name.start - start..name.end - start])
+            || !group.text().starts_with(b"(")
+            || group.range().end + 1 != call.range().end
+            || call.text()[..group.range().start - start].contains(&b'\n')
+        {
+            return None;
+        }
+        let text = group.text();
+        let mut tokens = group
+            .children()
+            .skip(1)
+            .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
+        let Some(Element::Token(Kind::Ident, first)) = tokens.next() else {
+            return None;
+        };
+        let Some(Element::Token(Kind::Punct(b','), comma)) = tokens.next() else {
+            return None;
+        };
+        let offset = group.range().start;
+        let tail = &text[comma.end - offset..text.len() - 1];
+        let second = tail.trim_ascii();
+        if first.end != comma.start
+            || second.is_empty()
+            || tail.len() == tail.trim_ascii_start().len()
+            || !second.is_ascii()
+            || second.contains(&b'\n')
+            || group
+                .tokens()
+                .any(|(kind, _)| matches!(kind, Kind::LineComment(_) | Kind::BlockComment(_)))
+        {
+            return None;
+        }
+        Some(Self {
+            suffix: call.text().len() - 1,
+            header: &call.text()[1..offset + 1 - start],
+            first: &text[first.start - offset..comma.end - offset],
+            second,
+            layout: PredicateLayout::Inline,
+        })
+    }
+}
+
+pub(super) struct Assertion<'s> {
+    predicate: Option<Predicate<'s>>,
     pub(super) separate: bool,
     receiver: usize,
     inline: usize,
     pub(super) indent: bool,
 }
 
-impl Assertion {
-    pub(super) fn read(node: SyntaxNode<'_>, style: crate::StyleEdition, room: usize) -> Option<Self> {
+impl<'s> Assertion<'s> {
+    pub(super) fn read(
+        node: SyntaxNode<'s>,
+        style: crate::StyleEdition,
+        column: usize,
+        indent: usize,
+        suffix: usize,
+    ) -> Option<Self> {
         let text = node.text();
         let value = text.strip_prefix(b"(")?.strip_suffix(b")")?.trim_ascii();
-        if !value.contains(&b'\n') {
+        if !text.contains(&b'\n') {
             return None;
         }
         let start = node.range().start;
@@ -305,6 +391,7 @@ impl Assertion {
         let mut dotted = false;
         let mut prior = None;
         let mut multiline = false;
+        let mut predicate = None;
         for child in node.children() {
             match &child {
                 Element::Token(Kind::Whitespace, _) => continue,
@@ -342,6 +429,14 @@ impl Assertion {
                 }
                 Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _) => return None,
                 Element::Token(_, r) if text[r.start - start..r.end - start].contains(&b'\n') => return None,
+                Element::Node(n)
+                    if dotted && n.text().starts_with(b"(|") && text[n.range().end - start..].trim_ascii() == b")" =>
+                {
+                    predicate = Predicate::read(*n);
+                    if predicate.is_none() && n.text().contains(&b'\n') {
+                        return None;
+                    }
+                }
                 Element::Node(n) if n.text().contains(&b'\n') => {
                     // Reindent only a receiver call. No line inside a token may move.
                     if dotted
@@ -361,7 +456,7 @@ impl Assertion {
                 _ => None,
             };
         }
-        if !dotted || angles != 0 {
+        if !dotted || angles != 0 || predicate.is_none() && !value.contains(&b'\n') {
             return None;
         }
         let mut parts = links(node, receiver);
@@ -372,22 +467,47 @@ impl Assertion {
         let root = head.split(|&b| b == b'\n').next()?.len();
         let mut width = head.len();
         let mut count = 0;
-        for link in parts {
-            if link.is_empty() || link.contains(&b'\n') {
+        let mut last = 0;
+        let mut parts = parts.peekable();
+        while let Some(link) = parts.next() {
+            if let Some(tail) = predicate.as_ref().filter(|_| parts.peek().is_none()) {
+                last =
+                    link.len().checked_sub(tail.suffix)? + tail.header.len() + tail.first.len() + tail.second.len() + 3;
+            } else if link.is_empty() || link.contains(&b'\n') {
                 return None;
+            } else {
+                last = link.len();
             }
             count += 1;
-            width += link.len();
+            width += last;
         }
-        let flat = !multiline && width <= room && (count == 1 || width <= 60);
+        let flat = !multiline && column + width + 2 + suffix <= 100 && (count == 1 || width <= 60);
         let tail = value.strip_suffix(b",").unwrap_or(value).trim_ascii_end();
-        let share = style == crate::StyleEdition::E2021
+        let mut share = style == crate::StyleEdition::E2021
             && root <= 60
             && tail.strip_suffix(b"?").unwrap_or(tail).ends_with(b")");
+        // A trailing comma counts on the closure line, outside the macro's argument budget.
+        let mut vertical = false;
+        if let Some(tail) = &mut predicate {
+            let comma = usize::from(tail.second.ends_with(b","));
+            let shared = indent + 4 + last + 1 + suffix;
+            let args = tail.first.len() + 1 + tail.second.len() - comma;
+            share |= shared - comma > 100 || args > 60;
+            let end = if share { shared } else { indent + 8 + last + 1 };
+            if !flat && (end > 100 || args > 60) {
+                vertical = end - comma > 100 || args > 60;
+                tail.layout = if vertical {
+                    PredicateLayout::Arguments
+                } else {
+                    PredicateLayout::Closure
+                };
+            }
+        }
         Some(Self {
+            predicate,
             separate: !flat && !share,
             receiver,
-            inline: if flat {
+            inline: if flat || vertical {
                 count
             } else {
                 usize::from(!share && root <= 4 && !head.ends_with(b"?"))
@@ -396,10 +516,14 @@ impl Assertion {
         })
     }
 
-    pub(super) fn rows<'s>(&self, node: SyntaxNode<'s>) -> impl Iterator<Item = (bool, &'s [u8])> {
-        links(node, self.receiver).enumerate().map(move |(index, link)| {
+    pub(super) fn rows(&self, node: SyntaxNode<'s>) -> impl Iterator<Item = (bool, &'s [u8], Option<&Predicate<'s>>)> {
+        let mut parts = links(node, self.receiver).enumerate().peekable();
+        core::iter::from_fn(move || {
+            let (index, link) = parts.next()?;
             let new_line = index > self.inline || link.starts_with(b"//");
-            (new_line, link)
+            let tail = self.predicate.as_ref().filter(|_| parts.peek().is_none());
+            let end = link.len() - tail.map_or(0, |p| p.suffix);
+            Some((new_line, &link[..end], tail))
         })
     }
 }

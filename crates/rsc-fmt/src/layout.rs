@@ -4951,43 +4951,76 @@ fn write_macro_group(
 ) -> LayoutResult<bool> {
     let text = node.text();
     let suffix = &source[node.range().end..];
-    let Some(shape) = macro_args::Shape::read(node) else {
-        if matches!(layout, macro_args::Layout::Assertion)
-            && let Some(chain) = macro_args::Assertion::read(
-                node,
-                style,
-                100usize.saturating_sub(lines.column() + 2 + usize::from(closing_width(suffix))),
-            )
-        {
-            lines.write(b"(");
-            if chain.separate {
-                lines.line();
-                lines.depth += 1;
-            }
-            for (new_line, link) in chain.rows(node) {
-                if new_line {
-                    lines.line();
-                    lines.depth += usize::from(chain.indent);
-                }
-                let mut rows = link.split(|&b| b == b'\n');
-                lines.write(rows.next().expect("chain link"));
-                if let Some(last) = rows.clone().next_back() {
-                    let indent = last.len() - last.trim_ascii_start().len();
-                    for row in rows {
-                        lines.line();
-                        let spaces = row.len() - row.trim_ascii_start().len();
-                        lines.write(&row[spaces.min(indent)..]);
-                    }
-                }
-                lines.depth -= usize::from(new_line && chain.indent);
-            }
-            if chain.separate {
-                lines.line();
-                lines.depth -= 1;
-            }
-            lines.write(b")");
-            return Ok(false);
+    let shape = macro_args::Shape::read(node);
+    if matches!(layout, macro_args::Layout::Assertion)
+        && (shape.is_none() || text.contains(&b'|') && text.contains(&b'!'))
+        && let Some(chain) = macro_args::Assertion::read(
+            node,
+            style,
+            lines.column(),
+            lines.depth * 4,
+            usize::from(closing_width(suffix)),
+        )
+    {
+        lines.write(b"(");
+        if chain.separate {
+            lines.line();
+            lines.depth += 1;
         }
+        for (new_line, link, predicate) in chain.rows(node) {
+            if new_line {
+                lines.line();
+                lines.depth += usize::from(chain.indent);
+            }
+            let mut rows = link.split(|&b| b == b'\n');
+            lines.write(rows.next().expect("chain link"));
+            if let Some(last) = rows.clone().next_back() {
+                let indent = last.len() - last.trim_ascii_start().len();
+                for row in rows {
+                    lines.line();
+                    let spaces = row.len() - row.trim_ascii_start().len();
+                    lines.write(&row[spaces.min(indent)..]);
+                }
+            }
+            if let Some(tail) = predicate {
+                use macro_args::PredicateLayout;
+                if tail.layout == PredicateLayout::Closure {
+                    lines.depth += 1;
+                    lines.line();
+                }
+                lines.write(tail.header);
+                if tail.layout == PredicateLayout::Arguments {
+                    lines.depth += 1;
+                    lines.line();
+                }
+                lines.write(tail.first);
+                if tail.layout == PredicateLayout::Arguments {
+                    lines.line();
+                } else {
+                    lines.space();
+                }
+                lines.write(tail.second);
+                if tail.layout == PredicateLayout::Arguments {
+                    lines.depth -= 1;
+                    lines.line();
+                }
+                lines.write(b")");
+                if tail.layout == PredicateLayout::Closure {
+                    lines.depth -= 1;
+                    lines.line();
+                }
+                lines.write(b")");
+            }
+            lines.depth -= usize::from(new_line && chain.indent);
+        }
+        if chain.separate {
+            lines.line();
+            lines.depth -= 1;
+        }
+        lines.write(b")");
+        return Ok(false);
+    }
+    let Some(shape) = shape else {
         if matches!(layout, macro_args::Layout::Separate)
             && lists.last().is_some_and(|list| {
                 list.vertical() || matches!(list.kind, ListKind::SingleArgument { .. } | ListKind::Array { .. })

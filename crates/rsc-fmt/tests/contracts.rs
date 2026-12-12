@@ -1846,3 +1846,22 @@ widget.update(cx, |view, cx| {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// An assertion reserves its closing punctuation. A nested predicate can fit only after the chain moves.
+#[test]
+fn assertion_measures_the_final_predicate() {
+    let source = include_bytes!("fixtures/macro-wrap/predicate.rs");
+    for (style, expected) in [
+        (
+            StyleEdition::E2021,
+            include_bytes!("fixtures/macro-wrap/predicate-2021.rs").as_slice(),
+        ),
+        (
+            StyleEdition::E2024,
+            include_bytes!("fixtures/macro-wrap/predicate-2024.rs").as_slice(),
+        ),
+    ] {
+        check(source, expected, Edition::E2021, style);
+    }
+    formatter_check::input(source);
+}
