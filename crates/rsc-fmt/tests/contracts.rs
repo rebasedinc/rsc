@@ -18,6 +18,20 @@ fn check(source: &[u8], expected: &[u8], edition: Edition, style_edition: StyleE
     assert!(matches!(format(&second_tree, options), Ok(Cow::Borrowed(b)) if b == expected));
 }
 
+// These Rust 2021 inputs share one expected output across both style editions.
+macro_rules! check_default_styles {
+    ($path:literal) => {
+        for style in STYLES {
+            check(
+                include_bytes!(concat!("fixtures/", $path, ".rs")),
+                include_bytes!(concat!("fixtures/", $path, "-default.rs")),
+                Edition::E2021,
+                style,
+            );
+        }
+    };
+}
+
 /// Removing a delimiter selects another macro arm. Splitting joint punctuation changes a procedural macro's input.
 #[test]
 fn preserve_macro_input_and_format_its_caller() {
@@ -297,33 +311,21 @@ fn comments_stay_with_their_code() {
 /// A long comment can leave too little space for alignment.
 #[test]
 fn field_and_argument_comments_share_a_column() {
-    let source = include_bytes!("fixtures/chain-width/field-comments.rs");
-    let expected = include_bytes!("fixtures/chain-width/field-comments-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/field-comments");
 }
 
 /// A field comment beyond the line limit establishes the column for the following short comments.
 /// Freezing the first column for the entire run leaves later fields misaligned.
 #[test]
 fn long_field_comments_set_the_next_column() {
-    let source = include_bytes!("fixtures/chain-width/field-budget.rs");
-    let expected = include_bytes!("fixtures/chain-width/field-budget-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/field-budget");
 }
 
 /// A comment beside a binding operator keeps the original statement. Moving the value can detach its comment.
 /// The next statement still uses normal spacing.
 #[test]
 fn binding_comments_preserve_only_their_statement() {
-    let source = include_bytes!("fixtures/chain-width/let-contract.rs");
-    let expected = include_bytes!("fixtures/chain-width/let-contract-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/let-contract");
 }
 
 /// The operator comment protects its operands. An initializer comment must not move the next statement.
@@ -432,11 +434,7 @@ fn nested_calls_and_method_chains() {
 /// Waiting for the first dot leaves the comment beside the receiver and can join later methods.
 #[test]
 fn chain_comments_start_the_continuation() {
-    let source = include_bytes!("fixtures/chain-width/comments.rs");
-    let expected = include_bytes!("fixtures/chain-width/comments-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/comments");
 }
 
 /// A final method can share its receiver's line while its argument wraps.
@@ -456,88 +454,56 @@ fn nested_method_arguments_keep_their_breaks() {
 /// Checking only one argument misses deeper receiver breaks. Counting a try incorrectly can move a binding without saving a line.
 #[test]
 fn nested_methods_respect_continuation_lines() {
-    let source = include_bytes!("fixtures/chain-width/nested-methods.rs");
-    let expected = include_bytes!("fixtures/chain-width/nested-methods-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/nested-methods");
 }
 
 /// The chain, list and binding must count preserved macro groups and closure bodies.
 /// Dropping a group or reading borrowed closure pipes as an operator can hide a required break.
 #[test]
 fn chain_width_includes_macros_and_closures() {
-    let source = include_bytes!("fixtures/chain-width/macro-arguments.rs");
-    let expected = include_bytes!("fixtures/chain-width/macro-arguments-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/macro-arguments");
 }
 
 /// A packed argument list ends the first line at its opening parenthesis.
 /// Ignoring the intermediate calls can overflow the line or miss a break before the entire argument.
 #[test]
 fn nested_methods_fit_the_first_line_of_a_packed_list() {
-    let source = include_bytes!("fixtures/chain-width/packed-lists.rs");
-    let expected = include_bytes!("fixtures/chain-width/packed-lists-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/packed-lists");
 }
 
 /// A binding can change where a chain splits before a packed list.
 /// Checking only the first break misses lines that the initializer saves inside a nested call.
 #[test]
 fn assignment_fits_nested_method_headers() {
-    let source = include_bytes!("fixtures/chain-width/assigned-lists.rs");
-    let expected = include_bytes!("fixtures/chain-width/assigned-lists-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/assigned-lists");
 }
 
 /// A wide receiver and its final method must fit the argument line with its comma.
 /// Measuring only through the opening parenthesis can break a short literal away from its method.
 #[test]
 fn nested_receiver_reserves_the_last_method() {
-    let source = include_bytes!("fixtures/chain-width/receiver-calls.rs");
-    let expected = include_bytes!("fixtures/chain-width/receiver-calls-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/receiver-calls");
 }
 
 /// A method with type arguments can fit below a binding.
 /// Applying the argument limit to the whole method splits a short argument list.
 #[test]
 fn binding_fits_a_generic_method_call() {
-    let source = include_bytes!("fixtures/chain-width/generic-assignment.rs");
-    let expected = include_bytes!("fixtures/chain-width/generic-assignment-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/generic-assignment");
 }
 
 /// An async or unsafe argument can fit between its braces.
 /// Omitting the block width can keep a chain of more than 60 columns on one line.
 #[test]
 fn chain_width_includes_inline_block_arguments() {
-    let source = include_bytes!("fixtures/chain-width/block-arguments.rs");
-    let expected = include_bytes!("fixtures/chain-width/block-arguments-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/block-arguments");
 }
 
 /// A braced macro can end a statement without a semicolon.
 /// Tracking only the enclosing method joins the next statement to the macro.
 #[test]
 fn braced_macro_ends_its_statement_inside_a_method() {
-    let source = include_bytes!("fixtures/chain-width/macro-statement.rs");
-    let expected = include_bytes!("fixtures/chain-width/macro-statement-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/macro-statement");
 }
 
 /// A block inside a call starts new lines for its statements.
@@ -613,11 +579,7 @@ let messages_count=remaining.map_or(messages_count,|remaining|messages_count.min
 /// A loop can move its condition below the keyword. An if statement with an indivisible long name keeps its source.
 #[test]
 fn control_headers_fit_calls_and_empty_blocks() {
-    let source = include_bytes!("fixtures/chain-width/conditions.rs");
-    let expected = include_bytes!("fixtures/chain-width/conditions-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/conditions");
 }
 
 /// The first line of a multiline argument must fit before the renderer writes the body.
@@ -687,22 +649,14 @@ DependencyType::Development=>toml.add_dev_dependency(&requirement,source.as_ref(
 /// Counting the old comma splits a 100-column line. Ignoring the array break adds an unnecessary block.
 #[test]
 fn match_arm_uses_the_width_inside_the_block() {
-    let source = include_bytes!("fixtures/chain-width/arm-margin.rs");
-    let expected = include_bytes!("fixtures/chain-width/arm-margin-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/arm-margin");
 }
 
 /// A short receiver can keep its method at the start of a line.
 /// Ignoring its column breaks the argument after `return` or a match arrow.
 #[test]
 fn short_receiver_uses_its_printed_column() {
-    let source = include_bytes!("fixtures/chain-width/receiver-positions.rs");
-    let expected = include_bytes!("fixtures/chain-width/receiver-positions-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/receiver-positions");
 }
 
 /// A lone jump can lose its arm block. A leading comment keeps the block and its style-specific terminator.
@@ -728,11 +682,7 @@ fn arm_jumps_follow_the_printed_braces() {
 /// Printing the space after the arrow too early leaves trailing whitespace or hides the arm value.
 #[test]
 fn leading_arm_comments_keep_the_body_and_style() {
-    let source = include_bytes!("fixtures/chain-width/arm-leading.rs");
-    let expected = include_bytes!("fixtures/chain-width/arm-leading-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/arm-leading");
     let arrow = include_bytes!("fixtures/chain-width/arm-arrow.rs");
     check(
         arrow,
@@ -752,11 +702,7 @@ fn leading_arm_comments_keep_the_body_and_style() {
 /// Checking only the source braces leaves a comma after a new block that the next pass removes.
 #[test]
 fn match_arm_comments_follow_the_printed_block() {
-    let source = include_bytes!("fixtures/chain-width/arm-comments.rs");
-    let expected = include_bytes!("fixtures/chain-width/arm-comments-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/arm-comments");
 }
 
 /// A standalone comment can contain another arm. Attaching it to the preceding brace changes what it appears to describe.
@@ -1071,33 +1017,21 @@ fn let_conditions_and_range_endpoints_keep_their_scope() {
 /// Joining the opening angle bracket to a keyword also changes the width of its line.
 #[test]
 fn qualified_paths_and_field_types_keep_their_spaces() {
-    let source = include_bytes!("fixtures/type-width/qualified.rs");
-    let expected = include_bytes!("fixtures/type-width/qualified-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("type-width/qualified");
 }
 
 /// A long name must stay beside the control keyword. A method or closing parenthesis can move down.
 /// When even the name cannot fit, keep the original statement and format the next one.
 #[test]
 fn control_headers_retain_only_the_unbreakable_statement() {
-    let source = include_bytes!("fixtures/control-layout/long-names.rs");
-    let expected = include_bytes!("fixtures/control-layout/long-names-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("control-layout/long-names");
 }
 
 /// A binding can move a control expression when its header fits below the equals sign.
 /// Counting the body splits the condition instead. A chain that still wraps keeps its original start.
 #[test]
 fn binding_fits_the_control_header() {
-    let source = include_bytes!("fixtures/control-layout/binding.rs");
-    let expected = include_bytes!("fixtures/control-layout/binding-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("control-layout/binding");
 }
 
 /// A long value can move after its binding. An argument list and a multiline control header keep their own breaks.
@@ -1326,11 +1260,7 @@ fn signatures_keep_tuple_fields_and_impl_indentation() {
 /// Stopping at the parenthesis leaves borrowed and nested records on an overlong line.
 #[test]
 fn calls_fit_record_headers() {
-    let source = include_bytes!("fixtures/chain-width/record-arguments.rs");
-    let expected = include_bytes!("fixtures/chain-width/record-arguments-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/record-arguments");
 }
 
 /// A method aligns with a receiver that breaks inside parentheses.
@@ -4229,31 +4159,19 @@ use std::{env, path::PathBuf, process::Command};
 /// An outer call must measure a borrowed chain before it wraps. Rewriting a commented closure can move its safety comment.
 #[test]
 fn borrowed_chains_and_commented_closures() {
-    let source = include_bytes!("fixtures/chain-width/borrowed-chains.rs");
-    let expected = include_bytes!("fixtures/chain-width/borrowed-chains-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/borrowed-chains");
 }
 
 /// A multiline literal needs a separate macro argument line. Moving its internal spaces can change the string value.
 #[test]
 fn multiline_macro_strings() {
-    let source = include_bytes!("fixtures/chain-width/multiline-strings.rs");
-    let expected = include_bytes!("fixtures/chain-width/multiline-strings-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/multiline-strings");
 }
 
 /// A field type can fit below its name. An indivisible name that exceeds this line must preserve only its declaration.
 #[test]
 fn field_types_keep_their_own_budget() {
-    let source = include_bytes!("fixtures/chain-width/field-types.rs");
-    let expected = include_bytes!("fixtures/chain-width/field-types-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/field-types");
 }
 
 /// A multiline jump can stay the value of a match arm. A semicolon changes the style 2021 output.
@@ -4285,11 +4203,7 @@ fn multiline_arm_jump_uses_the_style_edition() {
 /// A generic parameter type can wrap after its opening bracket. Its attribute must stay beside the name.
 #[test]
 fn attribute_with_generic_parameter() {
-    let source = include_bytes!("fixtures/chain-width/generic-attr.rs");
-    let expected = include_bytes!("fixtures/chain-width/generic-attr-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/generic-attr");
 }
 
 /// A spaced attribute still applies to the item. Adding the final field comma changes the derive input.
@@ -4308,179 +4222,107 @@ fn spaced_derive_keeps_the_original_field_tokens() {
 /// Bounds on either side of the equals sign wrap independently. An inline comment must not force both lists to split.
 #[test]
 fn bound_comments_keep_their_own_indent() {
-    let source = include_bytes!("fixtures/chain-width/aliases.rs");
-    let expected = include_bytes!("fixtures/chain-width/aliases-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/aliases");
 }
 
 /// Empty parameters and predicates can disappear. A leftover separator would make the path invalid.
 #[test]
 fn only_empty_lists_disappear() {
-    let source = include_bytes!("fixtures/chain-width/empty.rs");
-    let expected = include_bytes!("fixtures/chain-width/empty-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/empty");
 }
 
 /// Moving an opaque macro can keep its tokens intact. An indivisible tail string must not prevent layout of the function.
 #[test]
 fn opaque_assignments_and_long_tail_strings() {
-    let source = include_bytes!("fixtures/chain-width/opaque-assign.rs");
-    let expected = include_bytes!("fixtures/chain-width/opaque-assign-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/opaque-assign");
 }
 
 /// A qualified call can exhaust the line before its arguments. Preserve the affected statement and format its siblings.
 #[test]
 fn qualified_calls_measure_the_full_path() {
-    let source = include_bytes!("fixtures/chain-width/path-calls.rs");
-    let expected = include_bytes!("fixtures/chain-width/path-calls-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/path-calls");
 }
 
 /// An attributed field pattern needs one extra level only when it binds a separate pattern.
 #[test]
 fn patterns_align_attributed_fields() {
-    let source = include_bytes!("fixtures/chain-width/attrpat.rs");
-    let expected = include_bytes!("fixtures/chain-width/attrpat-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/attrpat");
 }
 
 /// A tuple with a multiline closure needs its own argument line. A short closure must still fit beside its caller.
 #[test]
 fn tuple_argument_with_closure() {
-    let source = include_bytes!("fixtures/chain-width/recclose.rs");
-    let expected = include_bytes!("fixtures/chain-width/recclose-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/recclose");
 }
 
 /// The outer type must allow space for each bound after a callable. Moving only its parameters can exceed the width.
 #[test]
 fn boxed_callable_counts_all_bounds() {
-    let source = include_bytes!("fixtures/chain-width/dynfn.rs");
-    let expected = include_bytes!("fixtures/chain-width/dynfn-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/dynfn");
 }
 
 /// A binding must fit its first line. The formatter left long match subjects and closure headers beside the equals sign.
 #[test]
 fn bindings_move_the_first_line_as_a_unit() {
-    let source = include_bytes!("fixtures/chain-width/letwrap.rs");
-    let expected = include_bytes!("fixtures/chain-width/letwrap-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/letwrap");
 }
 
 /// An index can wrap after the receiver. The formatter lost the chain when it found a closing bracket.
 #[test]
 fn indexed_chain_uses_receiver_width() {
-    let source = include_bytes!("fixtures/chain-width/indexed.rs");
-    let expected = include_bytes!("fixtures/chain-width/indexed-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/indexed");
 }
 
 /// Record patterns count toward the parameter list width. Their braces could hide all subsequent parameters.
 #[test]
 fn destructured_parameter_keeps_its_list_vertical() {
-    let source = include_bytes!("fixtures/chain-width/params2.rs");
-    let expected = include_bytes!("fixtures/chain-width/params2-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/params2");
 }
 
 /// An alternative with multiline fields needs a separate line. Its flat width can hide the required break.
 #[test]
 fn wide_match_alternatives_start_a_line() {
-    let source = include_bytes!("fixtures/chain-width/alternative.rs");
-    let expected = include_bytes!("fixtures/chain-width/alternative-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/alternative");
 }
 
 /// Long predicates must split before a call or match. The old width check stopped at the first unknown block.
 #[test]
 fn split_boolean_operands_as_a_group() {
-    let source = include_bytes!("fixtures/chain-width/logic.rs");
-    let expected = include_bytes!("fixtures/chain-width/logic-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/logic");
 }
 
 /// A long discriminant can follow the equals sign on a new line. Its value could overflow a tuple variant.
 #[test]
 fn enum_discriminant_fits_after_tuple() {
-    let source = include_bytes!("fixtures/chain-width/disc.rs");
-    let expected = include_bytes!("fixtures/chain-width/disc-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/disc");
 }
 
 /// A split closure signature needs a separate return arrow. A long final parameter could push the arrow past the line limit.
 #[test]
 fn closure_return_after_vertical_parameters() {
-    let source = include_bytes!("fixtures/chain-width/closer.rs");
-    let expected = include_bytes!("fixtures/chain-width/closer-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/closer");
 }
 
 /// A short block comment belongs beside the binding. A source newline could split the pattern after the comment.
 #[test]
 fn comments_between_binding_tokens() {
-    let source = include_bytes!("fixtures/chain-width/patternnote.rs");
-    let expected = include_bytes!("fixtures/chain-width/patternnote-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/patternnote");
 }
 
 /// The macro name needs a space on both sides. Empty definitions can contain comments that must survive formatting.
 #[test]
 fn empty_macro_definition_keeps_comments() {
-    let source = include_bytes!("fixtures/chain-width/emptyrule.rs");
-    let expected = include_bytes!("fixtures/chain-width/emptyrule-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/emptyrule");
 }
 
 /// The argument limit applies inside a macro definition. Copying a long call left its arguments on one line.
 #[test]
 fn macros_in_rules_use_the_argument_limit() {
-    let source = include_bytes!("fixtures/chain-width/maccall.rs");
-    let expected = include_bytes!("fixtures/chain-width/maccall-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/maccall");
 }
 
 /// A line comment before the format string needs its own line. Copying the group left it beside the delimiter.
 #[test]
 fn first_macro_comment_has_a_separate_line() {
-    let source = include_bytes!("fixtures/chain-width/leadnote.rs");
-    let expected = include_bytes!("fixtures/chain-width/leadnote-default.rs");
-    for style in STYLES {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_default_styles!("chain-width/leadnote");
 }

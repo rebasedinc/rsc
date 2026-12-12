@@ -1939,6 +1939,14 @@ impl<'s> Lines<'s> {
         }
     }
 
+    fn extendable(&self) -> bool {
+        let tail = self.bytes[self.start..].trim_ascii_start();
+        tail.ends_with(b"\"#")
+            || tail
+                .iter()
+                .all(|b| matches!(b, b'(' | b')' | b']' | b'}' | b'?' | b'>'))
+    }
+
     fn at_start(&self) -> bool {
         self.start == self.bytes.len()
     }
@@ -3832,14 +3840,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
                 let row = &lines.bytes[lines.start..];
                 let tail = row.trim_ascii_start();
-                let extend = tail.ends_with(b"\"#")
-                    || tail
-                        .iter()
-                        .all(|b| matches!(b, b'(' | b')' | b']' | b'}' | b'?' | b'>'));
                 if row.len() + 2 > 100 && !matches!(part.role, Role::Brace(Body::Impl))
                     || start != lines.start
                         && (matches!(part.role, Role::Brace(Body::Impl))
-                            || !extend
+                            || !lines.extendable()
                             || !matches!(part.role, Role::Brace(Body::Match)) && row.len() - tail.len() > column)
                 {
                     lines.line();
