@@ -2737,24 +2737,7 @@ pub(super) fn block_argument(mut value: SyntaxNode<'_>) -> bool {
     if chains::is_if(value) && short_if_width(value).is_none() {
         return true;
     }
-    if value.kind() == NodeKind::Prefix {
-        if record_open(value).is_some() {
-            return true;
-        }
-        let Some(Element::Node(operand)) = value.children().last() else {
-            return false;
-        };
-        if operand.kind() != NodeKind::Postfix
-            && (operand.kind() != NodeKind::Aggregate
-                || !operand.text().contains(&b'{')
-                || operand
-                    .descendants()
-                    .any(|n| matches!(n.kind(), NodeKind::Binary | NodeKind::Block | NodeKind::Expression)))
-        {
-            return false;
-        }
-        value = operand;
-    }
+    value = chains::chain_operand(value);
     // A call that contains a multiline tuple needs its own line in the enclosing list.
     if value.kind() == NodeKind::Postfix
         && value.children().any(|c| {

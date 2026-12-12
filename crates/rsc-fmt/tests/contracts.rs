@@ -4400,3 +4400,29 @@ fn let_chains_distinguish_negated_names_from_fields() {
         check(source, expected, Edition::E2024, style);
     }
 }
+
+/// Borrowed arrays can hold multiline records. A cast hid the record and kept the arguments together.
+#[test]
+fn array_of_records_keeps_arguments_vertical() {
+    check_default_styles!("chain-width/wrapped-record");
+}
+
+/// A tuple with attributed entries needs a separate argument line. The parent assumed the tuple would fit.
+#[test]
+fn tuple_attributes_move_outer_arguments() {
+    check_default_styles!("chain-width/tuple-args");
+}
+
+/// Removing closure braces must leave a stable chain. The first pass counted only the opening brace.
+#[test]
+fn compact_tuple_closure_counts_its_body() {
+    let source = b"fn f(){app.setup().add_systems(first,(one.run_if(|state|{state.ok}),other_component_name));}";
+    let expected = b"fn f() {
+    app.setup()
+        .add_systems(first, (one.run_if(|state| state.ok), other_component_name));
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

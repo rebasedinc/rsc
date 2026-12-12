@@ -507,7 +507,17 @@ impl<'s> Shape<'s> {
         } else if let Some(body) = closure_body.filter(|_| end == span.end) {
             flat_width(node, dot, body.range().start, last_dot).map(|(width, receiver)| (width + 1, receiver))
         } else {
-            flat_width(node, dot, end, last_dot).or_else(|| {
+            // A closure inside a tuple can lose its braces before the chain chooses a line.
+            let nested_closure = argument.is_none()
+                && closure_list.is_none()
+                && node.text().contains(&b'|')
+                && call.is_some_and(|(method, open)| {
+                    method.children().any(|c| {
+                        matches!(c, Element::Node(n) if n.range().start >= open && n.kind() == NodeKind::Aggregate
+                        && n.text().starts_with(b"(") && n.text().contains(&b'|'))
+                    })
+                });
+            measure_flat(node, dot, end, last_dot, nested_closure).or_else(|| {
                 // A multiline final argument can still leave a receiver and method names that exceed the chain width.
                 let (_, open) = call?;
                 (open < end).then(|| flat_width(node, dot, open, last_dot))?
@@ -1812,6 +1822,7 @@ pub(super) fn multiline_tuple(mut node: SyntaxNode<'_>) -> bool {
     for child in node.children() {
         match child {
             Element::Token(Kind::LineComment(_), _) => return true,
+            Element::Node(n) if n.kind() == NodeKind::Attribute || n.text().starts_with(b"#") => return true,
             Element::Node(_) => entries += 1,
             _ => {}
         }
@@ -1819,7 +1830,10 @@ pub(super) fn multiline_tuple(mut node: SyntaxNode<'_>) -> bool {
     if entries < 2 || node.text().len() < 20 {
         return false;
     }
-    if let Some(width) = operand_width(node) {
+    if contains_block_closure(node, node.range().start) {
+        return true;
+    }
+    if let Some(width) = guard_width(node) {
         return width > 62;
     }
     // A closure can extend its last argument onto another line. Its body does not set the tuple width.
@@ -2016,7 +2030,14 @@ pub(super) fn multiline_call(node: SyntaxNode<'_>) -> bool {
             _ => {}
         }
     }
-    arguments > 1 && start.is_some_and(|at| wide_arguments(node, at))
+    arguments > 1
+        && start.is_some_and(|at| {
+            wide_arguments(node, at)
+                || node.children().any(|c| {
+                    matches!(c, Element::Node(arg) if arg.range().start >= at
+                && (multiline_tuple(arg) || crate::layout::block_argument(arg)))
+                })
+        })
 }
 
 /// Check nested closures only after the enclosing list has at least two arguments.
