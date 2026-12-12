@@ -1785,8 +1785,14 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize) -> Option<b
     let Some(width) = operand_width(header) else {
         return Some(false);
     };
-    if column + prefix + width <= 100 || indent + prefix + width > 100 {
+    if column + prefix + width <= 100 {
         return Some(false);
+    }
+    if indent + prefix + width > 100 {
+        // A call can still break after its name. Move the keyword when the name needs the extra room.
+        return Some(header.tokens().next().is_some_and(|(kind, r)| {
+            is_word(kind) && column + prefix + r.len() > 100 && indent + prefix + r.len() <= 100
+        }));
     }
     let operand = if header.kind() == NodeKind::Condition {
         header.children().find_map(|c| match c {

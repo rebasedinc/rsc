@@ -989,6 +989,17 @@ fn qualified_paths_and_field_types_keep_their_spaces() {
     }
 }
 
+/// A long name must stay beside the control keyword. A method or closing parenthesis can move down.
+/// When even the name cannot fit, keep the original statement and format the next one.
+#[test]
+fn control_headers_retain_only_the_unbreakable_statement() {
+    let source = include_bytes!("fixtures/control-layout/long-names.rs");
+    let expected = include_bytes!("fixtures/control-layout/long-names-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// A binding can move a control expression when its header fits below the equals sign.
 /// Counting the body splits the condition instead. A chain that still wraps keeps its original start.
 #[test]

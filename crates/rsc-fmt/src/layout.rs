@@ -2736,13 +2736,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         }
         // Include the space before measuring a call that starts the condition.
         if matches!(part.role, Role::Word)
-            && let Some(keyword) = previous.as_ref().filter(|p| matches!(p.text, b"if" | b"while" | b"in"))
+            && let Some(keyword) = previous
+                .as_ref()
+                .filter(|p| matches!(p.text, b"if" | b"match" | b"while" | b"in"))
             && let Some(&(brace, _, _)) = headers.last()
         {
             let space = usize::from(keyword.text != b"in");
             if lines.column() + space + part.text.len() > 100
                 && part.text.is_ascii()
-                && next.as_ref().is_some_and(|p| p.range.start == brace)
+                && (next.as_ref().is_some_and(|p| p.range.start == brace)
+                    || matches!(keyword.text, b"if" | b"match") && chain.is_some())
             {
                 // A loop can move a long name to a continuation. An if condition must follow its keyword.
                 let indent = (lines.depth + 1) * 4;
@@ -2751,7 +2754,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.bytes.spaces(indent);
                 } else if let Some(statement) = statements.current.as_mut()
                     && (statement.scope.node.range().start == keyword.range.start
-                        || keyword.text == b"in" && statement.scope.node.text().starts_with(b"for "))
+                        || keyword.text == b"in" && statement.scope.node.text().starts_with(b"for ")
+                        || matches!(keyword.text, b"if" | b"match")
+                            && statement.scope.node.children().any(|c| {
+                                matches!(c, Element::Node(n)
+                                if n.kind() == NodeKind::Expression && n.range().start == keyword.range.start)
+                            }))
                 {
                     statement.retain = true;
                 }
@@ -2796,7 +2804,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     indent,
                     suffix + usize::from(argument_comma),
                     direct,
-                    lines.at_start(),
+                    lines.at_start() || previous.as_ref().is_some_and(|p| matches!(p.text, b"if" | b"match")),
                 );
             }
             let assignment = previous.as_ref().is_some_and(|p| {
@@ -3254,7 +3262,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     _ => 0,
                 };
                 let split = signature.is_some() && lines.column() + 2 + result > 100;
-                if split && options.style_edition == crate::StyleEdition::E2021 {
+                let condition = signature.is_none()
+                    && lines.column() + 2 > 100
+                    && headers
+                        .last()
+                        .is_some_and(|&(brace, _, _)| next.as_ref().is_some_and(|p| p.range.start == brace));
+                if condition || split && options.style_edition == crate::StyleEdition::E2021 {
                     lines.write(b"(");
                     lines.line();
                     lines.write(b")");
@@ -4050,7 +4063,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     .is_some_and(|p| matches!(p.role, Role::Brace(Body::Fields | Body::EmptyStruct)) && p.text == b"{");
             let function_name = previous.as_ref().is_some_and(|p| p.text == b"fn")
                 && next.as_ref().is_some_and(|p| matches!(p.role, Role::EmptyCall(Some(_)) | Role::ListOpen(ListKind::Parameters { .. }, _)));
-            if !final_bound && !field_header && !function_name {
+            // A final name that still overflows after the operator breaks has no shorter layout.
+            if matches!(part.role, Role::Word)
+                && part.text.is_ascii()
+                && previous.as_ref().is_some_and(|p| matches!(p.role, Role::Binary(_)) && p.range.start == last_binary_break)
+                && headers.last().is_some_and(|&(brace, _, _)| next.as_ref().is_some_and(|p| p.range.start == brace))
+                && let Some(statement) = statements.current.as_mut()
+            {
+                statement.retain = true;
+            } else if !final_bound && !field_header && !function_name {
                 return Err(part.range);
             }
         }
