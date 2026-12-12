@@ -2051,3 +2051,31 @@ fn nested_callback_reaches_stable_layout() {
         }
     }
 }
+
+/// The style decides whether a macro shares its opening line with a long chain.
+/// Restricting this layout to assertions kept the old receiver line in other calls.
+#[test]
+fn macro_chain_follows_the_style() {
+    let source = br##"fn f(){deliver!(self
+.formatter
+.begin_object(&mut self.writer)
+.map_err(Error::io));}
+"##;
+    let legacy = br##"fn f() {
+    deliver!(self
+        .formatter
+        .begin_object(&mut self.writer)
+        .map_err(Error::io));
+}
+"##;
+    let modern = br##"fn f() {
+    deliver!(
+        self.formatter
+            .begin_object(&mut self.writer)
+            .map_err(Error::io)
+    );
+}
+"##;
+    check(source, legacy, Edition::E2021, StyleEdition::E2021);
+    check(source, modern, Edition::E2021, StyleEdition::E2024);
+}

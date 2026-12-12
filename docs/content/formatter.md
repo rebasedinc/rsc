@@ -240,7 +240,7 @@ Both default rustfmt styles change `#[error("missing",)]` to `#[error("missing")
 A derive macro can inspect the comma. The native formatter keeps it.
 The comparison still counts this change as a byte difference.
 
-For a multiline method chain in `assert!` or `debug_assert!`, style 2021 can keep the receiver beside the opening parenthesis.
+For a single multiline method chain in a macro call, style 2021 can keep the receiver beside the opening parenthesis.
 Style 2024 gives the chain its own line. [Style 2021](../../crates/rsc-fmt/tests/fixtures/macro-wrap/assertions-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/macro-wrap/assertions-2024.rs)
 A short chain can use one line. After a multiline receiver, a method aligns with the receiver's closing parenthesis.
 [Chain examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/links.rs)
@@ -255,6 +255,9 @@ A comma adjacent to the next argument stays adjacent. A space after a comma can 
 An attribute macro can inspect its entire item. A derive macro can inspect all fields of its input type.
 For a changed item with a possible procedural macro, the formatter checks the candidate against the tree's original tokens.
 It restores observable punctuation spacing. When a rewrite changes a token or delimiter, the item keeps its original spelling.
+The formatter works from syntax alone. It cannot resolve an attribute name to a particular macro.
+For example, it protects a function marked `#[test]` when formatting a long call would add a comma.
+This can leave a difference from rustfmt even when the project uses the built-in test attribute.
 An inner attribute on a function can read its signature. An attribute on a statement or expression can read its operands.
 The compiler tests cover these locations, conditional attributes, and derives. [Compiler examples](../../crates/rsc-fmt/tests/fixtures/attribute-input)
 Rust passes a block documentation comment to a derive as a string. Changing the indentation before `*/` can change that string.

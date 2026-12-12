@@ -5140,8 +5140,12 @@ fn write_macro_group(
     let text = node.text();
     let suffix = &source[node.range().end..];
     let shape = macro_args::Shape::read(node);
-    if matches!(layout, macro_args::Layout::Assertion)
-        && (shape.is_none() || text.contains(&b'|') && text.contains(&b'!'))
+    let chain = match layout {
+        macro_args::Layout::Assertion => shape.is_none() || text.contains(&b'|') && text.contains(&b'!'),
+        macro_args::Layout::Separate => shape.is_none() && macro_args::MethodChain::plain(node),
+        _ => false,
+    };
+    if chain
         && let Some(chain) = macro_args::MethodChain::read(
             node,
             style,

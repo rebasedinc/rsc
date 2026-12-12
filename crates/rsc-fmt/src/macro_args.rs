@@ -374,6 +374,44 @@ pub(super) struct MethodChain<'s> {
 }
 
 impl<'s> MethodChain<'s> {
+    /// Accept a single receiver followed by fields and calls. Leave other macro grammars opaque.
+    pub(super) fn plain(node: SyntaxNode<'_>) -> bool {
+        let text = node.text();
+        if !text.starts_with(b"(") || !text.contains(&b'\n') || !text.contains(&b'.') {
+            return false;
+        }
+        let mut parts = node
+            .children()
+            .skip(1)
+            .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
+        if !matches!(
+            parts.next(),
+            Some(Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, _))
+        ) {
+            return false;
+        }
+        let mut call = false;
+        while let Some(part) = parts.next() {
+            match part {
+                Element::Token(Kind::Punct(b'.'), _) => {
+                    if !matches!(
+                        parts.next(),
+                        Some(Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, _))
+                    ) {
+                        return false;
+                    }
+                    call = false;
+                }
+                Element::Node(group) if !call && group.text().starts_with(b"(") && !group.text().contains(&b'\n') => {
+                    call = true;
+                }
+                Element::Token(Kind::Punct(b')'), _) => return call,
+                _ => return false,
+            }
+        }
+        false
+    }
+
     pub(super) fn read(
         node: SyntaxNode<'s>,
         style: crate::StyleEdition,
