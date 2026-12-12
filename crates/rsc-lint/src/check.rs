@@ -5,7 +5,7 @@ mod policy;
 
 use std::ops::Range;
 
-use rsc_syntax::{Element, NodeKind, ParseDiagnostic, SyntaxNode, SyntaxTree};
+use rsc_syntax::{Element, Error, NodeKind, ParseDiagnostic, ParseError, SyntaxNode, SyntaxTree};
 
 use self::modules::Inputs;
 use crate::{
@@ -34,7 +34,7 @@ impl Default for Limits {
 /// A source or policy error that prevents a complete answer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CheckError<'a> {
-    /// The syntax tree contains a diagnostic that rejects a clean parse.
+    /// The highest priority error that prevents a clean parse. Source order breaks ties.
     Syntax(ParseDiagnostic),
     /// The caller's work budget was exhausted at this source range.
     Work(Range<usize>),
@@ -370,6 +370,21 @@ pub(super) fn opaque(kind: NodeKind) -> bool {
     matches!(kind, NodeKind::Attribute | NodeKind::TokenTree)
 }
 
+// Recovery can report a grammar error before the defect that blocked parsing.
+// The tree stays in source order. min_by_key keeps the first error at each priority.
+fn blocking_error(diagnostics: &[ParseDiagnostic]) -> Option<&ParseDiagnostic> {
+    diagnostics
+        .iter()
+        .filter(|d| d.rejects_parse())
+        .min_by_key(|d| match d.reason {
+            ParseError::SizeLimit | ParseError::DepthLimit => 0,
+            ParseError::Lexical(Error::InvalidUtf8) => 1,
+            ParseError::Lexical(_) => 2,
+            ParseError::Delimiter => 3,
+            ParseError::Expected(_) | ParseError::RequiresFeature(_) => 4,
+        })
+}
+
 impl<'a> Rules<'a> {
     /// Check authored attributes on a tree that the caller already holds.
     /// Findings use physical byte ranges in source order. Equal ranges sort by rule name.
@@ -393,11 +408,12 @@ impl<'a> Rules<'a> {
         if !self.needs_syntax() {
             return Ok(Vec::new());
         }
+        let diagnostics = tree.diagnostics();
         let remaining = limits
             .work
-            .checked_sub(tree.diagnostics().len())
+            .checked_sub(diagnostics.len())
             .ok_or_else(|| CheckError::Work(tree.root().range()))?;
-        if let Some(error) = tree.diagnostics().iter().find(|d| d.rejects_parse()) {
+        if let Some(error) = blocking_error(diagnostics) {
             return Err(CheckError::Syntax(error.clone()));
         }
         let mut evaluation = Evaluation {

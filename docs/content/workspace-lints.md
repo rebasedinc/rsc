@@ -57,7 +57,13 @@ A native expectation controls the scope of its rule. Its `expect` payload cannot
 An invalid definition identifies the file, physical byte range, cause, and rule name when available.
 A duplicate also identifies the first definition. A control character in the message gives its exact UTF-8 byte range.
 A missing message gives an empty range at the end of the line, before its line ending.
-A rejected Rust parse gives a typed syntax error.
+
+A rejected Rust parse returns one `CheckError::Syntax` with the original byte range.
+The evaluator selects parser limits first, then invalid UTF-8, other rejecting lexical errors, unmatched delimiters and grammar errors.
+Within each group, it selects the first error in source order.
+For example, in `fn f(){ let x = ; m!([}`, the check reports the unmatched `[` at `21..22`.
+The [editor diagnostic list](parser.md#work-with-incomplete-input) still starts at the missing expression at `16..17`.
+
 A source with an unresolved name or type can still produce complete structural findings.
 The evaluator borrows messages from the rule definitions. The caller owns source access and edits.
 

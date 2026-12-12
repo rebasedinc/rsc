@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use rsc_lint::{CheckError, Finding, Level, Limits, RuleFile, RuleLimit, Rules, Work};
-use rsc_syntax::{Edition, parse};
+use rsc_syntax::{Edition, Error, ParseDiagnostic, ParseError, parse};
 
 const POLICY: RuleFile<'static> = RuleFile {
     name: "team",
@@ -129,6 +129,69 @@ fn changes_in_file_context_require_clean_answers() {
         assert!(matches!(clean, CheckError::Syntax(_)));
         assert_eq!(prior.update(&tree, Limits::default()).unwrap_err(), clean);
     }
+}
+
+/// A grammar error can hide an unmatched delimiter or a damaged token later in an edited file.
+/// Fresh and retained checks must report the same blocking error and keep source order for ties.
+#[test]
+fn blocking_syntax_error_after_an_edit() {
+    let rules = Rules::compile(&[RULE], |_, level| level).unwrap();
+    let limits = Limits::default();
+    let original = parse(b"fn f() {}", Edition::E2024);
+    let file = rules.check_file(&original, limits).unwrap();
+    let module = rules.module_revision(&original, limits.work).unwrap();
+    for (source, reason, range) in [
+        (b"fn f(){ let x = ; m!([}".as_slice(), ParseError::Delimiter, 21..22),
+        (
+            br#"fn f(){ m!([); let y = "\q"; }"#,
+            ParseError::Lexical(Error::InvalidEscape),
+            25..26,
+        ),
+        (
+            br#"fn f(){ let x = ; m!("\q", "\z"); }"#,
+            ParseError::Lexical(Error::InvalidEscape),
+            23..24,
+        ),
+        (
+            b"fn f(){ let y = \"\\q\"; } // \xff",
+            ParseError::Lexical(Error::InvalidUtf8),
+            27..28,
+        ),
+        (
+            "fn 🦀() { let x = ; }".as_bytes(),
+            ParseError::Expected("expression"),
+            20..21,
+        ),
+    ] {
+        let tree = parse(source, Edition::E2024);
+        let expected = CheckError::Syntax(ParseDiagnostic { reason, range });
+        assert_eq!(rules.check(&tree, limits).unwrap_err(), expected);
+        assert_eq!(file.update(&tree, limits).unwrap_err(), expected);
+        assert_eq!(module.update(&tree, limits.work).unwrap_err(), expected);
+    }
+}
+
+/// A later parser limit makes recovery incomplete even when an earlier escape already rejects the file.
+/// A caller with too little work must receive the budget error before diagnostic selection.
+#[test]
+fn blocking_syntax_error_respects_limits() {
+    let rules = Rules::compile(&[RULE], |_, level| level).unwrap();
+    let source = format!(
+        r#"fn f(){{ let s = "\q"; {}x{} }}"#,
+        "call(|p| {".repeat(128),
+        "})".repeat(128)
+    );
+    let tree = parse(source.as_bytes(), Edition::E2024);
+    let diagnostics = tree.diagnostics();
+    assert_eq!(diagnostics[0].reason, ParseError::Lexical(Error::InvalidEscape));
+    let limit = diagnostics.iter().find(|d| d.reason == ParseError::DepthLimit).unwrap();
+    let mut budget = Limits {
+        work: diagnostics.len(),
+        findings: 0,
+    };
+    assert_eq!(rules.check(&tree, budget), Err(CheckError::Syntax(limit.clone())));
+    budget.work -= 1;
+    assert_eq!(rules.check(&tree, budget), Err(CheckError::Work(0..source.len())));
 }
 
 /// Editing one method must skip its unchanged siblings and other nested items.
