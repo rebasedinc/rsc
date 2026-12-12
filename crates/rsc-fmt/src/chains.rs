@@ -3,6 +3,11 @@
 use core::ops::Range;
 use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode};
 
+/// A stored width only needs to distinguish columns through the 100-column limit.
+pub(super) fn line_width(width: usize) -> u8 {
+    u8::try_from(width).unwrap_or(u8::MAX)
+}
+
 pub(super) struct Shape<'s> {
     pub(super) span: Range<usize>,
     pub(super) receiver: usize,
@@ -20,9 +25,9 @@ pub(super) struct Shape<'s> {
 }
 
 struct LastMethod {
-    width: usize,
-    through_open: usize,
-    macro_width: usize,
+    width: u8,
+    through_open: u8,
+    macro_width: u8,
     tall: bool,
 }
 
@@ -46,8 +51,8 @@ impl LastMethod {
                 return None;
             }
             return Some(Self {
-                width: width - before_method,
-                through_open,
+                width: line_width(width - before_method),
+                through_open: line_width(through_open),
                 macro_width: 0,
                 tall: argument.is_none() && tall_arguments(method),
             });
@@ -67,9 +72,9 @@ impl LastMethod {
         let (through_open, before_method) = header()?;
         let macro_width = name + 1 + group.range().len();
         Some(Self {
-            width: through_open - before_method + macro_width + 1,
-            through_open,
-            macro_width,
+            width: line_width(through_open - before_method + macro_width + 1),
+            through_open: line_width(through_open),
+            macro_width: line_width(macro_width),
             tall: false,
         })
     }
@@ -322,9 +327,9 @@ impl<'s> Shape<'s> {
 
     pub(super) fn split_at(&self, column: usize, indent: usize, suffix: usize) -> bool {
         if let Some(method) = &self.last_method
-            && (indent + method.width + suffix > 100 || method.tall && column + self.width + suffix > 100)
+            && (indent + usize::from(method.width) + suffix > 100 || method.tall && column + self.width + suffix > 100)
         {
-            return column + method.through_open + suffix > 100 || method.through_open > 60;
+            return column + usize::from(method.through_open) + suffix > 100 || method.through_open > 60;
         }
         self.wraps(column + suffix)
             || self.receiver > 4
@@ -410,14 +415,13 @@ impl<'s> Shape<'s> {
             return true;
         }
         let receiver_indent = if at_start { column } else { indent };
-        self.last_method
-            .as_ref()
-            .is_some_and(|method| method.macro_width != 0 && receiver_indent + method.macro_width + 1 > 100)
-            || (self.root.kind() == NodeKind::Literal
-                || self.root.kind() == NodeKind::Path && self.root.single_token().is_some())
-                && receiver_indent + self.root.range().len() + suffix > 100
-                && self.root.text().is_ascii()
-                && !self.root.text().contains(&b'\n')
+        self.last_method.as_ref().is_some_and(|method| {
+            method.macro_width != 0 && receiver_indent + usize::from(method.macro_width) + 1 > 100
+        }) || (self.root.kind() == NodeKind::Literal
+            || self.root.kind() == NodeKind::Path && self.root.single_token().is_some())
+            && receiver_indent + self.root.range().len() + suffix > 100
+            && self.root.text().is_ascii()
+            && !self.root.text().contains(&b'\n')
     }
 }
 
@@ -552,7 +556,7 @@ pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
             })
             .is_some_and(|(w, _)| w + 2 > 60);
     Some(ClosureHead {
-        width: u8::try_from(width).unwrap_or(u8::MAX),
+        width: line_width(width),
         block,
         wide_match,
     })

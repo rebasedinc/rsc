@@ -1887,7 +1887,7 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
                     if arguments == 1 && shape.receiver > 60 && !split {
                         wide_receiver = true;
                         if kind.call() && shape.receiver_call() {
-                            receiver_call = u8::try_from(shape.receiver.min(101)).expect("bounded receiver width");
+                            receiver_call = chains::line_width(shape.receiver);
                         }
                     }
                     nested_chain |= split || shape.wraps(0) || shape.argument_chain;
