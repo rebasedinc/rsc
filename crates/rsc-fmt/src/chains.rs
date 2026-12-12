@@ -2303,6 +2303,13 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize) -> Option<b
     if header.range().len() <= 100usize.saturating_sub(column + prefix) / 3 {
         return Some(false);
     }
+    // Keep the first word of the condition beside its keyword, even for a multiline body.
+    if header.tokens().next().is_some_and(|(k, r)| {
+        let used = prefix + r.end - header.range().start;
+        is_word(k) && column + used > 100 && indent + used <= 100
+    }) {
+        return Some(true);
+    }
     let Some(width) = operand_width(header) else {
         return Some(false);
     };
@@ -2310,10 +2317,7 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize) -> Option<b
         return Some(false);
     }
     if indent + prefix + width > 100 {
-        // A call can still break after its name. Move the keyword when the name needs the extra room.
-        return Some(header.tokens().next().is_some_and(|(kind, r)| {
-            is_word(kind) && column + prefix + r.len() > 100 && indent + prefix + r.len() <= 100
-        }));
+        return Some(false);
     }
     let operand = if header.kind() == NodeKind::Condition {
         header.children().find_map(|c| match c {
@@ -2338,6 +2342,10 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize) -> Option<b
     } else {
         operand
     };
+    // A subject that still needs several lines can keep the keyword beside the binding.
+    if prefix == 6 && width <= 60 && !matches!(test.kind(), NodeKind::Binary) {
+        return Some(true);
+    }
     let flat = match test.kind() {
         NodeKind::Postfix => {
             flat_call(before_tries(test)?.0) && !Shape::read(test).is_some_and(|s| s.wraps(indent + prefix))
@@ -2699,23 +2707,39 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
     {
         return column + width > 100 && indent + width <= 100;
     }
-    if value.kind() == NodeKind::Expression
-        && let Some(moved) = move_control(value, column, indent)
+    let grouped = grouped_operand(value);
+    let control = grouped.unwrap_or(value);
+    let offset = usize::from(grouped.is_some());
+    if control.kind() == NodeKind::Expression
+        && let Some(moved) = move_control(control, column + offset, indent + offset)
     {
         return moved;
     }
     if is_closure(value)
         && let Some(body) = closure_tail(value)
-        && let Some(tail) = if body.kind() == NodeKind::Block {
+        && let Some(head) = closure_head(value)
+    {
+        let width = usize::from(head.width);
+        if head.match_width != 0 {
+            return column + usize::from(head.match_width) > 102
+                && indent + usize::from(head.match_width) + suffix <= 100;
+        }
+        if body.kind() == NodeKind::Aggregate
+            && let Some(open) = record_start(body)
+        {
+            return fits_below(width + open);
+        }
+        let tail = if body.kind() == NodeKind::Block {
             block_tail(body)
         } else {
             Some(body)
+        };
+        if let Some(binary) = tail.and_then(binary_tail_width) {
+            return fits_below(width + binary);
         }
-        && let Some(width) = binary_tail_width(tail)
-        && let Some(head) = closure_head(value)
-    {
-        let full = usize::from(head.width) + width;
-        return full > room && indent + full + suffix <= 100;
+        if head.block {
+            return fits_below(width + 2);
+        }
     }
     if let Some(group) = crate::macro_args::call_group(value)
         && let Some((prefix, _)) = flat_width(value, value.range().start, group.range().start, None)
@@ -3011,7 +3035,7 @@ fn measure_flat(
             continue;
         }
         if kind == Kind::Punct(b'!') {
-            verbatim = matches!(previous, b"stringify" | b"r#stringify");
+            verbatim = crate::macro_args::is_stringify(previous);
         }
         if previous == b"!"
             && (matches!(kind, Kind::Punct(b'(' | b'[')) || kind == Kind::Punct(b'{') && last_dot.is_some())

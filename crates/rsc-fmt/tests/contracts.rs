@@ -4374,3 +4374,13 @@ fn boxed_callable_counts_all_bounds() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A binding must fit its first line. The formatter left long match subjects and closure headers beside the equals sign.
+#[test]
+fn bindings_move_the_first_line_as_a_unit() {
+    let source = include_bytes!("fixtures/chain-width/letwrap.rs");
+    let expected = include_bytes!("fixtures/chain-width/letwrap-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

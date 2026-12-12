@@ -1240,17 +1240,32 @@ impl<'s> Parts<'s> {
                         ),
                         Kind::Punct(b',') if matches!(frame.body, Body::TypeParameters(_)) => Role::ParametersComma,
                         Kind::Punct(b'>') if matches!(frame.body, Body::TypeParameters(_)) => Role::ParametersClose,
-                        Kind::Punct(b'<') if let Body::TypeArguments(method) = frame.body => Role::ListOpen(
-                            ListKind::Types(type_width::Group::read(frame.node, range.start, b'>', method)),
-                            false,
-                        ),
+                        Kind::Punct(b'<') if let Body::TypeArguments(method) = frame.body => {
+                            let mut group = type_width::Group::read(frame.node, range.start, b'>', method);
+                            // A where clause starts on a new line. The result needs no trailing punctuation.
+                            if self.source[frame.node.range().end..]
+                                .trim_ascii_start()
+                                .starts_with(b"where")
+                            {
+                                group.width = group.width.saturating_sub(1);
+                            }
+                            Role::ListOpen(ListKind::Types(group), false)
+                        }
                         Kind::Punct(b'(') if frame.body == Body::FunctionPointer => Role::ListOpen(
                             ListKind::Types(type_width::Group::function(frame.node, range.start)),
                             false,
                         ),
                         Kind::Punct(b'(') if frame.body == Body::TypeTuple || parent == NodeKind::Path => {
                             let group = if parent == NodeKind::Pattern {
-                                type_width::Group::pattern(frame.children.clone(), named, frame.arm_pattern)
+                                let mut group =
+                                    type_width::Group::pattern(frame.children.clone(), named, frame.arm_pattern);
+                                if self.source[frame.node.range().end..]
+                                    .trim_ascii_start()
+                                    .starts_with(b"in")
+                                {
+                                    group.width = group.width.saturating_add(2);
+                                }
+                                group
                             } else {
                                 type_width::Group::read(frame.node, range.start, b')', false)
                             };
@@ -4033,7 +4048,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                     > 100
                             })
                         || lists.last().is_none_or(List::vertical)
-                            && chains::match_width(body).is_some_and(|w| lines.column() + w > 100)
+                            && chains::match_width(body)
+                                .is_some_and(|w| lines.column() + w > if lists.is_empty() { 102 } else { 100 })
                         || lists.last().is_some_and(|list| {
                             let suffix = source[node.range().end..].trim_ascii_start();
                             if list.kind.call()
@@ -4273,7 +4289,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         lines.depth += 1;
                         continuations.push((value.range(), false));
                     }
-                } else if iterator
+                } else if column >= 100
+                    || iterator
                     || first_overflows
                     || call.is_some_and(|head| column + head > 100)
                     || chains::move_value(value, column, indent, usize::from(semicolon))

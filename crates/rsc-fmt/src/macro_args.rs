@@ -292,7 +292,7 @@ pub(super) enum Layout {
     Format(u8),
 }
 
-fn is_stringify(path: &[u8]) -> bool {
+pub(super) fn is_stringify(path: &[u8]) -> bool {
     path.rsplit(|&b| b == b':')
         .next()
         .is_some_and(|s| matches!(s.trim_ascii(), b"stringify" | b"r#stringify"))
