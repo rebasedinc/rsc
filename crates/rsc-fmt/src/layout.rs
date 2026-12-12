@@ -5,7 +5,7 @@ use core::ops::Range;
 use rsc_syntax::{Children, Doc, Edition, Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
 
 use crate::Options;
-use crate::attributes::{Skip, skip};
+use crate::attributes::{Directives, Skip, Target, skip};
 use crate::chains;
 use crate::imports::Import;
 use crate::output::Output;
@@ -131,7 +131,7 @@ enum Role<'s> {
     Generic,
     BinderClose,
     Brace(Body),
-    Attribute(SyntaxNode<'s>, bool),
+    Attribute(Option<SyntaxNode<'s>>, bool),
     ImplFor(u8),
     TypeOpen,
     IndexOpen(SyntaxNode<'s>),
@@ -189,6 +189,7 @@ struct Frame<'s> {
     saw_pipe: bool,
     saw_comma: bool,
     after_arm_block: bool,
+    inspected_attributes: bool,
     wrapped: bool,
 }
 
@@ -207,6 +208,7 @@ impl<'s> Frame<'s> {
             saw_pipe: false,
             saw_comma: false,
             after_arm_block: false,
+            inspected_attributes: false,
             wrapped,
         }
     }
@@ -317,6 +319,7 @@ struct Parts<'s> {
     // The list and the renderer inspect the first argument in succession.
     first_argument: Option<chains::Shape<'s>>,
     binary_groups: Stack<SyntaxNode<'s>, 2>,
+    directives: Directives<'s>,
     stack: Stack<Frame<'s>, 4>,
     // Only the active frame can look ahead before returning a token.
     next_child: Option<Element<'s>>,
@@ -445,7 +448,11 @@ impl<'s> Parts<'s> {
                             body = item_body;
                             role
                         }
-                        NodeKind::Attribute if skip(node, self.source) == Skip::None => {
+                        NodeKind::Attribute => {
+                            if !frame.inspected_attributes {
+                                self.directives.enter(frame.node, self.source)?;
+                                frame.inspected_attributes = true;
+                            }
                             if observable::attribute(node)
                                 && !self.observed.is_some_and(|n| n.range().contains(&node.range().start))
                             {
@@ -455,9 +462,9 @@ impl<'s> Parts<'s> {
                                 || parent == NodeKind::Parameter)
                                 && node.text().starts_with(b"#[")
                                 && type_width::single_attribute(frame.node, range.start);
-                            Some(Role::Attribute(node, inline))
+                            let verbatim = self.directives.protects(Target::Attribute, node);
+                            Some(Role::Attribute((!verbatim).then_some(node), inline))
                         }
-                        NodeKind::Attribute => return Err(node.range()),
                         NodeKind::Pattern if frame.body == Body::Match => {
                             body = Body::ArmPattern;
                             None
@@ -578,7 +585,11 @@ impl<'s> Parts<'s> {
                         NodeKind::TokenTree => Some(Role::Macro(
                             node,
                             parent == NodeKind::Item,
-                            macro_args::layout(frame.node, self.style),
+                            if self.directives.protects(Target::Macro, frame.node) {
+                                macro_args::Layout::Skipped
+                            } else {
+                                macro_args::layout(frame.node, self.style)
+                            },
                         )),
                         NodeKind::Binary if (parent != NodeKind::Binary || binary::operator(frame.node) != binary::operator(node))
                             && binary::commented_operator(node) => Some(Role::OriginalExpression),
@@ -1511,6 +1522,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
         chain: None,
         first_argument: None,
         binary_groups: Stack::new(),
+        directives: Directives::default(),
         stack,
         next_child: None,
     };
@@ -3939,10 +3951,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
             }
             Role::Macro(node, item, layout) => {
-                if part.text.starts_with(b"{") {
+                if matches!(layout, macro_args::Layout::Skipped) {
+                    let before = &source[..part.range.start];
+                    let path = before.trim_ascii_end();
+                    if path.ends_with(b"!") {
+                        lines.raw(&before[path.len()..]);
+                    }
+                } else if part.text.starts_with(b"{") {
                     lines.space();
                 }
-                if matches!(layout, macro_args::Layout::Verbatim) {
+                if matches!(layout, macro_args::Layout::Verbatim | macro_args::Layout::Skipped) {
                     lines.write(part.text);
                     kept_macro = true;
                 } else if matches!(layout, macro_args::Layout::Format(0))
@@ -4842,7 +4860,11 @@ fn write_part(
         }
         Role::Attribute(node, inline) => {
             let start = lines.start;
-            lines.attribute(node)?;
+            if let Some(node) = node {
+                lines.attribute(node)?;
+            } else {
+                lines.write(part.text);
+            }
             if inline && start == lines.start {
                 lines.space();
             } else {
@@ -5149,9 +5171,10 @@ fn write_macro_group(
     }
     let Some(shape) = shape else {
         if matches!(layout, macro_args::Layout::Separate)
-            && lists.last().is_some_and(|list| {
-                list.vertical() || matches!(list.kind, ListKind::SingleArgument { .. } | ListKind::Array { .. })
-            })
+            && lists.last().map_or_else(
+                || suffix.trim_ascii_start().starts_with(b";"),
+                |list| list.vertical() || matches!(list.kind, ListKind::SingleArgument { .. } | ListKind::Array { .. }),
+            )
             && macro_args::block_group(node)
         {
             let before = &source[..node.range().start];

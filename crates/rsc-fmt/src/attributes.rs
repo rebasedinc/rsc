@@ -10,6 +10,103 @@ pub(super) enum Skip {
     Scoped,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum Target {
+    Attribute,
+    Macro,
+}
+
+struct Directive<'s> {
+    target: Target,
+    name: &'s [u8],
+    end: usize,
+}
+
+/// The traversal visits a scope before its children. Nested directives expire first.
+#[derive(Default)]
+pub(super) struct Directives<'s>(Vec<Directive<'s>>);
+
+impl<'s> Directives<'s> {
+    /// A directive can follow the attribute that it protects.
+    pub(super) fn enter(&mut self, owner: SyntaxNode<'s>, source: &'s [u8]) -> Result<(), core::ops::Range<usize>> {
+        self.expire(owner.range().start);
+        for child in owner.children() {
+            if let Element::Node(node) = child
+                && node.kind() == NodeKind::Attribute
+            {
+                match skip(node, source) {
+                    Skip::Scoped => self.read(node, source, owner.range().end).ok_or_else(|| node.range())?,
+                    Skip::Item => return Err(node.range()),
+                    Skip::None => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, node: SyntaxNode<'s>, source: &'s [u8], end: usize) -> Option<()> {
+        let mut parts = significant(node);
+        let path = parts.find_map(path_text)?;
+        let target = match path {
+            b"rustfmt::skip::attributes" => Target::Attribute,
+            b"rustfmt::skip::macros" => Target::Macro,
+            _ => return None,
+        };
+        let Element::Node(group) = parts.next()? else {
+            return None;
+        };
+        if group.kind() != NodeKind::TokenTree || !matches!(parts.next()?, Element::Token(Kind::Punct(b']'), _)) {
+            return None;
+        }
+        let mut names = significant(group).peekable();
+        if !matches!(names.next()?, Element::Token(Kind::Punct(b'('), _)) {
+            return None;
+        }
+        loop {
+            let Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, span) = names.next()? else {
+                return None;
+            };
+            self.0.push(Directive {
+                target,
+                name: &source[span],
+                end,
+            });
+            match names.next()? {
+                Element::Token(Kind::Punct(b')'), _) => return Some(()),
+                Element::Token(Kind::Punct(b','), _) => {
+                    if matches!(names.peek(), Some(Element::Token(Kind::Punct(b')'), _))) {
+                        return Some(());
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn expire(&mut self, at: usize) {
+        while self.0.last().is_some_and(|d| d.end <= at) {
+            self.0.pop();
+        }
+    }
+
+    pub(super) fn protects(&mut self, target: Target, node: SyntaxNode<'_>) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
+        self.expire(node.range().start);
+        node.children()
+            .find_map(path_text)
+            .is_some_and(|path| self.0.iter().any(|d| d.target == target && d.name == path))
+    }
+}
+
+fn path_text(element: Element<'_>) -> Option<&[u8]> {
+    match element {
+        Element::Node(n) if n.kind() == NodeKind::Path => Some(n.text()),
+        _ => None,
+    }
+}
+
 pub(super) fn skip(node: SyntaxNode<'_>, source: &[u8]) -> Skip {
     if !node.text().starts_with(b"#") {
         return Skip::None;

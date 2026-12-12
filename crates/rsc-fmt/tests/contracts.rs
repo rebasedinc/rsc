@@ -1912,3 +1912,40 @@ fn empty_rule_bodies_stay_compact() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A directive protects named inputs within its owner. Rejecting the directive left unrelated items unformatted.
+#[test]
+fn scoped_directives_stop_at_their_owner() {
+    let source = br##"#![rustfmt::skip::macros(html)]
+#[other(one,   two)]
+#[rustfmt::skip::attributes(other, flags)]
+fn one(){html! {
+body
+};
+#[flags(a,  b)] fn child( ){} }
+#[other(one,   two)]
+fn two(){html! {
+body
+};}
+"##;
+    let expected = br##"#![rustfmt::skip::macros(html)]
+#[other(one,   two)]
+#[rustfmt::skip::attributes(other, flags)]
+fn one() {
+    html! {
+body
+};
+    #[flags(a,  b)]
+    fn child() {}
+}
+#[other(one, two)]
+fn two() {
+    html! {
+body
+};
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

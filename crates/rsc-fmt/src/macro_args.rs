@@ -233,6 +233,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
 pub(super) enum Layout {
     Separate,
     Verbatim,
+    Skipped,
     Array,
     Assertion,
     Format(u8),
