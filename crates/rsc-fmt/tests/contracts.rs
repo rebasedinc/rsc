@@ -408,6 +408,119 @@ fn chain_width_includes_macros_and_closures() {
     }
 }
 
+/// A packed argument list ends the first line at its opening parenthesis.
+/// Ignoring the intermediate calls can overflow the line or miss a break before the entire argument.
+#[test]
+fn nested_methods_fit_the_first_line_of_a_packed_list() {
+    let source = include_bytes!("fixtures/chain-width/packed-lists.rs");
+    let expected = include_bytes!("fixtures/chain-width/packed-lists-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A binding can change where a chain splits before a packed list.
+/// Measuring the entire list moves the initializer even when its line breaks stay the same.
+#[test]
+fn assignment_fits_nested_method_headers() {
+    let source = include_bytes!("fixtures/chain-width/assigned-lists.rs");
+    let expected = include_bytes!("fixtures/chain-width/assigned-lists-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A wide receiver and its final method must fit the argument line with its comma.
+/// Measuring only through the opening parenthesis can break a short literal away from its method.
+#[test]
+fn nested_receiver_reserves_the_last_method() {
+    let source = include_bytes!("fixtures/chain-width/receiver-calls.rs");
+    let expected = include_bytes!("fixtures/chain-width/receiver-calls-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A block inside a call starts new lines for its statements.
+/// Reusing the enclosing list's column can split the arguments of an awaited call instead of moving the binding value.
+#[test]
+fn assignment_in_an_async_argument_uses_its_own_column() {
+    let source = b"fn start(){
+tokio::spawn(async move{
+if let Err(error)=submit_logout_on_owner(&shard,vsr_client_id,session,DISCONNECT_LOGOUT_REQUEST_ID).await{report(error);}
+});
+}
+";
+    let expected = b"fn start() {
+    tokio::spawn(async move {
+        if let Err(error) =
+            submit_logout_on_owner(&shard, vsr_client_id, session, DISCONNECT_LOGOUT_REQUEST_ID)
+                .await
+        {
+            report(error);
+        }
+    });
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A receiver next to a binding must leave space for the statement suffix.
+/// Missing one column keeps a call beside the binding when the chain already wraps.
+#[test]
+fn assignment_reserves_the_statement_suffix() {
+    let source = b"fn read(){
+let some_result=poll_github_with_shutdown(output_dir,branch,interval_ms,shutdown_rx,cache).await.map_err(error)?;
+}
+";
+    let expected = b"fn read() {
+    let some_result =
+        poll_github_with_shutdown(output_dir, branch, interval_ms, shutdown_rx, cache)
+            .await
+            .map_err(error)?;
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A call and its final closure can fit together below a binding.
+/// Treating the closure as an unknown width splits the argument list instead.
+#[test]
+fn assignment_fits_a_call_with_a_final_closure() {
+    let source = b"fn count(){
+if ready{
+let messages_count=remaining.map_or(messages_count,|remaining|messages_count.min(remaining));
+}
+}
+";
+    let expected = b"fn count() {
+    if ready {
+        let messages_count =
+            remaining.map_or(messages_count, |remaining| messages_count.min(remaining));
+    }
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A control header must reserve the space after the keyword and enough room for an empty block.
+/// Missing a column can make the formatter decline an awaited call or join the braces after a long condition.
+/// A loop can move its condition below the keyword. An if statement with an indivisible long name keeps its source.
+#[test]
+fn control_headers_fit_calls_and_empty_blocks() {
+    let source = include_bytes!("fixtures/chain-width/conditions.rs");
+    let expected = include_bytes!("fixtures/chain-width/conditions-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// The first line of a multiline argument must fit before the renderer writes the body.
 /// Counting only the method name misses closure parameters and continued strings.
 #[test]

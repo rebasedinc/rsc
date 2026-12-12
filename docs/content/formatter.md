@@ -63,12 +63,14 @@ When a method call cannot fit a literal, the formatter can retain the enclosing 
 | Measure a receiver, its methods and the final argument | [`chains::Shape::measure`](../../crates/rsc-fmt/src/chains.rs) |
 | Measure the final method on its own line | [`chains::LastMethod::measure`](../../crates/rsc-fmt/src/chains.rs) |
 | Check a nested method at the caller's indentation | [`chains::LastMethod::fits_argument`](../../crates/rsc-fmt/src/chains.rs) |
+| Fit method names before a long list of short arguments | [`chains::MethodHeaders`](../../crates/rsc-fmt/src/chains.rs) |
 | Decide whether a method break saves a line | [`chains::Shape::split_at`](../../crates/rsc-fmt/src/chains.rs) |
 | Decide whether to move the entire argument or break an inner call | [`chains::move_argument`](../../crates/rsc-fmt/src/chains.rs) |
 | Find the first line of a nested record argument | [`chains::record_header`](../../crates/rsc-fmt/src/chains.rs) |
 | Measure the arguments before a final closure and the closure header | [`chains::closure_arguments`](../../crates/rsc-fmt/src/chains.rs) |
 | Align the next method after a grouped receiver breaks | [`chains::Shape::block_root`](../../crates/rsc-fmt/src/chains.rs) |
 | Compare the initializer beside the binding and below it | [`chains::move_value`](../../crates/rsc-fmt/src/chains.rs) |
+| Check whether the receiver fits below a binding or loop pattern | [`chains::Shape::move_after_assignment`](../../crates/rsc-fmt/src/chains.rs) |
 | Check a method and its try operators before removing match arm braces | [`chains::arm_tail_width`](../../crates/rsc-fmt/src/chains.rs) |
 | Identify lists that already require separate lines | [`layout::list_open`](../../crates/rsc-fmt/src/layout.rs) |
 | Fit an argument at the actual column with closing punctuation | [`ListStart::fit_call`](../../crates/rsc-fmt/src/layout.rs) |
@@ -90,6 +92,25 @@ The [nested calls](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-method
 `list_open` records the widths in `CallFit`. Only `ListStart::fit_call` knows the column where the argument starts.
 An initializer can move below its binding if the extra indentation changes where the method breaks.
 The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-methods-default.rs) also shows how a second `?` can change the break.
+
+The [packed lists](../../crates/rsc-fmt/tests/fixtures/chain-width/packed-lists.rs) end with short arguments that share a line.
+Each preceding method contributes its name, receiver and opening parenthesis to the first line.
+The 100-column limit also reserves a closing parenthesis for each enclosing call.
+`MethodHeaders` records when the first line of the outer argument or its child exceeds 60 columns.
+The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/packed-lists-default.rs) shows how a break inside the child can keep the outer argument beside its caller.
+
+The [binding examples](../../crates/rsc-fmt/tests/fixtures/chain-width/assigned-lists.rs) compare the space beside a binding with the space one level below it.
+In `publish`, the nested method headers use exactly 60 columns.
+The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/assigned-lists-default.rs) moves the call below the binding to make room for the closing parentheses.
+
+The [receiver examples](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-calls.rs) compare two calls that differ by two columns.
+The final method can move below the receiver when the complete argument needs more space than its continuation line.
+The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-calls-default.rs) also covers a macro inside the receiver.
+
+The [conditions](../../crates/rsc-fmt/tests/fixtures/chain-width/conditions.rs) include an awaited call and a name that cannot fit after a keyword.
+The formatter measures the last condition line before moving the opening brace.
+An empty block needs room for both braces and any semicolon.
+The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/conditions-default.rs) shows where a loop moves its condition and an `if` statement keeps its original text.
 
 The [macro examples](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-arguments.rs) include a repeated array element, a pattern and an interpolation.
 When the formatter copies a macro group, the chain and the list both count its original spelling.

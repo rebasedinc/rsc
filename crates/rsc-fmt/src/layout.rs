@@ -48,6 +48,7 @@ enum Body {
     Array,
     PackedArray,
     IfValue,
+    IfBranch,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -385,6 +386,16 @@ impl<'s> Parts<'s> {
                             body = Body::AttributedExpression;
                             None
                         }
+                        NodeKind::Block
+                            if parent == NodeKind::Expression
+                                && node.text().strip_prefix(b"{").is_some_and(|tail| tail.trim_ascii_start() == b"}")
+                                && (frame.body == Body::IfBranch
+                                    || frame.node.children().any(|c| matches!(c,
+                                        Element::Token(Kind::Keyword, r) if &self.source[r.start..r.end] == b"else"))) =>
+                        {
+                            body = Body::IfBranch;
+                            None
+                        }
                         NodeKind::Block if frame.body == Body::Function => {
                             body = Body::FunctionBlock;
                             None
@@ -591,14 +602,17 @@ impl<'s> Parts<'s> {
                         && item_head(node, self.source) == b"if"
                         && body != Body::AttributedExpression
                         && frame.body != Body::Match
-                        && !(parent == NodeKind::Expression && item_head(frame.node, self.source) == b"if")
-                        && (parent != NodeKind::Statement
+                    {
+                        if parent == NodeKind::Expression && item_head(frame.node, self.source) == b"if" {
+                            body = Body::IfBranch;
+                        } else if parent != NodeKind::Statement
                             || frame.node.text().starts_with(b"let")
                             || self.style == crate::StyleEdition::E2024
                                 && frame.node.range().end == range.end
-                                && self.source[range.end..].trim_ascii_start().starts_with(b"}"))
-                    {
-                        body = Body::IfValue;
+                                && self.source[range.end..].trim_ascii_start().starts_with(b"}")
+                        {
+                            body = Body::IfValue;
+                        }
                     }
                     let wrapped = parent == NodeKind::Postfix
                         && node.range().start == frame.node.range().start
@@ -1851,6 +1865,7 @@ enum CallFit {
     ClosureList(u8),
     Receiver(u8),
     Method(chains::LastMethod),
+    Packed(chains::MethodHeaders),
     Closure(u8, chains::ClosureHead),
 }
 
@@ -1920,12 +1935,12 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
                             fit = CallFit::Receiver(chains::line_width(shape.receiver));
                         }
                     }
-                    if arguments == 1
-                        && kind.call()
-                        && !split
-                        && let Some(method) = shape.argument_method()
-                    {
-                        fit = CallFit::Method(method);
+                    if arguments == 1 && kind.call() && !split {
+                        if let Some(headers) = shape.packed {
+                            fit = CallFit::Packed(headers);
+                        } else if let Some(method) = shape.argument_method() {
+                            fit = CallFit::Method(method);
+                        }
                     }
                     nested_chain |= split || shape.wraps(0) || shape.argument_chain;
                 }
@@ -2085,6 +2100,10 @@ impl ListStart {
         let reserve = reserve(suffix);
         let used = lines.column() + 2 + reserve;
         let indent = (lines.depth + 1) * 4;
+        if let CallFit::Packed(headers) = fit {
+            self.vertical = headers.move_argument(100usize.saturating_sub(used), indent, *combine_chain);
+            return;
+        }
         if self.vertical
             && let CallFit::Method(method) = fit
         {
@@ -2408,13 +2427,24 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         if let Some(brace) = control_brace {
             headers.push((brace, lines.start, lines.column()));
         }
+        let mut split_empty = false;
         while headers.last().is_some_and(|&(at, _, _)| {
             at < part.range.start || at == part.range.start && matches!(part.role, Role::Brace(_))
         }) {
             if let Some((at, start, column)) = headers.pop()
                 && at == part.range.start
-                && (start != lines.start || lines.column() + 2 > 100)
             {
+                // An empty block uses the space left by the condition, even when the brace moves down.
+                if matches!(part.role, Role::Brace(Body::Block))
+                    && let Some(close) = next.as_ref().filter(|n| n.text == b"}")
+                {
+                    let suffix = usize::from(source[close.range.end..].trim_ascii_start().starts_with(b";"));
+                    let used = lines.column() + if start == lines.start { 1 } else { column };
+                    split_empty = used + 2 + suffix > 100;
+                }
+                if start == lines.start && lines.column() + 2 <= 100 {
+                    continue;
+                }
                 let row = &lines.bytes[lines.start..];
                 let tail = row.trim_ascii_start();
                 let extend = tail.ends_with(b"\"#")
@@ -2449,10 +2479,37 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         {
             scope = Some(SourceScope::start(node, &lines));
         }
+        // Include the space before measuring a call that starts the condition.
+        if matches!(part.role, Role::Word)
+            && let Some(keyword) = previous.as_ref().filter(|p| matches!(p.text, b"if" | b"while" | b"in"))
+            && let Some(&(brace, _, _)) = headers.last()
+        {
+            let space = usize::from(keyword.text != b"in");
+            if lines.column() + space + part.text.len() > 100
+                && part.text.is_ascii()
+                && next.as_ref().is_some_and(|p| p.range.start == brace)
+            {
+                // A loop can move a long name to a continuation. An if condition must follow its keyword.
+                let indent = (lines.depth + 1) * 4;
+                if keyword.text == b"while" && indent + part.text.len() <= 100 {
+                    lines.line();
+                    lines.bytes.spaces(indent);
+                } else if let Some(statement) = statements.current.as_mut()
+                    && (statement.scope.node.range().start == keyword.range.start
+                        || keyword.text == b"in" && statement.scope.node.text().starts_with(b"for "))
+                {
+                    statement.retain = true;
+                }
+            } else if chain.is_some() {
+                lines.space();
+            }
+        }
         if let Some(chain) = chain.and_then(chains::Shape::read) {
-            // A horizontal list can still split at its own commas and reset the receiver column.
+            // A call in a block has its own column even while the outer list stays open.
+            // A horizontal argument list can still split at its commas and reset the receiver column.
             let mut column = if lists.last().is_some_and(|list| {
-                matches!(list.layout, ListLayout::Horizontal { start, .. } if start >= lines.start || !lines.at_start())
+                matches!(list.layout, ListLayout::Horizontal { start, .. }
+                    if start >= lines.start || !lines.at_start() && !chain.receiver_call())
             }) {
                 0
             } else {
@@ -2488,16 +2545,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.depth += 1;
                 column = indent;
             }
-            let reserve = if column == 0 && chain.argument_method().is_some() {
-                if lists.last().is_some_and(|list| {
-                    matches!(
-                        list.kind,
-                        ListKind::SingleArgument {
-                            combine_chain: false,
-                            ..
-                        }
-                    )
-                }) {
+            let reserve = if column == 0 && (chain.argument_method().is_some() || chain.packed.is_some()) {
+                if chain.packed.is_some()
+                    || lists.last().is_some_and(|list| {
+                        matches!(
+                            list.kind,
+                            ListKind::SingleArgument {
+                                combine_chain: false,
+                                ..
+                            }
+                        )
+                    })
+                {
                     column = lines.column();
                 }
                 usize::from(closing_punctuation(&source[chain.span.end..], false, &lists).0)
@@ -2508,7 +2567,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             if split_links || assignment || chain.follow_receiver {
                 let indent = if !split_links {
                     ChainIndent::Inline
-                } else if lines.at_start() && chain.receiver <= 4 {
+                } else if lines.column() + chain.receiver <= (lines.depth + 1) * 4 {
                     ChainIndent::KeepFirst
                 } else {
                     ChainIndent::Pending
@@ -2758,7 +2817,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 let indent = (lines.depth + 1) * 4;
                 let iterator = part.text == b"in"
                     && value.kind() == NodeKind::Postfix
-                    && chains::Shape::read(value).is_some_and(|s| s.wraps(column) && !s.wraps(indent));
+                    && chains::Shape::read(value).is_some_and(|s| {
+                        s.wraps(column) && !s.wraps(indent) || s.move_after_assignment(value, column, indent, 0)
+                    });
                 let first_overflows = value.kind() == NodeKind::Binary
                     && next.as_ref().is_some_and(|first| {
                         matches!(first.role, Role::Word)
@@ -3335,6 +3396,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         used > 100
                     } else {
                         after_where
+                            || split_empty
+                            || body == Body::IfBranch
                             || ends_supertraits
                             || body == Body::EmptyStruct && lines.column() + 3 > 100
                             || body == Body::Impl && lines.bytes[lines.start..].trim_ascii_start() == b"{"
