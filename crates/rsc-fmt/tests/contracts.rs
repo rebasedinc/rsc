@@ -1514,6 +1514,17 @@ fn closure_comparisons_share_the_final_method_line() {
     }
 }
 
+/// A four-column prefix shares the first operand of a long product. A longer prefix breaks before the plus sign.
+#[test]
+fn nested_operators_use_the_first_line_of_the_product() {
+    let source = include_bytes!("fixtures/chain-width/product.rs");
+    let expected = include_bytes!("fixtures/chain-width/product-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+    formatter_check::input(source);
+}
+
 /// A try operator must not hide a multiline closure. A conditional can also force a break before the next method.
 #[test]
 fn nested_arguments_contribute_their_printed_width() {

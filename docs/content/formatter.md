@@ -19,6 +19,8 @@ assert_eq!(&*bytes, b"fn answer() -> i32 {\n    42\n}\n");
 ```
 
 An unchanged result borrows the source bytes. The first four syntax frames use stack storage.
+Stack storage also holds eight nested bodies and two entries each for control headers, binary operations and continuation lines.
+Each stack allocates a separate buffer only when the input exceeds its capacity.
 The formatter uses the source storage while the emitted bytes match. Import sorting and list wrapping can require temporary storage.
 An import group stores each single name directly. Only paths with several segments need a separate name buffer.
 Import groups reuse one sorting buffer per file. Lists that wrap after an edit share one other buffer.
@@ -42,7 +44,9 @@ The final call argument can own a comment on the next line. Its comma goes befor
 The formatter measures adjacent trailing comments once per group. A blank line starts a new group. [Field and argument comments](../../crates/rsc-fmt/tests/fixtures/chain-width/field-comments-default.rs)
 When a trailing comment exceeds 100 columns, the next short comment can align with it.
 [Long field comments](../../crates/rsc-fmt/tests/fixtures/chain-width/field-budget-default.rs)
-The formatter keeps the original [binding](../../crates/rsc-fmt/tests/fixtures/chain-width/let-contract.rs) when a comment touches the assignment operator.
+The formatter keeps the original [let binding](../../crates/rsc-fmt/tests/fixtures/chain-width/let-contract.rs) when a comment touches the assignment operator.
+A comment beside a binary operator preserves the operands that share that operator.
+A [comment after `=`](../../crates/rsc-fmt/tests/fixtures/chain-width/operator-comments-default.rs) can move a constant, static or conditional initializer to the next line.
 Style 2021 aligns a continued comment with the first trailing comment after a statement. Style 2024 uses the block indentation.
 [Style 2021](../../crates/rsc-fmt/tests/fixtures/attribute-layout/comments-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/attribute-layout/comments-2024.rs)
 The tests cover one-element tuples, borrowed arguments, and closures under both default styles. [Type examples](../../crates/rsc-fmt/tests/fixtures/type-width) · [Method examples](../../crates/rsc-fmt/tests/fixtures/closure-chains)
@@ -148,6 +152,10 @@ The formatter measures the last condition line before moving the opening brace.
 An empty block needs room for both braces and any semicolon.
 The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/conditions-default.rs) shows where a loop moves its condition and an `if` statement keeps its original text.
 
+An [argument attribute](../../crates/rsc-fmt/tests/fixtures/chain-width/argument-layout-default.rs) starts a separate line, even when it belongs to the receiver of a method call.
+An [inner call](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-arguments-default.rs) can force the outer argument list onto separate lines through a `?` operator.
+A [short prefix](../../crates/rsc-fmt/tests/fixtures/chain-width/product-default.rs) can share a line with the first operand of a long product.
+
 The [macro examples](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-arguments.rs) include a repeated array element, a pattern and an interpolation.
 When the formatter copies a macro group, the chain and the list both count its original spelling.
 The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-arguments-default.rs) keeps the macro tokens intact.
@@ -166,6 +174,8 @@ For a final closure, `ClosureList::first` gives the printed width through the op
 The enclosing chain uses the printed width. The argument list checks the required width at its opening column.
 A [closure with a single tail](../../crates/rsc-fmt/tests/fixtures/typed-closure/tails.rs) can lose its braces around a tuple, comparison or match.
 A match shares only its header with the parameter list. A comment in the match can keep the enclosing block.
+The [match examples](../../crates/rsc-fmt/tests/fixtures/closure-chains/subjects-default.rs) show how the binding and the call limit the space for that header.
+The [closure examples](../../crates/rsc-fmt/tests/fixtures/closure-chains/tails-default.rs) cover ranges, nested blocks and comparisons that fit below a binding.
 An explicit return type or a statement semicolon keeps the braces.
 A comparison can fit beside the final method after the chain splits.
 A [match guard](../../crates/rsc-fmt/tests/fixtures/closure-chains/last-default.rs) also needs room for the arm arrow and the opening brace.

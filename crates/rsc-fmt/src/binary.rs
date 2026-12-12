@@ -112,6 +112,18 @@ pub(super) fn wraps(mut group: SyntaxNode<'_>, first: usize, mut room: usize) ->
         };
         let spaces = if group.kind() == NodeKind::Range { 0 } else { 2 };
         let Some(remaining) = room.checked_sub(op.text().len() + spaces + width) else {
+            // A prefix no wider than one indent can stay with the first operand of a multiline right side.
+            if op.range().start == first
+                && arithmetic_or_bitwise(op.text())
+                && right.kind() == NodeKind::Binary
+                && !right.text().starts_with(b"(")
+                && chains::operand_width(left).is_some_and(|w| w + spaces + op.text().len() <= 4)
+                && let Some((head, inner, _)) = operands(right)
+                && breakable(inner.text())
+                && chains::operand_width(head).is_some_and(|w| spaces + op.text().len() + w <= room)
+            {
+                return false;
+            }
             return true;
         };
         room = remaining;
