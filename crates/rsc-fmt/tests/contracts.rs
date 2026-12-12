@@ -862,6 +862,18 @@ fn match_arm_commas_follow_the_body() {
     formatter_check::input(source);
 }
 
+/// A comment between a match arm and its comma must leave one separator.
+/// Pinned rustfmt adds a second comma in these six cases. The compiler then expects another pattern.
+#[test]
+fn match_arm_comment_keeps_one_separator() {
+    let source = include_bytes!("fixtures/arm-comment-comma/source.rs");
+    let expected = include_bytes!("fixtures/arm-comment-comma/default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+    formatter_check::input(source);
+}
+
 /// A closure with a return type keeps its braces. Only a short tail expression can share their line.
 #[test]
 fn typed_closure_bodies_keep_their_braces() {

@@ -195,6 +195,38 @@ In upstream issue 2973, pinned rustfmt changes the indentation inside a multilin
 Under both styles, `stringify!` returns 30 bytes for the source and 37 bytes for the pinned output.
 Both styles use the target that preserves the original literal. Every other output byte matches the pinned fixture. [Upstream fixture](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-2973.rs) · [Accepted target](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2973.rs)
 
+## When rustfmt produces invalid Rust
+
+The launch styles use the pinned rustfmt bytes when the output is valid, preserves meaning and stays stable.
+The exceptions below apply to specific failures. A different line break in valid, stable Rust still counts as a defect.
+
+### Extra comma after a match arm comment
+
+With `nightly-2026-12-05`, both default styles can insert an extra comma between a match arm and its comment.
+For example, the input and the native output contain `0 => x /* default */,`.
+Pinned rustfmt writes the following two lines.
+
+```text
+0 => x,
+/* default */,
+```
+
+The compiler expects the next pattern after the first comma. It rejects the second comma.
+Rustfmt also rejects its own output on the next pass. The native formatter keeps the comment and one comma.
+
+| Comment position | Native result | Upstream report |
+| --- | --- | --- |
+| One or two block comments beside the expression | Keep the comma after the comments. | [rustfmt #6373](https://github.com/rust-lang/rustfmt/issues/6373) |
+| A separate block comment with the comma beside it or below it | Keep the comment and comma on separate lines. | [rustfmt #6759](https://github.com/rust-lang/rustfmt/issues/6759) |
+| A separate line comment before the comma | Keep the comma below the comment. | [rustfmt #5784](https://github.com/rust-lang/rustfmt/issues/5784) |
+| A trailing line comment on the last arm | Move the comma before the comment. | [Related last-arm failure #7133](https://github.com/rust-lang/rustfmt/issues/7133) |
+
+The [six examples](../../crates/rsc-fmt/tests/fixtures/arm-comment-comma/source.rs) and the [accepted output](../../crates/rsc-fmt/tests/fixtures/arm-comment-comma/default.rs) compile.
+The test checks the exact bytes in both styles and verifies that a second pass changes nothing.
+
+1. Run `cargo xtask test -p rsc-fmt --test contracts match_arm_comment_keeps_one_separator`.
+2. Recheck both rustfmt passes when the toolchain pin changes. Keep each exception only while its failure remains.
+
 ## Stable output when the reference changes twice
 
 A format request must preserve Rust meaning and reach its final layout in one pass.
