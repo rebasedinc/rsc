@@ -2306,6 +2306,23 @@ pub(super) fn free_call_head(value: SyntaxNode<'_>, room: usize) -> Option<usize
     Some(operand_width(path)? + 1 + tries)
 }
 
+/// Measure the callback body independently of the enclosing pipes and braces.
+pub(super) fn flat_closure_body(tail: SyntaxNode<'_>) -> Option<usize> {
+    // A closure can lose its braces only when its call stays on one line.
+    let flat = match tail.kind() {
+        NodeKind::Postfix => {
+            sole_argument(tail).is_some_and(|n| matches!(n.kind(), NodeKind::Path | NodeKind::Literal))
+                && matches!(tail.children().next(), Some(Element::Node(callee)) if free_callee(callee))
+        }
+        NodeKind::Expression => crate::macro_args::Shape::call(tail).is_some_and(|(_, s)| !s.wraps_arguments),
+        _ => false,
+    };
+    if !flat {
+        return None;
+    }
+    operand_width(tail)
+}
+
 /// Count the braces that remain after a short block or closure moves below a binding.
 fn block_value_width(value: SyntaxNode<'_>) -> Option<usize> {
     let (prefix, block) = match value.kind() {
@@ -2319,21 +2336,7 @@ fn block_value_width(value: SyntaxNode<'_>) -> Option<usize> {
                 } else {
                     body
                 };
-                // A closure can lose its braces only when its call stays on one line.
-                let flat = match tail.kind() {
-                    NodeKind::Postfix => {
-                        sole_argument(tail).is_some_and(|n| matches!(n.kind(), NodeKind::Path | NodeKind::Literal))
-                            && matches!(tail.children().next(), Some(Element::Node(callee)) if free_callee(callee))
-                    }
-                    NodeKind::Expression => {
-                        crate::macro_args::Shape::call(tail).is_some_and(|(_, s)| !s.wraps_arguments)
-                    }
-                    _ => false,
-                };
-                if !flat {
-                    return None;
-                }
-                return Some(head + operand_width(tail)?);
+                return Some(head + flat_closure_body(tail)?);
             }
             (head, body)
         }
