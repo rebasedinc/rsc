@@ -1692,6 +1692,20 @@ fn closure_reserve(arg: SyntaxNode<'_>) -> usize {
     usize::from(params.next().is_some() || !matches!(first.single_token(), Some(Kind::Ident | Kind::RawIdent)))
 }
 
+/// Include the return type and the space before the closure body.
+fn closure_prefix_width(arg: SyntaxNode<'_>, block: SyntaxNode<'_>) -> Option<usize> {
+    if let Some(result) = arg.children().find_map(|c| match c {
+        Element::Node(n) if n.kind() == NodeKind::Type => Some(n),
+        _ => None,
+    }) {
+        closure_head(arg).and_then(|h| {
+            crate::type_width::flat(result, result.range().start).map(|w| usize::from(h.width) + 4 + usize::from(w))
+        })
+    } else {
+        flat_width(arg, arg.range().start, block.range().start, None).map(|(head, _)| head)
+    }
+}
+
 /// Measure the arguments through the opening brace of a final closure.
 pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<ClosureList> {
     let mut width = 0;
@@ -1713,18 +1727,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
             && (block.kind() == NodeKind::Block
                 || extend && block.kind() == NodeKind::Postfix && block.text().ends_with(b")"))
         {
-            let head = if let Some(result) = arg.children().find_map(|c| match c {
-                Element::Node(n) if n.kind() == NodeKind::Type => Some(n),
-                _ => None,
-            }) {
-                closure_head(arg).and_then(|h| {
-                    crate::type_width::flat(result, result.range().start)
-                        .map(|w| usize::from(h.width) + 4 + usize::from(w))
-                })
-            } else {
-                flat_width(arg, arg.range().start, block.range().start, None).map(|(head, _)| head)
-            };
-            let head = head?;
+            let head = closure_prefix_width(arg, block)?;
             if extend {
                 let tail = if block.kind() == NodeKind::Block {
                     block_tail(block)
