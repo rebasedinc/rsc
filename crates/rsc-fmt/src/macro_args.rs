@@ -97,6 +97,25 @@ pub(super) fn call_group(owner: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     })
 }
 
+/// A pattern guard or a fat arrow prevents rustfmt from treating this input as a list of expressions.
+pub(super) fn guarded_input(group: SyntaxNode<'_>) -> bool {
+    let text = group.text();
+    let start = group.range().start;
+    let mut operand = false;
+    for part in group.children() {
+        operand = match part {
+            Element::Token(Kind::Whitespace, _) => continue,
+            Element::Token(Kind::Punct(b'='), r) if text.get(r.end - start) == Some(&b'>') => return true,
+            Element::Token(Kind::Keyword, r) if operand && &text[r.start - start..r.end - start] == b"if" => {
+                return true;
+            }
+            Element::Token(Kind::Ident | Kind::RawIdent | Kind::Literal(_), _) | Element::Node(_) => true,
+            _ => false,
+        };
+    }
+    false
+}
+
 impl Shape {
     pub(super) fn call(owner: SyntaxNode<'_>) -> Option<(SyntaxNode<'_>, Self)> {
         let group = call_group(owner)?;

@@ -2079,3 +2079,36 @@ fn macro_chain_follows_the_style() {
     check(source, legacy, Edition::E2021, StyleEdition::E2021);
     check(source, modern, Edition::E2021, StyleEdition::E2024);
 }
+
+/// A macro guard must fit with the closure parameters. Treating it as a fixed block prevented the final method from wrapping.
+#[test]
+fn a_macro_guard_can_move_with_its_closure() {
+    let source = br##"fn select() {
+    picker.delegate.matches.iter().any(|entry| {
+        matches!(entry, Entry { worktree, .. } if worktree.path == *worktree_path)
+    });
+    if enabled {
+        ready && picker.delegate.matches.iter().any(|entry| {
+            matches!(entry, Entry { worktree, .. } if worktree.path == *worktree_path)
+        })
+    }
+}
+"##;
+    let expected = br##"fn select() {
+    picker
+        .delegate
+        .matches
+        .iter()
+        .any(|entry| matches!(entry, Entry { worktree, .. } if worktree.path == *worktree_path));
+    if enabled {
+        ready
+            && picker.delegate.matches.iter().any(
+                |entry| matches!(entry, Entry { worktree, .. } if worktree.path == *worktree_path),
+            )
+    }
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

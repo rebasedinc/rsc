@@ -198,6 +198,11 @@ impl LastMethod {
         if let Some(width) = chain_width.filter(|&w| w > 60)
             && (braced
                 || argument
+                    .filter(|&a| is_closure(a))
+                    .and_then(closure_tail)
+                    .and_then(macro_tail_width)
+                    .is_some()
+                || argument
                     .is_none_or(|arg| matches!(arg.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix)))
         {
             let (through_open, before_method) = header()?;
@@ -207,8 +212,10 @@ impl LastMethod {
                 || !braced
                     && argument_width > 60
                     && argument.is_none_or(|arg| {
-                        arg.kind() == NodeKind::Postfix && (!method_call(arg) || sole_argument(arg).is_none())
-                            || operand_width(arg) != Some(argument_width)
+                        !is_closure(arg) && {
+                            arg.kind() == NodeKind::Postfix && (!method_call(arg) || sole_argument(arg).is_none())
+                                || operand_width(arg) != Some(argument_width)
+                        }
                     })
             {
                 return None;
@@ -444,10 +451,15 @@ impl<'s> Shape<'s> {
             .and_then(closure_tail);
         let comparison = closure_body.filter(|_| links > 1).and_then(comparison_width);
         let match_head = closure_body.and_then(match_width);
+        let macro_tail = closure_body
+            .filter(|_| links > 1)
+            .and_then(|body| Some((body.range().start, macro_tail_width(body)?)));
         let closure_body =
             closure_body.filter(|&body| comparison.is_some() || match_head.is_some() || multiline_closure_body(body));
         let mut measured = if multiline_tuple(head) {
             Some((101, 101))
+        } else if let Some((start, tail)) = macro_tail {
+            flat_width(node, dot, start, last_dot).map(|(width, receiver)| (width + tail + 1, receiver))
         } else if links > 1
             && let Some(first) = closure_list.as_ref().and_then(|args| args.first)
         {
@@ -487,7 +499,7 @@ impl<'s> Shape<'s> {
                 flat_width(node, dot, dot, None).map_or(5, |(width, _)| width),
             )
         });
-        let flat_closure = if links > 1 && width <= 60 && end == span.end {
+        let flat_closure = if links > 1 && width <= 60 && end == span.end && macro_tail.is_none() {
             argument.filter(|&arg| is_closure(arg)).and_then(|arg| {
                 if let Some(head) = match_head {
                     return Some(ClosureWidth::MatchHeader {
@@ -1040,6 +1052,7 @@ impl ChainClosure {
 pub(super) struct ClosureHead {
     width: u8,
     block: bool,
+    pub(super) macro_width: u8,
     pub(super) match_width: u8,
     subject: Option<NodeKind>,
 }
@@ -1127,6 +1140,7 @@ pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
     Some(ClosureHead {
         width: line_width(width),
         block,
+        macro_width: macro_tail_width(body).map_or(0, |tail| line_width(width + tail)),
         match_width,
         subject: subject.map(|node| node.kind()),
     })
@@ -1319,6 +1333,25 @@ pub(super) fn closure_block(mut block: SyntaxNode<'_>) -> SyntaxNode<'_> {
     block
 }
 
+/// A single-line macro with opaque arguments must move as one unit with its closure parameters.
+fn macro_tail_width(body: SyntaxNode<'_>) -> Option<usize> {
+    let value = if body.kind() == NodeKind::Block {
+        if !body.text().contains(&b'!') {
+            return None;
+        }
+        block_tail(body)?
+    } else {
+        body
+    };
+    let group = crate::macro_args::call_group(value)?;
+    let text = value.text();
+    (group.text().starts_with(b"(")
+        && text.is_ascii()
+        && !text.contains(&b'\n')
+        && crate::macro_args::guarded_input(group))
+    .then_some(text.len())
+}
+
 pub(super) fn binary_tail_width(body: SyntaxNode<'_>) -> Option<usize> {
     (body.kind() == NodeKind::Binary && crate::binary::flat_value(body) && !body.descendants().any(is_closure))
         .then(|| operand_width(body))
@@ -1337,6 +1370,9 @@ pub(super) fn single_tail_width(block: SyntaxNode<'_>, closure: bool) -> Option<
         return Some(2);
     }
     let expression = block_tail(block)?;
+    if closure && let Some(width) = macro_tail_width(expression) {
+        return Some(line_width(width.min(101)));
+    }
     if closure && is_if(expression) {
         return crate::layout::short_if_width(expression);
     }
@@ -1369,7 +1405,7 @@ pub(super) fn single_tail_width(block: SyntaxNode<'_>, closure: bool) -> Option<
             && operand.children().any(|c| match c {
                 Element::Token(Kind::Punct(b'|'), _) => true,
                 Element::Node(n) if n.kind() == NodeKind::TokenTree && n.text().starts_with(b"(") => {
-                    crate::macro_args::Shape::read(n).is_some_and(|s| s.count == 1)
+                    crate::macro_args::Shape::read(n).is_some_and(|s| !s.wraps_arguments)
                 }
                 _ => false,
             }))

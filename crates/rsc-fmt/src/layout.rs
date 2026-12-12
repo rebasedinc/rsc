@@ -1975,8 +1975,14 @@ struct Statements<'s> {
 
 impl<'s> Statements<'s> {
     fn start(&mut self, node: Option<SyntaxNode<'s>>, lines: &Lines<'_>) {
-        if self.method.is_none()
-            && let Some(node) = node
+        // A condition in a callback can keep its original lines without restoring the entire method.
+        if let Some(node) = node
+            && (self.method.is_none()
+                || lines.at_start()
+                    && node.kind() == NodeKind::Statement
+                    && node
+                        .children()
+                        .any(|child| matches!(child, Element::Node(n) if n.kind() == NodeKind::Binary)))
         {
             let statement = Statement {
                 scope: SourceScope::start(node, lines),
@@ -2037,6 +2043,17 @@ impl<'s> Statements<'s> {
                 scope, retain: true, ..
             }) = core::mem::replace(&mut self.current, self.enclosing.pop())
             {
+                if self.method.is_some()
+                    && let Some(parent) = self.current.as_mut()
+                    && scope
+                        .node
+                        .text()
+                        .split(|&b| b == b'\n')
+                        .skip(1)
+                        .any(|row| row.len() > 100 && row.is_ascii())
+                {
+                    parent.retain = true;
+                }
                 restored = Some(scope.node.range());
                 scope.replace(lines, None);
             }
@@ -2521,6 +2538,20 @@ impl ListStart {
             statements.method(end, lines);
         }
         let reserve = |suffix: &[u8]| usize::from(closing_punctuation(suffix, false, lists.iter().rev()).0);
+        if let ListKind::ClosureArgument(Some(head)) = self.kind
+            && head.macro_width != 0
+        {
+            let width = usize::from(head.macro_width);
+            self.vertical |= lines.column() + 2 + width + reserve(&source[end..]) > 100;
+            if method
+                && self.vertical
+                && (lines.depth + 1) * 4 + width + 1 > 100
+                && let Some(statement) = statements.current.as_mut()
+            {
+                statement.retain = true;
+            }
+            return;
+        }
         if let ListKind::ClosureArgument(Some(head)) = &mut self.kind
             && head.match_width != 0
         {
@@ -4173,6 +4204,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                 && next.as_ref().is_some_and(|p| p.text == b"match") =>
                         {
                             !list.match_block(&lines)
+                        }
+                        Some(list)
+                            if list.vertical()
+                                && matches!(list.kind, ListKind::ClosureArgument(Some(h)) if h.macro_width != 0) =>
+                        {
+                            true
                         }
                         Some(list) if list.vertical() && matches!(list.kind, ListKind::ClosureArgument(_)) => {
                             next.as_ref().is_some_and(|p| p.text == b"match")
