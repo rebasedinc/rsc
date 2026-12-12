@@ -41,3 +41,10 @@ path = "../crates/rsc-lint/fuzz/source.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "reparse"
+path = "../crates/rsc-syntax/fuzz/reparse.rs"
+test = false
+doc = false
+bench = false

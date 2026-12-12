@@ -6,7 +6,7 @@ use rsc_lint::{
     CheckError, Level, Limits, LinkProblem, ModuleError, ModuleFindings, Origin, PreparedModule, RuleFile, RuleLimit,
     Rules, UNFULFILLED_EXPECTATION, Work,
 };
-use rsc_syntax::{Edition, parse};
+use rsc_syntax::{Edition, NodeKind, ParseRevision, parse};
 
 const RULE: RuleFile<'static> = RuleFile {
     name: "team",
@@ -378,7 +378,7 @@ fn locations<'a>(rows: &ModuleFindings<'a>) -> Vec<(usize, &'a str, Range<usize>
         .collect()
 }
 
-/// One method edit must skip its sibling, an inactive attribute and a child declaration.
+/// Reparse only the changed attribute arguments. The evaluator must skip its sibling, an inactive attribute and a child declaration.
 /// A stale offset can lose the child or hide a finding when a later rule selects the attribute.
 #[test]
 fn a_method_edit_reuses_linked_items() {
@@ -396,11 +396,12 @@ fn a_method_edit_reuses_linked_items() {
         let root = prepare(b"mod edit;\nmod other;");
         let other = prepare(b"#[allow(x)] fn x() {}");
         let leaf = prepare(b"#[allow(y)] fn y() {}");
-        let before = parse(original, edition);
-        let after = parse(edited, edition);
-        let previous = rules.module_revision(&before, limits.work).unwrap();
+        let before = ParseRevision::new(original, edition);
+        let after = before.update(edited);
+        assert_eq!(after.reparsed(), Some((NodeKind::TokenTree, 16..22)));
+        let previous = rules.module_revision(before.tree(), limits.work).unwrap();
         assert_eq!(previous.prepared().work().predicates, 2);
-        let updated = previous.update(&after, limits.work).unwrap().into_prepared();
+        let updated = previous.update(after.tree(), limits.work).unwrap().into_prepared();
         assert_eq!(
             updated.work(),
             Work {

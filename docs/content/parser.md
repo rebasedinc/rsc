@@ -23,7 +23,7 @@ Macro delimiters contain token trees, so an operator inside a macro argument ret
 ## Work with incomplete input
 
 Read `tree.diagnostics()` before applying an edit. Each diagnostic has a typed reason and a physical byte range.
-After an edit, call `parse` with the updated source. Each call parses the complete buffer.
+A call to `parse` always parses the complete buffer. Use `ParseRevision` for repeated edits.
 The tree retains comments, whitespace, invalid UTF-8, and the rest of an unfinished file.
 A missing token can produce an empty error node. A depth limit produces `ParseError::DepthLimit` and retains the remaining bytes.
 
@@ -31,12 +31,44 @@ A missing token can produce an empty error node. A depth limit produces `ParseEr
 Use `ParseDiagnostic::rejects_parse()` when comparing crate-root syntax acceptance with the pinned compiler.
 A complete Rust build also checks feature permissions, macro expansion, names, and types.
 
+## Update a parsed file
+
+1. Call `ParseRevision::new` with the original source bytes and edition.
+2. Keep that revision with its source. Pass `revision.tree()` to readers, including the lint evaluator.
+3. Call `revision.update` with the complete new buffer. Start a new revision if the edition changes.
+4. Use the returned revision for the next edit. Earlier readers can keep their own revision.
+5. Read `reparsed()` for the selected node and its byte range in the new source.
+
+```rust
+use rsc_syntax::{Edition, NodeKind, ParseRevision, parse};
+
+let before = ParseRevision::new(b"fn a() { let x = 1; } fn b() {}", Edition::E2024);
+let bytes = b"fn a() { let x = 200; } fn b() {}";
+let after = before.update(bytes);
+assert_eq!(after.reparsed(), Some((NodeKind::Literal, 17..20)));
+assert_eq!(after.tree(), &parse(bytes, Edition::E2024));
+```
+
+The parser locates the changed bytes from the equal prefix and suffix. Equal buffers require no parse and give `None`.
+The parser tries the innermost safe literal, token tree, statement, block or item.
+It checks the surrounding token boundaries and restores the original grammar context and depth.
+A local replacement must consume the whole region and produce the same outer node kind.
+An unsafe boundary can require a larger region. An opening `/*` at byte zero requires a complete parse.
+
+Recovery before the edit or a diagnostic inside the replacement can require a complete parse.
+Later diagnostics move with their tokens. Compare edits against a fresh parse to check every token, node and diagnostic.
+A caller can inspect `reparsed()` on a complete parse too. It reports `NodeKind::File` and the whole byte range.
+
 ## Tree storage
 
 The tree borrows one source buffer. It stores token starts and grammatical nodes in two flat arrays.
 A token record occupies six bytes. A node record occupies 13 bytes on the supported 64-bit targets.
 A token ends where the next token starts. Each node records its token range and the end of its subtree.
 A formatter can skip a complete subtree or read its original bytes without copying them.
+
+Only `ParseRevision` retains the grammar entries for later edits.
+Each revision borrows its source buffer. An update copies retained records and adjusts the indices of ancestors and later subtrees.
+Comparing buffers and copying records can take time proportional to the file size.
 
 Source and node indices use 32 bits. An input that exceeds the index space returns a tree with a `SizeLimit` diagnostic.
 The parser bounds native recursion. Deep groups use an explicit stack. You can traverse and drop the tree without recursive calls.

@@ -101,7 +101,7 @@ impl ParseDiagnostic {
 
 // The lexer and tree readers copy these fields by value.
 #[repr(C, packed(2))]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Leaf {
     pub(crate) start: u32,
     pub(crate) kind: Kind,
@@ -110,7 +110,7 @@ pub(crate) struct Leaf {
 /// During construction, edge points to the first descendant in postorder.
 /// The final preorder index instead points past the last descendant.
 #[repr(C, packed)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Record {
     pub(crate) first: u32,
     pub(crate) end: u32,
@@ -122,7 +122,7 @@ pub(crate) struct Record {
 const _: () = assert!(size_of::<Leaf>() <= 6 && size_of::<Record>() <= 13);
 
 /// The source, compact lexical leaves, syntax nodes, and diagnostics for one parse.
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct SyntaxTree<'s> {
     pub(crate) source: &'s [u8],
     pub(crate) edition: Edition,
@@ -357,5 +357,5 @@ impl<'a> Iterator for Children<'a> {
 
 /// Parses a complete file. Malformed source retains its bytes, error nodes, and diagnostics.
 pub fn parse(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
-    crate::parser::file(source, edition)
+    crate::parser::file(source, edition, None)
 }

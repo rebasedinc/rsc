@@ -22,6 +22,7 @@ impl Parser<'_> {
         self.block_inner(true);
     }
     pub(super) fn block_inner(&mut self, inner_attributes: bool) {
+        self.record(super::edit::Entry::Block(inner_attributes));
         let m = self.mark();
         if self.expect("{") {
             let scope = core::mem::replace(&mut self.scope, Scope::Block);
@@ -43,7 +44,8 @@ impl Parser<'_> {
         self.finish(m, N::Block);
     }
 
-    fn statement(&mut self) {
+    pub(super) fn statement(&mut self) {
+        self.record(super::edit::Entry::Statement);
         let m = self.mark();
         self.attrs();
         if self.at(b"}") || self.eof() || self.at(b";") && self.pos != m.token {

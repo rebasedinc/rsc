@@ -16,6 +16,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn declaration(&mut self, in_body: bool) {
+        self.record(super::edit::Entry::Declaration(in_body));
         let m = self.mark();
         self.attrs();
         if self.eof() || in_body && self.at(b"}") {

@@ -10,9 +10,10 @@ const FLAGS: &str = "-Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-leve
 --cfg fuzzing -Zsanitizer=address";
 
 pub(super) fn run(options: &[OsString]) -> Result<(), String> {
-    let usage = "Usage: cargo xtask fuzz [lexer|parser|lint_rules|lint] --build | --runs COUNT --seed SEED";
+    let usage = "Usage: cargo xtask fuzz [lexer|parser|reparse|lint_rules|lint] --build | --runs COUNT --seed SEED";
     let (target, options) = match options.split_first() {
         Some((t, rest)) if t == "parser" => ("parser", rest),
+        Some((t, rest)) if t == "reparse" => ("reparse", rest),
         Some((t, rest)) if t == "lint_rules" => ("lint_rules", rest),
         Some((t, rest)) if t == "lint" => ("lint", rest),
         Some((t, rest)) if t == "lexer" => ("lexer", rest),

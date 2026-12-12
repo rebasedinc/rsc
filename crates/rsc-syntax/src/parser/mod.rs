@@ -1,5 +1,6 @@
 //! Grammar cursor, bounded recovery, and construction of the lossless tree.
 
+pub(crate) mod edit;
 mod expr;
 mod item;
 mod types;
@@ -14,11 +15,14 @@ use crate::{
 const DEPTH_LIMIT: usize = 64;
 const GROUP_LIMIT: usize = 4096;
 
-pub(crate) fn file(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
+pub(crate) fn file<'s>(source: &'s [u8], edition: Edition, points: Option<&mut Vec<edit::Point>>) -> SyntaxTree<'s> {
     if source.len() >= u32::MAX as usize {
         return oversized(source, edition);
     }
     let mut p = Parser::new(source, edition);
+    if points.is_some() {
+        p.points = Some(Vec::new());
+    }
     let mut damaged = Vec::new();
     for token in lex(source, edition) {
         p.push_token(token, &mut damaged);
@@ -42,6 +46,9 @@ pub(crate) fn file(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
         p.tree.errors.sort_by_key(|d| d.range.start);
     }
     p.tree.errors.shrink_to_fit();
+    if let Some(points) = points {
+        *points = p.points.expect("an editable parse records grammar entries");
+    }
     p.tree
 }
 
@@ -159,7 +166,7 @@ struct Mark {
     node: u32,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Scope {
     Module,
     Trait,
@@ -169,6 +176,7 @@ enum Scope {
 }
 
 struct Parser<'s> {
+    points: Option<Vec<edit::Point>>,
     scope: Scope,
     in_condition: bool,
     chain_allowed: bool,
@@ -184,6 +192,7 @@ struct Parser<'s> {
 impl<'s> Parser<'s> {
     fn new(source: &'s [u8], edition: Edition) -> Self {
         Self {
+            points: None,
             tree: SyntaxTree {
                 source,
                 edition,
@@ -547,6 +556,7 @@ impl<'s> Parser<'s> {
         matches!(self.word(), b")" | b"]" | b"}")
     }
     fn token_tree(&mut self) {
+        self.record(edit::Entry::Tokens);
         let m = self.mark();
         let Some(end) = self.group_end() else {
             self.missing("macro delimiter");

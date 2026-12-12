@@ -36,3 +36,56 @@ fn replay(target: &str, check: fn(&[u8])) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[path = "../fuzz/check_reparse.rs"]
+mod check_reparse;
+
+/// Saved edits can split a string or move a following item. Undo must recover every original token and edge.
+#[test]
+fn committed_reparse_corpus() -> io::Result<()> {
+    replay("reparse", check_reparse::input)
+}
+
+/// Recovery can change the next edit's grammar entry. Compare each intermediate revision, including undo.
+/// The fixed seed exercises insertions, deletions and replacements at physical offsets in each parser input.
+#[test]
+fn edits_of_parser_inputs_preserve_clean_trees() -> io::Result<()> {
+    use rsc_syntax::{Edition, ParseRevision, parse};
+    replay("parser", |bytes| {
+        let mut seed = 0x31d5_36a7_u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed as usize
+        };
+        let inserts: &[&[u8]] = &[
+            b"",
+            b" ",
+            b"\xff",
+            b"0",
+            b"/*",
+            b"*/",
+            b"}",
+            b"fn f() {}",
+            b"\n",
+            "λ".as_bytes(),
+        ];
+        let mut sources = vec![bytes.to_vec()];
+        for i in 0..24 {
+            let mut source = sources.last().unwrap().clone();
+            let at = next() % (source.len() + 1);
+            let end = at + (next() % 4).min(source.len() - at);
+            source.splice(at..end, inserts[next() % inserts.len()].iter().copied());
+            sources.push(source);
+            if i % 3 == 2 {
+                sources.push(bytes.to_vec());
+            }
+        }
+        for edition in [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024] {
+            let mut revision = ParseRevision::new(bytes, edition);
+            for source in &sources[1..] {
+                revision = revision.update(source);
+                assert_eq!(revision.tree(), &parse(source, edition));
+            }
+        }
+    })
+}
