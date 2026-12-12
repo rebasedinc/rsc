@@ -4557,3 +4557,9 @@ fn closure_records_lose_only_the_outer_braces() {
 fn measure_a_record_before_splitting_its_enclosing_chain() {
     check_default_styles!("chain-width/nested-closure-record");
 }
+
+/// Parameter notes count toward the signature width. The old layout misplaced commas and joined a comment to a borrow.
+#[test]
+fn parameter_comments_follow_their_values() {
+    check_default_styles!("chain-width/signature-notes");
+}

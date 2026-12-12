@@ -2194,7 +2194,10 @@ impl<'s> Lines<'s> {
     fn align_comments(&mut self, children: Children<'_>, first: &Part<'_>, source: &[u8]) {
         let mut rest = children.filter(|e| !matches!(e, Element::Token(Kind::Whitespace | Kind::Punct(b','), _)));
         let mut end = first.range.end;
-        let current = self.printed_width(0);
+        let current = self.printed_width(0)
+            + usize::from(
+                matches!(first.role, Role::Comment(Kind::BlockComment(_))) && self.bytes.last() != Some(&b','),
+            );
         let mut column = current + 1;
         // The first element, comma and comment limit how far the group can move right.
         let reserved =
@@ -2225,6 +2228,7 @@ impl<'s> Lines<'s> {
             };
             if blank_line(&source[end..start])
                 || source[value.range().end..range.start].contains(&b'\n')
+                    && (value.kind() != NodeKind::Parameter || source[value.range().end..range.start].contains(&b','))
                 || source[range.clone()].contains(&b'\n')
             {
                 break;
@@ -2237,7 +2241,7 @@ impl<'s> Lines<'s> {
             if fixed {
                 continue;
             }
-            let Some(width) = (if value.kind() == NodeKind::Field {
+            let Some(width) = (if matches!(value.kind(), NodeKind::Field | NodeKind::Parameter) {
                 type_width::field(value).map(usize::from)
             } else if empty {
                 Some(2)
@@ -2956,7 +2960,7 @@ enum CallFit {
 }
 
 fn list_open<'s>(
-    kind: ListKind,
+    mut kind: ListKind,
     node: SyntaxNode<'s>,
     start: usize,
     first_argument: &mut Option<chains::Shape<'s>>,
@@ -3089,7 +3093,19 @@ fn list_open<'s>(
             match token {
                 Kind::Punct(b) if b == kind.closer() => break,
                 Kind::Punct(b';') if matches!(kind, ListKind::Array { .. }) => return Role::ListOpen(kind, false),
-                Kind::LineComment(Doc::None) => line_comment = true,
+                Kind::LineComment(Doc::None) => {
+                    line_comment |= !matches!(kind, ListKind::Parameters { flat: 0, .. })
+                        || !node.text()[range.end - node.range().start..]
+                            .trim_ascii_start()
+                            .starts_with(b")");
+                }
+                Kind::BlockComment(Doc::None) if let ListKind::Parameters { flat, .. } = &mut kind => {
+                    let text = &node.text()[range.start - node.range().start..range.end - node.range().start];
+                    // The list budget reserves six columns around each inline comment.
+                    *flat = chains::line_width(
+                        usize::from(*flat) + if text.contains(&b'\n') { 101 } else { text.len() + 6 },
+                    );
+                }
                 Kind::BlockComment(Doc::None) if kind.call() => {
                     let before = &node.text()[..range.start - node.range().start];
                     let code = before.trim_ascii_end();
@@ -3784,14 +3800,24 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         // Closing punctuation cannot shorten an opaque macro's last line.
         kept_macro &= matches!(part.text, b"?" | b")" | b"]" | b";" | b"(");
         // The next read can enter another field. Take the iterator while the comment still owns it.
-        if matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
+        let parameter_note = matches!(part.role, Role::Comment(Kind::BlockComment(Doc::None)))
+            && lists
+                .last()
+                .is_some_and(|l| l.vertical() && matches!(l.kind, ListKind::Parameters { .. }))
+            && parts.stack.last().is_some_and(|f| f.body == Body::Function)
+            && previous
+                .as_ref()
+                .is_some_and(|p| p.text != b"(" && (p.text != b"," || p.shares_line(&part, source)));
+        if (parameter_note && !part.text.contains(&b'\n')
+            || matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
+                && (lines.bytes.last() == Some(&b',')
+                    || bodies.last() == Some(&Body::Match) && lines.bytes.ends_with(b"{}"))
+                && previous.as_ref().is_some_and(|p| p.shares_line(&part, source)))
             && part.range.start >= lines.comments.0
-            && (lines.bytes.last() == Some(&b',')
-                || bodies.last() == Some(&Body::Match) && lines.bytes.ends_with(b"{}"))
-            && previous.as_ref().is_some_and(|p| p.shares_line(&part, source))
             && let Some(frame) = parts.stack.last_mut()
             && (matches!(frame.body, Body::Fields | Body::Enum | Body::Match)
-                || matches!(frame.node.kind(), NodeKind::Aggregate | NodeKind::Postfix)
+                || (frame.body == Body::Function
+                    || matches!(frame.node.kind(), NodeKind::Aggregate | NodeKind::Postfix))
                     && lists.last().is_some_and(|l| l.vertical() && !l.kind.packed()))
         {
             lines.align_comments(frame.children.clone(), &part, source);
@@ -4919,6 +4945,23 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.write(part.text);
             }
             Role::ElementComma(_) | Role::RecordComma | Role::ParametersComma => {
+                // Move a trailing note with its parameter when the list becomes horizontal.
+                if matches!(part.role, Role::ParametersComma)
+                    && lists
+                        .last()
+                        .is_some_and(|l| !l.vertical() && matches!(l.kind, ListKind::Parameters { .. }))
+                    && let Some(note) = next
+                        .as_ref()
+                        .filter(|p| matches!(p.role, Role::Comment(Kind::BlockComment(Doc::None))))
+                    && part.shares_line(note, source)
+                    && let rest = &source[note.range.end..]
+                    && (rest.trim_ascii_start().starts_with(b")")
+                        || rest.iter().find(|b| !matches!(b, b' ' | b'\t' | b'\r')) == Some(&b'\n'))
+                {
+                    lines.space();
+                    lines.write(note.text);
+                    next = parts.read()?;
+                }
                 if !next.as_ref().is_some_and(|p| {
                     matches!(
                         p.role,
@@ -5486,8 +5529,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         }
                         Role::Punct(b',') => body == Some(Body::Fields),
                         _ => false,
-                    }) && matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
-                        && trailing
+                    }) && (parameter_note
+                        || matches!(part.role, Role::Comment(Kind::LineComment(Doc::None))) && trailing)
                 };
                 let moved = if comma {
                     lines.write(b",");
@@ -5834,11 +5877,10 @@ fn write_comment(
     {
         lines.write(b",");
     }
-    let empty_parameters = list
+    let parameters = list
         .as_deref()
-        .is_some_and(|l| matches!(l.kind, ListKind::Parameters { .. }) && !l.vertical())
-        && previous.is_some_and(|p| p.text == b"(")
-        && next.is_some_and(|p| matches!(p.role, Role::ParametersClose));
+        .is_some_and(|l| matches!(l.kind, ListKind::Parameters { .. }));
+    let flat_parameters = parameters && !list.as_deref().is_some_and(List::vertical);
     let tuple_fields = list
         .as_deref()
         .is_some_and(|l| matches!(l.kind, ListKind::TupleFields { .. }));
@@ -5853,18 +5895,26 @@ fn write_comment(
                 || p.text == b"<" && generic
                 || p.text == b"{" && body == Some(Body::Fields)
         })
-        && (empty_parameters || generic || tuple_fields || next.is_some_and(|p| part.shares_line(p, source)));
+        && (flat_parameters || generic || tuple_fields || next.is_some_and(|p| part.shares_line(p, source)));
+    if parameters && !flat_parameters && argument_prefix && next.is_some_and(|p| p.text != b")") {
+        lines.line();
+    }
     let packed = list.as_deref().is_some_and(|l| l.vertical() && l.kind.packed());
     let after_element =
         packed && previous.is_some_and(|p| p.text == b",") && matches!(part.role, Role::Comment(Kind::LineComment(_)));
     let final_argument = next
         .is_some_and(|p| matches!(p.role, Role::CallClose) || tuple_fields && matches!(p.role, Role::TupleClose))
         && previous.is_some_and(|p| !matches!(p.text, b"," | b"("));
-    let inline =
-        (argument_prefix || final_argument || after_element || previous.is_some_and(|p| p.shares_line(part, source)))
-            && !lines.at_start()
-            && !previous.is_some_and(|p| p.text == b"else")
-            && !next.is_some_and(|p| matches!(p.role, Role::WhereStart(_)));
+    let parameter_end = parameters && !flat_parameters && !argument_prefix && lines.bytes.last() == Some(&b',');
+    let inline = (flat_parameters
+        || parameter_end
+        || argument_prefix
+        || final_argument
+        || after_element
+        || previous.is_some_and(|p| p.shares_line(part, source)))
+        && !lines.at_start()
+        && !previous.is_some_and(|p| p.text == b"else")
+        && !next.is_some_and(|p| matches!(p.role, Role::WhereStart(_)));
     // A comment can start the continuation before the first plus sign.
     let before_bound = next.is_some_and(|p| matches!(p.role, Role::AssociatedBound(_)));
     let alias_indent = next
@@ -5882,7 +5932,9 @@ fn write_comment(
     } else if previous.is_some_and(|p| !matches!(p.text, b"(" | b"[") && !(generic && p.text == b"<")) {
         lines.space();
     }
-    if inline && part.range.start < lines.comments.0 && matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
+    if inline
+        && part.range.start < lines.comments.0
+        && (parameters || matches!(part.role, Role::Comment(Kind::LineComment(Doc::None))))
     {
         let column = lines.printed_width(0);
         let width = chains::token_width(part.text).unwrap_or(part.text.len());
@@ -6014,6 +6066,7 @@ fn write_comment(
     }
     let binding = previous.is_some_and(|p| matches!(p.text, b"ref" | b"mut" | b"@"));
     if (inline || argument_prefix)
+        && !parameter_end
         && !closes_list
         && !closing_body
         && matches!(part.role, Role::Comment(Kind::BlockComment(_)))
@@ -6024,7 +6077,7 @@ fn write_comment(
             if let Some(Role::Attribute { inline: single, field: true, .. }) = previous.map(|prev| &prev.role) {
                 return *single && inline;
             }
-            binding || final_argument || empty_parameters || (generic || tuple_fields) && argument_prefix || part.shares_line(p, source)
+            binding || final_argument || flat_parameters || (generic || tuple_fields) && argument_prefix || part.shares_line(p, source)
                 || previous.is_some_and(|prev| matches!(prev.role, Role::ValueAfter(n, _) if prev.text == b"=" && n.range().start == p.range.start))
         })
     {
@@ -6038,7 +6091,7 @@ fn write_comment(
             && indent + part.text.len() + width + 9 + extra > 100
         {
             lines.line();
-        } else if binding || matches!(p.role, Role::Word | Role::Prefix | Role::VisibilityEnd | Role::ShortIf { .. } | Role::Attribute { .. }) {
+        } else if binding || parameters && argument_prefix && p.text != b")" || matches!(p.role, Role::Word | Role::Prefix | Role::VisibilityEnd | Role::ShortIf { .. } | Role::Attribute { .. }) {
             lines.space();
         }
     } else if !(body == Some(Body::EmptyFields) && part.has_trailing_comment(next, source)) {
