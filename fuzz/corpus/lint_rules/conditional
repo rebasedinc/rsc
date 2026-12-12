@@ -1,0 +1,2 @@
+v1 workspace::a attribute allow including(cfg_attr) => A.
+v1 workspace::b attribute expect including(cfg_attr) without(reason) => B.

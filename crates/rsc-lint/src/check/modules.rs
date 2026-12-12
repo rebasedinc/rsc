@@ -39,6 +39,7 @@ enum Kind {
         name: Range<u32>,
         slot: Option<u16>,
         reason: bool,
+        conditional: bool,
     },
     Child,
 }
@@ -95,7 +96,7 @@ impl Inputs {
         remaining: &mut usize,
         work: &mut Work,
     ) -> Result<(), CheckError<'a>> {
-        let slot = rules.by_attribute.get(attr.name).copied();
+        let slot = rules.slot(attr.name, attr.conditional);
         if slot.is_none() && !str::from_utf8(attr.name).is_ok_and(crate::definition::identifier) {
             return Ok(());
         }
@@ -125,6 +126,7 @@ impl Inputs {
                 name,
                 slot: slot.map(|index| u16::try_from(index).expect("bounded rule count")),
                 reason,
+                conditional: attr.conditional,
             },
             active,
         );
@@ -177,10 +179,16 @@ impl Inputs {
                     end: offset(shift(*end)),
                     supported: *supported,
                 },
-                Kind::Attribute { name, slot, reason } => Kind::Attribute {
+                Kind::Attribute {
+                    name,
+                    slot,
+                    reason,
+                    conditional,
+                } => Kind::Attribute {
                     name: self.name(&previous.names[expand(name)]),
                     slot: *slot,
                     reason: *reason,
+                    conditional: *conditional,
                 },
             };
             self.push(
@@ -556,11 +564,16 @@ impl<'p, 'a> PreparedModule<'p, 'a> {
                 }
                 scopes.add(index, at..*end as usize, range)?;
             }
-            Kind::Attribute { name, slot, reason } => {
+            Kind::Attribute {
+                name,
+                slot,
+                reason,
+                conditional,
+            } => {
                 let index = if original {
                     slot.map(usize::from)
                 } else {
-                    policy.by_attribute.get(&self.inputs.names[expand(name)]).copied()
+                    policy.slot(&self.inputs.names[expand(name)], *conditional)
                 };
                 if let Some(index) = index {
                     for (i, pattern) in policy.patterns[index].select(*reason).iter().enumerate() {

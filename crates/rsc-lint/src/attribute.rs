@@ -1,4 +1,4 @@
-//! Read direct attribute paths and top-level meta arguments from the shared tree.
+//! Read direct attributes, conditional payloads and top-level arguments from the shared tree.
 
 use rsc_syntax::{Doc, Element, Kind, Literal, NodeKind, SyntaxNode};
 
@@ -51,6 +51,7 @@ fn parts<'a>(node: SyntaxNode<'a>, source: &'a [u8]) -> impl Iterator<Item = Par
 pub(super) struct Attribute<'a> {
     pub name: &'a [u8],
     pub inner: bool,
+    pub conditional: bool,
     start: usize,
     end: usize,
     args: SyntaxNode<'a>,
@@ -80,6 +81,7 @@ impl<'a> Attribute<'a> {
         Some(Self {
             name: name.strip_prefix(b"r#").unwrap_or(name),
             inner,
+            conditional: false,
             start: node.range().start,
             end: node.range().end,
             args,
@@ -88,6 +90,52 @@ impl<'a> Attribute<'a> {
 
     pub(super) fn range(self) -> std::ops::Range<usize> {
         self.start..self.end
+    }
+
+    // Each nested token tree is one element. Only top-level commas separate payloads.
+    // The parser bounds token tree depth. Each call reads only the immediate children of its group.
+    pub(super) fn payloads(self, source: &'a [u8], visit: &mut impl FnMut(Self)) {
+        if self.name != b"cfg_attr" {
+            return;
+        }
+        let mut fields = self
+            .args
+            .children()
+            .filter(|elem| !matches!(elem, Element::Token(k, _) if trivia(*k)))
+            .peekable();
+        // Skip the predicate, even when it contains an attribute-like name or nested commas.
+        if !fields.any(|elem| matches!(elem, Element::Token(Kind::Punct(b','), _))) {
+            return;
+        }
+        while fields.peek().is_some() {
+            let mut field = fields
+                .by_ref()
+                .take_while(|elem| !matches!(elem, Element::Token(Kind::Punct(b',' | b')'), _)));
+            let (first, second) = (field.next(), field.next());
+            // Consume the entire field before considering the next one, including unsupported syntax.
+            let (
+                Some(Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, token)),
+                Some(Element::Node(args)),
+                0,
+            ) = (first, second, field.count())
+            else {
+                continue;
+            };
+            if args.kind() != NodeKind::TokenTree || !args.text().starts_with(b"(") {
+                continue;
+            }
+            let name = &source[token.clone()];
+            let payload = Self {
+                name: name.strip_prefix(b"r#").unwrap_or(name),
+                inner: self.inner,
+                conditional: true,
+                start: token.start,
+                end: args.range().end,
+                args,
+            };
+            visit(payload);
+            payload.payloads(source, visit);
+        }
     }
 
     pub(super) fn has_reason(self, source: &'a [u8]) -> bool {

@@ -140,6 +140,16 @@ fn definition_errors_keep_physical_locations() {
             32..39,
         ),
         (
+            b"v1 workspace::a attribute allow including(cfg_attr) including(cfg_attr) => A.",
+            DefinitionProblem::Predicate,
+            52..71,
+        ),
+        (
+            b"v1 workspace::a attribute allow without(reason) including(cfg_attr) => A.",
+            DefinitionProblem::Predicate,
+            48..67,
+        ),
+        (
             "v1 workspace::ok attribute allow => é.\r\nv1 workspace::a type T => B.".as_bytes(),
             DefinitionProblem::Input,
             57..61,

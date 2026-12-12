@@ -31,14 +31,15 @@ Subrosa should give equal requests one execution claim. Keep an editor's unsaved
 The first two forms ran in the local comparison. Dylint documents its build and loading requirements. [Dylint library requirements](https://github.com/trailofbits/dylint#library-requirements)
 
 The comparison uses two repository policies. One reports a handwritten `#[allow(...)]`. The other requires a `reason` on `#[expect(...)]`.
-The private rule reader accepts these definitions. [Workspace rule reference](workspace-lints.md)
+The current example rules also inspect conditional attributes on every target. [Workspace rule reference](workspace-lints.md#check-conditional-attributes)
 
 ```text
-v1 workspace::handwritten_allow attribute allow => Use an expectation for a scoped exception.
-v1 workspace::expect_reason attribute expect without(reason) => Give the expectation a reason.
+v1 workspace::handwritten_allow attribute allow including(cfg_attr) => Use an expectation for a scoped exception.
+v1 workspace::expect_reason attribute expect including(cfg_attr) without(reason) => Give the expectation a reason.
 ```
 
-On a file with an unresolved function, both forms and the compiled-in rules returned the same byte ranges, `0..19` and `30..50`.
+The original comparison used direct attributes on a file with an unresolved function.
+Both forms and the compiled-in rules returned the same byte ranges, `0..19` and `30..50`.
 A comment, string, macro body, and scoped expectation produced no extra finding. Each run parsed once, visited six items, and made three rule evaluations.
 
 A harder migration rule would identify calls to a retired API through an import alias.

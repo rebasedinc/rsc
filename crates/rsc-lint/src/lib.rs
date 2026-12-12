@@ -79,6 +79,7 @@ pub struct Rule<'a> {
 struct Pattern {
     rule: usize,
     without_reason: bool,
+    including_cfg_attr: bool,
 }
 
 // A v1 attribute has two possible selections. Compile both in declaration order.
@@ -101,10 +102,20 @@ pub struct Rules<'a> {
     rules: Vec<Rule<'a>>,
     by_name: BTreeMap<(&'a str, &'a str), usize>,
     by_attribute: BTreeMap<&'a [u8], usize>,
+    by_payload: BTreeMap<&'a [u8], usize>,
     patterns: Vec<Patterns>,
 }
 
 impl<'a> Rules<'a> {
+    fn slot(&self, name: &[u8], conditional: bool) -> Option<usize> {
+        let index = if conditional {
+            &self.by_payload
+        } else {
+            &self.by_attribute
+        };
+        index.get(name).copied()
+    }
+
     /// Read the rules in declaration order, including disabled rules.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &Rule<'a>> {
         self.rules.iter()

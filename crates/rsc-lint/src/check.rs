@@ -485,14 +485,18 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
             let Some(attr) = Attribute::cast(node, source) else {
                 continue;
             };
+            self.candidate(attr);
             if let Some(name) = attr
                 .expectation(source)
                 .map_err(|()| CheckError::InvalidExpectation(node.range()))?
             {
+                // A native directive must never fulfill itself.
                 self.scopes
                     .register(name, attr, owner, &mut leading, &mut self.remaining)?;
+            } else if !self.scopes.registry.by_payload.is_empty() || matches!(self.scopes.capture, Capture::Module(_)) {
+                // A detached module can acquire a conditional rule after its source has left scope.
+                attr.payloads(source, &mut |payload| self.candidate(payload));
             }
-            self.candidate(attr);
         }
         if (matches!(self.scopes.capture, Capture::File(_)) || !self.scopes.active.is_empty())
             && external_module(owner, source, &mut self.remaining)?
@@ -510,7 +514,7 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
         let registry = self.scopes.registry;
         if matches!(self.scopes.capture, Capture::Module(_)) {
             self.candidates.push((attr, &[]));
-        } else if let Some(&slot) = registry.by_attribute.get(attr.name) {
+        } else if let Some(slot) = registry.slot(attr.name, attr.conditional) {
             self.candidates.push((attr, &registry.patterns[slot].all));
         }
     }

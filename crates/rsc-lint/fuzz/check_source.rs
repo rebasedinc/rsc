@@ -1,8 +1,8 @@
 //! Check selected rules and original ranges. Compare edits, policy changes, and undo with clean checks.
 
 use rsc_lint::{
-    CheckError, CheckedFile, Finding, Level, Limits, LinkProblem, ModuleError, Origin, PreparedModule, RuleFile, Rules,
-    UNFULFILLED_EXPECTATION,
+    CheckError, CheckedFile, Finding, Level, Limits, LinkProblem, ModuleError, ModuleFindings, Origin, PreparedModule,
+    RuleFile, Rules, UNFULFILLED_EXPECTATION,
 };
 use rsc_syntax::{Edition, SyntaxTree, parse};
 
@@ -88,7 +88,7 @@ fn check_module_edit(rules: &Rules<'static>, before: &SyntaxTree<'_>, after: &Sy
     }
 }
 
-// Keep the allow rule, change the reason predicate, then disable it and undo the source edit.
+// Switch to direct attributes, remove the reason predicate, then disable that rule and undo the edit.
 fn change_policy(next: &CheckedFile<'_, '_, '_>, before: &SyntaxTree<'_>, after: &SyntaxTree<'_>, limits: Limits) {
     let file = RuleFile {
         name: "edited",
@@ -119,7 +119,6 @@ fn change_policy(next: &CheckedFile<'_, '_, '_>, before: &SyntaxTree<'_>, after:
 
 // A parent can consume only visible matches of its own rule. Nested directives keep their matches.
 fn check_child(rules: &Rules<'_>, tree: &SyntaxTree<'_>, clean: &[Finding<'_>]) {
-    const RULE: &str = "workspace::handwritten_allow";
     let marker = br#"#[cfg_attr(any(), expect(workspace::handwritten_allow, reason = "case"))] mod child;"#;
     let root = parse(marker, tree.edition());
     let parent = rules.prepare_module(&root, 256).expect("fixed parent");
@@ -142,21 +141,10 @@ fn check_child(rules: &Rules<'_>, tree: &SyntaxTree<'_>, clean: &[Finding<'_>]) 
         return;
     }
     let linked = result.expect("complete parent and child");
-    let rows = linked.findings();
-    assert!(rows[&1].iter().eq(clean.iter().filter(|f| f.rule != RULE)));
-    if clean.iter().any(|f| f.rule == RULE) {
-        assert_eq!(rows[&0], []);
-    } else {
-        let stale = &rows[&0];
-        assert_eq!(stale.len(), 1);
-        assert_eq!(
-            (stale[0].rule, stale[0].expected_rule, stale[0].range.clone()),
-            (UNFULFILLED_EXPECTATION, Some(RULE), 0..73)
-        );
-    }
+    check_scope(linked.findings(), clean);
 
-    // Change one predicate and enable a previously unselected attribute. The file check supplies
-    // independent matches. The parent consumes only visible allow matches.
+    // Dropping conditional coverage can leave the parent marker unfulfilled.
+    // The file check supplies the visible matches under the new selection.
     let file = RuleFile {
         name: "temporary",
         bytes: b"v1 workspace::extra attribute derive => Review.\nv1 workspace::expect_reason attribute expect => Review.\nv1 workspace::handwritten_allow attribute allow => Explain.",
@@ -168,6 +156,20 @@ fn check_child(rules: &Rules<'_>, tree: &SyntaxTree<'_>, clean: &[Finding<'_>]) 
     };
     let clean = next.check(tree, more).expect("same legal directives");
     let current = linked.recheck(&next, more).expect("complete linked result");
-    assert!(current[&1].iter().eq(clean.iter().filter(|f| f.rule != RULE)));
-    assert_eq!(current[&0], rows[&0]);
+    check_scope(&current, &clean);
+}
+
+fn check_scope(rows: &ModuleFindings<'_>, clean: &[Finding<'_>]) {
+    const RULE: &str = "workspace::handwritten_allow";
+    assert!(rows[&1].iter().eq(clean.iter().filter(|f| f.rule != RULE)));
+    if clean.iter().any(|f| f.rule == RULE) {
+        assert_eq!(rows[&0], []);
+    } else {
+        let stale = &rows[&0];
+        assert_eq!(stale.len(), 1);
+        assert_eq!(
+            (stale[0].rule, stale[0].expected_rule, stale[0].range.clone()),
+            (UNFULFILLED_EXPECTATION, Some(RULE), 0..73)
+        );
+    }
 }

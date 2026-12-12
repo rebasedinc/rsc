@@ -99,6 +99,7 @@ impl<'a> Rules<'a> {
             rules: vec![builtin],
             by_name: BTreeMap::from([(("sr", "unfulfilled_expectation"), crate::EXPECTATION_INDEX)]),
             by_attribute: BTreeMap::new(),
+            by_payload: BTreeMap::new(),
             patterns: Vec::new(),
         };
         let mut total = 0usize;
@@ -178,7 +179,13 @@ impl<'a> Rules<'a> {
             if !identifier(attribute) {
                 return Err(error(DefinitionProblem::Attribute, attr_range));
             }
-            let (predicate, span) = words.word();
+            let (option, span) = words.word();
+            let including_cfg_attr = option == "including(cfg_attr)";
+            let (predicate, span) = if including_cfg_attr {
+                words.word()
+            } else {
+                (option, span)
+            };
             let without_reason = predicate == "without(reason)";
             let (arrow, span) = if without_reason {
                 words.word()
@@ -203,13 +210,15 @@ impl<'a> Rules<'a> {
             }
             let level = level(name, Level::Warn);
             if level != Level::Allow {
-                self.index(
-                    attribute.as_bytes(),
-                    Pattern {
-                        rule: index,
-                        without_reason,
-                    },
-                );
+                let pattern = Pattern {
+                    rule: index,
+                    without_reason,
+                    including_cfg_attr,
+                };
+                self.index(attribute.as_bytes(), pattern, false);
+                if including_cfg_attr {
+                    self.index(attribute.as_bytes(), pattern, true);
+                }
             }
             self.rules.push(Rule {
                 name,
@@ -224,8 +233,13 @@ impl<'a> Rules<'a> {
         Ok(())
     }
 
-    fn index(&mut self, name: &'a [u8], pattern: Pattern) {
-        let slot = *self.by_attribute.entry(name).or_insert_with(|| {
+    fn index(&mut self, name: &'a [u8], pattern: Pattern, conditional: bool) {
+        let index = if conditional {
+            &mut self.by_payload
+        } else {
+            &mut self.by_attribute
+        };
+        let slot = *index.entry(name).or_insert_with(|| {
             self.patterns.push(crate::Patterns::default());
             self.patterns.len() - 1
         });

@@ -7,12 +7,13 @@ The evaluator returns findings in byte order. Rules that match the same range so
 
 1. Give the rule a name in the `workspace::` namespace.
 2. Select a direct, parenthesized Rust attribute by its simple name.
-3. Add `without(reason)` to match only attributes without a top-level string assignment to `reason`.
-4. Write the finding message after `=>`. Supply a positive and a negative source example.
+3. Add `including(cfg_attr)` after the name to check conditional attributes too.
+4. Add `without(reason)` to match only attributes without a top-level string assignment to `reason`.
+5. Write the finding message after `=>`. Supply a positive and a negative source example.
 
 ```text
-v1 workspace::handwritten_allow attribute allow => Use an expectation for a scoped exception.
-v1 workspace::expect_reason attribute expect without(reason) => Give the expectation a reason.
+v1 workspace::handwritten_allow attribute allow including(cfg_attr) => Use an expectation for a scoped exception.
+v1 workspace::expect_reason attribute expect including(cfg_attr) without(reason) => Give the expectation a reason.
 ```
 
 Each nonblank UTF-8 line holds one definition. Spaces and tabs separate words. The reader accepts LF and CRLF.
@@ -20,13 +21,30 @@ A name starts with a lowercase ASCII letter. The remaining characters can also i
 A message contains printable text. The reader rejects duplicate identities across all supplied files.
 
 The `attribute` pattern reads inner and outer attributes before expansion. It matches a bare attribute path, including its raw identifier spelling.
-Comments, string contents, and macro token trees supply no Rust attribute nodes. The evaluator skips entire macro token trees and checks `cfg_attr` before expansion.
+The evaluator skips comments, string contents and macro inputs. Each option can occur once, in the order above.
 A reason can use an ordinary or raw Rust string literal. Nested groups and comments cannot supply the assignment.
 A rule that requests a resolved symbol or type gets a definition error at that input.
 
 With `#[allow(dead_code)]` at byte zero on a function, the first rule reports `0..19`.
 With `// #[allow(dead_code)]` above the same function, it reports nothing.
 With `#[expect(dead_code, reason = "Private fixture.")]`, the second rule reports nothing.
+
+## Check conditional attributes
+
+By default, `attribute expect` checks direct attributes only.
+With `including(cfg_attr)`, the same rule also checks each parenthesized attribute after the condition, including those in nested `cfg_attr` lists.
+The evaluator checks the written source on every host. A finding says nothing about which target or features activate the attribute.
+
+```rust
+#[cfg_attr(windows, expect(unused_variables))]
+fn f() {}
+```
+
+The second example policy reports `20..44`, the bytes of `expect(unused_variables)`.
+A conditional range starts at the name and ends after its own closing parenthesis.
+The condition, adjacent attributes and enclosing delimiters stay outside that range.
+The second rule requires a separate reason for each expectation. An unrelated argument group cannot supply one.
+A native expectation controls the scope of its rule. Its `expect` payload cannot satisfy that rule.
 
 ## Call the library
 
@@ -100,7 +118,8 @@ It rejects a missing child, a repeated module number, a different registry, or a
 A successful check gives one entry per visited module. Each finding uses byte offsets in its own source.
 An unfulfilled expectation points to its directive, even when the last relevant match disappeared from another file.
 
-Preparation records each candidate attribute's name, range, and top-level reason status once.
+Preparation records each candidate attribute's name, range, placement and top-level reason status once.
+It keeps conditional attributes for later selections even when the initial rules check only direct attributes.
 It keeps native directives, their scope boundaries, and external declarations. It borrows no source bytes after preparation.
 The work budget for preparation applies to one file. The original traversal spends one unit per match, active directive, or child declaration.
 The output limit applies across all modules. A declaration's attributes precede its child. The next sibling follows that child.
@@ -163,7 +182,7 @@ An incomplete update leaves the previous result available to its readers. A call
 ## Change the policy on the same source
 
 `Rules::recheck` borrows the earlier tree and the new rule definitions. The previous answer stays available to other readers.
-A v1 predicate can reuse matches when its qualified name, attribute name, and `without(reason)` setting agree.
+A v1 predicate can reuse matches when its qualified name, attribute name, `including(cfg_attr)` and `without(reason)` settings agree.
 The new policy supplies the message, severity, and definition location. The evaluator checks retained expectations against the new rule identities and levels.
 
 Changing messages, reordering rules, or disabling rules requires no syntax walk.
