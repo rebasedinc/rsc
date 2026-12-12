@@ -31,11 +31,25 @@ pub(super) fn assignment(op: &[u8]) -> bool {
     )
 }
 
-/// Rustfmt retains an assignment when rewriting its operands would lose a comment beside the operator.
-pub(super) fn commented_assignment(node: SyntaxNode<'_>) -> bool {
-    node.children()
-        .any(|c| matches!(c, Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _)))
-        && operator(node).is_some_and(assignment)
+/// A comment beside an operator protects the sequence of operands that use that operator.
+/// A comment inside a call belongs to the call.
+pub(super) fn commented_operator(mut node: SyntaxNode<'_>) -> bool {
+    if !node.text().contains(&b'/') {
+        return false;
+    }
+    while let Some((left, op, _)) = operands(node) {
+        if node
+            .children()
+            .any(|c| matches!(c, Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _)))
+        {
+            return true;
+        }
+        if left.kind() != NodeKind::Binary || operator(left) != Some(op.text()) {
+            break;
+        }
+        node = left;
+    }
+    false
 }
 
 pub(super) fn arithmetic_or_bitwise(op: &[u8]) -> bool {

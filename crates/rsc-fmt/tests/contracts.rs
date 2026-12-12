@@ -326,6 +326,17 @@ fn binding_comments_preserve_only_their_statement() {
     }
 }
 
+/// The operator comment protects its operands. An initializer comment must not move the next statement.
+#[test]
+fn operator_comments_keep_their_scope() {
+    let source = include_bytes!("fixtures/chain-width/operator-comments.rs");
+    let expected = include_bytes!("fixtures/chain-width/operator-comments-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+    formatter_check::input(source);
+}
+
 /// Sorted imports keep their attributes and trailing comments. The selected style orders each group.
 #[test]
 fn import_sort_keeps_trailing_comments() {

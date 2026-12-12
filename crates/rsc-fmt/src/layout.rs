@@ -297,7 +297,7 @@ impl<'s> Parts<'s> {
         &mut self,
         part: &mut Part<'s>,
         next: &mut Option<Part<'s>>,
-        after_arm: bool,
+        join_blocks: bool,
         comments_only: bool,
         call_end: bool,
     ) -> LayoutResult<()> {
@@ -314,7 +314,7 @@ impl<'s> Parts<'s> {
                 part.range.end = comment.range.end;
                 *next = self.read()?;
             }
-        } else if after_arm && matches!(part.role, Role::Comment(Kind::BlockComment(Doc::None))) {
+        } else if join_blocks && matches!(part.role, Role::Comment(Kind::BlockComment(Doc::None))) {
             while let Some(comment) = next.as_ref().filter(|p| {
                 matches!(p.role, Role::Comment(Kind::BlockComment(Doc::None))) && part.shares_line(p, self.source)
             }) {
@@ -545,7 +545,8 @@ impl<'s> Parts<'s> {
                             parent == NodeKind::Item,
                             macro_args::layout(frame.node, self.style),
                         )),
-                        NodeKind::Binary if binary::commented_assignment(node) => Some(Role::OriginalExpression),
+                        NodeKind::Binary if (parent != NodeKind::Binary || binary::operator(frame.node) != binary::operator(node))
+                            && binary::commented_operator(node) => Some(Role::OriginalExpression),
                         NodeKind::Operator if parent == NodeKind::Binary && binary::assignment(node.text()) => {
                             Some(frame.following_node(&mut self.next_child).map_or(Role::Infix, |value| {
                                 Role::ValueAfter(
@@ -647,8 +648,7 @@ impl<'s> Parts<'s> {
                             Body::Fields
                         };
                     } else if node.kind() == NodeKind::Expression && item_head(node, self.source) == b"match" {
-                        // Style 2021 leaves the entire match alone when a leading arm comment contains an arrow.
-                        if self.style == crate::StyleEdition::E2021 && commented_arrow(node, self.source) {
+                        if keep_commented_match(node, self.source, self.style) {
                             return Ok(Some(Part {
                                 role: Role::OriginalExpression,
                                 text: node.text(),
@@ -883,9 +883,13 @@ impl<'s> Parts<'s> {
                             }
                         }
                         Kind::Punct(b'=') if matches!(parent, NodeKind::Let | NodeKind::Statement | NodeKind::Item) => {
-                            frame
-                                .following_node(&mut self.next_child)
-                                .map_or(Role::Punct(b'='), |n| Role::ValueAfter(n, parent != NodeKind::Let))
+                            let value = frame.following_node(&mut self.next_child).or_else(|| {
+                                frame.children.clone().find_map(|child| match child {
+                                    Element::Node(n) => Some(n),
+                                    _ => None,
+                                })
+                            });
+                            value.map_or(Role::Punct(b'='), |n| Role::ValueAfter(n, parent != NodeKind::Let))
                         }
                         Kind::Punct(b'>') if frame.body == Body::Match => {
                             // Look through leading comments without consuming the tokens the renderer must print.
@@ -1301,7 +1305,11 @@ fn arm_comments(block: SyntaxNode<'_>) -> Option<bool> {
     Some(line)
 }
 
-fn commented_arrow(node: SyntaxNode<'_>, source: &[u8]) -> bool {
+/// Keep the match if the guard cannot fit before its arrow. Style 2021 also keeps arrows in leading arm comments.
+fn keep_commented_match(node: SyntaxNode<'_>, source: &[u8], style: crate::StyleEdition) -> bool {
+    if !node.text().contains(&b'/') {
+        return false;
+    }
     let mut after_arrow = false;
     for child in node.children() {
         match child {
@@ -1311,7 +1319,18 @@ fn commented_arrow(node: SyntaxNode<'_>, source: &[u8]) -> bool {
                     return true;
                 }
             }
-            _ => after_arrow = matches!(child, Element::Token(Kind::Punct(b'>'), _)),
+            Element::Node(n) if n.kind() == NodeKind::Condition => {
+                if n.range().len() > 97
+                    && n.text().rsplit(|&b| b == b'\n').next().is_some_and(|s| s.len() > 97)
+                    && n.children().any(|c| matches!(c, Element::Node(v) if v.kind() == NodeKind::Binary && binary::commented_operator(v)))
+                {
+                    return true;
+                }
+            }
+            _ => {
+                after_arrow =
+                    style == crate::StyleEdition::E2021 && matches!(child, Element::Token(Kind::Punct(b'>'), _));
+            }
         }
     }
     false
@@ -1337,12 +1356,20 @@ fn item_head<'s>(node: SyntaxNode<'s>, source: &'s [u8]) -> &'s [u8] {
         .unwrap_or_default()
 }
 
+/// Rustfmt keeps the source when both comment forms share the line with the equals sign.
+fn mixed_initializer(source: &[u8], comment: Range<usize>) -> bool {
+    let horizontal = |b: &u8| matches!(b, b' ' | b'\t');
+    let before = source[..comment.start].iter().rev().find(|b| !horizontal(b));
+    let mut after = source[comment.end..].iter().skip_while(|b| horizontal(b));
+    before == Some(&b'=') && after.next() == Some(&b'/') && after.next() == Some(&b'/')
+}
+
 fn item_layout<'s>(
     node: SyntaxNode<'s>,
     source: &'s [u8],
     observed: &mut Option<SyntaxNode<'s>>,
 ) -> (Body, Option<Role<'s>>) {
-    let mut head = None;
+    let mut head: Option<&[u8]> = None;
     let mut import = true;
     let mut function = false;
     for child in node.children() {
@@ -1368,6 +1395,11 @@ fn item_layout<'s>(
                 import = false;
             }
             Element::Token(Kind::Whitespace, _) => {}
+            Element::Token(Kind::BlockComment(_), range)
+                if matches!(head, Some(b"const" | b"static")) && mixed_initializer(source, range.clone()) =>
+            {
+                return (Body::Block, Some(Role::ProtectedItem));
+            }
             Element::Token(Kind::Ident | Kind::Keyword, range) => {
                 let word = &source[range.clone()];
                 if head.is_none() || matches!(word, b"impl" | b"trait") {
@@ -2133,6 +2165,7 @@ fn list_open<'s>(
         return Role::ListOpen(kind, true);
     }
     let mut line_comment = false;
+    let mut multiline_binary = false;
     let mut nested_call = false;
     let mut nested_chain = false;
     let mut nested_list = false;
@@ -2154,6 +2187,8 @@ fn list_open<'s>(
             && value.range().start >= start
         {
             arguments += 1;
+            multiline_binary |=
+                value.kind() == NodeKind::Binary && value.text().contains(&b'\n') && binary::commented_operator(value);
             if arguments == 1 && matches!(kind, ListKind::Array { .. }) && value.range().len() > 58 {
                 wide_record = chains::record_start(value).is_some_and(|head| head > 60);
             }
@@ -2269,6 +2304,7 @@ fn list_open<'s>(
         None
     };
     let vertical = line_comment
+        || multiline_binary && !short_callee
         || arguments == 1 && wide_record
         || matches!(kind, ListKind::Tuple { packed: false, .. }) && chains::multiline_tuple(node)
         || closure_list.as_ref().is_some_and(|args| args.required > 60)
@@ -2690,7 +2726,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut imports = Vec::new();
     let mut commas = Vec::new();
     let mut chains: Vec<BrokenChain> = Vec::new();
-    let mut continuations = Vec::new();
+    let mut continuations: Vec<(Range<usize>, bool)> = Vec::new();
     let mut last_binary_break = 0;
     let mut last_line_break = 0;
     let mut guard_end = None;
@@ -2755,6 +2791,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             && let Some(prev) = &previous
             && blank_line(&source[prev.range.end..part.range.start])
             && prev.keeps_blank_before(&part, options.style_edition)
+            && !continuations
+                .last()
+                .is_some_and(|(value, _)| value.start == part.range.start)
         {
             lines.bytes.push(b'\n');
             lines.start = lines.bytes.len();
@@ -3255,7 +3294,32 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 {
                     statement.retain = true;
                 }
-                if iterator
+                // A line comment can share the equals sign's line. Indent through the end of the value.
+                if let Some(comment) = next
+                    .as_ref()
+                    .filter(|p| part.text == b"=" && matches!(p.role, Role::Comment(_)))
+                {
+                    let inline = part.shares_line(comment, source);
+                    if inline
+                        && matches!(comment.role, Role::Comment(Kind::BlockComment(_)))
+                        && mixed_initializer(source, comment.range.clone())
+                        && let Some(statement) = statements.current.as_mut()
+                    {
+                        statement.retain = true;
+                    }
+                    if !inline
+                        || matches!(comment.role, Role::Comment(Kind::LineComment(_)))
+                        || source[comment.range.end..value.range().start]
+                            .trim_ascii_start()
+                            .starts_with(b"//")
+                    {
+                        if !inline {
+                            lines.line();
+                        }
+                        lines.depth += 1;
+                        continuations.push((value.range(), false));
+                    }
+                } else if iterator
                     || first_overflows
                     || call.is_some_and(|head| column + head > 100)
                     || chains::move_value(value, column, indent, usize::from(semicolon))
@@ -3293,7 +3357,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             }
             Role::Guard(condition) => {
                 if lines.bytes[lines.start..].trim_ascii_start().len() > 4
-                    && chains::guard_width(condition).is_some_and(|width| lines.column() + 4 + width + 5 > 100)
+                    && (next
+                        .as_ref()
+                        .is_some_and(|p| matches!(p.role, Role::OriginalExpression) && p.text.contains(&b'\n'))
+                        || chains::guard_width(condition).is_some_and(|width| lines.column() + 4 + width + 5 > 100))
                 {
                     lines.line();
                     lines.depth += 1;
@@ -3959,7 +4026,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 parts.group_comments(
                     &mut part,
                     &mut next,
-                    block || commented_arm.is_some(),
+                    block
+                        || commented_arm.is_some()
+                        || previous
+                            .as_ref()
+                            .is_some_and(|p| p.text == b"=" && matches!(p.role, Role::ValueAfter(_, _))),
                     body == Some(Body::ArmComments),
                     call_end,
                 )?;
@@ -4440,6 +4511,12 @@ fn write_comment(
         }
         lines.write(line.trim_ascii());
     }
+    if previous.is_some_and(|p| p.text == b"=" && matches!(p.role, Role::ValueAfter(_, _)))
+        && matches!(part.role, Role::Comment(Kind::BlockComment(_)))
+        && next.is_some_and(|p| matches!(p.role, Role::Comment(Kind::LineComment(_))) && part.shares_line(p, source))
+    {
+        return Ok(());
+    }
     if previous.is_some_and(Part::closes_arm)
         && next.is_some_and(|p| matches!(p.role, Role::ArmComma { after_block: false }) && part.shares_line(p, source))
     {
@@ -4452,7 +4529,10 @@ fn write_comment(
         && previous
             .as_ref()
             .is_some_and(|p| !matches!(p.text, b";" | b"}") && !matches!(p.role, Role::WhereEnd))
-        && let Some(p) = next.filter(|p| final_argument || empty_parameters || part.shares_line(p, source))
+        && let Some(p) = next.filter(|p| {
+            final_argument || empty_parameters || part.shares_line(p, source)
+                || previous.is_some_and(|prev| matches!(prev.role, Role::ValueAfter(n, _) if prev.text == b"=" && n.range().start == p.range.start))
+        })
     {
         if matches!(p.role, Role::Word | Role::Prefix) {
             lines.space();
