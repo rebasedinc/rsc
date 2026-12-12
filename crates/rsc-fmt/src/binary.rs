@@ -24,6 +24,29 @@ pub(super) fn right_operand(node: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     operands(node).map(|(_, _, right)| right)
 }
 
+/// Prefixes and parentheses stay on the same line as the name before a binary operator.
+pub(super) fn wrapped_left_width(node: SyntaxNode<'_>) -> Option<usize> {
+    let (left, op, _) = operands(node)?;
+    if !breakable(op.text()) {
+        return None;
+    }
+    let mut value = left;
+    while value.kind() != NodeKind::Path {
+        if value.kind() == NodeKind::Prefix {
+            let Element::Node(inner) = value.children().last()? else {
+                return None;
+            };
+            value = inner;
+        } else {
+            value = chains::grouped_operand(value)?;
+        }
+    }
+    if value.range() == left.range() {
+        return None;
+    }
+    chains::operand_width(left)
+}
+
 pub(super) fn assignment(op: &[u8]) -> bool {
     matches!(
         op,

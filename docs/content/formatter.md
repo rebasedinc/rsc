@@ -69,6 +69,8 @@ A const parameter includes its default expression when the formatter measures th
 Boolean expressions and let chains can break at their operators. A long assignment value can move to the next line. [Binding examples](../../crates/rsc-fmt/tests/fixtures/value-layout)
 A tuple pattern and its initializer use separate line widths. A multiline pattern puts its `else` on a new line. [Assignment and call examples](../../crates/rsc-fmt/tests/fixtures/assignment-calls)
 A long `if` or `match` header can move below a binding. The formatter also checks whether the body needs another line. [Binding examples](../../crates/rsc-fmt/tests/fixtures/control-layout/binding-default.rs)
+The formatter measures a long name with its borrow operators and grouping parentheses.
+A nested list reserves space for the enclosing delimiters. A one-element tuple also needs its comma.
 A control keyword stays with its first name. When the name cannot fit on either line, the formatter can keep the original statement.
 The next statement still uses the selected style. [Long names](../../crates/rsc-fmt/tests/fixtures/control-layout/long-names-default.rs)
 A match guard can move below its pattern. A `for` loop can move its iterator below `in` when the method chain fits there. [Control flow examples](../../crates/rsc-fmt/tests/fixtures/control-layout)
@@ -279,6 +281,11 @@ The native formatter keeps the question mark and dot together when the source jo
 The [compiler test](../../crates/rsc-fmt/tests/fixtures/attribute-input/source.rs) checks the string length after formatting.
 
 The formatter keeps the spelling inside `stringify!`. Any macro can forward its input there, including one imported as `vec!`.
+Both pinned styles can add a trailing comma inside `vec!` when a long argument wraps inside a tuple.
+The [compiler example](../../crates/rsc-fmt/tests/fixtures/attribute-input/source.rs) defines a local `vec!` that requires another literal after every comma.
+The compiler rejects both rustfmt outputs with `unexpected end of macro invocation`.
+The native formatter keeps the tuple comma and leaves the macro input unchanged.
+
 A comma adjacent to the next argument stays adjacent. A space after a comma can become a line break. [Compiler examples](../../crates/rsc-fmt/tests/fixtures/attribute-input)
 An attribute macro can inspect its entire item. A derive macro can inspect all fields of its input type.
 For a changed item with a possible procedural macro, the formatter checks the candidate against the tree's original tokens.

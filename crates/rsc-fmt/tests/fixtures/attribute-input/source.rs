@@ -48,6 +48,8 @@ mod array_rule {
         ($($value:literal),+) => { [$($value),+] };
     }
     const _: [&str; 7] = vec!["ipsum","dolor","sit","amet","consectetur","adipiscing","elit"];
+    // A trailing comma inside this macro would require another literal. The tuple needs its own comma.
+    const _: ([&str; 1],) = (vec!["a single literal that spans the entire argument budget of the enclosing tuple"],);
 }
 
 use spelling as assert;

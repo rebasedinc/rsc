@@ -3494,3 +3494,209 @@ return read({v80})??;
         check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
     }
 }
+
+/// A long name keeps its parentheses and prefixes. Missing their width declined a valid file or split an unbreakable operand.
+#[test]
+fn parentheses_and_prefixes_stay_with_a_long_name() {
+    let v84 = "x".repeat(84);
+    let v86 = "x".repeat(86);
+    let v87 = "x".repeat(87);
+    let v89 = "x".repeat(89);
+    let v90 = "x".repeat(90);
+    let v91 = "x".repeat(91);
+    let source = format!(
+        r#"fn f(){{
+let value  = ( {v89} ) ;
+let value  = ( {v90} ) ;
+let v  =  &mut  {v86} ;
+let v  =  &mut  {v87} ;
+let v  =  & & {v90} ;
+let value  = get(( {v84} ));
+let value  = get(( {v90} ));
+let value  = {{ ( {v90} ) }};
+let value  = {{ ( {v91} ) }};
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    let value =
+        ({v89});
+    let value  = ( {v90} ) ;
+    let v =
+        &mut {v86};
+    let v  =  &mut  {v87} ;
+    let v  =  & & {v90} ;
+    let value =
+        get(({v84}));
+    let value  = get(( {v90} ));
+    let value = {{
+        ({v90})
+    }};
+    let value = {{
+        ( {v91} )
+    }};
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// A jump can keep an overlong operand. Measuring only the name declined the file and left other statements untouched.
+#[test]
+fn an_unbreakable_return_preserves_only_its_statement() {
+    let v82 = "x".repeat(82);
+    let v83 = "x".repeat(83);
+    let v86 = "x".repeat(86);
+    let v87 = "x".repeat(87);
+    let v88 = "x".repeat(88);
+    let source = format!(
+        r#"fn f(){{
+return &mut  {v82} ;
+return &mut  {v83} ;
+return ( {v86} ) ;
+return & {v87} ;
+return {v88} ;
+let result=finish( );
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    return &mut {v82};
+    return &mut  {v83} ;
+    return ( {v86} ) ;
+    return & {v87} ;
+    return {v88} ;
+    let result = finish();
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// Only one pair of parentheses prints. Losing the source range declined long operands on either side of a binary operator.
+#[test]
+fn a_collapsed_group_keeps_the_operand_boundary() {
+    let v87 = "x".repeat(87);
+    let v88 = "x".repeat(88);
+    let v90 = "x".repeat(90);
+    let v91 = "x".repeat(91);
+    let source = format!(
+        r#"fn f(){{
+let value  =  before + ((( {v87} ))) ;
+let value  =  before + ((( {v88} ))) ;
+let value  =  ( ( {v88} ) ) + after ;
+let value  =  ( ( {v91} ) ) + after ;
+let value  =  ( ( {v90} ) ) ;
+return ( ( {v87} ) ) ;
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    let value = before
+        + ({v87});
+    let value  =  before + ((( {v88} ))) ;
+    let value =
+        ({v88})
+            + after;
+    let value  =  ( ( {v91} ) ) + after ;
+    let value  =  ( ( {v90} ) ) ;
+    return ( ( {v87} ) ) ;
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// The innermost list needs room for the enclosing list and the jump. Missing that space split the wrong list.
+#[test]
+fn nested_singletons_reserve_the_enclosing_delimiters() {
+    let v81 = "x".repeat(81);
+    let v82 = "x".repeat(82);
+    let v83 = "x".repeat(83);
+    let v84 = "x".repeat(84);
+    let source = format!(
+        r#"fn f(){{
+return [ ( {v83}, ) ] ;
+return [ ( {v84}, ) ] ;
+return [ [ {v84} ] ] ;
+return ( [ {v84} ], ) ;
+let value = get([ ( {v82}, ) ]) ;
+let value = get([ ( {v81}, ) ]) ;
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    return [
+        ({v83},),
+    ];
+    return [(
+        {v84},
+    )];
+    return [[
+        {v84},
+    ]];
+    return ([
+        {v84},
+    ],);
+    let value =
+        get([
+            ({v82},),
+        ]);
+    let value = get([(
+        {v81},
+    )]);
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// Each list adds an indentation level. Counting only one list changed the source when its name could not fit.
+#[test]
+fn nested_element_indentation_follows_the_statement() {
+    let v83 = "x".repeat(83);
+    let v84 = "x".repeat(84);
+    let v87 = "x".repeat(87);
+    let v88 = "x".repeat(88);
+    let source = format!(
+        r#"fn f(){{
+[ ( {v87}, ) ] ;
+[ ( {v88}, ) ] ;
+let item = {{ ( ( {v83}, ), ) }} ;
+let item = {{ ( ( {v84}, ), ) }} ;
+let other = [ ( {v88}, ) ] ;
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    [({v87},)];
+    [ ( {v88}, ) ] ;
+    let item = {{
+        (({v83},),)
+    }};
+    let item = {{
+        ( ( {v84}, ), )
+    }};
+    let other = [(
+        {v88},
+    )];
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}

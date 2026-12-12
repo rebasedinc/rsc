@@ -389,44 +389,83 @@ impl<'s> Parts<'s> {
     }
 
     /// Check a name against the line it would occupy after the list or binding breaks.
-    fn wide_name(&self, part: &Part<'_>, lines: &Lines<'_>, lists: &Lists) -> bool {
-        let mut frames = self.stack.iter().rev().map(|f| f.node);
-        let Some(mut owner) = frames.next() else { return false };
+    fn wide_name(&self, part: &Part<'_>, lines: &Lines<'_>, lists: &Lists, statement: SyntaxNode<'_>) -> bool {
+        let mut frames = self.stack.iter().rev();
+        let Some(mut frame) = frames.next() else { return false };
         let name = part.text.strip_prefix(b"r#").unwrap_or(part.text);
         if !matches!(name.first(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
             || !name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
         {
             return false;
         }
-        let mut start = part.range.start;
-        let mut width = part.text.len();
-        if owner.kind() == NodeKind::Prefix {
-            start = owner.range().start;
-            let Some(size) = chains::operand_width(owner) else {
+        // Prefixes and grouping parentheses cannot split from the operand. A tuple has its own comma.
+        let mut wrapped = None;
+        while frame.node.kind() == NodeKind::Prefix
+            || frame.body == Body::Block
+                && frame.node.kind() == NodeKind::Aggregate
+                && frame.node.text().starts_with(b"(")
+        {
+            wrapped = Some(frame.node);
+            let Some(parent) = frames.next() else { return false };
+            frame = parent;
+        }
+        let owner = frame.node;
+        let (start, end, width) = if let Some(value) = wrapped {
+            let Some(width) = chains::operand_width(value) else {
                 return false;
             };
-            width = size;
-            let Some(parent) = frames.next() else { return false };
-            owner = parent;
-        }
+            // The printer can omit redundant pairs. The parent still owns the full source range.
+            let span = if value.kind() == NodeKind::Aggregate {
+                owner
+                    .children()
+                    .find_map(|child| match child {
+                        Element::Node(n) if n.range().contains(&value.range().start) => Some(n.range()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| value.range())
+            } else {
+                value.range()
+            };
+            (span.start, span.end, width)
+        } else {
+            (part.range.start, part.range.end, part.text.len())
+        };
         let (indent, separator) = match owner.kind() {
+            // A standalone list cannot move below a binding. Each singleton needs a row for its element.
+            NodeKind::Aggregate
+                if lists.depth > 1
+                    && lines.column() == lines.depth * 4 + lists.depth
+                    && lists.iter().all(|list| !list.vertical() && list.kind.singleton())
+                    && lines.depth * 4 + width + 2 * lists.depth + usize::from(statement.text().ends_with(b";"))
+                        <= 100 =>
+            {
+                (lists.depth, 1)
+            }
             NodeKind::Postfix | NodeKind::Aggregate if owner.range().start < start => {
                 (usize::from(lists.last().is_some_and(|list| !list.vertical())), 1)
             }
-            NodeKind::Statement
-                if matches!(self.source[part.range.end..owner.range().end].trim_ascii(), b"" | b";") =>
-            {
-                (
-                    usize::from(
-                        owner.range().start < start && lines.column() + part.text.len() > lines.depth * 4 + width,
-                    ),
-                    usize::from(owner.text().ends_with(b";")),
-                )
+            NodeKind::Expression if owner.text().starts_with(b"return") && owner.range().end == end => {
+                let semicolon = self.source[end..].trim_ascii_start().starts_with(b";");
+                (0, b"return ".len() + 1 + usize::from(semicolon))
             }
+            NodeKind::Statement if matches!(self.source[end..owner.range().end].trim_ascii(), b"" | b";") => (
+                usize::from(owner.range().start < start && lines.column() + part.text.len() > lines.depth * 4 + width),
+                usize::from(owner.text().ends_with(b";")),
+            ),
             NodeKind::Binary
                 if owner.range().start == start || binary::operator(owner).is_some_and(binary::assignment) =>
             {
-                (usize::from(!lines.at_start()), 0)
+                (
+                    usize::from(lines.column() + part.text.len() > lines.depth * 4 + width),
+                    0,
+                )
+            }
+            NodeKind::Binary if wrapped.is_some() && owner.range().end == end => {
+                let Some(op) = binary::operator(owner).filter(|op| binary::breakable(op)) else {
+                    return false;
+                };
+                let semicolon = self.source[end..].trim_ascii_start().starts_with(b";");
+                (0, op.len() + 1 + usize::from(semicolon))
             }
             _ => return false,
         };
@@ -2271,6 +2310,19 @@ enum ListKind {
 }
 
 impl ListKind {
+    fn singleton(self) -> bool {
+        matches!(
+            self,
+            Self::Array {
+                elements: Elements::Single,
+                ..
+            } | Self::Tuple {
+                elements: Elements::Single,
+                ..
+            }
+        )
+    }
+
     fn call(self) -> bool {
         matches!(
             self,
@@ -3118,7 +3170,7 @@ impl List {
     fn close(
         &self,
         lines: &mut Lines<'_>,
-        next: Option<&Part<'_>>,
+        following: &[u8],
         parents: &Lists,
         offsets: &Commas,
         receiver_comma: bool,
@@ -3156,14 +3208,21 @@ impl List {
             return;
         }
         let parent = parents.last();
+        // A nested singleton shares its row with all the flat closers. The outer list decides
+        // where to put the tuple comma after its element has chosen a layout.
+        let nested = self.kind.singleton()
+            && parent.is_some_and(|outer| {
+                (outer.kind.singleton() || matches!(outer.kind, ListKind::SingleArgument { .. })) && !outer.vertical()
+            });
         let suffix = match self.kind {
+            _ if nested => usize::from(closing_punctuation(following, false, parents.iter().rev()).0),
             ListKind::Parameters { suffix, .. } => usize::from(suffix),
-            _ => usize::from(next.is_some_and(|p| {
-                matches!(p.text, b";" | b"?")
+            _ => usize::from(following.first().is_some_and(|&byte| {
+                matches!(byte, b';' | b'?')
                     || parent.is_some_and(|outer| {
                         outer.vertical()
-                            && (p.text == b","
-                                || (p.text == [outer.kind.closer()] || receiver_comma) && outer.trailing_comma())
+                            && (byte == b','
+                                || (byte == outer.kind.closer() || receiver_comma) && outer.trailing_comma())
                     })
             })),
         };
@@ -3183,7 +3242,7 @@ impl List {
                 ..
             }
         );
-        let columns = end - lines.start + 1 + suffix + usize::from(comma || jump && suffix != 0 && !chain);
+        let columns = end - lines.start + 1 + suffix + usize::from(comma && !nested || jump && suffix != 0 && !chain);
         let size = end - start;
         let outer_can_wrap = parent.is_some_and(|outer| {
             let ListLayout::Horizontal { start, .. } = outer.layout else {
@@ -3194,18 +3253,8 @@ impl List {
                 .next_back()
                 .map_or(start, |at| at + 2);
             matches!(self.kind, ListKind::Tuple { .. })
-                && !matches!(
-                    outer.kind,
-                    ListKind::SingleArgument { .. }
-                        | ListKind::Tuple {
-                            elements: Elements::Single,
-                            ..
-                        }
-                        | ListKind::Array {
-                            elements: Elements::Single,
-                            ..
-                        }
-                )
+                && !matches!(outer.kind, ListKind::SingleArgument { .. })
+                && !outer.kind.singleton()
                 || self.kind.call()
                     && matches!(outer.kind, ListKind::Arguments { .. })
                     && start >= lines.start
@@ -3389,12 +3438,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             lines.start = lines.bytes.len();
         }
         statements.start(statement, &lines);
-        if matches!(part.role, Role::Word) && lines.depth * 4 + part.text.len() + 6 > 100 {
+        if matches!(part.role, Role::Word)
+            && (lines.depth * 4 + part.text.len() + 6 > 100
+                || lines.column() + part.text.len() + 4 > 100
+                || (lines.depth + lists.depth) * 4 + part.text.len() >= 100)
+        {
             if let Some(statement) = statements.current.as_mut()
-                && parts.wide_name(&part, &lines, &lists)
+                && parts.wide_name(&part, &lines, &lists, statement.scope.node)
             {
                 statement.retain = true;
-            } else if !lists.is_empty() {
+            } else if !lists.is_empty() && lines.depth * 4 + part.text.len() + 6 > 100 {
                 statements.check_literal(part.text, &lists, lines.depth, options.style_edition);
             }
         }
@@ -3899,11 +3952,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     });
                 let first_overflows = value.kind() == NodeKind::Binary
                     && next.as_ref().is_some_and(|first| {
-                        matches!(first.role, Role::Word)
-                            && first.range.start == value.range().start
-                            && column + first.text.len() > 100
-                            && indent + first.text.len() <= 100
-                            && !first.text.contains(&b'\n')
+                        if matches!(first.role, Role::Word) && first.range.start == value.range().start {
+                            column + first.text.len() > 100
+                                && indent + first.text.len() <= 100
+                                && !first.text.contains(&b'\n')
+                        } else {
+                            value.range().len() + column > 100
+                                && binary::wrapped_left_width(value)
+                                    .is_some_and(|width| column + width > 100 && indent + width <= 100)
+                        }
                     });
                 let call = if part.text == b"=" {
                     chains::free_call_head(value, 100usize.saturating_sub(column))
@@ -4389,7 +4446,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     .is_some_and(|chain| next.as_ref().is_some_and(|p| p.range.start == chain.first_dot));
                 list.close(
                     &mut lines,
-                    next.as_ref(),
+                    next.as_ref().map_or(&[], |p| {
+                        if list.kind.singleton() && matches!(p.text, b")" | b"]" | b",") {
+                            &source[p.range.start..]
+                        } else {
+                            p.text
+                        }
+                    }),
                     &lists,
                     &commas,
                     receiver_comma,
