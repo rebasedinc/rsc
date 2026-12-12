@@ -82,11 +82,17 @@ pub(super) fn wraps(mut group: SyntaxNode<'_>, first: usize, mut room: usize) ->
         {
             return true;
         }
-        if right.kind() == NodeKind::Postfix && chains::Shape::read(right).is_some_and(|chain| chain.wraps(0)) {
+        let shape = (right.kind() == NodeKind::Postfix)
+            .then(|| chains::Shape::read(right))
+            .flatten();
+        if shape.as_ref().is_some_and(|chain| chain.wraps(0)) {
             return !arithmetic_or_bitwise(op.text())
                 || chains::operand_width(left).is_none_or(|w| w + 2 + op.text().len() > 4);
         }
-        let Some(width) = chains::operand_width(right) else {
+        let Some(width) = shape
+            .and_then(|chain| chain.closure_width())
+            .or_else(|| chains::operand_width(right))
+        else {
             return crate::layout::record_open(right).is_some()
                 && chains::operand_width(left).is_some_and(|width| width > 4);
         };

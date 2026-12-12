@@ -1459,3 +1459,16 @@ let segment_size=segment_size.map_or(very_long_module::DEFAULT_SEGMENT_SIZE,|seg
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A long path can overflow before a call or record breaks. An array can also break before its only record.
+#[test]
+fn assignments_fit_the_first_line_of_a_multiline_value() {
+    let source = include_bytes!("fixtures/assignment-calls/heads.rs");
+    let expected = include_bytes!("fixtures/assignment-calls/heads-default.rs");
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
+    }
+    formatter_check::input(source);
+}

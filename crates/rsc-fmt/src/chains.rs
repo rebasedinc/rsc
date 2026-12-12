@@ -628,6 +628,14 @@ impl<'s> Shape<'s> {
             }
     }
 
+    /// A condition must budget the full closure even when its block stays on a separate line.
+    pub(super) fn closure_width(&self) -> Option<usize> {
+        match self.flat_closure {
+            Some(ClosureWidth::Value(width)) => Some(usize::from(width)),
+            _ => None,
+        }
+    }
+
     pub(super) fn argument_method(&self) -> Option<LastMethod> {
         self.last_method.filter(|m| m.macro_width == 0)
     }
@@ -719,6 +727,9 @@ impl<'s> Shape<'s> {
                     && call_open(self.root)
                         .and_then(|open| flat_width(self.root, open, open, None))
                         .is_some_and(|(header, _)| column + header > 100)
+                || column + self.receiver > 100
+                    && free_call_head(self.root, 100usize.saturating_sub(column + suffix))
+                        .is_some_and(|head| overflows(head + suffix))
         } else {
             overflows(self.receiver)
         };
@@ -788,6 +799,13 @@ impl<'s> Shape<'s> {
             && let Some(arg) = sole_argument(self.root)
             && arg.single_token().is_some_and(is_word)
             && operand_width(arg).is_some_and(|width| indent + width + 1 > 100)
+        {
+            return true;
+        }
+        if !direct
+            && self.receiver + indent > 100
+            && free_call_head(self.root, 100usize.saturating_sub(indent + suffix))
+                .is_some_and(|head| indent + head + suffix > 100)
         {
             return true;
         }
@@ -1885,11 +1903,68 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize) -> Option<b
     )
 }
 
+/// The array limit includes the space and opening brace of its only record.
+pub(super) fn record_start(value: SyntaxNode<'_>) -> Option<usize> {
+    let brace = crate::layout::record_open(value)? - 1;
+    flat_width(value, value.range().start, brace, None).map(|(path, _)| path + 2)
+}
+
+/// Count the first line and the closing delimiters that the binding must reserve.
+fn assignment_record(value: SyntaxNode<'_>) -> Option<usize> {
+    let mut inner = value;
+    while inner.kind() == NodeKind::Prefix {
+        let Element::Node(operand) = inner.children().last()? else {
+            return None;
+        };
+        inner = operand;
+    }
+    if inner.kind() != NodeKind::Aggregate {
+        return None;
+    }
+    if !inner.text().starts_with(b"[") {
+        return Some(record_start(value)? + 1);
+    }
+    let mut items = inner.children().filter_map(|c| match c {
+        Element::Node(item) => Some(item),
+        _ => None,
+    });
+    let item = items.next()?;
+    if items.next().is_some() {
+        return None;
+    }
+    let brace = crate::layout::record_open(item)? - 1;
+    let (head, prefix) = flat_width(value, item.range().start, brace, None)?;
+    (head - prefix + 2 <= 60).then_some(head + 4)
+}
+
+/// A path can break within type arguments. A plain name must fit with the opening parenthesis.
+pub(super) fn free_call_head(value: SyntaxNode<'_>, room: usize) -> Option<usize> {
+    if value.kind() != NodeKind::Postfix || value.range().len() <= room {
+        return None;
+    }
+    let (call, tries) = before_tries(value)?;
+    let Element::Node(path) = call.children().next()? else {
+        return None;
+    };
+    if path.kind() != NodeKind::Path || path.range().len() + tries < room || path.text().contains(&b'(') {
+        return None;
+    }
+    call_open(call)?;
+    Some(operand_width(path)? + 1 + tries)
+}
+
 /// Move an assignment value when its first line fits below the binding.
 pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize, suffix: usize) -> bool {
     let room = 100usize.saturating_sub(column + suffix);
     if value.range().len() <= room / 3 {
         return false;
+    }
+    if matches!(value.kind(), NodeKind::Aggregate | NodeKind::Prefix)
+        && value.range().len() + 5 > room
+        && value.text().contains(&b'{')
+        && let Some(width) = assignment_record(value)
+    {
+        return column + width > 100 && indent + width <= 100;
     }
     if value.kind() == NodeKind::Expression
         && let Some(moved) = move_control(value, column, indent)

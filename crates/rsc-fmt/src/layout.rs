@@ -2137,6 +2137,7 @@ fn list_open<'s>(
     let mut prior_record = false;
     let mut arguments = 0;
     let mut short_elements = true;
+    let mut wide_record = false;
     let mut sole_call = false;
     let mut field = false;
     let mut wide_receiver = false;
@@ -2151,6 +2152,9 @@ fn list_open<'s>(
             && value.range().start >= start
         {
             arguments += 1;
+            if arguments == 1 && matches!(kind, ListKind::Array { .. }) && value.range().len() > 58 {
+                wide_record = chains::record_start(value).is_some_and(|head| head > 60);
+            }
             short_elements = short_elements && chains::short_argument(value);
             if chains::is_closure(value) {
                 closure = Some(value);
@@ -2263,6 +2267,7 @@ fn list_open<'s>(
         None
     };
     let vertical = line_comment
+        || arguments == 1 && wide_record
         || matches!(kind, ListKind::Tuple { packed: false, .. }) && chains::multiline_tuple(node)
         || closure_list.as_ref().is_some_and(|args| args.required > 60)
         || nested_chain && !short_callee
@@ -3167,7 +3172,21 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             && indent + first.text.len() <= 100
                             && !first.text.contains(&b'\n')
                     });
-                if iterator || first_overflows || chains::move_value(value, column, indent, usize::from(semicolon)) {
+                let call = if part.text == b"=" {
+                    chains::free_call_head(value, 100usize.saturating_sub(column))
+                } else {
+                    None
+                };
+                if call.is_some_and(|head| indent + head > 100)
+                    && let Some(statement) = statements.current.as_mut()
+                {
+                    statement.retain = true;
+                }
+                if iterator
+                    || first_overflows
+                    || call.is_some_and(|head| column + head > 100)
+                    || chains::move_value(value, column, indent, usize::from(semicolon))
+                {
                     lines.line();
                     lines.depth += 1;
                     continuations.push((value.range(), false));
@@ -3361,6 +3380,25 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         .last()
                         .filter(|(_, kind)| matches!(kind, InsertedBlock::Arm { .. }))
                         .map_or(source.len(), |&(end, _)| end);
+                    // A receiver can end its own line before the tries and semicolon of the full chain.
+                    if !vertical
+                        && matches!(kind, ListKind::Arguments { .. })
+                        && let suffix = source[call.range().end..limit].trim_ascii_start()
+                        && matches!(suffix.first(), Some(b'?' | b'.'))
+                        && !chains::method_call(call)
+                    {
+                        let reserve = if suffix.starts_with(b".") {
+                            usize::from(chains.last().is_some_and(|chain| {
+                                chain.span.start == call.range().start
+                                    && source[chain.span.end..].trim_ascii_start().starts_with(b";")
+                            }))
+                        } else {
+                            usize::from(closing_punctuation(suffix, false, &lists).0)
+                        };
+                        let used = lines.column() + 2 + reserve;
+                        start.argument_width =
+                            u8::try_from(100usize.saturating_sub(used).min(60)).expect("default call width");
+                    }
                     start.fit_call(call, fit, &lines, &lists, &mut statements, &source[..limit]);
                 }
                 let kind = start.kind;
