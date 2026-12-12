@@ -2423,10 +2423,12 @@ pub(super) fn move_argument(
     let Some(Element::Node(callee)) = children.next() else {
         return false;
     };
+    let limit = prefix_room.min(room).min(60);
     !short
         && free_callee(callee)
+        && !path_breaks(callee, limit + 2)
         && children.any(|e| matches!(e, Element::Token(Kind::Punct(b'('), _)))
-        && operand_width(callee).is_some_and(|head| head + 1 > prefix_room.min(room).min(60))
+        && operand_width(callee).is_some_and(|head| head + 1 > limit)
         && flat_call(arg)
 }
 
@@ -2575,6 +2577,16 @@ fn assignment_record(value: SyntaxNode<'_>) -> Option<usize> {
     (head - prefix + 2 <= 60).then_some(head + 4)
 }
 
+/// A path can break before the rest of the call when its type arguments exceed their budget.
+fn path_breaks(path: SyntaxNode<'_>, limit: usize) -> bool {
+    path.text().contains(&b'<')
+        && path.children().any(|child| {
+            matches!(child, Element::Node(n) if n.kind() == NodeKind::Generics
+            && crate::type_width::flat_until(path, path.range().start, n.range().end)
+                .is_some_and(|w| usize::from(w) > limit))
+        })
+}
+
 /// A path can break within type arguments. A plain name must fit with the opening parenthesis.
 pub(super) fn free_call_head(value: SyntaxNode<'_>, room: usize) -> Option<usize> {
     if value.kind() != NodeKind::Postfix || value.range().len() <= room {
@@ -2588,16 +2600,15 @@ pub(super) fn free_call_head(value: SyntaxNode<'_>, room: usize) -> Option<usize
         return None;
     }
     call_open(call)?;
+    // A final type argument list can use both columns reserved for the path separator.
+    if path_breaks(path, room + 1 + usize::from(path.text().ends_with(b">"))) {
+        return None;
+    }
     if path.text().contains(&b'(') {
-        // A tuple can belong to the type arguments of a qualified function. If those
-        // arguments already need their own lines, the path can break before the function.
-        let end = path.children().find_map(|c| match c {
-            Element::Node(n) if n.kind() == NodeKind::Generics => Some(n.range().end),
-            _ => None,
-        })?;
-        if end == path.range().end
-            || usize::from(crate::type_width::flat_until(path, path.range().start, end)?) > room + 2
-        {
+        // A tuple in the last segment can split before the opening parenthesis.
+        if !path.children().any(
+            |e| matches!(e, Element::Node(n) if n.kind() == NodeKind::Generics && n.range().end < path.range().end),
+        ) {
             return None;
         }
         return Some(usize::from(crate::type_width::flat(path, path.range().start)?) + 1 + tries);

@@ -4587,3 +4587,9 @@ fn short_operands_stay_beside_their_operator() {
 fn split_a_call_around_a_multiline_operand() {
     check_default_styles!("chain-width/operand-chain");
 }
+
+/// A nested path can split its type arguments. The old layout moved the entire call to another line.
+#[test]
+fn nested_path_breaks_before_the_outer_call() {
+    check_default_styles!("chain-width/angle-path");
+}

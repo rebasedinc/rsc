@@ -4872,6 +4872,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         ListKind::Types(g) if part.range.start < try_header.0 => {
                             g.multiline || column + usize::from(g.width) > try_header.1
                         }
+                        ListKind::Types(g)
+                            if g.close == b'>'
+                                && g.inner_prefix.is_none()
+                                && lines.bytes[lines.start..].ends_with(b"::")
+                                && let Some(room) =
+                                    lists.last().and_then(|l| l.nested_room(lines.bytes.len(), lines.start)) =>
+                        {
+                            // A nested expression path fits its type arguments before inserting the two colons.
+                            g.multiline || usize::from(g.width) > room + 2
+                        }
                         ListKind::Types(g) => {
                             // Rustfmt first measures a function result without the preceding closing parenthesis and space.
                             let limit = if let Some(suffix) = g.arm_suffix {
