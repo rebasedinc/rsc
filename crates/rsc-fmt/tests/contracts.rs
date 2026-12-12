@@ -1900,3 +1900,15 @@ fn rule_calls_keep_matchers_and_punctuation() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// An empty rule body fits on one line. Starting a row before its closing brace made it expand.
+#[test]
+fn empty_rule_bodies_stay_compact() {
+    let source = br##"macro_rules! empty { }
+"##;
+    let expected = br##"macro_rules! empty {}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

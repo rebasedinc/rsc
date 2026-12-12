@@ -1579,6 +1579,10 @@ impl<'s> Lines<'s> {
             return None;
         }
         self.write(&source[start..group.range().start + 1]);
+        if group.text()[1..group.text().len() - 1].trim_ascii().is_empty() {
+            self.write(b"}");
+            return Some(());
+        }
         let mut arms = group
             .children()
             .skip(1)
