@@ -838,3 +838,242 @@ fn documentation_without_a_field_or_variant() {
     let ordinary = parse(b"enum E { #[a] }", Edition::E2024);
     assert_eq!(ordinary.diagnostics()[0].range, 14..15);
 }
+
+/// A partial operator range can leave punctuation in the source after an edit.
+/// Valid subtraction with a negative operand must still parse after undo.
+#[test]
+fn expression_operator_boundaries() {
+    for (source, range) in [
+        ("fn f(){ ++i; }", 8..10),
+        ("fn f(){ i++; }", 9..11),
+        ("fn f(){ x + ++i; }", 12..14),
+        ("fn f(){ a->b(); }", 9..11),
+        ("fn f(){ a === b; }", 10..13),
+        ("fn f(){ a !== b; }", 10..13),
+        ("fn f(){ a - >b; }", 12..13),
+        ("fn f(){ a == = b; }", 13..14),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(tree.diagnostics()[0].range, range, "{source}");
+    }
+    let valid = b"fn f(){ i--x; --i; i - -x; a == b; a != b; m!(++i); }";
+    let start = rsc_syntax::ParseRevision::new(valid, Edition::E2024);
+    assert_eq!(start.tree().diagnostics(), []);
+    let edit = start.update(b"fn f(){ i--; --i; i - -x; a == b; a != b; m!(++i); }");
+    assert_eq!(
+        edit.tree().diagnostics(),
+        [ParseDiagnostic {
+            reason: ParseError::Expected("Rust expression operator"),
+            range: 9..11
+        }]
+    );
+    assert_eq!(edit.update(valid).tree(), start.tree());
+}
+
+/// An initializer consumes one equals sign. A comparison in its place needs both bytes.
+#[test]
+fn expression_initializer_boundaries() {
+    for (source, range) in [
+        ("fn f(){ let a == x; }", 14..16),
+        ("fn f(){ if let Some(t) == x {} }", 23..25),
+        ("enum E { A == x, B }", 11..13),
+        ("const X:i32 => x;", 12..14),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(
+            tree.diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::Expected("="),
+                range
+            }],
+            "{source}"
+        );
+    }
+    assert_eq!(
+        parse(b"fn f(){ let a = x == y; if let Some(t) = z {} }", Edition::E2024).diagnostics(),
+        []
+    );
+}
+
+/// A missing integer part needs the decimal literal. A malformed struct update needs the whole operator.
+/// Tuple indexing and a valid struct update must keep their original meaning.
+#[test]
+fn expression_decimal_and_update() {
+    for (source, range) in [
+        ("fn f(){ .3; }", 8..10),
+        ("fn f(){ .3_f32; }", 8..14),
+        ("fn f(){ . 3; }", 8..9),
+        ("fn f(){ .3usize; }", 8..9),
+        ("fn f(){ S{...v}; }", 10..13),
+        ("fn f(){ S{....v}; }", 10..13),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(tree.diagnostics()[0].range, range, "{source}");
+    }
+    assert_eq!(
+        parse(b"fn f(){ S{ n: x.0, ..v }; m!(.3); }", Edition::E2024).diagnostics(),
+        []
+    );
+}
+
+/// An invalid loop alternative includes the entire branch. A valid if alternative must stay outside it.
+#[test]
+fn expression_loop_alternatives() {
+    for source in ["loop {}", "while true {}", "for x in y {}", "'outer: loop {}"] {
+        let input = format!("fn f(){{ {source} else {{ foo() }} bar(); }}");
+        let tree = parse(input.as_bytes(), Edition::E2024);
+        let start = 9 + source.len();
+        assert_eq!(
+            tree.diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::Expected("loop without else"),
+                range: start..start + 14
+            }],
+            "{source}"
+        );
+        assert!(
+            tree.root()
+                .descendants()
+                .any(|n| n.kind() == NodeKind::Statement && n.text() == b"bar();")
+        );
+    }
+    let valid = b"fn f(){ if true { loop { break; } } else {} }";
+    assert_eq!(parse(valid, Edition::E2024).diagnostics(), []);
+}
+
+/// Diagnostics for obsolete or reversed syntax need the full phrase without its surrounding block.
+/// A macro named await remains valid in the 2015 edition.
+#[test]
+fn expression_keyword_recovery() {
+    for (source, range) in [
+        ("fn f(){ mut let a = x; }", 8..15),
+        ("fn f(){ do catch {} }", 8..16),
+        ("fn f(){ await foo(); }", 8..19),
+        ("fn f(){ await {}(); }", 8..16),
+        ("fn f(){ await!(x)?; }", 8..17),
+        ("fn f(){ await!(); }", 15..16),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(tree.diagnostics()[0].range, range, "{source}");
+    }
+    assert_eq!(parse(b"fn f(){ await!(x); }", Edition::E2015).diagnostics(), []);
+    assert_eq!(
+        parse(b"fn f(){ x.await?; r#await!(x); }", Edition::E2024).diagnostics(),
+        []
+    );
+}
+
+/// A lifetime can start a label or appear in an invalid borrow. A character literal is a separate token.
+/// Point to the missing separator or the completed operand, preserving valid labels and literals.
+#[test]
+fn expression_label_and_borrow_ranges() {
+    for (source, range) in [
+        ("fn f(){ let x = 'β; }", 19..20),
+        ("fn f(){ 'a while false {} }", 8..25),
+        ("fn f(){ &'a [1,2]; }", 8..17),
+        ("fn f(){ &'a mut x + y; }", 8..17),
+        ("fn f(){ &'a; }", 11..12),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(tree.diagnostics()[0].range, range, "{source}");
+    }
+    let valid = b"fn f(){ &'a: loop { break 'a; }; let c = &'a'; }";
+    assert_eq!(parse(valid, Edition::E2024).diagnostics(), []);
+}
+
+/// Extra closing angles before a path separator are not a valid comparison with an absolute path.
+/// The shift after a nested generic type must still use two tokens.
+#[test]
+fn expression_generic_boundaries() {
+    for (source, range) in [
+        ("fn f(){ f<'a,>(); }", 9..10),
+        ("fn f(){ S<'_> {}; }", 9..10),
+        ("fn f(){ f::<T>>::new(); }", 14..15),
+        ("fn f(){ f::<T>>>>>::new(); }", 14..18),
+        ("fn f(){ f::<T>>>x; }", 15..16),
+        ("fn f(){ f::<T>>>=x; }", 15..17),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(tree.diagnostics()[0].range, range, "{source}");
+    }
+    let valid = b"fn f(){ f::<'a>(); f::<T>>x; f::<T> >> x; f::<Vec<T>>>>x; a > ::x; }";
+    let tree = parse(valid, Edition::E2024);
+    assert_eq!(tree.diagnostics(), []);
+    assert_eq!(
+        tree.root()
+            .descendants()
+            .filter(|n| n.kind() == NodeKind::Operator && n.text() == b">>")
+            .count(),
+        2
+    );
+}
+
+/// A mismatched closer can follow several invalid operands. Keep the grammar errors in source order.
+/// The unmatched opener can belong to a later call. Punctuation in comments and strings is inert.
+#[test]
+fn expression_unmatched_delimiter() {
+    for (source, range) in [
+        ("fn f(){ foo(;foo(; }", 16..17),
+        ("fn f(){ foo(bar(; }", 15..16),
+        ("fn f(){ [[[1, {, (, [,; }", 20..21),
+        ("fn f(){ foo(x[0); }", 13..14),
+        ("fn f(){ [x} }", 8..9),
+        ("fn f(){ x(], foo([); }", 9..10),
+        ("fn f(){ {x] } }", 14..15),
+        ("fn f(){ foo(; ", 14..14),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert!(
+            tree.diagnostics().contains(&ParseDiagnostic {
+                reason: ParseError::Delimiter,
+                range
+            }),
+            "{source}"
+        );
+        assert!(tree.diagnostics().is_sorted_by_key(|d| d.range.start));
+    }
+    let tree = parse(br#"fn f(){ foo(/* [ */ "}", ,); }"#, Edition::E2024);
+    assert_eq!(tree.diagnostics()[0].range, 25..26);
+    assert!(!tree.diagnostics().iter().any(|d| d.reason == ParseError::Delimiter));
+}
+
+/// A negative range can start after whitespace or a comment. A decrement heuristic must not reject it.
+#[test]
+fn expression_negative_range() {
+    let source = b"fn f(){ x-- ..y; x-- /*gap*/ ..=y; x--..y; }";
+    let tree = parse(source, Edition::E2024);
+    assert_eq!(tree.diagnostics(), []);
+    assert_eq!(
+        tree.root()
+            .descendants()
+            .filter(|n| n.kind() == NodeKind::Range)
+            .map(|n| n.text())
+            .collect::<Vec<_>>(),
+        [b"..y".as_slice(), b"..=y", b"..y"]
+    );
+}
+
+/// A let-else initializer can require parentheses around a boolean expression or a block.
+/// Reporting the else keyword hides the operand that needs the change.
+#[test]
+fn expression_let_else_boundaries() {
+    for (source, range) in [
+        ("fn f(){ let x = { a } /* gap */ else {}; }", 20..21),
+        ("fn f(){ let x = x && y else {}; }", 16..22),
+        ("fn f(){ let x = match v {} else {}; }", 25..26),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(
+            tree.diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::Expected("parenthesized let-else initializer"),
+                range
+            }],
+            "{source}"
+        );
+    }
+    assert_eq!(
+        parse(b"fn f(){ let x = (x && y) else {}; }", Edition::E2024).diagnostics(),
+        []
+    );
+}

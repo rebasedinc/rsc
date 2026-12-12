@@ -31,6 +31,12 @@ For example, in `m!("a\q");` the invalid escape points to `q` at `6..7`. The str
 A diagnostic can also cover several tokens, such as a complete `try!(value)` call in Rust 2021.
 The diagnostic list stays in source order.
 
+In `fn f(){ i++; }`, the invalid operator covers both plus signs at `9..11`.
+In `i--x`, the first minus means subtraction and the second means negation.
+For a mismatched delimiter, use the diagnostic range to find the unmatched opener.
+An unfinished group at the end of a file can produce an empty range.
+A delimiter error can follow an earlier expression error in the same file.
+
 An attribute without an item can point to the attribute itself. For example, `mod m { #[a] }` reports `8..12`.
 In `pub foo() {}`, the missing keyword gives the range `0..7`. A closing brace stays with its enclosing block.
 A missing brace can make later declarations appear inside a trait or implementation.

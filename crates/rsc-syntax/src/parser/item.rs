@@ -291,7 +291,7 @@ impl Parser<'_> {
                 }
                 let has_where = self.at(b"where");
                 self.where_clause();
-                if self.eat(b"=") {
+                if self.initializer() {
                     if has_where {
                         self.missing("where clause after const initializer");
                     }
@@ -594,7 +594,7 @@ impl Parser<'_> {
                     } else if p.eat(b"{") {
                         p.list("}", |p| p.field(true));
                     }
-                    if p.eat(b"=") {
+                    if p.initializer() {
                         p.expr();
                     }
                     p.finish(m, N::Field);

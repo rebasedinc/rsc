@@ -80,22 +80,31 @@ impl Parser<'_> {
             self.bump();
         }
         let previous = self.tree.errors.len();
+        if self.at(b"mut") && self.following() == b"let" {
+            let start = self.pos;
+            self.bump();
+            self.diagnostic_span(start, self.pos + 1, E::Expected("let mut"));
+        }
         if self.eat(b"let") {
             self.pattern(false);
             if self.eat(b":") {
                 self.ty();
             }
-            let initialized = self.eat(b"=");
+            let initialized = self.initializer();
+            let operand = self.pos;
             if initialized {
                 self.expr();
             }
             if self.at(b"else") {
-                if !initialized
-                    || self.word_at(self.end.saturating_sub(1)) == b"}"
-                    || self.tree.nodes.last().is_some_and(|n| n.kind == N::Binary)
-                        && self.outer_operator().is_some_and(|op| matches!(op, b"&&" | b"||"))
+                let expected = "parenthesized let-else initializer";
+                if !initialized {
+                    self.missing(expected);
+                } else if self.word_at(self.end.saturating_sub(1)) == b"}" {
+                    self.diagnostic_at(self.end - 1, E::Expected(expected));
+                } else if self.tree.nodes.last().is_some_and(|n| n.kind == N::Binary)
+                    && self.outer_operator().is_some_and(|op| matches!(op, b"&&" | b"||"))
                 {
-                    self.missing("parenthesized let-else initializer");
+                    self.diagnostic_span(operand, self.end, E::Expected(expected));
                 }
                 self.bump();
                 self.block();
@@ -110,6 +119,17 @@ impl Parser<'_> {
             }
         }
         self.finish(m, N::Statement);
+    }
+
+    // Keep a comparison or match arrow intact when the grammar requires an initializer.
+    pub(super) fn initializer(&mut self) -> bool {
+        if self.at(b"==") || self.at(b"=>") {
+            self.missing("=");
+            self.advance(2);
+            true
+        } else {
+            self.eat(b"=")
+        }
     }
 
     pub(super) fn missing_semicolon(&mut self, expected: &'static str, previous: usize) {
@@ -207,7 +227,10 @@ impl Parser<'_> {
             0
         };
         loop {
-            if self.at(b".") && !self.at(b"..") {
+            if self.at(b".") && !self.at(b"..") || self.at(b"->") {
+                if previous_power == 2 && self.word_at(self.end - 1) == b"." {
+                    self.missing("parenthesized range before field access");
+                }
                 blocklike = self.member_access(m);
                 continue;
             } else if self.at(b"?") {
@@ -231,6 +254,13 @@ impl Parser<'_> {
                 if power < min {
                     break;
                 }
+                if op == b"+" && self.at(b"++") || op == b"-" && self.postfix_decrement() {
+                    let start = self.mark();
+                    self.advance(2);
+                    self.diagnostic_span(start.token, self.end, E::Expected("Rust expression operator"));
+                    self.finish(start, N::Error);
+                    continue;
+                }
                 if op == b".." && self.at(b"...") || op == b"<" && self.at(b"<-") {
                     self.missing("Rust expression operator");
                 }
@@ -246,6 +276,15 @@ impl Parser<'_> {
                     .filter(|n| n.first == m.token && matches!(n.kind, N::Let | N::LetChain));
                 let op_mark = self.mark();
                 self.eat(op);
+                if matches!(op, b"==" | b"!=")
+                    && self.end == self.pos
+                    && self.at(b"=")
+                    && !self.at(b"==")
+                    && !self.at(b"=>")
+                {
+                    self.bump();
+                    self.diagnostic_span(op_mark.token, self.end, E::Expected("Rust expression operator"));
+                }
                 let op_end = self.end;
                 self.finish(op_mark, N::Operator);
                 if op == b"as" {
@@ -373,12 +412,29 @@ impl Parser<'_> {
             )
     }
 
+    // A second minus can start a valid negative operand, as in x--y.
+    fn postfix_decrement(&self) -> bool {
+        if !self.at(b"--") {
+            return false;
+        }
+        let next = self.significant(self.pos + 2);
+        match self.word_at(next) {
+            b"." => self.word_at(next + 1) != b".",
+            b"" | b";" | b"," | b")" | b"]" | b"}" | b"+" | b">" | b"?" => true,
+            _ => false,
+        }
+    }
+
     fn member_access(&mut self, m: Mark) -> bool {
         if matches!(self.following(), b"match" | b"yield") && self.outer_operator() == Some(b"as") {
             self.missing("parenthesized cast before postfix operator");
         }
         let op = self.mark();
-        self.bump();
+        if self.eat(b"->") {
+            self.diagnostic_span(op.token, self.end, E::Expected("."));
+        } else {
+            self.bump();
+        }
         self.finish(op, N::Operator);
         if matches!(self.current(), Some(Kind::Literal(_))) {
             let more = self.word().ends_with(b".");
@@ -421,6 +477,10 @@ impl Parser<'_> {
         let op = self.mark();
         let reference = self.at(b"&");
         self.bump();
+        let lifetime = reference && self.lifetime() && self.following() != b":";
+        if lifetime {
+            self.bump();
+        }
         if reference {
             if self.at(b"raw") && matches!(self.following(), b"const" | b"mut") {
                 self.bump();
@@ -430,7 +490,11 @@ impl Parser<'_> {
             }
         }
         self.finish(op, N::Operator);
+        let previous = self.tree.errors.len();
         self.binary(13, structs, Boundary::Expression);
+        if lifetime && !self.rejected_since(previous) {
+            self.diagnostic_span(op.token, self.end, E::Expected("borrow without a lifetime"));
+        }
     }
 
     fn if_branches(&mut self) {
@@ -453,10 +517,53 @@ impl Parser<'_> {
         }
     }
 
+    fn loop_body(&mut self) {
+        self.block();
+        if self.at(b"else") && matches!(self.following(), b"{" | b"if") {
+            let start = self.pos;
+            let previous = self.tree.errors.len();
+            self.bump();
+            if self.eat(b"if") {
+                self.if_branches();
+            } else {
+                self.block();
+            }
+            if !self.rejected_since(previous) {
+                self.diagnostic_span(start, self.end, E::Expected("loop without else"));
+            }
+        }
+    }
+
+    fn prefix_await(&mut self, structs: bool) {
+        let start = self.pos;
+        self.bump();
+        let previous = self.tree.errors.len();
+        if self.eat(b"!") {
+            if self.expect("(") {
+                self.expr();
+                self.expect(")");
+            }
+        } else if self.at(b"{") {
+            self.block();
+        } else {
+            self.eat(b"?");
+            self.binary(1, structs, Boundary::Expression);
+        }
+        if !self.rejected_since(previous) {
+            self.diagnostic_span(start, self.end, E::Expected("postfix await"));
+        }
+    }
+
     fn struct_fields(&mut self) {
         self.list("}", |p| {
             p.attrs();
-            if p.eat(b"..") {
+            if p.at(b"..") {
+                if p.at(b"...") || p.at(b"..=") {
+                    p.missing("..");
+                    p.advance(3);
+                } else {
+                    p.advance(2);
+                }
                 if !p.at(b"}") {
                     p.expr();
                 }
@@ -477,6 +584,61 @@ impl Parser<'_> {
                 p.missing("numeric field initializer");
             }
         });
+    }
+
+    fn expression_path(&mut self) {
+        self.path(false);
+        if self.at(b"<") {
+            let argument = self.significant(self.pos + 1);
+            if matches!(
+                self.tree.leaves.get(argument as usize).map(|t| t.kind),
+                Some(Kind::Lifetime | Kind::RawLifetime)
+            ) {
+                let after = self.significant(argument + 1);
+                let rest = &self.tree.source[self.tree.offset(after)..];
+                if rest.starts_with(b",")
+                    || rest.starts_with(b">") && !rest.starts_with(b">>") && !rest.starts_with(b">=")
+                {
+                    self.missing("::");
+                    self.generics(false);
+                }
+            }
+        }
+        if !self.at(b">") || self.word_at(self.end.saturating_sub(1)) != b">" {
+            return;
+        }
+        // Extra angles before a path separator belong to the same diagnostic, even across trivia.
+        let mut next = self.pos;
+        let mut end = next;
+        while self.word_at(next) == b">" {
+            end = next + 1;
+            next = self.significant(end);
+        }
+        if self.tree.source[self.tree.offset(next)..].starts_with(b"::") {
+            self.diagnostic_span(self.pos, end, E::Expected("path separator"));
+            self.advance(end - self.pos);
+            self.path(false);
+        } else if self.end == self.pos && self.at(b">>") {
+            // Splitting a joint >> to close an argument leaves one >. It cannot join the next token again.
+            let closed = self.tree.leaves[..self.end as usize]
+                .iter()
+                .rev()
+                .take_while(|t| t.kind == Kind::Punct(b'>'))
+                .count();
+            if closed % 2 == 1 {
+                self.bump();
+                self.missing("expression");
+            }
+        }
+    }
+
+    fn decimal_after_dot(&self) -> bool {
+        let word = self.word_at(self.pos + 1);
+        let digits = word
+            .strip_suffix(b"f32")
+            .or_else(|| word.strip_suffix(b"f64"))
+            .unwrap_or(word);
+        digits.first().is_some_and(u8::is_ascii_digit) && digits.iter().all(|c| c.is_ascii_digit() || *c == b'_')
     }
 
     fn prefix(&mut self, structs: bool, boundary: Boundary) -> bool {
@@ -513,6 +675,20 @@ impl Parser<'_> {
                 self.finish(start, N::Range);
             }
             N::Range
+        } else if self.at(b".") && self.decimal_after_dot() {
+            self.advance(2);
+            self.diagnostic_span(m.token, self.end, E::Expected("integer part of float"));
+            N::Error
+        } else if self.at(b"+") && self.following() == b"+" {
+            self.bump();
+            self.bump();
+            let end = self.end;
+            let previous = self.tree.errors.len();
+            self.binary(13, structs, Boundary::Expression);
+            if !self.rejected_since(previous) {
+                self.diagnostic_span(m.token, end, E::Expected("Rust expression operator"));
+            }
+            N::Error
         } else if self.current() == Some(Kind::ForcedKeyword)
             && matches!(
                 self.word(),
@@ -546,17 +722,26 @@ impl Parser<'_> {
         } else if self.at(b"{") {
             self.block();
             return true;
-        } else if self.lifetime() && self.following() == b":" {
+        } else if self.lifetime() {
             if self.word() == b"'static" || self.word() == b"'_" {
                 self.missing("label name");
             }
             self.take_lifetime();
-            self.bump();
+            let colon = !self.at(b"::") && self.eat(b":");
             if !matches!(self.word(), b"while" | b"for" | b"loop" | b"{") {
+                if !colon {
+                    self.missing(":");
+                    self.finish(m, N::Error);
+                    return false;
+                }
                 self.missing("labeled loop or block");
             }
+            let previous = self.tree.errors.len();
             let mut block = false;
             self.nested(|p| block = p.prefix(structs, boundary));
+            if !colon && !self.rejected_since(previous) {
+                self.diagnostic_span(m.token, self.end, E::Expected(":"));
+            }
             return block;
         } else if self.eat(b"if") {
             self.if_branches();
@@ -564,7 +749,7 @@ impl Parser<'_> {
             N::Expression
         } else if self.eat(b"while") {
             self.condition(false);
-            self.block();
+            self.loop_body();
             blocklike = true;
             N::Expression
         } else if self.at(b"for") && self.following() == b"<" {
@@ -581,11 +766,11 @@ impl Parser<'_> {
             self.pattern(true);
             self.expect("in");
             self.binary(1, false, Boundary::Expression);
-            self.block();
+            self.loop_body();
             blocklike = true;
             N::Expression
         } else if self.eat(b"loop") {
-            self.block();
+            self.loop_body();
             blocklike = true;
             N::Expression
         } else if self.eat(b"match") {
@@ -598,9 +783,21 @@ impl Parser<'_> {
                 self.diagnostic_at(m.token, E::Expected("let expression in a condition"));
             }
             self.pattern(true);
-            self.expect("=");
+            if !self.initializer() {
+                self.missing("=");
+            }
             self.binary(5, structs, Boundary::Expression);
             N::Let
+        } else if self.at(b"await") && self.edition >= Edition::E2018 {
+            self.prefix_await(structs);
+            N::Error
+        } else if self.at(b"do") && self.following() == b"catch" && self.after_next() == b"{" {
+            self.bump();
+            self.bump();
+            self.diagnostic_span(m.token, self.end, E::Expected("try"));
+            self.block();
+            blocklike = true;
+            N::Error
         } else if self.at(b"do") && self.following() == b"yeet" {
             self.unstable("yeet_expr");
             self.bump();
@@ -677,7 +874,7 @@ impl Parser<'_> {
             if self.at(b"$") && self.following() != b"crate" {
                 self.missing("expression");
             }
-            self.path(false);
+            self.expression_path();
             if self.macro_bang() {
                 if qualified {
                     self.missing("unqualified macro path");

@@ -142,6 +142,7 @@ fn blocking_syntax_error_after_an_edit() {
     let module = rules.module_revision(&original, limits.work).unwrap();
     for (source, reason, range) in [
         (b"fn f(){ let x = ; m!([}".as_slice(), ParseError::Delimiter, 21..22),
+        (b"fn f(){ foo(;foo(; }", ParseError::Delimiter, 16..17),
         (
             br#"fn f(){ m!([); let y = "\q"; }"#,
             ParseError::Lexical(Error::InvalidEscape),

@@ -46,6 +46,7 @@ pub(crate) fn file<'s>(source: &'s [u8], edition: Edition, points: Option<&mut V
     if p.overflow || p.tree.nodes.len().saturating_add(p.damaged.len()) >= u32::MAX as usize {
         return oversized(source, edition);
     }
+    p.check_delimiters();
     preorder(&mut p.tree.nodes);
     if !p.damaged.is_empty() {
         lexical_error_nodes(&mut p.tree.nodes, &p.damaged);
@@ -578,6 +579,76 @@ impl<'s> Parser<'s> {
         }
         self.bump();
     }
+    // Recovery can resume in a later call before the parser sees the mismatched closer.
+    // Check the original token stream only after a grammar failure. Macros report their own delimiters.
+    fn check_delimiters(&mut self) {
+        if self.halted || !self.damaged.is_empty() {
+            return;
+        }
+        let Some(first) = self
+            .tree
+            .errors
+            .iter()
+            .filter(|d| matches!(d.reason, E::Expected(_)))
+            .min_by_key(|d| d.range.start)
+        else {
+            return;
+        };
+        let mut stack = Vec::new();
+        let mut counts = [0usize; 3];
+        let mut unmatched = None;
+        let mut before_brace = None;
+        for (i, leaf) in self.tree.leaves.iter().enumerate() {
+            let Kind::Punct(c) = leaf.kind else { continue };
+            let group = match c {
+                b'(' | b')' => 0,
+                b'[' | b']' => 1,
+                b'{' | b'}' => 2,
+                _ => continue,
+            };
+            if matches!(c, b'(' | b'[' | b'{') {
+                if stack.len() == GROUP_LIMIT {
+                    return;
+                }
+                counts[group] += 1;
+                push_syntax(&mut stack, (group, i));
+                continue;
+            }
+            if stack.is_empty() {
+                // An unfinished group at a block boundary takes precedence over a later stray closer.
+                unmatched = Some(before_brace.unwrap_or(i));
+                break;
+            }
+            // Reuse the closer for its enclosing group. Counts keep the scan linear.
+            while let Some((open, index)) = stack.pop() {
+                counts[open] -= 1;
+                if open == group {
+                    break;
+                }
+                unmatched.get_or_insert(index);
+                if counts[group] == 0 {
+                    break;
+                }
+                if c == b'}' {
+                    before_brace.get_or_insert(index);
+                }
+            }
+        }
+        if let Some(index) = unmatched.or_else(|| (!stack.is_empty()).then_some(self.tree.leaves.len())) {
+            let token = u32::try_from(index).expect("each leaf owns at least one byte");
+            let offset = self.tree.offset(token);
+            if first.range.start != offset
+                && !self
+                    .tree
+                    .errors
+                    .iter()
+                    .any(|d| d.reason == E::Delimiter && d.range.start == offset)
+            {
+                self.diagnostic_at(token, E::Delimiter);
+            }
+        }
+    }
+
     fn group_end(&self) -> Option<&'static str> {
         match self.word() {
             b"(" => Some(")"),
