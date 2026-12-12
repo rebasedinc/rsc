@@ -617,6 +617,13 @@ impl<'s> Parts<'s> {
                             body = Body::FunctionBlock;
                             None
                         }
+                        NodeKind::Block if parent == NodeKind::Condition && self.source[range.end..].trim_ascii_start().starts_with(b"=>") => {
+                            // A guard block keeps its braces and reserves the arm arrow.
+                            if let Some(width) = chains::inline_block_width(node) {
+                                body = Body::InlineTail { width: width + 5, suffix: 5, chained: false };
+                            }
+                            None
+                        }
                         NodeKind::Block if frame.body == Body::Match && node.text()[1..].trim_ascii_start().starts_with(b"/")
                             && let Some(line) = arm_comments(node) => {
                             let content = &node.text()[1..range.len()-1];
@@ -5022,6 +5029,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             lines.space();
                         }
                         let second = next.take().expect("second punctuation token");
+                        let block_guard = matches!(second.role, Role::ArmArrow(_))
+                            && previous
+                                .as_ref()
+                                .is_some_and(|p| matches!(p.role, Role::Brace(_)) && p.text == b"}")
+                            && lines.column() == lines.depth * 4 + 1;
                         let split_guard = matches!(second.role, Role::ArmArrow(_))
                             && guard_end.take_if(|end| *end <= part.range.start).is_some();
                         if spaced {
@@ -5033,6 +5045,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         if split_guard {
                             lines.depth -= 1;
                         }
+                        // A multi-line guard puts a nonempty arm on its own line, even when the pattern stayed put.
+                        let split_guard = split_guard || block_guard;
                         if let Role::ArmArrow(Some(tail)) = part.role
                             && scope.is_none()
                             && next.as_ref().is_some_and(|p| matches!(p.role, Role::Comment(_)))
@@ -5046,7 +5060,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         // A flat arm reserves one column for its comma. A block needs no comma.
                         } else if let Role::ArmArrow(Some(tail)) = part.role
                             && scope.is_none()
-                            && tail.kind() == NodeKind::Postfix
+                            && (tail.kind() == NodeKind::Postfix
+                                || block_guard && matches!(tail.kind(), NodeKind::Literal | NodeKind::Path))
                             && (split_guard || tail.range().len() > 100usize.saturating_sub(lines.column() + 2) / 3)
                             && let Some(width) = chains::arm_tail_width(tail)
                             && (split_guard || lines.column() + 2 + usize::from(width.inline) > 100)
@@ -5415,7 +5430,7 @@ fn next_is_item(next: Option<&Part<'_>>, headers: &Headers) -> bool {
                     | Role::RecordClose
                     | Role::ParametersClose
             )
-            && !matches!(p.text, b";" | b"," | b"." | b"?" | b")" | b"]" | b"else")
+            && !matches!(p.text, b"=" | b";" | b"," | b"." | b"?" | b")" | b"]" | b"else")
     })
 }
 

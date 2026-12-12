@@ -3841,3 +3841,72 @@ if command.is_empty() || !command.chars().all(|character| {character.is_ascii_al
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A guard ends before the arm arrow. Treating its closing brace as an arm boundary separated the arrow from the guard.
+#[test]
+fn a_guard_block_keeps_its_arm_arrow() {
+    let source = br##"fn check(value: u8){
+match value {
+n if match n { 0 => false, _ => true } => {},
+n if { ready(n) } => run(n),
+n if { let y = check_value(n); y } => { use_value(n); },
+_ => {}
+}
+}
+"##;
+    let expected = br##"fn check(value: u8) {
+    match value {
+        n if match n {
+            0 => false,
+            _ => true,
+        } => {}
+        n if { ready(n) } => run(n),
+        n if {
+            let y = check_value(n);
+            y
+        } =>
+        {
+            use_value(n);
+        }
+        _ => {}
+    }
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A record pattern can end with a brace on its own line. Treating it as a guard moved the arm body.
+#[test]
+fn a_record_pattern_does_not_split_the_arm_body() {
+    let source = br##"fn process(message: Message){
+match message {
+Message::PendingInstruction { instruction, result_index, arguments, before } => { process(instruction); }
+Message::ReplacePattern { replaced_char: None, replacement: Some(value) } => value.to_string(),
+_ => return,
+}
+}
+"##;
+    let expected = br##"fn process(message: Message) {
+    match message {
+        Message::PendingInstruction {
+            instruction,
+            result_index,
+            arguments,
+            before,
+        } => {
+            process(instruction);
+        }
+        Message::ReplacePattern {
+            replaced_char: None,
+            replacement: Some(value),
+        } => value.to_string(),
+        _ => return,
+    }
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

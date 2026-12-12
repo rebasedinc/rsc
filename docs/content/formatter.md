@@ -73,6 +73,8 @@ The formatter measures a long name with its borrow operators and grouping parent
 A nested list reserves space for the enclosing delimiters. A one-element tuple also needs its comma.
 A control keyword stays with its first name. When the name cannot fit on either line, the formatter can keep the original statement.
 The next statement still uses the selected style. [Long names](../../crates/rsc-fmt/tests/fixtures/control-layout/long-names-default.rs)
+A guard that ends with a block keeps the arm arrow beside its closing brace.
+A multiline record pattern can end with the same token. Its arm body can still start beside the arrow.
 A match guard can move below its pattern. A `for` loop can move its iterator below `in` when the method chain fits there. [Control flow examples](../../crates/rsc-fmt/tests/fixtures/control-layout)
 A record field can break after its colon. Both styles keep raw strings beside the field name.
 Style 2024 also keeps ordinary string literals there.
@@ -376,6 +378,23 @@ On the first pass, rustfmt splits the receiver before `.icon_size` and `.on_clic
 On the second pass, it joins those methods and moves `cx.listener(` to the next line.
 The third pass keeps that layout. The approved output aligns the inner method chain with its receiver to stay within 100 columns.
 [Source](../../crates/rsc-fmt/tests/fixtures/callback-width/source.rs) · [First pass](../../crates/rsc-fmt/tests/fixtures/callback-width/first.rs) · [Stable output](../../crates/rsc-fmt/tests/fixtures/callback-width/stable.rs)
+
+Both styles can change a comment after the final match arm twice.
+For example, format this input with the default settings.
+
+```rust
+fn f() {
+    match a {
+        1 => {}
+        0 => {},
+        // note
+    }
+}
+```
+
+The first pass removes the comma after `0 => {}`. The comment stays on a separate line.
+The second pass writes `0 => {} // note`. The third pass keeps that layout.
+These cases have no approved target. They remain outside the qualification count.
 
 A caller can define `vec!` with separate rules for lists with and without a trailing comma.
 Rustfmt adds a comma to the upstream array example. This selects a different rule.
