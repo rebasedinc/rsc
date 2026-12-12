@@ -50,6 +50,7 @@ fn parts<'a>(node: SyntaxNode<'a>, source: &'a [u8]) -> impl Iterator<Item = Par
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Arguments {
     pub reason: bool,
+    pub native_target: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -151,19 +152,34 @@ impl<'a> Attribute<'a> {
             let mut field = fields
                 .by_ref()
                 .take_while(|part| !matches!(part, Part::Text(b"," | b")")));
-            let key = field.next();
-            let equal = field.next();
-            let value = field.next();
-            if matches!(
-                (key, equal, value, field.count()),
-                (
+            // Read at most four parts. Drain any longer field before starting its sibling.
+            let parts = std::array::from_fn(|_| field.next());
+            if field.count() != 0 {
+                continue;
+            }
+            match parts {
+                [
                     Some(Part::Text(b"reason")),
                     Some(Part::Text(b"=")),
                     Some(Part::String),
-                    0
-                )
-            ) {
-                args.reason = true;
+                    None,
+                ] => {
+                    args.reason = true;
+                }
+                [
+                    Some(Part::Text(b"sr" | b"workspace")),
+                    Some(Part::Colon(first)),
+                    Some(Part::Colon(second)),
+                    Some(Part::Text(name)),
+                ] if self.name == b"expect"
+                    && second == first + 1
+                    && str::from_utf8(name).is_ok_and(crate::definition::identifier) =>
+                {
+                    args.native_target = true;
+                }
+                _ => {}
+            }
+            if args.reason && (self.name != b"expect" || args.native_target) {
                 break;
             }
         }

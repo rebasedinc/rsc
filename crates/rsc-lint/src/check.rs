@@ -542,9 +542,11 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
                     origin: rule.origin.clone(),
                     range: attr.range(),
                 })?;
-                self.work.predicates += 1;
-                if pattern.predicate == Predicate::WithoutReason
-                    && arguments.get_or_insert_with(|| attr.arguments(self.source)).reason
+                self.work.predicates += usize::from(matches!(rule.origin, Origin::Workspace { .. }));
+                if pattern.predicate != Predicate::Any
+                    && !pattern
+                        .predicate
+                        .matches(*arguments.get_or_insert_with(|| attr.arguments(self.source)))
                 {
                     continue;
                 }

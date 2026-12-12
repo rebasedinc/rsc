@@ -115,8 +115,8 @@ impl Inputs {
                 });
             }
             *remaining -= group.all.len();
-            work.predicates += group.all.len();
-            active = !group.select(args).is_empty();
+            work.predicates += group.workspace;
+            active = group.select(args).next().is_some();
         }
         let name = self.name(attr.name);
         self.push(
@@ -576,7 +576,7 @@ impl<'p, 'a> PreparedModule<'p, 'a> {
                     policy.slot(&self.inputs.names[expand(name)], *conditional)
                 };
                 if let Some(index) = index {
-                    for (i, pattern) in policy.patterns[index].select(*args).iter().enumerate() {
+                    for (i, pattern) in policy.patterns[index].select(*args).enumerate() {
                         if i != 0 {
                             spend()?;
                         }

@@ -45,7 +45,12 @@ A comment, string, macro body, and scoped expectation produced no extra finding.
 A harder migration rule would identify calls to a retired API through an import alias.
 It must also accept an unrelated local binding with the same spelling. That rule needs the resolved identity of the callee.
 Add qualified inputs when a real rule requires them. The TC2 evaluator reports a definition error when a rule requests unavailable type information.
-The two repository policies remain workspace rules. The first built-in finding identifies an obsolete native expectation. [Unfulfilled expectations](unfulfilled-expectation.md)
+The two repository policies remain workspace rules. The first two built-in lints default to `Warn` and require manual review.
+
+| Built-in lint | When it reports |
+| --- | --- |
+| [`sr::misplaced_expectation`](misplaced-expectation.md) | An `expect` attribute names a native rule outside the supported directive. |
+| [`sr::unfulfilled_expectation`](unfulfilled-expectation.md) | A valid native directive has no matching finding in its scope. |
 
 Adoption should start on an existing Cargo checkout. Teams can compare findings under their current policy and move one rule at a time.
 A trial should compare the selected Cargo targets, features, artifacts, and test identities. Formatting must match rustfmt bytes under the project's configuration.

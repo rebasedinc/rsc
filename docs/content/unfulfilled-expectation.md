@@ -2,7 +2,7 @@
 
 This built-in diagnostic reports an active native expectation whose target produced no finding in its scope. Its default level is `Warn`.
 The result identifies the rule that the author expected and the byte range of the entire directive.
-Other valid findings in the same file remain available.
+Other valid findings in the same file remain available. A [misplaced expectation](misplaced-expectation.md) never opens a native scope.
 
 Suppose the workspace enables a rule named `workspace::no_allow` for handwritten `allow` attributes.
 This item gives one unfulfilled expectation.

@@ -216,6 +216,51 @@ fn definition_bytes_are_bounded_across_files() {
     );
 }
 
+/// Built-ins have their own identities. Counting them against the workspace would reject a valid
+/// last definition. A disabled workspace rule must still count towards the definition limit.
+#[test]
+fn builtins_do_not_reduce_workspace_capacity() {
+    use std::fmt::Write;
+
+    let mut definitions = String::new();
+    for i in 0..1024 {
+        writeln!(
+            definitions,
+            "v1 workspace::r{i} attribute a{i} including(cfg_attr) => Review."
+        )
+        .unwrap();
+    }
+    let files = [
+        RuleFile {
+            name: "full",
+            bytes: definitions.as_bytes(),
+        },
+        RuleFile {
+            name: "next",
+            bytes: b"v1 workspace::extra attribute allow => Review.",
+        },
+    ];
+    for level in [Level::Warn, Level::Allow] {
+        let full = Rules::compile(&files[..1], |_, _| level).unwrap();
+        let tree = parse(b"#[cfg_attr(unix, a1023(ok))] fn f() {}", Edition::E2024);
+        let found = full.check(&tree, Limits::default()).unwrap();
+        if level == Level::Warn {
+            assert_eq!(
+                found.iter().map(|f| (f.rule, f.range.clone())).collect::<Vec<_>>(),
+                [("workspace::r1023", 17..26)]
+            );
+        } else {
+            assert!(!full.needs_syntax());
+            assert!(found.is_empty());
+        }
+        let err = Rules::compile(&files, |_, _| level).unwrap_err();
+        assert_eq!(
+            (err.problem, err.file, err.rule, err.range),
+            (DefinitionProblem::Limit, "next", Some("workspace::extra"), 3..19)
+        );
+    }
+}
+
 /// An invalid expectation or a spent budget must never produce a clean or partial success.
 #[test]
 fn incomplete_requests_report_their_cause() {
@@ -317,7 +362,7 @@ fn disabled_and_external_scope_have_distinct_results() {
     );
 }
 
-/// Removing a workspace rule must identify its old directive even when the registry has only the built-in.
+/// Removing a workspace rule must identify its old directive even when the registry has only built-ins.
 /// A stale directive must coexist with an ordinary finding when the rule still exists.
 #[test]
 fn expected_rules_keep_their_identity_across_policy_changes() {

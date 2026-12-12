@@ -5,7 +5,7 @@ use std::{
     ops::Range,
 };
 
-use crate::{Level, Origin, Pattern, Predicate, Rule, Rules, UNFULFILLED_EXPECTATION};
+use crate::{Level, MISPLACED_EXPECTATION, Origin, Pattern, Predicate, Rule, Rules, UNFULFILLED_EXPECTATION};
 
 /// The maximum total definition size for one selection.
 const MAX_BYTES: usize = 1024 * 1024;
@@ -13,10 +13,16 @@ const MAX_BYTES: usize = 1024 * 1024;
 const MAX_RULES: usize = 1024;
 
 // The workspace budget excludes all built-ins, including disabled ones.
-const BUILTINS: &[(&str, &str)] = &[(
-    UNFULFILLED_EXPECTATION,
-    "The expected rule produced no finding in this scope.",
-)];
+const BUILTINS: &[(&str, &str)] = &[
+    (
+        UNFULFILLED_EXPECTATION,
+        "The expected rule produced no finding in this scope.",
+    ),
+    (
+        MISPLACED_EXPECTATION,
+        "This expectation cannot suppress a native lint. Use cfg_attr(any(), expect(...)) with a reason.",
+    ),
+];
 
 /// The caller's name and captured bytes for a workspace rule file.
 #[derive(Clone, Copy, Debug)]
@@ -106,9 +112,20 @@ impl<'a> Rules<'a> {
             let key = name.split_once("::").expect("qualified built-in name");
             let index = registry.rules.len();
             assert!(registry.by_name.insert(key, index).is_none());
+            let selected = level(name, Level::Warn);
+            if name == MISPLACED_EXPECTATION && selected != Level::Allow {
+                registry.index(
+                    b"expect",
+                    Pattern {
+                        rule: index,
+                        predicate: Predicate::NativeTarget,
+                        including_cfg_attr: true,
+                    },
+                );
+            }
             registry.rules.push(Rule {
                 name,
-                level: level(name, Level::Warn),
+                level: selected,
                 message,
                 origin: Origin::BuiltIn,
             });
@@ -267,6 +284,7 @@ impl<'a> Rules<'a> {
             self.patterns.len() - 1
         });
         let group = &mut self.patterns[slot];
+        group.workspace += usize::from(pattern.rule >= BUILTINS.len());
         group.all.push(pattern);
         if pattern.predicate != Predicate::WithoutReason {
             group.with_reason.push(pattern);

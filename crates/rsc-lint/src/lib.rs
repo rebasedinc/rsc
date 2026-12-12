@@ -35,6 +35,9 @@ pub use revision::{CheckedFile, ExampleError, Work};
 pub const UNFULFILLED_EXPECTATION: &str = "sr::unfulfilled_expectation";
 const EXPECTATION_INDEX: usize = 0;
 
+/// A native target outside the supported directive cannot suppress a native finding.
+pub const MISPLACED_EXPECTATION: &str = "sr::misplaced_expectation";
+
 /// The caller's effective level for a rule.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Level {
@@ -79,6 +82,17 @@ pub struct Rule<'a> {
 enum Predicate {
     Any,
     WithoutReason,
+    NativeTarget,
+}
+
+impl Predicate {
+    fn matches(self, args: attribute::Arguments) -> bool {
+        match self {
+            Self::Any => true,
+            Self::WithoutReason => !args.reason,
+            Self::NativeTarget => args.native_target,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -88,16 +102,18 @@ struct Pattern {
     including_cfg_attr: bool,
 }
 
-// A v1 attribute has two possible selections. Compile both in declaration order.
+// Skip all missing-reason rules together. Only the placement rule also needs a native target.
 #[derive(Debug, Default)]
 struct Patterns {
+    workspace: usize,
     all: Vec<Pattern>,
     with_reason: Vec<Pattern>,
 }
 
 impl Patterns {
-    fn select(&self, args: attribute::Arguments) -> &[Pattern] {
-        if args.reason { &self.with_reason } else { &self.all }
+    fn select(&self, args: attribute::Arguments) -> impl Iterator<Item = &Pattern> {
+        let group = if args.reason { &self.with_reason } else { &self.all };
+        group.iter().filter(move |pattern| pattern.predicate.matches(args))
     }
 }
 

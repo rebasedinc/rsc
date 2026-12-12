@@ -1,0 +1,2 @@
+#[cfg_attr(unix, cfg_attr(windows, expect(sr::x, clippy::y, reason = "x")))]
+#[expect(workspace::a, sr::b)] fn f() {}

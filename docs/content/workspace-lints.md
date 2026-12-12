@@ -91,10 +91,11 @@ The nearest matching expectation receives the finding. An expectation ends at th
 The evaluator declines a placement whose syntax cannot establish the scope. An active expectation across an external module requires that module's source.
 A `Forbid` policy rejects an expectation. A disabled rule contributes no predicate evaluations or findings. [Unfulfilled expectations](unfulfilled-expectation.md)
 
-The built-in expectation check also checks references to removed rules. It needs syntax even when the workspace selects no attribute patterns.
-Disabling all rules, including this built-in, lets the caller skip the parse.
+A native target outside the supported directive can give a [placement warning](misplaced-expectation.md). It does not suppress the target.
+The evaluator checks recognized directives for references to removed rules. Either built-in can require syntax without any workspace rules.
+Disabling all workspace rules and both built-ins lets the caller skip the parse.
 
-One request accepts up to 1,024 rule files and 1,024 workspace rules. The total definition size is at most 1 MiB.
+One request accepts up to 1,024 rule files and 1,024 workspace rules. Built-ins use no workspace slots. The total definition size is at most 1 MiB.
 The default work budget is 8,000,000 units. Node visits, attribute bytes, scope checks, syntax diagnostics, and dispatched predicates consume this budget.
 The default output budget is 16,384 findings. A caller can set both budgets using `Limits`.
 Exhaustion returns a typed error. For a named rule, the error includes the rule, origin, and source range.
@@ -118,7 +119,7 @@ It rejects a missing child, a repeated module number, a different registry, or a
 A successful check gives one entry per visited module. Each finding uses byte offsets in its own source.
 An unfulfilled expectation points to its directive, even when the last relevant match disappeared from another file.
 
-Preparation records each candidate attribute's name, range, placement and top-level reason status once.
+Preparation records each candidate attribute's name, range, placement, top-level reason and native target status once.
 It keeps conditional attributes for later selections even when the initial rules check only direct attributes.
 It keeps native directives, their scope boundaries, and external declarations. It borrows no source bytes after preparation.
 The work budget for preparation applies to one file. The original traversal spends one unit per match, active directive, or child declaration.
@@ -193,6 +194,6 @@ A policy with every rule disabled skips the source. The next active policy start
 For example, change one rule from `attribute allow` to `attribute expect`.
 The evaluator checks the new rule on each `expect` attribute. It discards the rule's previous matches on `allow` attributes.
 Another rule on `expect` keeps its matches. The evaluator also knows where that rule did not match.
-The work budget covers the retained events and the new checks. `work().predicates` counts only predicates that ran.
+The work budget covers retained events and new checks, including built-ins. `work().predicates` counts only workspace predicates that ran.
 
 Subrosa owns project selection, the lifetime of shared results, and checked edits. Its CLI integration is private development work.
