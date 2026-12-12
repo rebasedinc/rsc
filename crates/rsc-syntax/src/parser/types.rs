@@ -99,7 +99,7 @@ impl Parser<'_> {
             return;
         }
         self.list(")", |p| {
-            if p.at(b"#") || matches!(p.current(), Some(Kind::BlockComment(_) | Kind::LineComment(_))) {
+            if p.attr_start() {
                 p.unstable("extended_fn_trait_syntax");
                 p.attrs();
             }

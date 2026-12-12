@@ -626,8 +626,11 @@ impl<'s> Parser<'s> {
             self.attribute();
         }
     }
+    fn attr_start(&self) -> bool {
+        self.at(b"#") || matches!(self.current(), Some(Kind::BlockComment(_) | Kind::LineComment(_)))
+    }
     fn attrs(&mut self) {
-        while self.at(b"#") || matches!(self.current(), Some(Kind::BlockComment(_) | Kind::LineComment(_))) {
+        while self.attr_start() {
             if self.inner_attr() {
                 self.missing("outer attribute");
             }

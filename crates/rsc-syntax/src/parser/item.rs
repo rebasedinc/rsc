@@ -106,7 +106,6 @@ impl Parser<'_> {
 
     fn item_body(&mut self) {
         let start = self.pos;
-        let visible = self.at(b"pub");
         self.visibility();
         let restricted = self.at(b"impl")
             && self.following() == b"("
@@ -169,6 +168,10 @@ impl Parser<'_> {
         if qualifiers.token != self.pos {
             self.check_item_qualifiers(qualifiers);
         }
+        self.item_kind(start, restricted, impl_modifier);
+    }
+
+    fn item_kind(&mut self, start: u32, restricted: bool, impl_modifier: bool) {
         if self.eat(b"extern") {
             if self.eat(b"crate") {
                 if !self.eat(b"self") {
@@ -274,7 +277,7 @@ impl Parser<'_> {
                 self.expect(";");
             }
             b"macro_rules" => {
-                if visible {
+                if self.word_at(start) == b"pub" {
                     self.missing("macro_rules without visibility");
                 }
                 self.bump();
