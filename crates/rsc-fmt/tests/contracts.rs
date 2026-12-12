@@ -1011,6 +1011,18 @@ fn match_arm_comment_keeps_one_separator() {
     formatter_check::input(source);
 }
 
+/// A tuple or binary tail can fit between braces. An inner block must not end the outer line.
+/// Keep the comma of a one-element tuple and the statement before a tail.
+#[test]
+fn block_tails_fit_their_enclosing_braces() {
+    let source = include_bytes!("fixtures/chain-width/block-tails.rs");
+    let expected = include_bytes!("fixtures/chain-width/block-tails-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+    formatter_check::input(source);
+}
+
 /// A closure with a return type keeps its braces. Only a short tail expression can share their line.
 #[test]
 fn typed_closure_bodies_keep_their_braces() {

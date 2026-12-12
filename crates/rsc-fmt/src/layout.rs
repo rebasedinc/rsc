@@ -509,7 +509,7 @@ impl<'s> Parts<'s> {
                                             b"async" | b"unsafe" | b"const" | b"try"
                                         )) =>
                         {
-                            if let Some(width) = chains::single_tail_width(node, false) {
+                            if let Some(width) = chains::inline_block_width(node) {
                                 let (suffix, chained) = closing_punctuation(&self.source[range.end..], false, &[]);
                                 body = Body::InlineTail { width: width + suffix, chained };
                             }
@@ -3680,7 +3680,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.write(b"}");
                 let last_variant =
                     bodies.last() == Some(&Body::Fields) && next.as_ref().is_some_and(|p| p.text == b"}");
-                if !last_variant && next_is_item(next.as_ref(), &headers) {
+                if !last_variant
+                    && !matches!(bodies.last(), Some(Body::InlineTail { .. }))
+                    && next_is_item(next.as_ref(), &headers)
+                {
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                 }
             }

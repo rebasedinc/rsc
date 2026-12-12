@@ -1056,6 +1056,31 @@ pub(super) fn block_tail(block: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     items.next().is_none().then_some(expression)
 }
 
+/// A block can keep its braces around a short comparison or tuple.
+/// A closure that drops its braces needs a separate measurement at the call site.
+pub(super) fn inline_block_width(block: SyntaxNode<'_>) -> Option<u8> {
+    single_tail_width(block, false).or_else(|| {
+        let tail = block_tail(block)?;
+        if crate::binary::flat_value(tail)
+            || tail.kind() == NodeKind::Aggregate
+                && matches!(tail.text().first(), Some(b'(' | b'['))
+                && !multiline_tuple(tail)
+                && !multiline_array(tail)
+        {
+            let width = operand_width(tail)?;
+            if width <= 60
+                || width <= 100
+                    && !tail
+                        .descendants()
+                        .any(|n| n.kind() == NodeKind::Postfix && multiline_call(n))
+            {
+                return u8::try_from(width).ok();
+            }
+        }
+        None
+    })
+}
+
 /// Measure a block that can keep a single tail expression between its braces.
 pub(super) fn single_tail_width(block: SyntaxNode<'_>, closure: bool) -> Option<u8> {
     let expression = block_tail(block)?;
