@@ -3223,3 +3223,88 @@ cx.background_spawn(async move {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A line comment ends its row. Ignoring it lost tuple indentation and left spaces after attributes.
+#[test]
+fn field_comments_keep_their_attribute_and_type() {
+    let source = br##"struct Fields(#[cfg(unix)] // first
+pub u32,#[cfg(not(unix))] /* second */
+pub(crate) u64);
+struct Separate(#[cfg(test)]
+/* marker */ usize, u32);
+struct Named {#[cfg(unix)] /* first */
+pub first: usize}
+"##;
+    let expected = br##"struct Fields(
+    #[cfg(unix)] // first
+    pub  u32,
+    #[cfg(not(unix))] /* second */ pub(crate)  u64,
+);
+struct Separate(
+    #[cfg(test)]
+    /* marker */
+    usize,
+    u32,
+);
+struct Named {
+    #[cfg(unix)] /* first */ pub first: usize,
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// Only a comment before the last separator belongs to the field. Omitting the separator left the comment against the closing parenthesis.
+#[test]
+fn a_final_tuple_field_comment_keeps_the_comma_before_it() {
+    let source = br##"struct Fields(u32, u64
+// first
+);
+struct Trailing(u32,u64,
+// second
+);
+struct Short(u32,u64 /* last */);
+"##;
+    let expected = br##"struct Fields(
+    u32,
+    u64, // first
+);
+struct Trailing(
+    u32,
+    u64,
+    // second
+);
+struct Short(u32, u64 /* last */);
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// Module docs keep their blank line. Applying the field rule to a module joined two unrelated comments.
+#[test]
+fn a_field_and_a_module_keep_distinct_comment_spacing() {
+    let source = br##"//! Module docs.
+
+// Run this example.
+struct Example {
+/// Field docs.
+
+// Extra information.
+pub first: u64,
+}
+"##;
+    let expected = br##"//! Module docs.
+
+// Run this example.
+struct Example {
+    /// Field docs.
+    // Extra information.
+    pub first: u64,
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

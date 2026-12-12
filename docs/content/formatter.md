@@ -229,6 +229,14 @@ A method can preserve the original statement when the same argument exceeds the 
 Both outputs remain stable. The formatter follows the pinned output in each case.
 The [contract tests](../../crates/rsc-fmt/tests/contracts.rs) cover both layouts.
 
+### Comments on tuple fields
+
+A line comment on a tuple field requires a vertical list.
+A single field attribute and a short block comment can share the type's line.
+Both supported styles preserve two spaces after the visibility when a comment separates an attribute from a public tuple field.
+The [upstream example](../../crates/rsc-fmt/tests/fixtures/rustfmt/expected/struct_field_doc_comment.rs) shows this spacing after `pub` and `pub(crate)`.
+This rule does not apply to a named field or a public tuple field without a comment.
+
 ## Tree comparison
 
 The comparison retains grammatical roles, token spellings, and documentation comments. It ignores ordinary trivia.
