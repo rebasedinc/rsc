@@ -17,7 +17,16 @@ A match arm can end without a comma. Its suppression ends before the next arm.
 The last applicable rule or group wins. The `warnings` group acts on a warning.
 A matching expectation returns its marker range. Clippy checks fulfillment and reports stale expectations.
 
-The host must resolve active code, inherited levels, external module policy, version support and configuration.
+For external modules, keep the rule level and the `warnings` level separate until the final site.
+A child can change either setting. A parent expectation still belongs to its original file.
+
+1. Start `RulePolicy::new` with the project rule level and the separate `warnings` level. The latter defaults to `Warn`.
+2. Call `RulePolicy::at` on each module declaration. Reuse the result for the sites in that child.
+3. Call `at` at the candidate, then `decision`. For a package check, call `RulePolicy::crate_level` on the root instead.
+4. Read the expectation range in the returned module. Project settings have no module.
+
+The driver disables warning output for `-A warnings`. A source directive can still raise a finding to an error.
+The host must resolve active code, module identities, initial levels, version support and configuration.
 Clippy still validates forbidden overrides, aliases, macros and command-line exceptions.
 A work limit, syntax error or unsupported directive scope makes the comparison incomplete.
 The index borrows names from one tree. Rebuild it when the source or activation decisions change.

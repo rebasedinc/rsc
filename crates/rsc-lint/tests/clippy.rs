@@ -404,3 +404,54 @@ fn arithmetic_forms() {
     assert_eq!(checks(rem, Other, Negated(-1)), ["clippy::modulo_one"]);
     assert!(checks(rem, Other, Constant(1)).is_empty());
 }
+
+/// A child can override a rule without resetting the parent's warnings group.
+/// Applying the group at the declaration loses the original rule and can assign an expectation to the wrong file.
+#[test]
+fn external_levels() {
+    use rsc_lint::clippy::{Decision, IDENTITY_OP, RulePolicy, SourcePolicy};
+    use rsc_syntax::{Edition::E2024, parse};
+
+    let root = parse(b"#![deny(warnings)] #[expect(clippy::complexity)] mod inner;", E2024);
+    let inner = parse(
+        b"pub fn first() {} #[warn(clippy::identity_op)] pub fn second() {}",
+        E2024,
+    );
+    let parent = SourcePolicy::read(&root, 512, |_| false).unwrap();
+    let child = SourcePolicy::read(&inner, 512, |_| false).unwrap();
+    let rule = RulePolicy::new(IDENTITY_OP, &["clippy::complexity"], Warn, Warn);
+    let inherited = rule.at(&parent, 7, root.source().len() - 1).unwrap();
+    let (file, action) = inherited.at(&child, 8, 0).unwrap().decision();
+    let Decision::Expect(marker) = action else {
+        panic!("lost the parent expectation")
+    };
+    assert_eq!(file, Some(7));
+    assert_eq!(&root.source()[marker], b"#[expect(clippy::complexity)]");
+    let last = inner.source().len() - 1;
+    assert_eq!(
+        inherited.at(&child, 8, last).unwrap().decision(),
+        (Some(7), Decision::Level(Deny))
+    );
+    assert!(inherited.at(&child, 8, last + 1).is_none());
+}
+
+/// The compiler disables warning output for `-A warnings`. A child can still raise a warning to an error.
+#[test]
+fn command_line_warnings() {
+    use rsc_lint::clippy::{Decision, IDENTITY_OP, RulePolicy, SourcePolicy};
+    use rsc_syntax::{Edition::E2024, parse};
+
+    let tree = parse(b"#[warn(warnings)] fn first() {} #[deny(warnings)] fn last() {}", E2024);
+    let policy = SourcePolicy::read(&tree, 512, |_| false).unwrap();
+    let rule = RulePolicy::new(IDENTITY_OP, &[], Warn, Allow);
+    assert_eq!(
+        rule.at(&policy, 1, 0).unwrap().decision(),
+        (None, Decision::Level(Allow))
+    );
+    let package = RulePolicy::new(rsc_lint::clippy::NEGATIVE_FEATURE_NAMES, &[], Warn, Deny);
+    assert_eq!(package.crate_level(&policy, 1), (None, Decision::Level(Deny)));
+    assert_eq!(
+        rule.at(&policy, 1, tree.source().len() - 1).unwrap().decision(),
+        (Some(1), Decision::Level(Deny))
+    );
+}

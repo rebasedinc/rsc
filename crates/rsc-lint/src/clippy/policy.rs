@@ -19,6 +19,67 @@ pub enum Decision {
     Expect(Range<usize>),
 }
 
+/// The two independent settings that cross a module boundary for one rule.
+/// The host supplies the module identities used by the linked file check.
+#[derive(Clone, Debug)]
+pub struct RulePolicy<'a> {
+    rule: &'a str,
+    groups: &'a [&'a str],
+    silent: bool,
+    direct: (Option<usize>, Decision),
+    warnings: (Option<usize>, Decision),
+}
+
+impl<'a> RulePolicy<'a> {
+    /// Start with the driver's rule level and its separate `warnings` level. The latter defaults to warn.
+    pub fn new(rule: &'a str, groups: &'a [&'a str], level: Level, warnings: Level) -> Self {
+        Self {
+            rule,
+            groups,
+            silent: warnings == Level::Allow,
+            direct: (None, Decision::Level(level)),
+            warnings: (None, Decision::Level(warnings)),
+        }
+    }
+
+    /// Select a declaration or candidate in this module. Reuse the result for each site in a child file.
+    /// Return `None` for a position outside the file.
+    pub fn at(&self, source: &SourcePolicy<'_>, module: usize, at: usize) -> Option<Self> {
+        (at < source.len).then(|| self.clone().select(source, module, Some(at)))
+    }
+
+    /// Resolve a package check at the crate root. Ignore attributes on the first item.
+    pub fn crate_level(&self, source: &SourcePolicy<'_>, module: usize) -> (Option<usize>, Decision) {
+        self.clone().select(source, module, None).decision()
+    }
+
+    fn select(mut self, source: &SourcePolicy<'_>, module: usize, at: Option<usize>) -> Self {
+        if let Some(action) = source.selected(at, self.rule, self.groups) {
+            self.direct = (Some(module), action.clone());
+        }
+        if (at.is_some() || self.direct.1 == Decision::Level(Level::Warn))
+            && let Some(group) = source.scope(at, "warnings")
+        {
+            self.warnings = (Some(module), group.action.clone());
+        }
+        self
+    }
+
+    /// Return the module that holds the directive and its decision. A project setting has no module.
+    /// An expectation range belongs to that module, even when another file contains the candidate.
+    pub fn decision(self) -> (Option<usize>, Decision) {
+        if self.direct.1 != Decision::Level(Level::Warn) {
+            return self.direct;
+        }
+        match self.warnings.1 {
+            // Rust disables warning output at startup for `-A warnings`. A source directive can still raise an error.
+            Decision::Level(Level::Warn) if self.silent => (None, Decision::Level(Level::Allow)),
+            Decision::Level(Level::Warn) => self.direct,
+            _ => self.warnings,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Scope {
     owner: Range<usize>,
@@ -273,13 +334,10 @@ impl<'a> SourcePolicy<'a> {
     }
 
     fn resolve(&self, at: Option<usize>, rule: &str, groups: &[&str], inherited: Level) -> Decision {
-        let action = self.selected(at, rule, groups).cloned().unwrap_or(Decision::Level(inherited));
-        if action == Decision::Level(Level::Warn)
-            && let Some(group) = self.scope(at, "warnings")
-        {
-            return group.action.clone();
-        }
-        action
+        RulePolicy::new(rule, groups, inherited, Level::Warn)
+            .select(self, 0, at)
+            .decision()
+            .1
     }
 
     /// Compare the two restriction rules for authored lint attributes. Both default to allow.
