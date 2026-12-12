@@ -4434,3 +4434,33 @@ fn enum_discriminant_fits_after_tuple() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A split closure signature needs a separate return arrow. A long final parameter could push the arrow past the line limit.
+#[test]
+fn closure_return_after_vertical_parameters() {
+    let source = include_bytes!("fixtures/chain-width/closer.rs");
+    let expected = include_bytes!("fixtures/chain-width/closer-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A short block comment belongs beside the binding. A source newline could split the pattern after the comment.
+#[test]
+fn comments_between_binding_tokens() {
+    let source = include_bytes!("fixtures/chain-width/patternnote.rs");
+    let expected = include_bytes!("fixtures/chain-width/patternnote-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// The macro name needs a space on both sides. Empty definitions can contain comments that must survive formatting.
+#[test]
+fn empty_macro_definition_keeps_comments() {
+    let source = include_bytes!("fixtures/chain-width/emptyrule.rs");
+    let expected = include_bytes!("fixtures/chain-width/emptyrule-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

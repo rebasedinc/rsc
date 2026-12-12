@@ -2739,15 +2739,16 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
         && let Some(head) = closure_head(value)
     {
         let width = usize::from(head.width);
-        // Align split parameters below the first pipe. The last parameter must also fit there.
-        if width > 100
-            && column > indent
-            && value.children().any(|c| {
-                matches!(c, Element::Node(param) if param.kind() == NodeKind::Parameter
-                && crate::type_width::field(param).is_some_and(|w| fits_below(usize::from(w) + 2)))
-            })
+        // A split signature can keep the binding if each parameter fits after the first pipe.
+        if width + 2 > room
+            && value
+                .children()
+                .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Type))
         {
-            return true;
+            return value.children().any(|c| {
+                matches!(c, Element::Node(param) if param.kind() == NodeKind::Parameter
+                    && crate::type_width::field(param).is_some_and(|w| fits_below(usize::from(w) + 5)))
+            });
         }
         if head.match_width != 0 {
             return column + usize::from(head.match_width) > 102

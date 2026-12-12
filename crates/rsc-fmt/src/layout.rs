@@ -729,7 +729,9 @@ impl<'s> Parts<'s> {
                         }
                         NodeKind::Block if parent == NodeKind::Statement
                             && !self.source[frame.node.range().start..range.start].trim_ascii_end().ends_with(b"=") => {
-                            if (self.style == crate::StyleEdition::E2024
+                            if let Some(width) = single_block_comment(node) {
+                                body = Body::InlineTail { width, suffix: 0, chained: false };
+                            } else if (self.style == crate::StyleEdition::E2024
                                 || !frame
                                     .node
                                     .children()
@@ -1583,6 +1585,22 @@ fn parameters(node: SyntaxNode<'_>) -> ListKind {
     }
 }
 
+/// One block comment can share a line with both braces.
+fn single_block_comment(block: SyntaxNode<'_>) -> Option<u8> {
+    let text = block.text().strip_prefix(b"{")?.strip_suffix(b"}")?.trim_ascii();
+    if text.len() > 96 || !text.starts_with(b"/*") {
+        return None;
+    }
+    let mut children = block
+        .children()
+        .skip(1)
+        .filter(|c| !matches!(c, Element::Token(Kind::Whitespace, _)));
+    let Element::Token(Kind::BlockComment(Doc::None), comment) = children.next()? else {
+        return None;
+    };
+    (comment.len() == text.len()).then(|| chains::token_width(text).map(chains::line_width))?
+}
+
 /// Measure both branch expressions before putting either block on the condition line.
 pub(super) fn short_if_width(node: SyntaxNode<'_>) -> Option<u8> {
     let mut width = b"if  {  } else {  }".len();
@@ -1992,16 +2010,41 @@ impl<'s> Lines<'s> {
         if group.range().end != item.range().end {
             return None;
         }
-        self.write(&source[start..group.range().start + 1]);
+        let header = source[start..group.range().start].strip_prefix(b"macro_rules")?;
+        let name = header.trim_ascii_start().strip_prefix(b"!")?.trim_ascii();
+        if name.contains(&b'/') {
+            return None;
+        }
+        self.write(b"macro_rules! ");
+        self.write(name);
+        self.write(b" {");
         if group.text()[1..group.text().len() - 1].trim_ascii().is_empty() {
             self.write(b"}");
             return Some(());
         }
+        if single_block_comment(group).is_some() {
+            self.space();
+            self.write(group.text()[1..group.text().len() - 1].trim_ascii());
+            self.write(b" }");
+            return Some(());
+        }
+        let mut first = true;
         let mut arms = group
             .children()
             .skip(1)
             .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
         while let Some(part) = arms.next() {
+            let initial = core::mem::take(&mut first);
+            if let Element::Token(Kind::LineComment(Doc::None), r) = part {
+                if !initial || source[group.range().start..r.start].contains(&b'\n') {
+                    self.line();
+                    self.bytes.spaces((self.depth + 1) * 4);
+                } else {
+                    self.space();
+                }
+                self.write(&source[r]);
+                continue;
+            }
             if matches!(part, Element::Token(Kind::Punct(b'}'), _)) {
                 self.line();
                 self.write(b"}");
@@ -2919,9 +2962,10 @@ fn list_open<'s>(
             arguments += 1;
             last = Some(value);
             if kind.call()
+                && matches!(value.kind(), NodeKind::Prefix | NodeKind::Expression)
+                && value.text().contains(&b'\n')
                 && (value.kind() == NodeKind::Prefix
                     || macro_args::call_group(value).is_some_and(|g| g.text().starts_with(b"{")))
-                && value.text().contains(&b'\n')
                 && value.tokens().any(|(k, r)| {
                     matches!(k, Kind::Literal(_))
                         && node.text()[r.start - node.range().start..r.end - node.range().start].contains(&b'\n')
@@ -4066,15 +4110,20 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             }
             Role::ClosePipe(node) => {
                 lines.write(b"|");
-                if let Some((_, column)) = closure_headers.pop_if(|(start, _)| *start == node.range().start) {
+                if closure_headers
+                    .pop_if(|(start, _)| *start == node.range().start)
+                    .is_some()
+                {
+                    // A split closure signature aligns its return arrow one space inside the block.
                     if next.as_ref().is_some_and(|p| p.text == b"-")
-                        && let ListKind::Parameters {
-                            result: Some(width), ..
-                        } = parameters(node)
-                        && lines.column() + 6 + usize::from(width) > 100
+                        && node
+                            .children()
+                            .filter(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Parameter))
+                            .nth(1)
+                            .is_some()
                     {
                         lines.line();
-                        lines.bytes.spaces(column);
+                        lines.bytes.spaces(lines.depth * 4 + 1);
                     }
                     // A split parameter list keeps the original block around a match.
                     keep_closure_block = next.as_ref().map(|p| p.range.start);
@@ -5642,7 +5691,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             {
                 if (next.as_ref().is_some_and(|p| p.text == b".")
                     || options.style_edition == crate::StyleEdition::E2021
-                        && bodies.last() == Some(&Body::MatchArm))
+                        && (bodies.last() == Some(&Body::MatchArm)
+                            || previous.as_ref().is_some_and(|p| matches!(p.role, Role::Alternative { .. }))))
                     && let Some(statement) = statements.current.as_mut()
                 {
                     statement.retain = true;
@@ -5723,6 +5773,7 @@ fn write_comment(
     let inline =
         (argument_prefix || final_argument || after_element || previous.is_some_and(|p| p.shares_line(part, source)))
             && !lines.at_start()
+            && !previous.is_some_and(|p| p.text == b"else")
             && !next.is_some_and(|p| matches!(p.role, Role::WhereStart(_)));
     // A comment can start the continuation before the first plus sign.
     let before_bound = next.is_some_and(|p| matches!(p.role, Role::AssociatedBound(_)));
@@ -5871,6 +5922,7 @@ fn write_comment(
     {
         return Ok(());
     }
+    let binding = previous.is_some_and(|p| matches!(p.text, b"ref" | b"mut" | b"@"));
     if (inline || argument_prefix)
         && !closes_list
         && !closing_body
@@ -5882,11 +5934,11 @@ fn write_comment(
             if let Some(Role::Attribute { inline: single, field: true, .. }) = previous.map(|prev| &prev.role) {
                 return *single && inline;
             }
-            final_argument || empty_parameters || tuple_fields && argument_prefix || part.shares_line(p, source)
+            binding || final_argument || empty_parameters || tuple_fields && argument_prefix || part.shares_line(p, source)
                 || previous.is_some_and(|prev| matches!(prev.role, Role::ValueAfter(n, _) if prev.text == b"=" && n.range().start == p.range.start))
         })
     {
-        if matches!(p.role, Role::Word | Role::Prefix | Role::VisibilityEnd | Role::ShortIf { .. }) {
+        if binding || matches!(p.role, Role::Word | Role::Prefix | Role::VisibilityEnd | Role::ShortIf { .. }) {
             lines.space();
         }
     } else {
