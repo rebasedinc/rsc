@@ -105,6 +105,15 @@ impl<'a> PreparedModule<'_, 'a> {
     pub fn check<'m>(
         &'m self,
         root: usize,
+        limits: Limits,
+        resolve: impl FnMut(usize, Range<usize>) -> Option<(usize, &'m Self)>,
+    ) -> Result<BTreeMap<usize, Vec<Finding<'a>>>, ModuleError<'a>> {
+        self.traverse(root, limits, resolve)
+    }
+
+    fn traverse<'m>(
+        &'m self,
+        root: usize,
         mut limits: Limits,
         mut resolve: impl FnMut(usize, Range<usize>) -> Option<(usize, &'m Self)>,
     ) -> Result<BTreeMap<usize, Vec<Finding<'a>>>, ModuleError<'a>> {

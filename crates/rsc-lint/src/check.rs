@@ -290,23 +290,7 @@ impl<'p, 'a> Scopes<'p, 'a> {
         if rules.rules[index].level == Level::Allow {
             return Ok(());
         }
-        let supported = if attr.inner {
-            matches!(owner.kind(), NodeKind::File | NodeKind::Item | NodeKind::Block)
-        } else {
-            let end = match *leading {
-                Some(end) => end,
-                None => {
-                    let end = leading_end(owner, remaining)?;
-                    *leading = Some(end);
-                    end
-                }
-            };
-            marker.end <= end
-                && matches!(
-                    owner.kind(),
-                    NodeKind::Item | NodeKind::Field | NodeKind::Parameter | NodeKind::Statement
-                )
-        };
+        let supported = supports_expectation(attr, owner, leading, remaining)?;
         if !supported {
             return Err(CheckError::ExpectationScope(marker));
         }
@@ -320,6 +304,32 @@ impl<'p, 'a> Scopes<'p, 'a> {
         }
         self.add(index, owner.range(), marker)
     }
+}
+
+fn supports_expectation<'a>(
+    attr: Attribute<'_>,
+    owner: SyntaxNode<'_>,
+    leading: &mut Option<usize>,
+    remaining: &mut usize,
+) -> Result<bool, CheckError<'a>> {
+    let marker = attr.node.range();
+    Ok(if attr.inner {
+        matches!(owner.kind(), NodeKind::File | NodeKind::Item | NodeKind::Block)
+    } else {
+        let end = match *leading {
+            Some(end) => end,
+            None => {
+                let end = leading_end(owner, remaining)?;
+                *leading = Some(end);
+                end
+            }
+        };
+        marker.end <= end
+            && matches!(
+                owner.kind(),
+                NodeKind::Item | NodeKind::Field | NodeKind::Parameter | NodeKind::Statement
+            )
+    })
 }
 
 fn leading_end<'a>(owner: SyntaxNode<'_>, remaining: &mut usize) -> Result<usize, CheckError<'a>> {
