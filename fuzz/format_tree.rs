@@ -125,8 +125,29 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                 } else {
                     Previous::Other
                 };
-                if inner.kind() == NodeKind::Statement && inner.text() == b";" {
+                // Empty item parameters and path arguments have no elements. Keep binders and precise captures.
+                if inner.kind() == NodeKind::Statement && inner.text() == b";"
+                    || inner.kind() == NodeKind::Where && inner.text() == b"where"
+                {
                     continue;
+                }
+                if inner.kind() == NodeKind::Generics
+                    && matches!(node.kind(), NodeKind::Item | NodeKind::Path)
+                    && inner.text().starts_with(b"<")
+                    && inner.text().ends_with(b">")
+                    && significant(inner).take(3).count() == 2
+                {
+                    match events.as_slice() {
+                        [
+                            ..,
+                            Event::Token(Kind::Ident | Kind::RawIdent, _) | Event::Token(Kind::Keyword, b"impl"),
+                        ] => continue,
+                        [.., Event::Token(_, b":"), Event::Token(_, b":")] if node.kind() == NodeKind::Path => {
+                            events.truncate(events.len() - 2);
+                            continue;
+                        }
+                        _ => {}
+                    }
                 }
                 if inner.kind() == NodeKind::Item
                     && let Some(paths) = import_paths(inner, tree.source())

@@ -4314,3 +4314,13 @@ fn bound_comments_keep_their_own_indent() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// Empty parameters and predicates can disappear. A leftover separator would make the path invalid.
+#[test]
+fn only_empty_lists_disappear() {
+    let source = include_bytes!("fixtures/chain-width/empty.rs");
+    let expected = include_bytes!("fixtures/chain-width/empty-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

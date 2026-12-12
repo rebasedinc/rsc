@@ -115,6 +115,7 @@ enum Role<'s> {
     WhereBound,
     WhereComma,
     WhereEnd,
+    EmptyWhere(bool),
     ListComma(bool),
     ArmComma {
         after_block: bool,
@@ -202,6 +203,14 @@ struct Frame<'s> {
     after_arm_block: bool,
     inspected_attributes: bool,
     wrapped: bool,
+}
+
+/// Comments and captures are not empty parameters.
+fn empty_angles(node: SyntaxNode<'_>) -> bool {
+    node.text()
+        .strip_prefix(b"<")
+        .and_then(|t| t.strip_suffix(b">"))
+        .is_some_and(|t| t.trim_ascii().is_empty())
 }
 
 impl<'s> Frame<'s> {
@@ -567,6 +576,27 @@ impl<'s> Parts<'s> {
                     let mut body = Body::Block;
                     let role = match node.kind() {
                         NodeKind::Statement if node.text() == b";" => continue,
+                        NodeKind::Generics if matches!(parent, NodeKind::Item | NodeKind::Path)
+                            && empty_angles(node)
+                            && !self.observed.is_some_and(|n| n.range().contains(&range.start)) => {
+                            let before = frame.node.children()
+                                .take_while(|c| !matches!(c, Element::Node(n) if n.range().start == range.start))
+                                .filter(|c| !matches!(c, Element::Token(Kind::Whitespace, _))).last();
+                            if matches!(before, Some(Element::Token(Kind::Ident | Kind::RawIdent, _)))
+                                || matches!(before, Some(Element::Token(Kind::Keyword, r)) if &self.source[r.start..r.end] == b"impl") {
+                                continue;
+                            }
+                            None
+                        }
+                        NodeKind::Where if node.text() == b"where" => {
+                            let explicit = frame.body == Body::Function && frame.node.children().any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Type));
+                            if !explicit && !self.observed.is_some_and(|n| n.range().contains(&range.start))
+                                && !frame.node.children().any(|c| matches!(c, Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _)))
+                            {
+                                continue;
+                            }
+                            Some(Role::EmptyWhere(explicit))
+                        }
                         NodeKind::Statement | NodeKind::Field
                             if self.next_hash < range.end && node.children().any(|c| matches!(c,
                                 Element::Node(a) if a.kind() == NodeKind::Attribute && skip(a, self.source) == Skip::Item)) =>
@@ -961,6 +991,20 @@ impl<'s> Parts<'s> {
                             range,
                             role: Role::MacroRules(item),
                         }));
+                    }
+                    // Remove the separator and the empty argument list as a unit.
+                    if parent == NodeKind::Path
+                        && kind == Kind::Punct(b':')
+                        && self.source[range.end..].starts_with(b":<")
+                        && !self.observed.is_some_and(|n| n.range().contains(&range.start))
+                    {
+                        let mut tail = frame.children.clone();
+                        if matches!(tail.next(), Some(Element::Token(Kind::Punct(b':'), _)))
+                            && matches!(tail.next(), Some(Element::Node(n)) if n.kind() == NodeKind::Generics && empty_angles(n))
+                        {
+                            frame.children = tail;
+                            continue;
+                        }
                     }
                     if kind == Kind::Punct(b'.') && (parent == NodeKind::Pattern || frame.body == Body::Record) {
                         let bytes = &self.source[range.start..frame.node.range().end];
@@ -5013,6 +5057,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                     || captures.is_some_and(|c| {
                                         c.split_bounds && previous.as_ref().is_some_and(|p| p.range.end == c.end)
                                     })
+                                    || tail == b"where {"
                                     || tail == b"{"
                                     || lines.column() + 1 > 100
                             }
@@ -5811,6 +5856,14 @@ fn write_part(
         | Role::ArmComments { .. }
         | Role::Alternative { .. }
         | Role::ShortIf { .. } => return Err(part.range.clone()),
+        Role::EmptyWhere(explicit) => {
+            let separate = !explicit && lines.at_start() && next.is_some_and(|p| p.text == b"{");
+            lines.space();
+            lines.write(b"where");
+            if separate {
+                lines.line();
+            }
+        }
         Role::WhereStart(_) => {
             if previous.is_some_and(|p| {
                 matches!(p.role, Role::TypeEquals { .. })

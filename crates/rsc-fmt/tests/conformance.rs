@@ -9,6 +9,34 @@ mod format_tree;
 #[path = "../../../fuzz/macro_tokens.rs"]
 mod macro_tokens;
 
+/// Only an empty list or clause can disappear. Removing a predicate or a type argument changes the signature.
+#[test]
+fn empty_parameters_leave_all_bounds_and_arguments_visible() {
+    let tree = |s: &'static [u8]| parse(s, Edition::E2021);
+    let plain = tree(b"impl Trait for S {}");
+    assert!(format_tree::equivalent(
+        &plain,
+        &tree(b"impl<> Trait<> for S<> where {}")
+    ));
+    for src in [
+        b"impl<T> Trait for S {}".as_slice(),
+        b"impl Trait<u8> for S {}",
+        b"impl Trait for S where S: Bound {}",
+    ] {
+        let changed = tree(src);
+        assert!(changed.diagnostics().is_empty());
+        assert!(!format_tree::equivalent(&plain, &changed));
+    }
+    let call = tree(b"fn f(){g();}");
+    assert!(format_tree::equivalent(&call, &tree(b"fn f(){g::<>();}")));
+    assert!(!format_tree::equivalent(&call, &tree(b"fn f(){g::<T>();}")));
+    assert!(!macro_tokens::preserved(
+        &tree(b"m!(S<>);"),
+        &tree(b"m!(S);"),
+        Edition::E2021
+    ));
+}
+
 /// A joined numeric token represents two tuple fields only in a field-access suffix.
 #[test]
 fn tuple_field_comparison_distinguishes_indices_and_floats() {
