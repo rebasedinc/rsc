@@ -1688,6 +1688,23 @@ impl ListKind {
     }
 }
 
+/// Return the end of the opening brace when the fields need separate lines.
+pub(super) fn record_open(mut value: SyntaxNode<'_>) -> Option<usize> {
+    while value.kind() == NodeKind::Prefix {
+        let Element::Node(inner) = value.children().last()? else {
+            return None;
+        };
+        value = inner;
+    }
+    if value.kind() != NodeKind::Aggregate {
+        return None;
+    }
+    value.children().find_map(|c| match c {
+        Element::Token(Kind::Punct(b'{'), r) if wide_fields(value, r.end) => Some(r.end),
+        _ => None,
+    })
+}
+
 /// These tokens alone can exceed the inline record limit.
 pub(super) fn wide_fields(node: SyntaxNode<'_>, start: usize) -> bool {
     let mut minimum = 0;
@@ -1752,9 +1769,7 @@ pub(super) fn block_argument(mut value: SyntaxNode<'_>) -> bool {
     ) && value.text().contains(&b'{')
         && !chains::is_closure(value)
         && value.descendants().any(|n| {
-            n.kind() == NodeKind::Aggregate
-                && n.children()
-                    .any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), r) if wide_fields(n, r.end)))
+            n.kind() == NodeKind::Aggregate && record_open(n).is_some()
                 || n.kind() == NodeKind::Expression
                     && n.text().starts_with(b"match")
                     && n.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'='), _)))

@@ -56,21 +56,8 @@ pub(super) fn flat_value(node: SyntaxNode<'_>) -> bool {
     })
 }
 
-fn wide_record(mut value: SyntaxNode<'_>) -> bool {
-    while value.kind() == NodeKind::Prefix {
-        let Some(Element::Node(inner)) = value.children().last() else {
-            return false;
-        };
-        value = inner;
-    }
-    value.kind() == NodeKind::Aggregate
-        && value
-            .children()
-            .any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), r) if crate::layout::wide_fields(value, r.end)))
-}
-
 pub(super) fn has_wide_record(node: SyntaxNode<'_>) -> bool {
-    operands(node).is_some_and(|(_, _, right)| wide_record(right))
+    operands(node).is_some_and(|(_, _, right)| crate::layout::record_open(right).is_some())
 }
 
 pub(super) fn breakable(op: &[u8]) -> bool {
@@ -96,7 +83,8 @@ pub(super) fn wraps(mut group: SyntaxNode<'_>, first: usize, mut room: usize) ->
                 || chains::operand_width(left).is_none_or(|w| w + 2 + op.text().len() > 4);
         }
         let Some(width) = chains::operand_width(right) else {
-            return wide_record(right) && chains::operand_width(left).is_some_and(|width| width > 4);
+            return crate::layout::record_open(right).is_some()
+                && chains::operand_width(left).is_some_and(|width| width > 4);
         };
         let spaces = if group.kind() == NodeKind::Range { 0 } else { 2 };
         let Some(remaining) = room.checked_sub(op.text().len() + spaces + width) else {

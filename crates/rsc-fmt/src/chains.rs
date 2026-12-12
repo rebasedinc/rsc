@@ -848,14 +848,7 @@ fn argument_break(argument: SyntaxNode<'_>, as_argument: bool) -> Option<usize> 
                         && is_closure(arg)
                         && let Some(Element::Node(record)) = arg.children().last()
                         && record.kind() == NodeKind::Aggregate
-                        && let Some(brace) = record.children().find_map(|c| match c {
-                            Element::Token(Kind::Punct(b'{'), range)
-                                if crate::layout::wide_fields(record, range.end) =>
-                            {
-                                Some(range.end)
-                            }
-                            _ => None,
-                        })
+                        && let Some(brace) = crate::layout::record_open(record)
                     {
                         return Some(brace);
                     }
