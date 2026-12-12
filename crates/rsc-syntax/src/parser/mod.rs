@@ -379,7 +379,11 @@ impl<'s> Parser<'s> {
         }
     }
     fn diagnostic(&mut self, reason: E) {
-        self.diagnostic_at(self.pos, reason);
+        if matches!(reason, E::Expected(_)) && matches!(self.current(), Some(Kind::Punct(_))) {
+            self.diagnostic_span(self.pos, self.pos + self.unexpected_punctuation(), reason);
+        } else {
+            self.diagnostic_at(self.pos, reason);
+        }
     }
     fn diagnostic_at(&mut self, token: u32, reason: E) {
         self.diagnostic_span(token, token.saturating_add(1), reason);

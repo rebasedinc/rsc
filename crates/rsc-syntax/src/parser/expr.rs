@@ -317,6 +317,17 @@ impl Parser<'_> {
         blocklike
     }
 
+    // The grammar can split punctuation. Highlight the operator at the cursor without consuming it.
+    pub(super) fn unexpected_punctuation(&self) -> u32 {
+        if self.at(b"...") {
+            3
+        } else if self.at(b"::") || self.at(b"->") || self.at(b"<-") {
+            2
+        } else {
+            self.infix().map_or(1, |(op, _)| self.matched_tokens(op))
+        }
+    }
+
     fn infix(&self) -> Option<(&'static [u8], u8)> {
         let Some(Kind::Punct(first)) = self.current() else {
             return (self.word() == b"as").then_some((b"as", 12));

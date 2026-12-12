@@ -466,3 +466,28 @@ fn damaged_token_in_unclosed_group() {
         })
     );
 }
+
+/// A partial highlight leaves the rest of a rejected operator behind after an editor replaces it.
+/// The range must stop before trivia. Punctuation inside generic arguments keeps its grammar meaning.
+#[test]
+fn unexpected_punctuation() {
+    for (source, reason, range) in [
+        (b"fn f() => i32 { 3 }".as_slice(), "{", 7..9),
+        (b"fn f() <<= i32 {}", "{", 7..10),
+        (b"fn foo::bar() {}", "(", 6..8),
+        (b"fn f(){ let x = 0...3; }", "Rust expression operator", 17..20),
+        (b"fn f() -/* gap */> i32 {}", "{", 7..8),
+        (b"fn f() - > i32 {}", "{", 7..8),
+    ] {
+        let tree = parse(source, Edition::E2024);
+        assert_eq!(
+            tree.diagnostics().first(),
+            Some(&ParseDiagnostic {
+                reason: ParseError::Expected(reason),
+                range,
+            })
+        );
+    }
+    let valid = b"fn f(){ let _: Vec<Vec<u8>>=vec![]; }";
+    assert_eq!(parse(valid, Edition::E2024).diagnostics(), []);
+}
