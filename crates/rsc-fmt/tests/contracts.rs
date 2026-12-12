@@ -1620,3 +1620,63 @@ fs.insert(path!("/"),json!({
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A tuple needs room for both delimiters. Losing the closing punctuation can split the receiver instead of keeping the block.
+#[test]
+fn tuple_match_keeps_its_closure_block() {
+    let source = br##"fn changed(){
+if ready {
+cx.read_from_clipboard().is_some_and(|item| {match (item.text().as_deref(), &self.last_yank) {
+(Some(new),Some(last))=>last.as_ref()!=new,
+_=>false,
+}})
+}
+}
+"##;
+    let expected = br##"fn changed() {
+    if ready {
+        cx.read_from_clipboard().is_some_and(|item| {
+            match (item.text().as_deref(), &self.last_yank) {
+                (Some(new), Some(last)) => last.as_ref() != new,
+                _ => false,
+            }
+        })
+    }
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A multiline record can move below the method. Counting its path on the receiver line breaks the whole chain.
+#[test]
+fn record_argument_keeps_the_receiver() {
+    let source = br##"fn record(){
+if active {
+if let Some(recording_register) = self.recording_register {
+self.recordings.entry(recording_register).or_default().push(ReplayableAction::Insertion {
+text:text.clone(),
+utf16_range_to_replace:range_to_replace
+});
+}
+}
+}
+"##;
+    let expected = br##"fn record() {
+    if active {
+        if let Some(recording_register) = self.recording_register {
+            self.recordings.entry(recording_register).or_default().push(
+                ReplayableAction::Insertion {
+                    text: text.clone(),
+                    utf16_range_to_replace: range_to_replace,
+                },
+            );
+        }
+    }
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

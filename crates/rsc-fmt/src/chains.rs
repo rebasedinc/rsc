@@ -28,7 +28,7 @@ pub(super) struct Shape<'s> {
 enum ClosureWidth {
     Value(u8),
     Comparison { full: u8, method: u8 },
-    MatchHeader { full: u8, argument: u8, tries: u8 },
+    MatchHeader { full: u8, head: ClosureHead, tries: u8 },
 }
 
 #[derive(Clone, Copy)]
@@ -231,6 +231,25 @@ impl LastMethod {
             });
         }
         let arg = argument?;
+        // A separate argument with two record fields gives the final method at least five lines.
+        if let Some(width) = chain_width.filter(|&width| width > 60)
+            && arg.kind() == NodeKind::Aggregate
+            && crate::layout::record_open(arg).is_some()
+            && arg
+                .children()
+                .skip_while(|c| !matches!(c, Element::Token(Kind::Punct(b','), _)))
+                .skip(1)
+                .any(|c| matches!(c, Element::Token(Kind::Ident | Kind::RawIdent, _) | Element::Node(_)))
+            && !short_callee(method)
+        {
+            return Some(Self {
+                width: 0,
+                through_open: line_width(header()?.0),
+                macro_width: 0,
+                tall_width: line_width(width + 1 + 2 * tries),
+                inner_width: 0,
+            });
+        }
         if arg.kind() != NodeKind::Expression || !arg.text().ends_with(b"}") {
             return None;
         }
@@ -473,7 +492,7 @@ impl<'s> Shape<'s> {
                 if let Some(head) = match_head {
                     return Some(ClosureWidth::MatchHeader {
                         full: line_width(width + head - 1),
-                        argument: closure_head(arg)?.match_width,
+                        head: closure_head(arg)?,
                         tries: line_width(tries),
                     });
                 }
@@ -680,19 +699,15 @@ impl<'s> Shape<'s> {
         {
             return false;
         }
-        if let Some(ClosureWidth::MatchHeader { full, argument, tries }) = self.flat_closure
+        if let Some(ClosureWidth::MatchHeader { full, head, tries }) = self.flat_closure
             && column != 0
         {
-            let after_open = column + usize::from(full.saturating_sub(argument));
+            let after_open = column + usize::from(full.saturating_sub(head.match_width));
             // Even a braced closure cannot keep an overlong chain prefix on the binding line.
             return column + self.width + suffix > 100
                 || full > 60
-                    && match_layout(
-                        after_open,
-                        usize::from(argument),
-                        suffix + 3 * usize::from(tries),
-                        usize::from(tries),
-                    ) == MatchLayout::Inline;
+                    && head.match_layout(after_open, suffix + 3 * usize::from(tries), usize::from(tries))
+                        == MatchLayout::Inline;
         }
         // A split can remove the closure block if the comparison fits beside the final method.
         if let Some(ClosureWidth::Comparison { full, method }) = self.flat_closure
@@ -994,7 +1009,7 @@ pub(super) struct ClosureHead {
     width: u8,
     block: bool,
     pub(super) match_width: u8,
-    subject_call: bool,
+    subject: Option<NodeKind>,
 }
 
 impl ClosureHead {
@@ -1007,12 +1022,33 @@ impl ClosureHead {
         }
     }
 
-    /// Count the opening brace only when the match subject leaves room for it.
-    pub(super) fn match_layout(self, after_open: usize, suffix: usize, tries: usize) -> Option<MatchLayout> {
-        if self.match_width == 0 {
-            return None;
+    /// A tuple or a chain can break inside the subject. Keep the block when that would split the condition.
+    fn match_layout(self, column: usize, suffix: usize, tries: usize) -> MatchLayout {
+        let argument = usize::from(self.match_width);
+        let end = column + argument;
+        if end + tries > 102
+            || matches!(self.subject, Some(NodeKind::Aggregate | NodeKind::Postfix)) && end + suffix >= 100
+        {
+            return MatchLayout::Block;
         }
-        Some(match_layout(after_open, usize::from(self.match_width), suffix, tries))
+        // A simple name can keep its own line and move the opening brace to the next one.
+        let brace = usize::from(end > 100) * 2;
+        if argument - brace > 60 || end - brace + 1 + suffix > 100 {
+            MatchLayout::Vertical
+        } else {
+            MatchLayout::Inline
+        }
+    }
+
+    /// Save the decision while the caller still knows the closing punctuation.
+    pub(super) fn move_match(&mut self, column: usize, suffix: usize, tries: usize) -> bool {
+        let layout = self.match_layout(column, suffix, tries);
+        self.block = layout == MatchLayout::Block;
+        layout == MatchLayout::Vertical
+    }
+
+    pub(super) fn match_block(self) -> bool {
+        self.match_width != 0 && self.block
     }
 
     pub(super) fn wraps(self, after_open: usize) -> bool {
@@ -1028,24 +1064,10 @@ impl ClosureHead {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum MatchLayout {
+enum MatchLayout {
     Inline,
     Vertical,
     Block,
-}
-
-fn match_layout(column: usize, argument: usize, suffix: usize, tries: usize) -> MatchLayout {
-    let end = column + argument;
-    // If the subject alone exceeds the available space, keep a block around the match.
-    if end + tries > 102 {
-        return MatchLayout::Block;
-    }
-    let brace = usize::from(end > 100) * 2;
-    if argument - brace > 60 || end - brace + 1 + suffix > 100 {
-        MatchLayout::Vertical
-    } else {
-        MatchLayout::Inline
-    }
 }
 
 /// Measure a closure through its closing pipe and the space that follows it.
@@ -1074,7 +1096,7 @@ pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
         width: line_width(width),
         block,
         match_width,
-        subject_call: subject.is_some_and(|n| n.kind() == NodeKind::Postfix),
+        subject: subject.map(|node| node.kind()),
     })
 }
 
@@ -2158,7 +2180,7 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
             let end = open + usize::from(header.match_width);
             let method_tries = if method_call(call) { tries } else { 0 };
             // Moving a call cannot restore the horizontal layout of an overlong argument.
-            let move_below = if header.match_width > 60 && !header.subject_call {
+            let move_below = if header.match_width > 60 && header.subject != Some(NodeKind::Postfix) {
                 column + end + method_tries > 102
             } else {
                 column + end + 1 + suffix + tries + 2 * method_tries > 100

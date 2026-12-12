@@ -2389,18 +2389,16 @@ impl ListStart {
             statements.method(end, lines);
         }
         let reserve = |suffix: &[u8]| usize::from(closing_punctuation(suffix, false, lists).0);
-        if let ListKind::ClosureArgument(Some(head)) = self.kind
+        if let ListKind::ClosureArgument(Some(head)) = &mut self.kind
             && head.match_width != 0
         {
             let tail = &source[end..];
-            let tries = if method {
+            let tries = if method && chains::short_receiver(call).is_none() {
                 tail.trim_ascii_start().iter().take_while(|&&b| b == b'?').count()
             } else {
                 0
             };
-            if let Some(layout) = head.match_layout(lines.column() + 1, reserve(tail) + tries * 2, tries) {
-                self.vertical |= layout == chains::MatchLayout::Vertical;
-            }
+            self.vertical |= head.move_match(lines.column() + 1, reserve(tail) + tries * 2, tries);
         }
         let ListKind::SingleArgument {
             combine_chain,
@@ -2583,7 +2581,7 @@ impl List {
     fn match_block(&self, lines: &Lines<'_>) -> bool {
         matches!((self.kind, &self.layout), (ListKind::ClosureArgument(Some(head)), ListLayout::Horizontal { start, .. })
             if *start >= lines.start
-                && head.match_layout(start - lines.start, 0, 0) == Some(chains::MatchLayout::Block))
+                && head.match_block())
     }
 
     fn vertical(&self) -> bool {
