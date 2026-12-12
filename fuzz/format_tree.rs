@@ -73,7 +73,10 @@ fn tail_value<'a>(node: SyntaxNode<'a>, block: SyntaxNode<'a>, arm: bool) -> Opt
                     | NodeKind::Aggregate
                     | NodeKind::Prefix
                     | NodeKind::Binary
-            ) || !arm && expr.kind() == NodeKind::Expression && expr.children().any(|c| {
+            ) || arm && expr.kind() == NodeKind::Expression
+                && matches!(expr.children().next(), Some(Element::Token(Kind::Keyword, word))
+                    if matches!(&expr.text()[..word.len()], b"match" | b"if"))
+            || !arm && expr.kind() == NodeKind::Expression && expr.children().any(|c| {
                 matches!(c, Element::Token(Kind::Punct(b'|'), _))
                     || matches!(c, Element::Node(n) if n.kind() == NodeKind::TokenTree && n.text().starts_with(b"("))
             }) =>

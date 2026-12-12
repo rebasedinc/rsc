@@ -639,6 +639,30 @@ fn short_receiver_uses_its_printed_column() {
     }
 }
 
+/// A comment after the arrow precedes the arm block. The comment can contain another arrow.
+/// Printing the space after the arrow too early leaves trailing whitespace or hides the arm value.
+#[test]
+fn leading_arm_comments_keep_the_body_and_style() {
+    let source = include_bytes!("fixtures/chain-width/arm-leading.rs");
+    let expected = include_bytes!("fixtures/chain-width/arm-leading-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+    let arrow = include_bytes!("fixtures/chain-width/arm-arrow.rs");
+    check(
+        arrow,
+        include_bytes!("fixtures/chain-width/arm-arrow-2021.rs"),
+        Edition::E2021,
+        StyleEdition::E2021,
+    );
+    check(
+        arrow,
+        include_bytes!("fixtures/chain-width/arm-arrow-2024.rs"),
+        Edition::E2021,
+        StyleEdition::E2024,
+    );
+}
+
 /// Comments before an arm comma must keep their position on the second pass.
 /// Checking only the source braces leaves a comma after a new block that the next pass removes.
 #[test]

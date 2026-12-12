@@ -112,6 +112,11 @@ After `return` or a match arrow, a break before the method can keep its argument
 An [inline arm](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-margin-default.rs) needs space for its comma. A block gives that space to the call.
 The [comment examples](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-comments-default.rs) show when a comma stays with a comment after the block.
 
+A [leading comment](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-leading-default.rs) comes after the arm arrow and before the block.
+The formatter can enclose a single nested `match` or `if` in that block. The tree comparison still checks each branch and its value.
+When the comment contains another `=>`, [style 2021](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-arrow-2021.rs) keeps the original `match` text.
+[Style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-arrow-2024.rs) formats the arm and leaves the comment on its own line.
+
 A [generic method](../../crates/rsc-fmt/tests/fixtures/chain-width/generic-assignment-default.rs) can fit below a binding even when its type arguments make the whole call wider than 60 columns.
 The formatter counts the method arguments separately. A binding before `else` needs the same space as a binding with a semicolon.
 The [block examples](../../crates/rsc-fmt/tests/fixtures/chain-width/block-arguments-default.rs) show where braces, `?` and the final semicolon change a break.

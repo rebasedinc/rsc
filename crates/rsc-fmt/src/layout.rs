@@ -616,6 +616,14 @@ impl<'s> Parts<'s> {
                             Body::Fields
                         };
                     } else if node.kind() == NodeKind::Expression && item_head(node, self.source) == b"match" {
+                        // Style 2021 leaves the entire match alone when a leading arm comment contains an arrow.
+                        if self.style == crate::StyleEdition::E2021 && commented_arrow(node, self.source) {
+                            return Ok(Some(Part {
+                                role: Role::OriginalExpression,
+                                text: node.text(),
+                                range,
+                            }));
+                        }
                         body = Body::Match;
                     } else if node.kind() == NodeKind::Expression
                         && item_head(node, self.source) == b"if"
@@ -849,7 +857,14 @@ impl<'s> Parts<'s> {
                                 .map_or(Role::Punct(b'='), |n| Role::ValueAfter(n, parent != NodeKind::Let))
                         }
                         Kind::Punct(b'>') if frame.body == Body::Match => {
-                            Role::ArmArrow(frame.following_node(&mut self.next_child))
+                            // Look through leading comments without consuming the tokens the renderer must print.
+                            let tail = frame.following_node(&mut self.next_child).or_else(|| {
+                                frame.children.clone().find_map(|child| match child {
+                                    Element::Node(n) => Some(n),
+                                    _ => None,
+                                })
+                            });
+                            Role::ArmArrow(tail)
                         }
                         Kind::Punct(b':') if parent == NodeKind::Path && range.start == frame.node.range().start => {
                             Role::RootColon
@@ -1208,6 +1223,22 @@ pub(super) fn nested_group(node: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
         }
     }
     value.then_some(inner)
+}
+
+fn commented_arrow(node: SyntaxNode<'_>, source: &[u8]) -> bool {
+    let mut after_arrow = false;
+    for child in node.children() {
+        match child {
+            Element::Token(Kind::Whitespace, _) => {}
+            Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), range) if after_arrow => {
+                if source[range].windows(2).any(|w| w == b"=>") {
+                    return true;
+                }
+            }
+            _ => after_arrow = matches!(child, Element::Token(Kind::Punct(b'>'), _)),
+        }
+    }
+    false
 }
 
 fn needs_semicolon(statement: SyntaxNode<'_>, source: &[u8]) -> bool {
@@ -2452,6 +2483,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut last_binary_break = 0;
     let mut last_line_break = 0;
     let mut guard_end = None;
+    let mut commented_arm: Option<SyntaxNode<'_>> = None;
     let mut closure_headers = Vec::new();
     let mut inserted_blocks = Vec::new();
     let mut associated_bounds = (0, false);
@@ -3570,7 +3602,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             }
             Role::Comment(_) => {
                 let block = previous.as_ref().is_some_and(Part::closes_arm);
-                parts.group_comments(&mut part, &mut next, block)?;
+                parts.group_comments(&mut part, &mut next, block || commented_arm.is_some())?;
                 let body = bodies.last().copied();
                 let trailing = previous
                     .as_ref()
@@ -3616,6 +3648,24 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 )?;
                 if let Some(separator) = moved {
                     part.range.end = separator.range.end;
+                }
+                if let Some(tail) =
+                    commented_arm.take_if(|n| next.as_ref().is_none_or(|p| p.range.start >= n.range().start))
+                    && (matches!(
+                        tail.kind(),
+                        NodeKind::Literal
+                            | NodeKind::Path
+                            | NodeKind::Postfix
+                            | NodeKind::Aggregate
+                            | NodeKind::Binary
+                            | NodeKind::Prefix
+                    ) || tail.kind() == NodeKind::Expression && matches!(item_head(tail, source), b"match" | b"if"))
+                {
+                    lines.line();
+                    lines.write(b"{");
+                    lines.line();
+                    lines.depth += 1;
+                    inserted_blocks.push((tail.range().end, true));
                 }
             }
             _ => {
@@ -3694,8 +3744,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         if split_guard {
                             lines.depth -= 1;
                         }
-                        // A flat arm reserves one column for its comma. A block needs no comma.
                         if let Role::ArmArrow(Some(tail)) = part.role
+                            && scope.is_none()
+                            && next.as_ref().is_some_and(|p| matches!(p.role, Role::Comment(_)))
+                        {
+                            lines.line();
+                            commented_arm = Some(tail);
+                            if tail.kind() == NodeKind::Block && tail.text()[1..].trim_ascii_start() == b"}" {
+                                lines.depth += 1;
+                                continuations.push((tail.range(), false));
+                            }
+                        // A flat arm reserves one column for its comma. A block needs no comma.
+                        } else if let Role::ArmArrow(Some(tail)) = part.role
                             && scope.is_none()
                             && tail.kind() == NodeKind::Postfix
                             && (split_guard || tail.range().len() > 100usize.saturating_sub(lines.column() + 2) / 3)

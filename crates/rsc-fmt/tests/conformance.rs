@@ -61,6 +61,27 @@ fn match_arm_comparison_keeps_values_and_order() {
     ));
 }
 
+/// A nested match or conditional can be the sole value of an arm block.
+/// Dropping its statements or its final semicolon can change the value of the outer match.
+#[test]
+fn arm_blocks_keep_nested_control_flow() {
+    let tree = |s: &'static [u8]| parse(s, Edition::E2021);
+    let flat = tree(b"fn f(){match n{0=>match x{_=>a()},_=>if y{b()}else{c()}}}");
+    assert!(format_tree::equivalent(
+        &flat,
+        &tree(b"fn f(){match n{0=>{match x{_=>a()}} _=>{if y{b()}else{c()}}}}")
+    ));
+    for changed in [
+        b"fn f(){match n{0=>{match x{_=>b()}} _=>if y{b()}else{c()}}}".as_slice(),
+        b"fn f(){match n{0=>{run();match x{_=>a()}} _=>if y{b()}else{c()}}}",
+        b"fn f(){match n{0=>match x{_=>a()},_=>{if y{b()}else{c()};}}}",
+    ] {
+        let changed = tree(changed);
+        assert!(changed.diagnostics().is_empty());
+        assert!(!format_tree::equivalent(&flat, &changed));
+    }
+}
+
 /// Reordering conditional imports must keep each attribute and its macro punctuation on the same binding.
 #[test]
 fn imports_keep_the_condition_and_macro_input_on_each_binding() {
