@@ -1,7 +1,7 @@
 //! Check selected rules and original ranges. Compare edits, policy changes, and undo with clean checks.
 
 use rsc_lint::{
-    CheckError, CheckedFile, Finding, Level, Limits, LinkProblem, ModuleError, Origin, RuleFile, Rules,
+    CheckError, CheckedFile, Finding, Level, Limits, LinkProblem, ModuleError, Origin, PreparedModule, RuleFile, Rules,
     UNFULFILLED_EXPECTATION,
 };
 use rsc_syntax::{Edition, SyntaxTree, parse};
@@ -21,6 +21,7 @@ pub(super) fn input(bytes: &[u8]) {
             work: usize::MAX,
             findings: bytes.len(),
         };
+        check_module_edit(&rules, &before, &after, limits);
         if let Ok(previous) = rules.check_file(&before, limits) {
             let revised = previous.update(&after, limits);
             let clean = rules.check(&after, limits);
@@ -65,6 +66,25 @@ pub(super) fn input(bytes: &[u8]) {
             };
             assert!(range.start <= range.end && range.end <= bytes.len());
         }
+    }
+}
+
+// A directive may cross a module boundary even when the single-file check cannot complete.
+// Give each declaration its own instance of the same child. Compare full results, errors and undo.
+fn check_module_edit(rules: &Rules<'static>, before: &SyntaxTree<'_>, after: &SyntaxTree<'_>, limits: Limits) {
+    let Ok(previous) = rules.module_revision(before, limits.work) else {
+        return;
+    };
+    let child = rules
+        .prepare_module(&parse(b"#[allow(unused)] fn f() {}", before.edition()), limits.work)
+        .expect("fixed child");
+    let check = |root: &PreparedModule<'_, 'static>| root.check(0, limits, |_, range| Some((range.start + 1, &child)));
+    let updated = previous.update(after, limits.work);
+    let clean = rules.prepare_module(after, limits.work);
+    assert_eq!(updated.as_ref().map(|r| check(r.prepared())), clean.as_ref().map(check));
+    if let Ok(next) = updated {
+        let restored = next.update(before, limits.work).expect("previously prepared module");
+        assert_eq!(check(restored.prepared()), check(previous.prepared()));
     }
 }
 

@@ -106,12 +106,31 @@ The work budget for preparation applies to one file. The original traversal spen
 The output limit applies across all modules. A declaration's attributes precede its child. The next sibling follows that child.
 When every rule is off, the evaluator returns an empty root result without requesting a child.
 
+## Update a module after a source edit
+
+1. Call `rules.module_revision(&tree, limits.work)` for a file that you plan to edit.
+2. Pass `revision.prepared()` to the linked check. Keep the revision with its tree.
+3. Call `revision.update(&new_tree, limits.work)` after an edit. Use the returned revision for the changed file.
+4. Check the root with the current declaration ranges and child links. Keep the prepared inputs of unchanged files.
+5. Read `updated.prepared().work()` for item visits, predicate evaluations and reused subtrees.
+6. Call `updated.into_prepared()` when you only need the facts. You can then release the tree.
+
+The caller supplies both parsed trees. Each revision borrows its own tree and the original registry.
+Equal source bytes in the same edition share the recorded inputs. An edition change requires fresh preparation.
+The evaluator compares siblings from both ends of each changed parent. It can reuse an unchanged method inside a changed implementation.
+An item without an aligned match needs a new check.
+
+Each reused item keeps its attributes, including those outside the current selection.
+The update moves the declaration ranges, directive ranges and scope boundaries with the item.
+The work budget covers comparisons, one unit per copied action and one unit per 64 bytes of copied attribute names.
+The next linked check applies the current enclosing expectations. A failed update leaves the previous revision available.
+
 ## Try a temporary rule across modules
 
 1. Call `root.check_linked(root_id, limits, resolve)` for the first check. Keep the returned `CheckedModules`.
 2. Give readers `checked.findings()`. They share the same report without any evaluation.
 3. Compile the changed selection. Call `checked.recheck(&selection, limits)` while the source revisions and links still apply.
-4. After a source edit, prepare the changed file under the original registry. Use the current links for a new check.
+4. After a source edit, [update the changed module](#update-a-module-after-a-source-edit) under the original registry. Check the current links again.
 
 A different selection uses the recorded attributes and the validated links. It needs no tree or resolver.
 The evaluator checks directive targets, levels, and scopes again. A removed or forbidden target fails the request.

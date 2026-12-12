@@ -149,6 +149,15 @@ pub(super) enum Capture<'p> {
     Module(&'p mut Inputs),
 }
 
+impl Capture<'_> {
+    fn module(&mut self) -> Option<&mut Inputs> {
+        match self {
+            Self::Module(inputs) => Some(inputs),
+            Self::File(_) | Self::None => None,
+        }
+    }
+}
+
 struct Scopes<'p, 'a> {
     registry: &'p Rules<'a>,
     remaining_findings: usize,
@@ -285,7 +294,7 @@ impl<'p, 'a> Scopes<'p, 'a> {
         if enabled && !supported {
             return Err(CheckError::ExpectationScope(marker));
         }
-        if let Capture::Module(inputs) = &mut self.capture {
+        if let Some(inputs) = self.capture.module() {
             inputs.expectation(index, owner.range(), marker, supported, enabled);
             return Ok(());
         }
@@ -432,7 +441,7 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
         self.inspect(owner)?;
         for i in 0..self.candidates.len() {
             let (attr, matching) = self.candidates[i];
-            if let Capture::Module(inputs) = &mut self.scopes.capture {
+            if let Some(inputs) = self.scopes.capture.module() {
                 inputs.attribute(
                     owner.range().start,
                     attr,
@@ -446,7 +455,7 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
             }
         }
         // A declaration's own attributes precede the child file in evaluation order.
-        if let Capture::Module(inputs) = &mut self.scopes.capture
+        if let Some(inputs) = self.scopes.capture.module()
             && external_module(owner, self.source, &mut self.remaining)?
         {
             inputs.child(owner.range());

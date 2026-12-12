@@ -1,8 +1,10 @@
 //! Scope and coverage checks for prepared module trees.
 
+use std::ops::Range;
+
 use rsc_lint::{
-    CheckError, Level, Limits, LinkProblem, ModuleError, Origin, PreparedModule, RuleFile, RuleLimit, Rules,
-    UNFULFILLED_EXPECTATION, Work,
+    CheckError, Level, Limits, LinkProblem, ModuleError, ModuleFindings, Origin, PreparedModule, RuleFile, RuleLimit,
+    Rules, UNFULFILLED_EXPECTATION, Work,
 };
 use rsc_syntax::{Edition, parse};
 
@@ -368,4 +370,166 @@ fn grouped_matches_keep_the_global_budgets() {
         assert_eq!(linked.recheck(&both, limits).map(std::borrow::Cow::into_owned), failure);
         assert_eq!(prepared.check(5, limits, |_, _| None), failure);
     }
+}
+
+fn locations<'a>(rows: &ModuleFindings<'a>) -> Vec<(usize, &'a str, Range<usize>)> {
+    rows.iter()
+        .flat_map(|(&id, findings)| findings.iter().map(move |f| (id, f.rule, f.range.clone())))
+        .collect()
+}
+
+/// One method edit must skip its sibling, an inactive attribute and a child declaration.
+/// A stale offset can lose the child or hide a finding when a later rule selects the attribute.
+#[test]
+fn a_method_edit_reuses_linked_items() {
+    let rules = Rules::compile(&[RULE], |_, level| level).unwrap();
+    let extra = RuleFile {
+        name: "extra",
+        bytes: b"v1 workspace::b attribute derive => B.",
+    };
+    let next = Rules::compile(&[RULE, extra], |_, level| level).unwrap();
+    let limits = Limits::default();
+    let original = b"impl T { #[allow(a)] fn a() {} #[allow(b)] fn b() {} }\n#[derive(C)] struct S;\nmod leaf;";
+    let edited = b"impl T { #[allow(long)] fn a() {} #[allow(b)] fn b() {} }\n#[derive(C)] struct S;\nmod leaf;";
+    for edition in [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024] {
+        let prepare = |src: &[u8]| rules.prepare_module(&parse(src, edition), limits.work).unwrap();
+        let root = prepare(b"mod edit;\nmod other;");
+        let other = prepare(b"#[allow(x)] fn x() {}");
+        let leaf = prepare(b"#[allow(y)] fn y() {}");
+        let before = parse(original, edition);
+        let after = parse(edited, edition);
+        let previous = rules.module_revision(&before, limits.work).unwrap();
+        assert_eq!(previous.prepared().work().predicates, 2);
+        let updated = previous.update(&after, limits.work).unwrap().into_prepared();
+        assert_eq!(
+            updated.work(),
+            Work {
+                visited_items: 2,
+                predicates: 1,
+                reused_items: 3
+            }
+        );
+        let link = |id, range: Range<usize>| match (id, range.start, range.end) {
+            (0, 0, 9) => Some((1, &updated)),
+            (0, 10, 20) => Some((2, &other)),
+            (1, 81, 90) => Some((3, &leaf)),
+            _ => None,
+        };
+        let checked = root.check_linked(0, limits, link).unwrap();
+        let rows = checked.findings();
+        let expected = [
+            (1, "workspace::a", 9..23),
+            (1, "workspace::a", 34..45),
+            (2, "workspace::a", 0..11),
+            (3, "workspace::a", 0..11),
+        ];
+        assert_eq!(locations(rows), expected);
+        let clean = prepare(edited);
+        let fresh = root
+            .check(0, limits, |id, range| {
+                if id == 0 && range == (0..9) {
+                    Some((1, &clean))
+                } else {
+                    link(id, range)
+                }
+            })
+            .unwrap();
+        assert_eq!(rows, &fresh);
+        let selected = checked.recheck(&next, limits).unwrap();
+        let mut expected = expected.to_vec();
+        expected.insert(2, (1, "workspace::b", 58..70));
+        assert_eq!(locations(&selected), expected);
+    }
+}
+
+/// A moved declaration must keep its marker and scope end. Undo must not extend that scope into a sibling.
+/// Removing the marker exposes the unchanged child. A lost match reports the marker in the current parent.
+#[test]
+fn moving_and_removing_an_expectation_preserves_child_scope() {
+    let rules = Rules::compile(&[RULE], |_, level| level).unwrap();
+    let limits = Limits::default();
+    let child = prepare(&rules, "#[allow(b)] fn b() {}");
+    let empty = prepare(&rules, "fn b() {}");
+    let plain = "mod child;\n#[allow(a)] fn a() {}";
+    let scoped = format!("{MARKER}\n{plain}");
+    let moved = format!("fn pad() {{}}\n{scoped}");
+    let before = parse(scoped.as_bytes(), Edition::E2024);
+    let after = parse(moved.as_bytes(), Edition::E2024);
+    let removed = parse(plain.as_bytes(), Edition::E2024);
+    let old = rules.module_revision(&before, limits.work).unwrap();
+    let shifted = old.update(&after, limits.work).unwrap();
+    assert_eq!(
+        shifted.prepared().work(),
+        Work {
+            visited_items: 1,
+            predicates: 0,
+            reused_items: 2
+        }
+    );
+    let stale = shifted
+        .prepared()
+        .check(0, limits, |id, range| {
+            assert_eq!((id, range), (0, 12..80));
+            Some((1, &empty))
+        })
+        .unwrap();
+    assert_eq!(
+        locations(&stale),
+        [(0, UNFULFILLED_EXPECTATION, 12..69), (0, "workspace::a", 81..92)]
+    );
+    let restored = shifted.update(&before, limits.work).unwrap();
+    assert_eq!(restored.prepared().work().predicates, 0);
+    let scoped = |root: &PreparedModule<'_, 'static>| {
+        root.check(0, limits, |id, range| {
+            assert_eq!((id, range), (0, 0..68));
+            Some((1, &child))
+        })
+        .unwrap()
+    };
+    let rows = scoped(restored.prepared());
+    assert_eq!(rows, scoped(old.prepared()));
+    assert_eq!(locations(&rows), [(0, "workspace::a", 69..80)]);
+    let exposed = restored.update(&removed, limits.work).unwrap();
+    let rows = exposed
+        .prepared()
+        .check(0, limits, |id, range| {
+            assert_eq!((id, range), (0, 0..10));
+            Some((1, &child))
+        })
+        .unwrap();
+    assert_eq!(
+        locations(&rows),
+        [(0, "workspace::a", 11..22), (1, "workspace::a", 0..11)]
+    );
+}
+
+/// Reuse requires the original edition and equal bytes. A failed edit must leave the original revision usable.
+/// The small budget covers alignment and entry into the moved item but cannot copy its attribute.
+#[test]
+fn failed_module_edits_keep_the_prior_revision() {
+    let rules = Rules::compile(&[RULE], |_, level| level).unwrap();
+    let source = b"#[allow(a)] fn f() {}";
+    let tree = parse(source, Edition::E2024);
+    let previous = rules.module_revision(&tree, 100).unwrap();
+    let shifted = parse(b" #[allow(a)] fn f() {}", Edition::E2024);
+    assert_eq!(previous.update(&shifted, 5).unwrap_err(), CheckError::Work(1..22));
+    let invalid = parse(b"fn f( {", Edition::E2024);
+    assert!(matches!(previous.update(&invalid, 100), Err(CheckError::Syntax(_))));
+    let copy = parse(source, Edition::E2024);
+    for (next, limit) in [(&tree, 0), (&copy, 1)] {
+        let current = previous.update(next, limit).unwrap();
+        assert_eq!(current.prepared().work(), Work::default());
+        let rows = current.prepared().check(0, Limits::default(), |_, _| None).unwrap();
+        assert_eq!(locations(&rows), [(0, "workspace::a", 0..11)]);
+    }
+    let other = parse(source, Edition::E2015);
+    let fresh = previous.update(&other, 100).unwrap();
+    assert_eq!(
+        fresh.prepared().work(),
+        Work {
+            visited_items: 1,
+            predicates: 1,
+            reused_items: 0
+        }
+    );
 }

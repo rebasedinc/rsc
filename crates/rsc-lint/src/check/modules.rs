@@ -1,10 +1,12 @@
 //! Combine prepared module inputs using only the source links supplied by the host.
 
-use std::{borrow::Cow, collections::BTreeMap, ops::Range};
+use std::{borrow::Cow, collections::BTreeMap, ops::Range, sync::Arc};
 
 use rsc_syntax::{Edition, SyntaxTree};
 
-use super::{Attribute, Capture, CheckError, Effect, Event, Finding, Level, Limits, RuleLimit, Rules, Scopes, Work};
+use super::{
+    Attribute, Capture, CheckError, Effect, Evaluation, Event, Finding, Level, Limits, RuleLimit, Rules, Scopes, Work,
+};
 
 // The parser bounds each source below 4 GiB. Names occupy disjoint bytes of that source.
 fn offset(n: usize) -> u32 {
@@ -51,6 +53,8 @@ pub(crate) struct Inputs {
 
 impl Inputs {
     fn push(&mut self, at: usize, range: Range<usize>, kind: Kind, enabled: bool) {
+        // An edit locates the first action of an item by the start of its owner.
+        assert!(self.actions.last().is_none_or(|last| last.at as usize <= at));
         if enabled {
             // Only a directive has two actions. Its spelling takes more than two bytes.
             self.active.push(offset(self.actions.len()));
@@ -113,18 +117,79 @@ impl Inputs {
             work.predicates += group.all.len();
             active = !group.select(reason).is_empty();
         }
-        let start = self.names.len();
-        self.names.extend_from_slice(attr.name);
+        let name = self.name(attr.name);
         self.push(
             at,
             attr.node.range(),
             Kind::Attribute {
-                name: compact(start..self.names.len()),
+                name,
                 slot: slot.map(|index| u16::try_from(index).expect("bounded rule count")),
                 reason,
             },
             active,
         );
+        Ok(())
+    }
+
+    fn name(&mut self, bytes: &[u8]) -> Range<u32> {
+        let start = self.names.len();
+        self.names.extend_from_slice(bytes);
+        compact(start..self.names.len())
+    }
+
+    // Retain inactive attributes too. A later policy can select them after the source has gone away.
+    fn reuse<'a>(
+        &mut self,
+        previous: &Self,
+        item: Range<usize>,
+        prior: Range<usize>,
+        remaining: &mut usize,
+    ) -> Result<(), CheckError<'a>> {
+        let shift = |pos: u32| item.start + (pos as usize - prior.start);
+        let first = previous
+            .actions
+            .partition_point(|action| (action.at as usize) < prior.start);
+        if previous
+            .actions
+            .get(first)
+            .is_none_or(|action| action.at as usize >= prior.end)
+        {
+            return Ok(());
+        }
+        let mut active = previous.active.partition_point(|&i| (i as usize) < first);
+        for (index, action) in previous.actions.iter().enumerate().skip(first) {
+            if action.at as usize >= prior.end {
+                break;
+            }
+            let enabled = previous.active.get(active) == Some(&offset(index));
+            active += usize::from(enabled);
+            let cost = match &action.kind {
+                Kind::Attribute { name, .. } => 1 + expand(name).len().div_ceil(64),
+                _ => 1,
+            };
+            *remaining = remaining
+                .checked_sub(cost)
+                .ok_or_else(|| CheckError::Work(item.clone()))?;
+            let kind = match &action.kind {
+                Kind::Child => Kind::Child,
+                Kind::Expect { rule, end, supported } => Kind::Expect {
+                    rule: *rule,
+                    end: offset(shift(*end)),
+                    supported: *supported,
+                },
+                Kind::Attribute { name, slot, reason } => Kind::Attribute {
+                    name: self.name(&previous.names[expand(name)]),
+                    slot: *slot,
+                    reason: *reason,
+                },
+            };
+            self.push(
+                shift(action.at),
+                shift(action.range.start)..shift(action.range.end),
+                kind,
+                enabled,
+            );
+        }
         Ok(())
     }
 
@@ -147,8 +212,15 @@ impl Inputs {
 pub struct PreparedModule<'p, 'a> {
     policy: &'p Rules<'a>,
     edition: Edition,
-    inputs: Inputs,
+    inputs: Arc<Inputs>,
     work: Work,
+}
+
+/// A prepared module paired with its exact tree for comparison after an edit.
+#[derive(Debug)]
+pub struct ModuleRevision<'p, 'a, 't> {
+    module: PreparedModule<'p, 'a>,
+    tree: &'t SyntaxTree<'t>,
 }
 
 /// Findings in physical source order for each module identity.
@@ -238,20 +310,92 @@ impl<'a> Rules<'a> {
     /// Reject invalid syntax, malformed or forbidden directives, and exhausted work budgets.
     /// The module traversal checks for duplicate expectations on one owner.
     pub fn prepare_module(&self, tree: &SyntaxTree<'_>, work: usize) -> Result<PreparedModule<'_, 'a>, CheckError<'a>> {
-        let mut module = PreparedModule {
-            policy: self,
-            edition: tree.edition(),
-            inputs: Inputs::default(),
-            work: Work::default(),
-        };
+        self.prepare(tree, work, |evaluation| evaluation.walk(tree.root()))
+    }
+
+    /// Keep a borrowed tree with its local facts for [source edits](ModuleRevision::update).
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::prepare_module`].
+    pub fn module_revision<'p, 't>(
+        &'p self,
+        tree: &'t SyntaxTree<'_>,
+        work: usize,
+    ) -> Result<ModuleRevision<'p, 'a, 't>, CheckError<'a>> {
+        Ok(ModuleRevision {
+            module: self.prepare_module(tree, work)?,
+            tree,
+        })
+    }
+
+    fn prepare<'t>(
+        &self,
+        tree: &'t SyntaxTree<'_>,
+        work: usize,
+        walk: impl FnOnce(&mut Evaluation<'_, 'a, 't>) -> Result<(), CheckError<'a>>,
+    ) -> Result<PreparedModule<'_, 'a>, CheckError<'a>> {
+        let mut inputs = Inputs::default();
+        let mut counts = Work::default();
         self.evaluate(
             tree,
             Limits { work, findings: 0 },
-            Capture::Module(&mut module.inputs),
-            &mut module.work,
-            |evaluation| evaluation.walk(tree.root()),
+            Capture::Module(&mut inputs),
+            &mut counts,
+            walk,
         )?;
-        Ok(module)
+        Ok(PreparedModule {
+            policy: self,
+            edition: tree.edition(),
+            inputs: Arc::new(inputs),
+            work: counts,
+        })
+    }
+}
+
+impl<'p, 'a> ModuleRevision<'p, 'a, '_> {
+    /// Borrow the local facts for a check with the current child links.
+    pub fn prepared(&self) -> &PreparedModule<'p, 'a> {
+        &self.module
+    }
+
+    /// Release the tree borrow and keep the local facts for linking and policy changes.
+    pub fn into_prepared(self) -> PreparedModule<'p, 'a> {
+        self.module
+    }
+
+    /// Compare items under the original policy. A new edition requires fresh preparation.
+    /// Relocate local facts only. The next linked check applies all current enclosing expectations.
+    ///
+    /// # Errors
+    /// Reject incomplete evaluation or exhausted work. The previous revision stays available.
+    pub fn update<'t>(
+        &self,
+        tree: &'t SyntaxTree<'_>,
+        mut work: usize,
+    ) -> Result<ModuleRevision<'p, 'a, 't>, CheckError<'a>> {
+        let policy = self.module.policy;
+        if tree.edition() != self.module.edition {
+            return policy.module_revision(tree, work);
+        }
+        let module = if policy.unchanged(self.tree, tree, &mut work)? {
+            PreparedModule {
+                inputs: Arc::clone(&self.module.inputs),
+                work: Work::default(),
+                ..self.module
+            }
+        } else {
+            policy.prepare(tree, work, |evaluation| {
+                evaluation.walk_edit(tree.root(), self.tree.root(), |eval, item, prior| {
+                    let inputs = eval
+                        .scopes
+                        .capture
+                        .module()
+                        .expect("a module edit records local inputs");
+                    inputs.reuse(&self.module.inputs, item, prior, &mut eval.remaining)
+                })
+            })?
+        };
+        Ok(ModuleRevision { module, tree })
     }
 }
 

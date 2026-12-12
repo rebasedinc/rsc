@@ -26,7 +26,7 @@ mod revision;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-pub use check::modules::{CheckedModules, LinkProblem, ModuleError, ModuleFindings, PreparedModule};
+pub use check::modules::{CheckedModules, LinkProblem, ModuleError, ModuleFindings, ModuleRevision, PreparedModule};
 pub use check::{CheckError, Limits, RuleLimit};
 pub use definition::{DefinitionError, DefinitionProblem, RuleFile};
 pub use revision::{CheckedFile, ExampleError, Work};
