@@ -154,6 +154,9 @@ The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/record-arg
 For a final closure, `ClosureList::first` gives the printed width through the opening brace when the block must stay.
 `ClosureList::required` includes the space that the parameter list needs during layout.
 The enclosing chain uses the printed width. The argument list checks the required width at its opening column.
+A [closure with a single tail](../../crates/rsc-fmt/tests/fixtures/typed-closure/tails.rs) can lose its braces around a tuple, comparison or match.
+A match shares only its header with the parameter list. A comment in the match can keep the enclosing block.
+An explicit return type or a statement semicolon keeps the braces.
 Test a closure with a single call in both forms. Both `|x| f(x)` and `|x| { f(x) }` must reach the same result in one pass.
 
 ## Qualification

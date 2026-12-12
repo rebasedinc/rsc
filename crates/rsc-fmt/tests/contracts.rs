@@ -1094,6 +1094,17 @@ fn comments_follow_their_attribute_and_statement() {
     }
 }
 
+/// A single tail can lose its block in a closure. Dropping a statement or required braces changes the program.
+#[test]
+fn closure_tails_keep_statements_and_explicit_types() {
+    let source = include_bytes!("fixtures/typed-closure/tails.rs");
+    let expected = include_bytes!("fixtures/typed-closure/tails-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+    formatter_check::input(source);
+}
+
 /// A closure with a return type keeps its braces. Only a short tail expression can share their line.
 #[test]
 fn typed_closure_bodies_keep_their_braces() {

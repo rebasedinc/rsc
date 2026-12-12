@@ -40,6 +40,18 @@ fn closure_comparison_keeps_statements_and_required_braces() {
         &flat,
         &tree(b"fn f(){call(|| -> i32 { value() });}")
     ));
+    let branch = tree(b"fn f(){call(|v| match v { _ => 1 });}");
+    assert!(format_tree::equivalent(
+        &branch,
+        &tree(b"fn f(){call(|v| {match v { _ => 1 }});}")
+    ));
+    for changed in [
+        b"fn f(){call(|v| {match v { _ => 2 }});}".as_slice(),
+        b"fn f(){call(|v| {match v { _ => 1 };});}",
+        b"fn f(){call(|v| {run(); match v { _ => 1 }});}",
+    ] {
+        assert!(!format_tree::equivalent(&branch, &tree(changed)));
+    }
 }
 
 /// Removing a match-arm block must keep its value and leave each pattern with its original body.

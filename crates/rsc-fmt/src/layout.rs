@@ -493,6 +493,7 @@ impl<'s> Parts<'s> {
                         {
                             if self.observed.is_none_or(|n| range.start >= n.range().end)
                                 && let Some(width) = chains::single_tail_width(node, true)
+                                    .or_else(|| chains::closure_match_width(frame.node, node))
                             {
                                 let (suffix, chained) = closing_punctuation(&self.source[range.end..], true, &[]);
                                 body = Body::ClosureTail { width: width + suffix, chained };
@@ -3756,7 +3757,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 let last_variant =
                     bodies.last() == Some(&Body::Fields) && next.as_ref().is_some_and(|p| p.text == b"}");
                 if !last_variant
-                    && !matches!(bodies.last(), Some(Body::InlineTail { .. }))
+                    && !matches!(bodies.last(), Some(Body::InlineTail { .. } | Body::ClosureTail { .. }))
                     && next_is_item(next.as_ref(), &headers)
                 {
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));

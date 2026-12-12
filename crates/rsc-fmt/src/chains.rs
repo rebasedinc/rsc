@@ -16,13 +16,18 @@ pub(super) struct Shape<'s> {
     root: SyntaxNode<'s>,
     width: usize,
     closure: Option<(usize, ClosureHead)>,
-    flat_closure: u8,
+    flat_closure: Option<ClosureWidth>,
     pub(super) argument_chain: bool,
     pub(super) packed: Option<MethodHeaders>,
     links: usize,
     assignment_width: Option<usize>,
     final_call: Option<SyntaxNode<'s>>,
     last_method: Option<LastMethod>,
+}
+
+enum ClosureWidth {
+    Value(u8),
+    MatchHeader(u8),
 }
 
 #[derive(Clone, Copy)]
@@ -384,7 +389,7 @@ impl<'s> Shape<'s> {
                 width: 101,
                 links,
                 closure: None,
-                flat_closure: 0,
+                flat_closure: None,
                 argument_chain: false,
                 packed: None,
                 assignment_width: None,
@@ -460,22 +465,25 @@ impl<'s> Shape<'s> {
             )
         });
         let flat_closure = if links > 1 && width <= 60 && end == span.end {
-            argument
-                .filter(|&arg| is_closure(arg))
-                .and_then(|arg| {
-                    for child in arg.children() {
-                        match child {
-                            Element::Node(n) if n.kind() == NodeKind::Type => break,
-                            Element::Node(n) if n.kind() == NodeKind::Block => return single_tail_width(n, true),
-                            _ => {}
+            argument.filter(|&arg| is_closure(arg)).and_then(|arg| {
+                for child in arg.children() {
+                    match child {
+                        Element::Node(n) if n.kind() == NodeKind::Type => break,
+                        Element::Node(n) if n.kind() == NodeKind::Block => {
+                            // Replace the opening brace with the tail. Only a flat value needs a closing parenthesis here.
+                            if let Some(tail) = single_tail_width(n, true) {
+                                return Some(ClosureWidth::Value(line_width(width + usize::from(tail) + tries)));
+                            }
+                            return closure_match_width(arg, n)
+                                .map(|head| ClosureWidth::MatchHeader(line_width(width + usize::from(head) - 1)));
                         }
+                        _ => {}
                     }
-                    None
-                })
-                .and_then(|tail| u8::try_from(width + usize::from(tail) + 1 + tries).ok())
-                .unwrap_or(0)
+                }
+                None
+            })
         } else {
-            0
+            None
         };
         // The last method can keep its opening delimiter on this line even when its argument breaks.
         // Inspect one level only. Its full chain width includes all deeper calls.
@@ -612,7 +620,12 @@ impl<'s> Shape<'s> {
             .map_or(self.width, |(open, _)| open);
         width + column > 100
             || self.links > 1 && width > 60
-            || self.flat_closure > 60 && column + usize::from(self.flat_closure) < 100
+            || match self.flat_closure {
+                Some(ClosureWidth::Value(full)) => full > 60 && column + usize::from(full) <= 100,
+                // An outer call can still put the arguments on separate lines during a provisional measurement.
+                Some(ClosureWidth::MatchHeader(full)) => column != 0 && full > 60 && column + usize::from(full) <= 100,
+                None => false,
+            }
     }
 
     pub(super) fn argument_method(&self) -> Option<LastMethod> {
@@ -953,8 +966,28 @@ pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
     })
 }
 
+/// Comments in a match keep the closure block. An unbraced match shares the parameter line.
+pub(super) fn closure_match_width(closure: SyntaxNode<'_>, block: SyntaxNode<'_>) -> Option<u8> {
+    let tail = block_tail(block)?;
+    if !is_match(tail)
+        || tail
+            .tokens()
+            .any(|(kind, _)| matches!(kind, Kind::LineComment(_) | Kind::BlockComment(_)))
+    {
+        return None;
+    }
+    let head = closure_head(closure)?;
+    let value = tail.children().find_map(|c| match c {
+        Element::Node(n) => Some(n),
+        _ => None,
+    })?;
+    let width = b"match  {".len() + operand_width(value)?;
+    (usize::from(head.width) + width <= 60).then(|| line_width(width))
+}
+
 fn is_match(node: SyntaxNode<'_>) -> bool {
-    node.kind() == NodeKind::Expression && node.text().starts_with(b"match")
+    node.kind() == NodeKind::Expression
+        && matches!(node.children().next(), Some(Element::Token(Kind::Keyword, r)) if &node.text()[..r.len()] == b"match")
 }
 
 fn method_suffix(callee: SyntaxNode<'_>) -> Option<&[u8]> {
@@ -1084,6 +1117,13 @@ pub(super) fn inline_block_width(block: SyntaxNode<'_>) -> Option<u8> {
 /// Measure a block that can keep a single tail expression between its braces.
 pub(super) fn single_tail_width(block: SyntaxNode<'_>, closure: bool) -> Option<u8> {
     let expression = block_tail(block)?;
+    // Nested closures need their own line budget. An enclosing chain cannot assume that they lose their braces.
+    if closure
+        && matches!(expression.kind(), NodeKind::Binary | NodeKind::Aggregate)
+        && !expression.descendants().any(is_closure)
+    {
+        return inline_block_width(block);
+    }
     let mut operand = expression;
     while operand.kind() == NodeKind::Prefix {
         operand = operand.children().find_map(|c| match c {
@@ -2165,7 +2205,9 @@ fn measure_flat(
         if kind == Kind::Punct(b'{')
             && last_dot.is_some_and(|at| range.start < at)
             && owner.is_some_and(|n| match n.kind() {
-                NodeKind::Block => n.range().start == range.start && single_tail_width(n, false).is_none(),
+                NodeKind::Block => {
+                    n.range().start == range.start && single_tail_width(n, closed_pipe && range.start > mark).is_none()
+                }
                 NodeKind::Aggregate => range.start > mark && crate::layout::wide_fields(n, range.end),
                 _ => false,
             })
