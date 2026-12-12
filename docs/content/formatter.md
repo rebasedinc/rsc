@@ -49,6 +49,8 @@ Short array and tuple elements can share a line up to a trailing comment.
 The final call argument can own a comment on the next line. Its comma goes before a trailing line comment.
 [Call examples](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-5042)
 The formatter measures adjacent trailing comments once per group. A blank line starts a new group. [Field and argument comments](../../crates/rsc-fmt/tests/fixtures/chain-width/field-comments-default.rs)
+Match arms include the pattern, guard and arrow in the width before a comment.
+The formatter counts display columns for supported Unicode characters when it aligns comments.
 When a trailing comment exceeds 100 columns, the next short comment can align with it.
 [Long field comments](../../crates/rsc-fmt/tests/fixtures/chain-width/field-budget-default.rs)
 The formatter keeps the original [let binding](../../crates/rsc-fmt/tests/fixtures/chain-width/let-contract.rs) when a comment touches the assignment operator.
@@ -184,6 +186,9 @@ A match shares only its header with the parameter list. A comment in the match c
 The [match examples](../../crates/rsc-fmt/tests/fixtures/closure-chains/subjects-default.rs) show how the binding and the call limit the space for that header.
 The [closure examples](../../crates/rsc-fmt/tests/fixtures/closure-chains/tails-default.rs) cover ranges, nested blocks and comparisons that fit below a binding.
 An explicit return type or a statement semicolon keeps the braces.
+A multiline `while` or `for` body gets a closure block in both styles.
+Style 2024 also wraps a multiline `loop` when the final callback shares the call line.
+The [pinned closure rules](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/closures.rs#L455) distinguish these cases.
 A comparison can fit beside the final method after the chain splits.
 A [match guard](../../crates/rsc-fmt/tests/fixtures/closure-chains/last-default.rs) also needs room for the arm arrow and the opening brace.
 Both source forms must give the same output.

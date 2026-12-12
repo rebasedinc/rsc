@@ -3506,6 +3506,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if scope.is_none()
                     && let Some(body) = chains::closure_tail(node)
                     && (chains::multiline_closure_body(body)
+                        || chains::multiline_loop(body).is_some_and(|keyword| {
+                            keyword != b"loop"
+                                || options.style_edition == crate::StyleEdition::E2024
+                                    && lists.last().is_some_and(|list| list.kind.call() && !list.vertical())
+                        })
                         || lists.is_empty()
                             && chains::binary_tail_width(body).is_some_and(|width| {
                                 lines.column()

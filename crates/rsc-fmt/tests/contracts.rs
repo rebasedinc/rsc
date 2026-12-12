@@ -2703,3 +2703,76 @@ fn typed_closures_fit_tuple_and_array_parameters() {
         check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
     }
 }
+
+/// A multiline loop can require a closure block. The formatter omitted the braces around while and for bodies.
+#[test]
+fn closures_wrap_multiline_while_and_for_bodies() {
+    let source = br##"fn f(){
+run(||while ready { tick(); });
+call(1,move ||for x in values { tick(x); });
+let empty = || while ready {};
+}
+"##;
+    let expected = br##"fn f() {
+    run(|| {
+        while ready {
+            tick();
+        }
+    });
+    call(1, move || {
+        for x in values {
+            tick(x);
+        }
+    });
+    let empty = || while ready {};
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// Only style 2024 wraps a final loop callback. A standalone closure or an earlier argument keeps the loop directly.
+#[test]
+fn a_loop_callback_uses_the_call_position_and_style() {
+    let source = br#"fn f(){
+spawn(||loop{tick();});
+call(||loop{tick();},x);
+let task = ||loop{tick();};
+}
+"#;
+    let previous = br#"fn f() {
+    spawn(|| loop {
+        tick();
+    });
+    call(
+        || loop {
+            tick();
+        },
+        x,
+    );
+    let task = || loop {
+        tick();
+    };
+}
+"#;
+    let current = br#"fn f() {
+    spawn(|| {
+        loop {
+            tick();
+        }
+    });
+    call(
+        || loop {
+            tick();
+        },
+        x,
+    );
+    let task = || loop {
+        tick();
+    };
+}
+"#;
+    check(source, previous, Edition::E2021, StyleEdition::E2021);
+    check(source, current, Edition::E2021, StyleEdition::E2024);
+}

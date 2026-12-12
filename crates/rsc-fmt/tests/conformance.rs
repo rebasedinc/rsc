@@ -54,6 +54,35 @@ fn closure_comparison_keeps_statements_and_required_braces() {
     }
 }
 
+/// An untyped closure can add braces around one loop. The comparison must keep the loop and its control flow.
+#[test]
+fn loop_closure_comparison_keeps_the_condition_and_body() {
+    let tree = |s: &'static [u8]| parse(s, Edition::E2021);
+    let body = tree(b"fn f(){call(|| while ready { tick(); });}");
+    assert!(format_tree::equivalent(
+        &body,
+        &tree(b"fn f(){call(|| { while ready { tick(); } });}")
+    ));
+    for changed in [
+        b"fn f(){call(|| { while pending { tick(); } });}".as_slice(),
+        b"fn f(){call(|| { while ready { break; } });}",
+        b"fn f(){call(|| { stop(); while ready { tick(); } });}",
+        b"fn f(){call(|| { while ready { tick(); }; });}",
+        b"fn f(){call(|| -> () { while ready { tick(); } });}",
+    ] {
+        assert!(!format_tree::equivalent(&body, &tree(changed)));
+    }
+    let value = tree(b"fn f(){call(|| loop { break 3; });}");
+    assert!(format_tree::equivalent(
+        &value,
+        &tree(b"fn f(){call(|| { loop { break 3; } });}")
+    ));
+    assert!(!format_tree::equivalent(
+        &value,
+        &tree(b"fn f(){call(|| { loop { break 4; } });}")
+    ));
+}
+
 /// A redundant closure block cannot hide a changed endpoint, branch, statement, or unsafe context.
 #[test]
 fn closure_comparison_checks_nested_tail_values() {

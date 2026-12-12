@@ -960,6 +960,22 @@ pub(super) fn closure_tail(value: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     Some(body)
 }
 
+/// A loop with an empty body can stay on the line with its closure parameters.
+pub(super) fn multiline_loop(body: SyntaxNode<'_>) -> Option<&[u8]> {
+    if body.kind() != NodeKind::Expression {
+        return None;
+    }
+    let Element::Token(Kind::Keyword, word) = body.children().next()? else {
+        return None;
+    };
+    let keyword = &body.text()[..word.len()];
+    if !matches!(keyword, b"while" | b"for" | b"loop") {
+        return None;
+    }
+    let block = closure_tail(body)?;
+    (block.kind() == NodeKind::Block && block.text()[1..].trim_ascii_start() != b"}").then_some(keyword)
+}
+
 /// A closure with a multiline call body needs braces around that call.
 pub(super) fn multiline_closure_body(body: SyntaxNode<'_>) -> bool {
     if is_if(body) {
@@ -1748,6 +1764,13 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
         // Only one final closure can extend the line. Measure earlier closures in full.
         let extend = closure && !previous_closure && args.peek().is_none();
         previous_closure |= closure;
+        if closure && !extend && closure_tail(arg).and_then(multiline_loop).is_some() {
+            return Some(ClosureList {
+                first: None,
+                required: 101,
+                call_tail: false,
+            });
+        }
         if closure
             && let Some(Element::Node(block)) = arg.children().last()
             && (block.kind() == NodeKind::Block
