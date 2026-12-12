@@ -3635,7 +3635,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 .first_argument
                 .take()
                 .filter(|s| s.span == node.range())
-                .or_else(|| chains::Shape::read(node))
+                .or_else(|| chains::Shape::read(chains::before_indices(node)))
         });
         kept_macro &= part.text == b"?";
         // The next read can enter another field. Take the iterator while the comment still owns it.
@@ -3843,7 +3843,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.column()
             };
             let indent = (lines.depth + 1) * 4;
-            let following = source[chain.span.end..].trim_ascii_start().first().copied();
+            let following = source[node.range().end..].trim_ascii_start().first().copied();
             let argument_comma = lines.at_start()
                 && lists.last().is_some_and(|list| {
                     list.vertical()
@@ -4474,7 +4474,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.space();
             }
             Role::IndexOpen(node) => {
-                let room = 100usize.saturating_sub(lines.column());
+                let suffix = usize::from(closing_width(&source[node.range().end..]));
+                let room = 100usize.saturating_sub(lines.column() + suffix);
                 if node.range().end - part.range.start > room / 3
                     && !lists.last().is_some_and(
                         |l| matches!(l.layout, ListLayout::Horizontal { start, .. } if start >= lines.start),

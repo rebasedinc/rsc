@@ -2050,6 +2050,17 @@ pub(super) fn operand_width(node: SyntaxNode<'_>) -> Option<usize> {
     flat_width(node, span.start, span.end, None).map(|(width, _)| width)
 }
 
+/// An index has its own line budget. The chain ends before the first trailing bracket.
+pub(super) fn before_indices(mut node: SyntaxNode<'_>) -> SyntaxNode<'_> {
+    while node.kind() == NodeKind::Postfix
+        && node.text().ends_with(b"]")
+        && let Some(Element::Node(receiver)) = node.children().next()
+    {
+        node = receiver;
+    }
+    node
+}
+
 /// Returns the width of a single-line index, including both brackets.
 pub(super) fn index_width(node: SyntaxNode<'_>) -> Option<usize> {
     if node.kind() != NodeKind::Postfix || !node.text().ends_with(b"]") {
@@ -2123,7 +2134,7 @@ fn inline_chain(node: SyntaxNode<'_>, width: usize, budget: usize, wide_methods:
                         || wide_methods
                             && inner <= budget
                             && part.kind() == NodeKind::Postfix
-                            && method_call(part)
+                            && (method_call(part) || indexed && part.range().start == start)
                             && Shape::measure(part, false).is_some_and(|shape| !shape.wraps(0))
                             && argument_break(part, true).is_none()
                 }) =>

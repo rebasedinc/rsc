@@ -4384,3 +4384,23 @@ fn bindings_move_the_first_line_as_a_unit() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// An index can wrap after the receiver. The formatter lost the chain when it found a closing bracket.
+#[test]
+fn indexed_chain_uses_receiver_width() {
+    let source = include_bytes!("fixtures/chain-width/indexed.rs");
+    let expected = include_bytes!("fixtures/chain-width/indexed-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// Record patterns count toward the parameter list width. Their braces could hide all subsequent parameters.
+#[test]
+fn destructured_parameter_keeps_its_list_vertical() {
+    let source = include_bytes!("fixtures/chain-width/params2.rs");
+    let expected = include_bytes!("fixtures/chain-width/params2-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

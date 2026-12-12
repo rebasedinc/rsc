@@ -317,11 +317,25 @@ pub(super) fn field(node: SyntaxNode<'_>) -> Option<u8> {
     {
         return Some(101);
     }
-    if node.children().any(|c| matches!(c, Element::Node(p) if p.kind() == NodeKind::Pattern
-        && p.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), r) if crate::layout::wide_fields(p, r.end))))) {
-        return Some(101);
-    }
-    let width = flat(node, node.range().start)?;
+    // A parameter can contain a record pattern. Its braces do not enclose a const expression.
+    let width = if let Some(pattern) = node.children().find_map(|child| match child {
+        Element::Node(n) if n.kind() == NodeKind::Pattern && n.text().contains(&b'{') => Some(n),
+        _ => None,
+    }) {
+        let span = pattern.range();
+        if pattern
+            .tokens()
+            .find(|(k, _)| *k == Kind::Punct(b'{'))
+            .is_some_and(|(_, r)| crate::layout::wide_fields(pattern, r.end))
+        {
+            return Some(101);
+        }
+        flat_until(node, node.range().start, span.start)?
+            .saturating_add(flat(pattern, span.start)?)
+            .saturating_add(flat(node, span.end)?)
+    } else {
+        flat(node, node.range().start)?
+    };
     if width > 60 && breaks_tuple(node) {
         Some(101)
     } else {
