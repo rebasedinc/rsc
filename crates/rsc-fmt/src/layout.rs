@@ -390,6 +390,7 @@ impl<'s> Parts<'s> {
                         {
                             Some(if node.kind() == NodeKind::Statement { Role::ProtectedItem } else { Role::OriginalExpression })
                         }
+                        NodeKind::Statement if commented_binding(node) => Some(Role::ProtectedItem),
                         NodeKind::Statement => {
                             self.statement = Some(node);
                             None
@@ -1143,6 +1144,30 @@ impl<'s> Parts<'s> {
         }
         Ok(None)
     }
+}
+
+/// A comment at the binding operator belongs to the statement, outside the pattern and the value.
+fn commented_binding(node: SyntaxNode<'_>) -> bool {
+    if !node.text().starts_with(b"let") {
+        return false;
+    }
+    let mut previous = None;
+    for child in node.children() {
+        let kind = match child {
+            Element::Node(_) => None,
+            Element::Token(Kind::Whitespace, _) => continue,
+            Element::Token(k, _) => Some(k),
+        };
+        let comment = |k| matches!(k, Some(Kind::LineComment(_) | Kind::BlockComment(_)));
+        if previous == Some(Kind::Punct(b'=')) {
+            return comment(kind);
+        }
+        if kind == Some(Kind::Punct(b'=')) && comment(previous) {
+            return true;
+        }
+        previous = kind;
+    }
+    false
 }
 
 fn parameters(node: SyntaxNode<'_>) -> ListKind {
@@ -4144,12 +4169,14 @@ fn write_comment(
     } else if previous.is_some_and(|p| !matches!(p.text, b"(" | b"[")) {
         lines.space();
     }
-    if inline
-        && part.range.start < lines.comments.0
-        && matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
-        && lines.comments.1 + part.text.len() <= 100
+    if inline && part.range.start < lines.comments.0 && matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
     {
-        lines.bytes.spaces(lines.comments.1.saturating_sub(lines.column()));
+        if lines.column() + part.text.len() > 100 {
+            // Rustfmt starts the next alignment at the column of an overlong comment.
+            lines.comments.1 = lines.column();
+        } else if lines.comments.1 + part.text.len() <= 100 {
+            lines.bytes.spaces(lines.comments.1.saturating_sub(lines.column()));
+        }
     }
     let first_end = part.range.start + part.text.len();
     let grouped = first_end < part.range.end;

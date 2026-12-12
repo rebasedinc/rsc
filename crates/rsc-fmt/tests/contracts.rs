@@ -304,6 +304,28 @@ fn field_and_argument_comments_share_a_column() {
     }
 }
 
+/// A field comment beyond the line limit establishes the column for the following short comments.
+/// Freezing the first column for the entire run leaves later fields misaligned.
+#[test]
+fn long_field_comments_set_the_next_column() {
+    let source = include_bytes!("fixtures/chain-width/field-budget.rs");
+    let expected = include_bytes!("fixtures/chain-width/field-budget-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A comment beside a binding operator keeps the original statement. Moving the value can detach its comment.
+/// The next statement still uses normal spacing.
+#[test]
+fn binding_comments_preserve_only_their_statement() {
+    let source = include_bytes!("fixtures/chain-width/let-contract.rs");
+    let expected = include_bytes!("fixtures/chain-width/let-contract-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// Sorted imports keep their attributes and trailing comments. The selected style orders each group.
 #[test]
 fn import_sort_keeps_trailing_comments() {
