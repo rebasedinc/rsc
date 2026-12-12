@@ -220,6 +220,21 @@ impl<'s> Frame<'s> {
         }
     }
 
+    /// A record owns the field name and colon. Nested calls own their internal commas.
+    /// Leave trailing comments and the separator for the list.
+    fn skipped_element(&mut self, end: &mut usize) {
+        let mut rest = self.children.clone();
+        while let Some(child) = rest.next() {
+            *end = match child {
+                Element::Token(Kind::Punct(b',' | b';' | b'}' | b')' | b']'), _) => break,
+                Element::Token(Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_), _) => continue,
+                Element::Token(_, span) => span.end,
+                Element::Node(value) => value.range().end,
+            };
+            self.children = rest.clone();
+        }
+    }
+
     /// Consume the script header only when the parser found a complete frontmatter fence.
     fn script_header(&mut self) -> Option<Range<usize>> {
         let mut children = self.children.clone();
@@ -515,7 +530,7 @@ impl<'s> Parts<'s> {
                         node = chains::closure_block(node);
                     }
                     frame.after_path = parent == NodeKind::Pattern && node.kind() == NodeKind::Path;
-                    let range = node.range();
+                    let mut range = node.range();
                     if frame.body == Body::Match {
                         frame.after_arm_block = node.kind() == NodeKind::Block;
                     }
@@ -560,6 +575,10 @@ impl<'s> Parts<'s> {
                             let (item_body, role) = item_layout(node, self.source, &mut self.observed);
                             body = item_body;
                             role
+                        }
+                        NodeKind::Attribute if parent == NodeKind::Aggregate && skip(node, self.source) == Skip::Item => {
+                            frame.skipped_element(&mut range.end);
+                            Some(Role::OriginalExpression)
                         }
                         NodeKind::Attribute => {
                             if !frame.inspected_attributes {

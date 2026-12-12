@@ -34,7 +34,7 @@ pub(super) fn function_body(node: SyntaxNode<'_>) -> bool {
 
 pub(super) fn fragment(node: SyntaxNode<'_>) -> bool {
     match node.kind() {
-        NodeKind::Statement | NodeKind::Parameter | NodeKind::Field => direct(node),
+        NodeKind::Statement | NodeKind::Parameter | NodeKind::Field | NodeKind::Aggregate => direct(node),
         NodeKind::Expression if node.text().starts_with(b"match") => node
             .children()
             .any(|e| matches!(e, Element::Node(n) if inner(n) && attribute(n))),

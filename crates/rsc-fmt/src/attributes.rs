@@ -36,8 +36,9 @@ impl<'s> Directives<'s> {
             {
                 match skip(node, source) {
                     Skip::Scoped => self.read(node, source, owner.range().end).ok_or_else(|| node.range())?,
-                    Skip::Item => return Err(node.range()),
-                    Skip::None => {}
+                    // The aggregate visits each skipped element at its own attribute.
+                    Skip::Item if owner.kind() != NodeKind::Aggregate => return Err(node.range()),
+                    Skip::Item | Skip::None => {}
                 }
             }
         }

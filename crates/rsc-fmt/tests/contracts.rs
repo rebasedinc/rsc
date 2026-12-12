@@ -3936,3 +3936,42 @@ _ => return,
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A skip ends at the field separator. A comma in the initializer cannot end the skip.
+#[test]
+fn field_attributes_protect_their_own_initializer() {
+    let source = br##"fn f(){
+let a=Point{x:x, y:y};
+let b=Record{x:x, #[check] y:y, #[rustfmt::skip] z: get( 1,  2 ),};
+let c=Record{ #[rustfmt::skip] x:  get(  1  ), y:y, };
+let ok=1;}
+"##;
+    let expected = br##"fn f() {
+    let a = Point { x: x, y: y };
+    let b = Record {
+        x: x,
+        #[check]
+        y: y,
+        #[rustfmt::skip] z: get( 1,  2 ),
+    };
+    let c = Record {
+        #[rustfmt::skip] x:  get(  1  ),
+        y: y,
+    };
+    let ok = 1;
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A field attribute can read the joint comma and hash. Separating them changes the token stream.
+#[test]
+fn a_record_keeps_joint_field_punctuation() {
+    let source = b"fn f(){let b=Record{x:x,#[check] y:y,};let ok=1;}\n";
+    let expected = b"fn f() {\n    let b = Record{x:x,#[check] y:y,};\n    let ok = 1;\n}\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
