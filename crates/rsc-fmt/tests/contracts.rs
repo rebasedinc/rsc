@@ -4324,3 +4324,13 @@ fn only_empty_lists_disappear() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// Moving an opaque macro can keep its tokens intact. An indivisible tail string must not prevent layout of the function.
+#[test]
+fn opaque_assignments_and_long_tail_strings() {
+    let source = include_bytes!("fixtures/chain-width/opaque-assign.rs");
+    let expected = include_bytes!("fixtures/chain-width/opaque-assign-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

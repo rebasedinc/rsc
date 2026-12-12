@@ -5478,8 +5478,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     .is_some_and(|p| matches!(p.role, Role::Brace(Body::Fields | Body::EmptyStruct)) && p.text == b"{");
             let function_name = previous.as_ref().is_some_and(|p| p.text == b"fn")
                 && next.as_ref().is_some_and(|p| matches!(p.role, Role::EmptyCall(Some(_)) | Role::ListOpen(ListKind::Parameters { .. }, _)));
+            // An indivisible string can exceed the line limit. The older style keeps the original match.
+            if matches!(part.role, Role::Word) && part.text.starts_with(b"\"")
+                && next.as_ref().is_some_and(|p| matches!(p.text, b"}" | b";"))
+            {
+                if options.style_edition == crate::StyleEdition::E2021
+                    && bodies.last() == Some(&Body::MatchArm)
+                    && let Some(statement) = statements.current.as_mut()
+                {
+                    statement.retain = true;
+                }
             // A final name that still overflows after the operator breaks has no shorter layout.
-            if matches!(part.role, Role::Word)
+            } else if matches!(part.role, Role::Word)
                 && part.text.is_ascii()
                 && previous.as_ref().is_some_and(|p| matches!(p.role, Role::Binary(_)) && p.range.start == last_binary_break)
                 && headers.last().is_some_and(|&(brace, _, _)| next.as_ref().is_some_and(|p| p.range.start == brace))

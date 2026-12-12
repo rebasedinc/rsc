@@ -2703,11 +2703,14 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
         let full = usize::from(head.width) + width;
         return full > room && indent + full + suffix <= 100;
     }
-    if let Some((group, shape)) = crate::macro_args::Shape::call(value)
+    if let Some(group) = crate::macro_args::call_group(value)
         && let Some((prefix, _)) = flat_width(value, value.range().start, group.range().start, None)
     {
-        let width = prefix + shape.width;
-        return (shape.count <= 1 || shape.width <= 62) && width > room && indent + width + suffix <= 100;
+        if let Some(shape) = crate::macro_args::Shape::read(group) {
+            return (shape.count <= 1 || shape.width <= 62) && fits_below(prefix + shape.width);
+        }
+        // A single-line opaque argument can move with its macro without changing its token stream.
+        return !group.text().starts_with(b"{") && token_width(group.text()).is_some_and(|w| fits_below(prefix + w));
     }
     if value.kind() == NodeKind::Postfix
         && (value.text().contains(&b'{') || value.text().contains(&b'|'))
