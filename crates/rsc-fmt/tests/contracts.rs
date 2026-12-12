@@ -967,6 +967,17 @@ fn let_conditions_and_range_endpoints_keep_their_scope() {
     }
 }
 
+/// Visibility and lifetime prefixes need a space before a type. A qualified path is not a generic argument.
+/// Joining the opening angle bracket to a keyword also changes the width of its line.
+#[test]
+fn qualified_paths_and_field_types_keep_their_spaces() {
+    let source = include_bytes!("fixtures/type-width/qualified.rs");
+    let expected = include_bytes!("fixtures/type-width/qualified-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// A binding can move a control expression when its header fits below the equals sign.
 /// Counting the body splits the condition instead. A chain that still wraps keeps its original start.
 #[test]

@@ -969,7 +969,8 @@ impl<'s> Parts<'s> {
                             Role::ElementComma(frame.children.clone())
                         }
                         Kind::Punct(b')') if frame.body == Body::TupleFields => Role::TupleClose,
-                        Kind::Punct(b'[' | b'(') if parent == NodeKind::Type => Role::TypeOpen,
+                        Kind::Punct(b'[' | b'(' | b'&' | b'*') if parent == NodeKind::Type => Role::TypeOpen,
+                        Kind::Punct(b'<') if parent == NodeKind::Path => Role::TypeOpen,
                         Kind::Punct(b'[') if parent == NodeKind::Postfix => Role::IndexOpen(frame.node),
                         Kind::Punct(b'[') if frame.body == Body::Array => {
                             if packed_literals(frame.node) {
@@ -3222,6 +3223,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     start.fit_call(call, fit, &lines, &lists, &mut statements, &source[..limit]);
                 }
                 let kind = start.kind;
+                if matches!(kind, ListKind::Types(g) if g.close == b')')
+                    && previous
+                        .as_ref()
+                        .is_some_and(|p| p.text == b"let" || type_width::separate_prefix(p.text))
+                {
+                    lines.space();
+                }
                 let column = lines.column();
                 let vertical = start.vertical
                     || match kind {
@@ -3264,14 +3272,6 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if record
                     || matches!(kind, ListKind::Array { .. } | ListKind::Tuple { .. })
                         && previous.as_ref().is_some_and(|p| keyword_before_group(p.text))
-                {
-                    lines.space();
-                }
-                if matches!(kind, ListKind::Types(g) if g.close == b')')
-                    && previous.as_ref().is_some_and(|p| {
-                        matches!(p.role, Role::Word)
-                            && (p.text.starts_with(b"'") || matches!(p.text, b"mut" | b"const" | b"for" | b"let"))
-                    })
                 {
                     lines.space();
                 }
@@ -4241,10 +4241,7 @@ fn write_part(
             lines.space();
         }
         Role::TypeOpen => {
-            if previous.is_some_and(|p| {
-                matches!(p.role, Role::Word)
-                    && (p.text.starts_with(b"'") || matches!(p.text, b"mut" | b"const" | b"for" | b"impl"))
-            }) {
+            if type_width::separate_prefix(prior) || keyword_before_group(prior) {
                 lines.space();
             }
             lines.write(part.text);

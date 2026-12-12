@@ -281,6 +281,11 @@ pub(super) fn const_tail(block: SyntaxNode<'_>) -> Option<u8> {
     u8::try_from(width.min(101)).ok()
 }
 
+/// A restricted visibility ends in a closing parenthesis before a tuple field type.
+pub(super) fn separate_prefix(previous: &[u8]) -> bool {
+    previous.starts_with(b"'") || matches!(previous, b"mut" | b"const" | b"impl" | b"for" | b"pub" | b")")
+}
+
 /// A width above 100 has the same layout decision as 101. Each step consumes a physical token.
 pub(super) fn flat(node: SyntaxNode<'_>, start: usize) -> Option<u8> {
     flat_until(node, start, node.range().end)
@@ -350,11 +355,12 @@ pub(super) fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Opti
                     )
                 }
                 Kind::Punct(b',' | b';' | b':') => 2,
-                Kind::Punct(b'[' | b'(' | b'&' | b'*') => {
-                    1 + usize::from(matches!(previous, b"mut" | b"const" | b"for" | b">") || previous.starts_with(b"'"))
-                }
+                Kind::Punct(b'(') if previous == b"pub" && node.children().any(|c|
+                    matches!(c, Element::Node(n) if n.kind() == NodeKind::Visibility && n.range().contains(&r.start))) => 1,
+                Kind::Punct(b'[' | b'(' | b'&' | b'*') => 1 + usize::from(previous == b">" || separate_prefix(previous)),
+                Kind::Punct(b'<') => 1 + usize::from(separate_prefix(previous) && !matches!(previous, b"impl" | b"for")),
                 Kind::Punct(b'#' | b'.') => 1,
-                Kind::Punct(b'<' | b'>' | b']' | b')' | b'!') => 1,
+                Kind::Punct(b'>' | b']' | b')' | b'!') => 1,
                 _ => return None,
             };
         }
