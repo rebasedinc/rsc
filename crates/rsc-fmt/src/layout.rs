@@ -617,6 +617,7 @@ impl<'s> Parts<'s> {
                             body = Body::ArmPattern;
                             None
                         }
+                        NodeKind::Expression if commented_closure(node) => Some(Role::OriginalExpression),
                         NodeKind::Expression
                             if parent == NodeKind::Statement && follows_attribute(frame.node, range.start) =>
                         {
@@ -1382,6 +1383,22 @@ impl<'s> Parts<'s> {
         }
         Ok(None)
     }
+}
+
+/// Rustfmt keeps a closure when rewriting its header would lose a comment before the body.
+fn commented_closure(node: SyntaxNode<'_>) -> bool {
+    let mut pipes = 0;
+    for child in node.children() {
+        match child {
+            Element::Token(Kind::Punct(b'|'), _) => pipes += 1,
+            Element::Node(n) if !matches!(n.kind(), NodeKind::Parameter | NodeKind::Attribute | NodeKind::Generics) => {
+                break;
+            }
+            Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _) if pipes == 2 => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// A comment at the binding operator belongs to the statement, outside the pattern and the value.
@@ -2787,7 +2804,9 @@ fn list_open<'s>(
                     | NodeKind::Binary
             );
             nested_call |= matches!(kind, ListKind::Tuple { .. }) && binary::has_wide_record(value);
-            if value.kind() == NodeKind::Postfix && (value.text().len() > 30 || value.text().contains(&b'\n')) {
+            let operand = chains::chain_operand(value);
+            if operand.kind() == NodeKind::Postfix && (operand.text().len() > 30 || operand.text().contains(&b'\n')) {
+                let value = operand;
                 if arguments == 1
                     && kind.call()
                     && let Some((open, head)) = chains::method_closure(value)

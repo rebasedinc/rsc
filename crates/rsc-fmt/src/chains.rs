@@ -566,7 +566,9 @@ impl<'s> Shape<'s> {
         // The last method can keep its opening delimiter on this line even when its argument breaks.
         // Inspect one level only. Its full chain width includes all deeper calls.
         let (argument_chain, inner_width) = argument
-            .filter(|arg| inspect_argument && arg.kind() == NodeKind::Postfix && arg.range().len() > 30)
+            .filter(|arg| inspect_argument && arg.range().len() > 30)
+            .map(chain_operand)
+            .filter(|arg| arg.kind() == NodeKind::Postfix)
             .and_then(|arg| Self::measure(arg, false))
             .filter(|s| s.links > 1)
             .map_or((false, 0), |s| (s.wraps(0), line_width(s.width)));
@@ -1244,6 +1246,17 @@ fn method_suffix(callee: SyntaxNode<'_>) -> Option<&[u8]> {
         }
         _ => None,
     })
+}
+
+/// A borrow or unary operator stays beside the receiver when the argument breaks.
+pub(super) fn chain_operand(mut value: SyntaxNode<'_>) -> SyntaxNode<'_> {
+    while value.kind() == NodeKind::Prefix {
+        let Some(Element::Node(inner)) = value.children().last() else {
+            break;
+        };
+        value = inner;
+    }
+    value
 }
 
 pub(super) fn method_call(call: SyntaxNode<'_>) -> bool {

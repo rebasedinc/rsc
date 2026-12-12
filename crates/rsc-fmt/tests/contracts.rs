@@ -4225,3 +4225,13 @@ use std::{env, path::PathBuf, process::Command};
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// An outer call must measure a borrowed chain before it wraps. Rewriting a commented closure can move its safety comment.
+#[test]
+fn borrowed_chains_and_commented_closures() {
+    let source = include_bytes!("fixtures/chain-width/borrowed-chains.rs");
+    let expected = include_bytes!("fixtures/chain-width/borrowed-chains-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
