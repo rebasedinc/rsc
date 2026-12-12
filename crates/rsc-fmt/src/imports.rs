@@ -18,8 +18,14 @@ struct Path<'s> {
     absolute: bool,
     commented: bool,
     names: Names<'s>,
-    group: Option<Vec<Path<'s>>>,
-    alias: Option<&'s str>,
+    tail: Tail<'s>,
+    notes: Option<Box<Comments<'s>>>,
+}
+
+/// A use path ends in a binding or a group. Only a binding can have an alias.
+enum Tail<'s> {
+    Binding(Option<&'s str>),
+    Group(Vec<Path<'s>>),
 }
 
 /// Standalone comments between names lead the next name. A final run follows the last name.
@@ -49,10 +55,7 @@ impl<'s> Comments<'s> {
                         .checked_sub(usize::from(!newline || last))
                         .ok_or_else(|| node.range())?;
                     let path = group.get_mut(index).ok_or_else(|| node.range())?;
-                    let Names::Single(_, notes) = &mut path.names else {
-                        return Err(node.range());
-                    };
-                    let notes = notes.get_or_insert_with(Box::default);
+                    let notes = path.notes.get_or_insert_with(Box::default);
                     if newline {
                         let start = *run.get_or_insert(r.start);
                         let rows = &node.text()[start - base..r.end - base];
@@ -91,7 +94,7 @@ impl<'s> Comments<'s> {
 
 /// A group often contains single names. A path such as `std::fmt` needs no segment buffer either.
 enum Names<'s> {
-    Single(&'s str, Option<Box<Comments<'s>>>),
+    Single(&'s str),
     Pair([&'s str; 2]),
     Path(Vec<&'s str>),
 }
@@ -99,12 +102,9 @@ enum Names<'s> {
 impl<'s> Names<'s> {
     fn push(&mut self, name: &'s str) {
         match self {
-            Self::Path(names) if names.is_empty() => *self = Self::Single(name, None),
+            Self::Path(names) if names.is_empty() => *self = Self::Single(name),
             Self::Path(names) => names.push(name),
-            Self::Single(first, notes) => {
-                debug_assert!(notes.is_none());
-                *self = Self::Pair([*first, name]);
-            }
+            Self::Single(first) => *self = Self::Pair([*first, name]),
             Self::Pair([first, second]) => {
                 let mut names = Vec::new();
                 names.extend([*first, *second, name]);
@@ -119,7 +119,7 @@ impl<'s> core::ops::Deref for Names<'s> {
 
     fn deref(&self) -> &Self::Target {
         match self {
-            Self::Single(name, _) => core::slice::from_ref(name),
+            Self::Single(name) => core::slice::from_ref(name),
             Self::Pair(pair) => pair,
             Self::Path(names) => names,
         }
@@ -240,8 +240,8 @@ impl<'s> Path<'s> {
             absolute,
             commented: comments.is_some(),
             names: Names::Path(Vec::new()),
-            group: None,
-            alias: None,
+            tail: Tail::Binding(None),
+            notes: None,
         };
         loop {
             let first = tokens.next().transpose()?.ok_or_else(|| range.clone())?;
@@ -275,10 +275,9 @@ impl<'s> Path<'s> {
                             path.names.push(name);
                         }
                     }
-                    path.alias = one.alias;
-                    path.group = one.group;
+                    path.tail = one.tail;
                 } else {
-                    path.group = Some(list);
+                    path.tail = Tail::Group(list);
                 }
                 break;
             }
@@ -288,7 +287,7 @@ impl<'s> Path<'s> {
             path.names.push(first);
             if !separator(tokens, range)? {
                 if tokens.next_if_eq(&Ok("as")).is_some() {
-                    path.alias = Some(tokens.next().transpose()?.ok_or_else(|| range.clone())?);
+                    path.tail = Tail::Binding(Some(tokens.next().transpose()?.ok_or_else(|| range.clone())?));
                 }
                 break;
             }
@@ -324,13 +323,13 @@ impl<'s> Path<'s> {
         let by_length = self.names.len().cmp(&other.names.len());
         if by_length != Ordering::Equal {
             return match by_length {
-                Ordering::Less if self.group.is_some() => Ordering::Greater,
-                Ordering::Greater if other.group.is_some() => Ordering::Less,
+                Ordering::Less if matches!(self.tail, Tail::Group(_)) => Ordering::Greater,
+                Ordering::Greater if matches!(other.tail, Tail::Group(_)) => Ordering::Less,
                 order => order,
             };
         }
-        match (&self.group, &other.group) {
-            (Some(a), Some(b)) => {
+        match (&self.tail, &other.tail) {
+            (Tail::Group(a), Tail::Group(b)) => {
                 for (x, y) in a.iter().zip(b) {
                     let ord = x.order(y, style);
                     if ord != Ordering::Equal {
@@ -339,9 +338,9 @@ impl<'s> Path<'s> {
                 }
                 a.len().cmp(&b.len())
             }
-            (Some(_), None) => Ordering::Greater,
-            (None, Some(_)) => Ordering::Less,
-            (None, None) => Ordering::Equal,
+            (Tail::Group(_), _) => Ordering::Greater,
+            (_, Tail::Group(_)) => Ordering::Less,
+            _ => Ordering::Equal,
         }
     }
 
@@ -355,14 +354,14 @@ impl<'s> Path<'s> {
             }
             out.extend_from_slice(name.as_bytes());
         }
-        if let Some(group) = &self.group {
+        if let Tail::Group(group) = &self.tail {
             if !self.names.is_empty() {
                 out.extend_from_slice(b"::");
             }
             out.push(b'{');
             let line_start = out.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
             let column = out.len() - line_start;
-            let nested = group.iter().any(|p| p.group.is_some());
+            let nested = group.iter().any(|p| matches!(p.tail, Tail::Group(_)));
             let commented = self.commented;
             let separators = group.len().saturating_sub(1) * 2;
             // Both launch profiles use at most 98 columns for the flat declaration, including its final two delimiters.
@@ -380,15 +379,13 @@ impl<'s> Path<'s> {
                 let mut wrapped = false;
                 let mut used = indent;
                 for (i, path) in group.iter().enumerate() {
-                    let notes = match &path.names {
-                        Names::Single(_, notes) => notes.as_deref(),
-                        _ => None,
-                    };
+                    let notes = path.notes.as_deref();
                     if let Some(notes) = notes {
                         Comments::write(notes.before, out, indent);
                     }
-                    let packable =
-                        !commented && (!nested || path.group.is_none() && path.names.len() == 1 && !path.absolute);
+                    let packable = !commented
+                        && (!nested
+                            || matches!(path.tail, Tail::Binding(_)) && path.names.len() == 1 && !path.absolute);
                     // The final comma enters the budget once the names span more than one row.
                     let width = path.path_width() + usize::from(wrapped || i + 1 < group.len());
                     if previous_packable && packable && used + 1 + width < 100 {
@@ -416,8 +413,7 @@ impl<'s> Path<'s> {
                 out.spaces(depth * 4);
             }
             out.push(b'}');
-        }
-        if let Some(alias) = self.alias {
+        } else if let Tail::Binding(Some(alias)) = self.tail {
             out.extend_from_slice(b" as ");
             out.extend_from_slice(alias.as_bytes());
         }
@@ -426,7 +422,11 @@ impl<'s> Path<'s> {
     fn path_width(&self) -> usize {
         self.names.iter().map(|n| n.len()).sum::<usize>()
             + self.names.len().saturating_sub(1) * 2
-            + self.alias.map_or(0, |a| a.len() + 4)
+            + if let Tail::Binding(Some(alias)) = self.tail {
+                alias.len() + 4
+            } else {
+                0
+            }
             + usize::from(self.absolute) * 2
     }
 }
