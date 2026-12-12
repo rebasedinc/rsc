@@ -1509,6 +1509,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
 
 struct Lines<'s> {
     bytes: Output<'s>,
+    style: crate::StyleEdition,
     // Source end and output column of the current group of trailing comments.
     comments: (usize, usize),
     start: usize,
@@ -1516,9 +1517,10 @@ struct Lines<'s> {
 }
 
 impl<'s> Lines<'s> {
-    fn new(source: &'s [u8]) -> Self {
+    fn new(source: &'s [u8], style: crate::StyleEdition) -> Self {
         Self {
             bytes: Output::new(source),
+            style,
             comments: (0, 0),
             start: 0,
             depth: 0,
@@ -1559,7 +1561,7 @@ impl<'s> Lines<'s> {
         {
             return Err(node.range());
         }
-        if !crate::attributes::write_meta(node, self.column(), |text| self.write(text)) {
+        if !crate::attributes::write_meta(node, self.column(), self.style, |text| self.write(text)) {
             self.write(text);
         }
         Ok(())
@@ -2752,7 +2754,7 @@ fn inline_room(lines: &Lines<'_>, lists: &[List], block: bool) -> usize {
 }
 
 fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> LayoutResult<Cow<'s, [u8]>> {
-    let mut lines = Lines::new(source);
+    let mut lines = Lines::new(source, options.style_edition);
     let mut bodies = Bodies::new();
     let mut lists: Vec<List> = Vec::new();
     let mut list_scratch = Vec::new();

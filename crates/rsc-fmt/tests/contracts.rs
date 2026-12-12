@@ -1680,3 +1680,19 @@ utf16_range_to_replace:range_to_replace
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// Style 2021 keeps an attribute when its literal cannot fit. Style 2024 lets an ordinary string exceed the margin.
+#[test]
+fn attribute_literal_respects_the_style_margin() {
+    let source =
+        br##"#[error("The package could not be loaded because its manifest does not specify a valid target directory")]
+struct InvalidTarget;
+"##;
+    let wrapped = br##"#[error(
+    "The package could not be loaded because its manifest does not specify a valid target directory"
+)]
+struct InvalidTarget;
+"##;
+    check(source, source, Edition::E2021, StyleEdition::E2021);
+    check(source, wrapped, Edition::E2021, StyleEdition::E2024);
+}

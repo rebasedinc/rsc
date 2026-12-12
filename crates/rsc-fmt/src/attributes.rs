@@ -105,7 +105,12 @@ fn spelling<'s>(element: Element<'s>, source: &'s [u8]) -> &'s [u8] {
 }
 
 /// Format paths, literal values, and parenthesized metadata. Other attribute inputs keep their original bytes.
-pub(super) fn write_meta(node: SyntaxNode<'_>, column: usize, mut write: impl FnMut(&[u8])) -> bool {
+pub(super) fn write_meta(
+    node: SyntaxNode<'_>,
+    column: usize,
+    style: crate::StyleEdition,
+    mut write: impl FnMut(&[u8]),
+) -> bool {
     let raw = node.text();
     let prefix = if raw.starts_with(b"#[") {
         2
@@ -123,10 +128,21 @@ pub(super) fn write_meta(node: SyntaxNode<'_>, column: usize, mut write: impl Fn
     });
     let derive = path == Some(b"derive");
     let mut width = prefix;
-    if metadata(node, prefix, derive, |text, space, _| {
-        width += text.len() + usize::from(space)
+    let mut assigned = false;
+    let mut overlong = false;
+    if metadata(node, prefix, derive, |text, space, depth| {
+        width += text.len() + usize::from(space);
+        // A separate literal needs one indentation level and room for a comma.
+        // Style 2024 lets ordinary strings exceed that width. Named values keep their own layout.
+        overlong |= depth != 0
+            && !assigned
+            && column + 4 + text.len() >= 100
+            && (style == crate::StyleEdition::E2021 || !text.starts_with(b"\""))
+            && text.contains(&b'"');
+        assigned = text == b"=";
     })
     .is_none()
+        || overlong
     {
         return false;
     }
