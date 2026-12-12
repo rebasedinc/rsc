@@ -249,6 +249,12 @@ struct Stack<T, const N: usize> {
     depth: usize,
 }
 
+impl<T, const N: usize> Default for Stack<T, N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<T, const N: usize> Stack<T, N> {
     fn new() -> Self {
         Self {
@@ -263,7 +269,22 @@ impl<T, const N: usize> Stack<T, N> {
     }
 
     fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
-        self.inline[..self.depth.min(N)].iter().flatten().chain(&self.extra)
+        self.range(0..self.depth)
+    }
+
+    fn range(&self, range: Range<usize>) -> impl DoubleEndedIterator<Item = &T> {
+        self.inline[range.start.min(N)..range.end.min(N)]
+            .iter()
+            .flatten()
+            .chain(&self.extra[range.start.saturating_sub(N)..range.end.saturating_sub(N)])
+    }
+
+    fn truncate(&mut self, depth: usize) {
+        if depth < self.depth {
+            self.inline[depth.min(N)..self.depth.min(N)].fill_with(|| None);
+            self.extra.truncate(depth.saturating_sub(N));
+            self.depth = depth;
+        }
     }
 
     fn last(&self) -> Option<&T> {
@@ -304,6 +325,7 @@ impl<T, const N: usize> Stack<T, N> {
 
 type Bodies = Stack<Body, 8>;
 type Lists = Stack<List, 4>;
+type Commas = Stack<usize, 8>;
 type Headers = Stack<(usize, usize, usize), 2>;
 
 struct Parts<'s> {
@@ -1969,7 +1991,7 @@ struct Statement<'s> {
 #[derive(Default)]
 struct Statements<'s> {
     current: Option<Statement<'s>>,
-    enclosing: Vec<Statement<'s>>,
+    enclosing: Stack<Statement<'s>, 2>,
     method: Option<(usize, usize)>,
 }
 
@@ -2821,7 +2843,7 @@ impl List {
         lines: &mut Lines<'_>,
         next: Option<&Part<'_>>,
         parents: &Lists,
-        offsets: &[usize],
+        offsets: &Commas,
         receiver_comma: bool,
         scratch: &mut Vec<u8>,
     ) {
@@ -2879,12 +2901,14 @@ impl List {
             .is_some_and(|at| at >= lines.start && at - start <= 60 && at - lines.start + 2 <= 100);
         let columns = end - lines.start + 1 + suffix + usize::from(jump && suffix != 0 && !chain);
         let size = end - start;
-        let (outer_commas, commas) = offsets.split_at(self.first_comma);
         let outer_can_wrap = parent.is_some_and(|outer| {
             let ListLayout::Horizontal { start, .. } = outer.layout else {
                 return false;
             };
-            let argument = outer_commas[outer.first_comma..].last().map_or(start, |at| at + 2);
+            let argument = offsets
+                .range(outer.first_comma..self.first_comma)
+                .next_back()
+                .map_or(start, |at| at + 2);
             matches!(self.kind, ListKind::Tuple { .. })
                 || self.kind.call()
                     && matches!(outer.kind, ListKind::Arguments { .. })
@@ -2901,7 +2925,7 @@ impl List {
                 size.saturating_sub(1) > if self.kind == ListKind::Variant { 35 } else { 18 }
             } else {
                 (self.kind.call() || matches!(self.kind, ListKind::Array { .. } | ListKind::Tuple { .. }))
-                    && !commas.is_empty()
+                    && offsets.depth > self.first_comma
                     && size > usize::from(self.argument_width)
             };
         let vertical = start >= lines.start && end > start && full;
@@ -2909,7 +2933,10 @@ impl List {
             let fields = lines.bytes.take_suffix(start, scratch);
             lines.line();
             lines.depth += 1;
-            let ends = commas.iter().map(|n| n - start).chain(core::iter::once(fields.len()));
+            let ends = offsets
+                .range(self.first_comma..offsets.depth)
+                .map(|n| n - start)
+                .chain(core::iter::once(fields.len()));
             let packed = self.kind.packed()
                 || record && self.omit_comma && fields.ends_with(b"..") && fields.len() <= 23 && columns < 100;
             let mut from = 0;
@@ -2968,7 +2995,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut lists = Lists::new();
     let mut list_scratch = Vec::new();
     let mut imports = Vec::new();
-    let mut commas = Vec::new();
+    let mut commas = Commas::new();
     let mut chains = Stack::<BrokenChain, 2>::new();
     let mut continuations = Stack::<(Range<usize>, bool), 2>::new();
     let mut last_binary_break = 0;
@@ -3919,7 +3946,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     omit_comma: start.omit_comma,
                     split_return,
                     split_closure,
-                    first_comma: commas.len(),
+                    first_comma: commas.depth,
                     layout: if vertical {
                         ListLayout::Vertical {
                             comment_column: None,
@@ -4659,7 +4686,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             && !matches!(part.role, Role::OriginalExpression)
             && lists.is_empty()
             && lines.bytes.len() - lines.start > if result_line == Some(lines.start) { 102 } else { 100 }
-            && !statements.current.iter().chain(&statements.enclosing).any(|s| s.retain)
+            && !statements.current.iter().chain(statements.enclosing.iter()).any(|s| s.retain)
             && !empty_impl_where.is_some_and(|(end, used)| used <= 100 && part.range.start <= end)
         {
             let final_bound = matches!(part.role, Role::ReturnBound)

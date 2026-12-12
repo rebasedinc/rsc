@@ -20,6 +20,8 @@ assert_eq!(&*bytes, b"fn answer() -> i32 {\n    42\n}\n");
 
 An unchanged result borrows the source bytes. The first four syntax frames use stack storage.
 Stack storage also holds eight nested bodies and two entries each for control headers, binary operations and continuation lines.
+It holds two enclosing statements and eight comma positions across open lists.
+When an inner list closes, the outer list keeps its comma positions.
 Each stack allocates a separate buffer only when the input exceeds its capacity.
 The formatter uses the source storage while the emitted bytes match. Import sorting and list wrapping can require temporary storage.
 An import group stores each single name directly. Only paths with several segments need a separate name buffer.
