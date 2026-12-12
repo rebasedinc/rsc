@@ -44,6 +44,30 @@ pub(super) struct Shape {
     pub(super) wraps_arguments: bool,
 }
 
+/// A format macro with one continued string can move the delimiters without changing the literal.
+pub(super) fn continued_string(group: SyntaxNode<'_>) -> Option<(&[u8], usize)> {
+    let text = group.text();
+    if !text.contains(&b'\\') {
+        return None;
+    }
+    let mut children = group
+        .children()
+        .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
+    let (
+        Some(Element::Token(Kind::Punct(b'('), _)),
+        Some(Element::Token(Kind::Literal(_), r)),
+        Some(Element::Token(Kind::Punct(b')'), _)),
+        None,
+    ) = (children.next(), children.next(), children.next(), children.next())
+    else {
+        return None;
+    };
+    let start = group.range().start;
+    let literal = &text[r.start - start..r.end - start];
+    let first = literal.iter().position(|&b| b == b'\n')?;
+    (literal[..first].is_ascii() && literal[..first].trim_ascii_end().ends_with(b"\\")).then_some((literal, first))
+}
+
 impl Shape {
     pub(super) fn call(owner: SyntaxNode<'_>) -> Option<(SyntaxNode<'_>, Self)> {
         if owner.kind() != NodeKind::Expression {

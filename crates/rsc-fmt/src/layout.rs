@@ -1740,6 +1740,9 @@ pub(super) fn wide_fields(node: SyntaxNode<'_>, start: usize) -> bool {
 
 pub(super) fn block_argument(mut value: SyntaxNode<'_>) -> bool {
     if value.kind() == NodeKind::Prefix {
+        if record_open(value).is_some() {
+            return true;
+        }
         let Some(Element::Node(operand)) = value.children().last() else {
             return false;
         };
@@ -1845,6 +1848,7 @@ fn packed_literals(array: SyntaxNode<'_>) -> bool {
 #[derive(Clone, Copy)]
 enum CallFit {
     Default,
+    ClosureList(u8),
     Receiver(u8),
     Method(chains::LastMethod),
     Closure(u8, chains::ClosureHead),
@@ -1973,19 +1977,30 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
     };
     // Check long, simple calls before writing the first argument. Short lists can defer to the closing delimiter.
     let list_bytes = node.range().end - start;
+    let closure_list = if arguments > 1 && closure.is_some() {
+        chains::closure_arguments(node, start)
+    } else {
+        None
+    };
     let vertical = line_comment
         || matches!(kind, ListKind::Tuple { packed: false, .. }) && chains::multiline_tuple(node)
-        || arguments > 1 && closure.is_some() && chains::wide_closure_arguments(node, start)
+        || closure_list.as_ref().is_some_and(|args| args.required > 60)
         || nested_chain && !short_callee
         || arguments > 1
             && !short_elements
             && (nested_call
                 || if nested_list {
-                    list_bytes > 20 && (chains::wide_arguments(node, start) || chains::long_argument_list(node))
+                    chains::contains_block_closure(node, start)
+                        || list_bytes > 20
+                            && closure_list.as_ref().is_none_or(|list| list.first.is_none())
+                            && (chains::wide_arguments(node, start) || chains::long_argument_list(node))
                 } else {
                     kind.call() && list_bytes > 60 && chains::long_argument_list(node)
                 });
     if kind.call() && arguments != 0 {
+        if let Some(args) = closure_list.filter(|list| list.first.is_some()) {
+            fit = CallFit::ClosureList(args.required);
+        }
         Role::CallOpen(kind, vertical, node, fit)
     } else {
         Role::ListOpen(kind, vertical)
@@ -2021,6 +2036,17 @@ impl ListStart {
             nested_call,
         } = &mut self.kind
         else {
+            if !self.vertical
+                && let CallFit::ClosureList(width) = fit
+            {
+                let used = lines.column() + 2 + reserve(&source[end..]);
+                self.vertical = used + usize::from(width) > 100
+                    || lists
+                        .last()
+                        .and_then(|outer| outer.nested_room(lines.bytes.len() + 1, lines.start))
+                        .is_some_and(|room| usize::from(width) >= room);
+                return;
+            }
             // A nested method shares its last line with the closing punctuation of its callers.
             if method && !self.vertical && matches!(self.kind, ListKind::Arguments { packed: false }) {
                 let suffix = source[end..].trim_ascii_start();
@@ -2586,7 +2612,22 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
                 lines.space();
                 if scope.is_none()
-                    && let Some(body) = chains::multiline_closure_body(node)
+                    && let Some(body) = chains::multiline_closure_body(node).or_else(|| {
+                        let list = lists.last()?;
+                        let suffix = source[node.range().end..].trim_ascii_start();
+                        if let ListLayout::Horizontal { start, .. } = list.layout
+                            && start >= lines.start
+                            && matches!(list.kind, ListKind::Arguments { .. })
+                            && suffix
+                                .strip_prefix(b",")
+                                .unwrap_or(suffix)
+                                .trim_ascii_start()
+                                .starts_with(b")")
+                        {
+                            return chains::overflowing_body(node, lines.bytes.len() - start);
+                        }
+                        None
+                    })
                     && next.as_ref().is_some_and(|p| p.range.start == body.range().start)
                 {
                     lines.write(b"{");
@@ -2811,7 +2852,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                 ))
                     });
                 let suffix = source[span.end..].trim_ascii_start();
-                let reserve = usize::from(suffix.starts_with(b";"));
+                // A grouped receiver reserves its closing parenthesis and the punctuation after the chain.
+                let reserve = if suffix.starts_with(b")")
+                    && let Some(chain) = chains
+                        .last()
+                        .filter(|c| c.span.start < span.start && span.end < c.first_dot)
+                {
+                    1 + usize::from(matches!(
+                        source[chain.span.end..].trim_ascii_start().first(),
+                        Some(b';' | b',')
+                    ))
+                } else {
+                    usize::from(suffix.starts_with(b";"))
+                };
                 let available = 100usize.saturating_sub(lines.bytes.len() - lines.start + reserve);
                 if active
                     || !outer_list
@@ -3087,6 +3140,26 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if matches!(layout, macro_args::Layout::Verbatim) {
                     lines.write(part.text);
                     kept_macro = true;
+                } else if matches!(layout, macro_args::Layout::Format(0))
+                    && lists.last().is_some_and(|list| list.kind == ListKind::Record)
+                    && statements.method.is_some()
+                    && let Some((literal, first)) = macro_args::continued_string(node)
+                {
+                    let legacy = options.style_edition == crate::StyleEdition::E2021;
+                    if (lines.depth + 1) * 4 + first + usize::from(legacy) > 100 {
+                        lines.write(part.text);
+                        kept_macro = true;
+                        if !legacy && let Some(statement) = statements.current.as_mut() {
+                            statement.retain = true;
+                        }
+                    } else {
+                        lines.write(b"(");
+                        lines.line();
+                        lines.bytes.spaces((lines.depth + 1) * 4);
+                        lines.raw(literal);
+                        lines.line();
+                        lines.write(b")");
+                    }
                 } else if part.text.starts_with(b"{") {
                     if !lines.braced_macro(node)
                         && !item

@@ -852,3 +852,178 @@ fn signatures_keep_tuple_fields_and_impl_indentation() {
     }
     formatter_check::input(source);
 }
+
+/// A multiline record contributes its header to the call and chain widths.
+/// Stopping at the parenthesis leaves borrowed and nested records on an overlong line.
+#[test]
+fn calls_fit_record_headers() {
+    let source = include_bytes!("fixtures/chain-width/record-arguments.rs");
+    let expected = include_bytes!("fixtures/chain-width/record-arguments-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A method aligns with a receiver that breaks inside parentheses.
+/// The comparison must leave room for the closing parenthesis and the final semicolon.
+#[test]
+fn grouped_method_receivers() {
+    let source = br#"fn choose(){
+let selected_compression_codec=(self.compression_algorithm!=CompressionAlgorithm::default()).then_some(self.compression_algorithm);
+let configured_max_topic_size_limit=(self.create_topic.max_topic_size!=self.default_topic_size).then_some(self.create_topic.max_topic_size);
+let message_expiry=(match &self.topic_new_message_expiry{Some(value)=>value.join(" "),None=>IggyExpiry::ServerDefault.to_string(),}).to_string();
+}"#;
+    let expected = br#"fn choose() {
+    let selected_compression_codec = (self.compression_algorithm
+        != CompressionAlgorithm::default())
+    .then_some(self.compression_algorithm);
+    let configured_max_topic_size_limit = (self.create_topic.max_topic_size
+        != self.default_topic_size)
+        .then_some(self.create_topic.max_topic_size);
+    let message_expiry = (match &self.topic_new_message_expiry {
+        Some(value) => value.join(" "),
+        None => IggyExpiry::ServerDefault.to_string(),
+    })
+    .to_string();
+}
+"#;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// Each style checks the indentation of a continued string in a record field.
+/// Moving the macro can exceed the line limit. Reindenting the string would change its spelling.
+#[test]
+fn record_macro_keeps_continued_string() {
+    let source = br#"fn resolve() {
+    below.or(above).ok_or_else(|| TestBinaryError::InvalidState {
+        message: format!(
+            "The requested range {floor} to {ceiling} exceeds the number of available test ports \
+             in this pool"
+        ),
+    })
+}
+"#;
+    let legacy = br#"fn resolve() {
+    below
+        .or(above)
+        .ok_or_else(|| TestBinaryError::InvalidState {
+            message: format!(
+            "The requested range {floor} to {ceiling} exceeds the number of available test ports \
+             in this pool"
+        ),
+        })
+}
+"#;
+    check(source, legacy, Edition::E2021, StyleEdition::E2021);
+    check(source, source, Edition::E2021, StyleEdition::E2024);
+}
+
+/// A final block closure shares the argument width with all preceding arguments.
+/// Ignoring the caller's remaining columns leaves nested calls on an overlong line.
+#[test]
+fn final_closure_shares_argument_width() {
+    let source = b"fn setup(){
+pending.push(EntityRecord::ComponentRemoved(context.entity,|mut entity|{entity.remove::<Target>();}));
+window.with_element_state::<Entity<RetainAllImageCacheForWindow>,_>(global_id,|cache,_window|{use_cache(cache);});
+pending.push(registry.register_component_removal(context.entity,|entity|{remove(entity);}));
+}";
+    let expected = b"fn setup() {
+    pending.push(EntityRecord::ComponentRemoved(
+        context.entity,
+        |mut entity| {
+            entity.remove::<Target>();
+        },
+    ));
+    window.with_element_state::<Entity<RetainAllImageCacheForWindow>, _>(
+        global_id,
+        |cache, _window| {
+            use_cache(cache);
+        },
+    );
+    pending.push(
+        registry.register_component_removal(context.entity, |entity| {
+            remove(entity);
+        }),
+    );
+}
+";
+    let plain =
+        br#"fn f(){group.bench_function(BenchmarkId::new("entity_set_lookup_hit",size),|bencher|{bencher.iter();});}"#;
+    let plain_expected = br#"fn f() {
+    group.bench_function(BenchmarkId::new("entity_set_lookup_hit", size), |bencher| {
+        bencher.iter();
+    });
+}
+"#;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+        check(plain, plain_expected, Edition::E2021, style);
+    }
+}
+
+/// The same closure call must give the same bytes with or without braces.
+/// Measuring the original braces can leave the surrounding list on one line until the second pass.
+#[test]
+fn closure_call_forms_share_a_layout() {
+    let braced = b"fn size_item(){
+let available_item_space=size(available_width.map_or(AvailableSpace::MaxContent,|width|{AvailableSpace::Definite(width)}),AvailableSpace::MinContent);
+}";
+    let bare = b"fn size_item(){
+let available_item_space=size(available_width.map_or(AvailableSpace::MaxContent,|width|AvailableSpace::Definite(width)),AvailableSpace::MinContent);
+}";
+    let expected = b"fn size_item() {
+    let available_item_space = size(
+        available_width.map_or(AvailableSpace::MaxContent, |width| {
+            AvailableSpace::Definite(width)
+        }),
+        AvailableSpace::MinContent,
+    );
+}
+";
+    for style in STYLES {
+        check(braced, expected, Edition::E2021, style);
+        check(bare, expected, Edition::E2021, style);
+    }
+}
+
+/// A second closure must fit in full with the first.
+/// Extending the list through its last opening brace splits the chain before the method.
+#[test]
+fn two_closures_share_the_list_limit() {
+    let source =
+        b"fn f(){self.id().map_or_else(|| ElementId::from(animation_name),|id| {(id,animation_name).into()},);}";
+    let expected = b"fn f() {
+    self.id().map_or_else(
+        || ElementId::from(animation_name),
+        |id| (id, animation_name).into(),
+    );
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// Moving a method can save a line only when its closure can drop the braces.
+/// A statement semicolon prevents that change and moves the whole call below its binding.
+#[test]
+fn method_break_depends_on_closure_tail() {
+    let source = b"fn f(){let segment_size=segment_size.map_or(very_long_module::DEFAULT_SEGMENT_SIZE,|segment_size|{segment_size.as_bytes_u64()});
+let segment_size=segment_size.map_or(very_long_module::DEFAULT_SEGMENT_SIZE,|segment_size|{segment_size.as_bytes_u64();});}";
+    let expected = b"fn f() {
+    let segment_size = segment_size
+        .map_or(very_long_module::DEFAULT_SEGMENT_SIZE, |segment_size| {
+            segment_size.as_bytes_u64()
+        });
+    let segment_size =
+        segment_size.map_or(very_long_module::DEFAULT_SEGMENT_SIZE, |segment_size| {
+            segment_size.as_bytes_u64();
+        });
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

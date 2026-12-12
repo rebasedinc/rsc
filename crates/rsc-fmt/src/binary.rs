@@ -20,6 +20,10 @@ pub(super) fn operator(node: SyntaxNode<'_>) -> Option<&[u8]> {
     operands(node).map(|(_, op, _)| op.text())
 }
 
+pub(super) fn right_operand(node: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
+    operands(node).map(|(_, _, right)| right)
+}
+
 pub(super) fn assignment(op: &[u8]) -> bool {
     matches!(
         op,

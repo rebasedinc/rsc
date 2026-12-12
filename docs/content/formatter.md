@@ -65,6 +65,9 @@ When a method call cannot fit a literal, the formatter can retain the enclosing 
 | Check a nested method at the caller's indentation | [`chains::LastMethod::fits_argument`](../../crates/rsc-fmt/src/chains.rs) |
 | Decide whether a method break saves a line | [`chains::Shape::split_at`](../../crates/rsc-fmt/src/chains.rs) |
 | Decide whether to move the entire argument or break an inner call | [`chains::move_argument`](../../crates/rsc-fmt/src/chains.rs) |
+| Find the first line of a nested record argument | [`chains::record_header`](../../crates/rsc-fmt/src/chains.rs) |
+| Measure the arguments before a final closure and the closure header | [`chains::closure_arguments`](../../crates/rsc-fmt/src/chains.rs) |
+| Align the next method after a grouped receiver breaks | [`chains::Shape::block_root`](../../crates/rsc-fmt/src/chains.rs) |
 | Compare the initializer beside the binding and below it | [`chains::move_value`](../../crates/rsc-fmt/src/chains.rs) |
 | Check a method and its try operators before removing match arm braces | [`chains::arm_tail_width`](../../crates/rsc-fmt/src/chains.rs) |
 | Identify lists that already require separate lines | [`layout::list_open`](../../crates/rsc-fmt/src/layout.rs) |
@@ -91,6 +94,15 @@ The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-met
 The [macro examples](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-arguments.rs) include a repeated array element, a pattern and an interpolation.
 When the formatter copies a macro group, the chain and the list both count its original spelling.
 The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-arguments-default.rs) keeps the macro tokens intact.
+
+The [record examples](../../crates/rsc-fmt/tests/fixtures/chain-width/record-arguments.rs) show where to stop measuring a multiline argument.
+The opening brace ends the first line. Each enclosing call still needs its closing parenthesis.
+The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/record-arguments-default.rs) shows when to move the initializer, the method or the argument.
+
+For a final closure, `ClosureList::first` gives the printed width through the opening brace when the block must stay.
+`ClosureList::required` includes the space that the parameter list needs during layout.
+The enclosing chain uses the printed width. The argument list checks the required width at its opening column.
+Test a closure with a single call in both forms. Both `|x| f(x)` and `|x| { f(x) }` must reach the same result in one pass.
 
 ## Qualification
 
