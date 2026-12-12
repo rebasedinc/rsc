@@ -72,6 +72,17 @@ pub enum RuleLimit {
     Findings,
 }
 
+impl<'a> Rule<'a> {
+    fn limit(&self, limit: RuleLimit, range: Range<usize>) -> CheckError<'a> {
+        CheckError::RuleLimit {
+            limit,
+            rule: self.name,
+            origin: self.origin.clone(),
+            range,
+        }
+    }
+}
+
 struct Expectation {
     rule: usize,
     scope: Range<usize>,
@@ -106,22 +117,13 @@ impl Event {
         }
     }
 
-    fn limit<'a>(&self, rule: &Rule<'a>) -> CheckError<'a> {
-        CheckError::RuleLimit {
-            limit: RuleLimit::Findings,
-            rule: rule.name,
-            origin: rule.origin.clone(),
-            range: self.range.clone(),
-        }
-    }
-
     pub(super) fn first_excess<'a>(events: &[Self], limit: usize, registry: &Rules<'a>) -> CheckError<'a> {
         let (event, index) = events
             .iter()
             .filter_map(|event| event.output().map(|(index, _)| (event, index)))
             .nth(limit)
             .expect("each completed finding has an event");
-        event.limit(&registry.rules[index])
+        registry.rules[index].limit(RuleLimit::Findings, event.range.clone())
     }
 
     fn relocated(&self, prior: &Range<usize>, start: usize) -> Self {
@@ -213,7 +215,7 @@ impl<'p, 'a> Scopes<'p, 'a> {
             self.remaining_findings = self
                 .remaining_findings
                 .checked_sub(1)
-                .ok_or_else(|| event.limit(rule))?;
+                .ok_or_else(|| rule.limit(RuleLimit::Findings, event.range.clone()))?;
             self.findings.push(Finding {
                 rule: rule.name,
                 level: rule.level,
@@ -536,12 +538,10 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
                 hit
             } else if let Some(pattern) = fresh.next() {
                 let rule = &self.scopes.registry.rules[pattern.rule];
-                self.remaining = self.remaining.checked_sub(1).ok_or_else(|| CheckError::RuleLimit {
-                    limit: RuleLimit::Work,
-                    rule: rule.name,
-                    origin: rule.origin.clone(),
-                    range: attr.range(),
-                })?;
+                self.remaining = self
+                    .remaining
+                    .checked_sub(1)
+                    .ok_or_else(|| rule.limit(RuleLimit::Work, attr.range()))?;
                 self.work.predicates += usize::from(matches!(rule.origin, Origin::Workspace { .. }));
                 if pattern.predicate != Predicate::Any
                     && !pattern

@@ -106,13 +106,7 @@ impl Inputs {
             let group = &rules.patterns[index];
             // Charge in declaration order, even when the compiled selection is empty.
             if let Some(excess) = group.all.get(*remaining) {
-                let rule = &rules.rules[excess.rule];
-                return Err(CheckError::RuleLimit {
-                    limit: RuleLimit::Work,
-                    rule: rule.name,
-                    origin: rule.origin.clone(),
-                    range: attr.range(),
-                });
+                return Err(rules.rules[excess.rule].limit(RuleLimit::Work, attr.range()));
             }
             *remaining -= group.all.len();
             work.predicates += group.workspace;
