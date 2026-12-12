@@ -365,7 +365,7 @@ impl<'s> Predicate<'s> {
     }
 }
 
-pub(super) struct Assertion<'s> {
+pub(super) struct MethodChain<'s> {
     predicate: Option<Predicate<'s>>,
     pub(super) separate: bool,
     receiver: usize,
@@ -373,7 +373,7 @@ pub(super) struct Assertion<'s> {
     pub(super) indent: bool,
 }
 
-impl<'s> Assertion<'s> {
+impl<'s> MethodChain<'s> {
     pub(super) fn read(
         node: SyntaxNode<'s>,
         style: crate::StyleEdition,

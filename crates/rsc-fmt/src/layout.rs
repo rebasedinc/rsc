@@ -5142,7 +5142,7 @@ fn write_macro_group(
     let shape = macro_args::Shape::read(node);
     if matches!(layout, macro_args::Layout::Assertion)
         && (shape.is_none() || text.contains(&b'|') && text.contains(&b'!'))
-        && let Some(chain) = macro_args::Assertion::read(
+        && let Some(chain) = macro_args::MethodChain::read(
             node,
             style,
             lines.column(),
