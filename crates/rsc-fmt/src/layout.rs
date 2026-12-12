@@ -299,16 +299,16 @@ impl<'s> Parts<'s> {
         next: &mut Option<Part<'s>>,
         after_arm: bool,
         comments_only: bool,
+        call_end: bool,
     ) -> LayoutResult<()> {
-        if matches!(part.role, Role::Comment(Kind::LineComment(Doc::None))) {
+        if matches!(part.role, Role::Comment(Kind::LineComment(Doc::None))) || call_end {
             while let Some(comment) = next.as_ref().filter(|n| {
                 matches!(n.role, Role::Comment(Kind::LineComment(Doc::None)))
-                    || comments_only
-                        && matches!(n.role, Role::Comment(Kind::BlockComment(Doc::None)))
-                        && !n.text.contains(&b'\n')
+                    || matches!(n.role, Role::Comment(Kind::BlockComment(Doc::None)))
+                        && (call_end || comments_only && !n.text.contains(&b'\n'))
             }) {
                 let gap = &self.source[part.range.end..comment.range.start];
-                if !gap.iter().all(u8::is_ascii_whitespace) || blank_line(gap) {
+                if !gap.iter().all(u8::is_ascii_whitespace) || blank_line(gap) || call_end && !gap.contains(&b'\n') {
                     break;
                 }
                 part.range.end = comment.range.end;
@@ -2018,6 +2018,26 @@ pub(super) fn block_argument(mut value: SyntaxNode<'_>) -> bool {
         })
 }
 
+/// Only a final comment group can move in front of the closing parenthesis.
+/// A comma after the group belongs to the argument. A blank line ends the group.
+fn trailing_call_comment(children: Children<'_>, mut end: usize, source: &[u8]) -> bool {
+    let mut comma = false;
+    for child in children {
+        match child {
+            Element::Token(Kind::Whitespace, _) => {}
+            Element::Token(Kind::Punct(b')'), _) => return true,
+            Element::Token(Kind::Punct(b','), _) if !comma => comma = true,
+            Element::Token(Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None), r)
+                if !comma && source[end..r.start].contains(&b'\n') && !blank_line(&source[end..r.start]) =>
+            {
+                end = r.end
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Measure the next short element. Rustfmt reserves six extra columns for an attached comment.
 fn packed_width(children: &Children<'_>, source: &[u8]) -> Option<usize> {
     let mut rest = children
@@ -2050,10 +2070,17 @@ fn comment_width(children: &Children<'_>, source: &[u8], mut width: usize) -> us
     let mut rest = children
         .clone()
         .filter(|e| !matches!(e, Element::Token(Kind::Whitespace | Kind::Punct(b','), _)))
-        .skip(1);
+        .skip(1)
+        .peekable();
     while let Some(Element::Node(value)) = rest.next()
-        && let Some(Element::Token(Kind::LineComment(_), range)) = rest.next()
-        && !source[value.range().end..range.start].contains(&b'\n')
+        && let Some(Element::Token(Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None), range)) = rest.next()
+        && !matches!(
+            rest.peek(),
+            Some(Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _))
+        )
+        && (!source[value.range().end..range.start].contains(&b'\n')
+            || matches!(rest.peek(), Some(Element::Token(Kind::Punct(b')'), _)))
+                && !source[value.range().end..range.start].contains(&b','))
         && let Some(next) = chains::operand_width(value)
     {
         width = width.max(next);
@@ -2192,6 +2219,11 @@ fn list_open<'s>(
                 Kind::Punct(b) if b == kind.closer() => break,
                 Kind::Punct(b';') if matches!(kind, ListKind::Array { .. }) => return Role::ListOpen(kind, false),
                 Kind::LineComment(Doc::None) => line_comment = true,
+                Kind::BlockComment(Doc::None) if kind.call() => {
+                    let before = &node.text()[..range.start - node.range().start];
+                    let code = before.trim_ascii_end();
+                    line_comment |= code.ends_with(b",") && before[code.len()..].contains(&b'\n');
+                }
                 _ => {}
             }
         }
@@ -2682,6 +2714,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         {
             lines.align_comments(frame.children.clone(), &part, source);
         }
+        let call_end = matches!(
+            part.role,
+            Role::Comment(Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None))
+        ) && lists.last().is_some_and(|l| l.kind.call())
+            && parts.stack.last_mut().is_some_and(|frame| {
+                frame.node.kind() == NodeKind::Postfix
+                    && trailing_call_comment(frame.children.clone(), part.range.end, source)
+            });
         let mut next = parts.read()?;
         if lines.at_start()
             && !lines.bytes.is_empty()
@@ -3796,7 +3836,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     &mut next,
                     block || commented_arm.is_some(),
                     body == Some(Body::ArmComments),
+                    call_end,
                 )?;
+                if call_end && next.as_ref().is_some_and(|p| matches!(p.role, Role::ElementComma(_))) {
+                    next = parts.read()?;
+                }
                 // Set the continuation before the comment. An inline comment can also have more lines.
                 if let Some(Part {
                     role: Role::Postfix(receiver),
@@ -4155,9 +4199,12 @@ fn write_comment(
     let packed = list.as_deref().is_some_and(|l| l.vertical() && l.kind.packed());
     let after_element =
         packed && previous.is_some_and(|p| p.text == b",") && matches!(part.role, Role::Comment(Kind::LineComment(_)));
-    let inline = (argument_prefix || after_element || previous.is_some_and(|p| p.shares_line(part, source)))
-        && !lines.at_start()
-        && !next.is_some_and(|p| matches!(p.role, Role::WhereStart(_)));
+    let final_argument = next.is_some_and(|p| matches!(p.role, Role::CallClose))
+        && previous.is_some_and(|p| !matches!(p.text, b"," | b"("));
+    let inline =
+        (argument_prefix || final_argument || after_element || previous.is_some_and(|p| p.shares_line(part, source)))
+            && !lines.at_start()
+            && !next.is_some_and(|p| matches!(p.role, Role::WhereStart(_)));
     let alias_indent = next
         .is_some_and(|p| matches!(p.role, Role::TypeEquals { after_where: true, .. }))
         .then_some((lines.depth + 1) * 4);
@@ -4213,12 +4260,20 @@ fn write_comment(
                 {
                     lines.bytes.spaces(prior_column.saturating_sub(column));
                     prior_column
+                } else if matches!(list.kind, ListKind::Arguments { packed: false }) {
+                    column
                 } else {
-                    column.saturating_sub(1)
+                    let offset = match list.layout {
+                        ListLayout::Vertical { element_column, .. } => element_column.saturating_sub(lines.depth * 4),
+                        ListLayout::Horizontal { .. } => 0,
+                    };
+                    column.saturating_sub(offset + 1)
                 }
             }
             _ => column,
         })
+    } else if grouped && closing_list.is_some() {
+        Some(lines.depth * 4)
     } else {
         alias_indent
     };
@@ -4254,7 +4309,9 @@ fn write_comment(
     for line in source[first_end..part.range.end].split(|&b| b == b'\n').skip(1) {
         lines.line();
         if let Some(column) = continuation {
-            lines.bytes.spaces(column);
+            lines
+                .bytes
+                .spaces(column + usize::from(closes_list && line.trim_ascii_start().starts_with(b"*")));
         }
         lines.write(line.trim_ascii());
     }
@@ -4270,7 +4327,7 @@ fn write_comment(
         && previous
             .as_ref()
             .is_some_and(|p| !matches!(p.text, b";" | b"}") && !matches!(p.role, Role::WhereEnd))
-        && let Some(p) = next.filter(|p| empty_parameters || part.shares_line(p, source))
+        && let Some(p) = next.filter(|p| final_argument || empty_parameters || part.shares_line(p, source))
     {
         if matches!(p.role, Role::Word | Role::Prefix) {
             lines.space();

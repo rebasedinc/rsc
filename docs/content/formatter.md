@@ -37,6 +37,8 @@ A separate comment before a field or method uses the indentation of that link. [
 An outer call can break before its nested arguments. An index stays with its receiver when the next method wraps. [Nested calls](../../crates/rsc-fmt/tests/fixtures/nested-layout) · [Indexed receivers](../../crates/rsc-fmt/tests/fixtures/chain-receivers)
 Nested calls reserve the closing parentheses that share their line. An argument on its own line reserves space for its comma.
 Short array and tuple elements can share a line up to a trailing comment.
+The final call argument can own a comment on the next line. Its comma goes before a trailing line comment.
+[Call examples](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-5042)
 The formatter measures adjacent trailing comments once per group. A blank line starts a new group. [Field and argument comments](../../crates/rsc-fmt/tests/fixtures/chain-width/field-comments-default.rs)
 When a trailing comment exceeds 100 columns, the next short comment can align with it.
 [Long field comments](../../crates/rsc-fmt/tests/fixtures/chain-width/field-budget-default.rs)

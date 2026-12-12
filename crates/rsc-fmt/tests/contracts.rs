@@ -376,6 +376,17 @@ fn trailing_comment_groups_follow_their_element() {
     }
 }
 
+/// The last argument owns a comment before the closing parenthesis. Its width can align the preceding comment.
+/// Waiting until the second pass moves the first comment again.
+#[test]
+fn final_argument_aligns_the_previous_comment_once() {
+    let source = b"fn f(){call(first, // note\nsecond\n// last\n);}";
+    let expected = b"fn f() {\n    call(\n        first,  // note\n        second, // last\n    );\n}\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// An attribute or derive macro can read joint punctuation throughout its item. A neighboring item has its own layout.
 #[test]
 fn attributes_keep_the_macro_visible_item() {
