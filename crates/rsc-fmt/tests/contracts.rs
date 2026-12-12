@@ -4533,3 +4533,15 @@ fn wide_attribute_names_keep_their_group() {
 fn nested_patterns_share_the_arm_suffix() {
     check_default_styles!("chain-width/arm-pattern");
 }
+
+/// A binding must fit after a closure loses its braces. The old layout moved the call only on the second pass.
+#[test]
+fn closure_binding_uses_the_printed_body() {
+    check_default_styles!("chain-width/map-witness");
+}
+
+/// A wrapper counts each printed try once. The old layout split the closure body inside the outer call.
+#[test]
+fn wrapper_counts_the_printed_method_once() {
+    check_default_styles!("chain-width/cb-binding");
+}

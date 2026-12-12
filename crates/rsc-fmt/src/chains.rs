@@ -673,7 +673,10 @@ impl<'s> Shape<'s> {
             {
                 Some(w + 2 * tries)
             } else {
-                flat_width(node, dot, span.end, last_dot).map(|(width, _)| width + 2 * tries)
+                // The closing parenthesis replaces the opening brace when the closure prints on one line.
+                let tail = single_block.and_then(block_tail).and_then(closure_call_width);
+                flat_width(node, dot, span.end, last_dot)
+                    .map(|(width, _)| width + tail.map_or(0, |body| body + tries) + 2 * tries)
             }
         } else {
             None
@@ -1877,7 +1880,10 @@ pub(super) struct ClosureList {
 
 /// Measure the same call before and after the formatter adds braces to a closure.
 fn closure_call_width(body: SyntaxNode<'_>) -> Option<usize> {
-    if body.kind() != NodeKind::Postfix || !body.text().ends_with(b")") {
+    if !body.text().ends_with(b")")
+        || !(body.kind() == NodeKind::Postfix
+            || crate::macro_args::Shape::call(body).is_some_and(|(_, s)| !s.wraps_arguments))
+    {
         return None;
     }
     operand_width(body).filter(|&width| width <= 60)
@@ -2956,6 +2962,17 @@ pub(super) fn move_value(
         && free_callee(callee)
         && let Some(arg) = sole_argument(value)
     {
+        // An enclosing function reserves its own closing parenthesis and each printed try once.
+        if arg.kind() == NodeKind::Postfix
+            && arg.text().contains(&b'|')
+            && arg.text().contains(&b'{')
+            && before_tries(arg).is_some_and(|(call, _)| method_call(call))
+            && sole_argument(arg).is_some_and(is_closure)
+            && guard_width(value).is_some_and(fits_below)
+            && flat_call(value)
+        {
+            return true;
+        }
         // Moving a call below the binding also moves the continuation of its nested method by one level.
         if arg.kind() == NodeKind::Postfix
             && arg.range().len() > 30
