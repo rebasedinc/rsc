@@ -684,7 +684,7 @@ impl<'s> Parts<'s> {
                             body = Body::CommentedVisibility;
                             None
                         }
-                        NodeKind::Pattern if frame.body == Body::Match => {
+                        NodeKind::Pattern if frame.body == Body::Match || frame.arm_pattern => {
                             body = Body::ArmPattern;
                             None
                         }
@@ -1280,14 +1280,6 @@ impl<'s> Parts<'s> {
                                 let after = self.source[frame.node.range().end..].trim_ascii_start();
                                 if after.starts_with(b"in") {
                                     group.width = group.width.saturating_add(2);
-                                } else if !named
-                                    && !frame.arm_pattern
-                                    && after
-                                        .strip_prefix(b")")
-                                        .is_some_and(|s| s.trim_ascii_start().starts_with(b"=>"))
-                                {
-                                    // An inner tuple also reserves the enclosing pattern's closing parenthesis.
-                                    group.width = group.width.saturating_add(5);
                                 }
                                 group
                             } else {
@@ -4716,6 +4708,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
             }
             Role::ListOpen(kind, vertical) | Role::CallOpen(kind, vertical, _, _) => {
+                // Only a horizontal parent shares its closing parenthesis and arrow with the nested pattern.
+                let mut kind = kind;
+                if let ListKind::Types(group) = &mut kind
+                    && let Some(parent) = lists.last()
+                    && let ListKind::Types(outer) = parent.kind
+                    && let Some(suffix) = outer.arm_suffix
+                {
+                    group.arm_suffix = Some(if parent.vertical() { 0 } else { suffix.saturating_add(1) });
+                }
                 let mut start = ListStart {
                     kind,
                     vertical,
@@ -4811,7 +4812,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         }
                         ListKind::Types(g) => {
                             // Rustfmt first measures a function result without the preceding closing parenthesis and space.
-                            let limit = if result_line == Some(lines.start) {
+                            let limit = if let Some(suffix) = g.arm_suffix {
+                                100usize.saturating_sub(usize::from(suffix))
+                            } else if result_line == Some(lines.start) {
                                 103
                             } else if g.close == b'>' && lines.bytes[lines.start..].ends_with(b"::")
                                 || g.close == b')'
@@ -5302,6 +5305,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         after_where && body != Body::EmptyFields
                             || split_empty
                             || body == Body::IfBranch
+                            || body == Body::MatchArm && lines.column() >= 100
                             || ends_supertraits
                             || body == Body::EmptyFields && lines.column() + 3 > 100
                             || body == Body::Impl && lines.bytes[lines.start..].trim_ascii_start() == b"{"

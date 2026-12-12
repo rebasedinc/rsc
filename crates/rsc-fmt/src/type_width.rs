@@ -81,6 +81,7 @@ pub(super) struct Group {
     pub(super) close: u8,
     pub(super) width: u8,
     pub(super) inner_prefix: Option<u8>,
+    pub(super) arm_suffix: Option<u8>,
     pub(super) singleton: bool,
     pub(super) multiline: bool,
     pub(super) trailing_comma: bool,
@@ -114,6 +115,7 @@ impl Group {
         let width = flat(node, start).unwrap_or(0);
         Self {
             close,
+            arm_suffix: None,
             width,
             multiline: last.is_some()
                 && (close == b')' && node.kind() == NodeKind::Type && width > 62
@@ -129,7 +131,7 @@ impl Group {
     pub(super) fn pattern(children: Children<'_>, named: bool, arm: bool) -> Self {
         let mut count = 0;
         let mut comma = false;
-        let mut grouped = false;
+        let mut inner_prefix = None;
         let mut rest = false;
         let mut width = Some(2u8);
         for child in children {
@@ -141,7 +143,21 @@ impl Group {
                     width = width.and_then(|w| {
                         flat(n, n.range().start).map(|v| w.saturating_add(v).saturating_add(2 * u8::from(count > 0)))
                     });
-                    grouped = n.text().starts_with(b"(");
+                    if count == 0 {
+                        inner_prefix = if n.text().starts_with(b"(") {
+                            Some(3)
+                        } else if arm && named && n.text().ends_with(b")") && !n.text().contains(&b'|') {
+                            // Count the outer parentheses and the opening one of the nested pattern.
+                            n.children().find_map(|c| match c {
+                                Element::Token(Kind::Punct(b'('), r) => {
+                                    flat_until(n, n.range().start, r.start).map(|prefix| prefix.saturating_add(3))
+                                }
+                                _ => None,
+                            })
+                        } else {
+                            None
+                        };
+                    }
                     rest = n.text() == b"..";
                     count += 1;
                 }
@@ -151,11 +167,14 @@ impl Group {
         let singleton = !named && count == 1 && comma && !rest;
         Self {
             close: b')',
-            width: width
-                .unwrap_or(0)
-                .saturating_add(u8::from(singleton) + 4 * u8::from(arm)),
+            width: width.unwrap_or(0).saturating_add(u8::from(singleton)),
+            arm_suffix: arm.then_some(4),
             multiline: false,
-            inner_prefix: (count == 1 && (grouped || !named && !comma)).then_some(1),
+            inner_prefix: match count {
+                1 if !named && !comma => Some(1),
+                1 => inner_prefix,
+                _ => None,
+            },
             singleton,
             trailing_comma: named || comma,
             result: None,
@@ -188,6 +207,7 @@ impl Group {
         }
         Self {
             close: b')',
+            arm_suffix: None,
             width,
             inner_prefix: None,
             singleton: false,

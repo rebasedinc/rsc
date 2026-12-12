@@ -4527,3 +4527,9 @@ fn closure_parameter_attributes_align_after_the_pipe() {
 fn wide_attribute_names_keep_their_group() {
     check_default_styles!("chain-width/wide-attr");
 }
+
+/// A nested pattern can split after the inner variant name. The old layout always split the outer pattern first.
+#[test]
+fn nested_patterns_share_the_arm_suffix() {
+    check_default_styles!("chain-width/arm-pattern");
+}
