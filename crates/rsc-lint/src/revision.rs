@@ -170,10 +170,7 @@ impl<'p, 'rules> CheckedFile<'p, 'rules, '_> {
         if self.tree.edition() != tree.edition() {
             return self.rules.check_file(tree, limits);
         }
-        if !self.rules.needs_syntax()
-            || std::ptr::eq(self.tree, tree)
-            || same(self.tree.source(), tree.source(), &mut limits.work, root.range())?
-        {
+        if self.rules.unchanged(self.tree, tree, &mut limits.work)? {
             if self.findings().len() > limits.findings {
                 return Err(Event::first_excess(&self.completed.events, limits.findings, self.rules));
             }
@@ -184,32 +181,54 @@ impl<'p, 'rules> CheckedFile<'p, 'rules, '_> {
                 work: Work::default(),
             });
         }
-        self.rules
-            .revise(tree, limits, |evaluation| self.walk(root, evaluation))
+        self.rules.revise(tree, limits, |evaluation| {
+            evaluation.walk_edit(root, self.tree.root(), |eval, item, prior| {
+                eval.reuse_events(item, prior, &self.completed.events)
+            })
+        })
     }
+}
 
+impl<'a> Rules<'a> {
+    // The caller checks the edition before comparing source bytes.
+    pub(super) fn unchanged(
+        &self,
+        previous: &SyntaxTree<'_>,
+        tree: &SyntaxTree<'_>,
+        remaining: &mut usize,
+    ) -> Result<bool, CheckError<'a>> {
+        if !self.needs_syntax() || std::ptr::eq(previous, tree) {
+            return Ok(true);
+        }
+        same(previous.source(), tree.source(), remaining, tree.root().range())
+    }
+}
+
+impl<'a, 't> Evaluation<'_, 'a, 't> {
     // Visit owners in source order. Each changed parent aligns its children from both ends.
     // Equal item bytes are the proof for reuse. Positions only select candidates.
-    fn walk<'t>(
-        &self,
+    pub(super) fn walk_edit(
+        &mut self,
         root: SyntaxNode<'t>,
-        evaluation: &mut Evaluation<'_, 'rules, 't>,
-    ) -> Result<(), CheckError<'rules>> {
-        let mut pending = vec![(root, Step::Check(Some(self.tree.root())))];
+        previous: SyntaxNode<'_>,
+        reuse: impl Fn(&mut Self, Range<usize>, Range<usize>) -> Result<(), CheckError<'a>>,
+    ) -> Result<(), CheckError<'a>> {
+        let mut pending = vec![(root, Step::Check(Some(previous)))];
         let mut old = Vec::new();
         while let Some((owner, step)) = pending.pop() {
             let parent = match step {
                 Step::Reuse(range) => {
-                    evaluation.reuse(owner, range, &self.completed.events)?;
+                    self.reuse_item(owner)?;
+                    reuse(self, owner.range(), range)?;
                     continue;
                 }
                 Step::Check(None) => {
-                    evaluation.walk(owner)?;
+                    self.walk(owner)?;
                     continue;
                 }
                 Step::Check(Some(parent)) => parent,
             };
-            evaluation.visit(owner)?;
+            self.visit(owner)?;
             let base = pending.len();
             for child in owner.child_nodes().filter(|node| !opaque(node.kind())) {
                 pending.push((child, Step::Check(None)));
@@ -220,14 +239,14 @@ impl<'p, 'rules> CheckedFile<'p, 'rules, '_> {
             }
             old.clear();
             for node in parent.child_nodes() {
-                spend(&mut evaluation.remaining, 1, owner.range())?;
+                spend(&mut self.remaining, 1, owner.range())?;
                 if !opaque(node.kind()) {
                     old.push(node);
                 }
             }
             let total = children.len();
             for (i, (child, step)) in children.iter_mut().enumerate() {
-                *step = align(*child, &old, i, total, &mut evaluation.remaining)?;
+                *step = align(*child, &old, i, total, &mut self.remaining)?;
             }
             children.reverse();
         }

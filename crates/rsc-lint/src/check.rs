@@ -542,25 +542,29 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
         Ok(())
     }
 
-    pub(super) fn reuse(
+    pub(super) fn reuse_item(&mut self, item: SyntaxNode<'t>) -> Result<(), CheckError<'a>> {
+        self.enter(item)?;
+        self.work.reused_items += 1;
+        Ok(())
+    }
+
+    pub(super) fn reuse_events(
         &mut self,
-        item: SyntaxNode<'t>,
+        item: Range<usize>,
         prior: Range<usize>,
         events: &[Event],
     ) -> Result<(), CheckError<'a>> {
-        self.enter(item)?;
         let first = events.partition_point(|e| e.at < prior.start);
         for event in events[first..].iter().take_while(|e| e.at < prior.end) {
             self.remaining = self
                 .remaining
                 .checked_sub(1)
-                .ok_or_else(|| CheckError::Work(item.range()))?;
+                .ok_or_else(|| CheckError::Work(item.clone()))?;
             // Enclosing scopes can close at the same byte. Only the item's own markers move with it.
             if prior.contains(&event.range.start) {
-                self.scopes.apply(event.relocated(&prior, item.range().start))?;
+                self.scopes.apply(event.relocated(&prior, item.start))?;
             }
         }
-        self.work.reused_items += 1;
         Ok(())
     }
 
