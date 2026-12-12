@@ -176,5 +176,5 @@ Each matching Clippy driver accepted both inert attributes. Rust 1.78 rejected a
 The [conditional attribute](https://doc.rust-lang.org/reference/conditional-compilation.html#the-cfg_attr-attribute) lets that compiler skip the payload.
 
 Run `cargo xtask compare-lint` to check all four pairs. A missing driver fails the comparison.
-The fixture supplies its own `clippy.toml`. Its control must report both `clippy::eq_op` and the configured `clippy::disallowed_names` finding.
-This checks coexistence with Clippy. A native replacement still requires the full comparison for its rule.
+The fixture supplies its own `clippy.toml`. Its control checks the primary ranges of `clippy::eq_op`, `clippy::identity_op` and the configured `clippy::disallowed_names` finding.
+This checks coexistence with Clippy. The [native comparisons](clippy.md) describe each candidate and its release conditions.

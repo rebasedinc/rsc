@@ -5,9 +5,10 @@ pub fn built_in() {}
 #[cfg_attr(any(), expect(workspace::handwritten_allow, reason = "Exercise the old policy."))]
 pub fn workspace() {}
 
-// The marker must preserve both a Clippy rule and the custom name from this fixture’s configuration.
+// The marker must preserve the comparison, integer operation and custom name from this fixture’s configuration.
 #[cfg(clippy_control)]
 #[cfg_attr(any(), expect(workspace::handwritten_allow, reason = "Exercise the old policy."))]
 pub fn control(configuration_probe: i32) -> bool {
-    configuration_probe == configuration_probe
+    let same = configuration_probe == configuration_probe;
+    same && configuration_probe + 0 > 1
 }

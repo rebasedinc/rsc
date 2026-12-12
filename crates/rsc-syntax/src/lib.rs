@@ -235,8 +235,22 @@ impl Lexer<'_> {
         };
         let range = match cursor.detail {
             Some(detail) => {
-                assert!(!detail.is_empty() && detail.end <= cursor.at);
-                start + detail.start..start + detail.end
+                // Empty character bodies and missing raw string terminators have point diagnostics.
+                assert!(bytes[..cursor.at].get(detail.clone()).is_some());
+                let mut first = start + detail.start;
+                if kind == Kind::Frontmatter
+                    && cursor.error == Some(Error::InvalidFrontmatter)
+                    && detail.start == 0
+                    && !detail.is_empty()
+                {
+                    // The opening fence can include indentation in a preceding whitespace token.
+                    first -= self.source[..start]
+                        .iter()
+                        .rev()
+                        .take_while(|&&b| matches!(b, b' ' | b'\t'))
+                        .count();
+                }
+                first..start + detail.end
             }
             None => token.range.clone(),
         };

@@ -1,0 +1,307 @@
+//! Literal Clippy comparisons through the candidate predicates.
+
+use rsc_lint::{
+    Level::{Allow, Deny, Warn},
+    clippy::feature_names,
+};
+
+/// A prefix and suffix produce separate findings. Dropping one hides a second policy violation.
+/// Keep the complete name for navigation and the original UTF-8 bytes in each suggestion.
+#[test]
+fn feature_affixes() {
+    let rows = feature_names("no_é-support", Deny, Warn)
+        .map(|m| (m.rule, m.level, m.suggested, m.to_string()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            (
+                "clippy::negative_feature_names",
+                Deny,
+                "é-support",
+                r#"the "no_" prefix in the feature name "no_é-support" is negative"#.into()
+            ),
+            (
+                "clippy::redundant_feature_names",
+                Warn,
+                "no_é",
+                r#"the "-support" suffix in the feature name "no_é-support" is redundant"#.into()
+            ),
+        ]
+    );
+    let same = feature_names("with-serde-support", Allow, Deny)
+        .map(|m| m.suggested)
+        .collect::<Vec<_>>();
+    assert_eq!(same, ["serde-support", "with-serde"]);
+}
+
+/// A disabled prefix cannot suppress a suffix. A name made of an affix alone has no replacement.
+#[test]
+fn feature_policy() {
+    for name in ["no-x", "no_x", "not-x", "not_x"] {
+        assert_eq!(
+            feature_names(name, Warn, Allow)
+                .map(|m| m.suggested)
+                .collect::<Vec<_>>(),
+            ["x"]
+        );
+    }
+    for name in ["use-x", "use_x", "with-x", "with_x", "x_support", "x-support"] {
+        assert_eq!(
+            feature_names(name, Allow, Warn)
+                .map(|m| m.suggested)
+                .collect::<Vec<_>>(),
+            ["x"]
+        );
+    }
+    for name in [
+        "no-",
+        "not_",
+        "_support",
+        "without-std",
+        "No-std",
+        "nostd",
+        "feature-no-std",
+        "use",
+    ] {
+        assert_eq!(feature_names(name, Warn, Warn).next(), None, "{name}");
+    }
+    assert_eq!(feature_names("no-std", Allow, Deny).next(), None);
+    assert_eq!(
+        feature_names("no-std_support", Warn, Allow).next().unwrap().suggested,
+        "std_support"
+    );
+    assert_eq!(
+        feature_names("no-std_support", Allow, Warn).next().unwrap().suggested,
+        "no-std"
+    );
+}
+
+/// A list replaces the default names unless it contains the extension marker.
+/// Testing the normalized identifier would incorrectly flag raw bindings.
+#[test]
+fn binding_names() {
+    use rsc_lint::clippy::disallowed_name;
+    let mut names = std::collections::BTreeSet::from(["probe", "β"]);
+    assert_eq!(
+        disallowed_name("foo", None).unwrap().to_string(),
+        "use of a disallowed/placeholder name `foo`"
+    );
+    assert!(disallowed_name("foo", Some(&names)).is_none());
+    assert!(disallowed_name("β", Some(&names)).is_some());
+    names.insert("..");
+    assert!(disallowed_name("quux", Some(&names)).is_some());
+    assert!(disallowed_name("probe", Some(&names)).is_some());
+    assert!(disallowed_name("bar", Some(&names)).is_none());
+    names.insert("r#baz");
+    assert!(disallowed_name("r#baz", Some(&names)).is_none());
+}
+
+/// The integer width controls a mask. Reversing the operands can change a no-op into a real calculation.
+/// A signed remainder comparison must also work at the minimum integer.
+#[test]
+fn integer_operations() {
+    use rsc_lint::clippy::identity_op;
+    let tree = rsc_syntax::parse(
+        b"fn f(){ x & y; x << y; x >> y; x - y; x % y; }",
+        rsc_syntax::Edition::E2024,
+    );
+    let [mask, left, right, sub, rem] = tree.root().operators().collect::<Vec<_>>().try_into().unwrap();
+    assert_eq!(
+        identity_op(mask, None, Some(255u8)),
+        Some("this operation has no effect")
+    );
+    assert!(identity_op(mask, None, Some(255u16)).is_none());
+    assert!(identity_op(mask, Some(-1i32), None).is_some());
+    assert!(identity_op(left, Some(1), Some(0)).is_none());
+    assert!(identity_op(left, None, Some(0)).is_some());
+    assert!(identity_op(right, Some(1), Some(0)).is_some());
+    assert!(identity_op(sub, None, Some(0)).is_some());
+    assert!(identity_op(sub, Some(0), None).is_none());
+    assert!(identity_op(rem, Some(i128::MAX), Some(i128::MIN)).is_some());
+    assert!(identity_op(rem, Some(i128::MIN), Some(i128::MAX)).is_none());
+    assert!(identity_op(rem, Some(-1), Some(-3)).is_some());
+    assert!(identity_op(rem, Some(0u128), Some(0u128)).is_none());
+}
+
+/// A scope must end at its owner. The latest rule or group on that owner wins.
+/// An expectation must keep its original span after a UTF-8 edit and undo.
+#[test]
+fn scoped_policy() {
+    use rsc_lint::clippy::{Decision, IDENTITY_OP, SourcePolicy};
+    use rsc_syntax::{Edition, ParseRevision};
+    let src = r#"#![deny(warnings)]
+#[allow(clippy::complexity)] mod local {
+    #[warn(clippy::identity_op)] #[allow(clippy::identity_op)] fn inner() {}
+    #[expect(clippy::identity_op, reason="check")] fn expected() {}
+    #[cfg_attr(all(), warn(clippy::identity_op))] fn active() {}
+    fn sibling() {}
+}
+#[cfg_attr(any(), allow(clippy::identity_op))] fn outside() {}"#;
+    let changed = format!("// Δ\n{src}");
+    let first = ParseRevision::new(src.as_bytes(), Edition::E2024);
+    let next = first.update(changed.as_bytes());
+    let undo = next.update(src.as_bytes());
+    for (text, rev) in [(src, &first), (changed.as_str(), &next), (src, &undo)] {
+        let policy =
+            SourcePolicy::read(rev.tree(), 4096, |r| text.as_bytes()[..r.start].ends_with(b"all(), ")).unwrap();
+        let action = |name| {
+            policy
+                .at(text.find(name).unwrap(), IDENTITY_OP, &["clippy::complexity"], Warn)
+                .unwrap()
+        };
+        assert_eq!(action("inner"), Decision::Level(Allow));
+        assert_eq!(action("sibling"), Decision::Level(Allow));
+        assert_eq!(action("active"), Decision::Level(Deny));
+        assert_eq!(action("outside"), Decision::Level(Deny));
+        let Decision::Expect(range) = action("expected") else {
+            panic!("lost expectation")
+        };
+        assert_eq!(
+            text.get(range).unwrap(),
+            r#"#[expect(clippy::identity_op, reason="check")]"#
+        );
+    }
+}
+
+/// The first item's level must never suppress a manifest warning. Invalid input must not look clean.
+#[test]
+fn crate_policy() {
+    use rsc_lint::{
+        CheckError,
+        clippy::{Decision, NEGATIVE_FEATURE_NAMES, SourcePolicy},
+    };
+    use rsc_syntax::{Edition::E2024, parse};
+    let tree = parse(b"#[allow(clippy::cargo)] fn item() {}", E2024);
+    let rule = NEGATIVE_FEATURE_NAMES;
+    let groups = &["clippy::cargo"];
+    let p = SourcePolicy::read(&tree, 256, |_| false).unwrap();
+    assert_eq!(p.crate_level(rule, groups, Warn), Decision::Level(Warn));
+    assert_eq!(p.at(0, rule, groups, Warn), Some(Decision::Level(Allow)));
+    assert_eq!(p.at(tree.source().len(), rule, groups, Warn), None);
+    let root = parse(b"#![warn(clippy::cargo)] #![deny(clippy::cargo)]", E2024);
+    let p = SourcePolicy::read(&root, 256, |_| false).unwrap();
+    assert_eq!(p.crate_level(rule, groups, Allow), Decision::Level(Deny));
+    assert!(matches!(
+        SourcePolicy::read(&tree, 0, |_| false),
+        Err(CheckError::Work(_))
+    ));
+    assert!(matches!(
+        SourcePolicy::read(&parse(b"fn (", E2024), 256, |_| false),
+        Err(CheckError::Syntax(_))
+    ));
+}
+
+/// The replacement covers only the name. Missing reasons highlight the entire active payload.
+/// Self-suppression, a reason, and an inactive payload each remove different findings.
+#[test]
+fn attribute_ranges() {
+    use rsc_lint::clippy::SourcePolicy;
+    let src = r#"#![allow(dead_code)]
+#[allow(unused, reason="ok")] fn one() {}
+#[allow(clippy::allow_attributes)] fn two() {}
+#[cfg_attr(all(), expect(dead_code))] fn three() {}
+#[cfg_attr(any(), allow(dead_code))] fn four() {}
+#[allow(clippy::restriction)] fn five() {}"#;
+    let tree = rsc_syntax::parse(src.as_bytes(), rsc_syntax::Edition::E2024);
+    let policy = SourcePolicy::read(&tree, 4096, |r| src.as_bytes()[..r.start].ends_with(b"all(), ")).unwrap();
+    let rows = policy
+        .attributes(Deny, Warn, |_| true)
+        .map(|f| (f.rule, f.level, src.get(f.range).unwrap()))
+        .collect::<Vec<_>>();
+    let missing = "clippy::allow_attributes_without_reason";
+    assert_eq!(
+        rows,
+        [
+            (missing, Warn, "#![allow(dead_code)]"),
+            ("clippy::allow_attributes", Deny, "allow"),
+            (missing, Warn, "#[allow(clippy::allow_attributes)]"),
+            (missing, Warn, "expect(dead_code)"),
+        ]
+    );
+    assert_eq!(policy.attributes(Deny, Warn, |_| false).count(), 0);
+    assert_eq!(policy.attributes(Allow, Allow, |_| true).count(), 0);
+}
+
+/// A private package can opt into metadata checks. A license file and a nonempty keyword each satisfy one field.
+#[test]
+fn publication_policy() {
+    let package = rsc_lint::clippy::PackageMetadata {
+        name: "api",
+        publish: false,
+        description: "d",
+        license: "",
+        license_file: "LICENSE",
+        repository: "repo",
+        keywords: &["", "api"],
+        categories: &[""],
+    };
+    assert_eq!(package.missing(false).count(), 0);
+    assert_eq!(
+        package.missing(true).next().unwrap().to_string(),
+        "package `api` is missing `package.categories` metadata"
+    );
+    let public = rsc_lint::clippy::PackageMetadata {
+        publish: true,
+        license_file: "",
+        ..package
+    };
+    assert_eq!(public.missing(false).count(), 2);
+}
+
+/// A match arm can end without a comma. An explicit marker covers one field or argument.
+/// A nested override must not outlive its statement or hide the following arm.
+#[test]
+fn member_policy() {
+    use rsc_lint::clippy::{Decision, IDENTITY_OP, SourcePolicy};
+    let src = br#"fn f(v:i32) {
+        let p = Point { #[allow(clippy::identity_op)] x: v + 0, y: v + 0 };
+        call(#[allow(clippy::identity_op)] (v + 0), v + 0);
+        call(#[allow(clippy::identity_op)] v + 0, v + 0);
+        match v {
+            #[allow(clippy::identity_op)]
+            0 => { #[warn(clippy::identity_op)] let x = v + 0; x + 0 }
+            1 => v + 0,
+            #[allow(clippy::identity_op)] 2 => v + 0,
+            _ => v + 0,
+        }
+    }"#;
+    let tree = rsc_syntax::parse(src, rsc_syntax::Edition::E2024);
+    let policy = SourcePolicy::read(&tree, 4096, |_| false).unwrap();
+    let decisions = tree
+        .root()
+        .operators()
+        .filter(|op| op.text() == b"+")
+        .map(|op| policy.at(op.range().start, IDENTITY_OP, &[], Warn).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        decisions,
+        [Allow, Warn, Allow, Warn, Warn, Warn, Warn, Allow, Warn, Allow, Warn].map(Decision::Level)
+    );
+}
+
+/// The stock fixture must preserve the configured binding and integer comparison at their original sites.
+/// An inert workspace expectation must leave both Clippy levels intact.
+#[test]
+fn stock_controls() {
+    use rsc_lint::clippy::{DISALLOWED_NAMES, Decision, IDENTITY_OP, SourcePolicy, disallowed_name, identity_op};
+    let src = include_str!("fixtures/stock/suppressions.rs");
+    let tree = rsc_syntax::parse(src.as_bytes(), rsc_syntax::Edition::E2021);
+    let policy = SourcePolicy::read(&tree, 4096, |_| false).unwrap();
+    let name = "configuration_probe";
+    let config = std::collections::BTreeSet::from([name]);
+    assert!(disallowed_name(name, None).is_none());
+    assert!(disallowed_name(name, Some(&config)).is_some());
+    let at = src.find("configuration_probe: i32").unwrap();
+    assert_eq!(policy.at(at, DISALLOWED_NAMES, &[], Deny), Some(Decision::Level(Deny)));
+    let plus = tree.root().operators().find(|op| op.text() == b"+").unwrap();
+    assert_eq!(plus.range().start, src.find("+ 0").unwrap());
+    assert_eq!(
+        policy.at(plus.range().start, IDENTITY_OP, &[], Deny),
+        Some(Decision::Level(Deny))
+    );
+    assert_eq!(
+        identity_op(plus, None, Some(0i32)),
+        Some("this operation has no effect")
+    );
+}

@@ -19,7 +19,7 @@ impl Cursor<'_> {
         let single = matches!(form, Literal::Byte | Literal::Char);
         let mut chars = text.chars();
         if single && text.is_empty() {
-            self.fail(Error::CharacterLength);
+            self.fail_at(Error::CharacterLength, body.clone());
         }
         while let Some(mut c) = chars.next() {
             let end = body.end - chars.as_str().len();

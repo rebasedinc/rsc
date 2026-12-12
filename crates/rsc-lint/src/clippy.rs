@@ -1,0 +1,197 @@
+//! Native predicates for comparison with Clippy. They have no effect on the active registry.
+//!
+//! The caller supplies the effective levels after configuration and source suppressions.
+//! A candidate is evidence for a comparison. It never authorizes an edit or replaces a driver result.
+
+mod policy;
+
+pub use policy::{Decision, SourcePolicy};
+
+use std::{collections::BTreeSet, fmt};
+
+use crate::Level;
+
+/// Clippy's check for features that turn functionality off.
+pub const NEGATIVE_FEATURE_NAMES: &str = "clippy::negative_feature_names";
+/// Clippy's check for a redundant feature name prefix or suffix.
+pub const REDUNDANT_FEATURE_NAMES: &str = "clippy::redundant_feature_names";
+
+/// One part of a Cargo feature name. Clippy uses byte zero of the project configuration or, without one, the crate root.
+/// A manifest link can use the original feature name. A rename requires manual review.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FeatureName<'a> {
+    /// The Clippy rule that matched.
+    pub rule: &'static str,
+    /// The effective level at the crate root.
+    pub level: Level,
+    /// The complete feature name, including the reported part.
+    pub name: &'a str,
+    /// The part of the name that Clippy suggests keeping.
+    pub suggested: &'a str,
+    part: &'static str,
+    suffix: bool,
+}
+
+impl fmt::Display for FeatureName<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let position = if self.suffix { "suffix" } else { "prefix" };
+        let issue = if self.rule == NEGATIVE_FEATURE_NAMES {
+            "negative"
+        } else {
+            "redundant"
+        };
+        write!(
+            f,
+            "the {:?} {position} in the feature name {:?} is {issue}",
+            self.part, self.name
+        )
+    }
+}
+
+/// Check one validated Cargo feature key. Include implicit optional dependencies in the caller's keys.
+/// Both levels default to [`Level::Allow`]. Pass names in Cargo key order for a package comparison.
+/// The iterator borrows its input and returns at most two findings, prefix first.
+pub fn feature_names(name: &str, negative: Level, redundant: Level) -> impl Iterator<Item = FeatureName<'_>> {
+    [
+        (
+            NEGATIVE_FEATURE_NAMES,
+            negative,
+            false,
+            ["no-", "no_", "not-", "not_"].as_slice(),
+        ),
+        (
+            REDUNDANT_FEATURE_NAMES,
+            redundant,
+            false,
+            &["use-", "use_", "with-", "with_"],
+        ),
+        (REDUNDANT_FEATURE_NAMES, redundant, true, &["-support", "_support"]),
+    ]
+    .into_iter()
+    .filter(|(_, level, _, _)| *level != Level::Allow)
+    .filter_map(move |(rule, level, suffix, parts)| {
+        parts.iter().find_map(|&part| {
+            let suggested = if suffix {
+                name.strip_suffix(part)
+            } else {
+                name.strip_prefix(part)
+            }?;
+            (!suggested.is_empty()).then_some(FeatureName {
+                rule,
+                level,
+                name,
+                suggested,
+                part,
+                suffix,
+            })
+        })
+    })
+}
+
+/// The rule for placeholder binding names.
+pub const DISALLOWED_NAMES: &str = "clippy::disallowed_names";
+/// The rule for integer operations that leave an operand unchanged.
+pub const IDENTITY_OP: &str = "clippy::identity_op";
+
+/// Check the original spelling of a resolved local binding outside test and external macro contexts.
+/// Pass the validated `disallowed-names` set. An absent setting or a `..` entry includes the defaults.
+/// A raw identifier retains its prefix. Never pass a path that might resolve to a constant.
+pub fn disallowed_name<'a>(
+    spelling: &'a str,
+    configured: Option<&BTreeSet<&str>>,
+) -> Option<impl fmt::Display + use<'a>> {
+    if spelling.starts_with("r#") {
+        return None;
+    }
+    let found = configured.is_some_and(|names| names.contains(spelling))
+        || matches!(spelling, "foo" | "baz" | "quux") && configured.is_none_or(|names| names.contains(".."));
+    found.then(|| fmt::from_fn(move |f| write!(f, "use of a disallowed/placeholder name `{spelling}`")))
+}
+
+/// Check one resolved primitive integer operation. Use the actual integer type for the constant values.
+/// `None` means a nonconstant operand. A named user constant does not count as a simple constant.
+/// Do not call this predicate on unknown types, overloaded operators, or unqualified constant evaluation.
+/// For a shift, only a zero right operand matters. A single-bit mask such as `1 << 0` is intentional.
+pub fn identity_op<T>(
+    operator: rsc_syntax::SyntaxOperator<'_>,
+    left: Option<T>,
+    right: Option<T>,
+) -> Option<&'static str>
+where
+    T: Copy + Ord + From<bool> + std::ops::Not<Output = T> + std::ops::Sub<Output = T>,
+{
+    let zero = T::from(false);
+    let one = T::from(true);
+    let either = |value| left == Some(value) || right == Some(value);
+    let identity = match operator.text() {
+        b"+" | b"|" | b"^" => either(zero),
+        b"-" | b">>" => right == Some(zero),
+        b"<<" => right == Some(zero) && left != Some(one),
+        b"*" => either(one),
+        b"/" => right == Some(one),
+        b"&" => either(!zero),
+        b"%" => left.zip(right).is_some_and(|(a, b)| {
+            // Compare magnitudes without negating the minimum signed integer.
+            match (a < zero, b < zero) {
+                (false, false) => a < b,
+                (true, true) => a > b,
+                (false, true) => zero - a > b,
+                (true, false) => a > zero - b,
+            }
+        }),
+        _ => false,
+    };
+    identity.then_some("this operation has no effect")
+}
+
+/// The rule for package metadata that helps users select a crate.
+pub const CARGO_COMMON_METADATA: &str = "clippy::cargo_common_metadata";
+
+/// Cargo's resolved package fields. Use empty values for absent fields.
+#[derive(Clone, Copy, Debug)]
+pub struct PackageMetadata<'a> {
+    /// The package name, without its version.
+    pub name: &'a str,
+    /// Whether Cargo permits publication to any registry.
+    pub publish: bool,
+    /// The package description.
+    pub description: &'a str,
+    /// The license expression.
+    pub license: &'a str,
+    /// The path to the license file.
+    pub license_file: &'a str,
+    /// The repository URL.
+    pub repository: &'a str,
+    /// The package search terms.
+    pub keywords: &'a [&'a str],
+    /// The package categories.
+    pub categories: &'a [&'a str],
+}
+
+impl PackageMetadata<'_> {
+    /// Check one package at the crate root. The Clippy setting `cargo-ignore-publish` defaults to false.
+    /// Clippy accepts a license expression or a license file. Each list needs one nonempty entry.
+    pub fn missing(&self, ignore_publish: bool) -> impl Iterator<Item = impl fmt::Display> {
+        let name = self.name;
+        let enabled = self.publish || ignore_publish;
+        [
+            ("package.description", self.description.is_empty()),
+            (
+                "either package.license or package.license_file",
+                self.license.is_empty() && self.license_file.is_empty(),
+            ),
+            ("package.repository", self.repository.is_empty()),
+            (
+                "package.keywords",
+                enabled && self.keywords.iter().all(|s| s.is_empty()),
+            ),
+            (
+                "package.categories",
+                enabled && self.categories.iter().all(|s| s.is_empty()),
+            ),
+        ]
+        .into_iter()
+        .filter(move |(_, missing)| enabled && *missing)
+        .map(move |(field, _)| fmt::from_fn(move |f| write!(f, "package `{name}` is missing `{field}` metadata")))
+    }
+}

@@ -83,6 +83,7 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
             "--cfg",
             "clippy_control",
             "-Dclippy::eq_op",
+            "-Dclippy::identity_op",
             "-Dclippy::disallowed_names",
             "--error-format=json",
         ])
@@ -91,7 +92,7 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
         .map_err(|e| format!("{label}: {e}"))?;
     let mut diagnostics = String::new();
     let stderr = child.stderr.take().ok_or("missing Clippy diagnostics")?;
-    // Drain the pipe while waiting. The control has two small diagnostics.
+    // Drain the pipe while waiting. The control has three small diagnostics.
     let status = std::thread::scope(|scope| {
         let reader = scope.spawn(|| stderr.take(16_384).read_to_string(&mut diagnostics));
         let status = crate::exit_status(&label, &mut child)?;
@@ -104,16 +105,35 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
     if diagnostics.len() == 16_384 {
         return Err(format!("{label}: diagnostics exceeded the 16 KiB buffer"));
     }
-    // rustc emits one JSON object per diagnostic. Reject extra coded errors as well as missing ones.
-    if status.code() != Some(1)
-        || diagnostics.matches(r#""code":""#).count() != 2
-        || !diagnostics.contains(r#""code":"clippy::eq_op""#)
-        || !diagnostics.contains(r#""code":"clippy::disallowed_names""#)
-    {
+    // Each expected expression occurs once. The first occurrence of the configured name is its binding.
+    let source = include_str!("../../crates/rsc-lint/tests/fixtures/stock/suppressions.rs");
+    let controls = [
+        ("clippy::disallowed_names", "configuration_probe"),
+        ("clippy::eq_op", "configuration_probe == configuration_probe"),
+        ("clippy::identity_op", "configuration_probe + 0"),
+    ];
+    // rustc emits one JSON object per diagnostic. Inspect the primary span before source text and suggestions.
+    if status.code() != Some(1) || diagnostics.matches(r#""code":""#).count() != controls.len() {
         return Err(format!(
-            "{label}: expected clippy::eq_op and clippy::disallowed_names, received {status}\n{diagnostics}"
+            "{label}: expected three Clippy errors, received {status}\n{diagnostics}"
         ));
     }
-    eprintln!("{label} reported clippy::eq_op and clippy::disallowed_names");
+    for (rule, text) in controls {
+        let start = source
+            .find(text)
+            .ok_or_else(|| format!("{label}: missing control {text}"))?;
+        let code = format!(r#""code":"{rule}""#);
+        let range = format!(r#""byte_start":{start},"byte_end":{},"#, start + text.len());
+        if !diagnostics.lines().any(|line| {
+            line.contains(&code)
+                && line
+                    .split_once(r#""spans":["#)
+                    .and_then(|(_, spans)| spans.split_once(r#""text":["#))
+                    .is_some_and(|(span, _)| span.contains(&range) && span.contains(r#""is_primary":true"#))
+        }) {
+            return Err(format!("{label}: expected {rule} at {text}\n{diagnostics}"));
+        }
+    }
+    eprintln!("{label} matched all three primary ranges");
     Ok(())
 }

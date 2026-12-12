@@ -708,6 +708,24 @@ impl<'s> Parser<'s> {
             self.attribute();
         }
     }
+    // Only a grammar entry can start a conflict. Keep macro input and nested type arguments opaque here.
+    fn conflict_marker(&mut self) {
+        if !self.at(b"<<<<<<<") {
+            return;
+        }
+        let offset = self.tree.offset(self.pos);
+        if offset != 0 && self.tree.source[offset - 1] != b'\n' {
+            return;
+        }
+        let start = self.mark();
+        let mut end = self.pos + 7;
+        while self.word_at(end) == b"<" {
+            end += 1;
+        }
+        self.diagnostic_span(self.pos, end, E::Expected("source without a merge conflict"));
+        self.advance(end - self.pos);
+        self.finish(start, N::Error);
+    }
     fn attr_start(&self) -> bool {
         self.at(b"#") || matches!(self.current(), Some(Kind::BlockComment(_) | Kind::LineComment(_)))
     }

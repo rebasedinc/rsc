@@ -14,6 +14,8 @@ enum Boundary {
 impl Parser<'_> {
     pub(super) fn expr(&mut self) {
         let outer = core::mem::replace(&mut self.in_condition, false);
+        let previous = self.tree.errors.len();
+        let grouped_let = outer && self.at(b"let");
         if self.depth >= super::FLATTEN_DEPTH && self.at(b"|") {
             // Closure parameters and the body already guard their own recursion.
             let m = self.mark();
@@ -22,6 +24,13 @@ impl Parser<'_> {
             self.expression_tail(m, true, false);
         } else {
             self.binary(1, true, Boundary::Expression);
+        }
+        if grouped_let && self.at(b")") && self.tree.errors.len() == previous + 1 {
+            let end = self.tree.offset(self.end);
+            let error = &mut self.tree.errors[previous];
+            if error.reason == E::Expected("let expression in a condition") {
+                error.range.end = end;
+            }
         }
         self.in_condition = outer;
     }
@@ -39,6 +48,12 @@ impl Parser<'_> {
         self.block_inner(true);
     }
     pub(super) fn block_inner(&mut self, inner_attributes: bool) {
+        if self.lifetime() && self.following() == b":" && self.after_next() == b"{" {
+            let label = self.pos;
+            self.bump();
+            self.bump();
+            self.diagnostic_span(label, self.end, E::Expected("label before keyword"));
+        }
         self.record(super::edit::Entry::Block(inner_attributes));
         let m = self.mark();
         if self.expect("{") {
@@ -65,6 +80,7 @@ impl Parser<'_> {
         self.record(super::edit::Entry::Statement);
         let m = self.mark();
         let attrs = self.attrs();
+        self.conflict_marker();
         if self.at(b"}") || self.eof() || self.at(b";") && self.pos != m.token {
             if let Some(attrs) = attrs {
                 self.attribute_error(attrs.last_start, self.end, "statement after attribute");
@@ -86,7 +102,7 @@ impl Parser<'_> {
             self.diagnostic_span(start, self.pos + 1, E::Expected("let mut"));
         }
         if self.eat(b"let") {
-            self.pattern(false);
+            self.binding_pattern();
             if self.eat(b":") {
                 self.ty();
             }
@@ -113,9 +129,14 @@ impl Parser<'_> {
                 self.missing_semicolon(";", previous);
             }
         } else if !self.eat(b";") {
+            let start = self.pos;
             let blocklike = self.group_operand(Boundary::Statement);
             if !self.eat(b";") && !blocklike && !self.at(b"}") {
-                self.missing_semicolon("semicolon", previous);
+                if self.end == start + 1 && self.word_at(start) == b"auto" && self.name() && self.following() == b"=" {
+                    self.diagnostic_at(start, E::Expected("let"));
+                } else {
+                    self.missing_semicolon("semicolon", previous);
+                }
             }
         }
         self.finish(m, N::Statement);
@@ -239,6 +260,7 @@ impl Parser<'_> {
     }
 
     fn tail(&mut self, m: Mark, min: u8, structs: bool, boundary: Boundary, mut blocklike: bool) -> bool {
+        let mut comparison = None;
         let mut previous_power = if self
             .tree
             .nodes
@@ -288,7 +310,11 @@ impl Parser<'_> {
                     self.missing("Rust expression operator");
                 }
                 if previous_power == power && matches!(power, 2 | 5) {
-                    self.missing("parentheses around chained operators");
+                    if let Some((start, end)) = comparison {
+                        self.diagnostic_span(start, end, E::Expected("parentheses around chained operators"));
+                    } else {
+                        self.missing("parentheses around chained operators");
+                    }
                 }
                 previous_power = power;
                 let left_let = self
@@ -309,6 +335,7 @@ impl Parser<'_> {
                     self.diagnostic_span(op_mark.token, self.end, E::Expected("Rust expression operator"));
                 }
                 let op_end = self.end;
+                let previous = self.tree.errors.len();
                 self.finish(op_mark, N::Operator);
                 if op == b"as" {
                     self.cast_type();
@@ -323,8 +350,9 @@ impl Parser<'_> {
                         self.missing("parenthesized range operand");
                     }
                 } else if op == b"..=" {
-                    self.missing("range end");
+                    self.diagnostic_span(op_mark.token, op_end, E::Expected("range end"));
                 }
+                comparison = (power == 5 && !self.rejected_since(previous)).then_some((op_mark.token, op_end));
                 let right_let = self
                     .tree
                     .nodes
@@ -367,6 +395,16 @@ impl Parser<'_> {
         } else {
             self.infix().map_or(1, |(op, _)| self.matched_tokens(op))
         }
+    }
+
+    // Arithmetic binds more tightly than shifts. Leave closing angles for the generic list.
+    pub(super) fn unbraced_const(&mut self, start: Mark) {
+        if self.pos == start.token {
+            self.binary(10, true, Boundary::Expression);
+        } else {
+            self.tail(start, 10, true, Boundary::Expression, false);
+        }
+        self.diagnostic_span(start.token, self.end, E::Expected("braced const argument"));
     }
 
     fn infix(&self) -> Option<(&'static [u8], u8)> {
@@ -450,7 +488,11 @@ impl Parser<'_> {
 
     fn member_access(&mut self, m: Mark) -> bool {
         if matches!(self.following(), b"match" | b"yield") && self.outer_operator() == Some(b"as") {
-            self.missing("parenthesized cast before postfix operator");
+            self.diagnostic_span(
+                m.token,
+                self.end,
+                E::Expected("parenthesized cast before postfix operator"),
+            );
         }
         let op = self.mark();
         if self.eat(b"->") {
@@ -484,9 +526,17 @@ impl Parser<'_> {
             }
             self.bump();
             if self.eat(b"::") {
+                let start = self.pos;
+                let before = self.tree.errors.len();
                 self.generics(false);
-                if !self.at(b"(") {
-                    self.missing("method call after generic arguments");
+                if !self.at(b"(") && !self.rejected_since(before) {
+                    if self.at(b">") {
+                        let extra = self.pos;
+                        while self.eat(b">") {}
+                        self.diagnostic_span(extra, self.end, E::Expected("method call after generic arguments"));
+                    } else {
+                        self.diagnostic_span(start, self.end, E::Expected("method call after generic arguments"));
+                    }
                 }
             }
         } else {
@@ -523,7 +573,17 @@ impl Parser<'_> {
     fn if_branches(&mut self) {
         let mut branches = Vec::new();
         loop {
+            let keyword = self.end - 1;
+            let before = self.tree.errors.len();
+            let brace = self.at(b"{");
             self.condition(false);
+            if !self.at(b"{") && !self.rejected_since(before) {
+                if brace {
+                    self.diagnostic_span(keyword + 1, keyword + 1, E::Expected("condition"));
+                } else if self.at(b"else") {
+                    self.diagnostic_at(keyword, E::Expected("if body"));
+                }
+            }
             self.block();
             if !self.eat(b"else") {
                 break;
@@ -551,8 +611,18 @@ impl Parser<'_> {
                 .last()
                 .is_some_and(|e| e.reason == E::Expected(")"));
         let after_pattern = self.tree.errors.len();
-        self.expect("in");
-        self.binary(1, false, Boundary::Expression);
+        if !self.eat(b"in") {
+            if self.at(b":") || self.rejected_since(before) {
+                self.missing("in");
+            } else {
+                self.diagnostic_span(self.end, self.pos, E::Expected("in"));
+            }
+        }
+        let iterator = self.pos;
+        let block = self.binary(1, false, Boundary::Expression);
+        if block && self.word_at(iterator) == b"{" && !self.at(b"{") && !self.rejected_since(before) {
+            self.diagnostic_span(iterator, iterator, E::Expected("iterator before loop body"));
+        }
         if wrapped && !self.rejected_since(after_pattern) && self.eat(b")") {
             self.tree.errors.remove(after_pattern - 1);
             self.diagnostic_at(start, E::Expected("for loop without enclosing parentheses"));
@@ -670,6 +740,8 @@ impl Parser<'_> {
     fn struct_fields(&mut self) {
         self.list("}", |p| {
             p.attrs();
+            p.conflict_marker();
+            let start = p.pos;
             if p.at(b"..") {
                 if p.at(b"...") || p.at(b"..=") {
                     p.missing("..");
@@ -677,11 +749,12 @@ impl Parser<'_> {
                 } else {
                     p.advance(2);
                 }
+                let previous = p.tree.errors.len();
                 if !p.at(b"}") {
                     p.expr();
                 }
-                if p.at(b",") {
-                    p.missing("closing brace after base expression");
+                if p.at(b",") && !p.rejected_since(previous) {
+                    p.diagnostic_span(start, p.end, E::Expected("closing brace after base expression"));
                 }
                 return;
             }
@@ -694,7 +767,7 @@ impl Parser<'_> {
             if p.eat(b":") {
                 p.expr();
             } else if numeric {
-                p.missing("numeric field initializer");
+                p.diagnostic_at(start, E::Expected("numeric field initializer"));
             }
         });
     }
@@ -759,7 +832,7 @@ impl Parser<'_> {
         let mut blocklike = false;
         let role = if self.at(b"..") {
             let mut ranges = Vec::new();
-            let inclusive = loop {
+            let (inclusive, last) = loop {
                 if self.at(b"...") {
                     self.missing("range expression operator");
                 }
@@ -773,7 +846,7 @@ impl Parser<'_> {
                     ranges.push(op);
                 }
                 if !self.at(b"..") {
-                    break inclusive;
+                    break (inclusive, op.token);
                 }
             };
             if self.expr_starts() && (structs || !self.at(b"{")) {
@@ -782,7 +855,7 @@ impl Parser<'_> {
                     self.missing("parenthesized range operand");
                 }
             } else if inclusive {
-                self.missing("range end");
+                self.diagnostic_span(last, self.end, E::Expected("range end"));
             }
             for start in ranges.into_iter().rev() {
                 self.finish(start, N::Range);
@@ -946,6 +1019,16 @@ impl Parser<'_> {
                 self.binary(1, structs, Boundary::Expression);
             }
             N::Expression
+        } else if (self.at(b"async") && self.edition == Edition::E2015 && matches!(self.following(), b"move" | b"use")
+            || self.at(b"move") && self.following() == b"async")
+            && self.after_next() == b"{"
+        {
+            self.bump();
+            self.bump();
+            self.diagnostic_span(m.token, self.end, E::Expected("async block qualifiers"));
+            self.block();
+            blocklike = true;
+            N::Error
         } else if self.at(b"move") && self.following() == b"(" {
             self.unstable("move_expr");
             self.bump();
@@ -1007,9 +1090,10 @@ impl Parser<'_> {
                 self.missing("expression");
             }
             self.expression_path();
+            let path_end = self.end;
             if self.macro_bang() {
                 if qualified {
-                    self.missing("unqualified macro path");
+                    self.diagnostic_span(m.token, path_end, E::Expected("unqualified macro path"));
                 }
                 blocklike = self.at(b"{") && boundary != Boundary::MatchArm;
                 self.token_tree();
@@ -1061,10 +1145,19 @@ impl Parser<'_> {
                 self.eat(b",");
                 continue;
             }
-            self.expect("=>");
+            let arrow = self.expect("=>");
+            let body = self.pos;
+            let previous = self.tree.errors.len();
             let block = self.binary(1, true, Boundary::MatchArm);
             if !self.eat(b",") && !block && !self.at(b"}") {
-                self.missing("match arm comma");
+                if !arrow || self.at(b"=>") || self.rejected_since(previous) {
+                    self.missing("match arm comma");
+                } else if self.at(b";") {
+                    self.diagnostic_span(body, self.end, E::Expected("match arm comma"));
+                    self.bump();
+                } else {
+                    self.missing_after("match arm comma");
+                }
             }
             if self.pos == before {
                 self.recover("match arm");

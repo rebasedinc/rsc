@@ -1,6 +1,6 @@
 //! Item declarations, fields, and function signatures.
 
-use super::{Mark, N, Parser, Scope};
+use super::{E, Mark, N, Parser, Scope};
 use crate::{Edition, Kind, ParseDiagnostic};
 use alloc::vec::Vec;
 
@@ -28,6 +28,7 @@ impl Parser<'_> {
         self.record(super::edit::Entry::Declaration(in_body));
         let m = self.mark();
         let attrs = self.attrs();
+        self.conflict_marker();
         if self.eof() || in_body && self.at(b"}") || m.token != self.pos && self.at(b";") {
             if let Some(attrs) = attrs {
                 self.attribute_error(attrs.last_start, self.end, "item after attribute");
@@ -37,6 +38,10 @@ impl Parser<'_> {
             }
             return None;
         }
+        if self.edition >= Edition::E2018 && self.at(b"async") && matches!(self.following(), b"pub" | b"const") {
+            self.bump();
+            self.missing("function qualifier order");
+        }
         if self.item_starts() || self.at(b"const") {
             return self.item(m);
         } else if self.path_start() {
@@ -44,15 +49,25 @@ impl Parser<'_> {
             self.path(false);
             if self.eat(b"!") {
                 self.macro_item();
-            } else if self.end == start + 1 && matches!(self.word(), b"(" | b"{") {
-                // A call or struct expression cannot stand in item position.
-                self.diagnostic_at(start, super::E::Expected("item"));
-                self.token_tree();
-                self.eat(b";");
+            } else if self.end == start + 1 && self.scope == Scope::Trait && self.eat(b":") {
+                self.ty();
+                if !self.eat(b",") {
+                    self.eat(b";");
+                }
+                self.diagnostic_span(start, self.end, E::Expected("associated item"));
+                self.finish(m, N::Error);
+                return None;
+            } else if self.end == start + 1 && self.invalid_item_head(start) {
+                // Check a lone name only after ruling out a macro invocation.
+                self.diagnostic_at(start, E::Expected("item"));
+                if matches!(self.word(), b"(" | b"{") {
+                    self.token_tree();
+                    self.eat(b";");
+                }
                 self.finish(m, N::Error);
                 return None;
             } else if self.eof() && self.end > start {
-                self.diagnostic_at(self.end - 1, super::E::Expected("item"));
+                self.diagnostic_at(self.end - 1, E::Expected("item"));
                 self.finish(m, N::Error);
                 return None;
             } else {
@@ -63,6 +78,30 @@ impl Parser<'_> {
             self.recover("item");
         }
         None
+    }
+
+    fn invalid_item_head(&self, start: u32) -> bool {
+        let word = self.word_at(start);
+        matches!(self.word(), b"(" | b"{" | b"<")
+            || matches!(word, b"default" | b"macro_rules" | b"import" | b"require")
+            || word == b"async" && matches!(self.word(), b"const" | b"pub")
+            || [
+                b"pub".as_slice(),
+                b"fn",
+                b"mod",
+                b"use",
+                b"type",
+                b"const",
+                b"static",
+                b"struct",
+                b"trait",
+                b"enum",
+                b"impl",
+                b"extern",
+                b"unsafe",
+            ]
+            .iter()
+            .any(|keyword| word.eq_ignore_ascii_case(keyword))
     }
 
     pub(super) fn item_starts(&self) -> bool {
@@ -77,7 +116,7 @@ impl Parser<'_> {
                 matches!(self.following(), b"fn" | b"unsafe" | b"extern")
                     || self.following() == b"gen" && matches!(self.after_next(), b"fn" | b"unsafe" | b"extern")
             }
-            b"unsafe" => !matches!(self.following(), b"{" | b"("),
+            b"unsafe" => !matches!(self.following(), b"{" | b"(") && !self.following().starts_with(b"'"),
             b"default" | b"safe" if self.scope == Scope::Block => false,
             b"default" | b"final" => matches!(
                 self.following(),
@@ -164,7 +203,7 @@ impl Parser<'_> {
                 }
                 b"async" => {
                     if self.edition == Edition::E2015 {
-                        self.diagnostic(super::E::Expected("Rust 2018 or later for an async function"));
+                        self.diagnostic(E::Expected("Rust 2018 or later for an async function"));
                     }
                     3
                 }
@@ -199,7 +238,7 @@ impl Parser<'_> {
             end -= 1;
         }
         Some(ParseDiagnostic {
-            reason: super::E::Expected(expected),
+            reason: E::Expected(expected),
             range: self.tree.offset(start)..self.tree.offset(end),
         })
     }
@@ -224,8 +263,14 @@ impl Parser<'_> {
     fn item_kind(&mut self, start: u32, restricted: bool, impl_modifier: bool) {
         if self.eat(b"extern") {
             if self.eat(b"crate") {
-                if !self.eat(b"self") {
-                    self.take_name();
+                let name = self.pos;
+                if !self.eat(b"self") && self.take_name() && self.at(b"-") {
+                    while self.eat(b"-") {
+                        if !self.take_name() {
+                            return;
+                        }
+                    }
+                    self.diagnostic_span(name, self.end, E::Expected("crate name without hyphens"));
                 }
                 self.rename();
                 self.expect(";");
@@ -265,6 +310,7 @@ impl Parser<'_> {
             }
             b"const" | b"static" => {
                 let previous = self.tree.errors.len();
+                let keyword = self.pos;
                 let is_const = self.at(b"const");
                 self.bump();
                 if is_const && self.scope == Scope::Foreign {
@@ -272,13 +318,21 @@ impl Parser<'_> {
                 }
                 if !is_const {
                     self.eat(b"mut");
+                } else if self.eat(b"let") {
+                    self.diagnostic_span(keyword, self.end, E::Expected("one declaration keyword"));
+                } else if self.name() && self.following() == b"(" {
+                    self.missing("fn before constant function name");
                 }
                 if !self.eat(b"_") {
                     self.take_name();
                 }
-                if is_const && self.at(b"<") {
-                    self.unstable("generic_const_items");
-                    self.generics(true);
+                if self.at(b"<") {
+                    if is_const {
+                        self.unstable("generic_const_items");
+                        self.generics(true);
+                    } else {
+                        self.reject_generics("static without generic parameters");
+                    }
                 }
                 let colon = self.eat(b":");
                 if matches!(self.word(), b"=" | b";") && !self.rejected_since(previous) {
@@ -289,11 +343,12 @@ impl Parser<'_> {
                     }
                     self.ty();
                 }
-                let has_where = self.at(b"where");
+                let clause = self.pos;
                 self.where_clause();
+                let end = self.end;
                 if self.initializer() {
-                    if has_where {
-                        self.missing("where clause after const initializer");
+                    if end > clause {
+                        self.diagnostic_span(clause, end, E::Expected("where clause after const initializer"));
                     }
                     self.expr();
                     self.where_clause();
@@ -304,7 +359,7 @@ impl Parser<'_> {
                     && matches!(self.scope, Scope::Trait | Scope::Impl)
                     && !self.rejected_since(previous)
                 {
-                    self.diagnostic_span(start, self.end, super::E::Expected("associated item"));
+                    self.diagnostic_span(start, self.end, E::Expected("associated item"));
                 }
             }
             b"type" => {
@@ -328,7 +383,7 @@ impl Parser<'_> {
             }
             b"macro_rules" => {
                 if self.word_at(start) == b"pub" {
-                    self.missing("macro_rules without visibility");
+                    self.diagnostic_span(start, self.end, E::Expected("macro_rules without visibility"));
                 }
                 self.bump();
                 self.expect("!");
@@ -352,12 +407,13 @@ impl Parser<'_> {
             {
                 self.incomplete_visibility(start);
             }
+            _ if self.word_at(start) == b"default" => self.diagnostic_at(start, E::Expected("item declaration")),
             _ => self.recover("item declaration"),
         }
     }
 
     fn incomplete_visibility(&mut self, start: u32) {
-        let expected = super::E::Expected("item declaration");
+        let expected = E::Expected("item declaration");
         let bare = self.end == start + 1;
         if self.at(b"pub") {
             // Let the next declaration keep its visibility.
@@ -437,7 +493,7 @@ impl Parser<'_> {
                 _ => return,
             };
             if !allowed {
-                self.diagnostic_at(at, super::E::Expected("item permitting this qualifier"));
+                self.diagnostic_at(at, E::Expected("item permitting this qualifier"));
                 self.finish(Mark { token: at, ..start }, N::Error);
                 return;
             }
@@ -450,7 +506,7 @@ impl Parser<'_> {
         let group = self.pos;
         let balanced = self.token_tree();
         if semi && !self.eat(b";") && balanced {
-            self.diagnostic_span(group, self.end, super::E::Expected(";"));
+            self.diagnostic_span(group, self.end, E::Expected(";"));
             self.finish(self.mark(), N::Error);
         }
     }
@@ -465,17 +521,26 @@ impl Parser<'_> {
     }
 
     fn function(&mut self) {
+        let keyword = self.pos;
         self.bump();
+        let previous = self.tree.errors.len();
         self.take_name();
-        if self.at(b"<") {
+        let generic = self.at(b"<");
+        if generic {
             self.generics(true);
         }
-        if self.expect("(") {
+        if self.eat(b"(") {
             let mut first = true;
             self.list(")", |p| {
                 p.parameter(first);
                 first = false;
             });
+        } else if self.rejected_since(previous) || !generic && self.at(b"::") || self.at(b")") {
+            self.missing("(");
+        } else if self.at(b"for") {
+            self.diagnostic_at(keyword, E::Expected("impl before a trait implementation"));
+        } else {
+            self.missing_after("function parameters");
         }
         if self.eat(b"->") {
             self.ty();
@@ -491,7 +556,13 @@ impl Parser<'_> {
             self.bump();
             self.expr();
         }
-        if !self.eat(b";") {
+        if self.at(b"=") && !self.at(b"=>") && !self.at(b"==") {
+            let start = self.pos;
+            self.bump();
+            self.expr();
+            self.eat(b";");
+            self.diagnostic_span(start, self.end, E::Expected("function body"));
+        } else if !self.eat(b";") {
             self.block();
         }
     }
@@ -499,6 +570,7 @@ impl Parser<'_> {
     fn parameter(&mut self, first: bool) {
         let m = self.mark();
         self.attrs();
+        self.conflict_marker();
         let constant = self.at(b"const");
         if constant {
             self.unstable("function_arg_const_generics");
@@ -511,23 +583,38 @@ impl Parser<'_> {
                     || self.path_start()
                         && (matches!(self.following(), b"," | b")" | b"<") || self.next_is_path_separator()))
             {
+                let start = self.pos;
                 self.ty();
-                if self.eat(b":") {
+                if self.at(b":") {
+                    self.diagnostic_span(
+                        start,
+                        self.end,
+                        E::Expected("simple parameter name in a Rust 2015 trait"),
+                    );
+                    self.bump();
                     self.ty();
                 }
             } else {
                 let start = self.pos;
-                self.pattern(false);
-                if self.at(b":") && anonymous {
-                    let mut at = start;
-                    while self.word_at(at) == b"&" {
-                        at = self.significant(at + 1);
-                    }
-                    if self.word_at(at) == b"mut" {
-                        at = self.significant(at + 1);
-                    }
-                    if self.significant(at + 1) != self.pos {
-                        self.missing("simple parameter name in a Rust 2015 trait");
+                let previous = self.tree.errors.len();
+                if anonymous {
+                    self.pattern(false);
+                } else {
+                    self.binding_pattern();
+                }
+                if anonymous && self.at(b":") && !self.rejected_since(previous) {
+                    // Rust 2015 permits one prefix token. The lexer splits a joint && into two leaves.
+                    let name = match self.word_at(start) {
+                        b"&" if self.word_at(start + 1) == b"&" => self.significant(start + 2),
+                        b"&" | b"mut" => self.significant(start + 1),
+                        _ => start,
+                    };
+                    if self.significant(name + 1) != self.pos {
+                        self.diagnostic_span(
+                            start,
+                            self.end,
+                            E::Expected("simple parameter name in a Rust 2015 trait"),
+                        );
                     }
                 }
                 if self.eat(b":") {
@@ -554,22 +641,33 @@ impl Parser<'_> {
         }
         let diagnostics = self.tree.errors.len();
         self.pin_mut();
-        if !self.eat(b"self") {
+        if !self.eat(b"self") || self.at(b"::") {
             self.tree.errors.truncate(diagnostics);
             (self.pos, self.end) = saved;
             return false;
         }
-        if !first || reference && self.at(b":") {
-            self.missing("unqualified first self parameter");
-        }
+        let mut invalid = (!first).then_some((saved.0, self.end));
         if self.eat(b":") {
+            let start = self.pos;
             self.ty();
+            if reference {
+                invalid = Some((start, self.end));
+            }
+        }
+        if let Some((start, end)) = invalid
+            && !self.rejected_since(diagnostics)
+        {
+            self.diagnostic_span(start, end, E::Expected("unqualified first self parameter"));
         }
         true
     }
     fn adt(&mut self) {
+        let keyword = self.pos;
         let kind = self.word();
         self.bump();
+        if kind == b"enum" && self.eat(b"struct") {
+            self.diagnostic_span(keyword, self.end, E::Expected("one declaration keyword"));
+        }
         self.take_name();
         if self.at(b"<") {
             self.generics(true);
@@ -624,11 +722,13 @@ impl Parser<'_> {
             self.finish(m, N::Error);
             return None;
         }
+        self.conflict_marker();
         self.visibility(!named);
         Some(m)
     }
 
     fn field(&mut self, named: bool) {
+        let previous = self.tree.errors.len();
         let Some(m) = self.field_start(named) else { return };
         if self.at(b"mut") {
             self.unstable("mut_restriction");
@@ -639,6 +739,18 @@ impl Parser<'_> {
             self.unstable("unsafe_fields");
             self.bump();
         }
+        if named && matches!(self.word(), b"fn" | b"struct") && self.following() != b"(" {
+            let start = self.pos;
+            if self.at(b"fn") {
+                self.function();
+            } else {
+                self.bump();
+                self.take_name();
+            }
+            self.diagnostic_span(start, self.end, E::Expected("field declaration"));
+            self.finish(m, N::Error);
+            return;
+        }
         if named {
             self.take_name();
             self.expect(":");
@@ -648,6 +760,9 @@ impl Parser<'_> {
             self.unstable("default_field_values");
             self.bump();
             self.expr();
+        }
+        if named && (self.name() || self.at(b"pub") || self.at(b"#")) && !self.rejected_since(previous) {
+            self.missing_after("comma after field");
         }
         self.finish(m, N::Field);
     }
@@ -703,15 +818,33 @@ impl Parser<'_> {
             self.unstable("negative_impls");
             self.bump();
         }
+        let start = self.pos;
         let opaque = self.at(b"impl");
-        if self.dyn_type() {
+        let previous = self.tree.errors.len();
+        if self.at(b"for") && self.following() != b"<" {
+            self.diagnostic_span(self.end, start, E::Expected("trait before for"));
+        } else if self.dyn_type() {
             self.ty();
         } else {
             self.cast_type();
         }
-        if self.eat(b"+") {
-            self.missing("single impl trait");
+        // A bare trait object is a type in an inherent impl. Only the trait before for must be a single path.
+        if self.at(b"+") {
+            let path = self
+                .tree
+                .nodes
+                .iter()
+                .rev()
+                .nth(1)
+                .is_some_and(|n| n.kind == N::Path && n.first == start);
+            if !path {
+                self.diagnostic_span(start, self.end, E::Expected("single trait path before plus"));
+            }
+            self.bump();
             self.bounds();
+            if self.at(b"for") && !self.rejected_since(previous) {
+                self.diagnostic_span(start, self.end, E::Expected("single impl trait"));
+            }
         }
         if self.eat(b"for") {
             if opaque {
@@ -720,8 +853,12 @@ impl Parser<'_> {
             if !self.eat(b"..") {
                 self.ty();
             }
-        } else if negative || modified {
-            self.missing("trait for modified implementation");
+        } else if !self.rejected_since(previous) {
+            if self.name() && !self.at(b"where") || self.at(b"..") {
+                self.diagnostic_span(self.end, self.pos, E::Expected("for"));
+            } else if negative || modified {
+                self.diagnostic_span(start, self.end, E::Expected("trait for modified implementation"));
+            }
         }
         self.where_clause();
         self.item_block(Scope::Impl);
@@ -757,6 +894,7 @@ impl Parser<'_> {
     }
 
     fn use_tree(&mut self) {
+        self.conflict_marker();
         self.eat(b"::");
         loop {
             if self.eat(b"{") {

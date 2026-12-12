@@ -1,0 +1,329 @@
+//! Index authored Clippy levels for one source revision. The host owns configuration and group membership.
+
+use std::{collections::BTreeMap, ops::Range};
+
+use rsc_syntax::{Children, Element, Kind, NodeKind, SyntaxTree};
+
+use crate::{
+    CheckError, Finding, Level,
+    attribute::Attribute,
+    check::{blocking_error, leading_end, opaque, supports_expectation},
+};
+
+/// The effective action at a candidate site. Stock Clippy still owns expectation fulfillment.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Decision {
+    /// Use this level for the comparison.
+    Level(Level),
+    /// The expectation at this physical range owns the match.
+    Expect(Range<usize>),
+}
+
+#[derive(Debug)]
+struct Scope {
+    owner: Range<usize>,
+    file: bool,
+    marker: usize,
+    action: Decision,
+    outer: Option<usize>,
+}
+
+#[derive(Debug)]
+struct Marker {
+    range: Range<usize>,
+    replace: Option<usize>,
+    missing: Option<&'static str>,
+}
+
+impl Marker {
+    // Raw attribute names and spaces between the hash and the bracket still set levels.
+    // Clippy skips them when it checks attribute spelling.
+    fn new(attr: Attribute<'_>, source: &[u8], reason: bool) -> Option<Self> {
+        if !matches!(attr.name, b"allow" | b"expect") {
+            return None;
+        }
+        let range = attr.range();
+        let name = source
+            .subslice_range(attr.name)
+            .expect("attribute name belongs to the source");
+        let prefix = &source[range.start..name.start];
+        if prefix.ends_with(b"r#") || !(attr.conditional || prefix.starts_with(b"#[") || prefix.starts_with(b"#![")) {
+            return None;
+        }
+        let allow = attr.name == b"allow";
+        let replace = (allow && !attr.inner).then_some(name.start);
+        let missing = (!reason).then_some(if allow {
+            "`allow` attribute without specifying a reason"
+        } else {
+            "`expect` attribute without specifying a reason"
+        });
+        (replace.is_some() || missing.is_some()).then_some(Self {
+            range,
+            replace,
+            missing,
+        })
+    }
+}
+
+/// Scoped source levels for the candidate rules. Reuse the index across findings on the same revision.
+#[derive(Debug)]
+pub struct SourcePolicy<'a> {
+    levels: BTreeMap<&'a str, Vec<Scope>>,
+    markers: Vec<Marker>,
+    len: usize,
+}
+
+// The parser keeps arguments, field values and match arms as direct siblings.
+// Consume their separators once per owner. A block arm can omit its comma.
+fn member(
+    children: &mut std::iter::Peekable<Children<'_>>,
+    at: usize,
+    operand: bool,
+    remaining: &mut usize,
+) -> Result<Range<usize>, CheckError<'static>> {
+    let mut pattern = false;
+    let mut end = at;
+    while let Some(child) = children.peek() {
+        let range = match child {
+            Element::Node(n) => n.range(),
+            Element::Token(_, r) => r.clone(),
+        };
+        *remaining = remaining
+            .checked_sub(1)
+            .ok_or_else(|| CheckError::Work(range.clone()))?;
+        if range.start >= at {
+            match child {
+                Element::Token(Kind::Punct(b',' | b')' | b']' | b'}'), _) => break,
+                Element::Node(n) if operand && n.kind() == NodeKind::Operator => break,
+                Element::Node(n) if pattern && matches!(n.kind(), NodeKind::Pattern | NodeKind::Attribute) => break,
+                Element::Node(n) if n.kind() == NodeKind::Pattern => pattern = true,
+                _ => {}
+            }
+            end = range.end;
+        }
+        children.next();
+    }
+    Ok(at..end)
+}
+
+// Owners occur in preorder. Binary search skips earlier siblings. Follow only enclosing scopes after that.
+fn enclosing(entries: &[Scope], at: usize) -> Option<usize> {
+    let mut index = entries.partition_point(|s| s.owner.start <= at).checked_sub(1)?;
+    while entries[index].owner.end <= at {
+        index = entries[index].outer?;
+    }
+    Some(index)
+}
+
+impl<'a> SourcePolicy<'a> {
+    /// Index compiler-validated attributes in a file. Pass the host's activation decision for each conditional payload.
+    /// The decision covers all enclosing conditions. An inert native marker must stay inactive.
+    ///
+    /// # Errors
+    /// Returns the blocking syntax error, a work limit or an unsupported directive scope.
+    pub fn read(
+        tree: &'a SyntaxTree<'_>,
+        work: usize,
+        mut active: impl FnMut(Range<usize>) -> bool,
+    ) -> Result<Self, CheckError<'static>> {
+        let source = tree.source();
+        let mut remaining = work
+            .checked_sub(tree.diagnostics().len())
+            .ok_or(CheckError::Work(0..source.len()))?;
+        if let Some(error) = blocking_error(tree.diagnostics()) {
+            return Err(CheckError::Syntax(error.clone()));
+        }
+        let mut policy = Self {
+            levels: BTreeMap::new(),
+            markers: Vec::new(),
+            len: source.len(),
+        };
+        for owner in tree.root().descendants_pruned(opaque) {
+            let mut leading = None;
+            let mut children = owner.children().peekable();
+            let mut region = 0..0;
+            for node in owner.child_nodes() {
+                remaining = remaining
+                    .checked_sub(1)
+                    .ok_or_else(|| CheckError::Work(owner.range()))?;
+                if node.kind() != NodeKind::Attribute {
+                    continue;
+                }
+                remaining = remaining
+                    .checked_sub(node.range().len())
+                    .ok_or_else(|| CheckError::Work(node.range()))?;
+                let Some(attr) = Attribute::cast(node, source) else {
+                    continue;
+                };
+                let expression = matches!(
+                    owner.kind(),
+                    NodeKind::Aggregate | NodeKind::Expression | NodeKind::Postfix | NodeKind::Binary
+                );
+                let mut span = owner.range();
+                if expression && !attr.inner {
+                    let end = match leading {
+                        Some(end) => end,
+                        None => *leading.insert(leading_end(owner, &mut remaining)?),
+                    };
+                    let at = node.range().start;
+                    // A leading attribute on an operand ends before the binary operator.
+                    let operand = owner.kind() == NodeKind::Binary && at < end;
+                    if operand || at >= end {
+                        if !region.contains(&at) {
+                            region = member(&mut children, at, operand, &mut remaining)?;
+                        }
+                        span = region.clone();
+                    }
+                }
+                let mut used = false;
+                let mut record = |item: Attribute<'a>| {
+                    if !item.conditional || active(item.range()) {
+                        used |= policy.record(item, source, &span, owner.kind() == NodeKind::File);
+                    }
+                };
+                record(attr);
+                attr.payloads(source, &mut record);
+                if used
+                    && (span.is_empty()
+                        || !expression && !supports_expectation(attr, owner, &mut leading, &mut remaining)?)
+                {
+                    return Err(CheckError::ExpectationScope(attr.range()));
+                }
+            }
+        }
+        // A later arm can precede the children of an earlier arm in the traversal.
+        // Sort once, then link each entry to its nearest enclosing directive for this target.
+        for entries in policy.levels.values_mut() {
+            entries.sort_unstable_by_key(|s| (s.owner.start, s.marker));
+            for i in 1..entries.len() {
+                let mut parent = Some(i - 1);
+                while let Some(j) = parent
+                    && entries[j].owner.end <= entries[i].owner.start
+                {
+                    parent = entries[j].outer;
+                }
+                entries[i].outer = parent;
+            }
+        }
+        policy.markers.sort_unstable_by_key(|m| m.range.start);
+        Ok(policy)
+    }
+
+    fn record(&mut self, item: Attribute<'a>, source: &'a [u8], span: &Range<usize>, file: bool) -> bool {
+        let action = match item.name {
+            b"allow" => Decision::Level(Level::Allow),
+            b"warn" => Decision::Level(Level::Warn),
+            b"deny" => Decision::Level(Level::Deny),
+            b"forbid" => Decision::Level(Level::Forbid),
+            b"expect" => Decision::Expect(item.range()),
+            _ => return false,
+        };
+        let mut used = false;
+        let args = item.lint_arguments(source, |name| {
+            used = true;
+            let entries = self.levels.entry(name).or_default();
+
+            let marker = item.range().start;
+            if let Some(last) = entries.last_mut().filter(|s| s.owner == *span && s.file == file) {
+                last.marker = marker;
+                last.action = action.clone();
+            } else {
+                entries.push(Scope {
+                    outer: None,
+                    owner: span.clone(),
+                    file,
+                    marker,
+                    action: action.clone(),
+                });
+            }
+        });
+        if let Some(marker) = Marker::new(item, source, args.reason) {
+            self.markers.push(marker);
+        }
+        used
+    }
+
+    /// Query an original byte position in this file. Supply qualified rule and group names for this driver.
+    /// For an operation, use the operator position. A leading operand can have its own attributes.
+    /// Use the inherited level before source attributes. The compiler must validate forbidden overrides first.
+    /// A position outside the file has no decision.
+    pub fn at(&self, at: usize, rule: &str, groups: &[&str], inherited: Level) -> Option<Decision> {
+        (at < self.len).then(|| self.resolve(Some(at), rule, groups, inherited))
+    }
+
+    /// Query the crate root. An outer attribute at byte zero affects only the first item.
+    pub fn crate_level(&self, rule: &str, groups: &[&str], inherited: Level) -> Decision {
+        self.resolve(None, rule, groups, inherited)
+    }
+
+    fn resolve(&self, at: Option<usize>, rule: &str, groups: &[&str], inherited: Level) -> Decision {
+        let scope = |name: &str| {
+            let entries = self.levels.get(name)?;
+            match at {
+                Some(pos) => entries.get(enclosing(entries, pos)?),
+                None => entries.first().filter(|s| s.file),
+            }
+        };
+        let selected = std::iter::once(rule)
+            .chain(groups.iter().copied())
+            .filter_map(|name| scope(name.strip_prefix("clippy::")?))
+            .max_by_key(|entry| entry.marker);
+        let action = selected.map_or(Decision::Level(inherited), |entry| entry.action.clone());
+        if action == Decision::Level(Level::Warn)
+            && let Some(group) = scope("warnings")
+        {
+            return group.action.clone();
+        }
+        action
+    }
+
+    /// Compare the two restriction rules for authored lint attributes. Both default to allow.
+    /// The host selects active code where the minimum Rust version supports expectations and reasons (1.81).
+    /// Each marker yields at most two findings. The driver still tracks fulfilled expectations.
+    pub fn attributes(
+        &self,
+        allow_attributes: Level,
+        without_reason: Level,
+        mut enabled: impl FnMut(Range<usize>) -> bool,
+    ) -> impl Iterator<Item = Finding<'static>> {
+        self.markers
+            .iter()
+            .filter(move |m| enabled(m.range.clone()))
+            .flat_map(move |m| {
+                let finding = |rule, inherited, message, range| {
+                    let Decision::Level(level) =
+                        self.resolve(Some(m.range.start), rule, &["clippy::restriction"], inherited)
+                    else {
+                        return None;
+                    };
+                    (level != Level::Allow).then_some(Finding {
+                        rule,
+                        level,
+                        message,
+                        range,
+                        expected_rule: None,
+                    })
+                };
+                [
+                    m.replace.and_then(|start| {
+                        finding(
+                            "clippy::allow_attributes",
+                            allow_attributes,
+                            "#[allow] attribute found",
+                            start..start + b"allow".len(),
+                        )
+                    }),
+                    m.missing.and_then(|text| {
+                        finding(
+                            "clippy::allow_attributes_without_reason",
+                            without_reason,
+                            text,
+                            m.range.clone(),
+                        )
+                    }),
+                ]
+                .into_iter()
+                .flatten()
+            })
+    }
+}

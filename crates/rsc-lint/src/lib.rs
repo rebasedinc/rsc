@@ -20,6 +20,7 @@
 
 mod attribute;
 mod check;
+pub mod clippy;
 mod definition;
 mod revision;
 

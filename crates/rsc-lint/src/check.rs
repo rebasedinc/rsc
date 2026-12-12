@@ -304,7 +304,7 @@ impl<'p, 'a> Scopes<'p, 'a> {
     }
 }
 
-fn supports_expectation<'a>(
+pub(super) fn supports_expectation<'a>(
     attr: Attribute<'_>,
     owner: SyntaxNode<'_>,
     leading: &mut Option<usize>,
@@ -330,7 +330,7 @@ fn supports_expectation<'a>(
     })
 }
 
-fn leading_end<'a>(owner: SyntaxNode<'_>, remaining: &mut usize) -> Result<usize, CheckError<'a>> {
+pub(super) fn leading_end<'a>(owner: SyntaxNode<'_>, remaining: &mut usize) -> Result<usize, CheckError<'a>> {
     for element in owner.children() {
         *remaining = remaining
             .checked_sub(1)
@@ -372,7 +372,7 @@ pub(super) fn opaque(kind: NodeKind) -> bool {
 
 // Recovery can report a grammar error before the defect that blocked parsing.
 // The tree stays in source order. min_by_key keeps the first error at each priority.
-fn blocking_error(diagnostics: &[ParseDiagnostic]) -> Option<&ParseDiagnostic> {
+pub(super) fn blocking_error(diagnostics: &[ParseDiagnostic]) -> Option<&ParseDiagnostic> {
     diagnostics
         .iter()
         .filter(|d| d.rejects_parse())

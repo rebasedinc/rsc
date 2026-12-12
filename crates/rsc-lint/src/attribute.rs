@@ -163,6 +163,11 @@ impl<'a> Attribute<'a> {
     }
 
     pub(super) fn arguments(self, source: &'a [u8]) -> Arguments {
+        self.lint_arguments(source, |_| {})
+    }
+
+    // The compiler validates stock targets before the host supplies this file.
+    pub(super) fn lint_arguments(self, source: &'a [u8], mut visit: impl FnMut(&'a str)) -> Arguments {
         let mut args = Arguments::default();
         for parts in self.fields(source) {
             match parts {
@@ -185,10 +190,18 @@ impl<'a> Attribute<'a> {
                 {
                     args.native_target = true;
                 }
+                [
+                    Some(Part::Text(b"clippy")),
+                    Some(Part::Colon(a)),
+                    Some(Part::Colon(b)),
+                    Some(Part::Text(name)),
+                ] if b == a + 1 => {
+                    if let Ok(name) = str::from_utf8(name) {
+                        visit(name);
+                    }
+                }
+                [Some(Part::Text(b"warnings")), None, None, None] => visit("warnings"),
                 _ => {}
-            }
-            if args.reason && (self.name != b"expect" || args.native_target) {
-                break;
             }
         }
         args

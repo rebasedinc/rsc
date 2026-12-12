@@ -266,6 +266,16 @@ fn lexical_spans_preserve_their_tokens() {
     use rsc_syntax::Error;
     for (source, defect, range, token) in [
         (b"/*a\xe2\x82*/ fn f() {}".as_slice(), Error::InvalidUtf8, 3..5, 0..7),
+        (b"m!(0b10_2u8);", Error::InvalidBase, 8..9, 3..11),
+        (b"m!(0o8);", Error::InvalidBase, 5..6, 3..6),
+        (b"m!(0b1.0f32);", Error::InvalidBase, 3..8, 3..11),
+        (b"m!('');", Error::CharacterLength, 4..4, 3..5),
+        (br#"m!("x"_);"#, Error::UnderscoreSuffix, 6..7, 3..7),
+        (b"---.toml\n---", Error::InvalidFrontmatter, 3..8, 0..12),
+        (b"  ---\n---", Error::InvalidFrontmatter, 0..5, 2..9),
+        (b"---\n ---", Error::InvalidFrontmatter, 4..8, 0..8),
+        (b"---\n---xx", Error::InvalidFrontmatter, 4..9, 0..9),
+        (b"---\nx\ry\n---", Error::ForbiddenCharacter, 5..6, 0..11),
         (b"m!(\"a\xffb\");", Error::InvalidUtf8, 5..6, 3..8),
         (b"m!(###);", Error::ReservedHashes, 3..5, 3..6),
         (br####"m!(###"x"###);"####, Error::ReservedHashes, 3..12, 3..12),
@@ -279,13 +289,21 @@ fn lexical_spans_preserve_their_tokens() {
         ("m!(b\"µ\");".as_bytes(), Error::NonAsciiByte, 5..7, 3..8),
     ] {
         let tree = parse(source, Edition::E2024);
-        assert_eq!(
-            tree.diagnostics(),
-            [ParseDiagnostic {
-                reason: ParseError::Lexical(defect),
-                range
-            }]
-        );
+        let error = ParseDiagnostic {
+            reason: ParseError::Lexical(defect),
+            range,
+        };
+        if source[token.clone()].starts_with(b"---") {
+            let feature = ParseDiagnostic {
+                reason: ParseError::RequiresFeature("frontmatter"),
+                range: token.clone(),
+            };
+            let mut expected = [feature, error];
+            expected.sort_by_key(|d| d.range.start);
+            assert_eq!(tree.diagnostics(), expected, "{source:?}");
+        } else {
+            assert_eq!(tree.diagnostics(), [error]);
+        }
         let damaged = tree.root().descendants().find(|n| n.kind() == NodeKind::Error).unwrap();
         assert_eq!(damaged.range(), token);
         assert_eq!(tree.root().text(), source);
@@ -1307,5 +1325,245 @@ fn paren_absolute_reference() {
     for edition in [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024] {
         let tree = parse(source, edition);
         assert_eq!(tree.diagnostics(), []);
+    }
+}
+
+/// A failed declaration can resemble a macro path. Report its keyword and preserve the next item.
+/// A macro with the same name must still parse.
+#[test]
+fn declaration_keyword() {
+    for (input, range) in [
+        ("import std::io;", 0..6),
+        ("Struct Name {}", 0..6),
+        ("puB fn f() {}", 0..3),
+        ("macro_rules m {}", 0..11),
+        ("default pub fn f() {}", 0..7),
+        ("impl S { default do }", 9..16),
+        ("default unsafe FAIL", 0..7),
+        ("async pub fn f() {}", 6..9),
+        ("async const fn f() {}", 6..11),
+        ("ordinary name;", 9..13),
+    ] {
+        let source = format!("{input} fn after() {{}}");
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(
+            tree.diagnostics().iter().find(|d| d.rejects_parse()).unwrap().range,
+            range,
+            "{input}"
+        );
+        assert_eq!(tree.root().child_nodes().last().unwrap().text(), b"fn after() {}");
+    }
+    let source = b"default!(); Type::path!(); import!(); Struct!();";
+    assert_eq!(parse(source, Edition::E2024).diagnostics(), []);
+}
+
+/// A field in a trait has no storage. Include its type and separator without consuming the next method.
+#[test]
+fn declaration_trait_field() {
+    let source = b"trait T { x: Vec<(A, B)>, fn f(); }";
+    let tree = parse(source, Edition::E2024);
+    assert_eq!(tree.diagnostics()[0].range, 10..25);
+    assert_eq!(tree.diagnostics().len(), 1);
+    assert_eq!(
+        parse(b"impl T { x: T, }", Edition::E2024).diagnostics()[0].range,
+        10..11
+    );
+}
+
+/// A merge conflict starts with at least seven angle brackets in column one.
+/// Interpreting the marker as nested generic arguments moves the diagnostic to an unrelated token.
+#[test]
+fn declaration_conflict() {
+    for (prefix, suffix) in [
+        ("#[a]", ""),
+        ("trait T {", "}"),
+        ("fn f(", ") {}"),
+        ("fn f() {", "}"),
+        ("struct S(", ");"),
+        ("enum E {", "}"),
+        ("struct S {", "}"),
+        ("fn f(){ S {", "}; }"),
+        ("use m::{", "};"),
+    ] {
+        for marker in ["<<<<<<<", "<<<<<<<<<"] {
+            let input = format!("{prefix}\n{marker} HEAD\n=======\n>>>>>>> other\n{suffix}\nfn after() {{}}");
+            let tree = parse(input.as_bytes(), Edition::E2024);
+            let start = prefix.len() + 1;
+            assert_eq!(tree.diagnostics()[0].range, start..start + marker.len(), "{input}");
+            assert_eq!(tree.root().child_nodes().last().unwrap().text(), b"fn after() {}");
+        }
+    }
+    for input in [" <<<<<<< HEAD", "<<<<<< HEAD"] {
+        let start = input.find('<').unwrap();
+        assert_eq!(
+            parse(input.as_bytes(), Edition::E2024).diagnostics()[0].range,
+            start..start + 2
+        );
+    }
+    assert_eq!(parse(b"m!(\n<<<<<<< HEAD\n);", Edition::E2024).diagnostics(), []);
+}
+
+/// A missing parameter list needs an insertion after the name or generics.
+/// Replacing the next token deletes a return type, comment or following declaration.
+#[test]
+fn declaration_parameters() {
+    for (source, range) in [
+        ("fn f<T> /* gap */ -> T {}", 7..7),
+        ("fn f<T: #[a] A>() {}", 8..9),
+        ("fn f fn after() {}", 4..4),
+        ("fn From<T> for S {}", 0..2),
+        ("fn f::bad() {}", 4..6),
+        ("type F = fn~();", 11..11),
+        ("type F = extern::f;", 9..15),
+        ("type F = unsafe T;", 9..15),
+        ("type F = fn<'a>(&'a T);", 11..15),
+        ("static S<T: Fn(A, B)>: T;", 8..21),
+        ("static S<: T;", 9..10),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(
+            tree.diagnostics().iter().find(|d| d.rejects_parse()).unwrap().range,
+            range,
+            "{source}"
+        );
+    }
+    let valid = b"type F = for<'a> fn(&'a T); static S: F = f;";
+    assert_eq!(parse(valid, Edition::E2024).diagnostics(), []);
+}
+
+/// A declaration with two incompatible keywords or a hyphenated crate name needs one complete range.
+/// Marking the name that follows can direct an edit to valid source.
+#[test]
+fn declaration_names() {
+    for (source, range) in [
+        ("enum struct S {}", 0..11),
+        ("pub const let X = 0;", 4..13),
+        ("pub const f() -> T {}", 10..11),
+        ("extern crate a-b-c as abc;", 13..18),
+        ("extern crate a-1;", 15..16),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(tree.diagnostics()[0].range, range, "{source}");
+    }
+}
+
+/// A trait object can be an inherent target. A trait implementation needs one path before `for`.
+/// In Rust 2015, separate prefixes do not form a simple named trait parameter.
+#[test]
+fn implementation_and_parameter_grammar() {
+    for edition in [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024] {
+        for src in [
+            "impl Foo + Send {}",
+            "trait T { fn f(&&x: T); }",
+            "fn f(){ let (A | B) = v; }",
+        ] {
+            assert_eq!(parse(src.as_bytes(), edition).diagnostics(), [], "{src}");
+        }
+        let tree = parse(b"trait T { fn f(&mut x: T); }", edition);
+        if edition == Edition::E2015 {
+            assert_eq!(tree.diagnostics()[0].range, 15..21);
+        } else {
+            assert_eq!(tree.diagnostics(), []);
+        }
+    }
+    let src = b"fn f(){ crate::() -> ()::path; }";
+    assert_eq!(parse(src, Edition::E2024).diagnostics(), []);
+}
+
+/// A misplaced modifier or incomplete type must keep its own range. Highlighting the next token misdirects a fix.
+#[test]
+fn type_error_owners() {
+    for (input, expected) in [
+        ("fn f<Const N: u8>() {}", "Const"),
+        ("fn f<'a = 'static>() {}", "= 'static"),
+        ("fn f() = foo();", "= foo();"),
+        ("struct S { fn f() {} }", "fn f() {}"),
+        ("struct S { struct X {} }", "struct X"),
+        ("fn f<T>() where T::A == u8 {}", "T::A == u8"),
+        ("fn f<T>() where <T>::A: Copy {}", "<T>"),
+        ("type T = Foo<A == u8>;", "=="),
+        ("type T = Foo<Assoc =   >;", "   "),
+        ("type T = Foo<const N: usize>;", "const N: usize"),
+        ("type T = Foo<if true {}>;", "if true {}"),
+        ("type T = Foo<1 + 2>;", "1 + 2"),
+        ("type T = Foo<A::B = u8>;", "="),
+        ("impl Foo + Bar for T {}", "Foo + Bar"),
+        ("unsafe impl Vec<T> {}", "Vec<T>"),
+        ("impl T { fn f(x: u8, &mut self) {} }", "&mut self"),
+        ("impl T { fn f(&self: Box<T>) {} }", "Box<T>"),
+        ("pub(crate) macro_rules! m { () => {} }", "pub(crate)"),
+        ("type T = *U;", "*"),
+        ("type T = &mut 'a U;", "&mut 'a"),
+        ("type T = &U + Send;", "&U"),
+        ("type T = ((U)) + Send;", "((U))"),
+        ("type T = [U; 4]::A;", "[U; 4]"),
+        ("type T = typeof(value);", "typeof(value)"),
+        ("fn f<T: for<'a> 'a>() {}", "<'a>"),
+        ("fn f<T: ?'a>() {}", "?"),
+        ("fn f<T: impl Copy>() {}", "impl Copy"),
+        ("fn f<T: ?for<'a> Copy>() {}", "<'a>"),
+        ("fn f() where T::f(..) -> (): Send {}", "-> ()"),
+    ] {
+        let tree = parse(input.as_bytes(), Edition::E2024);
+        let d = tree.diagnostics().iter().find(|d| d.rejects_parse()).unwrap();
+        assert_eq!(input.get(d.range.clone()), Some(expected), "{input}");
+    }
+}
+
+/// A complete operand and a missing operand have different recovery points.
+/// Check the exact range before any later statement or arm can hide the first defect.
+#[test]
+fn expression_error_owners() {
+    for (input, expected) in [
+        ("if (let a = b) {}", "let a = b"),
+        ("let x = let a = b;", "let"),
+        ("if true else {}", "if"),
+        ("loop 'a: {}", "'a:"),
+        ("unsafe 'a: {}", "'a:"),
+        ("auto x = 1;", "auto"),
+        ("match x { a => foo(); b => 2 }", "foo()"),
+        ("match x { a | if x => y }", "|"),
+        ("match x { ref Some(x) => y }", "Some"),
+        ("match x { [u8]::X => y }", "[u8]"),
+        ("a < b <= c;", "<"),
+        ("x == y == z;", "=="),
+        ("a==>b;", ">"),
+        ("..=;", "..="),
+        ("1..=;", "..="),
+        ("for i 0..3 {}", " "),
+        ("x.f::<A, B>;", "<A, B>"),
+        ("x.f::<T>>>>();", ">>>"),
+        ("42 as u32.yield;", "42 as u32"),
+        ("S { 42 };", "42"),
+        ("S { ..base, };", "..base"),
+        ("move async {};", "move async"),
+        ("let A | B = v;", "A | B"),
+        ("let A || B = v;", "||"),
+        ("let _ @ x = v;", "_ @ x"),
+        ("let mut _ = v;", "mut "),
+        ("let 0..5+1 = v;", "5+1"),
+        ("let 1..= = v;", "..="),
+        ("let S { mut x: y } = v;", ":"),
+        ("let S { 0 } = v;", "0"),
+        ("let const { 1 } = v;", "{ 1 }"),
+    ] {
+        let source = format!("fn f(){{ {input} }}");
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        let d = tree.diagnostics().iter().find(|d| d.rejects_parse()).unwrap();
+        assert_eq!(source.get(d.range.clone()), Some(expected), "{input}");
+    }
+}
+
+/// Empty highlights belong at the missing input. A following attribute can own a separate error.
+#[test]
+fn missing_field_separator_and_raw_terminator() {
+    for (input, at) in [
+        ("struct S { a: T /*gap*/ b: U }", 15),
+        ("fn f(){ let x = br##\"x\"#;", 16),
+        ("fn f(){ for x in {}; }", 17),
+    ] {
+        let tree = parse(input.as_bytes(), Edition::E2024);
+        let d = tree.diagnostics().iter().find(|d| d.rejects_parse()).unwrap();
+        assert_eq!(d.range, at..at, "{input}");
     }
 }

@@ -191,7 +191,7 @@ impl<'a> Cursor<'a> {
             let start = self.at;
             self.name();
             if &self.bytes[start..self.at] == b"_" {
-                self.fail(Error::UnderscoreSuffix);
+                self.fail_at(Error::UnderscoreSuffix, start..self.at);
             }
         }
     }
@@ -259,8 +259,13 @@ impl<'a> Cursor<'a> {
         let text = &self.bytes[..self.at];
         if let Err(error) = core::str::from_utf8(text) {
             self.invalid_utf8(0, self.at, error);
-        } else if check_cr && bare_cr(text) {
-            self.fail(Error::ForbiddenCharacter);
+        } else if check_cr
+            && let Some(i) = text
+                .iter()
+                .enumerate()
+                .position(|(i, &b)| b == b'\r' && text.get(i + 1) != Some(&b'\n'))
+        {
+            self.fail_at(Error::ForbiddenCharacter, i..i + 1);
         }
     }
 
@@ -279,11 +284,15 @@ impl<'a> Cursor<'a> {
             }
         }
         self.horizontal();
-        if indented || fence > 255 || self.at != opening_end {
-            self.fail(Error::InvalidFrontmatter);
+        if indented {
+            self.fail_at(Error::InvalidFrontmatter, 0..fence);
+        } else if self.at != opening_end {
+            self.fail_at(Error::InvalidFrontmatter, fence..opening_end);
+        } else if fence > 255 {
+            self.fail_at(Error::InvalidFrontmatter, 0..0);
         }
 
-        let mut fallback = (usize::MAX, bytes.len(), Error::UnterminatedFrontmatter);
+        let mut fallback = (usize::MAX, 0, bytes.len(), Error::UnterminatedFrontmatter);
         let mut previous_end = 0;
         let mut start = 0;
         for line in bytes.split_inclusive(|&b| b == b'\n') {
@@ -293,23 +302,25 @@ impl<'a> Cursor<'a> {
                 let indent = body.iter().take_while(|&&b| matches!(b, b' ' | b'\t')).count();
                 let hashes = body[indent..].iter().take_while(|&&b| b == b'-').count();
                 if indent == 0 && hashes >= fence {
-                    if hashes != fence || !body[hashes..].iter().all(|b| matches!(b, b' ' | b'\t')) {
-                        self.fail(Error::InvalidFrontmatter);
-                    }
                     self.at = end;
                     self.check_text(true);
+                    if hashes != fence {
+                        self.fail(Error::InvalidFrontmatter);
+                    } else if !body[hashes..].iter().all(|b| matches!(b, b' ' | b'\t')) {
+                        self.fail_at(Error::InvalidFrontmatter, start..end);
+                    }
                     return Kind::Frontmatter;
                 }
                 let candidate = if indent == 0 && hashes >= 3 {
-                    (0, end, Error::InvalidFrontmatter)
+                    (0, 0, end, Error::InvalidFrontmatter)
                 } else if body.starts_with(b"use ") {
-                    (1, previous_end, Error::UnterminatedFrontmatter)
+                    (1, 0, previous_end, Error::UnterminatedFrontmatter)
                 } else if body.starts_with(b"//!") {
-                    (2, previous_end, Error::UnterminatedFrontmatter)
+                    (2, 0, previous_end, Error::UnterminatedFrontmatter)
                 } else if body.starts_with(b"#![") {
-                    (3, previous_end, Error::UnterminatedFrontmatter)
+                    (3, 0, previous_end, Error::UnterminatedFrontmatter)
                 } else if hashes >= 3 {
-                    (4, end, Error::InvalidFrontmatter)
+                    (4, start, end, Error::InvalidFrontmatter)
                 } else {
                     fallback
                 };
@@ -320,9 +331,10 @@ impl<'a> Cursor<'a> {
             previous_end = end;
             start += line.len();
         }
-        self.at = fallback.1;
-        self.fail(fallback.2);
+        let (_, start, end, error) = fallback;
+        self.at = end;
         self.check_text(true);
+        self.fail_at(error, start..end);
         Kind::Frontmatter
     }
 
@@ -361,13 +373,6 @@ pub(super) fn line_end(bytes: &[u8]) -> usize {
         Some(i) => i,
         None => bytes.len(),
     }
-}
-
-pub(super) fn bare_cr(bytes: &[u8]) -> bool {
-    bytes
-        .iter()
-        .enumerate()
-        .any(|(i, &b)| b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))
 }
 
 /// Returns one logical scalar and its physical width. Invalid encodings retain their width.

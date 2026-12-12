@@ -30,6 +30,20 @@ Use the diagnostic range to highlight the defect. Use the token range to recover
 For example, in `m!("a\q");` the invalid escape points to `q` at `6..7`. The string token still covers `3..8`.
 A diagnostic can also cover several tokens, such as a complete `try!(value)` call in Rust 2021.
 The diagnostic list stays in source order.
+An invalid binary digit points to that digit. A nondecimal float highlights the numeric part before its suffix.
+An empty character points between its quotes. An unfinished raw string points to the start of the literal.
+An indented opening fence includes the leading spaces. Its token still starts at the first dash.
+
+A malformed comparison such as `a < b <= c` points to the first comparison operator.
+In `a==>b`, the missing operand keeps its own error. A malformed operand cannot establish a chained comparison.
+A generic argument such as `1 + 2` needs braces. Its error stops before the closing angle.
+An inherent implementation can name a bare trait object. A trait implementation needs a single path before `for`.
+
+In `Struct S {}`, the error covers the keyword at `0..6`. A macro such as `Struct!()` can use that name.
+In `trait T { x: Vec<(A, B)>, fn f(); }`, the misplaced field occupies `10..25`. The method stays separate.
+At the start of a declaration, statement, field, parameter or import, a merge marker in column one covers all its opening angle brackets.
+In `fn f<T> /* gap */ -> T {}`, the missing parameter list belongs at `7..7`. A malformed generic list retains its own error.
+A function pointer cannot declare generic parameters after `fn`. In `type F = fn<'a>(&'a T);`, the error covers `11..15`.
 
 In `fn f(){ F(x: 1); }`, the diagnostic covers the complete call at `8..15`.
 The arguments form a field list that needs braces. In `F(x:)`, the missing value leaves the error on the colon.

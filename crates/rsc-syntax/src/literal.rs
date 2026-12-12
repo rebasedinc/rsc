@@ -42,7 +42,11 @@ impl Cursor<'_> {
                 }
             }
             if form == Literal::Float && base != Base::Decimal {
+                // A nondecimal float rejects the entire numeric part, even with a bad digit.
                 self.fail(Error::InvalidBase);
+                if self.error == Some(Error::InvalidBase) {
+                    self.detail = Some(0..self.at);
+                }
             }
         }
         self.suffix();
@@ -58,7 +62,7 @@ impl Cursor<'_> {
                 }
                 found = true;
                 if base == Base::Binary && b > b'1' || base == Base::Octal && b > b'7' {
-                    self.fail(Error::InvalidBase);
+                    self.fail_at(Error::InvalidBase, self.at..self.at + 1);
                 }
             }
             self.at += 1;
@@ -154,7 +158,7 @@ impl Cursor<'_> {
         loop {
             let Some(offset) = self.rest().iter().position(|&b| b == b'"') else {
                 self.at = self.bytes.len();
-                self.fail(Error::UnterminatedLiteral);
+                self.fail_at(Error::UnterminatedLiteral, 0..0);
                 self.validate_body(start..self.at, form);
                 break;
             };
