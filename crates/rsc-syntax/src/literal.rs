@@ -132,7 +132,7 @@ impl Cursor<'_> {
                 }
             }
         }
-        let body = &self.bytes[start..self.at];
+        let body = start..self.at;
         let closed = self.take(quote);
         if !closed {
             self.fail(Error::UnterminatedLiteral);
@@ -155,7 +155,7 @@ impl Cursor<'_> {
             let Some(offset) = self.rest().iter().position(|&b| b == b'"') else {
                 self.at = self.bytes.len();
                 self.fail(Error::UnterminatedLiteral);
-                self.validate_body(&self.bytes[start..], form);
+                self.validate_body(start..self.at, form);
                 break;
             };
             self.at += offset;
@@ -167,7 +167,7 @@ impl Cursor<'_> {
                 if hashes > 255 {
                     self.fail(Error::TooManyHashes);
                 }
-                self.validate_body(&self.bytes[start..end], form);
+                self.validate_body(start..end, form);
                 if hashes <= 255 {
                     self.suffix();
                 }

@@ -242,13 +242,12 @@ impl<'s> ParseRevision<'s> {
         }
         let mut p = Parser::new(&source[..range.end], old.edition);
         let mut lexer = self.lexer(source, range.start);
-        let mut damaged = Vec::new();
         while lexer.offset < range.end {
             let token = lexer.next()?;
             if token.range.end > range.end || token.error.is_some() {
                 return None;
             }
-            p.push_token(token, &mut damaged);
+            p.push_token(token);
         }
         if p.current()? != old.leaves[node.first as usize].kind
             || p.word() != &old.source[range.start..old.offset(node.first + 1)]

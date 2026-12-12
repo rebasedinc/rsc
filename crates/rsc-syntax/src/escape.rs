@@ -1,12 +1,12 @@
 //! Validation of literal contents in physical source coordinates.
 
-use core::str::Chars;
+use core::{ops::Range, str::Chars};
 
 use crate::{Error, Literal, scan::Cursor};
 
 impl Cursor<'_> {
-    pub(super) fn validate_body(&mut self, bytes: &[u8], form: Literal) {
-        let Ok(text) = core::str::from_utf8(bytes) else {
+    pub(super) fn validate_body(&mut self, body: Range<usize>, form: Literal) {
+        let Ok(text) = core::str::from_utf8(&self.bytes[body]) else {
             self.error = Some(Error::InvalidUtf8);
             return;
         };

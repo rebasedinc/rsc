@@ -26,8 +26,17 @@ pub(crate) fn file<'s>(source: &'s [u8], edition: Edition, points: Option<&mut V
         p.points = Some(Vec::new());
     }
     let mut damaged = Vec::new();
-    for token in lex(source, edition) {
-        p.push_token(token, &mut damaged);
+    let mut lexer = lex(source, edition);
+    while let Some((token, range)) = lexer.next_with_range() {
+        let error = token.error;
+        p.push_token(token);
+        if let Some(error) = error {
+            damaged.push(p.len() - 1);
+            p.tree.errors.push(ParseDiagnostic {
+                range,
+                reason: E::Lexical(error),
+            });
+        }
     }
     p.tree.leaves.shrink_to_fit();
     p.skip_trivia();
@@ -214,7 +223,7 @@ impl<'s> Parser<'s> {
         }
     }
 
-    fn push_token(&mut self, token: crate::Token, damaged: &mut Vec<u32>) {
+    fn push_token(&mut self, token: crate::Token) {
         let start = u32::try_from(token.range.start).expect("source fits in a 32-bit offset");
         push_syntax(
             &mut self.tree.leaves,
@@ -230,15 +239,8 @@ impl<'s> Parser<'s> {
         };
         if let Some(feature) = feature {
             self.tree.errors.push(ParseDiagnostic {
-                range: token.range.clone(),
-                reason: E::RequiresFeature(feature),
-            });
-        }
-        if let Some(error) = token.error {
-            damaged.push(u32::try_from(self.tree.leaves.len() - 1).expect("each token occupies a byte"));
-            self.tree.errors.push(ParseDiagnostic {
                 range: token.range,
-                reason: E::Lexical(error),
+                reason: E::RequiresFeature(feature),
             });
         }
     }
@@ -379,13 +381,14 @@ impl<'s> Parser<'s> {
         self.diagnostic_at(self.pos, reason);
     }
     fn diagnostic_at(&mut self, token: u32, reason: E) {
+        self.diagnostic_span(token, token.saturating_add(1), reason);
+    }
+    fn diagnostic_span(&mut self, first: u32, end: u32, reason: E) {
         if self.halted {
             return;
         }
-        let start = self.tree.offset(token);
-        let end = self.tree.offset(token.saturating_add(1));
         self.tree.errors.push(ParseDiagnostic {
-            range: start..end,
+            range: self.tree.offset(first)..self.tree.offset(end),
             reason,
         });
     }

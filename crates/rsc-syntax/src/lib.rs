@@ -214,13 +214,9 @@ impl Lexer<'_> {
         self.preamble = matches!(kind, Kind::Whitespace | Kind::Bom | Kind::Shebang);
         kind
     }
-}
-
-impl Iterator for Lexer<'_> {
-    type Item = Token;
 
     #[inline]
-    fn next(&mut self) -> Option<Token> {
+    fn next_with_range(&mut self) -> Option<(Token, core::ops::Range<usize>)> {
         let start = self.offset;
         let bytes = self.source.get(start..)?;
         let first = *bytes.first()?;
@@ -232,11 +228,22 @@ impl Iterator for Lexer<'_> {
         };
         assert!(cursor.at > 0 && cursor.at <= bytes.len());
         self.offset += cursor.at;
-        Some(Token {
+        let token = Token {
             range: start..self.offset,
             kind,
             error: cursor.error,
-        })
+        };
+        let range = token.range.clone();
+        Some((token, range))
+    }
+}
+
+impl Iterator for Lexer<'_> {
+    type Item = Token;
+
+    #[inline]
+    fn next(&mut self) -> Option<Token> {
+        self.next_with_range().map(|(token, _)| token)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
