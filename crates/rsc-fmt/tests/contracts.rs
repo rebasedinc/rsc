@@ -2887,3 +2887,116 @@ return ({v85},);
         check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
     }
 }
+
+/// Only the line needs space for the closing call and try. The argument limit cut short closures two columns early.
+#[test]
+fn a_closure_counts_the_caller_suffix_only_on_the_line() {
+    let v47 = "x".repeat(47);
+    let v48 = "x".repeat(48);
+    let v66 = "x".repeat(66);
+    let v73 = "x".repeat(73);
+    let source = format!(
+        r#"fn f(){{
+let value=run(1, |x| {{read({v47})}});
+let value=run(1, |x| {{read({v48})}});
+let value=Some(|x| {{read({v66})}})?;
+let value=Some(|x| {{read!({v73})}})?;
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    let value = run(1, |x| read({v47}));
+    let value = run(1, |x| {{
+        read({v48})
+    }});
+    let value = Some(|x| read({v66}))?;
+    let value =
+        Some(|x| read!({v73}))?;
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// A callback body can need braces to fit. Splitting the inner call instead gave different results for equivalent inputs.
+#[test]
+fn a_callback_uses_the_same_width_with_or_without_braces() {
+    let v55 = "x".repeat(55);
+    let v74 = "x".repeat(74);
+    let v77 = "x".repeat(77);
+    let source = format!(
+        r#"fn f(){{
+let value=run(|x| read({v77}));
+let value=run(|x| {{read({v77})}});
+let value=run(1,|x| read!({v55}));
+let value=run(|| {{ {v77} }});
+let value=run(|| {v74}+1);
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    let value = run(|x| {{
+        read({v77})
+    }});
+    let value = run(|x| {{
+        read({v77})
+    }});
+    let value = run(1, |x| {{
+        read!({v55})
+    }});
+    let value =
+        run(|| {v77});
+    let value =
+        run(|| {v74} + 1);
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// A final method can take a full line. Counting source braces split the callback first and changed the next pass.
+#[test]
+fn a_callback_chain_can_split_before_it_needs_braces() {
+    let v40 = "x".repeat(40);
+    let v61 = "x".repeat(61);
+    let v72 = "x".repeat(72);
+    let v73 = "x".repeat(73);
+    let source = format!(
+        r#"fn f(){{
+let value=a.b().call(|x| {{read({v72})}})?;
+let value=a.b().call(|x| read({v73}))?;
+let value=a.b().call(1, |x| {{read({v40})}});
+let value=obj.call(|x| {{read({v61})}})?;
+let value=obj.call(|x| read({v73}))?;
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    let value = a
+        .b()
+        .call(|x| read({v72}))?;
+    let value = a.b().call(|x| {{
+        read({v73})
+    }})?;
+    let value = a
+        .b()
+        .call(1, |x| read({v40}));
+    let value =
+        obj.call(|x| read({v61}))?;
+    let value = obj.call(|x| {{
+        read({v73})
+    }})?;
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}

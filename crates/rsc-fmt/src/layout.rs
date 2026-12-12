@@ -32,7 +32,7 @@ enum Body {
     FunctionBlock,
     FunctionPointer,
     InlineTail { width: u8, suffix: u8, chained: bool },
-    ClosureTail { width: u8, chained: bool },
+    ClosureTail { width: u8, suffix: u8, chained: bool },
     LetElse(u8),
     TypeAlias,
     Trait,
@@ -606,10 +606,10 @@ impl<'s> Parts<'s> {
                         NodeKind::Block if closure_block => {
                                 if let Some(width) = chains::single_tail_width(node, true) {
                                     let (suffix, chained) = closing_punctuation(&self.source[range.end..], true, core::iter::empty());
-                                    body = Body::ClosureTail { width: width + suffix, chained };
+                                    body = Body::ClosureTail { width: width + suffix, suffix, chained };
                                 } else if let Some(width) = chains::match_width(node) {
                                     // The punctuation after the last arm does not use space on the match line.
-                                    body = Body::ClosureTail { width: chains::line_width(width), chained: false };
+                                    body = Body::ClosureTail { width: chains::line_width(width), suffix: 0, chained: false };
                                 }
                             None
                         }
@@ -2729,6 +2729,19 @@ impl ListStart {
                 0
             }
         };
+        // A separate method line reserves each try again when fitting the closure body.
+        if method
+            && let ListKind::ClosureArgument(Some(head)) = &mut self.kind
+            && lines.bytes[lines.start..].trim_ascii_start().starts_with(b".")
+        {
+            head.method_tries = chains::line_width(
+                source[end..]
+                    .trim_ascii_start()
+                    .iter()
+                    .take_while(|&&b| b == b'?')
+                    .count(),
+            );
+        }
         if let ListKind::ClosureArgument(Some(head)) = self.kind
             && head.macro_width != 0
         {
@@ -3093,6 +3106,11 @@ fn inline_room(lines: &Lines<'_>, lists: &Lists, suffix: u8) -> usize {
         };
         if start < lines.start || !list.kind.call() {
             break;
+        }
+        if depth == 0
+            && let ListKind::ClosureArgument(Some(head)) = list.kind
+        {
+            room = room.saturating_sub(usize::from(head.method_tries));
         }
         let direct = depth == 0 && matches!(list.kind, ListKind::Arguments { .. });
         let nested = matches!(list.kind, ListKind::SingleArgument { nested_call: true, .. });
@@ -3530,6 +3548,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             && chains::match_width(body).is_some_and(|w| lines.column() + w > 100)
                         || lists.last().is_some_and(|list| {
                             let suffix = source[node.range().end..].trim_ascii_start();
+                            if list.kind.call()
+                                && chains::flat_closure_body(body).is_some_and(|width| {
+                                    let end = closing_punctuation(suffix, true, lists.iter().rev()).0;
+                                    width + usize::from(end) > inline_room(&lines, &lists, end)
+                                })
+                            {
+                                return true;
+                            }
                             if list.match_block(&lines) && chains::is_match(body) {
                                 return true;
                             }
@@ -4384,7 +4410,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                 }
             }
-            Role::Brace(body @ Body::ClosureTail { width, chained })
+            Role::Brace(body @ Body::ClosureTail { width, suffix, chained })
                 if part.text == b"{"
                     && !next.as_ref().is_some_and(|p| {
                         p.text == b"}"
@@ -4415,7 +4441,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         }
                         _ => {
                             usize::from(width) + statements.chain_suffix(chained, &lines)
-                                <= inline_room(&lines, &lists, 0)
+                                <= inline_room(&lines, &lists, suffix)
                         }
                     } =>
             {
@@ -5624,8 +5650,7 @@ fn closing_punctuation<'a>(
                 }
                 width += 1;
             }
-            // A try also reduces the width available to the closure inside its call.
-            b'?' => width += 1 + u8::from(closure),
+            b'?' => width += 1,
             _ => return (width, punct == b'.'),
         }
         if width >= 100 {

@@ -27,7 +27,7 @@ pub(super) struct Shape<'s> {
 
 enum ClosureWidth {
     Value(u8),
-    Comparison { full: u8, method: u8 },
+    Method { full: u8, method: u8 },
     MatchHeader { full: u8, head: ClosureHead, tries: u8 },
 }
 
@@ -449,15 +449,28 @@ impl<'s> Shape<'s> {
         let closure_body = argument
             .filter(|&arg| (links == 1 || end == span.end) && is_closure(arg))
             .and_then(closure_tail);
-        let comparison = closure_body.filter(|_| links > 1).and_then(comparison_width);
+        // Measure the body without optional braces. A split can give the last method a full line.
+        let flat_tail = closure_body.filter(|_| links > 1).and_then(|body| {
+            let tail = if body.kind() == NodeKind::Block {
+                block_tail(body)?
+            } else {
+                body
+            };
+            comparison_width(tail).or_else(|| flat_closure_body(tail))
+        });
         let match_head = closure_body.and_then(match_width);
         let macro_tail = closure_body
             .filter(|_| links > 1)
             .and_then(|body| Some((body.range().start, macro_tail_width(body)?)));
         let closure_body =
-            closure_body.filter(|&body| comparison.is_some() || match_head.is_some() || multiline_closure_body(body));
+            closure_body.filter(|&body| flat_tail.is_some() || match_head.is_some() || multiline_closure_body(body));
         let mut measured = if multiline_tuple(head) {
             Some((101, 101))
+        } else if links > 1
+            && let Some(list) = closure_list.as_ref().filter(|l| l.first.is_none() && l.call_tail)
+            && let Some((_, open)) = call
+        {
+            flat_width(node, dot, open, last_dot).map(|(w, r)| (w + usize::from(list.required) + 1 + tries, r))
         } else if let Some((start, tail)) = macro_tail {
             flat_width(node, dot, start, last_dot).map(|(width, receiver)| (width + tail + 1, receiver))
         } else if links > 1
@@ -508,16 +521,16 @@ impl<'s> Shape<'s> {
                         tries: line_width(tries),
                     });
                 }
-                let comparison_line = |body: SyntaxNode<'_>, tail: usize| {
+                let method_line = |body: SyntaxNode<'_>, tail: usize| {
                     let (_, before_method) = flat_width(node, last_dot?, body.range().start, last_dot)?;
-                    let full = width + tail + tries;
-                    Some(ClosureWidth::Comparison {
+                    let full = width + tail + 2 * tries;
+                    Some(ClosureWidth::Method {
                         full: line_width(full),
                         method: line_width(full.saturating_sub(before_method)),
                     })
                 };
-                if let Some(tail) = comparison {
-                    return comparison_line(closure_body?, tail);
+                if let Some(tail) = flat_tail {
+                    return method_line(closure_body?, tail);
                 }
                 for child in arg.children() {
                     match child {
@@ -526,7 +539,7 @@ impl<'s> Shape<'s> {
                             // Replace the opening brace with the tail. Only a flat value needs a closing parenthesis here.
                             if let Some(tail) = single_tail_width(n, true) {
                                 if block_tail(n).is_some_and(is_comparison) {
-                                    return comparison_line(n, usize::from(tail));
+                                    return method_line(n, usize::from(tail));
                                 }
                                 return Some(ClosureWidth::Value(line_width(width + usize::from(tail) + tries)));
                             }
@@ -615,7 +628,16 @@ impl<'s> Shape<'s> {
             })
         {
             // Rustfmt reserves each try when it fits the receiver and again when it fits the method.
-            flat_width(node, dot, span.end, last_dot).map(|(width, _)| width + 2 * tries)
+            if tries != 0
+                && let Some((method, _)) = call
+                && let Some(w) = argument
+                    .filter(|&arg| is_closure(arg))
+                    .and_then(|arg| block_call_width(method, arg, tries))
+            {
+                Some(w + 2 * tries)
+            } else {
+                flat_width(node, dot, span.end, last_dot).map(|(width, _)| width + 2 * tries)
+            }
         } else {
             None
         };
@@ -689,7 +711,7 @@ impl<'s> Shape<'s> {
         width + column > 100
             || self.links > 1 && width > 60
             || match self.flat_closure {
-                Some(ClosureWidth::Value(full) | ClosureWidth::Comparison { full, .. }) => {
+                Some(ClosureWidth::Value(full) | ClosureWidth::Method { full, .. }) => {
                     full > 60 && column + usize::from(full) <= 100
                 }
                 // An outer call can still put the arguments on separate lines during a provisional measurement.
@@ -703,7 +725,7 @@ impl<'s> Shape<'s> {
     /// A condition must budget the full closure even when its block stays on a separate line.
     pub(super) fn closure_width(&self) -> Option<usize> {
         match self.flat_closure {
-            Some(ClosureWidth::Value(width) | ClosureWidth::Comparison { full: width, .. }) => Some(usize::from(width)),
+            Some(ClosureWidth::Value(width) | ClosureWidth::Method { full: width, .. }) => Some(usize::from(width)),
             _ => None,
         }
     }
@@ -734,8 +756,8 @@ impl<'s> Shape<'s> {
                     && head.match_layout(after_open, suffix + 3 * usize::from(tries), usize::from(tries))
                         == MatchLayout::Inline;
         }
-        // A split can remove the closure block if the comparison fits beside the final method.
-        if let Some(ClosureWidth::Comparison { full, method }) = self.flat_closure
+        // A split can remove the closure block if the body fits beside the final method.
+        if let Some(ClosureWidth::Method { full, method }) = self.flat_closure
             && full > 60
             && indent + usize::from(method) + suffix <= 100
         {
@@ -757,7 +779,9 @@ impl<'s> Shape<'s> {
         if let Some(arg) = argument
             && let Some(width) = block_call_width(method, arg, tries)
         {
-            return column + width + suffix > 100 && indent + width.saturating_sub(self.receiver) + suffix <= 100;
+            let extra = if is_closure(arg) { tries } else { 0 };
+            return column + width + suffix > 100
+                && indent + width.saturating_sub(self.receiver) + suffix + extra <= 100;
         }
         let Some(width) = operand_width(call) else {
             return false;
@@ -796,10 +820,11 @@ impl<'s> Shape<'s> {
             return true;
         }
         // A complete chain can move as a unit. A partial width through a closure header cannot.
+        let complete = self.closure_width().unwrap_or(self.width);
         if self.links > 1
-            && self.width <= 60
-            && overflows(self.width + suffix)
-            && operand_width(value).is_some_and(|width| width <= self.width)
+            && complete <= 60
+            && overflows(complete + suffix)
+            && operand_width(value).is_some_and(|width| width <= complete)
         {
             return true;
         }
@@ -1074,6 +1099,7 @@ pub(super) struct ClosureHead {
     width: u8,
     block: bool,
     pub(super) macro_width: u8,
+    pub(super) method_tries: u8,
     pub(super) match_width: u8,
     subject: Option<NodeKind>,
 }
@@ -1161,6 +1187,7 @@ pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
     Some(ClosureHead {
         width: line_width(width),
         block,
+        method_tries: 0,
         macro_width: macro_tail_width(body).map_or(0, |tail| line_width(width + tail)),
         match_width,
         subject: subject.map(|node| node.kind()),
@@ -1775,7 +1802,9 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
         if closure
             && let Some(Element::Node(block)) = arg.children().last()
             && (block.kind() == NodeKind::Block
-                || extend && block.kind() == NodeKind::Postfix && block.text().ends_with(b")"))
+                || extend
+                    && (block.kind() == NodeKind::Postfix && block.text().ends_with(b")")
+                        || flat_closure_body(block).is_some()))
         {
             let (head, _) = closure_prefix_width(arg, block)?;
             if extend {
@@ -1785,14 +1814,25 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
                     Some(block)
                 };
                 // Only a closure that keeps its braces has a fixed first line.
-                let fixed = tail.is_none_or(|n| closure_call_width(n).is_some_and(|w| width + head + w > 60));
+                let flat = tail.and_then(flat_closure_body);
+                let fixed = tail.is_none_or(|n| {
+                    flat.or_else(|| closure_call_width(n))
+                        .is_some_and(|w| width + head + w > 60)
+                });
+                if !fixed && let Some(w) = flat {
+                    return Some(ClosureList {
+                        first: None,
+                        required: line_width(width + head + w),
+                        call_tail: true,
+                    });
+                }
                 if !fixed && block.kind() != NodeKind::Block {
                     return None;
                 }
                 return Some(ClosureList {
                     first: fixed.then_some(line_width(width + head + 1)),
                     required: line_width(width + head + 1 + closure_reserve(arg)),
-                    call_tail: tail.is_some(),
+                    call_tail: fixed && tail.is_some(),
                 });
             }
             let size = if block.text()[1..block.text().len() - 1].trim_ascii().is_empty() {
@@ -2310,11 +2350,34 @@ pub(super) fn free_call_head(value: SyntaxNode<'_>, room: usize) -> Option<usize
 pub(super) fn flat_closure_body(tail: SyntaxNode<'_>) -> Option<usize> {
     // A closure can lose its braces only when its call stays on one line.
     let flat = match tail.kind() {
+        NodeKind::Path | NodeKind::Literal => true,
+        NodeKind::Binary
+            if tail.children().all(|child| match child {
+                Element::Node(n) => matches!(n.kind(), NodeKind::Operator | NodeKind::Path | NodeKind::Literal),
+                Element::Token(_, _) => true,
+            }) =>
+        {
+            return binary_tail_width(tail);
+        }
         NodeKind::Postfix => {
             sole_argument(tail).is_some_and(|n| matches!(n.kind(), NodeKind::Path | NodeKind::Literal))
                 && matches!(tail.children().next(), Some(Element::Node(callee)) if free_callee(callee))
         }
-        NodeKind::Expression => crate::macro_args::Shape::call(tail).is_some_and(|(_, s)| !s.wraps_arguments),
+        // Nested groups and strings can have their own layout. Only an atomic path is indivisible here.
+        NodeKind::Expression => crate::macro_args::call_group(tail).is_some_and(|group| {
+            let mut parts = group
+                .children()
+                .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
+            matches!(
+                [parts.next(), parts.next(), parts.next(), parts.next()],
+                [
+                    Some(Element::Token(Kind::Punct(b'('), _)),
+                    Some(Element::Token(Kind::Ident | Kind::RawIdent, _)),
+                    Some(Element::Token(Kind::Punct(b')'), _)),
+                    None
+                ]
+            )
+        }),
         _ => false,
     };
     if !flat {
@@ -2336,6 +2399,12 @@ fn block_value_width(value: SyntaxNode<'_>) -> Option<usize> {
                 } else {
                     body
                 };
+                if tail.kind() == NodeKind::Expression {
+                    let (_, shape) = crate::macro_args::Shape::call(tail)?;
+                    return (!shape.wraps_arguments)
+                        .then(|| Some(head + operand_width(tail)?))
+                        .flatten();
+                }
                 return Some(head + flat_closure_body(tail)?);
             }
             (head, body)
