@@ -9,7 +9,7 @@ use std::{
     ffi::OsString,
     fs::{File, TryLockError},
     io,
-    process::{Child, Command, ExitCode},
+    process::{Child, Command, ExitCode, ExitStatus},
     thread,
     time::{Duration, Instant},
 };
@@ -137,10 +137,17 @@ fn cargo(args: &[&str], options: &[OsString]) -> Result<(), String> {
 }
 
 fn command(program: &str) -> Result<Command, String> {
-    let channel = TOOLCHAIN
+    Ok(command_on(pinned_channel()?, program))
+}
+
+fn pinned_channel() -> Result<&'static str, String> {
+    TOOLCHAIN
         .lines()
         .find_map(|line| line.strip_prefix("channel = \"")?.strip_suffix('"'))
-        .ok_or("rust-toolchain.toml must name the pinned channel")?;
+        .ok_or_else(|| "rust-toolchain.toml must name the pinned channel".to_owned())
+}
+
+fn command_on(channel: &str, program: &str) -> Command {
     let mut command = Command::new("rustup");
     command
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
@@ -167,7 +174,7 @@ fn command(program: &str) -> Result<Command, String> {
             command.env_remove(name);
         }
     }
-    Ok(command)
+    command
 }
 
 fn step(step: &str, command: &mut Command) -> Result<(), String> {
@@ -178,15 +185,20 @@ fn step(step: &str, command: &mut Command) -> Result<(), String> {
 }
 
 fn wait(step: &str, child: &mut Child) -> Result<(), String> {
+    let status = exit_status(step, child)?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{step} failed ({status})"))
+    }
+}
+
+fn exit_status(step: &str, child: &mut Child) -> Result<ExitStatus, String> {
     let failed = |error: io::Error| format!("{step} failed. {error}");
     let start = Instant::now();
     while start.elapsed() < STEP_LIMIT {
         if let Some(status) = child.try_wait().map_err(failed)? {
-            return if status.success() {
-                Ok(())
-            } else {
-                Err(format!("{step} failed ({status})"))
-            };
+            return Ok(status);
         }
         thread::sleep(Duration::from_millis(25));
     }
