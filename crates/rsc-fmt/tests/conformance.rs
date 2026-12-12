@@ -61,6 +61,27 @@ fn match_arm_comparison_keeps_values_and_order() {
     ));
 }
 
+/// Braces and a terminator around a lone jump must preserve the target and the returned value.
+/// Ignoring the entire jump can hide a different destination or an extra statement.
+#[test]
+fn arm_comparison_keeps_jump_operands() {
+    let tree = |s: &'static [u8]| parse(s, Edition::E2021);
+    let flat = tree(b"fn f(){loop{match n{0=>return x,_=>break}}}");
+    assert!(format_tree::equivalent(
+        &flat,
+        &tree(b"fn f(){loop{match n{0=>{return x;} _=>{break}}}}")
+    ));
+    for changed in [
+        b"fn f(){loop{match n{0=>{return y;} _=>{break}}}}".as_slice(),
+        b"fn f(){loop{match n{0=>{return x;} _=>{continue}}}}",
+        b"fn f(){loop{match n{0=>{a();return x;} _=>{break}}}}",
+    ] {
+        let changed = tree(changed);
+        assert!(changed.diagnostics().is_empty());
+        assert!(!format_tree::equivalent(&flat, &changed));
+    }
+}
+
 /// A nested match or conditional can be the sole value of an arm block.
 /// Dropping its statements or its final semicolon can change the value of the outer match.
 #[test]

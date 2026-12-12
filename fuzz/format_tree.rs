@@ -38,6 +38,12 @@ fn grouping(node: SyntaxNode<'_>) -> bool {
         && children.next().is_none()
 }
 
+fn jump(expr: SyntaxNode<'_>) -> bool {
+    expr.kind() == NodeKind::Expression
+        && matches!(significant(expr).next(), Some(Element::Token(Kind::Keyword, word))
+            if matches!(&expr.text()[word.start-expr.range().start..word.end-expr.range().start], b"return" | b"break" | b"continue"))
+}
+
 /// A match arm or untyped closure can omit a block around one tail expression.
 fn tail_value<'a>(node: SyntaxNode<'a>, block: SyntaxNode<'a>, arm: bool) -> Option<SyntaxNode<'a>> {
     if block.kind() != NodeKind::Block
@@ -64,6 +70,8 @@ fn tail_value<'a>(node: SyntaxNode<'a>, block: SyntaxNode<'a>, arm: bool) -> Opt
     };
     let mut children = significant(stmt);
     match (stmt.kind(), children.next(), children.next()) {
+        (NodeKind::Statement, Some(Element::Node(expr)), None | Some(Element::Token(Kind::Punct(b';'), _)))
+            if arm && jump(expr) && children.next().is_none() => Some(expr),
         (NodeKind::Statement, Some(Element::Node(expr)), None)
             if matches!(
                 expr.kind(),
@@ -173,11 +181,7 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                 if kind == Kind::Punct(b';')
                     && node.kind() == NodeKind::Statement
                     && children.peek().is_none()
-                    && significant(*node).any(|child| {
-                        matches!(child, Element::Node(expr) if expr.kind() == NodeKind::Expression
-                        && matches!(significant(expr).next(), Some(Element::Token(Kind::Keyword, word))
-                            if matches!(&tree.source()[word.clone()], b"return" | b"break" | b"continue")))
-                    })
+                    && significant(*node).any(|child| matches!(child, Element::Node(expr) if jump(expr)))
                 {
                     continue;
                 }

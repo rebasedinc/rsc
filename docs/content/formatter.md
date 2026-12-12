@@ -117,6 +117,11 @@ The formatter can enclose a single nested `match` or `if` in that block. The tre
 When the comment contains another `=>`, [style 2021](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-arrow-2021.rs) keeps the original `match` text.
 [Style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-arrow-2024.rs) formats the arm and leaves the comment on its own line.
 
+An [arm with a single jump](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-jumps.rs) can lose its braces when the jump fits on one line.
+A leading comment keeps the block. [Style 2021](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-jumps-2021.rs) keeps the lone jump without a terminator.
+[Style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-jumps-2024.rs) adds a semicolon inside that block.
+Both styles keep explicit semicolons and other statements. The tree comparison checks the jump keyword, label and operand.
+
 A [generic method](../../crates/rsc-fmt/tests/fixtures/chain-width/generic-assignment-default.rs) can fit below a binding even when its type arguments make the whole call wider than 60 columns.
 The formatter counts the method arguments separately. A binding before `else` needs the same space as a binding with a semicolon.
 The [block examples](../../crates/rsc-fmt/tests/fixtures/chain-width/block-arguments-default.rs) show where braces, `?` and the final semicolon change a break.

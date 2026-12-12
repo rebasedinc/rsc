@@ -22,6 +22,7 @@ enum Body {
     EmptyStruct,
     Match,
     MatchArm,
+    ArmComments,
     ArmTail(u8),
     ArmPattern,
     MacroDefinition,
@@ -58,6 +59,11 @@ enum GenericOwner {
     Item,
 }
 
+enum InsertedBlock {
+    Closure,
+    Arm { semicolon: bool },
+}
+
 enum Role<'s> {
     Word,
     TupleIndex(crate::StyleEdition),
@@ -76,6 +82,9 @@ enum Role<'s> {
     },
     Guard(SyntaxNode<'s>),
     ArmArrow(Option<SyntaxNode<'s>>),
+    ArmComments {
+        line: bool,
+    },
     ShortIf {
         width: u8,
         end: usize,
@@ -146,6 +155,11 @@ impl Part<'_> {
 
     fn has_trailing_comment(&self, next: Option<&Self>, source: &[u8]) -> bool {
         next.is_some_and(|p| matches!(p.role, Role::Comment(_)) && self.shares_line(p, source))
+    }
+
+    fn leads_empty_arm(&self) -> bool {
+        matches!(self.role, Role::ArmArrow(Some(tail)) if tail.kind() == NodeKind::Block
+            && tail.text().strip_prefix(b"{").is_some_and(|rest| rest.trim_ascii_start() == b"}"))
     }
 
     fn closes_arm(&self) -> bool {
@@ -284,12 +298,15 @@ impl<'s> Parts<'s> {
         part: &mut Part<'s>,
         next: &mut Option<Part<'s>>,
         after_arm: bool,
+        comments_only: bool,
     ) -> LayoutResult<()> {
         if matches!(part.role, Role::Comment(Kind::LineComment(Doc::None))) {
-            while let Some(comment) = next
-                .as_ref()
-                .filter(|n| matches!(n.role, Role::Comment(Kind::LineComment(Doc::None))))
-            {
+            while let Some(comment) = next.as_ref().filter(|n| {
+                matches!(n.role, Role::Comment(Kind::LineComment(Doc::None)))
+                    || comments_only
+                        && matches!(n.role, Role::Comment(Kind::BlockComment(Doc::None)))
+                        && !n.text.contains(&b'\n')
+            }) {
                 let gap = &self.source[part.range.end..comment.range.start];
                 if !gap.iter().all(u8::is_ascii_whitespace) || blank_line(gap) {
                     break;
@@ -419,14 +436,24 @@ impl<'s> Parts<'s> {
                             body = Body::FunctionBlock;
                             None
                         }
+                        NodeKind::Block if frame.body == Body::Match && node.text()[1..].trim_ascii_start().starts_with(b"/")
+                            && let Some(line) = arm_comments(node) => {
+                            let content = &node.text()[1..range.len()-1];
+                            if content.trim_ascii().contains(&b'\n') {
+                                body = Body::ArmComments;
+                                None
+                            } else {
+                                Some(Role::ArmComments { line })
+                            }
+                        }
                         NodeKind::Block if frame.body == Body::Match => {
                             body = Body::MatchArm;
                             if self.observed.is_none_or(|n| range.start >= n.range().end)
                                 && let Some(tail) = chains::block_tail(node)
-                                && matches!(
+                                && (matches!(
                                     tail.kind(),
                                     NodeKind::Literal | NodeKind::Path | NodeKind::Postfix | NodeKind::Aggregate
-                                )
+                                ) || is_jump(tail, self.source))
                                 && let Some(width) = chains::arm_tail_width(tail)
                             {
                                 body = Body::ArmTail(width.inline);
@@ -1081,7 +1108,14 @@ impl<'s> Parts<'s> {
                     let wrapped = frame.wrapped;
                     let terminator = parent == NodeKind::Statement && needs_semicolon(frame.node, self.source);
                     self.stack.pop();
-                    if terminator {
+                    // Style 2021 keeps a lone jump as the value of an arm, even after a leading comment.
+                    if terminator
+                        && !(self.style == crate::StyleEdition::E2021
+                            && self
+                                .stack
+                                .last_mut()
+                                .is_some_and(|parent| matches!(parent.body, Body::ArmTail(_))))
+                    {
                         return Ok(Some(Part {
                             text: b";",
                             range: end..end,
@@ -1225,6 +1259,19 @@ pub(super) fn nested_group(node: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     value.then_some(inner)
 }
 
+/// A comment-only block can share its first line with the opening brace.
+fn arm_comments(block: SyntaxNode<'_>) -> Option<bool> {
+    let mut line = false;
+    for child in block.children() {
+        match child {
+            Element::Token(Kind::Whitespace | Kind::Punct(b'{' | b'}') | Kind::BlockComment(Doc::None), _) => {}
+            Element::Token(Kind::LineComment(Doc::None), _) => line = true,
+            _ => return None,
+        }
+    }
+    Some(line)
+}
+
 fn commented_arrow(node: SyntaxNode<'_>, source: &[u8]) -> bool {
     let mut after_arrow = false;
     for child in node.children() {
@@ -1241,12 +1288,15 @@ fn commented_arrow(node: SyntaxNode<'_>, source: &[u8]) -> bool {
     false
 }
 
+fn is_jump(expr: SyntaxNode<'_>, source: &[u8]) -> bool {
+    expr.kind() == NodeKind::Expression && matches!(item_head(expr, source), b"return" | b"break" | b"continue")
+}
+
 fn needs_semicolon(statement: SyntaxNode<'_>, source: &[u8]) -> bool {
     !statement.text().ends_with(b";")
-        && statement.children().any(|e| {
-            matches!(e, Element::Node(expr) if expr.kind() == NodeKind::Expression
-                && matches!(item_head(expr, source), b"return" | b"break" | b"continue"))
-        })
+        && statement
+            .children()
+            .any(|e| matches!(e, Element::Node(expr) if is_jump(expr, source)))
 }
 
 fn item_head<'s>(node: SyntaxNode<'s>, source: &'s [u8]) -> &'s [u8] {
@@ -1470,6 +1520,32 @@ impl<'s> Lines<'s> {
         if let Some(last) = text.iter().rposition(|&b| b == b'\n') {
             self.start = self.bytes.len() - (text.len() - last - 1);
         }
+    }
+
+    fn arm_comments(&mut self, text: &[u8], line: bool) {
+        let body = &text[1..text.len() - 1];
+        let comments = body.trim_ascii();
+        self.space();
+        // Rustfmt keeps the source when a block comment and a line comment share the only row.
+        if line && comments.starts_with(b"/*") {
+            self.write(text);
+            return;
+        }
+        self.write(b"{");
+        let fits = !line && self.column() + comments.len() + 3 <= 100;
+        if !fits && body[..body.len() - body.trim_ascii_start().len()].contains(&b'\n') {
+            self.line();
+            self.bytes.spaces((self.depth + 1) * 4);
+        } else {
+            self.space();
+        }
+        self.write(comments);
+        if fits {
+            self.space();
+        } else {
+            self.line();
+        }
+        self.write(b"}");
     }
 
     /// Return whether the continuation rows fit at the new indentation.
@@ -2818,7 +2894,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.write(b"{");
                     lines.line();
                     lines.depth += 1;
-                    inserted_blocks.push((body.range().end, false));
+                    inserted_blocks.push((body.range().end, InsertedBlock::Closure));
                 }
             }
             Role::RecordValue(value) => {
@@ -3141,7 +3217,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     // The closing brace replaces the source comma after a match arm.
                     let limit = inserted_blocks
                         .last()
-                        .filter(|(_, arm)| *arm)
+                        .filter(|(_, kind)| matches!(kind, InsertedBlock::Arm { .. }))
                         .map_or(source.len(), |&(end, _)| end);
                     start.fit_call(call, fit, &lines, &lists, &mut statements, &source[..limit]);
                 }
@@ -3472,6 +3548,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     }
                 }
             }
+            Role::ArmComments { line } => {
+                lines.arm_comments(part.text, line);
+                part.text = b"}";
+                part.role = Role::Brace(Body::MatchArm);
+                if next_is_item(next.as_ref(), &headers) {
+                    lines.end_line(part.has_trailing_comment(next.as_ref(), source));
+                }
+            }
             Role::Brace(body @ Body::ArmTail(width))
                 if part.text == b"{" && !lines.at_start() && lines.column() + usize::from(width) < 100 =>
             {
@@ -3576,12 +3660,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         body
                     });
                     lines.depth += 1;
-                    lines.line();
+                    lines.end_line(body == Body::ArmComments && part.has_trailing_comment(next.as_ref(), source));
                 }
             }
             Role::Brace(_) if part.text == b"}" => {
                 let body = bodies.pop();
-                if body == Some(Body::MatchArm) {
+                if matches!(body, Some(Body::MatchArm | Body::ArmComments)) {
                     part.role = Role::Brace(Body::MatchArm);
                 }
                 if needs_body_comma(body, previous.as_ref()) {
@@ -3602,8 +3686,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             }
             Role::Comment(_) => {
                 let block = previous.as_ref().is_some_and(Part::closes_arm);
-                parts.group_comments(&mut part, &mut next, block || commented_arm.is_some())?;
                 let body = bodies.last().copied();
+                parts.group_comments(
+                    &mut part,
+                    &mut next,
+                    block || commented_arm.is_some(),
+                    body == Some(Body::ArmComments),
+                )?;
                 let trailing = previous
                     .as_ref()
                     .is_some_and(|p| p.text != b"," && p.shares_line(&part, source));
@@ -3659,13 +3748,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             | NodeKind::Aggregate
                             | NodeKind::Binary
                             | NodeKind::Prefix
-                    ) || tail.kind() == NodeKind::Expression && matches!(item_head(tail, source), b"match" | b"if"))
+                    ) || tail.kind() == NodeKind::Expression && matches!(item_head(tail, source), b"match" | b"if")
+                        || is_jump(tail, source))
                 {
                     lines.line();
                     lines.write(b"{");
                     lines.line();
                     lines.depth += 1;
-                    inserted_blocks.push((tail.range().end, true));
+                    let semicolon = options.style_edition == crate::StyleEdition::E2024 && is_jump(tail, source);
+                    inserted_blocks.push((tail.range().end, InsertedBlock::Arm { semicolon }));
                 }
             }
             _ => {
@@ -3750,7 +3841,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         {
                             lines.line();
                             commented_arm = Some(tail);
-                            if tail.kind() == NodeKind::Block && tail.text()[1..].trim_ascii_start() == b"}" {
+                            if part.leads_empty_arm() {
                                 lines.depth += 1;
                                 continuations.push((tail.range(), false));
                             }
@@ -3771,12 +3862,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             lines.write(b"{");
                             lines.line();
                             lines.depth += 1;
-                            inserted_blocks.push((tail.range().end, true));
+                            inserted_blocks.push((tail.range().end, InsertedBlock::Arm { semicolon: false }));
                         } else if split_guard
                             && next.as_ref().is_some_and(|n| {
-                                matches!(n.role, Role::Brace(_))
-                                    && n.text == b"{"
-                                    && !source[n.range.end..].trim_ascii_start().starts_with(b"}")
+                                matches!(n.role, Role::ArmComments { .. })
+                                    || matches!(n.role, Role::Brace(_))
+                                        && n.text == b"{"
+                                        && !source[n.range.end..].trim_ascii_start().starts_with(b"}")
                             })
                         {
                             lines.line();
@@ -3804,11 +3896,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             continuations.pop();
             lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
         }
-        while let Some((_, arm)) = inserted_blocks.pop_if(|(end, _)| part.range.end >= *end) {
+        while let Some((_, kind)) = inserted_blocks.pop_if(|(end, _)| part.range.end >= *end) {
+            if matches!(kind, InsertedBlock::Arm { semicolon: true }) {
+                lines.write(b";");
+            }
             lines.line();
             lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
             lines.write(b"}");
-            if arm {
+            if matches!(kind, InsertedBlock::Arm { .. }) {
                 // The last arm can omit its source comma. The match must still see the closing brace.
                 part.text = b"}";
                 part.role = Role::Brace(Body::MatchArm);
@@ -3936,8 +4031,19 @@ fn write_comment(
     }
     let first_end = part.range.start + part.text.len();
     let grouped = first_end < part.range.end;
-    let column = lines.bytes.len() - lines.start;
-    let continuation = if grouped
+    // Style 2021 gives a continuing comment one extra space, independent of the pattern width.
+    let arm_line = body == Some(Body::ArmComments) && inline && parts.style == crate::StyleEdition::E2021;
+    let column = if arm_line {
+        lines.depth * 4 + 1
+    } else {
+        lines.bytes.len() - lines.start
+    };
+    let continuation = if arm_line {
+        Some(column)
+    } else if grouped && previous.is_some_and(Part::leads_empty_arm) {
+        // Only the first comment line follows the extra indentation of the empty block.
+        Some(lines.depth.saturating_sub(1) * 4)
+    } else if grouped
         && inline
         && (closing_list.is_some() || closing_body && matches!(body, Some(Body::Fields | Body::Match)))
     {
@@ -4119,6 +4225,7 @@ fn write_part(
         | Role::LetElse
         | Role::Guard(_)
         | Role::ArmArrow(_)
+        | Role::ArmComments { .. }
         | Role::Alternative { .. }
         | Role::ShortIf { .. } => return Err(part.range.clone()),
         Role::WhereStart(_) => {
@@ -4208,7 +4315,8 @@ fn write_part(
             lines.write(part.text);
             lines.space();
         }
-        Role::Punct(b';') if part.range.is_empty() && matches!(bodies.last(), Some(Body::LetElse(_))) => {}
+        Role::Punct(b';')
+            if part.range.is_empty() && matches!(bodies.last(), Some(Body::LetElse(_) | Body::ArmTail(_))) => {}
         Role::Punct(b';') => {
             lines.write(b";");
             lines.end_line(part.has_trailing_comment(next, source));

@@ -639,6 +639,25 @@ fn short_receiver_uses_its_printed_column() {
     }
 }
 
+/// A lone jump can lose its arm block. A leading comment keeps the block and its style-specific terminator.
+/// Treating all jumps as statements adds a semicolon to a flat arm or deletes an explicit one.
+#[test]
+fn arm_jumps_follow_the_printed_braces() {
+    let source = include_bytes!("fixtures/chain-width/arm-jumps.rs");
+    check(
+        source,
+        include_bytes!("fixtures/chain-width/arm-jumps-2021.rs"),
+        Edition::E2021,
+        StyleEdition::E2021,
+    );
+    check(
+        source,
+        include_bytes!("fixtures/chain-width/arm-jumps-2024.rs"),
+        Edition::E2021,
+        StyleEdition::E2024,
+    );
+}
+
 /// A comment after the arrow precedes the arm block. The comment can contain another arrow.
 /// Printing the space after the arrow too early leaves trailing whitespace or hides the arm value.
 #[test]
