@@ -169,8 +169,10 @@ impl<'a> Rules<'a> {
                     problem: DefinitionProblem::Encoding,
                 }
             })?;
-            let content = line.strip_suffix('\n').unwrap_or(line);
-            let content = content.strip_suffix('\r').unwrap_or(content);
+            let content = line
+                .strip_suffix("\r\n")
+                .or_else(|| line.strip_suffix('\n'))
+                .unwrap_or(line);
             let mut words = Line {
                 rest: content,
                 end: offset + content.len(),
@@ -224,9 +226,14 @@ impl<'a> Rules<'a> {
             if arrow != "=>" {
                 return Err(error(DefinitionProblem::Predicate, span));
             }
-            let message = words.rest.trim_matches([' ', '\t']);
-            if message.is_empty() || message.chars().any(char::is_control) {
-                return Err(error(DefinitionProblem::Message, span.end..words.end));
+            let text = words.rest.trim_start_matches([' ', '\t']);
+            let message = text.trim_end_matches([' ', '\t']);
+            if message.is_empty() {
+                return Err(error(DefinitionProblem::Message, words.end..words.end));
+            }
+            if let Some((offset, ch)) = message.char_indices().find(|(_, ch)| ch.is_control()) {
+                let start = words.end - text.len() + offset;
+                return Err(error(DefinitionProblem::Message, start..start + ch.len_utf8()));
             }
             match self.by_name.entry((prefix, local)) {
                 Entry::Occupied(prior) => {

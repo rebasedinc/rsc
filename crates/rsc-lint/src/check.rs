@@ -46,7 +46,7 @@ pub enum CheckError<'a> {
         rule: &'a str,
         /// The definition responsible for this finding.
         origin: Origin<'a>,
-        /// The first finding beyond the limit.
+        /// The first source range beyond the limit.
         range: Range<usize>,
     },
     /// The native expectation has invalid arguments.
@@ -66,7 +66,7 @@ pub enum CheckError<'a> {
 /// A per-request budget that a named rule exhausted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuleLimit {
-    /// Dispatching another predicate would exceed the work budget.
+    /// Checking the rule or applying its match would exceed the work budget.
     Work,
     /// Returning another finding would exceed the output budget.
     Findings,

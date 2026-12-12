@@ -18,7 +18,8 @@ v1 workspace::expect_reason attribute expect including(cfg_attr) without(reason)
 
 Each nonblank UTF-8 line holds one definition. Spaces and tabs separate words. The reader accepts LF and CRLF.
 A name starts with a lowercase ASCII letter. The remaining characters can also include digits and underscores.
-A message contains printable text. The reader rejects duplicate identities across all supplied files.
+A message contains printable text. The reader rejects a lone carriage return, including at the end of the file.
+The reader rejects duplicate identities across all supplied files.
 
 The `attribute` pattern reads inner and outer attributes before expansion. It matches a bare attribute path, including its raw identifier spelling.
 The evaluator skips comments, string contents and macro inputs. Each option can occur once, in the order above.
@@ -54,7 +55,9 @@ A native expectation controls the scope of its rule. Its `expect` payload cannot
 4. Associate the complete answer with the exact source, edition, rules, and policy.
 
 An invalid definition identifies the file, physical byte range, cause, and rule name when available.
-A duplicate also identifies the first definition. A rejected Rust parse gives a typed syntax error.
+A duplicate also identifies the first definition. A control character in the message gives its exact UTF-8 byte range.
+A missing message gives an empty range at the end of the line, before its line ending.
+A rejected Rust parse gives a typed syntax error.
 A source with an unresolved name or type can still produce complete structural findings.
 The evaluator borrows messages from the rule definitions. The caller owns source access and edits.
 
@@ -124,6 +127,10 @@ It keeps conditional attributes for later selections even when the initial rules
 It keeps native directives, their scope boundaries, and external declarations. It borrows no source bytes after preparation.
 The work budget for preparation applies to one file. The original traversal spends one unit per match, active directive, or child declaration.
 The output limit applies across all modules. A declaration's attributes precede its child. The next sibling follows that child.
+
+An active directive or match that exceeds the work budget identifies its rule and current definition.
+The evaluator charges matches in definition order before it sorts the findings for display.
+Work on a module link or an unmatched attribute has no responsible rule. Its error identifies the module and source range.
 When every rule is off, the evaluator returns an empty root result without requesting a child.
 
 ## Update a module after a source edit

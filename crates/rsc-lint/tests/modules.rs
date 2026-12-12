@@ -127,13 +127,18 @@ fn limits_follow_module_evaluation_order() {
     let rules = Rules::compile(&[RULE], |_, level| level).unwrap();
     let root = prepare(&rules, "#[allow(unused)] mod first;\n#[allow(unused)] fn f() {}");
     let child = prepare(&rules, "#[allow(dead_code)] fn g() {}");
-    for (findings, module, range) in [(0, 7, 0..16), (1, 5, 0..19), (2, 7, 28..44)] {
+    for (work, findings, limit, module, range) in [
+        (4, 0, RuleLimit::Findings, 7, 0..16),
+        (4, 1, RuleLimit::Findings, 5, 0..19),
+        (4, 2, RuleLimit::Findings, 7, 28..44),
+        (2, 3, RuleLimit::Work, 5, 0..19),
+    ] {
         assert_eq!(
-            root.check(7, Limits { work: 4, findings }, |_, _| Some((5, &child))),
+            root.check(7, Limits { work, findings }, |_, _| Some((5, &child))),
             Err(ModuleError::Check {
                 module,
                 error: CheckError::RuleLimit {
-                    limit: RuleLimit::Findings,
+                    limit,
                     rule: "workspace::a",
                     origin: Origin::Workspace {
                         file: "team",
@@ -144,11 +149,12 @@ fn limits_follow_module_evaluation_order() {
             })
         );
     }
+    // A link consumes shared traversal work. Its declaration has no responsible rule.
     assert_eq!(
-        root.check(7, Limits { work: 2, findings: 3 }, |_, _| Some((5, &child))),
+        root.check(7, Limits { work: 1, findings: 3 }, |_, _| None),
         Err(ModuleError::Check {
-            module: 5,
-            error: CheckError::Work(0..19)
+            module: 7,
+            error: CheckError::Work(0..27)
         })
     );
     let result = root
@@ -320,6 +326,23 @@ fn changing_policy_revalidates_inactive_directives() {
             Err(ModuleError::Check { module: 7, error })
         );
     }
+    // The link consumed the only unit. The first directive belongs to the new definition.
+    let revised = Rules::compile(&[RuleFile { name: "local", ..RULE }], |_, level| level).unwrap();
+    assert_eq!(
+        saved.recheck(&revised, Limits { work: 1, findings: 0 }),
+        Err(ModuleError::Check {
+            module: 7,
+            error: CheckError::RuleLimit {
+                limit: RuleLimit::Work,
+                rule: "workspace::a",
+                origin: Origin::Workspace {
+                    file: "local",
+                    range: 3..15
+                },
+                range: 0..57,
+            }
+        })
+    );
     let off = Rules::compile(&[RULE], |_, _| Level::Allow).unwrap();
     let zero = Limits { work: 0, findings: 0 };
     assert_eq!(
@@ -351,22 +374,25 @@ fn grouped_matches_keep_the_global_budgets() {
     let original = prepare(&old, input);
     let linked = original.check_linked(5, Limits::default(), |_, _| None).unwrap();
     let prepared = prepare(&both, input);
-    for (limits, error) in [
-        (Limits { work: 1, findings: 2 }, CheckError::Work(0..17)),
+    for (limits, limit, rule, range) in [
+        (Limits { work: 0, findings: 2 }, RuleLimit::Work, "workspace::z", 3..15),
+        (Limits { work: 1, findings: 2 }, RuleLimit::Work, "workspace::a", 42..54),
         (
             Limits { work: 2, findings: 1 },
-            CheckError::RuleLimit {
-                limit: RuleLimit::Findings,
-                rule: "workspace::a",
-                origin: Origin::Workspace {
-                    file: "new",
-                    range: 42..54,
-                },
-                range: 0..17,
-            },
+            RuleLimit::Findings,
+            "workspace::a",
+            42..54,
         ),
     ] {
-        let failure = Err(ModuleError::Check { module: 5, error });
+        let failure = Err(ModuleError::Check {
+            module: 5,
+            error: CheckError::RuleLimit {
+                limit,
+                rule,
+                origin: Origin::Workspace { file: "new", range },
+                range: 0..17,
+            },
+        });
         assert_eq!(linked.recheck(&both, limits).map(std::borrow::Cow::into_owned), failure);
         assert_eq!(prepared.check(5, limits, |_, _| None), failure);
     }

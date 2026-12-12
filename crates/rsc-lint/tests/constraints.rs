@@ -160,6 +160,21 @@ fn definition_errors_keep_physical_locations() {
             76..77,
         ),
         (
+            b"v1 workspace::a attribute allow => A.\r",
+            DefinitionProblem::Message,
+            37..38,
+        ),
+        (
+            "v1 workspace::a attribute allow => é\u{85}B.\r\n".as_bytes(),
+            DefinitionProblem::Message,
+            37..39,
+        ),
+        (
+            b"v1 workspace::a attribute allow =>   \r\n",
+            DefinitionProblem::Message,
+            37..37,
+        ),
+        (
             b"v2 workspace::a attribute allow => First.\nv1 workspace::b attribute allow => \xff",
             DefinitionProblem::Version,
             0..2,

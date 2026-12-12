@@ -529,26 +529,33 @@ impl<'p, 'a> PreparedModule<'p, 'a> {
         let policy = scopes.registry;
         let at = action.at as usize;
         let range = expand(&action.range);
-        let mut spend = || {
-            *remaining = remaining
-                .checked_sub(1)
-                .ok_or_else(|| CheckError::Work(range.clone()))?;
+        let mut spend = |rule: Option<usize>| {
+            *remaining = remaining.checked_sub(1).ok_or_else(|| match rule {
+                Some(index) => policy.rules[index].limit(RuleLimit::Work, range.clone()),
+                None => CheckError::Work(range.clone()),
+            })?;
             Ok(())
         };
-        spend()?;
-        scopes.close(at)?;
+        // The first match pays for the action. Unselected attributes and links have no responsible rule.
+        let mut begin = |rule| {
+            spend(rule)?;
+            scopes.close(at)
+        };
         match &action.kind {
             Kind::Expect { rule, end, supported } => {
-                let mut index = usize::from(*rule);
-                if !original {
-                    let name = self.policy.rules[index]
+                let prior = usize::from(*rule);
+                let target = if original {
+                    Some(prior)
+                } else {
+                    let name = self.policy.rules[prior]
                         .name
                         .split_once("::")
                         .expect("validated identity");
-                    index = *policy
-                        .by_name
-                        .get(&name)
-                        .ok_or_else(|| CheckError::UnknownExpectation(range.clone()))?;
+                    policy.by_name.get(&name).copied()
+                };
+                begin(target.filter(|&i| policy.rules[i].level != Level::Allow))?;
+                let index = target.ok_or_else(|| CheckError::UnknownExpectation(range.clone()))?;
+                if !original {
                     match policy.rules[index].level {
                         Level::Allow => return Ok(None),
                         Level::Forbid => return Err(CheckError::ForbiddenExpectation(range)),
@@ -569,20 +576,26 @@ impl<'p, 'a> PreparedModule<'p, 'a> {
                 } else {
                     policy.slot(&self.inputs.names[expand(name)], *conditional)
                 };
-                if let Some(index) = index {
-                    for (i, pattern) in policy.patterns[index].select(*args).enumerate() {
-                        if i != 0 {
-                            spend()?;
-                        }
-                        scopes.apply(Event {
-                            at,
-                            range: range.clone(),
-                            effect: Effect::Match(pattern.rule),
-                        })?;
+                let mut selected = index
+                    .into_iter()
+                    .flat_map(|i| policy.patterns[i].select(*args))
+                    .peekable();
+                begin(selected.peek().map(|p| p.rule))?;
+                for (i, pattern) in selected.enumerate() {
+                    if i != 0 {
+                        spend(Some(pattern.rule))?;
                     }
+                    scopes.apply(Event {
+                        at,
+                        range: range.clone(),
+                        effect: Effect::Match(pattern.rule),
+                    })?;
                 }
             }
-            Kind::Child => return Ok(Some(range)),
+            Kind::Child => {
+                begin(None)?;
+                return Ok(Some(range));
+            }
         }
         Ok(None)
     }
