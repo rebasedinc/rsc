@@ -4,6 +4,78 @@ use rsc_syntax::{Children, Element, Kind, NodeKind, SyntaxNode};
 
 use crate::chains;
 
+/// Measure a precise capture bound before the signature chooses a line for its arrow.
+/// Only the first line of a multiline result needs space after the parameters.
+#[derive(Clone, Copy)]
+pub(super) struct Captures {
+    pub(super) open: usize,
+    pub(super) end: usize,
+    pub(super) split_params: bool,
+    pub(super) split_bounds: bool,
+    pub(super) vertical: bool,
+}
+
+impl Captures {
+    pub(super) fn read(signature: SyntaxNode<'_>, indent: usize, after_params: usize, legacy: bool) -> Option<Self> {
+        let ty = signature.children().find_map(|child| match child {
+            Element::Node(n) if n.kind() == NodeKind::Type => Some(n),
+            _ => None,
+        })?;
+        let mut children = ty.children();
+        let Element::Token(Kind::Keyword, head) = children.next()? else {
+            return None;
+        };
+        if !ty.text().starts_with(b"impl") {
+            return None;
+        }
+        let mut plus = None;
+        let mut list = None;
+        let mut capture = false;
+        for child in children {
+            match child {
+                Element::Token(Kind::Punct(b'+'), r) if plus.is_none() => plus = Some(r.start),
+                Element::Token(Kind::Keyword, r) => {
+                    capture = &ty.text()[r.start - head.start..r.end - head.start] == b"use";
+                }
+                Element::Node(n) if capture && n.kind() == NodeKind::Generics => list = Some(n),
+                _ => {}
+            }
+        }
+        let list = list?;
+        let open = list.range().start;
+        let width = 3 + usize::from(flat(list, open)?); // use<...>
+        let bounds = usize::from(flat(ty, head.end)?);
+        // The reference measures the bounds without "impl ". The arrow consumes three columns.
+        let split_bounds = indent + 3 + bounds > 100;
+        let hanging = legacy && plus.is_some();
+        let available = 100usize.saturating_sub(indent + 3 + 4 * usize::from(hanging));
+        let first_line = 3 + if !split_bounds {
+            5 + bounds
+        } else if let Some(at) = plus.filter(|&at| at < open) {
+            usize::from(flat_until(ty, head.start, at)?)
+        } else if width > available {
+            9 // impl use<
+        } else {
+            5 + width
+        };
+        let split_params = after_params + first_line > 100;
+        let offset = if hanging {
+            4
+        } else if split_params {
+            indent
+        } else {
+            after_params + 1
+        };
+        Some(Self {
+            open,
+            end: ty.range().end,
+            split_params,
+            split_bounds,
+            vertical: split_bounds && indent + offset + 3 + width > 100,
+        })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Group {
     pub(super) close: u8,

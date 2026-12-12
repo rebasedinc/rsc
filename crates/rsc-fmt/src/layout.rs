@@ -793,8 +793,8 @@ impl<'s> Parts<'s> {
                             Body::Impl if self.style == crate::StyleEdition::E2021 => GenericOwner::Impl2021,
                             _ => GenericOwner::Item,
                         });
-                    } else if node.kind() == NodeKind::Generics
-                        && frame
+                    } else if node.kind() == NodeKind::Generics {
+                        let keyword = frame
                             .node
                             .children()
                             .take_while(|c| !matches!(c, Element::Node(n) if n.range().start == range.start))
@@ -802,10 +802,12 @@ impl<'s> Parts<'s> {
                                 Element::Token(Kind::Keyword, r) => Some(&self.source[r]),
                                 _ => None,
                             })
-                            .last()
-                            .is_some_and(|word| matches!(word, b"for" | b"unsafe"))
-                    {
-                        body = Body::Binder;
+                            .last();
+                        body = match keyword {
+                            Some(b"for" | b"unsafe") => Body::Binder,
+                            Some(b"use") => Body::TypeArguments(false),
+                            _ => body,
+                        };
                     } else if node.kind() == NodeKind::Field && frame.body == Body::TupleFields {
                         body = Body::TupleField;
                     } else if node.kind() == NodeKind::Field
@@ -3405,6 +3407,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut broken_pattern = None;
     let mut headers = Headers::new();
     let mut result_line = None;
+    let mut captures: Option<type_width::Captures> = None;
     let mut empty_impl_where = None;
     let mut where_wrap = None;
     let mut previous: Option<Part<'_>> = None;
@@ -4202,6 +4205,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
                 lines.write(b"[");
             }
+            Role::ReturnBound if captures.is_some_and(|c| c.split_bounds && part.range.start < c.end) => {
+                if lines.bytes[lines.start..].trim_ascii() == b">" {
+                    lines.space();
+                } else {
+                    lines.line();
+                    if options.style_edition == crate::StyleEdition::E2021 {
+                        lines.bytes.spaces(lines.depth * 4 + 7);
+                    }
+                }
+                lines.write(b"+ ");
+            }
             Role::EmptyCall(signature) => {
                 part = next
                     .take()
@@ -4217,7 +4231,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     }) => 3 + usize::from(width),
                     _ => 0,
                 };
-                let split = signature.is_some() && lines.column() + 2 + result > 100;
+                let after = lines.column() + 2;
+                let split = if let Some(node) = signature.filter(|_| after + result > 100) {
+                    captures = type_width::Captures::read(
+                        node,
+                        lines.depth * 4,
+                        after,
+                        lines.style == crate::StyleEdition::E2021,
+                    );
+                    captures.is_none_or(|c| c.split_params)
+                } else {
+                    false
+                };
                 let condition = signature.is_none()
                     && lines.column() + 2 > 100
                     && headers
@@ -4236,6 +4261,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             lines.bytes.spaces(lines.depth * 4 + 1);
                         }
                     }
+                }
+                if split && result > 0 && lines.depth * 4 + result <= 100 {
+                    result_line = Some(lines.start);
                 }
             }
             Role::ListOpen(kind, vertical) | Role::CallOpen(kind, vertical, _, _) => {
@@ -4325,6 +4353,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             flat != 0
                                 && (lines.bytes[lines.start..].trim_ascii_start() == b">"
                                     || column + 2 + usize::from(flat) + usize::from(suffix) > 100)
+                        }
+                        ListKind::Types(_) if let Some(c) = captures.filter(|c| c.open == part.range.start) => {
+                            c.vertical
                         }
                         ListKind::Types(g) => {
                             // Rustfmt first measures a function result without the preceding closing parenthesis and space.
@@ -4485,6 +4516,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     &mut list_scratch,
                 );
                 commas.truncate(list.first_comma);
+                if let ListKind::Parameters {
+                    result: Some(width), ..
+                } = kind
+                    && lines.column() + 4 + usize::from(width) > 100
+                    && let Some(frame) = parts.stack.iter().rev().find(|f| f.body == Body::Function)
+                {
+                    captures = type_width::Captures::read(
+                        frame.node,
+                        lines.depth * 4,
+                        lines.column(),
+                        options.style_edition == crate::StyleEdition::E2021,
+                    );
+                }
                 if matches!(kind, ListKind::Parameters { result: Some(w), .. } if lines.depth * 4 + 3 + usize::from(w) <= 100)
                     && lines.bytes[lines.start..].trim_ascii_start() == b")"
                 {
@@ -4784,6 +4828,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                 tail.starts_with(b")")
                                     || tail.starts_with(b">()")
                                     || tail.starts_with(b"-> ")
+                                    || captures.is_some_and(|c| {
+                                        c.split_bounds && previous.as_ref().is_some_and(|p| p.range.end == c.end)
+                                    })
                                     || tail == b"{"
                                     || lines.column() + 1 > 100
                             }
@@ -5188,6 +5235,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             && !empty_impl_where.is_some_and(|(end, used)| used <= 100 && part.range.start <= end)
         {
             let final_bound = matches!(part.role, Role::ReturnBound)
+                || matches!(part.role, Role::ParametersClose) && captures.is_some_and(|c| part.range.end <= c.end)
                 || matches!(part.role, Role::Word)
                     && previous.as_ref().is_some_and(|p| matches!(p.role, Role::ReturnBound));
             let field_header = matches!(part.role, Role::Word)

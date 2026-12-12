@@ -3975,3 +3975,49 @@ fn a_record_keeps_joint_field_punctuation() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A long capture list can break after its opening angle bracket. An unsplit list exceeded the line limit.
+#[test]
+fn precise_captures_split_within_the_bound() {
+    let source = br##"fn collect<'first_collection,'second_collection,FirstCollection,SecondCollection,ThirdCollection,LastCollection>()->impl use<'first_collection,'second_collection,FirstCollection,SecondCollection,ThirdCollection,LastCollection>+Sized {()}
+fn empty()->impl Sized+use<>{()}
+"##;
+    let expected = br##"fn collect<
+    'first_collection,
+    'second_collection,
+    FirstCollection,
+    SecondCollection,
+    ThirdCollection,
+    LastCollection,
+>() -> impl use<
+    'first_collection,
+    'second_collection,
+    FirstCollection,
+    SecondCollection,
+    ThirdCollection,
+    LastCollection,
+> + Sized {
+    ()
+}
+fn empty() -> impl Sized + use<> {
+    ()
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// The continued capture bound starts seven columns later in style 2021. Its brace then needs another line.
+#[test]
+fn capture_bounds_use_the_style_indent() {
+    let args = "'a, 'b, FirstCollection, SecondCollection, ThirdCollection, FirstElement, SecondElement";
+    let source = format!("fn sizes<{args}>(count:usize)->impl Sized+use<{args}>{{count}}\n");
+    for (style, indent, brace) in [(StyleEdition::E2021, "       ", "\n"), (StyleEdition::E2024, "", " ")] {
+        let expected = format!(
+            "fn sizes<\n    {},\n>(\n    count: usize,\n) -> impl Sized\n{indent}+ use<{args}>{brace}{{\n    count\n}}\n",
+            args.replace(", ", ",\n    ")
+        );
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2024, style);
+    }
+}
