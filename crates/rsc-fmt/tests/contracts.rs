@@ -1514,6 +1514,17 @@ fn closure_comparisons_share_the_final_method_line() {
     }
 }
 
+/// A short tail can lose redundant braces. A long comparison must first try the available binding indentation.
+#[test]
+fn closure_tails_fit_the_binding_or_keep_a_block() {
+    let source = include_bytes!("fixtures/closure-chains/tails.rs");
+    let expected = include_bytes!("fixtures/closure-chains/tails-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+    formatter_check::input(source);
+}
+
 /// The match subject can force a separate argument. A long binding can also split the chain before that call.
 #[test]
 fn match_closures_fit_the_call_and_its_binding() {

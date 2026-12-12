@@ -356,6 +356,18 @@ impl<'s> Parts<'s> {
                             node = inner;
                         }
                     }
+                    let closure_block = node.kind() == NodeKind::Block
+                        && parent == NodeKind::Expression
+                        && frame.saw_pipe
+                        && frame.body != Body::AttributedExpression
+                        && self.observed.is_none_or(|n| node.range().start >= n.range().end)
+                        && !frame
+                            .node
+                            .children()
+                            .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Type));
+                    if closure_block {
+                        node = chains::closure_block(node);
+                    }
                     frame.after_path = parent == NodeKind::Pattern && node.kind() == NodeKind::Path;
                     let range = node.range();
                     if frame.body == Body::Match {
@@ -393,6 +405,9 @@ impl<'s> Parts<'s> {
                         NodeKind::Statement if commented_binding(node) => Some(Role::ProtectedItem),
                         NodeKind::Statement => {
                             self.statement = Some(node);
+                            if matches!(frame.body, Body::ClosureTail { .. }) {
+                                body = Body::IfValue;
+                            }
                             None
                         }
                         NodeKind::Item => {
@@ -483,16 +498,7 @@ impl<'s> Parts<'s> {
                             }
                             None
                         }
-                        NodeKind::Block
-                            if parent == NodeKind::Expression
-                                && frame.saw_pipe
-                                && frame.body != Body::AttributedExpression
-                                && !frame
-                                    .node
-                                    .children()
-                                    .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Type)) =>
-                        {
-                            if self.observed.is_none_or(|n| range.start >= n.range().end) {
+                        NodeKind::Block if closure_block => {
                                 if let Some(width) = chains::single_tail_width(node, true) {
                                     let (suffix, chained) = closing_punctuation(&self.source[range.end..], true, &[]);
                                     body = Body::ClosureTail { width: width + suffix, chained };
@@ -500,7 +506,6 @@ impl<'s> Parts<'s> {
                                     // The punctuation after the last arm does not use space on the match line.
                                     body = Body::ClosureTail { width: chains::line_width(width), chained: false };
                                 }
-                            }
                             None
                         }
                         NodeKind::Block
@@ -664,6 +669,7 @@ impl<'s> Parts<'s> {
                         if parent == NodeKind::Expression && item_head(frame.node, self.source) == b"if" {
                             body = Body::IfBranch;
                         } else if parent != NodeKind::Statement
+                            || frame.body == Body::IfValue
                             || frame.node.text().starts_with(b"let")
                             || self.style == crate::StyleEdition::E2024
                                 && frame.node.range().end == range.end
@@ -1213,7 +1219,7 @@ fn parameters(node: SyntaxNode<'_>) -> ListKind {
 }
 
 /// Measure both branch expressions before putting either block on the condition line.
-fn short_if_width(node: SyntaxNode<'_>) -> Option<u8> {
+pub(super) fn short_if_width(node: SyntaxNode<'_>) -> Option<u8> {
     let mut width = b"if  {  } else {  }".len();
     let mut blocks = 0;
     for child in node.children() {
@@ -3116,6 +3122,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if scope.is_none()
                     && let Some(body) = chains::closure_tail(node)
                     && (chains::multiline_closure_body(body)
+                        || lists.is_empty()
+                            && chains::binary_tail_width(body).is_some_and(|width| {
+                                lines.column()
+                                    + width
+                                    + usize::from(closing_punctuation(&source[node.range().end..], true, &lists).0)
+                                    > 100
+                            })
                         || lists.last().is_none_or(List::vertical)
                             && chains::match_width(body).is_some_and(|w| lines.column() + w > 100)
                         || lists.last().is_some_and(|list| {
@@ -3388,11 +3401,35 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
                 let arm_body =
                     bodies.last() == Some(&Body::MatchArm) && previous.as_ref().is_some_and(|p| p.text == b"{");
-                if !arm_body && lines.column() + width <= 100 {
+                let kept_closure = options.style_edition == crate::StyleEdition::E2021
+                    && previous
+                        .as_ref()
+                        .is_some_and(|p| matches!(p.role, Role::Brace(Body::ClosureTail { .. })))
+                    && !matches!(bodies.last(), Some(Body::ClosureTail { .. }));
+                if !arm_body && !kept_closure && lines.column() + width <= 100 {
                     inline_if_end = end;
                 }
                 lines.write(b"if");
                 part.role = Role::Word;
+            }
+            // If neither position fits an indivisible right operand, preserve the original binary tail.
+            Role::Binary(root)
+                if root.kind() == NodeKind::Binary
+                    && lists.is_empty()
+                    && let Some(left) = previous.as_ref()
+                    && let Some(right) = next.as_ref()
+                    && matches!(left.role, Role::Word)
+                    && matches!(right.role, Role::Word)
+                    && root.range() == (left.range.start..right.range.end)
+                    && lines.column() == lines.depth * 4 + left.text.len()
+                    && lines.column() + part.text.len() + 2 + right.text.len() > 100
+                    && (lines.depth + 1) * 4 + part.text.len() + 1 + right.text.len() > 100 =>
+            {
+                lines.raw(&source[left.range.end..right.range.end]);
+                part.range = root.range();
+                part.text = root.text();
+                part.role = Role::OriginalExpression;
+                next = parts.read()?;
             }
             Role::Binary(root) => {
                 let span = root.range();
@@ -3422,7 +3459,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         Some(b';' | b',')
                     ))
                 } else {
-                    usize::from(suffix.starts_with(b";"))
+                    usize::from(
+                        suffix.starts_with(b";")
+                            && !matches!(inserted_blocks.last(), Some((end, InsertedBlock::Closure)) if *end == span.end),
+                    )
                 };
                 let available = 100usize.saturating_sub(lines.bytes.len() - lines.start + reserve);
                 if active
@@ -3889,6 +3929,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             }
             Role::Brace(body @ Body::ClosureTail { width, chained })
                 if part.text == b"{"
+                    && !next.as_ref().is_some_and(|p| {
+                        p.text == b"}"
+                            || p.text == b"if"
+                                && !lists
+                                    .last()
+                                    .is_some_and(|l| matches!(l.kind, ListKind::ClosureArgument(_)))
+                    })
                     && !(keep_closure_block == Some(part.range.start)
                         && next.as_ref().is_some_and(|p| p.text == b"match"))
                     && match lists.last() {
@@ -4708,7 +4755,7 @@ fn write_part(
             lines.write(part.text);
         }
         Role::Range => {
-            if prior.ends_with(b".") {
+            if prior == b"let" || prior.ends_with(b".") {
                 lines.space();
             }
             lines.write(part.text);

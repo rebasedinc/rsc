@@ -54,6 +54,39 @@ fn closure_comparison_keeps_statements_and_required_braces() {
     }
 }
 
+/// A redundant closure block cannot hide a changed endpoint, branch, statement, or unsafe context.
+#[test]
+fn closure_comparison_checks_nested_tail_values() {
+    let tree = |s: &'static [u8]| parse(s, Edition::E2021);
+    let range = tree(b"fn f(){apply(|x| x..=end);}");
+    assert!(format_tree::equivalent(
+        &range,
+        &tree(b"fn f(){apply(|x| {{x..=end}});}")
+    ));
+    for changed in [
+        b"fn f(){apply(|x| {{x..end}});}".as_slice(),
+        b"fn f(){apply(|x| {{x..=other}});}",
+        b"fn f(){apply(|x| {{x..=end;}});}",
+        b"fn f(){apply(|x| {run(); {x..=end}});}",
+    ] {
+        assert!(!format_tree::equivalent(&range, &tree(changed)));
+    }
+    let branch = tree(b"fn f(){apply(|x| if x { a } else { b });}");
+    assert!(!format_tree::equivalent(
+        &branch,
+        &tree(b"fn f(){apply(|x| {if x { b } else { a }});}")
+    ));
+    let call = tree(b"fn f(){apply(|x| unsafe { run(x) });}");
+    assert!(format_tree::equivalent(
+        &call,
+        &tree(b"fn f(){apply(|x| {unsafe { run(x) }});}")
+    ));
+    assert!(!format_tree::equivalent(
+        &call,
+        &tree(b"fn f(){apply(|x| {{run(x)}});}")
+    ));
+}
+
 /// Removing a match-arm block must keep its value and leave each pattern with its original body.
 #[test]
 fn match_arm_comparison_keeps_values_and_order() {

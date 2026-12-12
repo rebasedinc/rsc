@@ -916,6 +916,9 @@ pub(super) fn closure_tail(value: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
 
 /// A closure with a multiline call body needs braces around that call.
 pub(super) fn multiline_closure_body(body: SyntaxNode<'_>) -> bool {
+    if is_if(body) {
+        return crate::layout::short_if_width(body).is_none();
+    }
     if body.range().len() <= 20 {
         return false;
     }
@@ -1103,6 +1106,11 @@ pub(super) fn is_match(node: SyntaxNode<'_>) -> bool {
         && matches!(node.children().next(), Some(Element::Token(Kind::Keyword, r)) if &node.text()[..r.len()] == b"match")
 }
 
+fn is_if(node: SyntaxNode<'_>) -> bool {
+    node.kind() == NodeKind::Expression
+        && matches!(node.children().next(), Some(Element::Token(Kind::Keyword, r)) if &node.text()[..r.len()] == b"if")
+}
+
 fn method_suffix(callee: SyntaxNode<'_>) -> Option<&[u8]> {
     if callee.kind() != NodeKind::Postfix {
         return None;
@@ -1227,9 +1235,48 @@ pub(super) fn inline_block_width(block: SyntaxNode<'_>) -> Option<u8> {
     })
 }
 
+/// Only a block that contains another block as its entire tail can lose this outer pair of braces.
+pub(super) fn closure_block(mut block: SyntaxNode<'_>) -> SyntaxNode<'_> {
+    if !block
+        .text()
+        .get(1..)
+        .is_some_and(|s| s.trim_ascii_start().starts_with(b"{"))
+        || block
+            .tokens()
+            .any(|(kind, _)| matches!(kind, Kind::LineComment(_) | Kind::BlockComment(_)))
+    {
+        return block;
+    }
+    while let Some(inner) = block_tail(block).filter(|n| n.kind() == NodeKind::Block) {
+        block = inner;
+    }
+    block
+}
+
+pub(super) fn binary_tail_width(body: SyntaxNode<'_>) -> Option<usize> {
+    (body.kind() == NodeKind::Binary && crate::binary::flat_value(body) && !body.descendants().any(is_closure))
+        .then(|| operand_width(body))
+        .flatten()
+}
+
 /// Measure a block that can keep a single tail expression between its braces.
 pub(super) fn single_tail_width(block: SyntaxNode<'_>, closure: bool) -> Option<u8> {
+    let block = if closure { closure_block(block) } else { block };
+    if closure
+        && block
+            .text()
+            .strip_prefix(b"{")
+            .is_some_and(|s| s.trim_ascii_start() == b"}")
+    {
+        return Some(2);
+    }
     let expression = block_tail(block)?;
+    if closure && is_if(expression) {
+        return crate::layout::short_if_width(expression);
+    }
+    if closure && expression.kind() == NodeKind::Range {
+        return operand_width(expression).filter(|&w| w <= 100).map(line_width);
+    }
     // Nested closures need their own line budget. An enclosing chain cannot assume that they lose their braces.
     if closure
         && matches!(expression.kind(), NodeKind::Binary | NodeKind::Aggregate)
@@ -2069,6 +2116,19 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
     {
         return moved;
     }
+    if is_closure(value)
+        && let Some(body) = closure_tail(value)
+        && let Some(tail) = if body.kind() == NodeKind::Block {
+            block_tail(body)
+        } else {
+            Some(body)
+        }
+        && let Some(width) = binary_tail_width(tail)
+        && let Some(head) = closure_head(value)
+    {
+        let full = usize::from(head.width) + width;
+        return full > room && indent + full + suffix <= 100;
+    }
     if let Some((group, shape)) = crate::macro_args::Shape::call(value)
         && let Some((prefix, _)) = flat_width(value, value.range().start, group.range().start, None)
     {
@@ -2447,6 +2507,18 @@ fn measure_flat(
         }
         if !text.is_ascii() || text.contains(&b'\n') {
             return None;
+        }
+        if closed_pipe && text == b"if" && last_dot.is_some_and(|dot| range.start < dot) {
+            let branch = token_owner(node, range.start);
+            let Some(tail) = crate::layout::short_if_width(branch) else {
+                return Some((101, prefix));
+            };
+            width += usize::from(tail);
+            while tokens.next_if(|(_, r)| r.end <= branch.range().end).is_some() {}
+            closed_pipe = false;
+            previous = b"}";
+            word = false;
+            continue;
         }
         if closure && closed_pipe && kind == Kind::Punct(b'{') {
             // Count the tail as it will print. Nested closures can lose several pairs of braces in the same pass.

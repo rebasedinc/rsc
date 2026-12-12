@@ -81,9 +81,10 @@ fn tail_value<'a>(node: SyntaxNode<'a>, block: SyntaxNode<'a>, arm: bool) -> Opt
                     | NodeKind::Aggregate
                     | NodeKind::Prefix
                     | NodeKind::Binary
-            ) || expr.kind() == NodeKind::Expression
+            ) || !arm && matches!(expr.kind(), NodeKind::Range | NodeKind::Block)
+                || expr.kind() == NodeKind::Expression
                 && matches!(expr.children().next(), Some(Element::Token(Kind::Keyword, word))
-                    if &expr.text()[..word.len()] == b"match" || arm && &expr.text()[..word.len()] == b"if")
+                    if matches!(&expr.text()[..word.len()], b"match" | b"if") || !arm && &expr.text()[..word.len()] == b"unsafe")
             || !arm && expr.kind() == NodeKind::Expression && expr.children().any(|c| {
                 matches!(c, Element::Token(Kind::Punct(b'|'), _))
                     || matches!(c, Element::Node(n) if n.kind() == NodeKind::TokenTree && n.text().starts_with(b"("))
@@ -112,7 +113,10 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
         match children.next() {
             Some(Element::Node(inner)) => {
                 let arm = *prior == Previous::ArmArrow;
-                let inner = tail_value(*node, inner, arm).unwrap_or(inner);
+                let mut inner = inner;
+                while let Some(tail) = tail_value(*node, inner, arm) {
+                    inner = tail;
+                }
                 *prior = if arm {
                     Previous::ArmBody
                 } else if node.kind() == NodeKind::Expression && inner.kind() == NodeKind::Parameter {
