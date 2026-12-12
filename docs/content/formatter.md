@@ -216,6 +216,19 @@ sr --offline -j 1 --set "toolchains.nightly-2026-12-05=$pinned_sysroot" --set di
 
 Use `crate:attribute_macros` to run the procedural macro compiler test.
 
+### Block arguments at the line limit
+
+Both launch styles can print more than 100 columns for a block argument.
+Pinned rustfmt measures a `const` block without the six columns of `const `.
+One fallback for `async move` counts `async ` and omits the five columns of `move `.
+A vertical argument ends with its comma. The closing parenthesis and any following `?` use the next line.
+
+For example, use a 76-letter identifier in place of `name` in `run(1, const { read(name) });` inside a function.
+The argument occupies 101 columns with indentation and its comma.
+A method can preserve the original statement when the same argument exceeds the line limit.
+Both outputs remain stable. The formatter follows the pinned output in each case.
+The [contract tests](../../crates/rsc-fmt/tests/contracts.rs) cover both layouts.
+
 ## Tree comparison
 
 The comparison retains grammatical roles, token spellings, and documentation comments. It ignores ordinary trivia.

@@ -3000,3 +3000,226 @@ let value=obj.call(|x| read({v73}))?;
         check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
     }
 }
+
+/// The call can move and split before the block must split. An early break inside the block hid this choice.
+#[test]
+fn a_block_argument_can_stay_flat_in_a_vertical_call() {
+    let v41 = "x".repeat(41);
+    let v42 = "x".repeat(42);
+    let v64 = "x".repeat(64);
+    let v66 = "x".repeat(66);
+    let v67 = "x".repeat(67);
+    let v68 = "x".repeat(68);
+    let v71 = "x".repeat(71);
+    let source = format!(
+        r#"fn f(){{
+let value=run(async move {{read({v66})}});
+let value=run(async move {{read({v67})}});
+let value=obj.get(async move {{read!({v64})}});
+let value=run(const {{read({v71})}});
+let value=Some(const {{read!({v68})}})?;
+let value=run(1,async move {{read({v41})}});
+let value=run(1,async move {{read({v42})}});
+let value=run(1,const {{read!({v42})}});
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    let value =
+        run(
+            async move {{ read({v66}) }},
+        );
+    let value = run(async move {{
+        read({v67})
+    }});
+    let value =
+        obj.get(
+            async move {{ read!({v64}) }},
+        );
+    let value =
+        run(
+            const {{ read({v71}) }},
+        );
+    let value = Some(
+        const {{ read!({v68}) }},
+    )?;
+    let value = run(
+        1,
+        async move {{ read({v41}) }},
+    );
+    let value = run(1, async move {{
+        read({v42})
+    }});
+    let value = run(
+        1,
+        const {{ read!({v42}) }},
+    );
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// A long path can split from its method. Ignoring that choice split the short block inside the method.
+#[test]
+fn the_receiver_and_block_can_use_different_lines() {
+    let v50 = "x".repeat(50);
+    let v62 = "x".repeat(62);
+    let v66 = "x".repeat(66);
+    let v68 = "x".repeat(68);
+    let v73 = "x".repeat(73);
+    let source = format!(
+        r#"fn f(){{
+let value=receiver.check(async move {{read({v50})}});
+let value=receiver.check(async {{read({v62})}});
+let value=receiver.check(const {{read({v68})}});
+let value=receiver.check(unsafe {{read({v66})}});
+let value=receiver.check({{read({v73})}});
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    let value =
+        receiver.check(async move {{ read({v50}) }});
+    let value = receiver
+        .check(async {{ read({v62}) }});
+    let value = receiver.check(
+        const {{ read({v68}) }},
+    );
+    let value = receiver
+        .check(unsafe {{ read({v66}) }});
+    let value = receiver
+        .check({{ read({v73}) }});
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// A vertical block ends with a comma. Counting the caller suffix split the block or changed a retained method statement.
+#[test]
+fn a_vertical_block_counts_only_the_argument_comma() {
+    let v66 = "x".repeat(66);
+    let v72 = "x".repeat(72);
+    let v75 = "x".repeat(75);
+    let v76 = "x".repeat(76);
+    let source = format!(
+        r#"fn f(){{
+let value=Some(async move {{read({v66})}})?;
+let value=run(1,const {{read({v76})}});
+let value=obj.get(const {{read({v75})}});
+let value=obj.get(const {{read({v76})}});
+let value=f(async {{read({v72})}});
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    let value =
+        Some(
+            async move {{ read({v66}) }},
+        )?;
+    let value = run(
+        1,
+        const {{ read({v76}) }},
+    );
+    let value = obj.get(
+        const {{ read({v75}) }},
+    );
+    let value=obj.get(const {{read({v76})}});
+    let value =
+        f(
+            async {{
+                read({v72})
+            }},
+        );
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// A method can gain a valid block layout below the binding. Restoring the source too early hid this choice.
+#[test]
+fn a_method_can_move_its_block_below_the_binding() {
+    let v58 = "x".repeat(58);
+    let v74 = "x".repeat(74);
+    let v77 = "x".repeat(77);
+    let v78 = "x".repeat(78);
+    let source = format!(
+        r#"fn f(){{
+let value=obj.get(const {{read!({v77})}});
+let value=r.check(1,const {{read({v78})}});
+let longer_name=receiver.check(async {{read({v58})}})?;
+run(async move {{read({v74})}});
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    let value =
+        obj.get(
+            const {{
+                read!({v77})
+            }},
+        );
+    let value =
+        r.check(
+            1,
+            const {{
+                read({v78})
+            }},
+        );
+    let longer_name = receiver
+        .check(async {{ read({v58}) }})?;
+    run(
+        async move {{ read({v74}) }},
+    );
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// A following method takes its own line. Splitting the earlier argument list added a line and moved its block.
+#[test]
+fn an_intermediate_call_can_extend_its_block() {
+    let source = br##"fn f(){
+if ready {
+if ready {
+if ready {
+cx.background_spawn(async move {
+    db.delete_global_marks_path(workspace_id, name).await
+}).detach_and_log_err(cx);
+}
+}
+}
+}
+"##;
+    let expected = br##"fn f() {
+    if ready {
+        if ready {
+            if ready {
+                cx.background_spawn(async move {
+                    db.delete_global_marks_path(workspace_id, name).await
+                })
+                .detach_and_log_err(cx);
+            }
+        }
+    }
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

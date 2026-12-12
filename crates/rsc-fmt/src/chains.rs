@@ -630,7 +630,7 @@ impl<'s> Shape<'s> {
             // Rustfmt reserves each try when it fits the receiver and again when it fits the method.
             if tries != 0
                 && let Some((method, _)) = call
-                && let Some(w) = argument
+                && let Some((w, _)) = argument
                     .filter(|&arg| is_closure(arg))
                     .and_then(|arg| block_call_width(method, arg, tries))
             {
@@ -777,11 +777,10 @@ impl<'s> Shape<'s> {
         };
         let argument = sole_argument(method);
         if let Some(arg) = argument
-            && let Some(width) = block_call_width(method, arg, tries)
+            && let Some((width, _)) = block_call_width(method, arg, tries)
         {
-            let extra = if is_closure(arg) { tries } else { 0 };
             return column + width + suffix > 100
-                && indent + width.saturating_sub(self.receiver) + suffix + extra <= 100;
+                && indent + width.saturating_sub(self.receiver) + suffix + tries <= 100;
         }
         let Some(width) = operand_width(call) else {
             return false;
@@ -2428,17 +2427,145 @@ fn block_value_width(value: SyntaxNode<'_>) -> Option<usize> {
     Some(prefix + b"{  }".len() + usize::from(inline_block_width(block)?))
 }
 
-/// A longer receiver can split independently of the final method.
-fn block_call_width(call: SyntaxNode<'_>, arg: SyntaxNode<'_>, tries: usize) -> Option<usize> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockPrefix {
+    AsyncMove,
+    Const,
+    Other,
+}
+
+impl BlockPrefix {
+    fn read(arg: SyntaxNode<'_>) -> Option<Self> {
+        if arg.kind() == NodeKind::Block {
+            return Some(Self::Other);
+        }
+        if arg.kind() != NodeKind::Expression {
+            return None;
+        }
+        let mut parts = arg
+            .children()
+            .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
+        let Element::Token(Kind::Keyword, first) = parts.next()? else {
+            return None;
+        };
+        let mut next = parts.next()?;
+        let prefix = match &arg.text()[..first.len()] {
+            b"const" => Self::Const,
+            b"async" if matches!(&next, Element::Token(Kind::Keyword, _)) => {
+                next = parts.next()?;
+                Self::AsyncMove
+            }
+            b"async" | b"unsafe" | b"try" => Self::Other,
+            _ => return None,
+        };
+        matches!(next, Element::Node(n) if n.kind() == NodeKind::Block).then_some(prefix)
+    }
+
+    /// Both supported styles measure the block without the const prefix or the move modifier.
+    fn omitted(self) -> usize {
+        match self {
+            Self::AsyncMove => b"move ".len(),
+            Self::Const => b"const ".len(),
+            Self::Other => 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct BlockArgument {
+    width: u8,
+    prefix: BlockPrefix,
+    preceding: u8,
+    extend: bool,
+}
+
+impl BlockArgument {
+    pub(super) fn read(call: SyntaxNode<'_>, start: usize, arg: SyntaxNode<'_>, single: bool) -> Option<Self> {
+        let prefix = BlockPrefix::read(arg)?;
+        if prefix == BlockPrefix::Other && !(single && short_callee(call)) {
+            return None;
+        }
+        let width = block_value_width(arg)?;
+        let mut preceding = 0;
+        if !single {
+            for child in call.children() {
+                if let Element::Node(value) = child
+                    && value.range().start >= start
+                {
+                    if value.range().start == arg.range().start {
+                        break;
+                    }
+                    preceding += operand_width(value)? + 2;
+                }
+            }
+        }
+        Some(Self {
+            width: line_width(width),
+            prefix,
+            preceding: line_width(preceding),
+            extend: prefix != BlockPrefix::Const || single && short_callee(call),
+        })
+    }
+
+    pub(super) fn vertical(self, room: usize, indent: usize) -> bool {
+        let room = if self.preceding == 0 { room } else { room.min(60) };
+        let needed = usize::from(self.preceding) + usize::from(self.width);
+        // The block can stay on one line, but the complete argument cannot share the caller's line.
+        if needed <= room {
+            return indent + usize::from(self.width) >= 100 + self.prefix.omitted();
+        }
+        !self.extend || needed <= room + self.prefix.omitted()
+    }
+
+    /// A method must keep its source when a flat block and its comma exceed the line.
+    pub(super) fn retain(self, indent: usize) -> bool {
+        let end = indent + usize::from(self.width);
+        end >= 100 && end < 100 + self.prefix.omitted()
+    }
+}
+
+/// A method that cannot print an overlong const argument can try the next indentation level.
+/// There the block can break inside its braces and the statement no longer needs its original layout.
+fn move_vertical_block<'s>(call: SyntaxNode<'s>, single: Option<SyntaxNode<'s>>, indent: usize) -> bool {
+    if !method_call(call) || single.is_some() && short_callee(call) {
+        return false;
+    }
+    let Some(arg) = single.or_else(|| {
+        call.children()
+            .skip(1)
+            .filter_map(|e| match e {
+                Element::Node(n) => Some(n),
+                Element::Token(_, _) => None,
+            })
+            .last()
+    }) else {
+        return false;
+    };
+    if BlockPrefix::read(arg) != Some(BlockPrefix::Const) {
+        return false;
+    }
+    block_value_width(arg).is_some_and(|width| {
+        let limit = 100 + BlockPrefix::Const.omitted();
+        indent + width < limit && indent + 4 + width >= limit
+    })
+}
+
+/// A path receiver can split independently of the final method.
+fn block_call_width(call: SyntaxNode<'_>, arg: SyntaxNode<'_>, tries: usize) -> Option<(usize, usize)> {
     let Element::Node(callee) = call.children().next()? else {
         return None;
     };
-    if !free_callee(callee) && short_receiver(call).is_none() {
+    if !free_callee(callee)
+        && short_receiver(call).is_none()
+        && (is_closure(arg)
+            || method_suffix(callee).is_none()
+            || !matches!(callee.children().next(), Some(Element::Node(n)) if n.kind() == NodeKind::Path))
+    {
         return None;
     }
     let width = block_value_width(arg)?;
     let (open, _) = flat_width(call, call.range().start, arg.range().start, None)?;
-    Some(open + width + 1 + tries)
+    Some((open + width + 1 + tries, width))
 }
 
 /// Move an assignment value when its first line fits below the binding.
@@ -2485,41 +2612,64 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
     if value.kind() == NodeKind::Postfix
         && (value.text().contains(&b'{') || value.text().contains(&b'|'))
         && let Some((call, tries)) = before_tries(value)
-        && let Some(arg) = sole_argument(call)
     {
-        if block_call_width(call, arg, tries).is_some_and(fits_below) {
+        let argument = sole_argument(call);
+        if move_vertical_block(call, argument, indent) {
             return true;
         }
-        if is_closure(arg)
-            && let Some(header) = closure_head(arg).filter(|h| h.match_width != 0)
-            && let Some((open, _)) = flat_width(call, call.range().start, arg.range().start, None)
-        {
-            let end = open + usize::from(header.match_width);
-            let method_tries = if method_call(call) { tries } else { 0 };
-            // Moving a call cannot restore the horizontal layout of an overlong argument.
-            let move_below = if header.match_width > 60 && header.subject != Some(NodeKind::Postfix) {
-                column + end + method_tries > 102
-            } else {
-                column + end + 1 + suffix + tries + 2 * method_tries > 100
-            };
-            return move_below
-                && indent + end + method_tries <= 102
-                && (open + usize::from(header.width) + 1 + tries <= 60 && column + open + suffix <= 100
-                    || !Shape::read(call).is_some_and(|s| s.links > 1));
-        }
-        if let Some((brace, closers)) = record_header(arg)
-            && let Some((head, prefix)) = flat_width(call, arg.range().start, brace, None)
-        {
-            // Moving the call can recover line width, but cannot increase the argument limit.
-            let header = head + 2 + closers;
-            let width = header + 1 + suffix + tries * if method_call(call) { 3 } else { 1 };
-            if header.saturating_sub(prefix) > 60 || column + width <= 100 || indent + width > 100 {
-                return false;
+        if let Some(arg) = argument {
+            if let Some((width, block)) = block_call_width(call, arg, tries) {
+                let method = method_call(call);
+                let extra = if method && !is_closure(arg) { 2 * tries } else { 0 };
+                let below = if short_receiver(call).is_none() { extra } else { 0 };
+                if width + extra > room && indent + width + suffix + below <= 100 {
+                    return true;
+                }
+                // Prefer a separate method line when it can keep the argument intact.
+                if let Some(prefix) = BlockPrefix::read(arg)
+                    && (prefix == BlockPrefix::AsyncMove || short_callee(call))
+                    && width > room + prefix.omitted()
+                    && indent + width + suffix <= 100 + prefix.omitted()
+                    && (indent + 4 + block < 100 || indent + 4 + block >= 100 + prefix.omitted())
+                    && (!method
+                        || short_receiver(call).is_some_and(|receiver| {
+                            indent + width.saturating_sub(receiver.len()) + suffix + tries > 100
+                        }))
+                {
+                    return true;
+                }
             }
-            // If even a braced closure breaks the chain, the method already has a separate line.
-            return !is_closure(arg)
-                || !Shape::read(call).is_some_and(|s| s.links > 1)
-                || closure_head(arg).is_some_and(|h| prefix + usize::from(h.width) + 1 + tries <= 60);
+            if is_closure(arg)
+                && let Some(header) = closure_head(arg).filter(|h| h.match_width != 0)
+                && let Some((open, _)) = flat_width(call, call.range().start, arg.range().start, None)
+            {
+                let end = open + usize::from(header.match_width);
+                let method_tries = if method_call(call) { tries } else { 0 };
+                // Moving a call cannot restore the horizontal layout of an overlong argument.
+                let move_below = if header.match_width > 60 && header.subject != Some(NodeKind::Postfix) {
+                    column + end + method_tries > 102
+                } else {
+                    column + end + 1 + suffix + tries + 2 * method_tries > 100
+                };
+                return move_below
+                    && indent + end + method_tries <= 102
+                    && (open + usize::from(header.width) + 1 + tries <= 60 && column + open + suffix <= 100
+                        || !Shape::read(call).is_some_and(|s| s.links > 1));
+            }
+            if let Some((brace, closers)) = record_header(arg)
+                && let Some((head, prefix)) = flat_width(call, arg.range().start, brace, None)
+            {
+                // Moving the call can recover line width, but cannot increase the argument limit.
+                let header = head + 2 + closers;
+                let width = header + 1 + suffix + tries * if method_call(call) { 3 } else { 1 };
+                if header.saturating_sub(prefix) > 60 || column + width <= 100 || indent + width > 100 {
+                    return false;
+                }
+                // If even a braced closure breaks the chain, the method already has a separate line.
+                return !is_closure(arg)
+                    || !Shape::read(call).is_some_and(|s| s.links > 1)
+                    || closure_head(arg).is_some_and(|h| prefix + usize::from(h.width) + 1 + tries <= 60);
+            }
         }
     }
     if value.kind() == NodeKind::Postfix

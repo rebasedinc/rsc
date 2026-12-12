@@ -2492,6 +2492,7 @@ fn packed_literals(array: SyntaxNode<'_>) -> bool {
 enum CallFit {
     Default,
     ClosureList(u8),
+    Block(chains::BlockArgument),
     OpaqueGroup,
     Receiver(u8),
     Method(chains::LastMethod),
@@ -2523,6 +2524,7 @@ fn list_open<'s>(
     let mut field = false;
     let mut wide_receiver = false;
     let mut fit = CallFit::Default;
+    let mut last = None;
     let mut closure = None;
     for child in node.children() {
         if let Element::Node(value) = child
@@ -2537,6 +2539,7 @@ fn list_open<'s>(
                 return Role::ListOpen(kind, true);
             }
             arguments += 1;
+            last = Some(value);
             if value.kind() == NodeKind::Literal && literal_row.is_none() {
                 literal_row = value.text().iter().position(|&b| b == b'\n');
             }
@@ -2687,6 +2690,10 @@ fn list_open<'s>(
             fit = CallFit::OpaqueGroup;
         } else if let Some(args) = closure_list.filter(|list| list.first.is_some()) {
             fit = CallFit::ClosureList(args.required);
+        } else if matches!(fit, CallFit::Default)
+            && let Some(block) = last.and_then(|arg| chains::BlockArgument::read(node, start, arg, arguments == 1))
+        {
+            fit = CallFit::Block(block);
         }
         Role::CallOpen(kind, vertical, node, fit)
     } else {
@@ -2729,6 +2736,21 @@ impl ListStart {
                 0
             }
         };
+        if let CallFit::Block(block) = fit
+            && !source[end..].trim_ascii_start().starts_with(b".")
+        {
+            let used = lines.column() + 2 + reserve(&source[end..]);
+            let indent = (lines.depth + 1) * 4;
+            self.vertical |= block.vertical(100usize.saturating_sub(used), indent);
+            if method
+                && self.vertical
+                && block.retain(indent)
+                && let Some(statement) = statements.current.as_mut()
+            {
+                statement.retain = true;
+            }
+            return;
+        }
         // A separate method line reserves each try again when fitting the closure body.
         if method
             && let ListKind::ClosureArgument(Some(head)) = &mut self.kind
@@ -2963,6 +2985,22 @@ impl List {
         usize::from(self.argument_width).checked_sub(open - start)
     }
 
+    /// The two launch styles omit part of the prefix when measuring a vertical block.
+    /// The inner call must use the same room as the block that contains it.
+    fn block_allowance(&self, lines: &Lines<'_>) -> usize {
+        if !self.vertical() || !self.kind.call() {
+            return 0;
+        }
+        let row = lines.bytes[lines.start..].trim_ascii_start();
+        if row.starts_with(b"const {") {
+            b"const ".len()
+        } else if row.starts_with(b"async move {") {
+            b"move ".len()
+        } else {
+            0
+        }
+    }
+
     fn trailing_comma(&self) -> bool {
         !self.omit_comma && !matches!(self.kind, ListKind::Types(group) if !group.trailing_comma)
     }
@@ -3051,7 +3089,9 @@ impl List {
                 .and_then(|outer| outer.nested_room(start, lines.start))
                 .is_some_and(|room| size + 1 > room);
         let full = nested_call
-            || !outer_can_wrap && columns + usize::from(record) > 100
+            || !outer_can_wrap
+                && columns + usize::from(record) > 100
+                && !parent.is_some_and(|p| self.kind.call() && columns <= 100 + p.block_allowance(lines))
             || if record {
                 size.saturating_sub(1) > if self.kind == ListKind::Variant { 35 } else { 18 }
             } else {
@@ -3102,6 +3142,10 @@ fn inline_room(lines: &Lines<'_>, lists: &Lists, suffix: u8) -> usize {
     let mut room = 100usize.saturating_sub(end - lines.start);
     for (depth, list) in lists.iter().rev().enumerate() {
         let ListLayout::Horizontal { start, .. } = list.layout else {
+            // A vertical argument ends with its comma. The caller closes on the next line.
+            if depth == 0 && list.kind.call() && suffix != 0 {
+                room += list.block_allowance(lines) + usize::from(suffix - 1);
+            }
             break;
         };
         if start < lines.start || !list.kind.call() {
