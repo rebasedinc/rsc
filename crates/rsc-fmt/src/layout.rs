@@ -239,40 +239,56 @@ impl<'s> Frame<'s> {
     }
 }
 
-/// Shallow syntax fits in four frames. Deeper branches allocate only their extra frames.
-#[derive(Default)]
-struct Frames<'s> {
-    inline: [Option<Frame<'s>>; 4],
-    extra: Vec<Frame<'s>>,
+/// Keep shallow layout state on the stack. Allocate only for entries beyond the inline slots.
+struct Stack<T, const N: usize> {
+    inline: [Option<T>; N],
+    extra: Vec<T>,
     depth: usize,
 }
 
-impl<'s> Frames<'s> {
-    fn last_mut(&mut self) -> Option<&mut Frame<'s>> {
+impl<T, const N: usize> Stack<T, N> {
+    fn new() -> Self {
+        Self {
+            inline: [const { None }; N],
+            extra: Vec::new(),
+            depth: 0,
+        }
+    }
+
+    fn last(&self) -> Option<&T> {
+        match self.inline.get(self.depth.checked_sub(1)?) {
+            Some(slot) => slot.as_ref(),
+            None => self.extra.last(),
+        }
+    }
+
+    fn last_mut(&mut self) -> Option<&mut T> {
         match self.inline.get_mut(self.depth.checked_sub(1)?) {
             Some(slot) => slot.as_mut(),
             None => self.extra.last_mut(),
         }
     }
 
-    fn push(&mut self, frame: Frame<'s>) {
+    fn push(&mut self, value: T) {
         if let Some(slot) = self.inline.get_mut(self.depth) {
-            *slot = Some(frame);
+            *slot = Some(value);
         } else {
-            self.extra.push(frame);
+            self.extra.push(value);
         }
         self.depth += 1;
     }
 
-    fn pop(&mut self) {
-        self.depth = self.depth.checked_sub(1).expect("an active syntax frame");
-        if let Some(slot) = self.inline.get_mut(self.depth) {
-            *slot = None;
-        } else {
-            self.extra.pop();
+    fn pop(&mut self) -> Option<T> {
+        self.depth = self.depth.checked_sub(1)?;
+        match self.inline.get_mut(self.depth) {
+            Some(slot) => slot.take(),
+            None => self.extra.pop(),
         }
     }
 }
+
+type Bodies = Stack<Body, 8>;
+type Headers = Stack<(usize, usize, usize), 2>;
 
 struct Parts<'s> {
     source: &'s [u8],
@@ -286,8 +302,8 @@ struct Parts<'s> {
     chain: Option<SyntaxNode<'s>>,
     // The list and the renderer inspect the first argument in succession.
     first_argument: Option<chains::Shape<'s>>,
-    binary_groups: Vec<SyntaxNode<'s>>,
-    stack: Frames<'s>,
+    binary_groups: Stack<SyntaxNode<'s>, 2>,
+    stack: Stack<Frame<'s>, 4>,
     // Only the active frame can look ahead before returning a token.
     next_child: Option<Element<'s>>,
 }
@@ -720,7 +736,7 @@ impl<'s> Parts<'s> {
                     }
                     if frame.body == Body::MacroDefinition && &self.source[range.clone()] == b"macro_rules" {
                         let range = range.start..frame.node.range().end;
-                        self.stack.pop();
+                        self.stack.pop().expect("an active syntax frame");
                         return Ok(Some(Part {
                             text: &self.source[range.clone()],
                             range,
@@ -1122,7 +1138,7 @@ impl<'s> Parts<'s> {
                     }
                     let wrapped = frame.wrapped;
                     let terminator = parent == NodeKind::Statement && needs_semicolon(frame.node, self.source);
-                    self.stack.pop();
+                    self.stack.pop().expect("an active syntax frame");
                     // Style 2021 keeps a lone jump as the value of an arm, even after a leading comment.
                     if terminator
                         && !(self.style == crate::StyleEdition::E2021
@@ -1471,7 +1487,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
             }
         }
     }
-    let mut stack = Frames::default();
+    let mut stack = Stack::new();
     stack.push(Frame::new(root, Body::Block, false));
     let mut parts = Parts {
         source,
@@ -1484,7 +1500,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
         next_hash,
         chain: None,
         first_argument: None,
-        binary_groups: Vec::new(),
+        binary_groups: Stack::new(),
         stack,
         next_child: None,
     };
@@ -2733,13 +2749,13 @@ fn inline_room(lines: &Lines<'_>, lists: &[List], block: bool) -> usize {
 
 fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> LayoutResult<Cow<'s, [u8]>> {
     let mut lines = Lines::new(source);
-    let mut bodies = Vec::new();
+    let mut bodies = Bodies::new();
     let mut lists: Vec<List> = Vec::new();
     let mut list_scratch = Vec::new();
     let mut imports = Vec::new();
     let mut commas = Vec::new();
     let mut chains: Vec<BrokenChain> = Vec::new();
-    let mut continuations: Vec<(Range<usize>, bool)> = Vec::new();
+    let mut continuations = Stack::<(Range<usize>, bool), 2>::new();
     let mut last_binary_break = 0;
     let mut last_line_break = 0;
     let mut guard_end = None;
@@ -2751,7 +2767,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut supertraits: Option<(usize, bool)> = None;
     let mut inline_if_end = 0;
     let mut broken_pattern = None;
-    let mut headers = Vec::new();
+    let mut headers = Headers::new();
     let mut result_line = None;
     let mut empty_impl_where = None;
     let mut where_wrap = None;
@@ -4606,7 +4622,7 @@ fn needs_body_comma(body: Option<Body>, previous: Option<&Part<'_>>) -> bool {
         })
 }
 
-fn next_is_item(next: Option<&Part<'_>>, headers: &[(usize, usize, usize)]) -> bool {
+fn next_is_item(next: Option<&Part<'_>>, headers: &Headers) -> bool {
     next.is_some_and(|p| {
         !headers.last().is_some_and(|&(brace, _, _)| brace == p.range.start)
             && !matches!(
@@ -4634,7 +4650,7 @@ fn write_part(
     part: &Part<'_>,
     previous: Option<&Part<'_>>,
     next: Option<&Part<'_>>,
-    bodies: &[Body],
+    bodies: &Bodies,
     source: &[u8],
 ) -> LayoutResult<()> {
     let prior = previous.map_or(&[][..], |p| p.text);
