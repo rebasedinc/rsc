@@ -4304,3 +4304,13 @@ fn spaced_derive_keeps_the_original_field_tokens() {
         );
     }
 }
+
+/// Bounds on either side of the equals sign wrap independently. An inline comment must not force both lists to split.
+#[test]
+fn bound_comments_keep_their_own_indent() {
+    let source = include_bytes!("fixtures/chain-width/aliases.rs");
+    let expected = include_bytes!("fixtures/chain-width/aliases-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

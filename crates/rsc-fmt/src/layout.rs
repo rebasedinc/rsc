@@ -35,6 +35,7 @@ enum Body {
     ClosureTail { width: u8, suffix: u8, chained: bool },
     LetElse(u8),
     TypeAlias,
+    TraitAlias,
     Trait,
     ReturnType,
     TypeArguments(bool),
@@ -44,7 +45,7 @@ enum Body {
     TupleField,
     CommentedVisibility,
     Impl,
-    EmptyImplWhere(u8),
+    SingleWhere(u8),
     TypeTuple,
     Tuple,
     Array,
@@ -742,12 +743,16 @@ impl<'s> Parts<'s> {
                                 type_width::flat(node, range.start).map(|width| width + 2 * u8::from(brace));
                             None
                         }
-                        NodeKind::Where if frame.body == Body::Impl => {
+                        NodeKind::Type if frame.body == Body::TypeAlias => {
+                            body = Body::TypeAlias;
+                            None
+                        }
+                        NodeKind::Where if matches!(frame.body, Body::Impl | Body::TraitAlias) => {
                             let tail = self.source[range.end..frame.node.range().end].trim_ascii();
-                            if tail.strip_prefix(b"{").is_some_and(|s| s.trim_ascii() == b"}")
+                            if (frame.body == Body::TraitAlias || tail.strip_prefix(b"{").is_some_and(|s| s.trim_ascii() == b"}"))
                                 && let Some(width) = type_width::single_where(node)
                             {
-                                body = Body::EmptyImplWhere(width);
+                                body = Body::SingleWhere(width);
                             }
                             None
                         }
@@ -1117,11 +1122,19 @@ impl<'s> Parts<'s> {
                         }
                         Kind::Keyword if parent == NodeKind::Where && &self.source[range.clone()] == b"where" => {
                             Role::WhereStart(match frame.body {
-                                Body::EmptyImplWhere(width) => Some((width, frame.node.range().end)),
+                                Body::SingleWhere(width) => Some((width, frame.node.range().end)),
                                 _ => None,
                             })
                         }
-                        Kind::Punct(b'=') if frame.body == Body::TypeAlias => {
+                        Kind::Punct(b'=') if frame.body == Body::Trait => {
+                            frame.body = Body::TraitAlias;
+                            Role::TypeEquals {
+                                width: type_width::flat_until(frame.node, range.end, frame.node.range().end - 1)
+                                    .unwrap_or(0),
+                                after_where: false,
+                            }
+                        }
+                        Kind::Punct(b'=') if frame.body == Body::TypeAlias && parent == NodeKind::Item => {
                             let width = frame.node.children().find_map(|c| match c {
                                 Element::Node(n) if n.kind() == NodeKind::Type && n.range().start >= range.end => {
                                     type_width::flat(n, n.range().start)
@@ -1317,7 +1330,9 @@ impl<'s> Parts<'s> {
                             }
                         }
                         Kind::Punct(b'+') if frame.body == Body::ReturnType => Role::ReturnBound,
-                        Kind::Punct(b'+') if frame.body == Body::TypeAlias => Role::AssociatedBound(frame.node),
+                        Kind::Punct(b'+') if matches!(frame.body, Body::TypeAlias | Body::TraitAlias) => {
+                            Role::AssociatedBound(frame.node)
+                        }
                         Kind::Punct(b'+') if frame.body == Body::Trait => Role::TraitBound,
                         Kind::Punct(b'+') if matches!(parent, NodeKind::Item | NodeKind::Type | NodeKind::Generics) => {
                             Role::Infix
@@ -3860,22 +3875,24 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.write(b"+ ");
             }
             Role::AssociatedBound(item) => {
-                let end = item.range().end;
-                if associated_bounds.0 != end {
-                    // Rustfmt fits the bounds before its semicolon. The flat measure includes two columns for it.
-                    associated_bounds = (
-                        end,
-                        type_width::flat(item, part.range.start)
-                            .is_some_and(|width| lines.column() + usize::from(width) > 102),
-                    );
+                if part.range.start >= associated_bounds.0 {
+                    let (end, width) = type_width::bounds_tail(item, part.range.start);
+                    let split = lines.at_start() || lines.column() + width > 100;
+                    associated_bounds = (end, split);
+                    if split {
+                        lines.depth += 1;
+                        continuations.push((part.range.start..end, false));
+                    }
                 }
                 if associated_bounds.1 {
                     lines.line();
-                    lines.bytes.spaces((lines.depth + 1) * 4);
                 } else {
                     lines.space();
                 }
-                lines.write(b"+ ");
+                lines.write(b"+");
+                if !next.as_ref().is_some_and(|p| matches!(p.role, Role::Comment(_))) {
+                    lines.space();
+                }
             }
             Role::OpenPipe(node) => {
                 if previous.as_ref().is_some_and(|p| matches!(p.role, Role::Word)) {
@@ -4047,6 +4064,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.space();
                 }
                 lines.write(b"+ ");
+            }
+            Role::WhereStart(Some((width, end)))
+                if source[end..].trim_ascii_start().starts_with(b";")
+                    && lines.column()
+                        + usize::from(width)
+                        + usize::from(!previous.as_ref().is_some_and(|p| p.text == b"="))
+                        < 100 =>
+            {
+                empty_impl_where = Some((end, 0));
+                lines.space();
+                lines.write(b"where ");
             }
             Role::WhereStart(Some((width, end)))
                 if headers.last().is_some_and(|&(_, start, _)| start == lines.start) =>
@@ -5482,10 +5510,13 @@ fn write_comment(
         (argument_prefix || final_argument || after_element || previous.is_some_and(|p| p.shares_line(part, source)))
             && !lines.at_start()
             && !next.is_some_and(|p| matches!(p.role, Role::WhereStart(_)));
+    // A comment can start the continuation before the first plus sign.
+    let before_bound = next.is_some_and(|p| matches!(p.role, Role::AssociatedBound(_)));
     let alias_indent = next
         .is_some_and(|p| {
-            matches!(p.role, Role::TypeEquals { .. })
-                && !previous.is_some_and(|prev| matches!(prev.role, Role::WhereEnd))
+            before_bound
+                || matches!(p.role, Role::TypeEquals { .. })
+                    && !previous.is_some_and(|prev| matches!(prev.role, Role::WhereEnd))
         })
         .then_some((lines.depth + 1) * 4);
     if !inline {
@@ -5516,7 +5547,9 @@ fn write_comment(
     } else {
         lines.bytes.len() - lines.start
     };
-    let continuation = if arm_line {
+    let continuation = if before_bound && grouped {
+        alias_indent
+    } else if arm_line {
         Some(column)
     } else if grouped && previous.is_some_and(Part::leads_empty_arm) {
         // Only the first comment line follows the extra indentation of the empty block.
@@ -5779,9 +5812,10 @@ fn write_part(
         | Role::Alternative { .. }
         | Role::ShortIf { .. } => return Err(part.range.clone()),
         Role::WhereStart(_) => {
-            if previous.is_some_and(|p| matches!(p.role, Role::ParametersClose))
-                && lines.bytes[lines.start..].trim_ascii_start() == b")"
-            {
+            if previous.is_some_and(|p| {
+                matches!(p.role, Role::TypeEquals { .. })
+                    || matches!(p.role, Role::ParametersClose) && lines.bytes[lines.start..].trim_ascii_start() == b")"
+            }) {
                 lines.space();
             } else {
                 lines.line();

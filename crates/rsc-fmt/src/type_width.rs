@@ -229,6 +229,20 @@ pub(super) fn single_attribute(node: SyntaxNode<'_>, at: usize) -> bool {
     count == 1
 }
 
+/// Measure from the first plus sign to the end of this list. The initializer has a separate budget.
+pub(super) fn bounds_tail(node: SyntaxNode<'_>, start: usize) -> (usize, usize) {
+    let end = node
+        .children()
+        .find_map(|child| match child {
+            Element::Token(Kind::Punct(b'=' | b';'), r) if r.start > start => Some(r.start),
+            Element::Node(n) if n.kind() == NodeKind::Where && n.range().start > start => Some(n.range().start),
+            _ => None,
+        })
+        .unwrap_or_else(|| node.range().end);
+    let width = flat_until(node, start, end).map_or(101, usize::from);
+    (end, width)
+}
+
 /// Measure one where predicate with its keyword. An optional trailing comma consumes no space.
 pub(super) fn single_where(node: SyntaxNode<'_>) -> Option<u8> {
     let range = node.range();
@@ -428,6 +442,17 @@ pub(super) fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Opti
             width += match kind {
                 Kind::Punct(b'}') if node.kind() == NodeKind::Pattern => 1 + usize::from(previous != b"{"),
                 Kind::Punct(b'|' | b'@') if node.kind() == NodeKind::Pattern => 3,
+                Kind::BlockComment(_) if bytes[start - base] == b'+' => {
+                    // Standalone comments force a break. Ignore newlines between ordinary bounds.
+                    let before = &bytes[..r.start - base];
+                    let after = &bytes[r.end - base..];
+                    if before[before.trim_ascii_end().len()..].contains(&b'\n')
+                        || after[..after.len() - after.trim_ascii_start().len()].contains(&b'\n')
+                    {
+                        return None;
+                    }
+                    chains::token_width(text)? + 1
+                }
                 Kind::Punct(b'?') if node.kind() == NodeKind::Where => 1,
                 Kind::Punct(b'=') if node.kind() == NodeKind::Pattern && previous == b"." => 1,
                 Kind::Punct(b'=' | b'+') => 3,
