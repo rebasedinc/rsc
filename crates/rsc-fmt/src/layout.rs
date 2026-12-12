@@ -733,7 +733,7 @@ impl<'s> Parts<'s> {
                                 && (matches!(
                                     tail.kind(),
                                     NodeKind::Literal | NodeKind::Path | NodeKind::Postfix | NodeKind::Aggregate
-                                ) || is_jump(tail, self.source))
+                                ) || is_jump(tail, self.source) || chains::is_match(tail))
                                 && let Some(width) = chains::arm_tail_width(tail)
                             {
                                 body = Body::ArmTail(width.inline);
@@ -5193,7 +5193,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.arm_comments(part.text, line);
                 part.text = b"}";
                 part.role = Role::Brace(Body::MatchArm);
-                if next_is_item(next.as_ref(), &headers) {
+                if next_is_item(&part, next.as_ref(), &headers, bodies.last().copied()) {
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                 }
             }
@@ -5324,9 +5324,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.write(b"}");
                     part = next.take().expect("closing brace");
                     next = parts.read()?;
-                    if !matches!(bodies.last(), Some(Body::InlineTail { .. } | Body::ClosureTail { .. }))
-                        && next_is_item(next.as_ref(), &headers)
-                    {
+                    if next_is_item(&part, next.as_ref(), &headers, bodies.last().copied()) {
                         lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                     }
                 } else if let Body::LetElse(width) = body
@@ -5388,12 +5386,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
                 }
                 lines.write(b"}");
-                let last_variant =
-                    bodies.last() == Some(&Body::Fields) && next.as_ref().is_some_and(|p| p.text == b"}");
-                if !last_variant
-                    && !matches!(bodies.last(), Some(Body::InlineTail { .. } | Body::ClosureTail { .. }))
-                    && next_is_item(next.as_ref(), &headers)
-                {
+                if next_is_item(&part, next.as_ref(), &headers, bodies.last().copied()) {
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                 }
             }
@@ -5617,12 +5610,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         // A flat arm reserves one column for its comma. A block needs no comma.
                         } else if let Role::ArmArrow(Some(tail)) = part.role
                             && scope.is_none()
-                            && (matches!(tail.kind(), NodeKind::Postfix | NodeKind::Path)
-                                || block_guard && tail.kind() == NodeKind::Literal)
-                            && (split_guard || tail.range().len() > 100usize.saturating_sub(lines.column() + 2) / 3)
-                            && let Some(width) = chains::arm_tail_width(tail)
-                            && (split_guard || lines.column() + 2 + usize::from(width.inline) > 100)
-                            && (lines.depth + 1) * 4 + width.block <= 100
+                            && (chains::is_if(tail) && short_if_width(tail).is_some()
+                                || (matches!(tail.kind(), NodeKind::Postfix | NodeKind::Path)
+                                    || block_guard && tail.kind() == NodeKind::Literal)
+                                    && (split_guard
+                                        || tail.range().len() > 100usize.saturating_sub(lines.column() + 2) / 3)
+                                    && chains::arm_tail_width(tail).is_some_and(|width| {
+                                        (split_guard || lines.column() + 2 + usize::from(width.inline) > 100)
+                                            && (lines.depth + 1) * 4 + width.block <= 100
+                                    }))
                         {
                             if split_guard {
                                 lines.line();
@@ -6028,13 +6024,23 @@ fn needs_body_comma(body: Option<Body>, previous: Option<&Part<'_>>) -> bool {
         && previous.is_some_and(|p| {
             !matches!(p.role, Role::Comment(_) | Role::Attribute { .. })
                 && !matches!(p.text, b"," | b"{")
-                && (body != Some(Body::Match) || p.text != b"}")
+                && (body != Some(Body::Match)
+                    || p.text != b"}"
+                    || matches!(p.role, Role::Brace(Body::Block | Body::Match)))
         })
 }
 
-fn next_is_item(next: Option<&Part<'_>>, headers: &Headers) -> bool {
+fn next_is_item(current: &Part<'_>, next: Option<&Part<'_>>, headers: &Headers, parent: Option<Body>) -> bool {
+    // A folded block and the final field or arm still need their closing punctuation.
+    if matches!(
+        parent,
+        Some(Body::InlineTail { .. } | Body::ClosureTail { .. } | Body::ArmTail(_))
+    ) {
+        return false;
+    }
     next.is_some_and(|p| {
-        !headers.last().is_some_and(|&(brace, _, _)| brace == p.range.start)
+        !(p.text == b"}" && needs_body_comma(parent, Some(current)))
+            && !headers.last().is_some_and(|&(brace, _, _)| brace == p.range.start)
             && !matches!(
                 p.role,
                 Role::Generic

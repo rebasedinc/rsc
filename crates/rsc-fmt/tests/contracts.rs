@@ -4503,3 +4503,15 @@ fn closure_blocks_enclose_long_method_chains() {
 fn closure_bindings_include_compact_fields() {
     check_default_styles!("chain-width/record-closure");
 }
+
+/// A nested match can follow the arrow. The old layout left a condition beside the arrow.
+#[test]
+fn match_arms_distinguish_nested_matches_from_conditions() {
+    check_default_styles!("chain-width/arm-form");
+}
+
+/// A nested match needs a comma before the final arm comment. The old layout omitted it.
+#[test]
+fn final_match_arm_attaches_the_comma_before_a_comment() {
+    check_default_styles!("chain-width/arm-control");
+}

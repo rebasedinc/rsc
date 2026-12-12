@@ -1215,8 +1215,8 @@ pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
     let block = body.kind() == NodeKind::Block && body.range().len() > 2 && block_tail(body).is_none();
     let subject = match_subject(body);
     let match_width = subject
-        .and_then(operand_width)
-        .map_or(0, |head| line_width(width + b"match  {".len() + head));
+        .and_then(match_header_width)
+        .map_or(0, |head| line_width(width + head));
     Some(ClosureHead {
         width: line_width(width),
         block,
@@ -1229,7 +1229,11 @@ pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
 
 /// A comment inside a match keeps the source block around it.
 pub(super) fn match_width(body: SyntaxNode<'_>) -> Option<usize> {
-    Some(b"match  {".len() + operand_width(match_subject(body)?)?)
+    match_header_width(match_subject(body)?)
+}
+
+fn match_header_width(subject: SyntaxNode<'_>) -> Option<usize> {
+    Some(b"match  {".len() + operand_width(subject)?)
 }
 
 fn match_subject(body: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
@@ -1587,8 +1591,20 @@ pub(super) struct ArmWidth {
     pub(super) block: usize,
 }
 
-/// A match arm can trade its braces for a comma only when its entire tail fits one line.
+/// A nested match shares only its header with the pattern. Other tails must fit in full.
 pub(super) fn arm_tail_width(tail: SyntaxNode<'_>) -> Option<ArmWidth> {
+    if is_match(tail) {
+        // A call in the subject can break independently when the match moves beside the pattern.
+        let subject = match_subject(tail)?;
+        if subject.text().contains(&b'(') {
+            return None;
+        }
+        let block = match_header_width(subject)?;
+        return Some(ArmWidth {
+            inline: line_width(block),
+            block,
+        });
+    }
     let (call, tries) = before_tries(tail)?;
     if multiline_tuple(tail)
         || !flat_call(call)
