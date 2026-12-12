@@ -458,6 +458,11 @@ impl<'s> Shape<'s> {
             };
             predicate_width(tail).or_else(|| flat_closure_body(tail))
         });
+        let conditional = closure_body.filter(|&body| is_if(body)).and_then(|body| {
+            let tail = crate::layout::short_if_width(body)?;
+            let (prefix, receiver) = flat_width(node, dot, body.range().start, last_dot)?;
+            Some((prefix + usize::from(tail) + 1 + tries, receiver))
+        });
         let match_head = closure_body.and_then(match_width);
         let macro_tail = closure_body
             .filter(|_| links > 1)
@@ -467,6 +472,13 @@ impl<'s> Shape<'s> {
             closure_body.filter(|&body| flat_tail.is_some() || match_head.is_some() || multiline_closure_body(body));
         let mut measured = if multiline_tuple(head) {
             Some((101, 101))
+        } else if conditional.is_some() {
+            conditional
+        } else if links > 1
+            && let Some(array) = argument.map(chain_operand).filter(|n| multiline_array(*n))
+        {
+            // Only the opening bracket of a vertical array shares the last method's line.
+            flat_width(node, dot, array.range().start + 1, last_dot)
         } else if links == 1
             && let Some(arg) = argument
             && let Some(block) = single_block
@@ -618,7 +630,9 @@ impl<'s> Shape<'s> {
         } else {
             0
         };
-        let assignment_width = if links == 1
+        let assignment_width = if let Some((full, _)) = conditional {
+            Some(full + tries)
+        } else if links == 1
             && let Some(list) = closure_list.as_ref().filter(|l| l.first.is_some())
         {
             // A separate method line saves space only when its vertical list can flatten the closure body.
@@ -3153,8 +3167,10 @@ fn measure_flat(
             && (last_dot.is_some() || previous == b"const")
             && matches!(previous, b"async" | b"move" | b"unsafe" | b"const" | b"try")
             && let Some(block) = owner.filter(|n| n.kind() == NodeKind::Block)
-            && block_tail(block)
-                .is_some_and(|tail| matches!(tail.kind(), NodeKind::Literal | NodeKind::Path | NodeKind::Postfix))
+            && block_tail(block).is_some_and(|tail| {
+                matches!(tail.kind(), NodeKind::Literal | NodeKind::Path | NodeKind::Postfix)
+                    || crate::macro_args::Shape::call(tail).is_some_and(|(_, shape)| !shape.wraps_arguments)
+            })
         {
             inline_blocks += 1;
             width += 3;

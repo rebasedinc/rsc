@@ -4356,3 +4356,21 @@ fn macro_rules_indent_item_expansions() {
 fn extend_a_split_supertrait_after_the_closing_bracket() {
     check_default_styles!("chain-width/superb");
 }
+
+/// A multiline array shares only its opening bracket with a method. Counting all elements split the receiver.
+#[test]
+fn method_array_wraps_below_the_receiver() {
+    check_default_styles!("chain-width/array-tail");
+}
+
+/// A compact conditional needs its full width. Ignoring its branches broke the closure before moving the binding.
+#[test]
+fn conditional_closure_fits_after_moving_the_binding() {
+    check_default_styles!("chain-width/if-tail");
+}
+
+/// An async block can contain a short macro. The formatter split the chain after this receiver.
+#[test]
+fn async_macro_receiver_stays_inline() {
+    check_default_styles!("chain-width/async-receiver");
+}
