@@ -1485,3 +1485,20 @@ fn binding_names_keep_their_statement_boundary() {
     }
     formatter_check::input(source);
 }
+
+/// A comparison can fit on a separate method line. The guard arrow can take enough space to keep the block.
+#[test]
+fn closure_comparisons_share_the_final_method_line() {
+    let expected = include_bytes!("fixtures/closure-chains/last-default.rs");
+    for source in [
+        include_bytes!("fixtures/closure-chains/last-braced.rs").as_slice(),
+        include_bytes!("fixtures/closure-chains/last-bare.rs").as_slice(),
+    ] {
+        for edition in EDITIONS {
+            for style in STYLES {
+                check(source, expected, edition, style);
+            }
+        }
+        formatter_check::input(source);
+    }
+}

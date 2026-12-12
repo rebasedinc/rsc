@@ -156,12 +156,20 @@ The [record examples](../../crates/rsc-fmt/tests/fixtures/chain-width/record-arg
 The opening brace ends the first line. Each enclosing call still needs its closing parenthesis.
 The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/record-arguments-default.rs) shows when to move the initializer, the method or the argument.
 
+A long assignment can move below `=` when the path and its opening delimiter cannot fit.
+The [assignment examples](../../crates/rsc-fmt/tests/fixtures/assignment-calls/heads-default.rs) cover calls, records and arrays with one record.
+A binding can break after `mut` or `ref`. An indivisible name can exceed the line limit.
+The formatter preserves a [typed declaration](../../crates/rsc-fmt/tests/fixtures/assignment-calls/bindings-default.rs) when its annotation cannot fit.
+
 For a final closure, `ClosureList::first` gives the printed width through the opening brace when the block must stay.
 `ClosureList::required` includes the space that the parameter list needs during layout.
 The enclosing chain uses the printed width. The argument list checks the required width at its opening column.
 A [closure with a single tail](../../crates/rsc-fmt/tests/fixtures/typed-closure/tails.rs) can lose its braces around a tuple, comparison or match.
 A match shares only its header with the parameter list. A comment in the match can keep the enclosing block.
 An explicit return type or a statement semicolon keeps the braces.
+A comparison can fit beside the final method after the chain splits.
+A [match guard](../../crates/rsc-fmt/tests/fixtures/closure-chains/last-default.rs) also needs room for the arm arrow and the opening brace.
+Both source forms must give the same output.
 Test a closure with a single call in both forms. Both `|x| f(x)` and `|x| { f(x) }` must reach the same result in one pass.
 
 ## Qualification

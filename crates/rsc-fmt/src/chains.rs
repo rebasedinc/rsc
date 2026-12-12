@@ -27,6 +27,7 @@ pub(super) struct Shape<'s> {
 
 enum ClosureWidth {
     Value(u8),
+    Comparison { full: u8, method: u8 },
     MatchHeader(u8),
 }
 
@@ -419,11 +420,11 @@ impl<'s> Shape<'s> {
             })
             .map_or(span.end, |(_, open)| open);
         let end = generic_break.map_or(end, |open| open.min(end));
-        let closure_body = if links == 1 || end == span.end {
-            argument.and_then(multiline_closure_body)
-        } else {
-            None
-        };
+        let closure_body = argument
+            .filter(|&arg| (links == 1 || end == span.end) && is_closure(arg))
+            .and_then(closure_tail);
+        let comparison = closure_body.filter(|_| links > 1).and_then(comparison_width);
+        let closure_body = closure_body.filter(|&body| comparison.is_some() || multiline_closure_body(body));
         let mut measured = if multiline_tuple(head) {
             Some((101, 101))
         } else if links > 1
@@ -466,12 +467,26 @@ impl<'s> Shape<'s> {
         });
         let flat_closure = if links > 1 && width <= 60 && end == span.end {
             argument.filter(|&arg| is_closure(arg)).and_then(|arg| {
+                let comparison_line = |body: SyntaxNode<'_>, tail: usize| {
+                    let (_, before_method) = flat_width(node, last_dot?, body.range().start, last_dot)?;
+                    let full = width + tail + tries;
+                    Some(ClosureWidth::Comparison {
+                        full: line_width(full),
+                        method: line_width(full.saturating_sub(before_method)),
+                    })
+                };
+                if let Some(tail) = comparison {
+                    return comparison_line(closure_body?, tail);
+                }
                 for child in arg.children() {
                     match child {
                         Element::Node(n) if n.kind() == NodeKind::Type => break,
                         Element::Node(n) if n.kind() == NodeKind::Block => {
                             // Replace the opening brace with the tail. Only a flat value needs a closing parenthesis here.
                             if let Some(tail) = single_tail_width(n, true) {
+                                if block_tail(n).is_some_and(is_comparison) {
+                                    return comparison_line(n, usize::from(tail));
+                                }
                                 return Some(ClosureWidth::Value(line_width(width + usize::from(tail) + tries)));
                             }
                             return closure_match_width(arg, n)
@@ -621,7 +636,9 @@ impl<'s> Shape<'s> {
         width + column > 100
             || self.links > 1 && width > 60
             || match self.flat_closure {
-                Some(ClosureWidth::Value(full)) => full > 60 && column + usize::from(full) <= 100,
+                Some(ClosureWidth::Value(full) | ClosureWidth::Comparison { full, .. }) => {
+                    full > 60 && column + usize::from(full) <= 100
+                }
                 // An outer call can still put the arguments on separate lines during a provisional measurement.
                 Some(ClosureWidth::MatchHeader(full)) => column != 0 && full > 60 && column + usize::from(full) <= 100,
                 None => false,
@@ -631,7 +648,7 @@ impl<'s> Shape<'s> {
     /// A condition must budget the full closure even when its block stays on a separate line.
     pub(super) fn closure_width(&self) -> Option<usize> {
         match self.flat_closure {
-            Some(ClosureWidth::Value(width)) => Some(usize::from(width)),
+            Some(ClosureWidth::Value(width) | ClosureWidth::Comparison { full: width, .. }) => Some(usize::from(width)),
             _ => None,
         }
     }
@@ -651,6 +668,13 @@ impl<'s> Shape<'s> {
             .is_some_and(|method| method.shares_line(column + suffix, indent + suffix))
         {
             return false;
+        }
+        // A split can remove the closure block if the comparison fits beside the final method.
+        if let Some(ClosureWidth::Comparison { full, method }) = self.flat_closure
+            && full > 60
+            && indent + usize::from(method) + suffix <= 100
+        {
+            return true;
         }
         if self.wraps(column + suffix) {
             return true;
@@ -845,18 +869,33 @@ pub(super) fn is_closure(value: SyntaxNode<'_>) -> bool {
             .any(|c| matches!(c, Element::Token(Kind::Punct(b'|'), _)))
 }
 
-/// A closure with a multiline call body needs braces around that call.
-pub(super) fn multiline_closure_body(value: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
-    if !is_closure(value) {
-        return None;
+fn is_comparison(body: SyntaxNode<'_>) -> bool {
+    matches!(
+        crate::binary::operator(body),
+        Some(b"==" | b"!=" | b"<" | b"<=" | b">" | b">=")
+    )
+}
+
+pub(super) fn comparison_width(body: SyntaxNode<'_>) -> Option<usize> {
+    if is_comparison(body) && !body.descendants().any(is_closure) && crate::binary::flat_value(body) {
+        return operand_width(body).filter(|&width| width <= 100);
     }
+    None
+}
+
+pub(super) fn closure_tail(value: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     let Element::Node(body) = value.children().last()? else {
         return None;
     };
+    Some(body)
+}
+
+/// A closure with a multiline call body needs braces around that call.
+pub(super) fn multiline_closure_body(body: SyntaxNode<'_>) -> bool {
     if body.range().len() <= 20 {
-        return None;
+        return false;
     }
-    let wraps = match body.kind() {
+    match body.kind() {
         NodeKind::Postfix => {
             matches!(body.children().next(), Some(Element::Node(callee))
             if matches!(callee.kind(), NodeKind::Path | NodeKind::Postfix))
@@ -864,8 +903,7 @@ pub(super) fn multiline_closure_body(value: SyntaxNode<'_>) -> Option<SyntaxNode
         }
         NodeKind::Expression => crate::macro_args::Shape::call(body).is_some_and(|(_, s)| s.wraps_arguments),
         _ => false,
-    };
-    wraps.then_some(body)
+    }
 }
 
 pub(super) fn short_argument(value: SyntaxNode<'_>) -> bool {
@@ -1417,11 +1455,8 @@ fn closure_call_width(body: SyntaxNode<'_>) -> Option<usize> {
     operand_width(body).filter(|&width| width <= 60)
 }
 
-pub(super) fn overflowing_body(closure: SyntaxNode<'_>, used: usize) -> Option<SyntaxNode<'_>> {
-    let Element::Node(body) = closure.children().last()? else {
-        return None;
-    };
-    (used + closure_call_width(body)? > 60).then_some(body)
+pub(super) fn closure_call_overflows(body: SyntaxNode<'_>, used: usize) -> bool {
+    closure_call_width(body).is_some_and(|width| used + width > 60)
 }
 
 /// A single identifier fits between the pipes without a separator.
@@ -1576,6 +1611,12 @@ pub(super) fn long_argument_list(node: SyntaxNode<'_>) -> bool {
         }
     }
     count > 1 && width + 2 * (count - 1) > 60
+}
+
+/// A guard counts the tail expression before it decides whether a closure needs its braces.
+pub(super) fn guard_width(condition: SyntaxNode<'_>) -> Option<usize> {
+    let span = condition.range();
+    measure_flat(condition, span.start, span.end, None, true).map(|(width, _)| width)
 }
 
 pub(super) fn operand_width(node: SyntaxNode<'_>) -> Option<usize> {

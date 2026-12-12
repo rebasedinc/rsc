@@ -2942,6 +2942,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             } else {
                 suffix + usize::from(argument_comma)
             };
+            let reserve = if guard_end == Some(chain.span.end) { 5 } else { reserve };
             let split_links = chain.split_at(column, (lines.depth + 1) * 4, reserve);
             if split_links || assignment || chain.follow_receiver {
                 let indent = if !split_links {
@@ -3050,22 +3051,30 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
                 lines.space();
                 if scope.is_none()
-                    && let Some(body) = chains::multiline_closure_body(node).or_else(|| {
-                        let list = lists.last()?;
-                        let suffix = source[node.range().end..].trim_ascii_start();
-                        if let ListLayout::Horizontal { start, .. } = list.layout
-                            && start >= lines.start
-                            && matches!(list.kind, ListKind::Arguments { .. })
-                            && suffix
-                                .strip_prefix(b",")
-                                .unwrap_or(suffix)
-                                .trim_ascii_start()
-                                .starts_with(b")")
-                        {
-                            return chains::overflowing_body(node, lines.bytes.len() - start);
-                        }
-                        None
-                    })
+                    && let Some(body) = chains::closure_tail(node)
+                    && (chains::multiline_closure_body(body)
+                        || lists.last().is_some_and(|list| {
+                            let suffix = source[node.range().end..].trim_ascii_start();
+                            if matches!(list.kind, ListKind::ClosureArgument(_))
+                                && let Some(width) = chains::comparison_width(body)
+                                && lines.column() + width + usize::from(closing_punctuation(suffix, true, &lists).0)
+                                    > 100
+                            {
+                                return true;
+                            }
+                            if let ListLayout::Horizontal { start, .. } = list.layout
+                                && start >= lines.start
+                                && matches!(list.kind, ListKind::Arguments { .. })
+                                && suffix
+                                    .strip_prefix(b",")
+                                    .unwrap_or(suffix)
+                                    .trim_ascii_start()
+                                    .starts_with(b")")
+                            {
+                                return chains::closure_call_overflows(body, lines.bytes.len() - start);
+                            }
+                            false
+                        }))
                     && next.as_ref().is_some_and(|p| p.range.start == body.range().start)
                 {
                     lines.write(b"{");
@@ -3255,7 +3264,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             }
             Role::Guard(condition) => {
                 if lines.bytes[lines.start..].trim_ascii_start().len() > 4
-                    && chains::operand_width(condition).is_some_and(|width| lines.column() + 4 + width + 5 > 100)
+                    && chains::guard_width(condition).is_some_and(|width| lines.column() + 4 + width + 5 > 100)
                 {
                     lines.line();
                     lines.depth += 1;
@@ -4850,6 +4859,7 @@ fn closing_punctuation(mut suffix: &[u8], closure: bool, lists: &[List]) -> (u8,
         match punct {
             b',' if rest.trim_ascii_start().starts_with(b")") => {}
             b',' | b';' => return (width + 1, false),
+            b'=' if closure && rest.starts_with(b">") => return (width + 5, false),
             b')' | b']' => {
                 // A vertical list ends this line with the argument comma.
                 if let Some(parent) = parents.next()
