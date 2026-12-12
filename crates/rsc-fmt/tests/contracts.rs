@@ -4079,3 +4079,39 @@ const X: usize = {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A skipped method keeps its body. Copying the header with it left the documentation and skip explanation misaligned.
+#[test]
+fn a_skip_preserves_the_body_after_the_header() {
+    let source = br##"impl Example{
+  /// Start here.
+      /// More.
+
+       #[rustfmt::skip] // Keep this layout.
+   fn run(   ) {
+       let a=  7;
+ }
+   // Two
+        #[rustfmt::skip]
+ fn next( ) { }
+fn after( ) { }
+}
+"##;
+    let expected = br##"impl Example {
+    /// Start here.
+    /// More.
+
+    #[rustfmt::skip] // Keep this layout.
+    fn run(   ) {
+       let a=  7;
+ }
+    // Two
+        #[rustfmt::skip]
+    fn next( ) { }
+    fn after() {}
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

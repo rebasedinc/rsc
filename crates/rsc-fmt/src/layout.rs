@@ -144,6 +144,7 @@ enum Role<'s> {
     Macro(SyntaxNode<'s>, bool, macro_args::Layout),
     MacroRules(SyntaxNode<'s>),
     ProtectedItem,
+    SkippedItem(SyntaxNode<'s>),
     OriginalExpression,
     Import(SyntaxNode<'s>),
     Comment(Kind),
@@ -1606,7 +1607,7 @@ fn item_layout<'s>(
         match child {
             Element::Node(n) if n.kind() == NodeKind::Attribute => {
                 match skip(n, source) {
-                    Skip::Item => return (Body::Block, Some(Role::ProtectedItem)),
+                    Skip::Item => return (Body::Block, Some(Role::SkippedItem(node))),
                     Skip::Scoped => import = false,
                     Skip::None => {}
                 }
@@ -1756,6 +1757,44 @@ impl<'s> Lines<'s> {
         } else {
             self.bytes.len() - self.start
         }
+    }
+
+    /// Align the declaration and comment lines. Preserve the indentation of intervening attributes.
+    /// Only whitespace between direct children can start a new header line.
+    fn skipped_item(&mut self, node: SyntaxNode<'_>, previous: Option<&Part<'_>>, source: &[u8]) {
+        let mut content = node.range().start;
+        let mut start = content;
+        let mut align = true;
+        if let Some(prev) = previous.filter(|p| matches!(p.role, Role::Comment(_)))
+            && let Some(nl) = source[prev.range.end..content].iter().rposition(|&b| b == b'\n')
+        {
+            start = prev.range.end + nl + 1;
+            align = false;
+        }
+        for child in node.children() {
+            match child {
+                Element::Token(Kind::Whitespace, span) => {
+                    if let Some(nl) = source[span.clone()].iter().rposition(|&b| b == b'\n') {
+                        if align {
+                            self.write(source[content..span.start].trim_ascii_end());
+                        } else {
+                            self.raw(&source[start..span.start]);
+                        }
+                        for _ in source[span.clone()].iter().filter(|&&b| b == b'\n') {
+                            self.bytes.push(b'\n');
+                        }
+                        self.start = self.bytes.len();
+                        start = span.start + nl + 1;
+                        content = span.end;
+                        align = false;
+                    }
+                }
+                Element::Node(n) if n.kind() == NodeKind::Attribute => align |= n.text().starts_with(b"/"),
+                Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _) => align = true,
+                _ => break,
+            }
+        }
+        self.write(&source[content..node.range().end]);
     }
 
     fn rule_call(&mut self, call: &macro_args::RuleCall<'_>) {
@@ -5568,6 +5607,10 @@ fn write_part(
         }
         Role::ProtectedItem => {
             lines.write(part.text);
+            lines.end_line(part.has_trailing_comment(next, source));
+        }
+        Role::SkippedItem(node) => {
+            lines.skipped_item(node, previous, source);
             lines.end_line(part.has_trailing_comment(next, source));
         }
         Role::OriginalExpression => {
