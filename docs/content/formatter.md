@@ -106,7 +106,7 @@ When a method call cannot fit a literal, the formatter can retain the enclosing 
 | Identify lists that already require separate lines | [`layout::list_open`](../../crates/rsc-fmt/src/layout.rs) |
 | Fit an argument at the actual column with closing punctuation | [`ListStart::fit_call`](../../crates/rsc-fmt/src/layout.rs) |
 | Wrap a list after its final width becomes known | [`List::close`](../../crates/rsc-fmt/src/layout.rs) |
-| Distinguish a macro's indentation from whitespace in a literal | [`macro_args::braced_rows`](../../crates/rsc-fmt/src/macro_args.rs) |
+| Distinguish a macro's indentation from whitespace in a literal | [`macro_args::rows`](../../crates/rsc-fmt/src/macro_args.rs) |
 | Compare absolute and relative imports under each style | [`imports::Path::order`](../../crates/rsc-fmt/src/imports.rs) |
 | Measure a predicate and group its trailing lifetime bounds | [`type_width::where_bounds`](../../crates/rsc-fmt/src/type_width.rs) |
 
@@ -267,7 +267,8 @@ Changing `a+-b` to `a + -b` can change the punctuation spacing visible to a proc
 The native formatter preserves both token sequences while formatting the caller.
 For supported comma-separated macro arguments, the formatter can break the line inside the macro call.
 It keeps the original delimiters, literal spellings, and trailing comma. [Nested macro examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap)
-In a `macro_rules!` definition, the formatter can wrap a sequence of calls joined by `&&` or `||`.
+The formatter can put each `const`, `static` or `type` declaration on its own line. It keeps the spacing within each item.
+In a `macro_rules!` definition, the formatter can wrap calls and sequences of calls joined by `&&` or `||`.
 It preserves the matcher and leaves unsupported expansions, including repetitions, in their original form.
 
 Both default rustfmt styles change `#[error("missing",)]` to `#[error("missing")]`.
@@ -307,6 +308,11 @@ The pinned compiler verifies these examples. A related upstream issue covers tra
 In upstream issue 2973, pinned rustfmt changes the indentation inside a multiline string literal in a macro argument.
 Under both styles, `stringify!` returns 30 bytes for the source and 37 bytes for the pinned output.
 Both styles use the target that preserves the original literal. Every other output byte matches the pinned fixture. [Upstream fixture](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-2973.rs) · [Accepted target](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2973.rs)
+
+Two more pinned fixtures show why token preservation matters.
+In [issue 1468](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-1468.rs), rustfmt adds commas to tuples inside a macro.
+In [Markdown comments](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/markdown-comment.rs), it removes spaces from documentation tokens.
+The native formatter keeps the original tokens. Both fixtures still count as byte differences.
 
 ## Other differences in comment handling
 

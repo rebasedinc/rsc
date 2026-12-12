@@ -2019,7 +2019,7 @@ impl<'s> Lines<'s> {
         Some(())
     }
 
-    /// Only rewrite a complete list of braced call expansions. A matcher always keeps its source tokens.
+    /// Only rewrite a complete list of braced expansions. A matcher always keeps its source tokens.
     fn rules(&mut self, item: SyntaxNode<'_>, start: usize, source: &[u8]) -> Option<()> {
         let group = item.children().find_map(|child| match child {
             Element::Node(n) if n.kind() == NodeKind::TokenTree && n.text().starts_with(b"{") => Some(n),
@@ -2096,6 +2096,19 @@ impl<'s> Lines<'s> {
             {
                 self.line();
                 self.write(&source[r]);
+            }
+            if matches!(parts.peek(), Some(Element::Token(Kind::Keyword, r))
+                if matches!(&source[r.clone()], b"type" | b"const" | b"static"))
+            {
+                macro_args::items(body, |item| {
+                    self.line();
+                    self.write(item);
+                })?;
+                self.line();
+                self.depth -= 1;
+                self.write(b"};");
+                self.depth -= 1;
+                continue;
             }
             let left = macro_args::RuleCall::read(&mut parts, source)?;
             self.line();
@@ -4065,7 +4078,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
             }
             Role::TraitBound => {
-                if supertraits.is_some_and(|(_, split)| split) {
+                if supertraits.is_some_and(|(_, split)| split) && !lines.extendable() {
                     lines.line();
                 } else {
                     lines.space();
@@ -6405,6 +6418,22 @@ fn write_macro_group(
         return Ok(false);
     }
     let Some(shape) = shape else {
+        if text.starts_with(b"(")
+            && text[..text.len() - 1].trim_ascii_end().ends_with(b";")
+            && macro_args::items(node, |_| {}).is_some()
+        {
+            lines.write(b"(");
+            lines.line();
+            lines.depth += 1;
+            macro_args::items(node, |item| {
+                lines.write(item);
+                lines.line();
+            })
+            .ok_or_else(|| node.range())?;
+            lines.depth -= 1;
+            lines.write(b")");
+            return Ok(false);
+        }
         if matches!(layout, macro_args::Layout::Separate)
             && lists.last().map_or_else(
                 || suffix.trim_ascii_start().starts_with(b";"),
@@ -6521,6 +6550,11 @@ fn write_arguments(
         lines.write(arg.text);
         if arg.comma {
             lines.write(b",");
+        }
+        if let Some(note) = arg.trailing {
+            lines.space();
+            lines.write(note.trim_ascii_end());
+            lines.line();
         }
         index += 1;
     })

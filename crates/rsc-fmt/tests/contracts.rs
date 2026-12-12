@@ -4326,3 +4326,33 @@ fn macros_in_rules_use_the_argument_limit() {
 fn first_macro_comment_has_a_separate_line() {
     check_default_styles!("chain-width/leadnote");
 }
+
+/// Each constant or static item uses a separate line. Copying the group hid item boundaries.
+#[test]
+fn macro_constant_items_share_their_group() {
+    check_default_styles!("chain-width/itemmacro");
+}
+
+/// The separator must precede a line comment. The formatter kept the comma beside the next value.
+#[test]
+fn macro_comment_follows_argument_comma() {
+    check_default_styles!("chain-width/notecomma");
+}
+
+/// An interpolation can supply parts of a declaration. The formatter split quoted tokens as if they formed an item.
+#[test]
+fn interpolated_macro_items_stay_opaque() {
+    check_default_styles!("chain-width/interpolated");
+}
+
+/// Each declaration must align inside the expansion. The formatter copied the entire rule without indentation.
+#[test]
+fn macro_rules_indent_item_expansions() {
+    check_default_styles!("chain-width/ruleitems");
+}
+
+/// A closing bracket can share a line with the next bound. The formatter always broke before the plus sign.
+#[test]
+fn extend_a_split_supertrait_after_the_closing_bracket() {
+    check_default_styles!("chain-width/superb");
+}

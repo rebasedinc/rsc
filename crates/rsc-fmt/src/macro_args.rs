@@ -114,6 +114,35 @@ pub(super) fn call_group(owner: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     })
 }
 
+/// Split declarations at outer semicolons. A macro can observe spacing inside each item.
+pub(super) fn items<'s>(node: SyntaxNode<'s>, mut emit: impl FnMut(&'s [u8])) -> Option<()> {
+    let text = node.text();
+    let offset = node.range().start;
+    let mut start = 1;
+    for child in node.children() {
+        let range = match child {
+            Element::Token(Kind::Punct(b'#' | b'$'), _) => return None,
+            Element::Token(Kind::Punct(b';'), r) => r,
+            _ => continue,
+        };
+        let end = range.end - offset;
+        let part = &text[start..end];
+        let item = part.trim_ascii_start();
+        if start > 1 && item.len() == part.len()
+            || !matches!(
+                item.split(u8::is_ascii_whitespace).next()?,
+                b"const" | b"static" | b"type"
+            )
+            || item.contains(&b'\n')
+        {
+            return None;
+        }
+        emit(item);
+        start = end;
+    }
+    (start > 1 && matches!(text[start..].trim_ascii(), b")" | b"}")).then_some(())
+}
+
 /// A pattern guard or a fat arrow prevents rustfmt from treating this input as a list of expressions.
 pub(super) fn guarded_input(group: SyntaxNode<'_>) -> bool {
     let text = group.text();
@@ -152,7 +181,7 @@ impl Shape {
         let mut multiline = false;
         arguments(node, |arg| {
             width += usize::from(arg.separated) + arg.text.len() + usize::from(arg.comma);
-            multiline |= arg.multiline || arg.leading.is_some();
+            multiline |= arg.multiline || arg.leading.is_some() || arg.trailing.is_some();
             separated |= arg.separated;
             trailing_comma = arg.comma;
             short_values &= arg.simple && arg.text.len() <= 10;
@@ -171,6 +200,7 @@ impl Shape {
 pub(super) struct Argument<'s> {
     pub(super) text: &'s [u8],
     pub(super) leading: Option<&'s [u8]>,
+    pub(super) trailing: Option<&'s [u8]>,
     pub(super) comma: bool,
     pub(super) separated: bool,
     simple: bool,
@@ -191,6 +221,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
     let mut first = None;
     let mut previous_comma = None;
     let mut leading = None;
+    let mut trailing = None;
     let mut end = 0;
     let mut need_operand = true;
     let mut simple = true;
@@ -201,6 +232,17 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                 if leading.is_none() && first.is_none() && previous_comma.is_none() =>
             {
                 leading = Some(&text[r.start - start..r.end - start]);
+            }
+            Element::Token(Kind::LineComment(Doc::None), r)
+                if !need_operand
+                    && trailing.is_none()
+                    && text[r.end - start..]
+                        .trim_ascii_start()
+                        .strip_prefix(b",")
+                        .and_then(|s| s.first())
+                        .is_some_and(u8::is_ascii_whitespace) =>
+            {
+                trailing = Some(&text[r.start - start..r.end - start]);
             }
             Element::Token(Kind::Punct(p), range) if p == close || p == b',' => {
                 if let Some(begin) = first.take() {
@@ -216,6 +258,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                     emit(Argument {
                         text: value,
                         leading: leading.take(),
+                        trailing: trailing.take(),
                         comma: p == b',',
                         separated: previous_comma.is_some_and(|end| end < begin),
                         simple,
