@@ -420,7 +420,7 @@ fn nested_methods_fit_the_first_line_of_a_packed_list() {
 }
 
 /// A binding can change where a chain splits before a packed list.
-/// Measuring the entire list moves the initializer even when its line breaks stay the same.
+/// Checking only the first break misses lines that the initializer saves inside a nested call.
 #[test]
 fn assignment_fits_nested_method_headers() {
     let source = include_bytes!("fixtures/chain-width/assigned-lists.rs");
@@ -549,13 +549,16 @@ view.child(item.text().child("Use the local system notification settings to conf
     }
 }
 
-/// Removing an arm block must leave room for the method, try operator and new comma.
-/// Omitting the try from the width calculation makes the second pass break the argument list.
+/// A method fits beside its pattern only when the line has room for the try operators and comma.
+/// Different limits for adding and removing braces make the second pass break the argument list.
 #[test]
 fn match_arm_reserves_the_method_suffix() {
     let source = b"fn edit(){if ready{let edit=match kind{
 DependencyType::Production=>{toml.add_dependency(&requirement,source.as_ref(),raw)?}
 DependencyType::Dev=>{toml.add_dev_dependency(&requirement,source.as_ref(),raw)?}
+DependencyType::Workspace=>toml.add_dependency(&requirement,source.as_ref(),raw)?,
+DependencyType::Transitive=>toml.add_dependency(&requirement,source.as_ref(),raw)?,
+DependencyType::Development=>toml.add_dev_dependency(&requirement,source.as_ref(),raw)??
 };}}
 ";
     let expected = b"fn edit() {
@@ -565,10 +568,50 @@ DependencyType::Dev=>{toml.add_dev_dependency(&requirement,source.as_ref(),raw)?
                 toml.add_dependency(&requirement, source.as_ref(), raw)?
             }
             DependencyType::Dev => toml.add_dev_dependency(&requirement, source.as_ref(), raw)?,
+            DependencyType::Workspace => toml.add_dependency(&requirement, source.as_ref(), raw)?,
+            DependencyType::Transitive => {
+                toml.add_dependency(&requirement, source.as_ref(), raw)?
+            }
+            DependencyType::Development => {
+                toml.add_dev_dependency(&requirement, source.as_ref(), raw)??
+            }
         };
     }
 }
 ";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// An arm block drops the comma after a call. An array can supply its own break.
+/// Counting the old comma splits a 100-column line. Ignoring the array break adds an unnecessary block.
+#[test]
+fn match_arm_uses_the_width_inside_the_block() {
+    let source = include_bytes!("fixtures/chain-width/arm-margin.rs");
+    let expected = include_bytes!("fixtures/chain-width/arm-margin-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A short receiver can keep its method at the start of a line.
+/// Ignoring its column breaks the argument after `return` or a match arrow.
+#[test]
+fn short_receiver_uses_its_printed_column() {
+    let source = include_bytes!("fixtures/chain-width/receiver-positions.rs");
+    let expected = include_bytes!("fixtures/chain-width/receiver-positions-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// Comments before an arm comma must keep their position on the second pass.
+/// Checking only the source braces leaves a comma after a new block that the next pass removes.
+#[test]
+fn match_arm_comments_follow_the_printed_block() {
+    let source = include_bytes!("fixtures/chain-width/arm-comments.rs");
+    let expected = include_bytes!("fixtures/chain-width/arm-comments-default.rs");
     for style in STYLES {
         check(source, expected, Edition::E2021, style);
     }

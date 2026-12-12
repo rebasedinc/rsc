@@ -75,7 +75,7 @@ enum Role<'s> {
         end: usize,
     },
     Guard(SyntaxNode<'s>),
-    ArmArrow,
+    ArmArrow(Option<SyntaxNode<'s>>),
     ShortIf {
         width: u8,
         end: usize,
@@ -146,6 +146,10 @@ impl Part<'_> {
 
     fn has_trailing_comment(&self, next: Option<&Self>, source: &[u8]) -> bool {
         next.is_some_and(|p| matches!(p.role, Role::Comment(_)) && self.shares_line(p, source))
+    }
+
+    fn closes_arm(&self) -> bool {
+        self.text == b"}" && matches!(self.role, Role::Brace(Body::MatchArm))
     }
 
     fn keeps_blank_before(&self, next: &Self, style: crate::StyleEdition) -> bool {
@@ -273,7 +277,12 @@ struct Parts<'s> {
 }
 
 impl<'s> Parts<'s> {
-    fn group_comments(&mut self, part: &mut Part<'s>, next: &mut Option<Part<'s>>) -> LayoutResult<()> {
+    fn group_comments(
+        &mut self,
+        part: &mut Part<'s>,
+        next: &mut Option<Part<'s>>,
+        after_arm: bool,
+    ) -> LayoutResult<()> {
         if matches!(part.role, Role::Comment(Kind::LineComment(Doc::None))) {
             while let Some(comment) = next
                 .as_ref()
@@ -284,6 +293,14 @@ impl<'s> Parts<'s> {
                     break;
                 }
                 part.range.end = comment.range.end;
+                *next = self.read()?;
+            }
+        } else if after_arm && matches!(part.role, Role::Comment(Kind::BlockComment(Doc::None))) {
+            while let Some(comment) = next.as_ref().filter(|p| {
+                matches!(p.role, Role::Comment(Kind::BlockComment(Doc::None))) && part.shares_line(p, self.source)
+            }) {
+                part.range.end = comment.range.end;
+                part.text = &self.source[part.range.clone()];
                 *next = self.read()?;
             }
         }
@@ -410,7 +427,7 @@ impl<'s> Parts<'s> {
                                 )
                                 && let Some(width) = chains::arm_tail_width(tail)
                             {
-                                body = Body::ArmTail(width);
+                                body = Body::ArmTail(width.inline);
                             }
                             None
                         }
@@ -829,7 +846,9 @@ impl<'s> Parts<'s> {
                                 .following_node(&mut self.next_child)
                                 .map_or(Role::Punct(b'='), |n| Role::ValueAfter(n, parent != NodeKind::Let))
                         }
-                        Kind::Punct(b'=') if frame.body == Body::Match => Role::ArmArrow,
+                        Kind::Punct(b'>') if frame.body == Body::Match => {
+                            Role::ArmArrow(frame.following_node(&mut self.next_child))
+                        }
                         Kind::Punct(b':') if parent == NodeKind::Path && range.start == frame.node.range().start => {
                             Role::RootColon
                         }
@@ -2133,6 +2152,17 @@ impl ListStart {
             return;
         }
 
+        // A try can hide the statement terminator from the closing parenthesis.
+        if method
+            && reserve > 1
+            && suffix.trim_ascii_start().starts_with(b"?")
+            && suffix.iter().copied().find(|b| !b.is_ascii_whitespace() && *b != b'?') == Some(b';')
+            && call.range().len() > 100usize.saturating_sub(used) / 3
+            && chains::single_argument_overflows(call, 100usize.saturating_sub(used))
+        {
+            self.vertical = true;
+            return;
+        }
         let short_statement = *combine_chain
             && method
             && suffix.trim_ascii_start().starts_with(b";")
@@ -2376,7 +2406,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut last_line_break = 0;
     let mut guard_end = None;
     let mut closure_headers = Vec::new();
-    let mut closure_blocks = Vec::new();
+    let mut inserted_blocks = Vec::new();
     let mut associated_bounds = (0, false);
     let mut supertraits: Option<(usize, bool)> = None;
     let mut inline_if_end = 0;
@@ -2523,7 +2553,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         && list.trailing_comma()
                         && following.is_some_and(|b| b == b',' || b == list.kind.closer())
                 });
-            let suffix = usize::from(following == Some(b';'));
+            let arm_comma = !lines.at_start() && previous.as_ref().is_some_and(|p| matches!(p.role, Role::ArmArrow(_)));
+            let jump = previous.as_ref().is_some_and(|p| p.text == b"return");
+            if jump {
+                lines.space();
+                column = lines.column();
+            }
+            let suffix = usize::from(arm_comma || following == Some(b';')) + usize::from(jump);
             if let Some(statement) = statements.current.as_mut() {
                 let direct = statement.scope.node.range().start == chain.span.start;
                 statement.retain |= chain.retain_statement(
@@ -2692,7 +2728,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.write(b"{");
                     lines.line();
                     lines.depth += 1;
-                    closure_blocks.push(body.range().end);
+                    inserted_blocks.push((body.range().end, false));
                 }
             }
             Role::RecordValue(value) => {
@@ -3012,7 +3048,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     omit_comma: matches!(kind, ListKind::Parameters { variadic: true, .. }),
                 };
                 if let Role::CallOpen(_, _, call, fit) = part.role {
-                    start.fit_call(call, fit, &lines, &lists, &mut statements, source);
+                    // The closing brace replaces the source comma after a match arm.
+                    let limit = inserted_blocks
+                        .last()
+                        .filter(|(_, arm)| *arm)
+                        .map_or(source.len(), |&(end, _)| end);
+                    start.fit_call(call, fit, &lines, &lists, &mut statements, &source[..limit]);
                 }
                 let kind = start.kind;
                 let column = lines.column();
@@ -3448,6 +3489,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             }
             Role::Brace(_) if part.text == b"}" => {
                 let body = bodies.pop();
+                if body == Some(Body::MatchArm) {
+                    part.role = Role::Brace(Body::MatchArm);
+                }
                 if needs_body_comma(body, previous.as_ref()) {
                     lines.write(b",");
                 }
@@ -3465,18 +3509,34 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
             }
             Role::Comment(_) => {
-                parts.group_comments(&mut part, &mut next)?;
+                let block = previous.as_ref().is_some_and(Part::closes_arm);
+                parts.group_comments(&mut part, &mut next, block)?;
                 let body = bodies.last().copied();
-                let comma = next.as_ref().is_some_and(|p| match p.role {
-                    Role::ElementComma(_) | Role::ParametersComma | Role::RecordComma => {
-                        lists.last().is_some_and(|list| list.vertical() && !list.omit_comma)
+                let trailing = previous
+                    .as_ref()
+                    .is_some_and(|p| p.text != b"," && p.shares_line(&part, source));
+                let comma = if let Some(separator) = next.as_mut()
+                    && matches!(separator.role, Role::ArmComma { .. })
+                {
+                    let attached = trailing && !part.shares_line(separator, source);
+                    if block {
+                        // A trailing comment stays beside the brace. A separate comment keeps its comma.
+                        separator.role = Role::ArmComma { after_block: attached };
+                        if !attached {
+                            lines.line();
+                        }
                     }
-                    Role::Punct(b',') => body == Some(Body::Fields),
-                    _ => false,
-                }) && matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
-                    && previous
-                        .as_ref()
-                        .is_some_and(|p| p.text != b"," && p.shares_line(&part, source));
+                    attached && !block && !matches!(separator.role, Role::ArmComma { after_block: true })
+                } else {
+                    next.as_ref().is_some_and(|p| match p.role {
+                        Role::ElementComma(_) | Role::ParametersComma | Role::RecordComma => {
+                            lists.last().is_some_and(|list| list.vertical() && !list.omit_comma)
+                        }
+                        Role::Punct(b',') => body == Some(Body::Fields),
+                        _ => false,
+                    }) && matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
+                        && trailing
+                };
                 let moved = if comma {
                     lines.write(b",");
                     let separator = next.take();
@@ -3551,9 +3611,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         }
                     }
                 }
-                let pair = next
-                    .as_ref()
-                    .filter(|p| part.range.end == p.range.start && matches!(p.role, Role::Punct(_)));
+                let pair = next.as_ref().filter(|p| {
+                    part.range.end == p.range.start && matches!(p.role, Role::Punct(_) | Role::ArmArrow(_))
+                });
                 match (part.text, pair.map(|p| p.text)) {
                     (b":", Some(b":")) | (b"-", Some(b">")) | (b"=", Some(b">")) => {
                         let spaced = part.text != b":";
@@ -3563,7 +3623,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             lines.space();
                         }
                         let second = next.take().expect("second punctuation token");
-                        let split_guard = matches!(part.role, Role::ArmArrow)
+                        let split_guard = matches!(second.role, Role::ArmArrow(_))
                             && guard_end.take_if(|end| *end <= part.range.start).is_some();
                         if spaced {
                             lines.space();
@@ -3574,7 +3634,25 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         if split_guard {
                             lines.depth -= 1;
                         }
-                        if split_guard
+                        // A flat arm reserves one column for its comma. A block needs no comma.
+                        if let Role::ArmArrow(Some(tail)) = part.role
+                            && scope.is_none()
+                            && tail.kind() == NodeKind::Postfix
+                            && (split_guard || tail.range().len() > 100usize.saturating_sub(lines.column() + 2) / 3)
+                            && let Some(width) = chains::arm_tail_width(tail)
+                            && (split_guard || lines.column() + 2 + usize::from(width.inline) > 100)
+                            && (lines.depth + 1) * 4 + width.block <= 100
+                        {
+                            if split_guard {
+                                lines.line();
+                            } else {
+                                lines.space();
+                            }
+                            lines.write(b"{");
+                            lines.line();
+                            lines.depth += 1;
+                            inserted_blocks.push((tail.range().end, true));
+                        } else if split_guard
                             && next.as_ref().is_some_and(|n| {
                                 matches!(n.role, Role::Brace(_))
                                     && n.text == b"{"
@@ -3606,11 +3684,22 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             continuations.pop();
             lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
         }
-        while closure_blocks.last().is_some_and(|&end| part.range.end >= end) {
-            closure_blocks.pop();
+        while let Some((_, arm)) = inserted_blocks.pop_if(|(end, _)| part.range.end >= *end) {
             lines.line();
             lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
             lines.write(b"}");
+            if arm {
+                // The last arm can omit its source comma. The match must still see the closing brace.
+                part.text = b"}";
+                part.role = Role::Brace(Body::MatchArm);
+                if let Some(Part {
+                    role: Role::ArmComma { after_block },
+                    ..
+                }) = &mut next
+                {
+                    *after_block = true;
+                }
+            }
         }
         let restored = statements.finish(
             next.as_ref().map_or(usize::MAX, |n| n.range.start),
@@ -3790,6 +3879,11 @@ fn write_comment(
         }
         lines.write(line.trim_ascii());
     }
+    if previous.is_some_and(Part::closes_arm)
+        && next.is_some_and(|p| matches!(p.role, Role::ArmComma { after_block: false }) && part.shares_line(p, source))
+    {
+        return Ok(());
+    }
     if (inline || argument_prefix)
         && !closes_list
         && !closing_body
@@ -3904,7 +3998,7 @@ fn write_part(
         | Role::ValueAfter(_, _)
         | Role::LetElse
         | Role::Guard(_)
-        | Role::ArmArrow
+        | Role::ArmArrow(_)
         | Role::Alternative { .. }
         | Role::ShortIf { .. } => return Err(part.range.clone()),
         Role::WhereStart(_) => {

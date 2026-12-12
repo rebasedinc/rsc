@@ -41,13 +41,7 @@ pub(super) struct MethodHeaders {
     first: u8,
     outer_limit: u8,
     inner_limit: u8,
-    tail: MethodTail,
-}
-
-#[derive(Clone, Copy)]
-enum MethodTail {
-    Single { through_list: u8 },
-    Chain { min_prefix: u8 },
+    min_prefix: Option<u8>,
 }
 
 impl MethodHeaders {
@@ -72,11 +66,7 @@ impl MethodHeaders {
             first: line_width(first),
             outer_limit: 101,
             inner_limit: 101,
-            tail: if chain {
-                MethodTail::Chain { min_prefix: 101 }
-            } else {
-                MethodTail::Single { through_list: 101 }
-            },
+            min_prefix: chain.then_some(101),
         };
         let mut width = first;
         let mut current = method;
@@ -90,17 +80,12 @@ impl MethodHeaders {
                 headers.inner_limit = headers.inner_limit.min(required);
             }
             // A forced chain cannot split on the next line either. Leave at most 60 columns for that line.
-            if let MethodTail::Chain { min_prefix } = &mut headers.tail
+            if let Some(min_prefix) = &mut headers.min_prefix
                 && width + 60 >= total
             {
                 *min_prefix = (*min_prefix).min(required);
             }
             if current.range() == last.range() {
-                if let MethodTail::Single { through_list } = &mut headers.tail
-                    && width <= 60
-                {
-                    *through_list = required;
-                }
                 break;
             }
             current = sole_argument(current)?;
@@ -112,7 +97,7 @@ impl MethodHeaders {
     }
 
     pub(super) fn move_argument(self, room: usize, indent: usize, short: bool) -> bool {
-        if matches!(self.tail, MethodTail::Chain { .. }) {
+        if self.min_prefix.is_some() {
             // A short caller permits a break before a method. Other callers must move the whole chain.
             !short
                 && (room < usize::from(self.first)
@@ -124,22 +109,7 @@ impl MethodHeaders {
     }
 
     fn next_line_wraps(self, room: usize, indent: usize) -> bool {
-        matches!(self.tail, MethodTail::Chain { min_prefix } if room < usize::from(min_prefix))
-            && indent + usize::from(self.outer_limit) < 100
-    }
-
-    fn move_value(self, here: usize, below: usize, indent: usize, short: bool) -> bool {
-        match self.tail {
-            // All the names and opening parentheses fit. A move can recover room for the closing parentheses.
-            MethodTail::Single { through_list }
-                if here < usize::from(through_list) && usize::from(through_list) <= below =>
-            {
-                true
-            }
-            // A short caller can trade a break after the opening parenthesis for a break before a method.
-            MethodTail::Chain { .. } if short => self.wraps(here, indent) != self.wraps(below, indent + 4),
-            _ => self.move_argument(here, indent, false) && !self.move_argument(below, indent + 4, false),
-        }
+        self.min_prefix.is_some_and(|limit| room < usize::from(limit)) && indent + usize::from(self.outer_limit) < 100
     }
 
     fn wraps(self, room: usize, indent: usize) -> bool {
@@ -147,6 +117,40 @@ impl MethodHeaders {
         room < usize::from(self.first)
             || !self.next_line_wraps(room, indent)
                 && (usize::from(self.outer_limit)..usize::from(self.inner_limit)).contains(&room)
+    }
+}
+
+/// Position of a nested method after its caller has chosen the argument line.
+struct MethodPosition {
+    indent: usize,
+    column: usize,
+    suffix: usize,
+    breaks: usize,
+}
+
+impl MethodPosition {
+    /// Return true when the first line ends at the receiver instead of an opening parenthesis.
+    fn place(&mut self, chain: &Shape<'_>, headers: MethodHeaders, last: usize, short: bool) -> bool {
+        let room = 100usize.saturating_sub(self.column + self.suffix);
+        if headers.move_argument(room, self.indent, short) {
+            // The argument and its closing parenthesis each need a line.
+            self.breaks += 2;
+            self.column = self.indent;
+            self.indent += 4;
+            self.suffix = 1;
+        }
+        let split = chain.links > 1 && chain.split_at(self.column, self.indent, self.suffix);
+        let receiver_first = split && self.breaks == 0;
+        if split {
+            let keep_first = self.column + chain.receiver <= self.indent;
+            self.breaks += chain.links - usize::from(keep_first);
+            self.column = self.indent + last;
+            self.indent += 4;
+        } else {
+            self.column += usize::from(headers.first);
+        }
+        self.suffix += 1;
+        receiver_first
     }
 }
 
@@ -227,6 +231,53 @@ impl LastMethod {
 }
 
 impl<'s> Shape<'s> {
+    /// Compare both positions in one walk. Each step visits the sole argument of a smaller call.
+    fn move_packed(
+        mut self,
+        mut caller: SyntaxNode<'s>,
+        column: usize,
+        indent: usize,
+        prefix: usize,
+        suffix: usize,
+    ) -> bool {
+        let start = |column, indent| MethodPosition {
+            column: column + prefix + 1,
+            indent,
+            suffix: suffix + 1,
+            breaks: 0,
+        };
+        let mut here = start(column, indent);
+        let mut below = start(indent, indent + 4);
+        while let Some(headers) = self.packed {
+            let Some(method) = sole_argument(caller) else {
+                return false;
+            };
+            let Some(Element::Node(callee)) = method.children().next() else {
+                return false;
+            };
+            let Some(name) = method_suffix(callee) else {
+                return false;
+            };
+            // Include the dot and opening parenthesis on a separate method line.
+            let last = name.len() + 2;
+            let short = short_callee(caller);
+            let receiver = here.place(&self, headers, last, short);
+            if below.place(&self, headers, last, short) && !receiver {
+                return true;
+            }
+            let Some(child) = sole_argument(method) else {
+                // Moving the initializer itself costs one line.
+                return here.breaks > below.breaks + 1;
+            };
+            let Some(chain) = Self::read(child) else {
+                return false;
+            };
+            caller = method;
+            self = chain;
+        }
+        false
+    }
+
     pub(super) fn read(node: SyntaxNode<'s>) -> Option<Self> {
         Self::measure(node, true)
     }
@@ -532,22 +583,37 @@ impl<'s> Shape<'s> {
         {
             return false;
         }
-        self.wraps(column + suffix)
-            || self.receiver > 4
-                && self.final_call.is_some_and(|call| {
-                    call.range().len() > 100usize.saturating_sub(column + suffix) / 3
-                        && operand_width(call).is_some_and(|width| {
-                            column + width + suffix > 100
-                                && indent + width.saturating_sub(self.receiver) + suffix <= 100
-                                && (sole_argument(call).is_some_and(flat_method_argument)
-                                    || inline_chain(
-                                        call,
-                                        width,
-                                        (100 + self.receiver).saturating_sub(indent + suffix),
-                                        column != 0,
-                                    ))
-                        })
-                })
+        if self.wraps(column + suffix) {
+            return true;
+        }
+        let Some(call) = self.final_call.filter(|call| {
+            (self.receiver > 4 || column + self.receiver > indent)
+                && call.range().len() > 100usize.saturating_sub(column + suffix) / 3
+        }) else {
+            return false;
+        };
+        let Some((method, tries)) = before_tries(call) else {
+            return false;
+        };
+        let Some(width) = operand_width(call) else {
+            return false;
+        };
+        let argument = sole_argument(method);
+        // A short method can share its line with a field or binary expression.
+        // Otherwise the method and the receiver each reserve the try operators.
+        let combined = tries != 0
+            && short_callee(method)
+            && argument.is_some_and(|arg| matches!(arg.kind(), NodeKind::Postfix | NodeKind::Binary));
+        let extra = if combined { 0 } else { tries };
+        column + width + suffix + tries + extra > 100
+            && indent + width.saturating_sub(self.receiver) + suffix + extra <= 100
+            && (argument.is_some_and(flat_method_argument)
+                || inline_chain(
+                    call,
+                    width,
+                    (100 + self.receiver).saturating_sub(indent + suffix),
+                    column != 0,
+                ))
     }
 
     pub(super) fn move_after_assignment(
@@ -596,7 +662,14 @@ impl<'s> Shape<'s> {
             overflows(self.receiver)
         };
         !self.follow_receiver
-            && (move_receiver || self.assignment_width.is_some_and(|width| overflows(width + suffix)))
+            && (move_receiver
+                || self.assignment_width.is_some_and(|width| {
+                    column + width + suffix > 100
+                        && (indent + width + suffix <= 100
+                            || self.receiver <= 4
+                                && value.text().ends_with(b"?")
+                                && operand_width(value).is_some_and(|w| indent + w + suffix <= 100))
+                }))
             && !(self.receiver > 60 && sole_argument(self.root).is_some_and(multiline_array))
     }
 
@@ -962,14 +1035,32 @@ fn before_tries(mut call: SyntaxNode<'_>) -> Option<(SyntaxNode<'_>, usize)> {
     Some((call, tries))
 }
 
-/// Check the same method width before removing an arm block and after emitting its comma.
-pub(super) fn arm_tail_width(tail: SyntaxNode<'_>) -> Option<u8> {
+pub(super) struct ArmWidth {
+    pub(super) inline: u8,
+    pub(super) block: usize,
+}
+
+/// A match arm can trade its braces for a comma only when its entire tail fits one line.
+pub(super) fn arm_tail_width(tail: SyntaxNode<'_>) -> Option<ArmWidth> {
     let (call, tries) = before_tries(tail)?;
-    if multiline_tuple(tail) || multiline_call(call) || Shape::read(tail).is_some_and(|s| s.wraps(0)) {
+    if multiline_tuple(tail)
+        || !flat_call(call)
+        || sole_argument(call).is_some_and(|arg| multiline_array(arg) || argument_break(arg, true).is_some())
+    {
         return None;
     }
+    let shape = Shape::read(tail);
+    if shape.as_ref().is_some_and(|s| s.wraps(0)) {
+        return None;
+    }
+    let width = operand_width(tail)?;
     let extra = if tries != 0 && method_call(call) { 2 * tries } else { 0 };
-    u8::try_from(operand_width(tail)? + extra).ok()
+    // At the left margin a short receiver keeps its first method. Only the printed tries take space.
+    let keep_first = shape.is_some_and(|s| s.receiver <= 4 && s.links == 1);
+    Some(ArmWidth {
+        inline: u8::try_from(width + extra).ok()?,
+        block: if keep_first { width } else { width + extra },
+    })
 }
 
 fn sole_argument(call: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
@@ -1449,6 +1540,14 @@ fn flat_call(value: SyntaxNode<'_>) -> bool {
         })
 }
 
+/// Check the printed argument when a try and semicolon must share the method line.
+pub(super) fn single_argument_overflows(call: SyntaxNode<'_>, room: usize) -> bool {
+    sole_argument(call).is_some_and(|arg| {
+        (arg.kind() == NodeKind::Path || !short_callee(call) && flat_method_argument(arg))
+            && operand_width(arg).is_some_and(|w| w > room)
+    })
+}
+
 /// A literal, path, or flat closure can fit after the method moves to its continuation line.
 fn flat_method_argument(arg: SyntaxNode<'_>) -> bool {
     if matches!(arg.kind(), NodeKind::Path | NodeKind::Literal) {
@@ -1604,9 +1703,8 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
             && (chain.packed.is_some() || chain.argument_method().is_some())
             && let Some(prefix) = operand_width(callee)
         {
-            if let Some(headers) = chain.packed {
-                let available = |start| 100usize.saturating_sub(start + prefix + 2 + suffix);
-                return headers.move_value(available(column), available(indent), indent, short_callee(value));
+            if chain.packed.is_some() {
+                return chain.move_packed(value, column, indent, prefix, suffix);
             }
             if let Some(method) = chain.argument_method() {
                 // With two links, splitting two arguments can cost the line that the shorter chain saves.

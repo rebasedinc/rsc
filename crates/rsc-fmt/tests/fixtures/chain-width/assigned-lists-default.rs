@@ -34,3 +34,35 @@ fn publish() {
             one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve,
         )))));
 }
+fn frames() {
+    let x =
+        wrap(
+            renderer.render_frame(renderer.render_frame(renderer.render_frame(
+                renderer.render_frame(renderer.render_frame(
+                    one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve,
+                )),
+            ))),
+        );
+    let x = wrap(
+        renderers.render_frame(renderer.render_frame(renderer.render_frame(
+            renderer.render_frame(renderer.render_frame(
+                one, two, three, four, five, six, seven, eight, nine, ten, eleven, twelve,
+            )),
+        ))),
+    );
+    let x =
+        wrap(
+            renderer
+                .clone()
+                .chain(
+                    renderer
+                        .clone()
+                        .chain(renderer.clone().chain(renderer.clone().chain(
+                            renderer.clone().chain(
+                                one, two, three, four, five, six, seven, eight, nine, ten, eleven,
+                                twelve,
+                            ),
+                        ))),
+                ),
+        );
+}

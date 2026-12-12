@@ -70,8 +70,9 @@ When a method call cannot fit a literal, the formatter can retain the enclosing 
 | Measure the arguments before a final closure and the closure header | [`chains::closure_arguments`](../../crates/rsc-fmt/src/chains.rs) |
 | Align the next method after a grouped receiver breaks | [`chains::Shape::block_root`](../../crates/rsc-fmt/src/chains.rs) |
 | Compare the initializer beside the binding and below it | [`chains::move_value`](../../crates/rsc-fmt/src/chains.rs) |
+| Count later breaks in each position for a nested list | [`chains::Shape::move_packed`](../../crates/rsc-fmt/src/chains.rs) |
 | Check whether the receiver fits below a binding or loop pattern | [`chains::Shape::move_after_assignment`](../../crates/rsc-fmt/src/chains.rs) |
-| Check a method and its try operators before removing match arm braces | [`chains::arm_tail_width`](../../crates/rsc-fmt/src/chains.rs) |
+| Fit a method and its try operators with or without match arm braces | [`chains::arm_tail_width`](../../crates/rsc-fmt/src/chains.rs) |
 | Identify lists that already require separate lines | [`layout::list_open`](../../crates/rsc-fmt/src/layout.rs) |
 | Fit an argument at the actual column with closing punctuation | [`ListStart::fit_call`](../../crates/rsc-fmt/src/layout.rs) |
 | Wrap a list after its final width becomes known | [`List::close`](../../crates/rsc-fmt/src/layout.rs) |
@@ -102,6 +103,13 @@ The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/packed-lis
 The [binding examples](../../crates/rsc-fmt/tests/fixtures/chain-width/assigned-lists.rs) compare the space beside a binding with the space one level below it.
 In `publish`, the nested method headers use exactly 60 columns.
 The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/assigned-lists-default.rs) moves the call below the binding to make room for the closing parentheses.
+In `frames`, both positions require breaks inside the call. `MethodPosition` counts the breaks at each nested method.
+Moving the initializer saves a line with `renderer`. One more column in `renderers` removes that saving.
+
+A [short receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-positions-default.rs) can keep its first method at the start of a line.
+After `return` or a match arrow, a break before the method can keep its argument on one line.
+An [inline arm](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-margin-default.rs) needs space for its comma. A block gives that space to the call.
+The [comment examples](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-comments-default.rs) show when a comma stays with a comment after the block.
 
 The [receiver examples](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-calls.rs) compare two calls that differ by two columns.
 The final method can move below the receiver when the complete argument needs more space than its continuation line.
@@ -156,7 +164,7 @@ It checks a macro's delimiters, punctuation spacing, and literal spellings separ
 | --- | --- |
 | Imports | Expand grouped imports. Compare each binding with its attributes, visibility, absolute path, and alias. Keep empty groups visible. [Pinned import normalization](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/imports.rs#L554) |
 | Parentheses | Ignore grouping around a single expression when its grammatical structure agrees. [Pinned parentheses layout](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/expr.rs#L1687) |
-| Match arms | Compare each arm in order. Permit a single tail expression to lose its enclosing block and acquire its arm comma. [Pinned match arm layout](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/matches.rs#L342) |
+| Match arms | Compare each arm in order. Compare a single tail expression with or without the enclosing block and arm comma. [Pinned match arm layout](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/matches.rs#L342) |
 | Commas | Compare list elements across optional trailing commas. Keep the comma that makes a one-element tuple. [Pinned list implementation](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/lists.rs) |
 | Closure parameters | Permit the optional comma after the last parameter before the closing pipe. Preserve tuple arity inside each parameter. [Pinned closure layout](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/closures.rs#L319) |
 | Closure bodies | An untyped closure can omit braces around one tail expression. Keep a statement semicolon and any required return-type braces. [Pinned closure logic](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/closures.rs#L60) |
