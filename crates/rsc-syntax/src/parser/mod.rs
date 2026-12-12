@@ -25,13 +25,12 @@ pub(crate) fn file<'s>(source: &'s [u8], edition: Edition, points: Option<&mut V
     if points.is_some() {
         p.points = Some(Vec::new());
     }
-    let mut damaged = Vec::new();
     let mut lexer = lex(source, edition);
     while let Some((token, range)) = lexer.next_with_range() {
         let error = token.error;
         p.push_token(token);
         if let Some(error) = error {
-            damaged.push(p.len() - 1);
+            p.damaged.push(p.len() - 1);
             p.tree.errors.push(ParseDiagnostic {
                 range,
                 reason: E::Lexical(error),
@@ -44,14 +43,14 @@ pub(crate) fn file<'s>(source: &'s [u8], edition: Edition, points: Option<&mut V
     p.items(false);
     p.end = p.len();
     p.finish(root, N::File);
-    if p.overflow || p.tree.nodes.len().saturating_add(damaged.len()) >= u32::MAX as usize {
+    if p.overflow || p.tree.nodes.len().saturating_add(p.damaged.len()) >= u32::MAX as usize {
         return oversized(source, edition);
     }
     preorder(&mut p.tree.nodes);
-    if !damaged.is_empty() {
-        lexical_error_nodes(&mut p.tree.nodes, &damaged);
+    if !p.damaged.is_empty() {
+        lexical_error_nodes(&mut p.tree.nodes, &p.damaged);
     }
-    drop(damaged);
+    drop(p.damaged);
     p.tree.nodes.shrink_to_fit();
     if !p.tree.errors.is_sorted_by_key(|d| d.range.start) {
         p.tree.errors.sort_by_key(|d| d.range.start);
@@ -192,6 +191,7 @@ struct Parser<'s> {
     in_condition: bool,
     chain_allowed: bool,
     tree: SyntaxTree<'s>,
+    damaged: Vec<u32>,
     edition: Edition,
     pos: u32,
     end: u32,
@@ -204,6 +204,7 @@ impl<'s> Parser<'s> {
     fn new(source: &'s [u8], edition: Edition) -> Self {
         Self {
             points: None,
+            damaged: Vec::new(),
             tree: SyntaxTree {
                 source,
                 edition,
