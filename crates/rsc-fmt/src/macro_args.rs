@@ -546,3 +546,47 @@ pub(super) fn rows_fit(node: SyntaxNode<'_>, format: usize, available: usize) ->
         && before <= available
         && after <= available
 }
+
+/// Read a call in a rule expansion. The path can start with a metavariable such as `$crate`.
+/// Keep the arguments as one slice. Only whitespace next to the parentheses can change.
+pub(super) struct RuleCall<'s> {
+    pub(super) head: &'s [u8],
+    pub(super) args: &'s [u8],
+}
+
+impl<'s> RuleCall<'s> {
+    pub(super) fn read(parts: &mut impl Iterator<Item = Element<'s>>, source: &'s [u8]) -> Option<Self> {
+        let mut start = None;
+        for part in parts {
+            match part {
+                Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Punct(b'$' | b':' | b'!'), r) => {
+                    start.get_or_insert(r.start);
+                }
+                Element::Node(group) if group.text().starts_with(b"(") => {
+                    let head = &source[start?..group.range().start + 1];
+                    let args = source[group.range().start + 1..group.range().end - 1].trim_ascii();
+                    if head.contains(&b'\n') || args.contains(&b'\n') || head.trim_ascii_end().ends_with(b"$(") {
+                        return None;
+                    }
+                    // Repetition groups are part of the macro grammar. Keep their original layout.
+                    let mut dollar = false;
+                    for (token, _) in group.tokens().filter(|(k, _)| *k != Kind::Whitespace) {
+                        if matches!(token, Kind::LineComment(_) | Kind::BlockComment(_))
+                            || dollar && matches!(token, Kind::Punct(b'(' | b'[' | b'{'))
+                        {
+                            return None;
+                        }
+                        dollar = token == Kind::Punct(b'$');
+                    }
+                    return Some(Self { head, args });
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    pub(super) fn width(&self) -> usize {
+        self.head.len() + self.args.len() + 1
+    }
+}

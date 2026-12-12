@@ -136,6 +136,7 @@ enum Role<'s> {
     TypeOpen,
     IndexOpen(SyntaxNode<'s>),
     Macro(SyntaxNode<'s>, bool, macro_args::Layout),
+    MacroRules(SyntaxNode<'s>),
     ProtectedItem,
     OriginalExpression,
     Import(SyntaxNode<'s>),
@@ -749,11 +750,11 @@ impl<'s> Parts<'s> {
                     }
                     if frame.body == Body::MacroDefinition && &self.source[range.clone()] == b"macro_rules" {
                         let range = range.start..frame.node.range().end;
-                        self.stack.pop().expect("an active syntax frame");
+                        let item = self.stack.pop().expect("an active syntax frame").node;
                         return Ok(Some(Part {
                             text: &self.source[range.clone()],
                             range,
-                            role: Role::ProtectedItem,
+                            role: Role::MacroRules(item),
                         }));
                     }
                     if kind == Kind::Punct(b'.') && (parent == NodeKind::Pattern || frame.body == Body::Record) {
@@ -1436,7 +1437,7 @@ fn item_layout<'s>(
                 return (Body::Block, Some(Role::ProtectedItem));
             }
             Element::Token(Kind::Ident | Kind::Keyword, range) => {
-                let word = &source[range.clone()];
+                let word = &source[range];
                 if head.is_none() || matches!(word, b"impl" | b"trait") {
                     if import
                         && word == b"use"
@@ -1448,11 +1449,7 @@ fn item_layout<'s>(
                         return (Body::Block, Some(Role::Import(node)));
                     }
                     if word == b"macro_rules" {
-                        return if range.start == node.range().start {
-                            (Body::Block, Some(Role::ProtectedItem))
-                        } else {
-                            (Body::MacroDefinition, None)
-                        };
+                        return (Body::MacroDefinition, None);
                     }
                     head = Some(word);
                 }
@@ -1564,6 +1561,110 @@ impl<'s> Lines<'s> {
         } else {
             self.bytes.len() - self.start
         }
+    }
+
+    fn rule_call(&mut self, call: &macro_args::RuleCall<'_>) {
+        self.write(call.head);
+        self.write(call.args);
+        self.write(b")");
+    }
+
+    /// Only rewrite a complete list of braced call expansions. A matcher always keeps its source tokens.
+    fn rules(&mut self, item: SyntaxNode<'_>, start: usize, source: &[u8]) -> Option<()> {
+        let group = item.children().find_map(|child| match child {
+            Element::Node(n) if n.kind() == NodeKind::TokenTree && n.text().starts_with(b"{") => Some(n),
+            _ => None,
+        })?;
+        if group.range().end != item.range().end {
+            return None;
+        }
+        self.write(&source[start..group.range().start + 1]);
+        let mut arms = group
+            .children()
+            .skip(1)
+            .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
+        while let Some(part) = arms.next() {
+            if matches!(part, Element::Token(Kind::Punct(b'}'), _)) {
+                self.line();
+                self.write(b"}");
+                return Some(());
+            }
+            let [
+                Some(Element::Node(matcher)),
+                Some(Element::Token(Kind::Punct(b'='), eq)),
+                Some(Element::Token(Kind::Punct(b'>'), gt)),
+                Some(Element::Node(body)),
+                Some(Element::Token(Kind::Punct(b';'), _)),
+            ] = [Some(part), arms.next(), arms.next(), arms.next(), arms.next()]
+            else {
+                return None;
+            };
+            if eq.end != gt.start || !body.text().starts_with(b"{") || matcher.text().contains(&b'\n') {
+                return None;
+            }
+            self.line();
+            self.depth += 1;
+            self.write(matcher.text());
+            self.write(b" => {");
+            self.depth += 1;
+            let mut parts = body
+                .children()
+                .skip(1)
+                .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)))
+                .peekable();
+            while let Some(Element::Token(Kind::LineComment(Doc::None), r)) =
+                parts.next_if(|e| matches!(e, Element::Token(Kind::LineComment(Doc::None), _)))
+            {
+                self.line();
+                self.write(&source[r]);
+            }
+            let left = macro_args::RuleCall::read(&mut parts, source)?;
+            self.line();
+            self.rule_call(&left);
+            let mut rest = Stack::<macro_args::RuleCall<'_>, 2>::new();
+            let mut width = self.column();
+            let mut operator = &[][..];
+            while let Some(Element::Token(Kind::Punct(b'|' | b'&'), first)) =
+                parts.next_if(|e| matches!(e, Element::Token(Kind::Punct(b'|' | b'&'), _)))
+            {
+                let Element::Token(Kind::Punct(_), last) = parts.next()? else {
+                    return None;
+                };
+                let op = &source[first.start..last.end];
+                if !matches!(op, b"||" | b"&&") || !operator.is_empty() && operator != op {
+                    return None;
+                }
+                operator = op;
+                let right = macro_args::RuleCall::read(&mut parts, source)?;
+                width += 4 + right.width();
+                rest.push(right);
+            }
+            let semicolon = parts
+                .next_if(|e| matches!(e, Element::Token(Kind::Punct(b';'), _)))
+                .is_some();
+            if !matches!(parts.next(), Some(Element::Token(Kind::Punct(b'}'), _))) {
+                return None;
+            }
+            for right in rest.iter() {
+                if width + usize::from(semicolon) > 100 {
+                    self.line();
+                    self.bytes.spaces((self.depth + 1) * 4);
+                } else {
+                    self.space();
+                }
+                self.write(operator);
+                self.space();
+                self.rule_call(right);
+            }
+            if semicolon {
+                self.write(b";");
+            }
+            self.line();
+            self.depth -= 1;
+            self.write(b"};");
+            self.depth -= 1;
+        }
+        None
     }
 
     fn attribute(&mut self, node: SyntaxNode<'_>) -> LayoutResult<()> {
@@ -4714,6 +4815,16 @@ fn write_part(
                 }
             }
             lines.line();
+        }
+        Role::MacroRules(item) => {
+            let saved = (lines.bytes.len(), lines.start, lines.depth);
+            if lines.rules(item, part.range.start, source).is_none() {
+                lines.bytes.truncate(saved.0);
+                lines.start = saved.1;
+                lines.depth = saved.2;
+                lines.write(part.text);
+            }
+            lines.end_line(part.has_trailing_comment(next, source));
         }
         Role::ProtectedItem => {
             lines.write(part.text);
