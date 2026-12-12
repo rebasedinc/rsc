@@ -144,19 +144,27 @@ impl<'a> Attribute<'a> {
         }
     }
 
-    // The parser supplies one parenthesized token tree. Only direct commas separate fields.
-    pub(super) fn arguments(self, source: &'a [u8]) -> Arguments {
+    // The parser supplies a parenthesized token tree. Only top-level commas separate arguments.
+    // Each recognized argument needs at most four parts. Drain longer fields before reading the next.
+    fn fields(self, source: &'a [u8]) -> impl Iterator<Item = [Option<Part<'a>>; 4]> {
         let mut fields = parts(self.args, source).skip(1).peekable();
-        let mut args = Arguments::default();
-        while fields.peek().is_some() {
-            let mut field = fields
-                .by_ref()
-                .take_while(|part| !matches!(part, Part::Text(b"," | b")")));
-            // Read at most four parts. Drain any longer field before starting its sibling.
-            let parts = std::array::from_fn(|_| field.next());
-            if field.count() != 0 {
-                continue;
+        std::iter::from_fn(move || {
+            while fields.peek().is_some() {
+                let mut field = fields
+                    .by_ref()
+                    .take_while(|part| !matches!(part, Part::Text(b"," | b")")));
+                let parts = std::array::from_fn(|_| field.next());
+                if field.count() == 0 {
+                    return Some(parts);
+                }
             }
+            None
+        })
+    }
+
+    pub(super) fn arguments(self, source: &'a [u8]) -> Arguments {
+        let mut args = Arguments::default();
+        for parts in self.fields(source) {
             match parts {
                 [
                     Some(Part::Text(b"reason")),
