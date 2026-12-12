@@ -89,9 +89,10 @@ impl<'s> Comments<'s> {
     }
 }
 
-/// A group often contains many single names. Only a path with several segments needs a buffer.
+/// A group often contains single names. A path such as `std::fmt` needs no segment buffer either.
 enum Names<'s> {
     Single(&'s str, Option<Box<Comments<'s>>>),
+    Pair([&'s str; 2]),
     Path(Vec<&'s str>),
 }
 
@@ -102,8 +103,11 @@ impl<'s> Names<'s> {
             Self::Path(names) => names.push(name),
             Self::Single(first, notes) => {
                 debug_assert!(notes.is_none());
+                *self = Self::Pair([*first, name]);
+            }
+            Self::Pair([first, second]) => {
                 let mut names = Vec::new();
-                names.extend([*first, name]);
+                names.extend([*first, *second, name]);
                 *self = Self::Path(names);
             }
         }
@@ -116,6 +120,7 @@ impl<'s> core::ops::Deref for Names<'s> {
     fn deref(&self) -> &Self::Target {
         match self {
             Self::Single(name, _) => core::slice::from_ref(name),
+            Self::Pair(pair) => pair,
             Self::Path(names) => names,
         }
     }

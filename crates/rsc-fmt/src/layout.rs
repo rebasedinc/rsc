@@ -4758,6 +4758,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
             }
             Role::Import(..) => {
+                let mut single = None;
                 while let Role::Import(node, commented) = part.role {
                     let import = Import::read(node, source, options.style_edition, commented)?;
                     part.role = Role::ProtectedItem;
@@ -4774,10 +4775,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     } else {
                         None
                     };
-                    imports.push((import, comment));
-                    if !next.as_ref().is_some_and(|p| {
+                    let more = next.as_ref().is_some_and(|p| {
                         matches!(p.role, Role::Import(..)) && !blank_line(&source[part.range.end..p.range.start])
-                    }) {
+                    });
+                    if !more && imports.is_empty() {
+                        single = Some((import, comment));
+                        break;
+                    }
+                    imports.push((import, comment));
+                    if !more {
                         break;
                     }
                     part = next.take().expect("the following part is an import");
@@ -4786,15 +4792,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 // Keep an attached multiline comment with its import when sorting preserves that position.
                 let trailing = next.as_ref().is_some_and(|p| {
                     matches!(p.role, Role::Comment(Kind::BlockComment(Doc::None))) && part.shares_line(p, source)
-                }) && imports.last().is_some_and(|(last, _)| {
+                }) && imports.last().is_none_or(|(last, _)| {
                     imports
                         .iter()
                         .all(|(i, _)| !i.order(last, options.style_edition).is_gt())
                 });
-                let count = imports.len();
+                let count = imports.len() + usize::from(single.is_some());
                 imports.sort_by(|(a, _), (b, _)| a.order(b, options.style_edition));
                 lines.line();
-                for (i, (import, comment)) in imports.drain(..).enumerate() {
+                for (i, (import, comment)) in single.into_iter().chain(imports.drain(..)).enumerate() {
                     for prefix in import.prefix() {
                         if prefix.kind() == NodeKind::Visibility {
                             lines.write(prefix.text());
