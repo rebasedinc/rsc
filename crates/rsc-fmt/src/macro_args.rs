@@ -250,41 +250,142 @@ pub(super) fn layout(owner: SyntaxNode<'_>, style: crate::StyleEdition) -> Layou
     }
 }
 
-/// Recognize one continued chain. Each row must start outside a token or a nested group.
-pub(super) fn assertion_chain(node: SyntaxNode<'_>, style: crate::StyleEdition) -> Option<(&[u8], bool)> {
+/// Split only at the outer dots and comments. A macro can observe joint punctuation such as `?.`.
+fn links(node: SyntaxNode<'_>, receiver: usize) -> impl Iterator<Item = &[u8]> {
     let text = node.text();
-    let value = text.strip_prefix(b"(")?.strip_suffix(b")")?.trim_ascii();
-    let (head, rest) = value.split_once(|&b| b == b'\n')?;
-    let mut dot = false;
-    for row in rest.split(|&b| b == b'\n') {
-        let row = row.trim_ascii_start();
-        if row.starts_with(b".") {
-            dot = true;
-        } else if !row.starts_with(b"//") {
+    let start = node.range().start;
+    let mut from = 1;
+    node.children().filter_map(move |child| {
+        let Element::Token(Kind::Punct(b'.' | b')') | Kind::LineComment(_), r) = child else {
+            return None;
+        };
+        let to = r.start - start;
+        if to < receiver || text[to] == b'.' && text[to - 1] == b'?' {
             return None;
         }
-    }
-    if !dot {
-        return None;
-    }
-    let start = node.range().start;
-    for child in node.children() {
-        match child {
-            Element::Token(Kind::Whitespace, _) => {}
-            Element::Token(Kind::Punct(b','), r) if text[r.end - start..].trim_ascii_start() != b")" => return None,
-            // The close must never become part of a line comment.
-            Element::Token(Kind::LineComment(_), r) if text[r.end - start..].trim_ascii_start() == b")" => return None,
-            Element::Token(_, r) if text[r.start - start..r.end - start].contains(&b'\n') => return None,
-            Element::Node(n) if n.text().contains(&b'\n') => return None,
-            _ => {}
+        let link = text[from..to].trim_ascii();
+        from = to;
+        Some(link)
+    })
+}
+
+pub(super) struct Assertion {
+    pub(super) separate: bool,
+    receiver: usize,
+    inline: usize,
+    pub(super) indent: bool,
+}
+
+impl Assertion {
+    pub(super) fn read(node: SyntaxNode<'_>, style: crate::StyleEdition, room: usize) -> Option<Self> {
+        let text = node.text();
+        let value = text.strip_prefix(b"(")?.strip_suffix(b")")?.trim_ascii();
+        if !value.contains(&b'\n') {
+            return None;
         }
+        let start = node.range().start;
+        let mut receiver = 1;
+        let mut angles = 0usize;
+        let mut dotted = false;
+        let mut prior = None;
+        let mut multiline = false;
+        for child in node.children() {
+            match &child {
+                Element::Token(Kind::Whitespace, _) => continue,
+                Element::Token(Kind::Punct(b'.'), r) => {
+                    match prior {
+                        Some((b'?', end)) => multiline |= end != r.start,
+                        Some(_) => return None,
+                        None if angles != 0 => return None,
+                        _ => {}
+                    }
+                    dotted = true;
+                }
+                // A call of a returned function starts a new receiver.
+                Element::Node(n) if n.text().starts_with(b"(") && text[..n.range().start - start].ends_with(b")") => {
+                    if multiline || n.text().contains(&b'\n') {
+                        return None;
+                    }
+                    receiver = n.range().end - start;
+                    dotted = false;
+                }
+                Element::Token(Kind::Punct(b'<'), r) if text[..r.start - start].ends_with(b"::") || angles != 0 => {
+                    angles += 1;
+                }
+                Element::Token(Kind::Punct(b'>'), _) if angles != 0 => angles -= 1,
+                Element::Token(Kind::Punct(b','), r)
+                    if angles == 0 && text[r.end - start..].trim_ascii_start() != b")" =>
+                {
+                    return None;
+                }
+                Element::Token(Kind::LineComment(Doc::None), r) => {
+                    if text[r.end - start..].trim_ascii_start() == b")" {
+                        return None;
+                    }
+                    multiline = true;
+                }
+                Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _) => return None,
+                Element::Token(_, r) if text[r.start - start..r.end - start].contains(&b'\n') => return None,
+                Element::Node(n) if n.text().contains(&b'\n') => {
+                    // Reindent only a receiver call. No line inside a token may move.
+                    if dotted
+                        || !n.text().starts_with(b"(")
+                        || n.tokens().any(|(kind, r)| {
+                            kind != Kind::Whitespace && text[r.start - start..r.end - start].contains(&b'\n')
+                        })
+                    {
+                        return None;
+                    }
+                    multiline = true;
+                }
+                _ => {}
+            }
+            prior = match child {
+                Element::Token(Kind::Punct(p), r) => Some((p, r.end)),
+                _ => None,
+            };
+        }
+        if !dotted || angles != 0 {
+            return None;
+        }
+        let mut parts = links(node, receiver);
+        let head = parts.next()?;
+        if head.is_empty() || head.starts_with(b"//") {
+            return None;
+        }
+        let root = head.split(|&b| b == b'\n').next()?.len();
+        let mut width = head.len();
+        let mut count = 0;
+        for link in parts {
+            if link.is_empty() || link.contains(&b'\n') {
+                return None;
+            }
+            count += 1;
+            width += link.len();
+        }
+        let flat = !multiline && width <= room && (count == 1 || width <= 60);
+        let tail = value.strip_suffix(b",").unwrap_or(value).trim_ascii_end();
+        let share = style == crate::StyleEdition::E2021
+            && root <= 60
+            && tail.strip_suffix(b"?").unwrap_or(tail).ends_with(b")");
+        Some(Self {
+            separate: !flat && !share,
+            receiver,
+            inline: if flat {
+                count
+            } else {
+                usize::from(!share && root <= 4 && !head.ends_with(b"?"))
+            },
+            indent: !head.contains(&b'\n'),
+        })
     }
-    // Only a method call can share the delimiters with a short receiver in style 2021.
-    let tail = value.strip_suffix(b",").unwrap_or(value).trim_ascii_end();
-    let share = style == crate::StyleEdition::E2021
-        && head.trim_ascii_end().len() <= 60
-        && tail.strip_suffix(b"?").unwrap_or(tail).ends_with(b")");
-    Some((value, share))
+
+    pub(super) fn rows<'s>(&self, node: SyntaxNode<'s>) -> impl Iterator<Item = (bool, &'s [u8])> {
+        links(node, self.receiver).enumerate().map(move |(index, link)| {
+            let new_line = index > self.inline || link.starts_with(b"//");
+            (new_line, link)
+        })
+    }
 }
 
 pub(super) fn rows_fit(node: SyntaxNode<'_>, format: usize, available: usize) -> bool {

@@ -60,3 +60,10 @@ const _: [();73] = [(); assert!(
 const _: [();73] = [(); debug_assert!(application
     .get_sorted_records_by_group(group)
     .contains(&expected_record)).len()];
+
+// A line break between the question mark and dot adds a space to the string.
+const _: [(); 88] = [(); assert!(
+    application
+        .get_sorted_records_by_group(group_with_a_very_long_name)
+        .next()?.is_complete
+).len()];

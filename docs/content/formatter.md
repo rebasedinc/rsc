@@ -204,6 +204,14 @@ For supported comma-separated macro arguments, the formatter can break the line 
 It keeps the original delimiters, literal spellings, and trailing comma. [Nested macro examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap)
 For a multiline method chain in `assert!` or `debug_assert!`, style 2021 can keep the receiver beside the opening parenthesis.
 Style 2024 gives the chain its own line. [Style 2021](../../crates/rsc-fmt/tests/fixtures/macro-wrap/assertions-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/macro-wrap/assertions-2024.rs)
+A short chain can use one line. After a multiline receiver, a method aligns with the receiver's closing parenthesis.
+[Chain examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/links.rs)
+
+Pinned rustfmt can split `?.` in a long assertion. A macro named `assert` can forward that input to `stringify!`.
+For example, the compiler returns `receiver.next()?.is_complete` before that split and `receiver.next()? .is_complete` after it.
+The native formatter keeps the question mark and dot together when the source joins them.
+The [compiler test](../../crates/rsc-fmt/tests/fixtures/attribute-input/source.rs) checks the string length after formatting.
+
 The formatter keeps the spelling inside `stringify!`. Any macro can forward its input there, including one imported as `vec!`.
 A comma adjacent to the next argument stays adjacent. A space after a comma can become a line break. [Compiler examples](../../crates/rsc-fmt/tests/fixtures/attribute-input)
 An attribute macro can inspect its entire item. A derive macro can inspect all fields of its input type.

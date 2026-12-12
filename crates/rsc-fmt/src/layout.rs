@@ -4554,22 +4554,35 @@ fn write_macro_group(
     let text = node.text();
     let Some(shape) = macro_args::Shape::read(node) else {
         if matches!(layout, macro_args::Layout::Assertion)
-            && let Some((chain, share)) = macro_args::assertion_chain(node, style)
+            && let Some(chain) = macro_args::Assertion::read(
+                node,
+                style,
+                100usize.saturating_sub(lines.column() + 2 + usize::from(closing_width(suffix))),
+            )
         {
             lines.write(b"(");
-            if !share {
+            if chain.separate {
                 lines.line();
                 lines.depth += 1;
             }
-            let mut rows = chain.split(|&b| b == b'\n');
-            lines.write(rows.next().expect("chain receiver").trim_ascii_end());
-            lines.depth += 1;
-            for row in rows {
-                lines.line();
-                lines.write(row.trim_ascii());
+            for (new_line, link) in chain.rows(node) {
+                if new_line {
+                    lines.line();
+                    lines.depth += usize::from(chain.indent);
+                }
+                let mut rows = link.split(|&b| b == b'\n');
+                lines.write(rows.next().expect("chain link"));
+                if let Some(last) = rows.clone().next_back() {
+                    let indent = last.len() - last.trim_ascii_start().len();
+                    for row in rows {
+                        lines.line();
+                        let spaces = row.len() - row.trim_ascii_start().len();
+                        lines.write(&row[spaces.min(indent)..]);
+                    }
+                }
+                lines.depth -= usize::from(new_line && chain.indent);
             }
-            lines.depth -= 1;
-            if !share {
+            if chain.separate {
                 lines.line();
                 lines.depth -= 1;
             }

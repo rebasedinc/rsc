@@ -812,6 +812,25 @@ fn assertion_chains_use_the_selected_style() {
     }
 }
 
+/// The printed receiver selects the first break. Copying the input rows splits short calls
+/// and indents the first link of a multiline receiver twice.
+#[test]
+fn assertion_links_follow_the_receiver() {
+    let source = include_bytes!("fixtures/macro-wrap/links.rs");
+    for (style, expected) in [
+        (
+            StyleEdition::E2021,
+            include_bytes!("fixtures/macro-wrap/links-2021.rs").as_slice(),
+        ),
+        (
+            StyleEdition::E2024,
+            include_bytes!("fixtures/macro-wrap/links-2024.rs").as_slice(),
+        ),
+    ] {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// Moving the final parenthesis into a comment hides it. Changing a line inside a literal changes its value.
 #[test]
 fn assertion_chains_protect_literals_and_trailing_comments() {

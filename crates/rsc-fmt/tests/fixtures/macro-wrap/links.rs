@@ -1,0 +1,36 @@
+fn check(){
+    assert!(
+        a
+            .foo()
+            .bar()
+    );
+    assert!(
+        self
+            .application
+            .get_sorted_records_by_group(group)
+            .contains(&expected_record)
+    );
+    assert!(builder.start()
+        // Check readiness.
+        .ready());
+    debug_assert!(application
+        .get_sorted_records_by_group(group_with_a_very_long_name)
+        .await.is_ok());
+    assert!(
+        configure(
+            first_very_long_argument,
+            second_long_argument,
+            remaining_options,
+        ).is_ok()
+    );
+    assert!(
+        Arguments::try_parse_from([
+            "application",
+            "some-long-command-name",
+            "delete",
+            "the-name-of-a-group",
+            "events",
+        ])
+        .is_err()
+    );
+}
