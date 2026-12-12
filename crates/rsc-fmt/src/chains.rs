@@ -2370,6 +2370,13 @@ pub(super) fn move_argument(
     if !matches!(arg.kind(), NodeKind::Binary | NodeKind::Postfix) {
         return false;
     }
+    if !short
+        && arg.kind() == NodeKind::Binary
+        && crate::binary::operator(arg).is_some_and(crate::binary::breakable)
+        && !crate::binary::flat_value(arg)
+    {
+        return true;
+    }
     let Some(width) = operand_width(arg).filter(|&w| w > room + usize::from(short)) else {
         return false;
     };

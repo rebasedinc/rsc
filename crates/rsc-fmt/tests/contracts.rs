@@ -4575,3 +4575,15 @@ fn signed_pattern_alternatives_wrap_before_the_literal() {
 fn pack_short_tuple_struct_alternatives() {
     check_default_styles!("chain-width/mixed-patterns");
 }
+
+/// A short operand can share the first line. A long final method call used to split every addition.
+#[test]
+fn short_operands_stay_beside_their_operator() {
+    check_default_styles!("chain-width/binary-size");
+}
+
+/// A method chain can force a binary operand onto several lines. The old layout treated arithmetic as flat in calls and bindings.
+#[test]
+fn split_a_call_around_a_multiline_operand() {
+    check_default_styles!("chain-width/operand-chain");
+}

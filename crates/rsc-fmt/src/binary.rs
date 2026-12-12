@@ -89,11 +89,10 @@ pub(super) fn left_value_broke(node: SyntaxNode<'_>, at: usize) -> bool {
 
 pub(super) fn flat_value(node: SyntaxNode<'_>) -> bool {
     operands(node).is_some_and(|(left, op, right)| {
-        arithmetic_or_bitwise(op.text())
-            || (node.kind() == NodeKind::Range || op.text() == b"as" || breakable(op.text()))
-                && ![left, right]
-                    .iter()
-                    .any(|&n| chains::Shape::read(n).is_some_and(|s| s.wraps(0)))
+        (node.kind() == NodeKind::Range || op.text() == b"as" || breakable(op.text()))
+            && ![left, right]
+                .iter()
+                .any(|&n| chains::Shape::read(n).is_some_and(|s| s.wraps(0)))
     })
 }
 

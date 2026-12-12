@@ -4636,16 +4636,21 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     )
                 };
                 let available = 100usize.saturating_sub(lines.bytes.len() - lines.start + reserve);
+                // A short prefix can keep the next operand. A final word still needs its full line budget.
+                let past_indent = lines.column() > (lines.depth + 1) * 4;
                 if active
                     || !outer_list
                         && (root.kind() == NodeKind::Binary
                             && binary::breakable(part.text)
                             && span.start < last_line_break
                             && last_line_break < part.range.start
-                            && lines.column() > (lines.depth + 1) * 4
+                            && past_indent
                             || (span.start..part.range.start).contains(&last_binary_break)
                                 && (value_operator || binary::left_value_broke(root, last_binary_break))
-                            || binary::wraps(root, part.range.start, available))
+                            || (past_indent
+                                || root.kind() != NodeKind::Binary
+                                || next.as_ref().is_some_and(|p| p.range.end == span.end))
+                                && binary::wraps(root, part.range.start, available))
                 {
                     // The last operand must fit beside the operator, closing parenthesis and try operators.
                     if matches!(
