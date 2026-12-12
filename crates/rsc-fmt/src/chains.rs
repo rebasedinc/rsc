@@ -2394,7 +2394,7 @@ fn measure_flat(
                         return Some((101, prefix));
                     }
                     // The final method shares its line with the space after ! and the first row of the macro.
-                    let (_, first) = crate::macro_args::braced_rows(group).next()?;
+                    let (_, first) = crate::macro_args::rows(group).next()?;
                     return first.is_ascii().then_some((width + 1 + first.len(), prefix));
                 }
                 if !raw.is_ascii() {

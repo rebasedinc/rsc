@@ -1682,7 +1682,7 @@ impl<'s> Lines<'s> {
     }
 
     /// Return whether the continuation rows fit at the new indentation.
-    fn braced_macro(&mut self, node: SyntaxNode<'_>) -> bool {
+    fn indented_macro(&mut self, node: SyntaxNode<'_>) -> bool {
         let text = node.text();
         if text[1..text.len() - 1].trim_ascii().is_empty() {
             self.write(b"{}");
@@ -1692,17 +1692,14 @@ impl<'s> Lines<'s> {
             self.write(text);
             return true;
         }
-        let common = macro_args::braced_rows(node)
-            .skip(1)
-            .filter_map(|(indent, _)| indent)
-            .min();
+        let common = macro_args::rows(node).skip(1).filter_map(|(indent, _)| indent).min();
         let Some(common) = common else {
             self.write(text);
             return true;
         };
         let mut fits = true;
-        let mut rows = macro_args::braced_rows(node);
-        self.write(rows.next().expect("opening brace").1);
+        let mut rows = macro_args::rows(node);
+        self.write(rows.next().expect("opening delimiter").1);
         for (indent, row) in rows {
             self.raw(b"\n");
             // Measure the block shift even for rows whose literal spelling prevents a change.
@@ -3811,7 +3808,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         lines.write(b")");
                     }
                 } else if part.text.starts_with(b"{") {
-                    if !lines.braced_macro(node)
+                    if !lines.indented_macro(node)
                         && !item
                         && statements.method.is_some()
                         && let Some(statement) = statements.current.as_mut()

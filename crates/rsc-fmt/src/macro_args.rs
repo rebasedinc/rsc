@@ -2,8 +2,8 @@
 
 use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode};
 
-/// Return each row of a braced macro and its indentation. Lines inside a literal or doc comment keep their prefix.
-pub(super) fn braced_rows(node: SyntaxNode<'_>) -> impl Iterator<Item = (Option<usize>, &[u8])> {
+/// Return each row of a macro group and its indentation. Lines inside a literal or doc comment keep their prefix.
+pub(super) fn rows(node: SyntaxNode<'_>) -> impl Iterator<Item = (Option<usize>, &[u8])> {
     let mut start = node.range().start;
     let mut protected = node
         .tokens()
@@ -68,22 +68,26 @@ pub(super) fn continued_string(group: SyntaxNode<'_>) -> Option<(&[u8], usize)> 
     (literal[..first].is_ascii() && literal[..first].trim_ascii_end().ends_with(b"\\")).then_some((literal, first))
 }
 
+pub(super) fn call_group(owner: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
+    if owner.kind() != NodeKind::Expression {
+        return None;
+    }
+    let mut parts = owner.children();
+    let Element::Node(path) = parts.next()? else {
+        return None;
+    };
+    if path.kind() != NodeKind::Path || is_stringify(path.text()) {
+        return None;
+    }
+    parts.find_map(|c| match c {
+        Element::Node(n) if n.kind() == NodeKind::TokenTree => Some(n),
+        _ => None,
+    })
+}
+
 impl Shape {
     pub(super) fn call(owner: SyntaxNode<'_>) -> Option<(SyntaxNode<'_>, Self)> {
-        if owner.kind() != NodeKind::Expression {
-            return None;
-        }
-        let mut parts = owner.children();
-        let Element::Node(path) = parts.next()? else {
-            return None;
-        };
-        if path.kind() != NodeKind::Path || is_stringify(path.text()) {
-            return None;
-        }
-        let group = parts.find_map(|c| match c {
-            Element::Node(n) if n.kind() == NodeKind::TokenTree => Some(n),
-            _ => None,
-        })?;
+        let group = call_group(owner)?;
         Some((group, Self::read(group)?))
     }
 
