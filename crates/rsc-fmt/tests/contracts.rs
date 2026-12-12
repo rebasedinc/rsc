@@ -4593,3 +4593,9 @@ fn split_a_call_around_a_multiline_operand() {
 fn nested_path_breaks_before_the_outer_call() {
     check_default_styles!("chain-width/angle-path");
 }
+
+/// Short tuples can move with the other types. The old layout broke only the final tuple and left both arguments on one line.
+#[test]
+fn short_tuple_arguments_split_at_the_outer_list() {
+    check_default_styles!("chain-width/typed-arguments");
+}

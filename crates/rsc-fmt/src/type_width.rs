@@ -106,10 +106,11 @@ impl Group {
         let inner_prefix = last
             .or(first)
             .filter(|n| {
-                (method || last.is_none() && (close == b'>' || singleton))
-                    && (n.text().starts_with(b"(")
-                        || n.text().starts_with(b"dyn Fn")
-                            && !n.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'+'), _))))
+                (n.text().starts_with(b"(")
+                    || n.text().starts_with(b"dyn Fn")
+                        && !n.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'+'), _))))
+                    && (last.is_none() && (close == b'>' || singleton)
+                        || method && flat(*n, n.range().start).is_none_or(|w| w > 62))
             })
             .and_then(|n| flat_until(node, start, n.range().start));
         let width = flat(node, start).unwrap_or(0);
