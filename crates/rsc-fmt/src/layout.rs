@@ -185,7 +185,9 @@ impl Part<'_> {
         match self.role {
             Role::Brace(body) if self.text == b"{" => body == Body::Module || matches!(next.role, Role::Comment(_)),
             Role::ListOpen(ListKind::Record, _) | Role::WhereStart(_) | Role::WhereEnd => false,
-            Role::Attribute { field: true, .. } if matches!(next.role, Role::Comment(_)) => false,
+            Role::Attribute { field: true, .. } | Role::ElementComma(_) if matches!(next.role, Role::Comment(_)) => {
+                false
+            }
             Role::WhereComma => style == crate::StyleEdition::E2021 || matches!(next.role, Role::Comment(_)),
             _ => true,
         }
@@ -2597,6 +2599,11 @@ pub(super) fn wide_fields(node: SyntaxNode<'_>, start: usize) -> bool {
             }
             Kind::Punct(b'{') => nested += 1,
             Kind::Punct(b'}') => nested -= 1,
+            Kind::Punct(b':') if nested == 0 => {
+                // Only a field separator needs a space. A path separator keeps both colons together.
+                let at = range.start - node.range().start;
+                minimum += usize::from(node.text()[at - 1] != b':' && node.text().get(at + 1) != Some(&b':'));
+            }
             _ => {}
         }
         minimum += usize::from(comma) * 2;

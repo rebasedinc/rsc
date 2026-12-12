@@ -1976,7 +1976,7 @@ pub(super) fn multiline_call(node: SyntaxNode<'_>) -> bool {
 pub(super) fn contains_block_closure(list: SyntaxNode<'_>, start: usize) -> bool {
     list.text()[start - list.range().start..].contains(&b'|')
         && list.children().any(|c| {
-            matches!(c, Element::Node(call) if call.kind() == NodeKind::Postfix
+            matches!(c, Element::Node(call) if matches!(call.kind(), NodeKind::Postfix | NodeKind::Aggregate)
             && call.range().start >= start
             && before_tries(call).and_then(|(inner, _)| closure_arguments(inner, call_open(inner)?))
                 .is_some_and(|args| args.first.is_some()))

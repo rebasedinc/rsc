@@ -4354,3 +4354,13 @@ fn patterns_align_attributed_fields() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A tuple with a multiline closure needs its own argument line. A short closure must still fit beside its caller.
+#[test]
+fn tuple_argument_with_closure() {
+    let source = include_bytes!("fixtures/chain-width/recclose.rs");
+    let expected = include_bytes!("fixtures/chain-width/recclose-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
