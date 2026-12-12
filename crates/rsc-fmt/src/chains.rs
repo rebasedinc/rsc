@@ -1296,6 +1296,22 @@ pub(super) fn block_tail(block: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
 pub(super) fn inline_block_width(block: SyntaxNode<'_>) -> Option<u8> {
     single_tail_width(block, false).or_else(|| {
         let tail = block_tail(block)?;
+        if tail.kind() == NodeKind::Expression
+            && tail
+                .text()
+                .strip_prefix(b"loop")
+                .and_then(|rest| rest.trim_ascii_start().strip_prefix(b"{"))
+                .is_some_and(|rest| rest.trim_ascii_start() == b"}")
+        {
+            return Some(7);
+        }
+        if let Some((group, shape)) = crate::macro_args::Shape::call(tail)
+            && !shape.wraps_arguments
+        {
+            let (head, _) = flat_width(tail, tail.range().start, group.range().start, None)?;
+            let width = head + shape.width;
+            return (width <= 100).then(|| line_width(width));
+        }
         if crate::binary::flat_value(tail)
             || tail.kind() == NodeKind::Aggregate
                 && matches!(tail.text().first(), Some(b'(' | b'['))
@@ -2237,6 +2253,12 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
     if value.range().len() <= room / 3 {
         return false;
     }
+    if value.kind() == NodeKind::Block
+        && let Some(width) = inline_block_width(value)
+    {
+        let total = usize::from(width) + b"{  }".len();
+        return total > room && indent + total + suffix <= 100;
+    }
     if matches!(value.kind(), NodeKind::Aggregate | NodeKind::Prefix)
         && value.range().len() + 5 > room
         && value.text().contains(&b'{')
@@ -2580,7 +2602,7 @@ fn measure_flat(
         let owner = matches!(kind, Kind::Punct(b'{' | b';')).then(|| token_owner(node, range.start));
         // Count the braces and spaces of a short block without measuring its argument list again.
         if kind == Kind::Punct(b'{')
-            && last_dot.is_some()
+            && (last_dot.is_some() || previous == b"const")
             && matches!(previous, b"async" | b"move" | b"unsafe" | b"const" | b"try")
             && let Some(block) = owner.filter(|n| n.kind() == NodeKind::Block)
             && block_tail(block)

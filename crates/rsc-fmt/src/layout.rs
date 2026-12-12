@@ -535,7 +535,8 @@ impl<'s> Parts<'s> {
                             }
                             None
                         }
-                        NodeKind::Block if parent == NodeKind::Statement => {
+                        NodeKind::Block if parent == NodeKind::Statement
+                            && !self.source[frame.node.range().start..range.start].trim_ascii_end().ends_with(b"=") => {
                             if (self.style == crate::StyleEdition::E2024
                                 || !frame
                                     .node
@@ -568,7 +569,7 @@ impl<'s> Parts<'s> {
                             None
                         }
                         NodeKind::Block
-                            if matches!(parent, NodeKind::Aggregate | NodeKind::Postfix)
+                            if matches!(parent, NodeKind::Aggregate | NodeKind::Postfix | NodeKind::Statement)
                                 || parent == NodeKind::Expression
                                     && frame.body != Body::AttributedExpression
                                     && (frame.saw_pipe
@@ -755,6 +756,20 @@ impl<'s> Parts<'s> {
                         && binary::operator(frame.node) != Some(op)
                     {
                         self.binary_groups.push(node);
+                    }
+                    // Style 2024 keeps a loop on its own line inside a callback argument.
+                    if matches!(body, Body::InlineTail { .. })
+                        && frame.saw_pipe
+                        && self.style == crate::StyleEdition::E2024
+                        && chains::block_tail(node).is_some_and(|tail| item_head(tail, self.source) == b"loop")
+                        && self
+                            .stack
+                            .iter()
+                            .rev()
+                            .nth(1)
+                            .is_some_and(|f| f.node.kind() == NodeKind::Postfix)
+                    {
+                        body = Body::Block;
                     }
                     self.stack.push(Frame::new(node, body, wrapped));
                     if wrapped {
@@ -4321,7 +4336,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.write(b"}");
                     part = next.take().expect("closing brace");
                     next = parts.read()?;
-                    if next_is_item(next.as_ref(), &headers) {
+                    if !matches!(bodies.last(), Some(Body::InlineTail { .. } | Body::ClosureTail { .. }))
+                        && next_is_item(next.as_ref(), &headers)
+                    {
                         lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                     }
                 } else if let Body::LetElse(width) = body

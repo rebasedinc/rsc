@@ -2228,3 +2228,136 @@ registry_for_shared_borrowed_resource_types.root().func_wrap("f", |mut cx, (r,):
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A binding can keep a short tail inside braces. Treating every block as an else clause expanded the initializer.
+#[test]
+fn short_block_initializers_keep_their_braces() {
+    let source = br##"fn open(){
+let loader={self.read_loaders().find(asset_type_id, asset_path)};
+let inner = {
+    self.inner_entity.load(Ordering::Relaxed)
+};
+let handler = { handler };
+let name = { // keep this note
+read() };
+let data = {read();load()};
+let Some(name) = next() else {return};
+}
+"##;
+    let expected = br##"fn open() {
+    let loader = { self.read_loaders().find(asset_type_id, asset_path) };
+    let inner = { self.inner_entity.load(Ordering::Relaxed) };
+    let handler = { handler };
+    let name = {
+        // keep this note
+        read()
+    };
+    let data = {
+        read();
+        load()
+    };
+    let Some(name) = next() else { return };
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A macro can fit in a block with a required return type. Ignoring its group split short closures.
+#[test]
+fn a_macro_tail_fits_inside_required_braces() {
+    let source = br##"fn work(){
+schedule.add_systems(|| -> () {panic!("Executor ignored Stepping")});
+let _ = async move {todo!()};
+let ptr = unsafe {msg_send![super(this), init]};
+let ok = ready(async {check!(first, second)});
+}
+"##;
+    let expected = br##"fn work() {
+    schedule.add_systems(|| -> () { panic!("Executor ignored Stepping") });
+    let _ = async move { todo!() };
+    let ptr = unsafe { msg_send![super(this), init] };
+    let ok = ready(async { check!(first, second) });
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A long macro must leave the block open. Adding punctuation to a saturated width can overflow.
+#[test]
+fn a_wide_macro_keeps_the_block_open() {
+    let text = "x".repeat(255);
+    let source = format!("fn run(){{let value = async {{ trace!(\"{text}\") }};}}\n");
+    let legacy = format!("fn run() {{\n    let value = async {{\n        trace!(\"{text}\")\n    }};\n}}\n");
+    let current = format!(
+        "fn run() {{\n    let value = async {{\n        trace!(\n            \"{text}\"\n        )\n    }};\n}}\n"
+    );
+    check(
+        source.as_bytes(),
+        legacy.as_bytes(),
+        Edition::E2021,
+        StyleEdition::E2021,
+    );
+    check(
+        source.as_bytes(),
+        current.as_bytes(),
+        Edition::E2021,
+        StyleEdition::E2024,
+    );
+}
+
+/// Style 2024 keeps an empty loop in a callback on a separate line. Applying it to both styles expanded short callbacks.
+#[test]
+fn an_empty_loop_fits_inside_a_typed_closure() {
+    let source = br#"fn configure(){
+linker.func_wrap("", "f", || -> Result<()> {loop {}})?;
+linker.func_wrap("", "next", || -> Result<()> {loop { step(); }})?;
+}
+"#;
+    let legacy = br#"fn configure() {
+    linker.func_wrap("", "f", || -> Result<()> { loop {} })?;
+    linker.func_wrap("", "next", || -> Result<()> {
+        loop {
+            step();
+        }
+    })?;
+}
+"#;
+    let current = br#"fn configure() {
+    linker.func_wrap("", "f", || -> Result<()> {
+        loop {}
+    })?;
+    linker.func_wrap("", "next", || -> Result<()> {
+        loop {
+            step();
+        }
+    })?;
+}
+"#;
+    check(source, legacy, Edition::E2021, StyleEdition::E2021);
+    check(source, current, Edition::E2021, StyleEdition::E2024);
+}
+
+/// A const block can fit after the call splits. Restricting it to the remaining argument width split its body.
+#[test]
+fn a_const_argument_moves_as_a_block() {
+    let source = br##"fn configure(){
+let value = call(first, const { READ_ONLY_WORKSPACE_DIRECTORY_CONFIGURATION_PATH });
+let brief = call(first, const { VALUE });
+}
+"##;
+    let expected = br##"fn configure() {
+    let value = call(
+        first,
+        const { READ_ONLY_WORKSPACE_DIRECTORY_CONFIGURATION_PATH },
+    );
+    let brief = call(first, const { VALUE });
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
