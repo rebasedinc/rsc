@@ -473,22 +473,8 @@ impl Parser<'_> {
             self.expect("(");
             let mut first = true;
             self.list(")", |p| {
-                p.attrs();
-                let is_first = core::mem::replace(&mut first, false);
-                if p.eat(b"...") || p.receiver(is_first) {
-                    return;
-                }
-                if matches!(p.word(), b"mut" | b"&")
-                    && p.after_next() == b":"
-                    && !p.tree.source[p.tree.offset(p.significant(p.significant(p.pos + 1) + 1))..].starts_with(b"::")
-                {
-                    p.pattern(false);
-                    p.expect(":");
-                } else if (p.name() || p.at(b"_")) && p.following() == b":" && !p.next_is_path_separator() {
-                    p.bump();
-                    p.bump();
-                }
-                p.ty();
+                p.pointer_parameter(first);
+                first = false;
             });
             if self.eat(b"->") {
                 self.ty();
@@ -516,6 +502,25 @@ impl Parser<'_> {
         } else {
             self.missing("type");
         }
+    }
+
+    fn pointer_parameter(&mut self, first: bool) {
+        self.attrs();
+        if self.eat(b"...") || self.receiver(first) {
+            return;
+        }
+        if matches!(self.word(), b"mut" | b"&")
+            && self.after_next() == b":"
+            && !self.tree.source[self.tree.offset(self.significant(self.significant(self.pos + 1) + 1))..]
+                .starts_with(b"::")
+        {
+            self.pattern(false);
+            self.expect(":");
+        } else if (self.name() || self.at(b"_")) && self.following() == b":" && !self.next_is_path_separator() {
+            self.bump();
+            self.bump();
+        }
+        self.ty();
     }
 
     pub(super) fn abi(&mut self) {

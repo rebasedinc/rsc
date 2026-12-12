@@ -473,50 +473,8 @@ impl Parser<'_> {
         if self.expect("(") {
             let mut first = true;
             self.list(")", |p| {
-                let m = p.mark();
-                p.attrs();
-                let constant = p.at(b"const");
-                if constant {
-                    p.unstable("function_arg_const_generics");
-                    p.bump();
-                }
-                if !p.eat(b"...") && !p.receiver(first) {
-                    let anonymous = p.scope == Scope::Trait && p.edition == Edition::E2015;
-                    if anonymous
-                        && (p.at(b"[")
-                            || p.path_start()
-                                && (matches!(p.following(), b"," | b")" | b"<") || p.next_is_path_separator()))
-                    {
-                        p.ty();
-                        if p.eat(b":") {
-                            p.ty();
-                        }
-                    } else {
-                        let start = p.pos;
-                        p.pattern(false);
-                        if p.at(b":") && anonymous {
-                            let mut at = start;
-                            while p.word_at(at) == b"&" {
-                                at = p.significant(at + 1);
-                            }
-                            if p.word_at(at) == b"mut" {
-                                at = p.significant(at + 1);
-                            }
-                            if p.significant(at + 1) != p.pos {
-                                p.missing("simple parameter name in a Rust 2015 trait");
-                            }
-                        }
-                        if p.eat(b":") {
-                            if constant || !p.eat(b"...") {
-                                p.ty();
-                            }
-                        } else if !anonymous {
-                            p.missing("parameter type");
-                        }
-                    }
-                }
+                p.parameter(first);
                 first = false;
-                p.finish(m, N::Parameter);
             });
         }
         if self.eat(b"->") {
@@ -536,6 +494,52 @@ impl Parser<'_> {
         if !self.eat(b";") {
             self.block();
         }
+    }
+
+    fn parameter(&mut self, first: bool) {
+        let m = self.mark();
+        self.attrs();
+        let constant = self.at(b"const");
+        if constant {
+            self.unstable("function_arg_const_generics");
+            self.bump();
+        }
+        if !self.eat(b"...") && !self.receiver(first) {
+            let anonymous = self.scope == Scope::Trait && self.edition == Edition::E2015;
+            if anonymous
+                && (self.at(b"[")
+                    || self.path_start()
+                        && (matches!(self.following(), b"," | b")" | b"<") || self.next_is_path_separator()))
+            {
+                self.ty();
+                if self.eat(b":") {
+                    self.ty();
+                }
+            } else {
+                let start = self.pos;
+                self.pattern(false);
+                if self.at(b":") && anonymous {
+                    let mut at = start;
+                    while self.word_at(at) == b"&" {
+                        at = self.significant(at + 1);
+                    }
+                    if self.word_at(at) == b"mut" {
+                        at = self.significant(at + 1);
+                    }
+                    if self.significant(at + 1) != self.pos {
+                        self.missing("simple parameter name in a Rust 2015 trait");
+                    }
+                }
+                if self.eat(b":") {
+                    if constant || !self.eat(b"...") {
+                        self.ty();
+                    }
+                } else if !anonymous {
+                    self.missing("parameter type");
+                }
+            }
+        }
+        self.finish(m, N::Parameter);
     }
 
     pub(super) fn receiver(&mut self, first: bool) -> bool {
