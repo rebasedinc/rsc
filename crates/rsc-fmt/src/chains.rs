@@ -451,7 +451,8 @@ impl<'s> Shape<'s> {
             && let Some(last) = last_dot
             && node.descendants().take_while(|n| n.range().start < last).any(|n| {
                 n.range().end <= last
-                    && (n.kind() == NodeKind::Literal && n.text().contains(&b'\n')
+                    && (n.kind() == NodeKind::Attribute && n.range().start > dot
+                        || n.kind() == NodeKind::Literal && n.text().contains(&b'\n')
                         || n.kind() == NodeKind::Postfix && long_argument_list(n))
             })
         {
@@ -1106,7 +1107,7 @@ pub(super) fn is_match(node: SyntaxNode<'_>) -> bool {
         && matches!(node.children().next(), Some(Element::Token(Kind::Keyword, r)) if &node.text()[..r.len()] == b"match")
 }
 
-fn is_if(node: SyntaxNode<'_>) -> bool {
+pub(super) fn is_if(node: SyntaxNode<'_>) -> bool {
     node.kind() == NodeKind::Expression
         && matches!(node.children().next(), Some(Element::Token(Kind::Keyword, r)) if &node.text()[..r.len()] == b"if")
 }
@@ -1687,7 +1688,8 @@ pub(super) fn contains_block_closure(list: SyntaxNode<'_>, start: usize) -> bool
         && list.children().any(|c| {
             matches!(c, Element::Node(call) if call.kind() == NodeKind::Postfix
             && call.range().start >= start
-            && call_open(call).and_then(|at| closure_arguments(call, at)).is_some_and(|args| args.first.is_some()))
+            && before_tries(call).and_then(|(inner, _)| closure_arguments(inner, call_open(inner)?))
+                .is_some_and(|args| args.first.is_some()))
         })
 }
 
@@ -2039,6 +2041,15 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize) -> Option<b
                 NodeKind::Statement if n.range().len() > 100usize.saturating_sub(indent + 4) / 3 => {
                     let tail = usize::from(n.text().ends_with(b";"));
                     let span = n.range();
+                    // A chain that already breaks at the original indentation costs no extra line here.
+                    if operand.kind() == NodeKind::Let
+                        && let Some(Element::Node(expr)) = n.children().next()
+                        && (multiline_tuple(expr)
+                            || expr.kind() == NodeKind::Postfix
+                                && Shape::read(expr).is_some_and(|s| s.links > 1 && s.wraps(indent)))
+                    {
+                        return false;
+                    }
                     flat_width(n, span.start, span.end - tail, None)
                         .is_none_or(|(width, _)| indent + 4 + width + tail > 100)
                 }
@@ -2508,12 +2519,20 @@ fn measure_flat(
         if !text.is_ascii() || text.contains(&b'\n') {
             return None;
         }
-        if closed_pipe && text == b"if" && last_dot.is_some_and(|dot| range.start < dot) {
+        if text == b"if" && last_dot.is_some_and(|dot| range.start < dot) {
             let branch = token_owner(node, range.start);
+            if !is_if(branch) {
+                return None;
+            }
             let Some(tail) = crate::layout::short_if_width(branch) else {
                 return Some((101, prefix));
             };
-            width += usize::from(tail);
+            // A call can move the entire argument list. Only a tuple includes the preceding comma here.
+            if comma && token_owner(node, range.start - previous.len()).kind() != NodeKind::Aggregate {
+                return None;
+            }
+            width += usize::from(tail) + 2 * usize::from(comma);
+            comma = false;
             while tokens.next_if(|(_, r)| r.end <= branch.range().end).is_some() {}
             closed_pipe = false;
             previous = b"}";

@@ -1514,6 +1514,29 @@ fn closure_comparisons_share_the_final_method_line() {
     }
 }
 
+/// A try operator must not hide a multiline closure. A conditional can also force a break before the next method.
+#[test]
+fn nested_arguments_contribute_their_printed_width() {
+    let source = include_bytes!("fixtures/chain-width/nested-arguments.rs");
+    let expected = include_bytes!("fixtures/chain-width/nested-arguments-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+    formatter_check::input(source);
+}
+
+/// An attribute needs its own line. Breaking the surrounding list must not also split a short receiver.
+/// A chain in the body of a conditional can already need separate lines at both binding positions.
+#[test]
+fn argument_attributes_and_conditional_bodies_keep_their_indentation() {
+    let source = include_bytes!("fixtures/chain-width/argument-layout.rs");
+    let expected = include_bytes!("fixtures/chain-width/argument-layout-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+    formatter_check::input(source);
+}
+
 /// A short tail can lose redundant braces. A long comparison must first try the available binding indentation.
 #[test]
 fn closure_tails_fit_the_binding_or_keep_a_block() {

@@ -2018,6 +2018,9 @@ pub(super) fn wide_fields(node: SyntaxNode<'_>, start: usize) -> bool {
 }
 
 pub(super) fn block_argument(mut value: SyntaxNode<'_>) -> bool {
+    if chains::is_if(value) && short_if_width(value).is_none() {
+        return true;
+    }
     if value.kind() == NodeKind::Prefix {
         if record_open(value).is_some() {
             return true;
@@ -2192,6 +2195,10 @@ fn list_open<'s>(
             )
             && value.range().start >= start
         {
+            // A postfix expression can start with an attribute on its receiver.
+            if value.kind() == NodeKind::Attribute || value.text().starts_with(b"#") {
+                return Role::ListOpen(kind, true);
+            }
             arguments += 1;
             multiline_binary |=
                 value.kind() == NodeKind::Binary && value.text().contains(&b'\n') && binary::commented_operator(value);
