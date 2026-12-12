@@ -5930,7 +5930,7 @@ fn write_macro_group(
 ) -> LayoutResult<bool> {
     let text = node.text();
     let suffix = &source[node.range().end..];
-    let shape = macro_args::Shape::read(node);
+    let shape = macro_args::Shape::measure(node);
     let chain = match layout {
         macro_args::Layout::Assertion => shape.is_none() || text.contains(&b'|') && text.contains(&b'!'),
         macro_args::Layout::Separate => shape.is_none() && macro_args::MethodChain::plain(node),
@@ -6061,10 +6061,9 @@ fn write_macro_group(
     }
     let vertical = shape.count != 0 && (shape.width > limit || shape.wraps_arguments);
     if vertical
-        && style == crate::StyleEdition::E2021
         && node.children().any(|e| {
             matches!(e, Element::Token(Kind::Literal(_), r)
-            if (lines.depth + 1) * 4 + r.len() + 1 > 100)
+            if !macro_args::literal_fits(&source[r.start..r.end], (lines.depth + 1) * 4, style))
         })
     {
         lines.write(text);

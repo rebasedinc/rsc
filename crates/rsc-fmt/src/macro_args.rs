@@ -54,6 +54,23 @@ pub(super) struct Shape {
     pub(super) count: usize,
     pub(super) short_values: bool,
     pub(super) wraps_arguments: bool,
+    multiline: bool,
+}
+
+/// The first row reserves indentation and a comma. Only the last row needs the comma after a newline.
+pub(super) fn literal_fits(text: &[u8], indent: usize, style: crate::StyleEdition) -> bool {
+    let mut rows = text.split(|&b| b == b'\n').peekable();
+    let mut fits = true;
+    let mut continued = style == crate::StyleEdition::E2024;
+    let mut prefix = indent;
+    while let Some(row) = rows.next() {
+        let last = rows.peek().is_none();
+        continued &= last || row.ends_with(b"\\");
+        let reserve = usize::from(last || prefix != 0);
+        fits &= crate::chains::token_width(row).is_some_and(|width| prefix + width + reserve <= 100);
+        prefix = 0;
+    }
+    fits || continued
 }
 
 /// A format macro with one continued string can move the delimiters without changing the literal.
@@ -123,13 +140,19 @@ impl Shape {
     }
 
     pub(super) fn read(node: SyntaxNode<'_>) -> Option<Self> {
+        Self::measure(node).filter(|shape| !shape.multiline)
+    }
+
+    pub(super) fn measure(node: SyntaxNode<'_>) -> Option<Self> {
         let mut width = 2;
         let mut count = 0;
         let mut short_values = true;
         let mut separated = false;
         let mut trailing_comma = false;
+        let mut multiline = false;
         arguments(node, |arg| {
             width += usize::from(arg.separated) + arg.text.len() + usize::from(arg.comma);
+            multiline |= arg.multiline;
             separated |= arg.separated;
             trailing_comma = arg.comma;
             short_values &= arg.simple && arg.text.len() <= 10;
@@ -139,7 +162,8 @@ impl Shape {
             width,
             count,
             short_values,
-            wraps_arguments: separated && width - 2 - usize::from(trailing_comma) > 60,
+            multiline,
+            wraps_arguments: multiline || separated && width - 2 - usize::from(trailing_comma) > 60,
         })
     }
 }
@@ -149,6 +173,7 @@ pub(super) struct Argument<'s> {
     pub(super) comma: bool,
     pub(super) separated: bool,
     simple: bool,
+    multiline: bool,
 }
 
 /// Visit the original spelling of each value. A comma belongs to the value before it.
@@ -167,6 +192,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
     let mut end = 0;
     let mut need_operand = true;
     let mut simple = true;
+    let mut literal = None;
     while let Some(child) = children.next() {
         match child {
             Element::Token(Kind::Punct(p), range) if p == close || p == b',' => {
@@ -175,7 +201,9 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                         return None;
                     }
                     let value = &text[begin - start..end - start];
-                    if value.contains(&b'\n') {
+                    // The literal owns its internal newlines. Move only its delimiters and separators.
+                    let multiline = value.contains(&b'\n');
+                    if multiline && literal != Some((begin, end)) {
                         return None;
                     }
                     emit(Argument {
@@ -183,6 +211,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                         comma: p == b',',
                         separated: previous_comma.is_some_and(|end| end < begin),
                         simple,
+                        multiline,
                     });
                 } else if p == b',' {
                     return None;
@@ -194,7 +223,12 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                 need_operand = true;
                 simple = true;
             }
-            Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_), r) if need_operand => {
+            Element::Token(kind @ (Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_)), r)
+                if need_operand =>
+            {
+                if matches!(kind, Kind::Literal(_)) {
+                    literal = Some((r.start, r.end));
+                }
                 first.get_or_insert(r.start);
                 end = r.end;
                 need_operand = false;

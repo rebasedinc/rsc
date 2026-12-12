@@ -4235,3 +4235,13 @@ fn borrowed_chains_and_commented_closures() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A multiline literal needs a separate macro argument line. Moving its internal spaces can change the string value.
+#[test]
+fn multiline_macro_strings() {
+    let source = include_bytes!("fixtures/chain-width/multiline-strings.rs");
+    let expected = include_bytes!("fixtures/chain-width/multiline-strings-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
