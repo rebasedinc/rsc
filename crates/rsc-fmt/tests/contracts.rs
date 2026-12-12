@@ -2776,3 +2776,41 @@ let task = ||loop{tick();};
     check(source, previous, Edition::E2021, StyleEdition::E2021);
     check(source, current, Edition::E2021, StyleEdition::E2024);
 }
+
+/// An assignment can end a short block. The formatter split short assignments and declined a long right operand.
+#[test]
+fn block_assignments_fit_the_line_or_keep_the_original_tail() {
+    let v54 = "x".repeat(54);
+    let v62 = "x".repeat(62);
+    let v78 = "x".repeat(78);
+    let v97 = "x".repeat(97);
+    let source = format!(
+        r#"fn f(){{
+let a={{v=xxx}};
+let b=unsafe {{ v += {v78} }};
+let c=|| -> () {{state.value={v54}}};
+let d=run(async {{v=read({v62})}});
+let e={{v  =  {v97}}};
+let f=after();
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    let a = {{ v = xxx }};
+    let b = unsafe {{
+        v += {v78}
+    }};
+    let c = || -> () {{ state.value = {v54} }};
+    let d = run(async {{ v = read({v62}) }});
+    let e = {{
+        v  =  {v97}
+    }};
+    let f = after();
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}

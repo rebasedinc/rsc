@@ -1334,6 +1334,7 @@ pub(super) fn inline_block_width(block: SyntaxNode<'_>) -> Option<u8> {
             return (width <= 100).then(|| line_width(width));
         }
         if crate::binary::flat_value(tail)
+            || crate::binary::operator(tail).is_some_and(crate::binary::assignment)
             || tail.kind() == NodeKind::Aggregate
                 && matches!(tail.text().first(), Some(b'(' | b'['))
                 && !multiline_tuple(tail)
@@ -2375,8 +2376,8 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
         return false;
     }
     let fits_below = |width: usize| width > room && indent + width + suffix <= 100;
-    if block_value_width(value).is_some_and(fits_below) {
-        return true;
+    if let Some(width) = block_value_width(value) {
+        return fits_below(width);
     }
     if matches!(value.kind(), NodeKind::Aggregate | NodeKind::Prefix)
         && value.range().len() + 5 > room

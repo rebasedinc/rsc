@@ -414,7 +414,11 @@ impl<'s> Parts<'s> {
                     usize::from(owner.text().ends_with(b";")),
                 )
             }
-            NodeKind::Binary if owner.range().start == start => (usize::from(!lines.at_start()), 0),
+            NodeKind::Binary
+                if owner.range().start == start || binary::operator(owner).is_some_and(binary::assignment) =>
+            {
+                (usize::from(!lines.at_start()), 0)
+            }
             _ => return false,
         };
         (lines.depth + indent) * 4 + width + separator > 100
