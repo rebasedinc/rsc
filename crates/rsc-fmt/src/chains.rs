@@ -2524,6 +2524,16 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
     if multiline_tuple(value) {
         return false;
     }
+    // A single element can use the line if it also fits on an indented row with its comma.
+    if value.kind() == NodeKind::Aggregate && matches!(value.text().first(), Some(b'(' | b'[')) {
+        let mut elements = value.children().filter(|c| matches!(c, Element::Node(_)));
+        if let Some(Element::Node(element)) = elements.next()
+            && matches!(element.kind(), NodeKind::Path | NodeKind::Literal)
+            && elements.next().is_none()
+        {
+            return operand_width(element).is_some_and(|width| indent + 4 + width < 100);
+        }
+    }
     if matches!(value.kind(), NodeKind::Literal | NodeKind::Path)
         || crate::binary::flat_value(value)
         || value.kind() == NodeKind::Postfix
@@ -2853,10 +2863,11 @@ fn measure_flat(
         let next_word = is_word(kind);
         if comma && !matches!(kind, Kind::Punct(b')' | b']' | b'>')) {
             width += 2;
-        } else if comma && parameters && kind == Kind::Punct(b')') {
-            // The comma in a singleton tuple belongs to the closure parameter's pattern or type.
+        } else if comma && kind == Kind::Punct(b')') {
+            // A tuple with one element keeps its comma in expressions, patterns and types.
             let tuple = token_owner(node, range.start);
-            if matches!(tuple.kind(), NodeKind::Pattern | NodeKind::Type)
+            if (tuple.kind() == NodeKind::Aggregate
+                || parameters && matches!(tuple.kind(), NodeKind::Pattern | NodeKind::Type))
                 && tuple.text().starts_with(b"(")
                 && tuple.children().filter(|c| matches!(c, Element::Node(_))).count() == 1
             {

@@ -410,7 +410,9 @@ impl<'s> Parts<'s> {
                 if matches!(self.source[part.range.end..owner.range().end].trim_ascii(), b"" | b";") =>
             {
                 (
-                    usize::from(owner.range().start < start && !lines.at_start()),
+                    usize::from(
+                        owner.range().start < start && lines.column() + part.text.len() > lines.depth * 4 + width,
+                    ),
                     usize::from(owner.text().ends_with(b";")),
                 )
             }
@@ -2851,8 +2853,7 @@ impl ListStart {
         }
 
         // A try can hide the statement terminator from the closing parenthesis.
-        if method
-            && reserve > 1
+        if reserve > 1
             && suffix.trim_ascii_start().starts_with(b"?")
             && suffix.iter().copied().find(|b| !b.is_ascii_whitespace() && *b != b'?') == Some(b';')
             && call.range().len() > 100usize.saturating_sub(used) / 3
@@ -3015,7 +3016,8 @@ impl List {
             }
         ) && first_dot
             .is_some_and(|at| at >= lines.start && at - start <= 60 && at - lines.start + 2 <= 100);
-        let columns = end - lines.start + 1 + suffix + usize::from(jump && suffix != 0 && !chain);
+        let comma = matches!(self.kind, ListKind::Tuple { singleton: true, .. });
+        let columns = end - lines.start + 1 + suffix + usize::from(comma || jump && suffix != 0 && !chain);
         let size = end - start;
         let outer_can_wrap = parent.is_some_and(|outer| {
             let ListLayout::Horizontal { start, .. } = outer.layout else {
@@ -4236,6 +4238,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                 if (lines.depth + 1) * 4 + r.len() + 1 > 100 && source[r.clone()].is_ascii())
                         })
                     {
+                        // A standalone invocation ends before the statement's semicolon.
+                        if let Some(Element::Node(expr)) = statement.scope.node.children().next()
+                            && expr.range().end == node.range().end
+                            && macro_args::call_group(expr).is_some()
+                        {
+                            statement.scope.node = expr;
+                            statement.scope.end = expr.range().end;
+                        }
                         statement.retain = true;
                     }
                     kept_macro = write_macro_group(&mut lines, node, &lists, source, layout, options.style_edition)?;

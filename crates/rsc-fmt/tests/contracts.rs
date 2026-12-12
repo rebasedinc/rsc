@@ -2814,3 +2814,76 @@ let f=after();
         check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
     }
 }
+
+/// A tuple needs its comma on the binding line. A single array element can use the whole continuation line.
+#[test]
+fn a_single_element_reserves_only_its_own_punctuation() {
+    let v77 = "x".repeat(77);
+    let v80 = "x".repeat(80);
+    let v81 = "x".repeat(81);
+    let v88 = "x".repeat(88);
+    let v90 = "x".repeat(90);
+    let source = format!(
+        r#"fn f(){{
+let value=({v80},);
+let value=({v81},);
+let value=({v88},);
+let value=[{v88}];
+let value={{ ({v77},) }};
+let value=&  {v90};
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    let value = ({v80},);
+    let value =
+        ({v81},);
+    let value = (
+        {v88},
+    );
+    let value = [
+        {v88},
+    ];
+    let value =
+        {{ ({v77},) }};
+    let value =
+        &{v90};
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// The statement owns the semicolon. Preserving the whole statement left spaces after the macro delimiter.
+#[test]
+fn a_wide_macro_keeps_its_input_but_the_statement_owns_the_semicolon() {
+    let v85 = "x".repeat(85);
+    let v89 = "x".repeat(89);
+    let v92 = "x".repeat(92);
+    let source = format!(
+        r#"fn f(){{
+read! (  {v92}  ) ;
+let v  =  read! (  {v92}  ) ;
+read ( {v89} ) ? ;
+return ({v85},);
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    read! (  {v92}  );
+    let v  =  read! (  {v92}  ) ;
+    read(
+        {v89},
+    )?;
+    return ({v85},);
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
