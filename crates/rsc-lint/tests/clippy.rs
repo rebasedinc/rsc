@@ -224,6 +224,7 @@ fn attribute_ranges() {
 }
 
 /// A private package can opt into metadata checks. A license file and a nonempty keyword each satisfy one field.
+/// Include siblings in Cargo order. A repeated key must keep each distinct affix exactly once.
 #[test]
 fn publication_policy() {
     let package = rsc_lint::clippy::PackageMetadata {
@@ -242,11 +243,57 @@ fn publication_policy() {
         "package `api` is missing `package.categories` metadata"
     );
     let public = rsc_lint::clippy::PackageMetadata {
+        name: "core",
         publish: true,
         license_file: "",
         ..package
     };
-    assert_eq!(public.missing(false).count(), 2);
+    let members = [
+        (package, &["with-x-support"][..]),
+        (public, &["no-std", "with-x-support"][..]),
+    ];
+    let rules = rsc_lint::clippy::CargoPolicy {
+        metadata: Warn,
+        negative: Deny,
+        redundant: Warn,
+        ignore_publish: false,
+    };
+    let mut reports = Vec::new();
+    rules.check(&members, |rule, level, message| {
+        reports.push((rule, level, message.to_string()))
+    });
+    let metadata = "clippy::cargo_common_metadata";
+    let redundant = "clippy::redundant_feature_names";
+    assert_eq!(
+        reports,
+        [
+            (
+                metadata,
+                Warn,
+                "package `core` is missing `either package.license or package.license_file` metadata".into()
+            ),
+            (
+                metadata,
+                Warn,
+                "package `core` is missing `package.categories` metadata".into()
+            ),
+            (
+                redundant,
+                Warn,
+                r#"the "with-" prefix in the feature name "with-x-support" is redundant"#.into()
+            ),
+            (
+                redundant,
+                Warn,
+                r#"the "-support" suffix in the feature name "with-x-support" is redundant"#.into()
+            ),
+            (
+                "clippy::negative_feature_names",
+                Deny,
+                r#"the "no-" prefix in the feature name "no-std" is negative"#.into()
+            ),
+        ]
+    );
 }
 
 /// A match arm can end without a comma. An explicit marker covers one field or argument.

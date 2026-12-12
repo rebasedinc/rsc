@@ -72,7 +72,10 @@ Preserve the applicability of each suggestion. Only the host can submit an edit 
 ## Package and attribute inputs
 
 Use resolved Cargo metadata, including inherited fields and implicit features. The two feature rules and the metadata rule default to allow.
-Check each package once per selected configuration. A prefix check precedes a suffix check.
+Call `CargoPolicy::check` once per driver invocation with every member from `cargo metadata --no-deps`, in Cargo order.
+Use the invoking crate's effective levels. The metadata findings precede the feature findings.
+Pass each member's feature keys in sorted order. Identical keys across members share one set of findings in that invocation.
+A prefix check precedes a suffix check. A key can trigger both checks.
 The negative prefixes are `no-`, `no_`, `not-` and `not_`. The redundant prefixes use `use` or `with` and the same separators.
 The redundant suffixes are `-support` and `_support`.
 Clippy anchors the package reports at byte zero of the configuration file or crate root in the comparison fixtures.

@@ -198,6 +198,51 @@ impl PackageMetadata<'_> {
     }
 }
 
+/// The effective package rules for one invocation. All three rules default to allow.
+#[derive(Clone, Copy, Debug)]
+pub struct CargoPolicy {
+    /// The level of `cargo_common_metadata`.
+    pub metadata: Level,
+    /// The level of `negative_feature_names`.
+    pub negative: Level,
+    /// The level of `redundant_feature_names`.
+    pub redundant: Level,
+    /// The configuration option `cargo-ignore-publish`.
+    pub ignore_publish: bool,
+}
+
+impl CargoPolicy {
+    /// Compare all members in Cargo metadata order. Supply each member's sorted feature keys, including implicit features.
+    /// Two members with the same key share the feature diagnostic at the crate root.
+    pub fn check(
+        self,
+        members: &[(PackageMetadata<'_>, &[&str])],
+        mut report: impl FnMut(&'static str, Level, &dyn fmt::Display),
+    ) {
+        if self.metadata != Level::Allow {
+            for (package, _) in members {
+                for message in package.missing(self.ignore_publish) {
+                    report(CARGO_COMMON_METADATA, self.metadata, &message);
+                }
+            }
+        }
+        if self.negative == Level::Allow && self.redundant == Level::Allow {
+            return;
+        }
+        let mut seen = BTreeSet::new();
+        for &(_, keys) in members {
+            for issue in keys
+                .iter()
+                .flat_map(|key| feature_names(key, self.negative, self.redundant))
+            {
+                if seen.insert((issue.name, issue.suffix)) {
+                    report(issue.rule, issue.level, &issue);
+                }
+            }
+        }
+    }
+}
+
 /// Equal operands in a binary expression.
 pub const EQ_OP: &str = "clippy::eq_op";
 
