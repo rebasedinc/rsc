@@ -1949,3 +1949,29 @@ body
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A callback can wrap inside the final method. Measuring its parameters on the receiver line split earlier methods.
+#[test]
+fn nested_callback_can_break_before_its_parameters() {
+    let source = br##"fn f(){if condition{if condition{if condition{button.icon_size(IconSize::Small).on_click(cx.listener(move |picker, _, window, cx| { picker.delegate.remove_worktree_from_window(&worktree_path,window,cx); }))}}}}
+"##;
+    let expected = br##"fn f() {
+    if condition {
+        if condition {
+            if condition {
+                button.icon_size(IconSize::Small).on_click(cx.listener(
+                    move |picker, _, window, cx| {
+                        picker
+                            .delegate
+                            .remove_worktree_from_window(&worktree_path, window, cx);
+                    },
+                ))
+            }
+        }
+    }
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

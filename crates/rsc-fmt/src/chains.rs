@@ -15,7 +15,7 @@ pub(super) struct Shape<'s> {
     pub(super) follow_receiver: bool,
     root: SyntaxNode<'s>,
     width: usize,
-    closure: Option<(usize, ClosureHead)>,
+    closure: Option<ChainClosure>,
     flat_closure: Option<ClosureWidth>,
     pub(super) argument_chain: bool,
     pub(super) packed: Option<MethodHeaders>,
@@ -543,14 +543,26 @@ impl<'s> Shape<'s> {
             && end > open
             && let Some(argument) = argument
         {
-            if is_closure(argument) {
-                if let Some(header) = closure_head(argument).filter(|h| h.block || h.match_width > 60) {
-                    closure = Some((flat_width(node, dot, open, last_dot)?.0, header));
-                }
+            let direct = is_closure(argument);
+            let callback = if direct {
+                closure_head(argument)
+                    .filter(|h| h.block || h.match_width > 60)
+                    .map(|head| (0, head))
+            } else if !argument_chain && argument.kind() == NodeKind::Postfix {
+                method_closure(argument)
+            } else {
+                None
+            };
+            if let Some((nested, head)) = callback {
+                closure = Some(ChainClosure {
+                    outer: line_width(flat_width(node, dot, open, last_dot)?.0),
+                    nested,
+                    head,
+                });
             } else if argument_chain {
                 // Three argument lines plus both delimiters let the final method overflow on its receiver.
                 width = flat_width(node, dot, open, last_dot)?.0;
-            } else if let Some(group) = argument_break(argument, true) {
+            } else if !direct && let Some(group) = argument_break(argument, true) {
                 width = flat_width(node, dot, group, last_dot)?.0;
             }
         }
@@ -659,8 +671,9 @@ impl<'s> Shape<'s> {
     pub(super) fn wraps(&self, column: usize) -> bool {
         let width = self
             .closure
-            .filter(|(open, head)| head.wraps(column + open))
-            .map_or(self.width, |(open, _)| open);
+            .as_ref()
+            .and_then(|call| call.break_width(column))
+            .unwrap_or(self.width);
         width + column > 100
             || self.links > 1 && width > 60
             || match self.flat_closure {
@@ -1002,6 +1015,25 @@ fn simple_operand(node: SyntaxNode<'_>) -> bool {
         Element::Node(n) if !matches!(n.kind(), NodeKind::Operator | NodeKind::Type) => simple_operand(n),
         _ => true,
     })
+}
+
+struct ChainClosure {
+    outer: u8,
+    nested: u8,
+    head: ClosureHead,
+}
+
+impl ChainClosure {
+    fn break_width(&self, column: usize) -> Option<usize> {
+        let outer = usize::from(self.outer);
+        let prefix = outer + usize::from(self.nested);
+        // The enclosing call reserves its closing parenthesis when the nested method tries the first line.
+        let end = column + prefix;
+        if self.nested != 0 && end + 1 > 100 {
+            return Some(outer);
+        }
+        self.head.wraps(end).then_some(prefix)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

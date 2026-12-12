@@ -3765,6 +3765,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             start.vertical = inner + reserve + 1 > 100;
                             split_closure = !start.vertical && head.wraps(inner);
                         }
+                    } else if !start.vertical
+                        && let CallFit::Closure(open, _) = fit
+                    {
+                        start.vertical = lines.column() + 2 + usize::from(open) > 100;
                     }
                 }
                 let kind = start.kind;
