@@ -1990,3 +1990,23 @@ fn overflowing_method_keeps_the_original_statement() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A relaxed bound adds one question mark. Ignoring that token forced even a short predicate onto separate lines.
+#[test]
+fn relaxed_bound_fits_an_empty_impl() {
+    let source = br##"mod sealed {
+impl<T> Sealed for &T
+where
+    T: ?Sized + Sealed,
+{
+}
+}
+"##;
+    let expected = br##"mod sealed {
+    impl<T> Sealed for &T where T: ?Sized + Sealed {}
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

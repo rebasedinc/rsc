@@ -340,6 +340,7 @@ pub(super) fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Opti
             width += match kind {
                 Kind::Punct(b'}') if node.kind() == NodeKind::Pattern => 1 + usize::from(previous != b"{"),
                 Kind::Punct(b'|' | b'@') if node.kind() == NodeKind::Pattern => 3,
+                Kind::Punct(b'?') if node.kind() == NodeKind::Where => 1,
                 Kind::Punct(b'=' | b'+') => 3,
                 Kind::Punct(b',')
                     if let Some((Kind::Punct(close @ (b'>' | b')' | b']' | b'}')), end)) = tokens.peek() =>
