@@ -106,7 +106,9 @@ impl Group {
             .or(first)
             .filter(|n| {
                 (method || last.is_none() && (close == b'>' || singleton))
-                    && (n.text().starts_with(b"(") || n.text().starts_with(b"dyn Fn"))
+                    && (n.text().starts_with(b"(")
+                        || n.text().starts_with(b"dyn Fn")
+                            && !n.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'+'), _))))
             })
             .and_then(|n| flat_until(node, start, n.range().start));
         let width = flat(node, start).unwrap_or(0);
@@ -453,7 +455,7 @@ pub(super) fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Opti
                     }
                     chains::token_width(text)? + 1
                 }
-                Kind::Punct(b'?') if node.kind() == NodeKind::Where => 1,
+                Kind::Punct(b'?') if matches!(node.kind(), NodeKind::Where | NodeKind::Type | NodeKind::Item) => 1,
                 Kind::Punct(b'=') if node.kind() == NodeKind::Pattern && previous == b"." => 1,
                 Kind::Punct(b'=' | b'+') => 3,
                 Kind::Punct(b',')

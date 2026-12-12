@@ -4417,6 +4417,24 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                 && (value_operator || binary::left_value_broke(root, last_binary_break))
                             || binary::wraps(root, part.range.start, available))
                 {
+                    // The last operand must fit beside the operator, closing parenthesis and try operators.
+                    if matches!(
+                        lists.last().map(|list| list.kind),
+                        Some(ListKind::SingleArgument { .. })
+                    ) && let Some(right) = next
+                        .as_ref()
+                        .filter(|r| r.range.end == span.end && matches!(r.role, Role::Word))
+                        && let Some(tail) = suffix.strip_prefix(b")")
+                        && (lines.depth + 1) * 4
+                            + part.text.len()
+                            + 2
+                            + right.text.len()
+                            + tail.iter().take_while(|&&b| b == b'?').count()
+                            > 100
+                        && let Some(statement) = statements.current.as_mut()
+                    {
+                        statement.retain = true;
+                    }
                     if !active {
                         continuations.push((span, true));
                         lines.depth += 1;
@@ -5527,7 +5545,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             {
                 statement.retain = true;
             // An indivisible string can exceed the line limit. The older style keeps the original match.
-            } else if matches!(part.role, Role::Word) && part.text.starts_with(b"\"")
+            } else if matches!(part.role, Role::Word)
+                && (part.text.starts_with(b"\"") || lines.depth * 4 >= 100)
                 && next.as_ref().is_some_and(|p| matches!(p.text, b"}" | b";"))
             {
                 if options.style_edition == crate::StyleEdition::E2021

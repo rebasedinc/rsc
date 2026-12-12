@@ -2968,6 +2968,7 @@ fn measure_flat(
     let mut removed_groups = 0;
     let mut record = None;
     let mut previous = &[][..];
+    let mut verbatim = false;
     let mut blocks = node.descendants().filter(|n| n.kind() == NodeKind::Block);
     let mut groups = node
         .descendants()
@@ -3009,13 +3010,17 @@ fn measure_flat(
             word = false;
             continue;
         }
+        if kind == Kind::Punct(b'!') {
+            verbatim = matches!(previous, b"stringify" | b"r#stringify");
+        }
         if previous == b"!"
             && (matches!(kind, Kind::Punct(b'(' | b'[')) || kind == Kind::Punct(b'{') && last_dot.is_some())
         {
             while groups.next_if(|g| g.range().start < range.start).is_some() {}
             let group = groups.next_if(|g| g.range().start == range.start && g.range().end <= end);
             // A wrapped macro after the last dot shares only its opening delimiter with the method.
-            if last_dot.is_some_and(|at| range.start > at)
+            if !verbatim
+                && last_dot.is_some_and(|at| range.start > at)
                 && kind == Kind::Punct(b'(')
                 && group.is_some_and(|g| {
                     g.range().len() > 62 && crate::macro_args::Shape::read(g).is_some_and(|s| s.wraps_arguments)
@@ -3025,7 +3030,8 @@ fn measure_flat(
             }
             // The renderer copies an unrecognized macro group. Count its spelling, including internal spaces.
             if let Some(group) = group
-                && (kind == Kind::Punct(b'{')
+                && (verbatim
+                    || kind == Kind::Punct(b'{')
                     || last_dot.is_some_and(|at| range.start < at)
                         && tokens.peek().is_some_and(|(k, _)| *k == Kind::Punct(b'{'))
                     || (!group.text().contains(&b'\n')

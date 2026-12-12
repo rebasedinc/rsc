@@ -4364,3 +4364,13 @@ fn tuple_argument_with_closure() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// The outer type must allow space for each bound after a callable. Moving only its parameters can exceed the width.
+#[test]
+fn boxed_callable_counts_all_bounds() {
+    let source = include_bytes!("fixtures/chain-width/dynfn.rs");
+    let expected = include_bytes!("fixtures/chain-width/dynfn-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
