@@ -143,14 +143,32 @@ impl Event {
 
 struct Scopes<'p, 'a> {
     registry: &'p Rules<'a>,
-    limit: usize,
+    remaining_findings: usize,
     findings: Vec<Finding<'a>>,
     events: Option<&'p mut Vec<Event>>,
     active: Vec<Expectation>,
     for_rule: Vec<Option<usize>>,
 }
 
-impl<'a> Scopes<'_, 'a> {
+impl<'p, 'a> Scopes<'p, 'a> {
+    fn new(registry: &'p Rules<'a>, limit: usize, events: Option<&'p mut Vec<Event>>) -> Self {
+        Self {
+            registry,
+            remaining_findings: limit,
+            findings: Vec::new(),
+            events,
+            active: Vec::new(),
+            for_rule: Vec::new(),
+        }
+    }
+
+    fn take_findings(&mut self) -> Vec<Finding<'a>> {
+        let mut findings = std::mem::take(&mut self.findings);
+        findings
+            .sort_unstable_by(|a, b| (a.range.start, a.range.end, a.rule).cmp(&(b.range.start, b.range.end, b.rule)));
+        findings
+    }
+
     fn apply(&mut self, mut event: Event) -> Result<(), CheckError<'a>> {
         if let Effect::Directive(index) = event.effect
             && self.registry.rules[index].level == Level::Forbid
@@ -172,9 +190,10 @@ impl<'a> Scopes<'_, 'a> {
         }
         if let Some((index, target)) = event.output() {
             let rule = &self.registry.rules[index];
-            if self.findings.len() == self.limit {
-                return Err(event.limit(rule));
-            }
+            self.remaining_findings = self
+                .remaining_findings
+                .checked_sub(1)
+                .ok_or_else(|| event.limit(rule))?;
             self.findings.push(Finding {
                 rule: rule.name,
                 level: rule.level,
@@ -205,6 +224,9 @@ impl<'a> Scopes<'_, 'a> {
     }
 
     fn add(&mut self, rule: usize, scope: Range<usize>, marker: Range<usize>) -> Result<(), CheckError<'a>> {
+        if self.for_rule.is_empty() {
+            self.for_rule.resize(self.registry.rules.len(), None);
+        }
         let previous = self.for_rule[rule];
         if previous.is_some_and(|index| self.active[index].scope == scope) {
             return Err(CheckError::DuplicateExpectation(marker));
@@ -264,9 +286,6 @@ impl<'a> Scopes<'_, 'a> {
         };
         if !supported {
             return Err(CheckError::ExpectationScope(marker));
-        }
-        if self.for_rule.is_empty() {
-            self.for_rule.resize(rules.rules.len(), None);
         }
         self.add(index, owner.range(), marker)
     }
@@ -345,14 +364,7 @@ impl<'a> Rules<'a> {
         let mut evaluation = Evaluation {
             source: tree.source(),
             remaining,
-            scopes: Scopes {
-                registry: self,
-                limit: limits.findings,
-                findings: Vec::new(),
-                events,
-                active: Vec::new(),
-                for_rule: Vec::new(),
-            },
+            scopes: Scopes::new(self, limits.findings, events),
             candidates: Vec::new(),
             work,
         };
@@ -507,9 +519,6 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
 
     fn finish(mut self) -> Result<Vec<Finding<'a>>, CheckError<'a>> {
         self.scopes.close(usize::MAX)?;
-        let mut findings = self.scopes.findings;
-        findings
-            .sort_unstable_by(|a, b| (a.range.start, a.range.end, a.rule).cmp(&(b.range.start, b.range.end, b.rule)));
-        Ok(findings)
+        Ok(self.scopes.take_findings())
     }
 }
