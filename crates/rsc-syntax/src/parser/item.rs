@@ -28,9 +28,21 @@ impl Parser<'_> {
         if self.item_starts() || self.at(b"const") {
             self.item(m);
         } else if self.path_start() {
+            let start = self.pos;
             self.path(false);
             if self.eat(b"!") {
                 self.macro_item();
+            } else if self.end == start + 1 && matches!(self.word(), b"(" | b"{") {
+                // A call or struct expression cannot stand in item position.
+                self.diagnostic_at(start, super::E::Expected("item"));
+                self.token_tree();
+                self.eat(b";");
+                self.finish(m, N::Error);
+                return;
+            } else if self.eof() && self.end > start {
+                self.diagnostic_at(self.end - 1, super::E::Expected("item"));
+                self.finish(m, N::Error);
+                return;
             } else {
                 self.missing("item");
             }
@@ -48,7 +60,7 @@ impl Parser<'_> {
             b"const" => !matches!(self.following(), b"{" | b"|" | b"move" | b"use"),
             b"reuse" => self.reuse_item(),
             b"gen" if self.edition >= Edition::E2024 => matches!(self.following(), b"fn" | b"unsafe" | b"extern"),
-            b"async" if self.edition >= Edition::E2018 => {
+            b"async" => {
                 matches!(self.following(), b"fn" | b"unsafe" | b"extern")
                     || self.following() == b"gen" && matches!(self.after_next(), b"fn" | b"unsafe" | b"extern")
             }
@@ -134,7 +146,12 @@ impl Parser<'_> {
                 {
                     2
                 }
-                b"async" if self.edition >= Edition::E2018 => 3,
+                b"async" => {
+                    if self.edition == Edition::E2015 {
+                        self.diagnostic(super::E::Expected("Rust 2018 or later for an async function"));
+                    }
+                    3
+                }
                 b"unsafe" | b"safe" => 4,
                 _ => break,
             };
@@ -305,9 +322,11 @@ impl Parser<'_> {
 
     fn macro_item(&mut self) {
         let semi = !self.at(b"{");
-        self.token_tree();
-        if semi {
-            self.expect(";");
+        let group = self.pos;
+        let balanced = self.token_tree();
+        if semi && !self.eat(b";") && balanced {
+            self.diagnostic_span(group, self.end, super::E::Expected(";"));
+            self.finish(self.mark(), N::Error);
         }
     }
 

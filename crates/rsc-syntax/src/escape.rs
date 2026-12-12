@@ -6,9 +6,12 @@ use crate::{Error, Literal, scan::Cursor};
 
 impl Cursor<'_> {
     pub(super) fn validate_body(&mut self, body: Range<usize>, form: Literal) {
-        let Ok(text) = core::str::from_utf8(&self.bytes[body]) else {
-            self.error = Some(Error::InvalidUtf8);
-            return;
+        let text = match core::str::from_utf8(&self.bytes[body.clone()]) {
+            Ok(text) => text,
+            Err(error) => {
+                self.invalid_utf8(body.start, body.end, error);
+                return;
+            }
         };
         let raw = matches!(form, Literal::RawStr | Literal::RawByteStr | Literal::RawCStr);
         let byte = matches!(form, Literal::Byte | Literal::ByteStr | Literal::RawByteStr);
@@ -19,12 +22,14 @@ impl Cursor<'_> {
             self.fail(Error::CharacterLength);
         }
         while let Some(mut c) = chars.next() {
+            let end = body.end - chars.as_str().len();
+            let start = end - c.len_utf8();
             if c == '\r' {
                 if chars.as_str().starts_with('\n') {
                     chars.next();
                     c = '\n';
                 } else {
-                    self.fail(Error::ForbiddenCharacter);
+                    self.fail_at(Error::ForbiddenCharacter, start..end);
                 }
             }
             if !raw && c == '\\' {
@@ -34,15 +39,22 @@ impl Cursor<'_> {
                 }
                 match escape(&mut chars, byte, c_string) {
                     Ok(value) => c = value,
-                    Err(reason) => self.fail(reason),
+                    Err(error) => {
+                        let stop = body.end - chars.as_str().len();
+                        let first = match error {
+                            EscapeError::Sequence => start,
+                            EscapeError::Character(ch) => stop - ch.len_utf8(),
+                        };
+                        self.fail_at(Error::InvalidEscape, first..stop);
+                    }
                 }
             } else if byte && !c.is_ascii() {
-                self.fail(Error::NonAsciiByte);
+                self.fail_at(Error::NonAsciiByte, start..end);
             } else if single && matches!(c, '\n' | '\t' | '\'') {
-                self.fail(Error::ForbiddenCharacter);
+                self.fail_at(Error::ForbiddenCharacter, start..end);
             }
             if c_string && c == '\0' {
-                self.fail(Error::InteriorNul);
+                self.fail_at(Error::InteriorNul, start..body.end - chars.as_str().len());
             }
             if single {
                 if !chars.as_str().is_empty() {
@@ -54,7 +66,13 @@ impl Cursor<'_> {
     }
 }
 
-fn escape(chars: &mut Chars<'_>, byte: bool, c_string: bool) -> Result<char, Error> {
+enum EscapeError {
+    Sequence,
+    Character(char),
+}
+
+fn escape(chars: &mut Chars<'_>, byte: bool, c_string: bool) -> Result<char, EscapeError> {
+    use EscapeError::{Character, Sequence};
     match chars.next() {
         Some('0') => Ok('\0'),
         Some('n') => Ok('\n'),
@@ -62,31 +80,42 @@ fn escape(chars: &mut Chars<'_>, byte: bool, c_string: bool) -> Result<char, Err
         Some('t') => Ok('\t'),
         Some(c @ ('\\' | '"' | '\'')) => Ok(c),
         Some('x') => {
-            let mut digit = || chars.next().and_then(|c| c.to_digit(16)).ok_or(Error::InvalidEscape);
+            let mut digit = || {
+                let c = chars.next().ok_or(Sequence)?;
+                c.to_digit(16).ok_or(Character(c))
+            };
             let value = (digit()? << 4) | digit()?;
             if value > 127 && !(byte || c_string) {
-                return Err(Error::InvalidEscape);
+                return Err(Sequence);
             }
-            char::from_u32(value).ok_or(Error::InvalidEscape)
+            char::from_u32(value).ok_or(Sequence)
         }
-        Some('u') if !byte && chars.next() == Some('{') => {
+        Some('u') => {
+            if chars.next() != Some('{') {
+                return Err(Sequence);
+            }
             let mut value = 0;
-            let mut digits = 0;
+            let mut digits = 0usize;
             for c in chars.by_ref() {
-                if c == '}' && digits != 0 {
-                    return char::from_u32(value).ok_or(Error::InvalidEscape);
+                if c == '}' {
+                    if byte || !(1..=6).contains(&digits) {
+                        return Err(Sequence);
+                    }
+                    return char::from_u32(value).ok_or(Sequence);
                 }
                 if c == '_' && digits != 0 {
                     continue;
                 }
-                if digits == 6 {
-                    break;
+                let digit = c.to_digit(16).ok_or(Character(c))?;
+                // Consume the entire escape for its range. Only six digits can contribute to a scalar.
+                if digits < 6 {
+                    value = (value << 4) | digit;
                 }
-                value = (value << 4) | c.to_digit(16).ok_or(Error::InvalidEscape)?;
                 digits += 1;
             }
-            Err(Error::InvalidEscape)
+            Err(Sequence)
         }
-        _ => Err(Error::InvalidEscape),
+        Some(c) => Err(Character(c)),
+        None => Err(Sequence),
     }
 }

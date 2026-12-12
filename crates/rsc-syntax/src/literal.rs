@@ -180,13 +180,17 @@ impl Cursor<'_> {
     pub(super) fn guarded(&mut self) -> Kind {
         let hashes = self.bytes.iter().take_while(|&&b| b == b'#').count();
         self.at = hashes;
-        self.fail(Error::ReservedHashes);
-        if self.byte() == Some(b'"') {
+        if self.byte() != Some(b'"') {
+            // The first adjacent pair is reserved. Keep the entire run as one token.
+            self.fail_at(Error::ReservedHashes, 0..2);
+        } else {
+            self.fail(Error::ReservedHashes);
             if self.quoted_body(Literal::Str) {
                 self.at += self.rest().iter().take(hashes).take_while(|&&b| b == b'#').count();
                 self.suffix();
             } else if self.error != Some(Error::InvalidUtf8) {
                 self.error = Some(Error::UnterminatedLiteral);
+                self.detail = Some(hashes..self.at);
             }
         }
         Kind::Guarded

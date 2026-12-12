@@ -259,3 +259,210 @@ fn rejected_box_pattern() {
         );
     }
 }
+
+/// An editor must highlight the malformed unit inside a token. Recovery must retain the whole token.
+#[test]
+fn lexical_spans_preserve_their_tokens() {
+    use rsc_syntax::Error;
+    for (source, defect, range, token) in [
+        (b"/*a\xe2\x82*/ fn f() {}".as_slice(), Error::InvalidUtf8, 3..5, 0..7),
+        (b"m!(\"a\xffb\");", Error::InvalidUtf8, 5..6, 3..8),
+        (b"m!(###);", Error::ReservedHashes, 3..5, 3..6),
+        (br####"m!(###"x"###);"####, Error::ReservedHashes, 3..12, 3..12),
+        (br#"m!(c"a\0b");"#, Error::InteriorNul, 6..8, 3..10),
+        (br#"m!("a\q");"#, Error::InvalidEscape, 6..7, 3..8),
+        (br#"m!("\x80");"#, Error::InvalidEscape, 4..8, 3..9),
+        (br#"m!("\x0z");"#, Error::InvalidEscape, 7..8, 3..9),
+        (br#"m!(b"\u{61}");"#, Error::InvalidEscape, 5..11, 3..12),
+        (br#"m!("\u{1234567}");"#, Error::InvalidEscape, 4..15, 3..16),
+        ("m!(\"\\u{é}\");".as_bytes(), Error::InvalidEscape, 7..9, 3..11),
+        ("m!(b\"µ\");".as_bytes(), Error::NonAsciiByte, 5..7, 3..8),
+    ] {
+        let tree = parse(source, Edition::E2024);
+        assert_eq!(
+            tree.diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::Lexical(defect),
+                range
+            }]
+        );
+        let damaged = tree.root().descendants().find(|n| n.kind() == NodeKind::Error).unwrap();
+        assert_eq!(damaged.range(), token);
+        assert_eq!(tree.root().text(), source);
+    }
+}
+
+/// A call to the legacy try macro must identify the complete invocation, excluding the next operator.
+/// Treating the arguments as expression syntax emits unrelated errors inside opaque macro input.
+#[test]
+fn legacy_try_call_keeps_its_arguments() {
+    let source = b"fn f(){try!(foo!([x]))?;}";
+    assert_eq!(parse(source, Edition::E2015).diagnostics(), []);
+    for edition in [Edition::E2018, Edition::E2021, Edition::E2024] {
+        let tree = parse(source, edition);
+        assert_eq!(
+            tree.diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::Expected("expression"),
+                range: 7..22
+            }]
+        );
+        let args = tree
+            .root()
+            .descendants()
+            .find(|n| n.kind() == NodeKind::TokenTree)
+            .unwrap();
+        assert_eq!(args.text(), b"(foo!([x]))");
+        assert_eq!(parse(b"fn f(){r#try!(x); m!(try!(x));}", edition).diagnostics(), []);
+    }
+}
+
+/// A reserved path segment cannot turn a qualified macro invocation into a clean lint check.
+#[test]
+fn reserved_try_in_a_path() {
+    let source = b"fn f(){x::try!(a)}";
+    assert_eq!(parse(source, Edition::E2015).diagnostics(), []);
+    for edition in [Edition::E2018, Edition::E2021, Edition::E2024] {
+        let tree = parse(source, edition);
+        assert_eq!(
+            tree.diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::Expected("path segment"),
+                range: 10..13
+            }]
+        );
+        assert_eq!(parse(b"fn f(){x::r#try!(a)}", edition).diagnostics(), []);
+    }
+}
+
+/// A call in item position starts at its name. Recovery must not diagnose every argument as another item.
+#[test]
+fn call_in_item_position() {
+    let source = b"#[attr] foo(2); fn next() {}";
+    let tree = parse(source, Edition::E2024);
+    assert_eq!(
+        tree.diagnostics(),
+        [ParseDiagnostic {
+            reason: ParseError::Expected("item"),
+            range: 8..11
+        }]
+    );
+    assert!(
+        tree.root()
+            .child_nodes()
+            .any(|n| n.kind() == NodeKind::Item && n.text() == b"fn next() {}")
+    );
+}
+
+/// Before Rust 2024 the unsupported let operand can occur on either side of a conjunction.
+/// Pointing at the next brace or operator sends the user to the wrong construct.
+#[test]
+fn let_chain_reports_the_operand() {
+    for (source, range) in [
+        (b"fn f(){ if let Some(x) = f() && b {} }".as_slice(), 11..28),
+        (b"fn f(){ if a && let Some(x) = f() {} }", 16..33),
+        (b"fn f(){ if a && let x = y && z {} }", 16..25),
+    ] {
+        for ed in [Edition::E2015, Edition::E2018, Edition::E2021] {
+            let tree = parse(source, ed);
+            assert_eq!(
+                tree.diagnostics(),
+                [ParseDiagnostic {
+                    reason: ParseError::Expected("Rust 2024 let chain"),
+                    range: range.clone()
+                }]
+            );
+        }
+        assert_eq!(parse(source, Edition::E2024).diagnostics(), []);
+    }
+}
+
+/// In Rust 2015 an async function needs an edition diagnostic at its qualifier.
+/// Treating the qualifier as a path splits one function into two items and misplaces the diagnostic.
+#[test]
+fn async_function_in_an_older_edition() {
+    let src = b"#[test] async fn f() { work(); }";
+    let tree = parse(src, Edition::E2015);
+    assert_eq!(
+        tree.diagnostics(),
+        [ParseDiagnostic {
+            reason: ParseError::Expected("Rust 2018 or later for an async function"),
+            range: 8..13,
+        }]
+    );
+    assert_eq!(
+        tree.root().child_nodes().map(|n| n.text()).collect::<Vec<_>>(),
+        [src.as_slice()]
+    );
+    assert_eq!(parse(src, Edition::E2018).diagnostics(), []);
+    assert_eq!(parse(b"fn async() { async!(); }", Edition::E2015).diagnostics(), []);
+}
+
+/// A missing macro semicolon belongs to the completed argument group. The next item must remain usable.
+#[test]
+fn macro_item_missing_semicolon() {
+    let tree = parse(b"x!(foo) /* comment */ fn z() {}", Edition::E2021);
+    assert_eq!(
+        tree.diagnostics(),
+        [ParseDiagnostic {
+            reason: ParseError::Expected(";"),
+            range: 2..7
+        }]
+    );
+    assert!(
+        tree.root()
+            .child_nodes()
+            .any(|n| n.kind() == NodeKind::Item && n.text() == b"fn z() {}")
+    );
+    let incomplete = parse(b"x!(", Edition::E2021);
+    assert_eq!(
+        incomplete.diagnostics(),
+        [ParseDiagnostic {
+            reason: ParseError::Delimiter,
+            range: 3..3
+        }]
+    );
+}
+
+/// An unfinished item path can end before trailing trivia. Point to its last segment.
+#[test]
+fn unfinished_item_path() {
+    let tree = parse(b"foo::bar   /* hello */", Edition::E2021);
+    assert_eq!(
+        tree.diagnostics(),
+        [ParseDiagnostic {
+            reason: ParseError::Expected("item"),
+            range: 5..8
+        }]
+    );
+}
+
+/// A mismatched macro delimiter identifies the unmatched opener. A truncated group points at the end.
+/// The legacy macro diagnostic needs a complete call. Otherwise it obscures the broken argument group.
+#[test]
+fn damaged_macro_arguments() {
+    for (source, range) in [
+        (b"fn f(){try!(a}".as_slice(), 11..12),
+        (b"fn f(){try!(a", 13..13),
+        (b"fn f(){m!([}", 10..11),
+    ] {
+        let tree = parse(source, Edition::E2021);
+        let first = tree.diagnostics().first().expect("delimiter error");
+        assert_eq!((first.reason, first.range.clone()), (ParseError::Delimiter, range));
+        assert_eq!(tree.root().text(), source);
+    }
+}
+
+/// A broken literal can consume the closing delimiter. Highlight the lexical defect before recovery.
+#[test]
+fn damaged_token_in_unclosed_group() {
+    let source = br#"fn f(){m!("\q"}"#;
+    let tree = parse(source, Edition::E2021);
+    assert_eq!(
+        tree.diagnostics().first(),
+        Some(&ParseDiagnostic {
+            reason: ParseError::Lexical(rsc_syntax::Error::InvalidEscape),
+            range: 12..13
+        })
+    );
+}

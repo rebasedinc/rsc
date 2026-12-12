@@ -233,7 +233,13 @@ impl Lexer<'_> {
             kind,
             error: cursor.error,
         };
-        let range = token.range.clone();
+        let range = match cursor.detail {
+            Some(detail) => {
+                assert!(!detail.is_empty() && detail.end <= cursor.at);
+                start + detail.start..start + detail.end
+            }
+            None => token.range.clone(),
+        };
         Some((token, range))
     }
 }

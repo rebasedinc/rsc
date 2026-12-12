@@ -1,6 +1,6 @@
 //! Expression precedence, conditions, blocks, and statement boundaries.
 
-use super::{Mark, N, Parser, Scope};
+use super::{E, Mark, N, Parser, Scope};
 use crate::{Edition, Kind};
 use alloc::vec::Vec;
 
@@ -263,9 +263,11 @@ impl Parser<'_> {
                     .tree
                     .nodes
                     .last()
-                    .is_some_and(|n| n.first == m.token && matches!(n.kind, N::Let | N::LetChain));
+                    .copied()
+                    .filter(|n| n.first == m.token && matches!(n.kind, N::Let | N::LetChain));
                 let op_mark = self.mark();
                 self.eat(op);
+                let op_end = self.end;
                 self.finish(op_mark, N::Operator);
                 if op == b"as" {
                     self.cast_type();
@@ -286,18 +288,24 @@ impl Parser<'_> {
                     .tree
                     .nodes
                     .last()
-                    .is_some_and(|n| matches!(n.kind, N::Let | N::LetChain));
-                if (left_let || right_let) && op == b"&&" && !self.chain_allowed {
-                    self.missing("Rust 2024 let chain");
-                }
-                if (left_let || right_let) && op != b"&&" {
-                    self.missing("conjunction in let condition");
+                    .copied()
+                    .filter(|n| matches!(n.kind, N::Let | N::LetChain));
+                let chain = left_let.is_some() || right_let.is_some();
+                if chain && op != b"&&" {
+                    self.diagnostic_span(op_mark.token, op_end, E::Expected("conjunction in let condition"));
+                } else if chain && !self.chain_allowed {
+                    // Each previous conjunction has already reported its let operands.
+                    for node in [left_let, right_let].into_iter().flatten() {
+                        if node.kind == N::Let {
+                            self.diagnostic_span(node.first, node.end, E::Expected("Rust 2024 let chain"));
+                        }
+                    }
                 }
                 self.finish(
                     m,
                     if op.starts_with(b"..") {
                         N::Range
-                    } else if left_let || right_let {
+                    } else if chain {
                         N::LetChain
                     } else {
                         N::Binary
@@ -519,7 +527,7 @@ impl Parser<'_> {
             N::Expression
         } else if self.eat(b"let") {
             if !self.in_condition {
-                self.missing("let expression in a condition");
+                self.diagnostic_at(m.token, E::Expected("let expression in a condition"));
             }
             self.pattern(true);
             self.expect("=");
@@ -556,6 +564,18 @@ impl Parser<'_> {
             self.expr();
             self.expect(")");
             N::Expression
+        } else if self.at(b"try")
+            && self.edition >= Edition::E2018
+            && self.following() == b"!"
+            && self.after_next() == b"("
+        {
+            // The legacy macro takes opaque input. Its trailing operators are separate syntax.
+            self.bump();
+            self.bump();
+            if self.token_tree() {
+                self.diagnostic_span(m.token, self.end, E::Expected("expression"));
+            }
+            N::Error
         } else if self.at(b"try") && self.edition >= Edition::E2018 && matches!(self.following(), b"{" | b"bikeshed") {
             let typed = self.following() == b"bikeshed";
             self.unstable(if typed {

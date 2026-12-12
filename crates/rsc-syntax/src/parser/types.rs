@@ -27,8 +27,11 @@ impl Parser<'_> {
             self.eat(b"::");
         }
         loop {
-            if self.name() || matches!(self.word(), b"Self" | b"self" | b"super" | b"crate" | b"try") {
+            if self.name() || matches!(self.word(), b"Self" | b"self" | b"super" | b"crate") {
                 self.bump();
+            } else if self.at(b"try") {
+                // The lexer accepts this name in 2015. Later editions require a raw identifier.
+                self.recover("path segment");
             } else if self.eat(b"$") {
                 if !self.eat(b"crate") {
                     self.take_name();

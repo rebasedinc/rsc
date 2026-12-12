@@ -265,7 +265,11 @@ impl<'s> ParseRevision<'s> {
             Entry::Declaration(body) => p.declaration(body),
             Entry::Statement => p.statement(),
             Entry::Block(inner) => p.block_inner(inner),
-            Entry::Tokens => p.token_tree(),
+            Entry::Tokens => {
+                if !p.token_tree() {
+                    return None;
+                }
+            }
         }
         let root = *p.tree.nodes.last()?;
         if p.overflow

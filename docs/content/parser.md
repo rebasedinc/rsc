@@ -25,6 +25,12 @@ Macro delimiters contain token trees, so an operator inside a macro argument ret
 Read `tree.diagnostics()` before applying an edit. Each diagnostic has a typed reason and a physical byte range.
 A call to `parse` always parses the complete buffer. Use `ParseRevision` for repeated edits.
 The tree retains comments, whitespace, invalid UTF-8, and the rest of an unfinished file.
+
+Use the diagnostic range to highlight the defect. Use the token range to recover the full spelling.
+For example, in `m!("a\q");` the invalid escape points to `q` at `6..7`. The string token still covers `3..8`.
+A diagnostic can also cover several tokens, such as a complete `try!(value)` call in Rust 2021.
+The diagnostic list stays in source order.
+
 A missing token can produce an empty error node. A depth limit produces `ParseError::DepthLimit` and retains the remaining bytes.
 
 `ParseError::RequiresFeature(name)` identifies syntax that requires a nightly feature.

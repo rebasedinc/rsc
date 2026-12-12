@@ -9,6 +9,8 @@ pub(super) struct Cursor<'a> {
     pub(super) bytes: &'a [u8],
     pub(super) at: usize,
     pub(super) error: Option<Error>,
+    // A defect can occupy only part of a literal, comment or other token.
+    pub(super) detail: Option<core::ops::Range<usize>>,
 }
 
 impl<'a> Cursor<'a> {
@@ -17,6 +19,7 @@ impl<'a> Cursor<'a> {
             bytes,
             at: 0,
             error: None,
+            detail: None,
         }
     }
 
@@ -39,6 +42,19 @@ impl<'a> Cursor<'a> {
 
     pub(super) fn fail(&mut self, error: Error) {
         self.error.get_or_insert(error);
+    }
+
+    pub(super) fn fail_at(&mut self, error: Error, range: core::ops::Range<usize>) {
+        if self.error.is_none() {
+            self.error = Some(error);
+            self.detail = Some(range);
+        }
+    }
+
+    pub(super) fn invalid_utf8(&mut self, start: usize, end: usize, error: core::str::Utf8Error) {
+        let first = start + error.valid_up_to();
+        self.error = Some(Error::InvalidUtf8);
+        self.detail = Some(first..error.error_len().map_or(end, |len| first + len));
     }
 
     /// Skips one scalar or the first malformed encoding unit.
@@ -241,8 +257,8 @@ impl<'a> Cursor<'a> {
     /// Opaque source regions retain malformed bytes inside their lexical boundaries.
     pub(super) fn check_text(&mut self, check_cr: bool) {
         let text = &self.bytes[..self.at];
-        if core::str::from_utf8(text).is_err() {
-            self.error = Some(Error::InvalidUtf8);
+        if let Err(error) = core::str::from_utf8(text) {
+            self.invalid_utf8(0, self.at, error);
         } else if check_cr && bare_cr(text) {
             self.fail(Error::ForbiddenCharacter);
         }
