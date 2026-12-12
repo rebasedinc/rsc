@@ -1740,11 +1740,90 @@ pub(super) fn move_argument(
         && flat_call(arg)
 }
 
-/// Move an assignment value only when its full layout fits the continuation line.
+/// Compare the condition or match operand at both columns. The body has its own lines.
+fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize) -> Option<bool> {
+    let mut children = value.children();
+    let Element::Token(Kind::Keyword, keyword) = children.next()? else {
+        return None;
+    };
+    let prefix = match &value.text()[..keyword.len()] {
+        b"if" => 3,
+        b"match" => 6,
+        _ => return None,
+    };
+    let Element::Node(header) = children.find(|c| !matches!(c, Element::Token(Kind::Whitespace, _)))? else {
+        return Some(false);
+    };
+    if header.range().len() <= 100usize.saturating_sub(column + prefix) / 3 {
+        return Some(false);
+    }
+    let Some(width) = operand_width(header) else {
+        return Some(false);
+    };
+    if column + prefix + width <= 100 || indent + prefix + width > 100 {
+        return Some(false);
+    }
+    let operand = if header.kind() == NodeKind::Condition {
+        header.children().find_map(|c| match c {
+            Element::Node(n) => Some(n),
+            _ => None,
+        })?
+    } else {
+        header
+    };
+    // A split condition keeps the brace on another line. Include the space, brace and statement suffix.
+    if matches!(operand.kind(), NodeKind::Binary | NodeKind::Let) && indent + prefix + width + 3 > 100 {
+        return Some(false);
+    }
+    let test = if operand.kind() == NodeKind::Let {
+        operand
+            .children()
+            .filter_map(|c| match c {
+                Element::Node(n) if n.kind() != NodeKind::Pattern => Some(n),
+                _ => None,
+            })
+            .last()?
+    } else {
+        operand
+    };
+    let flat = match test.kind() {
+        NodeKind::Postfix => {
+            flat_call(before_tries(test)?.0) && !Shape::read(test).is_some_and(|s| s.wraps(indent + prefix))
+        }
+        NodeKind::Binary => crate::binary::flat_value(test),
+        NodeKind::Literal | NodeKind::Path => true,
+        _ => false,
+    };
+    // Moving the body can cost the line saved on the header. A macro controls its own layout.
+    Some(
+        flat && !value.descendants().any(|n| {
+            if n.range().start < header.range().end {
+                return false;
+            }
+            match n.kind() {
+                NodeKind::TokenTree => true,
+                NodeKind::Statement if n.range().len() > 100usize.saturating_sub(indent + 4) / 3 => {
+                    let tail = usize::from(n.text().ends_with(b";"));
+                    let span = n.range();
+                    flat_width(n, span.start, span.end - tail, None)
+                        .is_none_or(|(width, _)| indent + 4 + width + tail > 100)
+                }
+                _ => false,
+            }
+        }),
+    )
+}
+
+/// Move an assignment value when its first line fits below the binding.
 pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize, suffix: usize) -> bool {
     let room = 100usize.saturating_sub(column + suffix);
     if value.range().len() <= room / 3 {
         return false;
+    }
+    if value.kind() == NodeKind::Expression
+        && let Some(moved) = move_control(value, column, indent)
+    {
+        return moved;
     }
     if let Some((group, shape)) = crate::macro_args::Shape::call(value)
         && let Some((prefix, _)) = flat_width(value, value.range().start, group.range().start, None)

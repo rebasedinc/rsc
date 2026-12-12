@@ -47,6 +47,7 @@ A const parameter includes its default expression when the formatter measures th
 
 Boolean expressions and let chains can break at their operators. A long assignment value can move to the next line. [Binding examples](../../crates/rsc-fmt/tests/fixtures/value-layout)
 A tuple pattern and its initializer use separate line widths. A multiline pattern puts its `else` on a new line. [Assignment and call examples](../../crates/rsc-fmt/tests/fixtures/assignment-calls)
+A long `if` or `match` header can move below a binding. The formatter also checks whether the body needs another line. [Binding examples](../../crates/rsc-fmt/tests/fixtures/control-layout/binding-default.rs)
 A match guard can move below its pattern. A `for` loop can move its iterator below `in` when the method chain fits there. [Control flow examples](../../crates/rsc-fmt/tests/fixtures/control-layout)
 A record field can break after its colon. Both styles keep raw strings beside the field name.
 Style 2024 also keeps ordinary string literals there.

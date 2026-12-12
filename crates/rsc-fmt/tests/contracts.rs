@@ -967,6 +967,17 @@ fn let_conditions_and_range_endpoints_keep_their_scope() {
     }
 }
 
+/// A binding can move a control expression when its header fits below the equals sign.
+/// Counting the body splits the condition instead. A chain that still wraps keeps its original start.
+#[test]
+fn binding_fits_the_control_header() {
+    let source = include_bytes!("fixtures/control-layout/binding.rs");
+    let expected = include_bytes!("fixtures/control-layout/binding-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// A long value can move after its binding. An argument list and a multiline control header keep their own breaks.
 #[test]
 fn bindings_and_control_headers_fit_their_values() {
