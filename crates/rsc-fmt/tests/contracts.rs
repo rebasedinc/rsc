@@ -441,6 +441,39 @@ fn nested_receiver_reserves_the_last_method() {
     }
 }
 
+/// A method with type arguments can fit below a binding.
+/// Applying the argument limit to the whole method splits a short argument list.
+#[test]
+fn binding_fits_a_generic_method_call() {
+    let source = include_bytes!("fixtures/chain-width/generic-assignment.rs");
+    let expected = include_bytes!("fixtures/chain-width/generic-assignment-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// An async or unsafe argument can fit between its braces.
+/// Omitting the block width can keep a chain of more than 60 columns on one line.
+#[test]
+fn chain_width_includes_inline_block_arguments() {
+    let source = include_bytes!("fixtures/chain-width/block-arguments.rs");
+    let expected = include_bytes!("fixtures/chain-width/block-arguments-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A braced macro can end a statement without a semicolon.
+/// Tracking only the enclosing method joins the next statement to the macro.
+#[test]
+fn braced_macro_ends_its_statement_inside_a_method() {
+    let source = include_bytes!("fixtures/chain-width/macro-statement.rs");
+    let expected = include_bytes!("fixtures/chain-width/macro-statement-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// A block inside a call starts new lines for its statements.
 /// Reusing the enclosing list's column can split the arguments of an awaited call instead of moving the binding value.
 #[test]

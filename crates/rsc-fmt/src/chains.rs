@@ -178,15 +178,28 @@ impl LastMethod {
         tries: usize,
     ) -> Option<Self> {
         let header = || flat_width(node, dot, open, Some(dot));
+        let braced = chain_width.is_some_and(|w| w > 60)
+            && method.text().contains(&b'{')
+            && method
+                .children()
+                .filter_map(|c| match c {
+                    Element::Node(n) => Some(n),
+                    _ => None,
+                })
+                .last()
+                .is_some_and(keyword_block);
         // Moving the final method cannot save a line when its arguments still need separate lines.
         if let Some(width) = chain_width.filter(|&w| w > 60)
-            && argument.is_none_or(|arg| matches!(arg.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix))
+            && (braced
+                || argument
+                    .is_none_or(|arg| matches!(arg.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix)))
         {
             let (through_open, before_method) = header()?;
             let argument_width = width.checked_sub(through_open + 1 + tries)?;
             // A single literal, path or method can use the full line. Nested functions share the list width.
             if through_open > 60
-                || argument_width > 60
+                || !braced
+                    && argument_width > 60
                     && argument.is_none_or(|arg| {
                         arg.kind() == NodeKind::Postfix && (!method_call(arg) || sole_argument(arg).is_none())
                             || operand_width(arg) != Some(argument_width)
@@ -195,7 +208,12 @@ impl LastMethod {
                 return None;
             }
             return Some(Self {
-                width: line_width(width - before_method + tries),
+                // A final block can break inside its braces to keep the method beside its receiver.
+                width: if braced && argument.is_none_or(nested_argument) && argument_width > 60 {
+                    101
+                } else {
+                    line_width(width - before_method + tries)
+                },
                 through_open: line_width(through_open),
                 macro_width: 0,
                 tall_width: if argument.is_none() && tall_arguments(method) {
@@ -611,7 +629,7 @@ impl<'s> Shape<'s> {
                 || inline_chain(
                     call,
                     width,
-                    (100 + self.receiver).saturating_sub(indent + suffix),
+                    (100 + self.receiver + if argument.is_none() { tries } else { 0 }).saturating_sub(indent + suffix),
                     column != 0,
                 ))
     }
@@ -739,6 +757,24 @@ impl<'s> Shape<'s> {
             && self.root.text().is_ascii()
             && !self.root.text().contains(&b'\n')
     }
+}
+
+/// A closure can return an async or unsafe block. Its own braces follow different layout rules.
+fn keyword_block(mut value: SyntaxNode<'_>) -> bool {
+    if value.kind() == NodeKind::Postfix
+        && nested_argument(value)
+        && let Some(child) = sole_argument(value)
+    {
+        value = child;
+    }
+    if is_closure(value)
+        && let Some(Element::Node(body)) = value.children().last()
+    {
+        value = body;
+    }
+    value.kind() == NodeKind::Expression
+        && matches!(value.children().next(), Some(Element::Token(Kind::Keyword, _)))
+        && matches!(value.children().last(), Some(Element::Node(n)) if n.kind() == NodeKind::Block)
 }
 
 pub(super) fn is_closure(value: SyntaxNode<'_>) -> bool {
@@ -905,6 +941,17 @@ fn method_suffix(callee: SyntaxNode<'_>) -> Option<&[u8]> {
 
 pub(super) fn method_call(call: SyntaxNode<'_>) -> bool {
     matches!(call.children().next(), Some(Element::Node(callee)) if method_suffix(callee).is_some())
+}
+
+/// A short path can keep its first method at the start of a continuation.
+pub(super) fn short_receiver(call: SyntaxNode<'_>) -> Option<&[u8]> {
+    let Element::Node(callee) = call.children().next()? else {
+        return None;
+    };
+    let Element::Node(receiver) = callee.children().next()? else {
+        return None;
+    };
+    (receiver.kind() == NodeKind::Path && receiver.range().len() <= 4).then(|| receiver.text())
 }
 
 pub(super) fn short_callee(call: SyntaxNode<'_>) -> bool {
@@ -1510,7 +1557,9 @@ fn inline_chain(node: SyntaxNode<'_>, width: usize, budget: usize, wide_methods:
                 }
             }
             NodeKind::Generics
-                if (width <= 60 || part.range().end <= argument.end)
+                if (width <= 60
+                    || part.range().end <= argument.end
+                    || wide_methods && links == 1 && !crate::type_width::breaks_tuple(part))
                     && crate::type_width::flat(part, part.range().start).is_some() => {}
             NodeKind::Expression
                 if (is_closure(part) || crate::macro_args::Shape::call(part).is_some())
@@ -1739,9 +1788,23 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
     {
         return true;
     }
-    let Some(width) = operand_width(value).filter(|&width| width > room && indent + width + suffix <= 100) else {
+    let Some(width) = operand_width(value).filter(|&width| indent + width + suffix <= 100) else {
         return false;
     };
+    // A short receiver at the start of the new line counts only the printed tries.
+    if value.kind() == NodeKind::Postfix
+        && value.text().ends_with(b"?")
+        && let Some((method, tries)) = before_tries(value)
+        && width + 2 * tries > room
+        && method_call(method)
+        && sole_argument(method).is_none()
+    {
+        let reserve = if short_receiver(method).is_some() { 0 } else { 2 * tries };
+        return inline_chain(method, width + reserve, 100usize.saturating_sub(indent + suffix), true);
+    }
+    if width <= room {
+        return false;
+    }
     while value.kind() == NodeKind::Prefix {
         let Some(Element::Node(operand)) = value.children().last() else {
             return false;
@@ -1826,6 +1889,7 @@ fn measure_flat(
     let mut parameters = false;
     let mut closed_pipe = false;
     let mut closure_blocks = 0;
+    let mut inline_blocks = 0;
     let mut removed_groups = 0;
     let mut record = None;
     let mut previous = &[][..];
@@ -1852,6 +1916,22 @@ fn measure_flat(
             } else {
                 removed_groups -= 1;
             }
+            continue;
+        }
+        // A one-element tuple keeps its comma inside a method's type arguments.
+        if kind == Kind::Punct(b'<')
+            && previous == b":"
+            && let group = token_owner(node, range.start)
+            && group.kind() == NodeKind::Generics
+            && group.range().end <= end
+        {
+            width += usize::from(crate::type_width::flat(group, range.start)?);
+            while tokens.next_if(|(_, r)| r.end <= group.range().end).is_some() {}
+            if group.range().end <= mark {
+                prefix = width;
+            }
+            previous = b">";
+            word = false;
             continue;
         }
         if previous == b"!"
@@ -1915,6 +1995,27 @@ fn measure_flat(
             continue;
         }
         let owner = matches!(kind, Kind::Punct(b'{' | b';')).then(|| token_owner(node, range.start));
+        // Count the braces and spaces of a short block without measuring its argument list again.
+        if kind == Kind::Punct(b'{')
+            && last_dot.is_some()
+            && matches!(previous, b"async" | b"move" | b"unsafe" | b"const" | b"try")
+            && let Some(block) = owner.filter(|n| n.kind() == NodeKind::Block)
+            && block_tail(block)
+                .is_some_and(|tail| matches!(tail.kind(), NodeKind::Literal | NodeKind::Path | NodeKind::Postfix))
+        {
+            inline_blocks += 1;
+            width += 3;
+            word = false;
+            previous = b"{";
+            continue;
+        }
+        if inline_blocks != 0 && kind == Kind::Punct(b'}') && record.is_none() && closure_blocks == 0 {
+            inline_blocks -= 1;
+            width += 2;
+            word = false;
+            previous = b"}";
+            continue;
+        }
         if kind == Kind::Punct(b'{')
             && let Some(dot) = last_dot
             && owner.is_some_and(is_match)

@@ -21,7 +21,8 @@ assert_eq!(&*bytes, b"fn answer() -> i32 {\n    42\n}\n");
 An unchanged result borrows the source bytes. The first four syntax frames use stack storage.
 The formatter uses the source storage while the emitted bytes match. Import sorting and list wrapping can require temporary storage.
 An import group stores each single name directly. Only paths with several segments need a separate name buffer.
-Lists that wrap after an edit share one temporary buffer for the file.
+Import groups reuse one sorting buffer per file. Lists that wrap after an edit share one other buffer.
+The renderer reuses the first argument measurement when the list and the renderer inspect the same chain.
 The formatter preserves a Rust script's frontmatter and formats the Rust code after the closing fence.
 `FormatError::Syntax` carries the first rejecting diagnostic and its original byte range.
 `FormatError::Unqualified` identifies a layout that still needs implementation. Either error discards the whole candidate.
@@ -110,6 +111,11 @@ A [short receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-posi
 After `return` or a match arrow, a break before the method can keep its argument on one line.
 An [inline arm](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-margin-default.rs) needs space for its comma. A block gives that space to the call.
 The [comment examples](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-comments-default.rs) show when a comma stays with a comment after the block.
+
+A [generic method](../../crates/rsc-fmt/tests/fixtures/chain-width/generic-assignment-default.rs) can fit below a binding even when its type arguments make the whole call wider than 60 columns.
+The formatter counts the method arguments separately. A binding before `else` needs the same space as a binding with a semicolon.
+The [block examples](../../crates/rsc-fmt/tests/fixtures/chain-width/block-arguments-default.rs) show where braces, `?` and the final semicolon change a break.
+A [braced macro](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-statement-default.rs) can end a statement inside a method argument without a semicolon.
 
 The [receiver examples](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-calls.rs) compare two calls that differ by two columns.
 The final method can move below the receiver when the complete argument needs more space than its continuation line.

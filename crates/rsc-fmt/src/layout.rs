@@ -30,7 +30,7 @@ enum Body {
     Function,
     FunctionBlock,
     FunctionPointer,
-    InlineTail(u8),
+    InlineTail { width: u8, chained: bool },
     ClosureTail { width: u8, chained: bool },
     LetElse(u8),
     TypeAlias,
@@ -451,7 +451,7 @@ impl<'s> Parts<'s> {
                         NodeKind::Block if parent == NodeKind::Generics => {
                             if let Some(width) = type_width::const_tail(node) {
                                 // Reserve the separator or closing bracket of the generic list.
-                                body = Body::InlineTail(width + 1);
+                                body = Body::InlineTail { width: width + 1, chained: false };
                             }
                             None
                         }
@@ -483,8 +483,8 @@ impl<'s> Parts<'s> {
                                         )) =>
                         {
                             if let Some(width) = chains::single_tail_width(node, false) {
-                                let suffix = closing_width(&self.source[range.end..]);
-                                body = Body::InlineTail(width + suffix);
+                                let (suffix, chained) = closing_punctuation(&self.source[range.end..], false, &[]);
+                                body = Body::InlineTail { width: width + suffix, chained };
                             }
                             None
                         }
@@ -1620,6 +1620,16 @@ impl<'s> Statements<'s> {
         }
     }
 
+    fn chain_suffix(&self, chained: bool, lines: &Lines<'_>) -> usize {
+        usize::from(
+            chained
+                && self
+                    .current
+                    .as_ref()
+                    .is_some_and(|s| s.scope.line_start == lines.start && s.scope.node.text().ends_with(b";")),
+        )
+    }
+
     fn method(&mut self, end: usize, lines: &Lines<'_>) {
         if self.current.is_some() {
             self.method.get_or_insert((end, lines.start));
@@ -2107,17 +2117,32 @@ impl ListStart {
                 let nested = lists
                     .last()
                     .is_some_and(|list| !list.vertical() && matches!(list.kind, ListKind::SingleArgument { .. }));
-                if !nested && !suffix.starts_with(b"?") {
+                // A let-else initializer has the same allowance as a binding that ends in a semicolon.
+                let mut tail = suffix;
+                let mut tries = 0;
+                while tries < 100
+                    && let Some(rest) = tail.strip_prefix(b"?")
+                {
+                    tail = rest.trim_ascii_start();
+                    tries += 1;
+                }
+                let let_else = tail.starts_with(b"else");
+                if !nested && tries == 0 && !let_else {
                     return;
                 }
-                // The chain and the method each reserve a try in addition to the printed punctuation.
-                let tries = suffix
-                    .iter()
-                    .filter(|b| !b.is_ascii_whitespace())
-                    .take_while(|&&b| b == b'?')
-                    .take(100)
-                    .count();
-                let used = lines.column() + 2 + reserve(suffix) + 2 * tries;
+                // On a separate method line, the receiver no longer reserves the tries.
+                let line = lines.bytes[lines.start..].trim_ascii_start();
+                let extra = if tries == 0
+                    || chains::short_receiver(call)
+                        .is_some_and(|name| line.strip_prefix(name).is_some_and(|rest| rest.starts_with(b".")))
+                {
+                    0
+                } else if line.starts_with(b".") {
+                    tries
+                } else {
+                    2 * tries
+                };
+                let used = lines.column() + 2 + reserve(suffix) + extra + usize::from(let_else);
                 self.argument_width = u8::try_from(100usize.saturating_sub(used).min(60)).expect("default call width");
             }
             return;
@@ -2392,7 +2417,7 @@ impl List {
 }
 
 /// A single block argument can use the line. A nested call or several arguments share the call width.
-fn inline_room(lines: &Lines<'_>, lists: &[List]) -> usize {
+fn inline_room(lines: &Lines<'_>, lists: &[List], block: bool) -> usize {
     let end = lines.bytes.len();
     let mut room = 100usize.saturating_sub(end - lines.start);
     for (depth, list) in lists.iter().rev().enumerate() {
@@ -2408,7 +2433,8 @@ fn inline_room(lines: &Lines<'_>, lists: &[List]) -> usize {
             break;
         }
         if direct || nested {
-            room = room.min(60usize.saturating_sub(end - start));
+            // The closing parenthesis counts against the line, outside the arguments' 60 columns.
+            room = room.min((60 + usize::from(block && direct)).saturating_sub(end - start));
         }
     }
     room
@@ -2587,7 +2613,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.space();
                 column = lines.column();
             }
-            let suffix = usize::from(arm_comma || following == Some(b';')) + usize::from(jump);
+            let binding = previous.as_ref().is_some_and(|p| {
+                matches!(p.role,
+                Role::ValueAfter(value, true) if value.range() == chain.span)
+            });
+            let suffix = usize::from(arm_comma || binding || following == Some(b';')) + usize::from(jump);
             if let Some(statement) = statements.current.as_mut() {
                 let direct = statement.scope.node.range().start == chain.span.start;
                 statement.retain |= chain.retain_statement(
@@ -3336,10 +3366,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
                 if (item
                     || part.text.starts_with(b"{")
-                        && statements
-                            .current
-                            .as_ref()
-                            .is_some_and(|s| s.scope.end == part.range.end))
+                        && (parts.statement.is_some()
+                            || statements
+                                .current
+                                .as_ref()
+                                .is_some_and(|s| s.scope.end == part.range.end)))
                     && next.as_ref().is_none_or(|p| p.text != b";")
                 {
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
@@ -3426,14 +3457,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     && !lists
                         .last()
                         .is_some_and(|l| l.vertical() && matches!(l.kind, ListKind::ClosureArgument(_)))
-                    && usize::from(width)
-                        + usize::from(
-                            chained
-                                && statements.current.as_ref().is_some_and(|s| {
-                                    s.scope.line_start == lines.start && s.scope.node.text().ends_with(b";")
-                                }),
-                        )
-                        <= inline_room(&lines, &lists) =>
+                    && usize::from(width) + statements.chain_suffix(chained, &lines)
+                        <= inline_room(&lines, &lists, false) =>
             {
                 bodies.push(body);
             }
@@ -3500,14 +3525,20 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     bodies.push(body);
                     lines.space();
                 } else if part.range.start < inline_if_end
-                    || matches!(body, Body::InlineTail(width) if usize::from(width) + 3 <= inline_room(&lines, &lists))
+                    || matches!(body, Body::InlineTail { width, chained } if usize::from(width) + 3 + statements.chain_suffix(chained, &lines) <= inline_room(&lines, &lists, true))
                 {
-                    bodies.push(Body::InlineTail(0));
+                    bodies.push(Body::InlineTail {
+                        width: 0,
+                        chained: false,
+                    });
                     lines.space();
                 } else {
                     bodies.push(if matches!(body, Body::ArmTail(_)) {
                         Body::MatchArm
-                    } else if matches!(body, Body::InlineTail(_) | Body::ClosureTail { .. } | Body::LetElse(_)) {
+                    } else if matches!(
+                        body,
+                        Body::InlineTail { .. } | Body::ClosureTail { .. } | Body::LetElse(_)
+                    ) {
                         Body::Block
                     } else {
                         body
@@ -3524,7 +3555,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if needs_body_comma(body, previous.as_ref()) {
                     lines.write(b",");
                 }
-                if matches!(body, Some(Body::InlineTail(_) | Body::LetElse(_))) {
+                if matches!(body, Some(Body::InlineTail { .. } | Body::LetElse(_))) {
                     lines.space();
                 } else {
                     lines.line();
