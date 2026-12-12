@@ -1765,6 +1765,7 @@ impl<'s> Lines<'s> {
         let mut content = node.range().start;
         let mut start = content;
         let mut align = true;
+        let mut line_comment = false;
         if let Some(prev) = previous.filter(|p| matches!(p.role, Role::Comment(_)))
             && let Some(nl) = source[prev.range.end..content].iter().rposition(|&b| b == b'\n')
         {
@@ -1776,7 +1777,8 @@ impl<'s> Lines<'s> {
                 Element::Token(Kind::Whitespace, span) => {
                     if let Some(nl) = source[span.clone()].iter().rposition(|&b| b == b'\n') {
                         if align {
-                            self.write(source[content..span.start].trim_ascii_end());
+                            let row = &source[content..span.start];
+                            self.write(if line_comment { row.trim_ascii_end() } else { row });
                         } else {
                             self.raw(&source[start..span.start]);
                         }
@@ -1787,10 +1789,14 @@ impl<'s> Lines<'s> {
                         start = span.start + nl + 1;
                         content = span.end;
                         align = false;
+                        line_comment = false;
                     }
                 }
                 Element::Node(n) if n.kind() == NodeKind::Attribute => align |= n.text().starts_with(b"/"),
-                Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _) => align = true,
+                Element::Token(kind @ (Kind::LineComment(_) | Kind::BlockComment(_)), _) => {
+                    align = true;
+                    line_comment = kind == Kind::LineComment(Doc::None);
+                }
                 _ => break,
             }
         }

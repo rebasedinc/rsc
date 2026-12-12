@@ -4115,3 +4115,13 @@ fn after( ) { }
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// Trailing spaces in a documentation token can mark a Markdown line break. Header alignment must preserve them.
+#[test]
+fn skip_headers_keep_documentation_spaces() {
+    let source = b"impl X {\n /// First  \n   /// Second\n        #[rustfmt::skip] // why\n fn f( ) { }\n}\n";
+    let expected = b"impl X {\n    /// First  \n    /// Second\n    #[rustfmt::skip] // why\n    fn f( ) { }\n}\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
