@@ -2010,3 +2010,27 @@ where
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// Style 2021 keeps the statement if a string cannot fit on its own argument line.
+/// Style 2024 still formats the list. Applying one rule to both styles changed the wrong call.
+#[test]
+fn free_call_literal_respects_the_style_margin() {
+    let source = br##"fn f(){let x=fetch(1,"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",2);next( );}
+"##;
+    let legacy = br##"fn f() {
+    let x=fetch(1,"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",2);
+    next();
+}
+"##;
+    let modern = br##"fn f() {
+    let x = fetch(
+        1,
+        "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        2,
+    );
+    next();
+}
+"##;
+    check(source, legacy, Edition::E2021, StyleEdition::E2021);
+    check(source, modern, Edition::E2021, StyleEdition::E2024);
+}

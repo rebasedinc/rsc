@@ -2966,6 +2966,21 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             lines.start = lines.bytes.len();
         }
         statements.start(statement, &lines);
+        // Style 2021 must fit the string and its comma even after the arguments move to separate lines.
+        if options.style_edition == crate::StyleEdition::E2021
+            && matches!(part.role, Role::Word)
+            && lines.depth * 4 + part.text.len() + 5 > 100
+            && part.text.starts_with(b"\"")
+            && statements.method.is_none()
+            && let Some(list) = lists.last()
+            && (lines.depth + usize::from(!list.vertical())) * 4 + part.text.len() + 1 > 100
+            && (list.kind.call() || matches!(list.kind, ListKind::Tuple { .. }) && lists.iter().any(|l| l.kind.call()))
+            && part.text.is_ascii()
+            && !part.text.contains(&b'\n')
+            && let Some(statement) = statements.current.as_mut()
+        {
+            statement.retain = true;
+        }
         if matches!(part.role, Role::Word)
             && part.text.len() > 100
             && lists.iter().any(|list| list.kind.call())
