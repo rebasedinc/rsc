@@ -2642,6 +2642,24 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
         return false;
     }
     let fits_below = |width: usize| width > room && indent + width + suffix <= 100;
+    if value.kind() == NodeKind::Expression
+        && value.text().starts_with(b"try")
+        && let Some(ty) = value.children().find_map(|child| match child {
+            Element::Node(n) if n.kind() == NodeKind::Type => Some(n),
+            _ => None,
+        })
+        && let Some(width) = crate::type_width::flat(ty, ty.range().start)
+        && let Some(block) = closure_tail(value)
+    {
+        // Move the header only when it can keep the type and opening brace together below the binding.
+        let head = b"try bikeshed ".len() + usize::from(width) + 2;
+        if head > room {
+            return fits_below(head);
+        }
+        if block.text().strip_prefix(b"{").is_some_and(|s| s.trim_ascii() == b"}") {
+            return fits_below(head + 1);
+        }
+    }
     if let Some(width) = block_value_width(value) {
         return fits_below(width)
             && (value.kind() != NodeKind::Block

@@ -4125,3 +4125,51 @@ fn skip_headers_keep_documentation_spaces() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A typed try block must fit its opening brace. An empty block at the limit lost the space for its semicolon.
+#[test]
+fn typed_try_blocks_reserve_their_braces() {
+    let v62 = "x".repeat(62);
+    let v66 = "x".repeat(66);
+    let v67 = "x".repeat(67);
+    let source = format!(
+        r#"fn read(){{
+let x = try bikeshed Foo<{v62},Bar> {{}};
+let value = try bikeshed Foo<{v66},Bar>{{4}};
+let value = try bikeshed Foo<{v67},Bar>{{}};
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn read() {{
+    let x =
+        try bikeshed Foo<{v62}, Bar> {{}};
+    let value =
+        try bikeshed Foo<{v66}, Bar> {{
+            4
+        }};
+    let value = try bikeshed Foo<
+        {v67},
+        Bar,
+    > {{
+    }};
+}}
+"#
+    );
+    let tree = parse(source.as_bytes(), Edition::E2021);
+    let formatted = parse(expected.as_bytes(), Edition::E2021);
+    for input in [&tree, &formatted] {
+        assert_eq!(input.diagnostics().len(), 3);
+        for diagnostic in input.diagnostics() {
+            assert_eq!(
+                diagnostic.reason,
+                rsc_syntax::ParseError::RequiresFeature("try_blocks_heterogeneous")
+            );
+        }
+    }
+    for style_edition in STYLES {
+        let options = Options { style_edition };
+        assert_eq!(format(&tree, options).unwrap().as_ref(), expected.as_bytes());
+        assert!(matches!(format(&formatted, options), Ok(Cow::Borrowed(b)) if b == expected.as_bytes()));
+    }
+}

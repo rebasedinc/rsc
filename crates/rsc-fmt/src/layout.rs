@@ -1037,6 +1037,16 @@ impl<'s> Parts<'s> {
                                 .following_node(&mut self.next_child)
                                 .map_or(Role::Word, |n| Role::ValueAfter(n, false))
                         }
+                        Kind::Keyword if parent == NodeKind::Expression && &self.source[range.clone()] == b"try" => {
+                            if frame
+                                .node
+                                .children()
+                                .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Type))
+                            {
+                                self.control_brace = chains::closure_tail(frame.node).map(|n| n.range().start);
+                            }
+                            Role::Word
+                        }
                         Kind::Keyword
                             if parent == NodeKind::Expression
                                 && matches!(
@@ -3462,6 +3472,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut inline_if_end = 0;
     let mut broken_pattern = None;
     let mut headers = Headers::new();
+    let mut try_header = (0, 0);
     let mut result_line = None;
     let mut captures: Option<type_width::Captures> = None;
     let mut empty_impl_where = None;
@@ -3536,10 +3547,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 statements.check_literal(part.text, &lists, lines.depth, options.style_edition);
             }
         }
-        let mut next = parts.read()?;
         if let Some(brace) = control_brace {
             headers.push((brace, lines.start, lines.column()));
+            if part.text == b"try"
+                && let Some(frame) = parts.stack.last()
+            {
+                let suffix = closing_width(&source[frame.node.range().end..]);
+                let limit = 100.min(lines.column() + inline_room(&lines, &lists, suffix));
+                let reserve =
+                    2 + usize::from(suffix) + usize::from(previous.as_ref().is_some_and(|p| p.text == b"return"));
+                try_header = (brace, limit.saturating_sub(reserve));
+            }
         }
+        let mut next = parts.read()?;
         let mut split_empty = false;
         let mut control_open = false;
         while headers.last().is_some_and(|&(at, _, _)| {
@@ -3548,6 +3568,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             if let Some((at, start, column)) = headers.pop()
                 && at == part.range.start
             {
+                if at == try_header.0 {
+                    // A multiline type cannot share the closing angle bracket's line with a block body.
+                    split_empty = start != lines.start || lines.column() >= try_header.1;
+                    if start != lines.start
+                        || matches!(part.role, Role::Brace(Body::InlineTail { width, suffix, .. })
+                            if lines.column() + 3 + usize::from(width - suffix) > try_header.1)
+                    {
+                        part.role = Role::Brace(Body::Block);
+                    }
+                    continue;
+                }
                 control_open = matches!(part.role, Role::Brace(Body::Block));
                 // An empty block uses the space left by the condition, even when the brace moves down.
                 if matches!(part.role, Role::Brace(Body::Block))
@@ -4426,6 +4457,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         ListKind::Types(_) if let Some(c) = captures.filter(|c| c.open == part.range.start) => {
                             c.vertical
                         }
+                        ListKind::Types(g) if part.range.start < try_header.0 => {
+                            g.multiline || column + usize::from(g.width) > try_header.1
+                        }
                         ListKind::Types(g) => {
                             // Rustfmt first measures a function result without the preceding closing parenthesis and space.
                             let limit = if result_line == Some(lines.start) {
@@ -5001,7 +5035,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     next = parts.read()?;
                 }
                 if next.as_ref().is_some_and(|p| {
-                    matches!(p.role, Role::Brace(Body::Block)) && headers.last().is_some_and(|h| h.0 == p.range.start)
+                    matches!(p.role, Role::Brace(Body::Block))
+                        && p.range.start != try_header.0
+                        && headers.last().is_some_and(|h| h.0 == p.range.start)
                 }) {
                     lines.line();
                 }
