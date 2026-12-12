@@ -5036,7 +5036,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                     matches!(p.role, Role::Comment(Kind::BlockComment(Doc::None)))
                                 })
                                 && matches!(&part.role, Role::ElementComma(rest) if matches!(
-                                    rest.clone().filter(|c| !matches!(c, Element::Token(Kind::Whitespace, _))).nth(1),
+                                    rest.clone().find(|c| !matches!(c, Element::Token(Kind::Whitespace | Kind::BlockComment(Doc::None), _))),
                                     Some(Element::Token(Kind::Punct(b')' | b'}'), _))
                                 )) => {}
                         ListLayout::Horizontal { .. } => {
@@ -5896,18 +5896,35 @@ fn write_comment(
                 )
             })
     });
+    let parameters = list
+        .as_deref()
+        .is_some_and(|l| matches!(l.kind, ListKind::Parameters { .. }));
+    let flat_declaration = list
+        .as_deref()
+        .is_some_and(|l| (parameters || l.kind == ListKind::Variant) && !l.vertical());
+    let variant_comma = flat_declaration
+        && !parameters
+        && next.is_some_and(|p| p.text == b"}")
+        && list.as_deref().is_some_and(|l| {
+            matches!(l.layout, ListLayout::Horizontal { start, .. }
+            if lines.bytes.len() - start + part.text.len() + 5 > 35)
+        });
+    let field_note = !flat_declaration
+        && body == Some(Body::Fields)
+        && needs_body_comma(body, previous)
+        && (closing_body
+            || next.is_some_and(|n| matches!(n.role, Role::Comment(_)))
+                && parts.stack.last().is_some_and(|frame| frame.field_end(false).is_some()));
     if lines.bytes.last() != Some(&b',')
-        && (closing_body && needs_body_comma(body, previous)
+        && (field_note
+            || variant_comma
+            || closing_body && needs_body_comma(body, previous)
             || closing_list.is_some_and(List::trailing_comma)
                 && !lines.at_start()
                 && previous.is_some_and(|p| p.text != b"," && !matches!(p.role, Role::Comment(_))))
     {
         lines.write(b",");
     }
-    let parameters = list
-        .as_deref()
-        .is_some_and(|l| matches!(l.kind, ListKind::Parameters { .. }));
-    let flat_parameters = parameters && !list.as_deref().is_some_and(List::vertical);
     let tuple_fields = list
         .as_deref()
         .is_some_and(|l| matches!(l.kind, ListKind::TupleFields { .. }));
@@ -5922,8 +5939,14 @@ fn write_comment(
                 || p.text == b"<" && generic
                 || p.text == b"{" && body == Some(Body::Fields)
         })
-        && (flat_parameters || generic || tuple_fields || next.is_some_and(|p| part.shares_line(p, source)));
-    if parameters && !flat_parameters && argument_prefix && next.is_some_and(|p| p.text != b")") {
+        && (flat_declaration || generic || tuple_fields || next.is_some_and(|p| part.shares_line(p, source)));
+    if argument_prefix
+        && !flat_declaration
+        && next.is_some_and(|p| {
+            parameters && p.text != b")"
+                || body == Some(Body::Fields) && list.is_none() && p.text != b"}" && !matches!(p.role, Role::Comment(_))
+        })
+    {
         lines.line();
     }
     let packed = list.as_deref().is_some_and(|l| l.vertical() && l.kind.packed());
@@ -5932,8 +5955,9 @@ fn write_comment(
     let final_argument = next
         .is_some_and(|p| matches!(p.role, Role::CallClose) || tuple_fields && matches!(p.role, Role::TupleClose))
         && previous.is_some_and(|p| !matches!(p.text, b"," | b"("));
-    let parameter_end = parameters && !flat_parameters && !argument_prefix && lines.bytes.last() == Some(&b',');
-    let inline = (flat_parameters
+    let parameter_end = parameters && !flat_declaration && !argument_prefix && lines.bytes.last() == Some(&b',');
+    let inline = (flat_declaration
+        || field_note
         || parameter_end
         || argument_prefix
         || final_argument
@@ -6104,7 +6128,7 @@ fn write_comment(
             if let Some(Role::Attribute { inline: single, field: true, .. }) = previous.map(|prev| &prev.role) {
                 return *single && inline;
             }
-            binding || final_argument || flat_parameters || (generic || tuple_fields) && argument_prefix || part.shares_line(p, source)
+            binding || final_argument || flat_declaration || (generic || tuple_fields) && argument_prefix || part.shares_line(p, source)
                 || previous.is_some_and(|prev| matches!(prev.role, Role::ValueAfter(n, _) if prev.text == b"=" && n.range().start == p.range.start))
         })
     {

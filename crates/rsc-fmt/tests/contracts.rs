@@ -4599,3 +4599,9 @@ fn nested_path_breaks_before_the_outer_call() {
 fn short_tuple_arguments_split_at_the_outer_list() {
     check_default_styles!("chain-width/typed-arguments");
 }
+
+/// An inline variant keeps its closing brace after the last field comment. The old layout broke before that brace.
+#[test]
+fn inline_variant_ends_beside_its_field_comment() {
+    check_default_styles!("chain-width/variant-close");
+}

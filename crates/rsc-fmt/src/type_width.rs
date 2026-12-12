@@ -378,20 +378,33 @@ fn attributed(node: SyntaxNode<'_>) -> bool {
 
 pub(super) fn variant_width(variant: SyntaxNode<'_>) -> Option<usize> {
     let mut width = 0;
-    let mut separator = 0;
+    let mut count = 0;
+    let mut comments = 0;
     for child in variant.children() {
         match child {
             Element::Node(f) if f.kind() == NodeKind::Field => {
                 if attributed(f) {
                     return None;
                 }
-                width += separator + usize::from(field(f)?);
-                separator = 2;
+                width += usize::from(field(f)?);
+                count += 1;
             }
             Element::Token(Kind::LineComment(_), _) => return None,
-            Element::Token(Kind::BlockComment(_), r) => width += r.len() + 2,
+            Element::Token(Kind::BlockComment(_), r) => {
+                let before = &variant.text()[..r.start - variant.range().start];
+                let field = before.trim_ascii_end();
+                if field.ends_with(b",") && before[field.len()..].contains(&b'\n') {
+                    return None;
+                }
+                width += r.len() + 2;
+                comments += 1;
+            }
             _ => {}
         }
+    }
+    // A list of fields reserves two bytes per separator and four more per block comment.
+    if count > 1 {
+        width += 2 * (count - 1) + 4 * comments;
     }
     Some(width)
 }
