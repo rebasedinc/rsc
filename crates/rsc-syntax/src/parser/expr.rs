@@ -208,47 +208,8 @@ impl Parser<'_> {
         };
         loop {
             if self.at(b".") && !self.at(b"..") {
-                if matches!(self.following(), b"match" | b"yield") && self.outer_operator() == Some(b"as") {
-                    self.missing("parenthesized cast before postfix operator");
-                }
-                let op = self.mark();
-                self.bump();
-                self.finish(op, N::Operator);
-                if matches!(self.current(), Some(Kind::Literal(_))) {
-                    let more = self.word().ends_with(b".");
-                    self.tuple_index();
-                    if more {
-                        if matches!(self.current(), Some(Kind::Literal(_))) {
-                            self.tuple_index();
-                        } else {
-                            self.take_name();
-                        }
-                    }
-                } else if self.at(b"match") {
-                    self.unstable("postfix_match");
-                    self.bump();
-                    self.match_arms();
-                    self.finish(m, N::Expression);
-                    blocklike = true;
-                    continue;
-                } else if self.name() || matches!(self.word(), b"await" | b"use" | b"yield") {
-                    if self.at(b"yield") {
-                        self.unstable("postfix_yield");
-                    }
-                    if self.at(b"use") {
-                        self.unstable("ergonomic_clones");
-                    }
-                    self.bump();
-                    if self.eat(b"::") {
-                        self.generics(false);
-                        if !self.at(b"(") {
-                            self.missing("method call after generic arguments");
-                        }
-                    }
-                } else {
-                    self.missing("field or method");
-                }
-                self.finish(m, N::Postfix);
+                blocklike = self.member_access(m);
+                continue;
             } else if self.at(b"?") {
                 let op = self.mark();
                 self.bump();
@@ -412,6 +373,112 @@ impl Parser<'_> {
             )
     }
 
+    fn member_access(&mut self, m: Mark) -> bool {
+        if matches!(self.following(), b"match" | b"yield") && self.outer_operator() == Some(b"as") {
+            self.missing("parenthesized cast before postfix operator");
+        }
+        let op = self.mark();
+        self.bump();
+        self.finish(op, N::Operator);
+        if matches!(self.current(), Some(Kind::Literal(_))) {
+            let more = self.word().ends_with(b".");
+            self.tuple_index();
+            if more {
+                if matches!(self.current(), Some(Kind::Literal(_))) {
+                    self.tuple_index();
+                } else {
+                    self.take_name();
+                }
+            }
+        } else if self.at(b"match") {
+            self.unstable("postfix_match");
+            self.bump();
+            self.match_arms();
+            self.finish(m, N::Expression);
+            return true;
+        } else if self.name() || matches!(self.word(), b"await" | b"use" | b"yield") {
+            if self.at(b"yield") {
+                self.unstable("postfix_yield");
+            }
+            if self.at(b"use") {
+                self.unstable("ergonomic_clones");
+            }
+            self.bump();
+            if self.eat(b"::") {
+                self.generics(false);
+                if !self.at(b"(") {
+                    self.missing("method call after generic arguments");
+                }
+            }
+        } else {
+            self.missing("field or method");
+        }
+        self.finish(m, N::Postfix);
+        false
+    }
+
+    fn prefix_operator(&mut self, structs: bool) {
+        let op = self.mark();
+        let reference = self.at(b"&");
+        self.bump();
+        if reference {
+            if self.at(b"raw") && matches!(self.following(), b"const" | b"mut") {
+                self.bump();
+                self.bump();
+            } else {
+                self.pin_mut();
+            }
+        }
+        self.finish(op, N::Operator);
+        self.binary(13, structs, Boundary::Expression);
+    }
+
+    fn if_branches(&mut self) {
+        let mut branches = Vec::new();
+        loop {
+            self.condition(false);
+            self.block();
+            if !self.eat(b"else") {
+                break;
+            }
+            let branch = self.mark();
+            if !self.eat(b"if") {
+                self.block();
+                break;
+            }
+            branches.push(branch);
+        }
+        for branch in branches.into_iter().rev() {
+            self.finish(branch, N::Expression);
+        }
+    }
+
+    fn struct_fields(&mut self) {
+        self.list("}", |p| {
+            p.attrs();
+            if p.eat(b"..") {
+                if !p.at(b"}") {
+                    p.expr();
+                }
+                if p.at(b",") {
+                    p.missing("closing brace after base expression");
+                }
+                return;
+            }
+            let numeric = matches!(p.current(), Some(Kind::Literal(_)));
+            if p.name() || numeric {
+                p.bump();
+            } else {
+                p.missing("field");
+            }
+            if p.eat(b":") {
+                p.expr();
+            } else if numeric {
+                p.missing("numeric field initializer");
+            }
+        });
+    }
+
     fn prefix(&mut self, structs: bool, boundary: Boundary) -> bool {
         let m = self.mark();
         let mut blocklike = false;
@@ -455,19 +522,7 @@ impl Parser<'_> {
             self.internal_syntax();
             N::Expression
         } else if matches!(self.word(), b"-" | b"!" | b"*" | b"&") {
-            let op = self.mark();
-            let reference = self.at(b"&");
-            self.bump();
-            if reference {
-                if self.at(b"raw") && matches!(self.following(), b"const" | b"mut") {
-                    self.bump();
-                    self.bump();
-                } else {
-                    self.pin_mut();
-                }
-            }
-            self.finish(op, N::Operator);
-            self.binary(13, structs, Boundary::Expression);
+            self.prefix_operator(structs);
             N::Prefix
         } else if matches!(self.current(), Some(Kind::Literal(_))) || matches!(self.word(), b"true" | b"false") {
             self.bump();
@@ -504,23 +559,7 @@ impl Parser<'_> {
             self.nested(|p| block = p.prefix(structs, boundary));
             return block;
         } else if self.eat(b"if") {
-            let mut branches = Vec::new();
-            loop {
-                self.condition(false);
-                self.block();
-                if !self.eat(b"else") {
-                    break;
-                }
-                let branch = self.mark();
-                if !self.eat(b"if") {
-                    self.block();
-                    break;
-                }
-                branches.push(branch);
-            }
-            for branch in branches.into_iter().rev() {
-                self.finish(branch, N::Expression);
-            }
+            self.if_branches();
             blocklike = true;
             N::Expression
         } else if self.eat(b"while") {
@@ -647,29 +686,7 @@ impl Parser<'_> {
                 self.token_tree();
                 N::Expression
             } else if structs && self.eat(b"{") {
-                self.list("}", |p| {
-                    p.attrs();
-                    if p.eat(b"..") {
-                        if !p.at(b"}") {
-                            p.expr();
-                        }
-                        if p.at(b",") {
-                            p.missing("closing brace after base expression");
-                        }
-                        return;
-                    }
-                    let numeric = matches!(p.current(), Some(Kind::Literal(_)));
-                    if p.name() || numeric {
-                        p.bump();
-                    } else {
-                        p.missing("field");
-                    }
-                    if p.eat(b":") {
-                        p.expr();
-                    } else if numeric {
-                        p.missing("numeric field initializer");
-                    }
-                });
+                self.struct_fields();
                 N::Aggregate
             } else {
                 return false;
