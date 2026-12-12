@@ -196,6 +196,8 @@ Changing `a+-b` to `a + -b` can change the punctuation spacing visible to a proc
 The native formatter preserves both token sequences while formatting the caller.
 For supported comma-separated macro arguments, the formatter can break the line inside the macro call.
 It keeps the original delimiters, literal spellings, and trailing comma. [Nested macro examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap)
+For a multiline method chain in `assert!` or `debug_assert!`, style 2021 can keep the receiver beside the opening parenthesis.
+Style 2024 gives the chain its own line. [Style 2021](../../crates/rsc-fmt/tests/fixtures/macro-wrap/assertions-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/macro-wrap/assertions-2024.rs)
 The formatter keeps the spelling inside `stringify!`. Any macro can forward its input there, including one imported as `vec!`.
 A comma adjacent to the next argument stays adjacent. A space after a comma can become a line break. [Compiler examples](../../crates/rsc-fmt/tests/fixtures/attribute-input)
 An attribute macro can inspect its entire item. A derive macro can inspect all fields of its input type.

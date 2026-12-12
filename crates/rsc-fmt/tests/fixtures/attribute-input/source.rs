@@ -49,3 +49,14 @@ mod array_rule {
     }
     const _: [&str; 7] = vec!["ipsum","dolor","sit","amet","consectetur","adipiscing","elit"];
 }
+
+use spelling as assert;
+use spelling as debug_assert;
+const _: [();73] = [(); assert!(
+    application
+        .get_sorted_records_by_group(group)
+        .contains(&expected_record)
+).len()];
+const _: [();73] = [(); debug_assert!(application
+    .get_sorted_records_by_group(group)
+    .contains(&expected_record)).len()];

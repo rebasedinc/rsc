@@ -4459,8 +4459,35 @@ fn write_macro_group(
 ) -> LayoutResult<bool> {
     let text = node.text();
     let Some(shape) = macro_args::Shape::read(node) else {
+        if matches!(layout, macro_args::Layout::Assertion)
+            && let Some((chain, share)) = macro_args::assertion_chain(node, style)
+        {
+            lines.write(b"(");
+            if !share {
+                lines.line();
+                lines.depth += 1;
+            }
+            let mut rows = chain.split(|&b| b == b'\n');
+            lines.write(rows.next().expect("chain receiver").trim_ascii_end());
+            lines.depth += 1;
+            for row in rows {
+                lines.line();
+                lines.write(row.trim_ascii());
+            }
+            lines.depth -= 1;
+            if !share {
+                lines.line();
+                lines.depth -= 1;
+            }
+            lines.write(b")");
+            return Ok(false);
+        }
         lines.write(text);
         return Ok(true);
+    };
+    let layout = match layout {
+        macro_args::Layout::Assertion => macro_args::Layout::Format(1),
+        other => other,
     };
     let mut limit = usize::MAX;
     let mut provisional = false;

@@ -782,6 +782,45 @@ fn grouped_imports_wrap_and_pack_names() {
     }
 }
 
+/// The two styles put the delimiters of a multiline assertion in different places.
+/// Copying the entire group keeps the input style. Moving a message with the condition loses its own line.
+#[test]
+fn assertion_chains_use_the_selected_style() {
+    let source = include_bytes!("fixtures/macro-wrap/assertions.rs");
+    for (style, expected) in [
+        (
+            StyleEdition::E2021,
+            include_bytes!("fixtures/macro-wrap/assertions-2021.rs").as_slice(),
+        ),
+        (
+            StyleEdition::E2024,
+            include_bytes!("fixtures/macro-wrap/assertions-2024.rs").as_slice(),
+        ),
+    ] {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// Moving the final parenthesis into a comment hides it. Changing a line inside a literal changes its value.
+#[test]
+fn assertion_chains_protect_literals_and_trailing_comments() {
+    let source = br#"fn check() {
+    assert!(
+        entries
+            .contains("text
+                .part()")
+    );
+    assert!(
+        entries
+            .contains(value) // last test
+    );
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2021, style);
+    }
+}
+
 /// A sole macro argument can wrap inside its delimiters. Its literal and trailing comma keep their original tokens.
 #[test]
 fn macro_arguments_wrap_with_their_caller() {

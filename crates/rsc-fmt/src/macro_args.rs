@@ -218,6 +218,7 @@ pub(super) enum Layout {
     Separate,
     Verbatim,
     Array,
+    Assertion,
     Format(u8),
 }
 
@@ -242,10 +243,48 @@ pub(super) fn layout(owner: SyntaxNode<'_>, style: crate::StyleEdition) -> Layou
         b"format" | b"format_args" | b"print" | b"println" | b"eprint" | b"eprintln" | b"panic" | b"unreachable"
         | b"debug" | b"error" | b"info" | b"warn" => Layout::Format(0),
         b"trace" if style == crate::StyleEdition::E2024 => Layout::Format(0),
-        b"write" | b"writeln" | b"assert" | b"debug_assert" => Layout::Format(1),
+        b"assert" | b"debug_assert" => Layout::Assertion,
+        b"write" | b"writeln" => Layout::Format(1),
         b"assert_eq" | b"assert_ne" | b"debug_assert_eq" | b"debug_assert_ne" => Layout::Format(2),
         _ => Layout::Separate,
     }
+}
+
+/// Recognize one continued chain. Each row must start outside a token or a nested group.
+pub(super) fn assertion_chain(node: SyntaxNode<'_>, style: crate::StyleEdition) -> Option<(&[u8], bool)> {
+    let text = node.text();
+    let value = text.strip_prefix(b"(")?.strip_suffix(b")")?.trim_ascii();
+    let (head, rest) = value.split_once(|&b| b == b'\n')?;
+    let mut dot = false;
+    for row in rest.split(|&b| b == b'\n') {
+        let row = row.trim_ascii_start();
+        if row.starts_with(b".") {
+            dot = true;
+        } else if !row.starts_with(b"//") {
+            return None;
+        }
+    }
+    if !dot {
+        return None;
+    }
+    let start = node.range().start;
+    for child in node.children() {
+        match child {
+            Element::Token(Kind::Whitespace, _) => {}
+            Element::Token(Kind::Punct(b','), r) if text[r.end - start..].trim_ascii_start() != b")" => return None,
+            // The close must never become part of a line comment.
+            Element::Token(Kind::LineComment(_), r) if text[r.end - start..].trim_ascii_start() == b")" => return None,
+            Element::Token(_, r) if text[r.start - start..r.end - start].contains(&b'\n') => return None,
+            Element::Node(n) if n.text().contains(&b'\n') => return None,
+            _ => {}
+        }
+    }
+    // Only a method call can share the delimiters with a short receiver in style 2021.
+    let tail = value.strip_suffix(b",").unwrap_or(value).trim_ascii_end();
+    let share = style == crate::StyleEdition::E2021
+        && head.trim_ascii_end().len() <= 60
+        && tail.strip_suffix(b"?").unwrap_or(tail).ends_with(b")");
+    Some((value, share))
 }
 
 pub(super) fn rows_fit(node: SyntaxNode<'_>, format: usize, available: usize) -> bool {
