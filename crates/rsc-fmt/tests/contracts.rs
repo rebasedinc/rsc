@@ -4374,3 +4374,29 @@ fn conditional_closure_fits_after_moving_the_binding() {
 fn async_macro_receiver_stays_inline() {
     check_default_styles!("chain-width/async-receiver");
 }
+
+/// A split field receiver needs room inside a method argument. Only short callees can retain that method inline.
+#[test]
+fn nested_record_chain_moves_the_enclosing_method() {
+    check_default_styles!("chain-width/forced");
+}
+
+/// A negated name can precede a let pattern on the same line. A field access still requires a break.
+#[test]
+fn let_chains_distinguish_negated_names_from_fields() {
+    let source = b"fn f(){if !ready&&let Some(x)=item{work(x);}if self.ready&&let Some(x)=item{work(x);}}";
+    let expected = b"fn f() {
+    if !ready && let Some(x) = item {
+        work(x);
+    }
+    if self.ready
+        && let Some(x) = item
+    {
+        work(x);
+    }
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+}

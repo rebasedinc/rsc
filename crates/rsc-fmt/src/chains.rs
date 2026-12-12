@@ -1289,6 +1289,38 @@ pub(super) fn align_callback_method(call: SyntaxNode<'_>, column: usize) -> bool
     })
 }
 
+/// A method beside an outer callee cannot split a chain inside its record argument.
+pub(super) fn record_chain_breaks(method: SyntaxNode<'_>) -> bool {
+    let Some(record) = sole_argument(method).filter(|arg| crate::layout::record_open(*arg).is_some()) else {
+        return false;
+    };
+    let mut start = None;
+    record.descendants().any(|n| {
+        if n.kind() != NodeKind::Postfix || start == Some(n.range().start) {
+            return false;
+        }
+        start = Some(n.range().start);
+        n.range().len() > 20 && Shape::measure(n, false).is_some_and(|s| s.wraps(0))
+    })
+}
+
+/// A single name or boolean before `&& let` can carry unary operators, grouping and tries.
+pub(super) fn simple_condition(mut value: SyntaxNode<'_>) -> bool {
+    loop {
+        let Some((inner, _)) = before_tries(chain_operand(value)) else {
+            return false;
+        };
+        if let Some(group) = grouped_operand(inner) {
+            value = group;
+        } else if inner.range() == value.range() {
+            return matches!(inner.text(), b"true" | b"false")
+                || inner.kind() == NodeKind::Path && single_segment(inner);
+        } else {
+            value = inner;
+        }
+    }
+}
+
 /// A short path can keep its first method at the start of a continuation.
 pub(super) fn short_receiver(call: SyntaxNode<'_>) -> Option<&[u8]> {
     let Element::Node(callee) = call.children().next()? else {

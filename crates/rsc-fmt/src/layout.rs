@@ -3155,6 +3155,12 @@ fn list_open<'s>(
         || arguments > 1 && opaque_group && !kind.call()
         || matches!(kind, ListKind::Tuple { packed: false, .. }) && chains::multiline_tuple(node)
         || closure_list.as_ref().is_some_and(|args| args.required > 60)
+        || arguments == 1
+            && !short_callee
+            && kind.call()
+            && last.is_some_and(|arg| {
+                arg.text().contains(&b'{') && chains::method_call(arg) && chains::record_chain_breaks(arg)
+            })
         || nested_chain && !short_callee
         || arguments > 1
             && !short_elements

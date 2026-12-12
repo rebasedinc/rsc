@@ -111,12 +111,7 @@ pub(super) fn wraps(mut group: SyntaxNode<'_>, first: usize, mut room: usize) ->
         if op.range().start < first {
             break;
         }
-        if group.kind() == NodeKind::LetChain
-            && !(right.kind() == NodeKind::Let
-                && (matches!(left.text(), b"true" | b"false")
-                    || left.kind() == NodeKind::Path
-                        && matches!(left.single_token(), Some(Kind::Ident | Kind::RawIdent))))
-        {
+        if group.kind() == NodeKind::LetChain && !(right.kind() == NodeKind::Let && chains::simple_condition(left)) {
             return true;
         }
         let shape = (right.kind() == NodeKind::Postfix)
