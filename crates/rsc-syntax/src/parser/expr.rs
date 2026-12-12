@@ -64,10 +64,10 @@ impl Parser<'_> {
     pub(super) fn statement(&mut self) {
         self.record(super::edit::Entry::Statement);
         let m = self.mark();
-        self.attrs();
+        let attrs = self.attrs();
         if self.at(b"}") || self.eof() || self.at(b";") && self.pos != m.token {
-            if self.pos != m.token {
-                self.missing("statement after attribute");
+            if let Some(attrs) = attrs {
+                self.attribute_error(attrs.last_start, self.end, "statement after attribute");
             }
             return;
         }

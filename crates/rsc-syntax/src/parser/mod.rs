@@ -176,6 +176,12 @@ struct Mark {
     node: u32,
 }
 
+// A missing generic parameter belongs to the first attribute. Other missing owners use the last.
+struct Attributes {
+    first_end: u32,
+    last_start: u32,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Scope {
     File,
@@ -632,12 +638,35 @@ impl<'s> Parser<'s> {
     fn attr_start(&self) -> bool {
         self.at(b"#") || matches!(self.current(), Some(Kind::BlockComment(_) | Kind::LineComment(_)))
     }
-    fn attrs(&mut self) {
+    fn attrs(&mut self) -> Option<Attributes> {
+        let previous = self.tree.errors.len();
+        let mut first_end = None;
+        let mut last_start = self.pos;
         while self.attr_start() {
-            if self.inner_attr() {
-                self.missing("outer attribute");
-            }
+            last_start = self.pos;
+            let inner = self.inner_attr();
+            let errors = self.tree.errors.len();
             self.attribute();
+            if inner && !self.rejected_since(errors) {
+                self.attribute_error(last_start, self.end, "outer attribute");
+            }
+            first_end.get_or_insert(self.end);
+        }
+        let first_end = first_end?;
+        (!self.rejected_since(previous)).then_some(Attributes { first_end, last_start })
+    }
+    fn attribute_error(&mut self, start: u32, end: u32, expected: &'static str) {
+        // A whole attribute span would hide an earlier lexical defect inside it.
+        if self.has_damage(start, end) {
+            self.diagnostic(E::Expected(expected));
+        } else {
+            self.diagnostic_span(start, end, E::Expected(expected));
+        }
+    }
+    fn reject_attrs(&mut self, expected: &'static str) {
+        let start = self.pos;
+        if self.attrs().is_some() {
+            self.attribute_error(start, self.end, expected);
         }
     }
     fn attribute(&mut self) {

@@ -561,3 +561,280 @@ fn missing_statement_semicolon() {
     }
     assert_eq!(parse(b"fn f(){ let x = 3\n + 1; }", Edition::E2024).diagnostics(), []);
 }
+
+/// The last complete outer attribute needs an owner. Its range excludes comments and the next delimiter.
+#[test]
+fn dangling_attribute_ranges() {
+    for (source, reason, range) in [
+        ("#[first] /* gap */ #[last] // note", "item after attribute", 19..26),
+        ("mod m { /// hi\r\n}", "item after attribute", 8..14),
+        ("fn f(){ #[a]; run(); }", "statement after attribute", 8..12),
+        ("fn f<#[a] #[b]>() {}", "generic parameter after attribute", 5..9),
+        ("fn f() where #[a] #[b] {}", "where predicate after attribute", 18..22),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        let mut errors = tree.diagnostics().iter().filter(|d| d.rejects_parse());
+        assert_eq!(
+            errors.next(),
+            Some(&ParseDiagnostic {
+                reason: ParseError::Expected(reason),
+                range
+            }),
+            "{source}"
+        );
+        assert_eq!(errors.next(), None);
+    }
+}
+
+/// A misplaced inner attribute covers the written payload. A damaged payload must keep its own error.
+#[test]
+fn misplaced_inner_attribute() {
+    let tree = parse(b"fn f(){} #![allow(unused)] fn g(){}", Edition::E2024);
+    assert_eq!(
+        tree.diagnostics(),
+        [ParseDiagnostic {
+            reason: ParseError::Expected("outer attribute"),
+            range: 9..26
+        }]
+    );
+    assert_eq!(
+        tree.root().child_nodes().last().unwrap().text(),
+        b"#![allow(unused)] fn g(){}"
+    );
+    let damaged = parse(b"fn f(){} #![]", Edition::E2024);
+    assert_eq!(damaged.diagnostics()[0].range, 12..13);
+}
+
+/// A doc comment can annotate a where predicate. Treating it as a type rejects a valid declaration.
+#[test]
+fn documented_where_predicate() {
+    let source = b"fn f<T>() where /// note\n T: Copy {}";
+    let tree = parse(source, Edition::E2024);
+    assert_eq!(
+        tree.diagnostics(),
+        [ParseDiagnostic {
+            reason: ParseError::RequiresFeature("where_clause_attrs"),
+            range: 16..24
+        }]
+    );
+    assert!(
+        tree.root()
+            .descendants()
+            .any(|n| n.kind() == NodeKind::Attribute && n.text() == b"/// note")
+    );
+}
+
+/// An invalid escape inside a dangling attribute must remain the first error in source order.
+#[test]
+fn dangling_attribute_with_damaged_literal() {
+    let tree = parse(br#"fn f(){} #[foo = "bad\q"];"#, Edition::E2024);
+    assert_eq!(
+        tree.diagnostics()[0],
+        ParseDiagnostic {
+            reason: ParseError::Lexical(rsc_syntax::Error::InvalidEscape),
+            range: 22..23
+        }
+    );
+}
+
+/// Rejected attributes before a type or a nested import must not hide the next item.
+#[test]
+fn attributes_before_types_and_imports() {
+    for (source, reason, range) in [
+        ("type T = #[a] #[b] u8; fn next() {}", "type", 9..18),
+        ("use m::{#[cfg(test)] T, U}; fn next() {}", "import path", 8..20),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(
+            tree.diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::Expected(reason),
+                range
+            }]
+        );
+        assert_eq!(tree.root().child_nodes().last().unwrap().text(), b"fn next() {}");
+    }
+}
+
+/// A nested declaration in the wrong item list must not produce a clean lint check.
+/// Report the header without consuming an attribute or the next valid method.
+#[test]
+fn unsupported_members_retain_the_next_item() {
+    for (source, reason, range) in [
+        (
+            "impl T { #[a] pub struct S { n:u8 } fn f(){} }",
+            "associated item",
+            14..26,
+        ),
+        ("trait T { mod m {} fn f(){} }", "associated item", 10..15),
+        ("impl T { extern { fn g(); } fn f(){} }", "associated item", 9..15),
+        ("impl T { use x::y; fn f(){} }", "associated item", 9..18),
+        ("extern \"C\" { enum E { A } fn f(); }", "foreign item", 13..19),
+        ("extern \"C\" { const X: u8; fn f(); }", "foreign static", 19..20),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(
+            tree.diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::Expected(reason),
+                range
+            }],
+            "{source}"
+        );
+        assert!(
+            tree.root()
+                .descendants()
+                .any(|n| n.kind() == NodeKind::Item && n.text().starts_with(b"fn f("))
+        );
+    }
+    let valid = b"impl T { m!(struct S;); extern \"C\" fn f(){ struct S; } }";
+    assert_eq!(parse(valid, Edition::E2024).diagnostics(), []);
+}
+
+/// A statement can start with a contextual identifier. Treating it as an item modifier hides a missing separator.
+#[test]
+fn contextual_names_before_block_items() {
+    for (source, range) in [
+        ("fn f(){ default fn g() {} }", 16..18),
+        ("fn f(){ safe fn g() {} }", 13..15),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(
+            tree.diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::Expected("semicolon"),
+                range
+            }]
+        );
+    }
+    let valid = b"fn f(){ let default = 1; let safe = 2; default + safe; }";
+    assert_eq!(parse(valid, Edition::E2024).diagnostics(), []);
+}
+
+/// A missing brace can move later top-level items into an incomplete body.
+/// An edit that closes the body must then identify each unsupported member.
+#[test]
+fn incomplete_item_list_does_not_claim_later_declarations() {
+    let incomplete = b"trait T { fn f(); mod m {} struct S;";
+    let closed = b"trait T { fn f(); mod m {} struct S; }";
+    let before = rsc_syntax::ParseRevision::new(incomplete, Edition::E2024);
+    assert_eq!(
+        before.tree().diagnostics(),
+        [ParseDiagnostic {
+            reason: ParseError::Expected("}"),
+            range: 36..36
+        }]
+    );
+    let after = before.update(closed);
+    assert_eq!(
+        after.tree().diagnostics(),
+        [
+            ParseDiagnostic {
+                reason: ParseError::Expected("associated item"),
+                range: 18..23
+            },
+            ParseDiagnostic {
+                reason: ParseError::Expected("associated item"),
+                range: 27..36
+            },
+        ]
+    );
+    assert_eq!(after.update(incomplete).tree(), before.tree());
+}
+
+/// A local reparse can retain both boundary tokens when a valid associated type becomes a struct.
+/// The edit must still check the declaration against its enclosing implementation.
+#[test]
+fn edited_member_preserves_scope() {
+    let valid = b"impl T { pub type A = u8; }";
+    let before = rsc_syntax::ParseRevision::new(valid, Edition::E2024);
+    let after = before.update(b"impl T { pub struct A; }");
+    assert_eq!(
+        after.tree().diagnostics(),
+        [ParseDiagnostic {
+            reason: ParseError::Expected("associated item"),
+            range: 9..22
+        }]
+    );
+    assert_eq!(after.update(valid).tree(), before.tree());
+}
+
+/// An incomplete visibility must leave the closing brace or the next declaration for its owner.
+/// Consuming the brace moves later items into the wrong scope.
+#[test]
+fn visibility_without_an_item() {
+    for (source, range) in [
+        ("impl X { pub /* gap */ } fn next() {}", 9..12),
+        ("fn f(){ pub(crate) } fn next() {}", 8..18),
+        ("pub m!(); fn next() {}", 0..3),
+        ("pub (local) fn next() {}", 5..10),
+        ("pub(crate) () fn next() {}", 0..10),
+        ("pub pub fn next() {}", 4..7),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(
+            tree.diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::Expected("item declaration"),
+                range
+            }],
+            "{source}"
+        );
+        assert!(
+            tree.root()
+                .child_nodes()
+                .last()
+                .unwrap()
+                .text()
+                .ends_with(b"fn next() {}")
+        );
+    }
+}
+
+/// A missing item keyword can put the name inside the error span.
+/// A restricted visibility and a block statement each have a different recovery boundary.
+#[test]
+fn missing_keyword_after_visibility() {
+    for (source, range) in [
+        ("pub foo() {}", 0..7),
+        ("pub r#type { n: u8 }", 0..10),
+        ("pub foo<'a>() {}", 0..7),
+        ("pub(crate) foo() {}", 11..14),
+        ("fn f(){ pub(crate) foo() {} }", 8..18),
+        ("pub cnst fn f(){}", 0..3),
+        ("pub(crate) cnst fn f(){}", 16..18),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(
+            tree.diagnostics()[0],
+            ParseDiagnostic {
+                reason: ParseError::Expected("item declaration"),
+                range
+            },
+            "{source}"
+        );
+    }
+}
+
+/// A final doc comment in a record or enum needs a field or variant.
+/// Point to the comment itself. An ordinary attribute still expects a name at the brace.
+#[test]
+fn documentation_without_a_field_or_variant() {
+    for (source, range) in [
+        ("struct S { /// note\r\n } fn next() {}", 11..19),
+        ("enum E { #[a] /** note */ } fn next() {}", 14..25),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(
+            tree.diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::Expected("identifier"),
+                range
+            }],
+            "{source}"
+        );
+        assert_eq!(tree.root().child_nodes().last().unwrap().text(), b"fn next() {}");
+    }
+    let ordinary = parse(b"enum E { #[a] }", Edition::E2024);
+    assert_eq!(ordinary.diagnostics()[0].range, 14..15);
+}

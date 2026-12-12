@@ -31,6 +31,11 @@ For example, in `m!("a\q");` the invalid escape points to `q` at `6..7`. The str
 A diagnostic can also cover several tokens, such as a complete `try!(value)` call in Rust 2021.
 The diagnostic list stays in source order.
 
+An attribute without an item can point to the attribute itself. For example, `mod m { #[a] }` reports `8..12`.
+In `pub foo() {}`, the missing keyword gives the range `0..7`. A closing brace stays with its enclosing block.
+A missing brace can make later declarations appear inside a trait or implementation.
+The parser waits for the closing brace before it reports those declarations as unsupported members.
+
 An empty diagnostic range can identify an insertion point before a trailing comment.
 For example, in `const X /* note */ = 1;`, the missing type annotation belongs at `7..7`.
 For a missing statement semicolon before a new line, the range can point just after the last token of the statement.

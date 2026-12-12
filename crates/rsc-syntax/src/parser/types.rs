@@ -126,7 +126,13 @@ impl Parser<'_> {
         self.nested(|p| {
             p.list(">", |p| {
                 if declaration {
-                    p.attrs();
+                    let start = p.pos;
+                    if let Some(attrs) = p.attrs()
+                        && matches!(p.word(), b">" | b",")
+                    {
+                        p.attribute_error(start, attrs.first_end, "generic parameter after attribute");
+                        return;
+                    }
                     if p.eat(b"const") {
                         p.take_name();
                         p.expect(":");
@@ -209,9 +215,14 @@ impl Parser<'_> {
         }
         while !self.eof() && !matches!(self.word(), b"{" | b";" | b"=" | b")" | b"}") {
             let before = self.pos;
-            if self.at(b"#") {
+            if self.attr_start() {
                 self.unstable("where_clause_attrs");
-                self.attrs();
+                if let Some(attrs) = self.attrs()
+                    && matches!(self.word(), b"{" | b";" | b"=" | b")" | b"}" | b",")
+                {
+                    self.attribute_error(attrs.last_start, self.end, "where predicate after attribute");
+                    break;
+                }
             }
             if self.eat(b"for") {
                 self.generics(true);
@@ -397,6 +408,9 @@ impl Parser<'_> {
     }
 
     fn type_body(&mut self, bounds: bool) {
+        if self.attr_start() {
+            self.reject_attrs("type");
+        }
         if self.depth >= super::FLATTEN_DEPTH && self.name() && self.simple_type_chain() {
             return;
         }

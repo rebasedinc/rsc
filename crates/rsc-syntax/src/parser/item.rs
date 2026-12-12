@@ -1,32 +1,44 @@
 //! Item declarations, fields, and function signatures.
 
 use super::{Mark, N, Parser, Scope};
-use crate::{Edition, Kind};
+use crate::{Edition, Kind, ParseDiagnostic};
+use alloc::vec::Vec;
 
 impl Parser<'_> {
     pub(super) fn items(&mut self, in_body: bool) {
         self.inner_attrs();
+        // A missing brace can make later top-level items appear to be members.
+        // Keep their placement errors only if this list closes.
+        let mut pending = Vec::new();
         while !self.eof() && !(in_body && self.at(b"}")) {
             let before = self.pos;
-            self.declaration(in_body);
+            if let Some(error) = self.declaration(in_body) {
+                super::push_syntax(&mut pending, error);
+            }
             if before == self.pos {
                 self.recover("item");
             }
         }
+        if self.at(b"}") {
+            self.tree.errors.extend(pending);
+        }
     }
 
-    pub(super) fn declaration(&mut self, in_body: bool) {
+    pub(super) fn declaration(&mut self, in_body: bool) -> Option<ParseDiagnostic> {
         self.record(super::edit::Entry::Declaration(in_body));
         let m = self.mark();
-        self.attrs();
-        if self.eof() || in_body && self.at(b"}") {
-            if m.token != self.pos {
-                self.missing("item after attribute");
+        let attrs = self.attrs();
+        if self.eof() || in_body && self.at(b"}") || m.token != self.pos && self.at(b";") {
+            if let Some(attrs) = attrs {
+                self.attribute_error(attrs.last_start, self.end, "item after attribute");
             }
-            return;
+            if self.eat(b";") {
+                self.finish(m, N::Error);
+            }
+            return None;
         }
         if self.item_starts() || self.at(b"const") {
-            self.item(m);
+            return self.item(m);
         } else if self.path_start() {
             let start = self.pos;
             self.path(false);
@@ -38,11 +50,11 @@ impl Parser<'_> {
                 self.token_tree();
                 self.eat(b";");
                 self.finish(m, N::Error);
-                return;
+                return None;
             } else if self.eof() && self.end > start {
                 self.diagnostic_at(self.end - 1, super::E::Expected("item"));
                 self.finish(m, N::Error);
-                return;
+                return None;
             } else {
                 self.missing("item");
             }
@@ -50,6 +62,7 @@ impl Parser<'_> {
         } else {
             self.recover("item");
         }
+        None
     }
 
     pub(super) fn item_starts(&self) -> bool {
@@ -65,6 +78,7 @@ impl Parser<'_> {
                     || self.following() == b"gen" && matches!(self.after_next(), b"fn" | b"unsafe" | b"extern")
             }
             b"unsafe" => !matches!(self.following(), b"{" | b"("),
+            b"default" | b"safe" if self.scope == Scope::Block => false,
             b"default" | b"final" => matches!(
                 self.following(),
                 b"impl" | b"fn" | b"type" | b"const" | b"unsafe" | b"async" | b"extern" | b"reuse" | b"safe" | b"gen"
@@ -99,12 +113,14 @@ impl Parser<'_> {
         }
     }
 
-    pub(super) fn item(&mut self, mark: Mark) {
-        self.nested(Self::item_body);
+    pub(super) fn item(&mut self, mark: Mark) -> Option<ParseDiagnostic> {
+        let mut misplaced = None;
+        self.nested(|p| misplaced = p.item_body());
         self.finish(mark, N::Item);
+        misplaced
     }
 
-    fn item_body(&mut self) {
+    fn item_body(&mut self) -> Option<ParseDiagnostic> {
         let start = self.pos;
         self.visibility();
         let restricted = self.at(b"impl")
@@ -168,7 +184,41 @@ impl Parser<'_> {
         if qualifiers.token != self.pos {
             self.check_item_qualifiers(qualifiers);
         }
+        let misplaced = self.misplaced_member();
+        let previous = self.tree.errors.len();
         self.item_kind(start, restricted, impl_modifier);
+        let expected = misplaced?;
+        if self.halted || self.rejected_since(previous) {
+            return None;
+        }
+        // A declaration with a body needs only its header. A semicolon belongs to the declaration.
+        let mut end = (start..self.end)
+            .find(|&token| self.tree.leaves[token as usize].kind == Kind::Punct(b'{'))
+            .unwrap_or(self.end);
+        if end > start && self.tree.leaves[(end - 1) as usize].kind == Kind::Whitespace {
+            end -= 1;
+        }
+        Some(ParseDiagnostic {
+            reason: super::E::Expected(expected),
+            range: self.tree.offset(start)..self.tree.offset(end),
+        })
+    }
+
+    fn misplaced_member(&self) -> Option<&'static str> {
+        let expected = match self.scope {
+            Scope::Impl | Scope::Trait => "associated item",
+            Scope::Foreign => "foreign item",
+            Scope::Block | Scope::File | Scope::Module => return None,
+        };
+        match self.word() {
+            b"struct" | b"enum" | b"union" | b"trait" | b"impl" | b"mod" | b"use" | b"macro" | b"macro_rules" => {
+                Some(expected)
+            }
+            b"const" if self.following() == b"{" => Some(expected),
+            b"extern" if matches!(self.following(), b"crate" | b"{") || self.after_next() == b"{" => Some(expected),
+            b"reuse" if self.scope == Scope::Foreign => Some(expected),
+            _ => None,
+        }
     }
 
     fn item_kind(&mut self, start: u32, restricted: bool, impl_modifier: bool) {
@@ -216,10 +266,10 @@ impl Parser<'_> {
             b"const" | b"static" => {
                 let previous = self.tree.errors.len();
                 let is_const = self.at(b"const");
+                self.bump();
                 if is_const && self.scope == Scope::Foreign {
                     self.missing("foreign static");
                 }
-                self.bump();
                 if !is_const {
                     self.eat(b"mut");
                 }
@@ -294,7 +344,63 @@ impl Parser<'_> {
                 }
                 self.token_tree();
             }
+            _ if self
+                .tree
+                .nodes
+                .last()
+                .is_some_and(|n| n.kind == N::Visibility && n.first == start && n.end == self.end) =>
+            {
+                self.incomplete_visibility(start);
+            }
             _ => self.recover("item declaration"),
+        }
+    }
+
+    fn incomplete_visibility(&mut self, start: u32) {
+        let expected = super::E::Expected("item declaration");
+        let bare = self.end == start + 1;
+        if self.at(b"pub") {
+            // Let the next declaration keep its visibility.
+            self.diagnostic(expected);
+        } else if self.at(b"(") {
+            if bare {
+                self.diagnostic_at(self.significant(self.pos + 1), expected);
+            } else {
+                self.diagnostic_span(start, self.end, expected);
+            }
+            self.token_tree();
+        } else if self.name() && matches!(self.following(), b"(" | b"{" | b"<") {
+            // A name and a parameter list or body suggest a missing item keyword.
+            let (first, end) = match (bare, self.scope) {
+                (true, _) => (start, self.pos + 1),
+                (false, Scope::Block) => (start, self.end),
+                _ => (self.pos, self.pos + 1),
+            };
+            self.diagnostic_span(first, end, expected);
+            self.bump();
+            if self.at(b"<") {
+                self.generics(true);
+            }
+            if self.at(b"(") {
+                self.token_tree();
+            }
+            if self.at(b"{") {
+                self.token_tree();
+            } else {
+                self.eat(b";");
+            }
+        } else if self.name() && self.following() != b"!" && !(self.following() == b":" && self.after_next() == b":") {
+            let end = self.end;
+            self.bump();
+            if bare || self.scope == Scope::Block {
+                self.diagnostic_span(start, end, expected);
+            } else {
+                self.diagnostic(expected);
+            }
+            self.eat(b";");
+        } else {
+            // Leave closing braces, attributes and macro paths for the enclosing list.
+            self.diagnostic_span(start, self.end, expected);
         }
     }
 
@@ -476,9 +582,7 @@ impl Parser<'_> {
         if self.expect("{") {
             if kind == b"enum" {
                 self.list("}", |p| {
-                    let m = p.mark();
-                    p.attrs();
-                    p.visibility();
+                    let Some(m) = p.field_start(true) else { return };
                     if p.at(b"_") {
                         p.unstable("unnamed_enum_variants");
                         p.bump();
@@ -501,10 +605,26 @@ impl Parser<'_> {
         }
     }
 
-    fn field(&mut self, named: bool) {
+    fn field_start(&mut self, named: bool) -> Option<Mark> {
         let m = self.mark();
-        self.attrs();
+        if let Some(attrs) = self.attrs()
+            && named
+            && self.at(b"}")
+            && matches!(
+                self.tree.leaves[attrs.last_start as usize].kind,
+                Kind::LineComment(_) | Kind::BlockComment(_)
+            )
+        {
+            self.attribute_error(attrs.last_start, self.end, "identifier");
+            self.finish(m, N::Error);
+            return None;
+        }
         self.visibility();
+        Some(m)
+    }
+
+    fn field(&mut self, named: bool) {
+        let Some(m) = self.field_start(named) else { return };
         if self.at(b"mut") {
             self.unstable("mut_restriction");
             self.bump();
@@ -542,9 +662,6 @@ impl Parser<'_> {
             self.ty();
             self.where_clause();
         } else {
-            if self.scope == Scope::Foreign {
-                self.missing("foreign item");
-            }
             self.path_with_suffix(false, true);
             if self.eat(b"::") {
                 if !self.eat(b"*") && self.expect("{") {
@@ -638,7 +755,12 @@ impl Parser<'_> {
         self.eat(b"::");
         loop {
             if self.eat(b"{") {
-                self.nested(|p| p.list("}", Self::use_tree));
+                self.nested(|p| {
+                    p.list("}", |p| {
+                        p.reject_attrs("import path");
+                        p.use_tree();
+                    });
+                });
                 return;
             }
             if self.eat(b"*") {

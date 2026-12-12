@@ -262,7 +262,12 @@ impl<'s> ParseRevision<'s> {
         p.chain_allowed = point.chain_allowed;
         p.points = Some(Vec::new());
         match point.entry {
-            Entry::Declaration(body) => p.declaration(body),
+            Entry::Declaration(body) => {
+                // Only the enclosing item list can confirm a placement error.
+                if p.declaration(body).is_some() {
+                    return None;
+                }
+            }
             Entry::Statement => p.statement(),
             Entry::Block(inner) => p.block_inner(inner),
             Entry::Tokens => {
