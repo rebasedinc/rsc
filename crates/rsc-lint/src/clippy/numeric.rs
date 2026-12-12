@@ -231,8 +231,11 @@ fn grouping(n: Number<'_>) -> Result<(), Issue> {
 /// Compare one validated authored literal with the pinned driver. Skip inactive code and macro expansions.
 /// Pass the configured `literal-representation-threshold` (default 16,384). Apply source levels to each match.
 /// The callback borrows the spelling. No replacement text is built during the scan.
-pub fn numeric_literal<'a>(literal: LiteralExpr<'a>, threshold: u64, mut emit: impl FnMut(NumericMatch<'a>)) {
-    let bytes = literal.text();
+pub fn numeric_literal<'a>(literal: LiteralExpr<'a>, threshold: u64, emit: impl FnMut(NumericMatch<'a>)) {
+    spelling(literal.text(), threshold, emit);
+}
+
+fn spelling<'a>(bytes: &'a [u8], threshold: u64, mut emit: impl FnMut(NumericMatch<'a>)) {
     // Plain short decimals cannot trigger a spelling check or reach the default threshold.
     if !bytes.first().is_some_and(u8::is_ascii_digit)
         || bytes == b"0"
