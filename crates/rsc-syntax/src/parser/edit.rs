@@ -22,6 +22,7 @@ pub(crate) struct Point {
     scope: Scope,
     depth: u8,
     in_condition: bool,
+    in_generic_bound: bool,
     chain_allowed: bool,
 }
 
@@ -35,6 +36,7 @@ impl Parser<'_> {
                 scope: self.scope,
                 depth: u8::try_from(self.depth).expect("bounded grammar depth"),
                 in_condition: self.in_condition,
+                in_generic_bound: self.in_generic_bound,
                 chain_allowed: self.chain_allowed,
             });
         }
@@ -259,6 +261,7 @@ impl<'s> ParseRevision<'s> {
         p.scope = point.scope;
         p.depth = usize::from(point.depth);
         p.in_condition = point.in_condition;
+        p.in_generic_bound = point.in_generic_bound;
         p.chain_allowed = point.chain_allowed;
         p.points = Some(Vec::new());
         match point.entry {

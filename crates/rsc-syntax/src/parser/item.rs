@@ -122,7 +122,7 @@ impl Parser<'_> {
 
     fn item_body(&mut self) -> Option<ParseDiagnostic> {
         let start = self.pos;
-        self.visibility();
+        self.visibility(false);
         let restricted = self.at(b"impl")
             && self.following() == b"("
             && matches!(self.after_next(), b"self" | b"crate" | b"super" | b"in");
@@ -504,7 +504,7 @@ impl Parser<'_> {
             self.unstable("function_arg_const_generics");
             self.bump();
         }
-        if !self.eat(b"...") && !self.receiver(first) {
+        if !self.variadic() && !self.receiver(first) {
             let anonymous = self.scope == Scope::Trait && self.edition == Edition::E2015;
             if anonymous
                 && (self.at(b"[")
@@ -538,6 +538,7 @@ impl Parser<'_> {
                     self.missing("parameter type");
                 }
             }
+            self.parameter_default();
         }
         self.finish(m, N::Parameter);
     }
@@ -623,7 +624,7 @@ impl Parser<'_> {
             self.finish(m, N::Error);
             return None;
         }
-        self.visibility();
+        self.visibility(!named);
         Some(m)
     }
 

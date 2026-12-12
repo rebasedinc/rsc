@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use super::{N, Parser};
+use super::{E, N, Parser};
 use crate::Kind;
 
 impl Parser<'_> {
@@ -89,7 +89,7 @@ impl Parser<'_> {
     }
 
     fn parenthesized_args(&mut self) {
-        if self.at(b"..") {
+        if self.at(b"..") && !self.at(b"...") {
             self.unstable("return_type_notation");
             self.eat(b"..");
             self.expect(")");
@@ -98,22 +98,10 @@ impl Parser<'_> {
             }
             return;
         }
+        let mut first = true;
         self.list(")", |p| {
-            if p.attr_start() {
-                p.unstable("extended_fn_trait_syntax");
-                p.attrs();
-            }
-            if p.at(b"...") {
-                p.unstable("extended_fn_trait_syntax");
-                p.eat(b"...");
-                return;
-            }
-            if p.name() && p.following() == b":" && !p.next_is_path_separator() {
-                p.unstable("extended_fn_trait_syntax");
-                p.bump();
-                p.bump();
-            }
-            p.ty();
+            p.type_parameter(first, true);
+            first = false;
         });
         if self.eat(b"->") {
             self.cast_type();
@@ -147,7 +135,9 @@ impl Parser<'_> {
                             p.take_name();
                         }
                         if p.eat(b":") {
+                            let outer = core::mem::replace(&mut p.in_generic_bound, true);
                             p.bounds();
+                            p.in_generic_bound = outer;
                         }
                         if p.eat(b"=") {
                             p.ty();
@@ -249,7 +239,9 @@ impl Parser<'_> {
 
     pub(super) fn bounds(&mut self) -> u32 {
         let mut count = 0;
+        let owner = self.word_at(self.end.saturating_sub(1));
         loop {
+            let start = self.pos;
             let paren = self.eat(b"(");
             let binder = self.eat(b"for");
             if binder {
@@ -270,15 +262,29 @@ impl Parser<'_> {
                 self.unstable("const_trait_impl");
                 self.bump();
             }
-            if self.at(b"async") && self.edition >= crate::Edition::E2018 {
-                self.unstable("async_trait_bounds");
-                self.bump();
+            if self.at(b"async") {
+                if self.edition >= crate::Edition::E2018 {
+                    self.unstable("async_trait_bounds");
+                    self.bump();
+                } else if matches!(
+                    self.tree
+                        .leaves
+                        .get(self.significant(self.pos + 1) as usize)
+                        .map(|t| t.kind),
+                    Some(Kind::Ident | Kind::RawIdent)
+                ) {
+                    self.recover("Rust 2018 or later for an async trait bound");
+                }
             }
             if self.lifetime() {
                 if binder || modified {
                     self.missing("unmodified lifetime bound");
                 }
                 self.take_lifetime();
+                if owner == b"impl" && count == 0 && self.name() {
+                    self.diagnostic_at(start, E::Expected("+ after lifetime bound"));
+                    self.path(true);
+                }
             } else if self.at(b"use") {
                 if modified || binder {
                     self.missing("unmodified capture bound");
@@ -287,14 +293,28 @@ impl Parser<'_> {
                 self.generics(false);
             } else if self.path_start() || self.at(b"<") {
                 self.path(true);
+            } else if matches!(self.word(), b"&" | b"*" | b"[") {
+                let ty = self.pos;
+                self.cast_type();
+                self.diagnostic_span(ty, self.end, E::Expected("trait bound"));
             } else {
-                if paren || modified {
+                if self.pos != start {
                     self.missing("trait bound");
                 }
                 break;
             }
             count += 1;
             if paren {
+                if self.at(b"+") {
+                    self.diagnostic_at(
+                        if owner == b"dyn" { start } else { self.pos },
+                        E::Expected("single trait bound"),
+                    );
+                    self.bump();
+                    self.nested(|p| {
+                        p.bounds();
+                    });
+                }
                 self.expect(")");
             }
             if !self.eat(b"+") {
@@ -473,17 +493,18 @@ impl Parser<'_> {
             self.expect("(");
             let mut first = true;
             self.list(")", |p| {
-                p.pointer_parameter(first);
+                p.type_parameter(first, false);
                 first = false;
             });
             if self.eat(b"->") {
                 self.ty();
             }
         } else if self.dyn_type() || self.at(b"impl") {
+            let start = self.pos;
             self.bump();
             let count = self.bounds();
             if !bounds && count > 1 {
-                self.missing("parenthesized type with multiple bounds");
+                self.diagnostic_span(start, self.end, E::Expected("parenthesized type with multiple bounds"));
             }
         } else if self.lifetime() || self.at(b"?") {
             if self.lifetime() && self.following() != b"+" {
@@ -504,23 +525,92 @@ impl Parser<'_> {
         }
     }
 
-    fn pointer_parameter(&mut self, first: bool) {
-        self.attrs();
-        if self.eat(b"...") || self.receiver(first) {
+    pub(super) fn variadic(&mut self) -> bool {
+        let start = self.pos;
+        if !self.eat(b"...") {
+            return false;
+        }
+        if self.at(b":") && !self.at(b"::") {
+            self.diagnostic_span(start, self.end, E::Expected("parameter name"));
+            self.bump();
+            if !self.eat(b"...") {
+                self.ty();
+            }
+        }
+        true
+    }
+
+    pub(super) fn parameter_default(&mut self) {
+        if !self.at(b"=") || self.at(b"==") || self.at(b"=>") {
             return;
         }
-        if matches!(self.word(), b"mut" | b"&")
+        let start = self.pos;
+        let previous = self.tree.errors.len();
+        self.bump();
+        self.expr();
+        let end = if self.rejected_since(previous) {
+            start + 1
+        } else {
+            self.end
+        };
+        self.diagnostic_span(start, end, E::Expected("parameter without a default"));
+    }
+
+    fn type_parameter(&mut self, first: bool, trait_arg: bool) {
+        if trait_arg && self.attr_start() {
+            self.unstable("extended_fn_trait_syntax");
+        }
+        self.attrs();
+        let simple = (self.name() || matches!(self.word(), b"_" | b"true" | b"false" | b"Self" | b"crate" | b"super"))
+            && self.following() == b":"
+            && !self.next_is_path_separator();
+        let modified = matches!(self.word(), b"mut" | b"&")
+            && !self.next_is_path_separator()
             && self.after_next() == b":"
             && !self.tree.source[self.tree.offset(self.significant(self.significant(self.pos + 1) + 1))..]
-                .starts_with(b"::")
-        {
-            self.pattern(false);
-            self.expect(":");
-        } else if (self.name() || self.at(b"_")) && self.following() == b":" && !self.next_is_path_separator() {
-            self.bump();
-            self.bump();
+                .starts_with(b"::");
+        if trait_arg && (simple || modified || self.at(b"...")) {
+            self.unstable("extended_fn_trait_syntax");
         }
-        self.ty();
+        if self.variadic() || self.receiver(first) {
+            return;
+        }
+        if simple || modified {
+            if modified {
+                self.pattern(false);
+            } else {
+                self.bump();
+            }
+            self.expect(":");
+            if !self.eat(b"...") {
+                self.ty();
+            }
+        } else if trait_arg && self.in_generic_bound {
+            // Generic bounds stop at the invalid type token before pattern recovery.
+            self.ty();
+        } else {
+            let start = self.pos;
+            let previous = self.tree.errors.len();
+            if matches!(self.current(), Some(Kind::Literal(_)))
+                || self.at(b"ref")
+                || self.name() && matches!(self.following(), b"{" | b"@")
+            {
+                self.pattern(false);
+                if !self.at(b":") && !self.rejected_since(previous) {
+                    self.diagnostic_at(start, E::Expected("type"));
+                }
+            } else {
+                self.ty();
+            }
+            if self.at(b":") && !self.at(b"::") {
+                if !self.rejected_since(previous) {
+                    self.diagnostic_span(start, self.end, E::Expected("simple parameter name"));
+                }
+                self.bump();
+                self.ty();
+            }
+        }
+        self.parameter_default();
     }
 
     pub(super) fn abi(&mut self) {
@@ -535,36 +625,33 @@ impl Parser<'_> {
     }
 
     pub(super) fn pattern(&mut self, alternatives: bool) {
+        self.pattern_inner(alternatives, false);
+    }
+
+    fn pattern_inner(&mut self, alternatives: bool, reference: bool) {
         let m = self.mark();
         if alternatives {
             self.eat(b"|");
         }
         self.nested(|p| {
-            p.pattern_one();
+            p.pattern_one(reference);
+            if !reference {
+                p.pattern_expression(m);
+            }
             while alternatives && p.eat(b"|") {
-                p.pattern_one();
+                let part = p.mark();
+                p.pattern_one(false);
+                p.pattern_expression(part);
             }
         });
         self.finish(m, N::Pattern);
     }
 
-    fn pattern_one(&mut self) {
+    fn pattern_one(&mut self, reference: bool) {
+        let first = self.pos;
         if self.eat(b"&") {
             self.pin_mut();
-            let grouped = self.at(b"(");
-            let start = self.pos;
-            self.pattern(false);
-            if !grouped
-                && self
-                    .tree
-                    .leaves
-                    .get(start as usize)
-                    .is_some_and(|t| matches!(t.kind, Kind::Literal(_)))
-                && self.word_at(self.significant(start + 1)) == b"."
-                && self.tree.source[self.tree.offset(self.significant(start + 1))..].starts_with(b"..=")
-            {
-                self.missing("parenthesized range after reference");
-            }
+            self.pattern_inner(false, true);
             return;
         }
         if self.at(b"box") {
@@ -587,7 +674,7 @@ impl Parser<'_> {
             return;
         }
         if self.eat(b"(") {
-            self.list(")", Self::guard_pattern);
+            self.list(")", Self::tuple_pattern);
             return;
         }
         if self.eat(b"[") {
@@ -603,14 +690,8 @@ impl Parser<'_> {
             self.range_bound();
             return;
         }
-        if self.eat(b"..=") {
-            self.range_bound();
-            return;
-        }
-        if self.eat(b"..") {
-            if self.pattern_bound_starts() {
-                self.range_bound();
-            }
+        if self.at(b"..") {
+            self.range_pattern(first, reference);
             return;
         }
         if self.at(b"const") && self.following() == b"{" {
@@ -646,12 +727,40 @@ impl Parser<'_> {
             self.missing("pattern");
             return;
         }
-        if self.eat(b"..=") || self.eat(b"...") || self.eat(b"..") && self.pattern_bound_starts() {
-            self.range_bound();
+        if self.at(b"..") {
+            self.range_pattern(first, reference);
         }
     }
 
-    fn guard_pattern(&mut self) {
+    fn range_pattern(&mut self, first: u32, reference: bool) {
+        let operator = self.pos;
+        let legacy = self.eat(b"...");
+        if legacy || self.eat(b"..=") || self.eat(b"..") && self.pattern_bound_starts() {
+            self.range_bound();
+        } else if first == operator {
+            return; // A bare .. is a rest pattern.
+        }
+        if reference && !legacy {
+            self.diagnostic_span(first, self.end, E::Expected("parenthesized range after reference"));
+        }
+    }
+
+    fn tuple_pattern(&mut self) {
+        self.guard_pattern();
+        if self.at(b":") && !self.at(b"::") {
+            let start = self.pos;
+            let previous = self.tree.errors.len();
+            self.bump();
+            self.ty();
+            if !self.rejected_since(previous) && (self.at(b")") || self.at(b",")) {
+                self.diagnostic_span(start, self.end, E::Expected("tuple pattern without a type"));
+            } else {
+                self.diagnostic_at(start, E::Expected(")"));
+            }
+        }
+    }
+
+    pub(super) fn guard_pattern(&mut self) {
         self.pattern(true);
         if self.at(b"if") {
             self.unstable("guard_patterns");

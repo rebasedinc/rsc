@@ -1077,3 +1077,235 @@ fn expression_let_else_boundaries() {
         []
     );
 }
+
+/// Function traits and pointers accept anonymous and variadic arguments at parse time.
+/// Treating the placeholder as a type or the ellipsis as two dots breaks a valid list.
+#[test]
+fn paren_type_parameters() {
+    let source = b"fn f(x: impl Fn(_: T), y: impl Fn(...)) {} type F = fn(arg: ...);";
+    for edition in [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024] {
+        let tree = parse(source, edition);
+        assert_eq!(
+            tree.diagnostics(),
+            [
+                ParseDiagnostic {
+                    reason: ParseError::RequiresFeature("extended_fn_trait_syntax"),
+                    range: 16..17
+                },
+                ParseDiagnostic {
+                    reason: ParseError::RequiresFeature("extended_fn_trait_syntax"),
+                    range: 34..35
+                },
+            ]
+        );
+    }
+}
+
+/// An invalid parameter default includes its expression. An ellipsis before a colon cannot name a parameter.
+/// An invalid pattern in a function trait must leave the next declared item available.
+#[test]
+fn paren_invalid_parameters() {
+    for (source, range) in [
+        ("fn foo(x: i32 = 1) {}", 14..17),
+        ("fn f(...: u8) {}", 5..8),
+        ("fn f(_: impl Fn(1..3: bool)) {}", 16..20),
+        ("type F = fn((x, y): T);", 12..18),
+        ("type F = fn(x: u8 = f(1));", 18..24),
+    ] {
+        let input = format!("{source} fn after() {{}}");
+        let tree = parse(input.as_bytes(), Edition::E2024);
+        let errors = tree
+            .diagnostics()
+            .iter()
+            .filter(|d| d.rejects_parse())
+            .map(|d| d.range.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(errors, [range], "{source}");
+        assert_eq!(tree.root().child_nodes().last().unwrap().text(), b"fn after() {}");
+    }
+}
+
+/// A bound on a generic parameter reports the first invalid type token.
+/// Using the recovery for an impl trait here highlights the entire pattern.
+#[test]
+fn paren_generic_bound() {
+    let original = b"fn f<F: Fn(T)>() {}";
+    let rev = rsc_syntax::ParseRevision::new(original, Edition::E2024);
+    let edit = rev.update(b"fn f<F: Fn(1..3: T)>() {}");
+    assert_eq!(edit.tree().diagnostics()[0].range, 11..12);
+    assert_eq!(edit.update(original).tree(), rev.tree());
+}
+
+/// Expressions and type annotations cannot replace tuple patterns.
+/// A one-token error at the bracket, dot or colon can leave a broken edit.
+#[test]
+fn paren_tuple_patterns() {
+    for (source, range) in [
+        ("fn f(){ let (a: bool,) = v; }", 14..20),
+        ("fn f(){ let Test(&desc[..]) = v; }", 17..26),
+        ("fn f(){ let Foo(\"hi\".to_owned()) = v; }", 16..31),
+        ("fn f(){ let (&a..=b,) = v; }", 14..19),
+        ("fn f(){ let (&..b,) = v; }", 14..17),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(
+            tree.diagnostics().iter().map(|e| e.range.clone()).collect::<Vec<_>>(),
+            [range],
+            "{source}"
+        );
+    }
+    let valid = b"fn f(){ let (&(a..=b), &x @ 1..=2) = v; }";
+    assert_eq!(parse(valid, Edition::E2024).diagnostics(), []);
+}
+
+/// Extra parentheses around a loop head differ from a tuple pattern.
+/// A guard belongs to the pattern and cannot hide the following iterator.
+#[test]
+fn paren_for_head() {
+    for input in ["fn f(){ for (x in xs) {} }", "fn f(){ for ((x,y) in foo(a,b)) {} }"] {
+        let tree = parse(input.as_bytes(), Edition::E2024);
+        assert_eq!(
+            tree.diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::Expected("for loop without enclosing parentheses"),
+                range: 12..13
+            }],
+            "{input}"
+        );
+    }
+    let valid = b"fn f(){ for (x,y) in xs {} for (m!(a in b)) in xs {} }";
+    assert_eq!(parse(valid, Edition::E2024).diagnostics(), []);
+    let guarded = b"fn f(){ for x if x > 1 in xs {} }";
+    assert_eq!(
+        parse(guarded, Edition::E2024).diagnostics(),
+        [ParseDiagnostic {
+            reason: ParseError::RequiresFeature("guard_patterns"),
+            range: 14..16
+        }]
+    );
+}
+
+/// A visibility path needs the in keyword. A parenthesized path in a tuple field can be its type.
+/// Misreading the type as a restriction rejects a valid public field.
+#[test]
+fn paren_restriction_path() {
+    for input in [
+        "pub(crate::foo) fn f() {}",
+        "pub impl(crate::foo) trait T {}",
+        "struct S { mut(crate::foo) x:u8 }",
+    ] {
+        let tree = parse(input.as_bytes(), Edition::E2024);
+        let pos = input.find("crate").unwrap();
+        let mut rejected = tree.diagnostics().iter().filter(|e| e.rejects_parse());
+        assert_eq!(rejected.next().unwrap().range, pos..pos + 10, "{input}");
+        assert_eq!(rejected.next(), None, "{input}");
+    }
+    let valid = b"pub(in crate::foo) struct S(pub(crate::Foo),pub(crate) T);";
+    assert_eq!(parse(valid, Edition::E2024).diagnostics(), []);
+}
+
+/// A malformed bound can end at the next parameter. Report the offending type, modifier or separator first.
+/// Rust 2015 still permits async as a single identifier.
+#[test]
+fn paren_trait_bound() {
+    for (input, range) in [
+        ("fn f(_: impl &Trait) {}", 13..19),
+        ("fn f(_: impl 'a Sized) {}", 13..15),
+        ("fn f(_: &dyn (T + Send)) {}", 13..14),
+        ("fn f(_: impl async Fn()) {}", 13..18),
+    ] {
+        let tree = parse(input.as_bytes(), Edition::E2015);
+        assert_eq!(
+            tree.diagnostics().iter().find(|d| d.rejects_parse()).unwrap().range,
+            range,
+            "{input}"
+        );
+    }
+    let valid = b"fn f(_: impl async, y: impl async::Trait) {}";
+    assert_eq!(parse(valid, Edition::E2015).diagnostics(), []);
+    let missing = parse(b"fn f(_: impl async) {}", Edition::E2024);
+    assert_eq!(
+        missing.diagnostics().iter().find(|d| d.rejects_parse()).unwrap().range,
+        18..19
+    );
+}
+
+/// A path followed by a complete field list needs braces. A partial list still points to the colon.
+/// A broad range on a method or an unrelated argument could suggest an invalid edit.
+#[test]
+fn paren_call_fields() {
+    for (call, expected) in [
+        ("F(x: 1)", "F(x: 1)"),
+        ("A::B(x, y: z)", "A::B(x, y: z)"),
+        ("F(x: 1, ..base)", "F(x: 1, ..base)"),
+        ("F(_: b:,)", "_"),
+        ("F(x:)", ":"),
+        ("obj.f(x: 1)", ":"),
+        ("F(1, y: 2)", ":"),
+    ] {
+        let input = format!("fn f(){{ {call}; }} fn after() {{}}");
+        let start = input.find(expected).unwrap();
+        let tree = parse(input.as_bytes(), Edition::E2024);
+        assert_eq!(tree.diagnostics()[0].range, start..start + expected.len(), "{call}");
+        assert_eq!(tree.root().child_nodes().last().unwrap().text(), b"fn after() {}");
+    }
+    let valid = b"fn f(){ F(a::b, S { x: 1 }, m!(x: 2)); }";
+    assert_eq!(parse(valid, Edition::E2024).diagnostics(), []);
+}
+
+/// A placeholder cannot introduce a struct. A slice type needs angle brackets before its associated item.
+/// Values and arrays with multiple elements must keep the error on the separator.
+#[test]
+fn paren_argument_path() {
+    for (arg, expected) in [
+        ("_ { x: 1 }", "_"),
+        ("[_]::to_vec", "[_]"),
+        ("[u8; 3]::f", "[u8; 3]"),
+        ("[1]::f", "::"),
+        ("[T,U]::f", "::"),
+    ] {
+        let input = format!("fn f(){{ call({arg}); }}");
+        let start = input.find(expected).unwrap();
+        let tree = parse(input.as_bytes(), Edition::E2024);
+        assert_eq!(tree.diagnostics()[0].range, start..start + expected.len(), "{arg}");
+    }
+    let valid = b"fn f(){ call(_, <[u8]>::len); }";
+    assert_eq!(parse(valid, Edition::E2024).diagnostics(), []);
+}
+
+/// A semicolon inside a closure argument needs a block. Find the closing pipe across nested parameter types.
+/// A semicolon after a complete closure statement remains valid.
+#[test]
+fn paren_closure_argument() {
+    for (input, range) in [
+        ("fn f(){ call(|a, b| foo(a); b); }", 18..19),
+        ("fn f(){ obj.map(move || x; y); }", 21..23),
+        ("fn f(){ call(|a: (T,U),| a; x); }", 23..24),
+        ("fn f(){ call(x | y; z); }", 18..19),
+    ] {
+        let tree = parse(input.as_bytes(), Edition::E2024);
+        assert_eq!(tree.diagnostics()[0].range, range, "{input}");
+    }
+    let valid = b"fn f(){ let f = |x| x; call(|x| { foo(x); x }); }";
+    assert_eq!(parse(valid, Edition::E2024).diagnostics(), []);
+}
+
+/// Separated punctuation does not form one operator. An incomplete operand cannot justify a whole-pattern edit.
+#[test]
+fn paren_split_operator() {
+    for source in ["fn f(){ let x . .. 3; }", "fn f(){ let x +/* gap */= 3; }"] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(tree.diagnostics()[0].range, 14..15);
+    }
+}
+
+/// A reference can start with an absolute type path. Its second colon cannot separate a parameter name and type.
+/// Treating the separator as a name rejects a valid function trait or pointer.
+#[test]
+fn paren_absolute_reference() {
+    let source = b"fn f<F: Fn(&::m::T, &x::Y)>(x: fn(&::m::T)) {}";
+    for edition in [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024] {
+        let tree = parse(source, edition);
+        assert_eq!(tree.diagnostics(), []);
+    }
+}

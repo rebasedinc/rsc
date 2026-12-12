@@ -31,6 +31,11 @@ For example, in `m!("a\q");` the invalid escape points to `q` at `6..7`. The str
 A diagnostic can also cover several tokens, such as a complete `try!(value)` call in Rust 2021.
 The diagnostic list stays in source order.
 
+In `fn f(){ F(x: 1); }`, the diagnostic covers the complete call at `8..15`.
+The arguments form a field list that needs braces. In `F(x:)`, the missing value leaves the error on the colon.
+For a closure argument with several statements and no braces, the range identifies the closing pipe.
+A semicolon after a closure in a `let` statement can end the statement.
+
 In `fn f(){ i++; }`, the invalid operator covers both plus signs at `9..11`.
 In `i--x`, the first minus means subtraction and the second means negation.
 For a mismatched delimiter, use the diagnostic range to find the unmatched opener.

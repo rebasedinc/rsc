@@ -197,6 +197,7 @@ struct Parser<'s> {
     points: Option<Vec<edit::Point>>,
     scope: Scope,
     in_condition: bool,
+    in_generic_bound: bool,
     chain_allowed: bool,
     tree: SyntaxTree<'s>,
     damaged: Vec<u32>,
@@ -223,6 +224,7 @@ impl<'s> Parser<'s> {
             edition,
             scope: Scope::File,
             in_condition: false,
+            in_generic_bound: false,
             chain_allowed: edition >= Edition::E2024,
             pos: 0,
             end: 0,
@@ -787,11 +789,16 @@ impl<'s> Parser<'s> {
     fn macro_bang(&mut self) -> bool {
         !self.at(b"!=") && self.eat(b"!")
     }
-    fn visibility(&mut self) {
+    fn visibility(&mut self, tuple_field: bool) {
         if self.at(b"pub") {
             let m = self.mark();
             self.bump();
-            if self.at(b"(") && matches!(self.following(), b"self" | b"super" | b"crate" | b"in") {
+            // In a tuple field the parenthesized path can be the type after unrestricted pub.
+            if self.at(b"(")
+                && (self.following() == b"in"
+                    || matches!(self.following(), b"self" | b"super" | b"crate")
+                        && (!tuple_field || self.after_next() == b")"))
+            {
                 self.restriction();
             }
             self.finish(m, N::Visibility);
@@ -801,8 +808,23 @@ impl<'s> Parser<'s> {
         if self.eat(b"(") {
             if self.eat(b"in") {
                 self.path(false);
-            } else if matches!(self.word(), b"self" | b"super" | b"crate") {
-                self.bump();
+            } else if self.path_start() {
+                let start = self.pos;
+                let simple = matches!(self.word(), b"self" | b"super" | b"crate");
+                self.eat(b"::");
+                loop {
+                    if !self.name() && !matches!(self.word(), b"self" | b"super" | b"crate") {
+                        self.missing("visibility scope");
+                        break;
+                    }
+                    self.bump();
+                    if !self.eat(b"::") {
+                        if self.at(b")") && (!simple || self.end != start + 1) {
+                            self.diagnostic_span(start, self.end, E::Expected("in before a visibility path"));
+                        }
+                        break;
+                    }
+                }
             } else {
                 self.missing("visibility scope");
             }

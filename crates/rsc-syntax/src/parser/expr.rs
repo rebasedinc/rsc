@@ -175,6 +175,29 @@ impl Parser<'_> {
         self.tail(m, min, structs, boundary, blocklike)
     }
 
+    pub(super) fn pattern_expression(&mut self, start: Mark) {
+        if matches!(self.word(), b"[" | b"." | b"+" | b"-" | b"*" | b"/" | b"%")
+            && self.end > start.token
+            && matches!(
+                self.tree.leaves[(self.end - 1) as usize].kind,
+                Kind::Ident | Kind::RawIdent | Kind::Literal(_)
+            )
+            && self.word_at(start.token) != b"_"
+            && !self.at(b"..")
+            && !(self.at(b"[") && self.following() == b"]")
+        {
+            // Keep a following pattern alternative outside this operand.
+            let operator = self.pos;
+            let previous = self.tree.errors.len();
+            self.tail(start, 7, true, Boundary::Expression, false);
+            if self.rejected_since(previous) {
+                self.diagnostic_at(operator, E::Expected("pattern"));
+            } else {
+                self.diagnostic_span(start.token, self.end, E::Expected("pattern"));
+            }
+        }
+    }
+
     fn simple_call_or_paren(&self) -> bool {
         self.at(b"(") || self.name() && self.following() == b"("
     }
@@ -241,7 +264,7 @@ impl Parser<'_> {
             } else if boundary != Boundary::Expression && blocklike {
                 break;
             } else if self.eat(b"(") {
-                self.list(")", Self::expr);
+                self.call_arguments(m);
                 self.finish(m, N::Postfix);
             } else if self.eat(b"[") {
                 self.expr();
@@ -517,6 +540,25 @@ impl Parser<'_> {
         }
     }
 
+    fn for_head(&mut self) {
+        let start = self.pos;
+        let before = self.tree.errors.len();
+        self.guard_pattern();
+        // A tuple pattern closes before "in". Confirm a misplaced pair only after the iterator.
+        let wrapped = self.word_at(start) == b"("
+            && self.at(b"in")
+            && self.tree.errors[before..]
+                .last()
+                .is_some_and(|e| e.reason == E::Expected(")"));
+        let after_pattern = self.tree.errors.len();
+        self.expect("in");
+        self.binary(1, false, Boundary::Expression);
+        if wrapped && !self.rejected_since(after_pattern) && self.eat(b")") {
+            self.tree.errors.remove(after_pattern - 1);
+            self.diagnostic_at(start, E::Expected("for loop without enclosing parentheses"));
+        }
+    }
+
     fn loop_body(&mut self) {
         self.block();
         if self.at(b"else") && matches!(self.following(), b"{" | b"if") {
@@ -551,6 +593,77 @@ impl Parser<'_> {
         }
         if !self.rejected_since(previous) {
             self.diagnostic_span(start, self.end, E::Expected("postfix await"));
+        }
+    }
+
+    fn call_arguments(&mut self, call: Mark) {
+        // Only a path can introduce a struct. Require a complete field list before suggesting braces.
+        let mut fields = self
+            .tree
+            .nodes
+            .last()
+            .is_some_and(|n| n.kind == N::Path && n.first == call.token);
+        let previous = self.tree.errors.len();
+        let mut colon = None;
+        self.list(")", |p| {
+            let start = p.pos;
+            let name = fields && p.name();
+            let base = fields && p.at(b"..");
+            if fields && p.following() == b":" && !p.next_is_path_separator() {
+                if name || matches!(p.current(), Some(Kind::Literal(crate::Literal::Integer(_)))) {
+                    p.bump();
+                    colon.get_or_insert(p.pos);
+                    p.bump();
+                    p.expr();
+                    return;
+                }
+                if matches!(p.word(), b"_" | b"self" | b"Self" | b"true" | b"false") {
+                    p.missing("field name");
+                }
+            }
+            p.expr();
+            fields = name && p.end == start + 1 || base && p.at(b")");
+            if p.at(b";") && !p.rejected_since(previous) {
+                p.closure_statements(start);
+            }
+        });
+        if let Some(first) = colon {
+            if fields && !self.rejected_since(previous) && !self.has_damage(call.token, self.end) {
+                self.diagnostic_span(call.token, self.end, E::Expected("braces around struct fields"));
+            } else {
+                self.diagnostic_at(first, E::Expected("positional argument"));
+            }
+        }
+    }
+
+    fn closure_statements(&mut self, start: u32) {
+        // The last child of the closure is the body. Its preceding pipe closes the parameter list.
+        let [.., body, root] = self.tree.nodes.as_slice() else {
+            return;
+        };
+        if root.kind != N::Expression || root.first != start || body.first <= start {
+            return;
+        }
+        let Some(pipe) = (start..body.first)
+            .rev()
+            .find(|&i| !Self::trivia(self.tree.leaves[i as usize].kind))
+        else {
+            return;
+        };
+        if self.word_at(pipe) != b"|" {
+            return;
+        }
+        let first = if pipe > start && self.word_at(pipe - 1) == b"|" {
+            pipe - 1
+        } else {
+            pipe
+        };
+        let previous = self.tree.errors.len();
+        while self.eat(b";") && self.expr_starts() {
+            self.expr();
+        }
+        if !self.rejected_since(previous) {
+            self.diagnostic_span(first, pipe + 1, E::Expected("braces around closure body"));
         }
     }
 
@@ -708,14 +821,27 @@ impl Parser<'_> {
             N::Aggregate
         } else if self.eat(b"[") {
             if !self.eat(b"]") {
+                let start = self.pos;
+                let previous = self.tree.errors.len();
                 self.expr();
+                let mut single_type = self
+                    .tree
+                    .nodes
+                    .last()
+                    .is_some_and(|n| n.kind == N::Path || n.kind == N::Prefix && self.word_at(start) == b"&")
+                    || self.word_at(start) == b"_" && self.end == start + 1;
                 if self.eat(b";") {
                     self.expr();
                     self.expect("]");
                 } else if self.eat(b",") {
+                    single_type &= self.at(b"]");
                     self.list("]", Self::expr);
                 } else {
                     self.expect("]");
+                }
+                if single_type && self.at(b"::") && !self.rejected_since(previous) {
+                    self.diagnostic_span(m.token, self.end, E::Expected("angle brackets around type"));
+                    self.path(false);
                 }
             }
             N::Aggregate
@@ -763,9 +889,7 @@ impl Parser<'_> {
                 self.unstable("async_for_loop");
                 self.bump();
             }
-            self.pattern(true);
-            self.expect("in");
-            self.binary(1, false, Boundary::Expression);
+            self.for_head();
             self.loop_body();
             blocklike = true;
             N::Expression
@@ -868,6 +992,14 @@ impl Parser<'_> {
             blocklike = self.closure_or_block(structs);
             N::Expression
         } else if self.eat(b"_") {
+            if structs && self.at(b"{") && matches!(self.after_next(), b":" | b",") {
+                let previous = self.tree.errors.len();
+                self.bump();
+                self.struct_fields();
+                if !self.rejected_since(previous) {
+                    self.diagnostic_at(m.token, E::Expected("struct path"));
+                }
+            }
             N::Expression
         } else if self.path_start() || self.at(b"<") {
             let qualified = self.at(b"<");
