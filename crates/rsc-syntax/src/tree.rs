@@ -89,6 +89,13 @@ pub struct ParseDiagnostic {
 }
 
 impl ParseDiagnostic {
+    /// Rust holds numeric lifetime errors and missing item types until ordinary errors have been emitted.
+    /// Missing item types are insertion points. A malformed type keeps its immediate error.
+    pub fn is_deferred(&self) -> bool {
+        matches!(self.reason, ParseError::Lexical(Error::InvalidLifetime))
+            || self.range.is_empty() && matches!(self.reason, ParseError::Expected("type annotation" | "type"))
+    }
+
     /// Returns whether the pinned crate-root parse rejects this diagnostic.
     /// Feature checks and recovered emoji identifiers also reach later compiler phases.
     pub fn rejects_parse(&self) -> bool {

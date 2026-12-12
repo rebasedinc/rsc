@@ -130,7 +130,7 @@ impl<'a> SourcePolicy<'a> {
         let mut remaining = work
             .checked_sub(tree.diagnostics().len())
             .ok_or(CheckError::Work(0..source.len()))?;
-        if let Some(error) = blocking_error(tree.diagnostics()) {
+        if let Some(error) = blocking_error(tree) {
             return Err(CheckError::Syntax(error.clone()));
         }
         let mut policy = Self {

@@ -8,7 +8,7 @@ A comparison starts no process. It cannot fail a project check, claim an expecta
 1. Select the same package, source revision, edition, Clippy configuration and levels for both checks.
 2. Use `SourcePolicy::read` on the compiler-validated file. Supply the host's activation decision for each conditional payload.
 3. Supply the selected driver's qualified rule and group names. Include the aliases of that driver.
-4. Use `crate_level` for a package check. Use `at` for an authored binding or operator.
+4. Use `crate_level` for a package check. Use `at` for an authored binding, operator or literal.
 5. Compare the ordered names, levels, messages, original primary ranges and applicable suggestions. Count duplicate reports.
 
 An outer attribute on the first item does not control Cargo warnings at byte zero.
@@ -22,7 +22,7 @@ Clippy still validates forbidden overrides, aliases, macros and command-line exc
 A work limit, syntax error or unsupported directive scope makes the comparison incomplete.
 The index borrows names from one tree. Rebuild it when the source or activation decisions change.
 
-## Literal checks
+## Comparison cases
 
 Each row uses the `clippy::` namespace. Enable the rule at warning level for the positive and negative cases.
 
@@ -35,6 +35,32 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `allow_attributes_without_reason` | `#[expect(dead_code)]` selects the entire attribute. | `#[allow(dead_code, reason="fixture")]` supplies a reason. |
 | `disallowed_names` | The local binding in `let foo = 1;` uses a default name. | `let r#foo = 1;` preserves its raw spelling. |
 | `identity_op` | `u8_value & 255` keeps every bit. | `u16_value & 255` removes the high byte. |
+| `eq_op` | `x == x` reads the same binding twice. | Two calls to `next()` can give different values. |
+| `erasing_op` | `0 / x` always gives zero when it succeeds. | `x / 0` cannot give zero. |
+| `integer_division` | Two primitive integers in `x / y` trigger the rule. | A reference in `x / &y` excludes the operation. |
+| `modulo_one` | `x % 1` gives zero. | `x % (2 - 1)` has no literal divisor. |
+| `zero_prefixed_literal` | `01` gives `1` and `0o1`. | `00` contains no nonzero digit. |
+| `mixed_case_hex_literals` | `0xAb` mixes cases. | `0xAB` uses one case. |
+| `unreadable_literal` | `123456` gives `123_456`. | `12345` needs no separator. |
+| `inconsistent_digit_grouping` | `123_45` gives `12_345`. | `1_234` has a short leading group. |
+| `unusual_byte_groupings` | `0xABC_D` gives `0xABCD`. | `0b1101_1` can describe bit fields. |
+| `mistyped_literal_suffixes` | `255_8` gives `255_u8`. | `256_8` exceeds the range of an eight-bit integer. |
+| `separated_literal_suffix` | `1_u8` gives `1u8`. | `1u8` has no separator. |
+| `unseparated_literal_suffix` | `1u8` gives `1_u8`. | `1_u8` has a separator. |
+| `decimal_literal_representation` | `65535` gives `0xFFFF`. | `255` falls below the default threshold. |
+
+## Numeric literals
+
+1. Pass each eligible `LiteralExpr` to `numeric_literal` once. Exclude inactive sources and macro expansions.
+2. Use the package's `literal-representation-threshold`. The default is 16,384. The threshold includes its lower endpoint.
+3. Apply `SourcePolicy::at` to each candidate at the start of the literal. One literal can trigger several rules.
+4. Compare the entire original range, including the suffix. Call `suggestions()` only when the comparison needs the alternatives.
+
+The two suffix rules express opposite preferences. An underscore before an exponent differs from a suffix separator.
+A mixed-case hexadecimal literal has no suggested replacement. A leading zero can produce both decimal and octal alternatives.
+Preserve the applicability of each suggestion. Only the host can submit an edit to `sr fix`.
+
+## Package and attribute inputs
 
 Use resolved Cargo metadata, including inherited fields and implicit features. The two feature rules and the metadata rule default to allow.
 Check each package once per selected configuration. A prefix check precedes a suffix check.
@@ -47,12 +73,17 @@ Each list requires a nonempty entry. Set `cargo-ignore-publish = true` to includ
 Both attribute rules default to allow. Select active sites that support expectations and reasons, starting at Rust 1.81.
 A conditional attribute can report the payload alone. An inert native expectation never changes Clippy policy.
 
-The two semantic comparisons require independent binding, type and constant facts.
+## Semantic inputs
+
+The semantic comparisons require independent binding, type and constant facts.
 Supply an eligible local binding outside test and external macro contexts. The defaults are `foo`, `baz` and `quux`.
 The `disallowed-names` setting replaces the defaults. An entry of `".."` keeps them.
 Use the actual primitive integer width and signedness. Exclude overloaded operators and unresolved facts.
 A known nonconstant operand differs from missing analysis. A shift such as `1 << 0` can express a bit mask.
-The driver still supplies diagnostic suggestions and edits.
+For `eq_op`, use stable identities for resolved bindings or typed constants. Skip test functions and expansion sites.
+For `integer_checks`, keep literal, negation, reference and other constant forms separate.
+For example, `0 / x` can trigger both `erasing_op` and `integer_division`. Apply their levels independently.
+Clippy supplies the final diagnostics, suggestions and edits.
 
 ## Release condition
 

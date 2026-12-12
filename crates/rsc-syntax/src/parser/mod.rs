@@ -8,7 +8,7 @@ mod types;
 use alloc::{vec, vec::Vec};
 
 use crate::{
-    Doc, Edition, Kind, NodeKind as N, ParseDiagnostic, ParseError as E, SyntaxTree, lex,
+    Doc, Edition, Error, Kind, NodeKind as N, ParseDiagnostic, ParseError as E, SyntaxTree, lex,
     tree::{Leaf, Record},
 };
 
@@ -27,15 +27,10 @@ pub(crate) fn file<'s>(source: &'s [u8], edition: Edition, points: Option<&mut V
     }
     let mut lexer = lex(source, edition);
     while let Some((token, range)) = lexer.next_with_range() {
-        let error = token.error;
-        p.push_token(token);
-        if let Some(error) = error {
-            p.damaged.push(p.len() - 1);
-            p.tree.errors.push(ParseDiagnostic {
-                range,
-                reason: E::Lexical(error),
-            });
+        if let Some(error) = token.error {
+            p.lexical_error(token.kind, error, range);
         }
+        p.push_token(token);
     }
     p.tree.leaves.shrink_to_fit();
     p.skip_trivia();
@@ -209,6 +204,12 @@ struct Parser<'s> {
     halted: bool,
 }
 
+enum Visibility {
+    Item,
+    NamedField,
+    TupleField,
+}
+
 impl<'s> Parser<'s> {
     fn new(source: &'s [u8], edition: Edition) -> Self {
         Self {
@@ -232,6 +233,40 @@ impl<'s> Parser<'s> {
             overflow: false,
             halted: false,
         }
+    }
+
+    // Token boundaries belong to the lexer. A diagnostic may join or narrow those spans.
+    fn lexical_error(&mut self, kind: Kind, mut error: Error, mut range: core::ops::Range<usize>) {
+        self.damaged.push(self.len());
+        let source = self.tree.source;
+        match error {
+            Error::UnknownCharacter => {
+                if let Some(last) = self.tree.errors.last_mut()
+                    && last.reason == E::Lexical(error)
+                    && last.range.end == range.start
+                    && source[last.range.clone()].starts_with(&source[range.clone()])
+                {
+                    last.range.end = range.end;
+                    return;
+                }
+            }
+            Error::CharacterLength if kind == Kind::RawLifetime && source.get(range.end) == Some(&b'\'') => {
+                range.end += 1
+            }
+            Error::InvalidLifetime => {
+                if !source[range.start + 1].is_ascii_digit() {
+                    // As with an ordinary identifier, the compiler checks emoji after parsing.
+                    error = Error::InvalidIdentifier;
+                } else if range.len() > 2 {
+                    range = range.start + 1..range.start + 2;
+                }
+            }
+            _ => {}
+        }
+        self.tree.errors.push(ParseDiagnostic {
+            range,
+            reason: E::Lexical(error),
+        });
     }
 
     fn push_token(&mut self, token: crate::Token) {
@@ -431,7 +466,23 @@ impl<'s> Parser<'s> {
         if self.halted {
             return;
         }
-        self.diagnostic(E::Expected(expected));
+        // A dangling prefix owns the error at EOF, even when trivia follows the prefix.
+        let previous = self.end.saturating_sub(1);
+        let dangling = self.eof()
+            && self.end != 0
+            && match expected {
+                "expression" => matches!(self.word_at(previous), b"=" | b"+" | b"-" | b"/" | b"*"),
+                "{" => self.word_at(previous) == b")",
+                "[" => matches!(self.word_at(previous), b"#" | b"!"),
+                "macro delimiter" => self.word_at(previous) == b"!",
+                ">" => self.name_at(previous),
+                _ => false,
+            };
+        if dangling {
+            self.diagnostic_at(previous, E::Expected(expected));
+        } else {
+            self.diagnostic(E::Expected(expected));
+        }
         self.finish(self.mark(), N::Error);
     }
     fn recover(&mut self, expected: &'static str) {
@@ -648,13 +699,14 @@ impl<'s> Parser<'s> {
         if let Some(index) = unmatched.or_else(|| (!stack.is_empty()).then_some(self.tree.leaves.len())) {
             let token = u32::try_from(index).expect("each leaf owns at least one byte");
             let offset = self.tree.offset(token);
-            if first.range.start != offset
-                && !self
-                    .tree
-                    .errors
-                    .iter()
-                    .any(|d| d.reason == E::Delimiter && d.range.start == offset)
-            {
+            let mut report = first.range.start != offset;
+            for error in self.tree.errors.iter().filter(|e| e.reason == E::Delimiter) {
+                if error.range.start == offset {
+                    return;
+                }
+                report = true;
+            }
+            if report {
                 self.diagnostic_at(token, E::Delimiter);
             }
         }
@@ -816,15 +868,23 @@ impl<'s> Parser<'s> {
     fn macro_bang(&mut self) -> bool {
         !self.at(b"!=") && self.eat(b"!")
     }
-    fn visibility(&mut self, tuple_field: bool) {
+    fn visibility(&mut self, site: Visibility) {
         if self.at(b"pub") {
             let m = self.mark();
             self.bump();
             // In a tuple field the parenthesized path can be the type after unrestricted pub.
             if self.at(b"(")
                 && (self.following() == b"in"
-                    || matches!(self.following(), b"self" | b"super" | b"crate")
-                        && (!tuple_field || self.after_next() == b")"))
+                    || match site {
+                        Visibility::NamedField => true,
+                        Visibility::TupleField => {
+                            matches!(self.following(), b"self" | b"super" | b"crate") && self.after_next() == b")"
+                        }
+                        // A bare pub (name) can precede an independent declaration.
+                        Visibility::Item => {
+                            matches!(self.following(), b"self" | b"super" | b"crate") || self.after_next() != b")"
+                        }
+                    })
             {
                 self.restriction();
             }
@@ -840,7 +900,7 @@ impl<'s> Parser<'s> {
                 let simple = matches!(self.word(), b"self" | b"super" | b"crate");
                 self.eat(b"::");
                 loop {
-                    if !self.name() && !matches!(self.word(), b"self" | b"super" | b"crate") {
+                    if !self.name() && !matches!(self.word(), b"self" | b"Self" | b"super" | b"crate") {
                         self.missing("visibility scope");
                         break;
                     }

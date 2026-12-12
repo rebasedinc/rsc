@@ -9,7 +9,10 @@ enum Boundary {
     Expression,
     Statement,
     MatchArm,
+    ConstArgument,
 }
+
+const CAST_POWER: u8 = 12;
 
 impl Parser<'_> {
     pub(super) fn expr(&mut self) {
@@ -19,7 +22,7 @@ impl Parser<'_> {
         if self.depth >= super::FLATTEN_DEPTH && self.at(b"|") {
             // Closure parameters and the body already guard their own recursion.
             let m = self.mark();
-            self.closure(true);
+            self.closure(true, Boundary::Expression);
             self.finish(m, N::Expression);
             self.expression_tail(m, true, false);
         } else {
@@ -47,6 +50,16 @@ impl Parser<'_> {
     pub(super) fn block(&mut self) {
         self.block_inner(true);
     }
+
+    // A field separator differs from the first colon of a path.
+    fn field_head(&self) -> bool {
+        self.name() && self.following() == b":" && !self.next_is_path_separator()
+    }
+
+    fn label_body(&self) -> bool {
+        matches!(self.after_next(), b"loop" | b"while" | b"for" | b"{")
+    }
+
     pub(super) fn block_inner(&mut self, inner_attributes: bool) {
         if self.lifetime() && self.following() == b":" && self.after_next() == b"{" {
             let label = self.pos;
@@ -58,20 +71,24 @@ impl Parser<'_> {
         let m = self.mark();
         if self.expect("{") {
             let scope = core::mem::replace(&mut self.scope, Scope::Block);
-            self.nested(|p| {
-                if inner_attributes {
-                    p.inner_attrs();
-                }
-                while !p.eof() && !p.closing() {
-                    let before = p.pos;
-                    p.statement();
-                    if p.pos == before {
-                        p.recover("statement");
+            if self.field_head() && !self.label_body() {
+                self.nested(|p| p.missing_struct_path(m, true));
+            } else {
+                self.nested(|p| {
+                    if inner_attributes {
+                        p.inner_attrs();
                     }
-                }
-            });
+                    while !p.eof() && !p.closing() {
+                        let before = p.pos;
+                        p.statement();
+                        if p.pos == before {
+                            p.recover("statement");
+                        }
+                    }
+                });
+                self.expect("}");
+            }
             self.scope = scope;
-            self.expect("}");
         }
         self.finish(m, N::Block);
     }
@@ -128,10 +145,25 @@ impl Parser<'_> {
             if !self.eat(b";") {
                 self.missing_semicolon(";", previous);
             }
+        } else if self.field_head() && self.label_body() {
+            self.diagnostic_at(self.pos, E::Expected("lifetime label"));
+            self.bump();
+            self.bump();
+            self.expr();
+            self.eat(b";");
         } else if !self.eat(b";") {
             let start = self.pos;
             let blocklike = self.group_operand(Boundary::Statement);
-            if !self.eat(b";") && !blocklike && !self.at(b"}") {
+            if self.at(b"else")
+                && self.following() == b"{"
+                && self.outer_operator() == Some(b"=")
+                && matches!(self.word_at(start), b"&" | b"(" | b"[")
+            {
+                self.bump();
+                self.block();
+                self.diagnostic_span(start, self.end, E::Expected("let before destructuring assignment"));
+                self.eat(b";");
+            } else if !self.eat(b";") && !blocklike && !self.at(b"}") {
                 if self.end == start + 1 && self.word_at(start) == b"auto" && self.name() && self.following() == b"=" {
                     self.diagnostic_at(start, E::Expected("let"));
                 } else {
@@ -197,7 +229,10 @@ impl Parser<'_> {
     }
 
     pub(super) fn pattern_expression(&mut self, start: Mark) {
-        if matches!(self.word(), b"[" | b"." | b"+" | b"-" | b"*" | b"/" | b"%")
+        if (matches!(self.word(), b"[" | b"." | b"+" | b"-" | b"*" | b"/" | b"%")
+            || self.at(b"&") && !self.at(b"&&")
+            || self.at(b">>") && !self.at(b">>=")
+            || self.at(b"<<") && !self.at(b"<<="))
             && self.end > start.token
             && matches!(
                 self.tree.leaves[(self.end - 1) as usize].kind,
@@ -210,8 +245,16 @@ impl Parser<'_> {
             // Keep a following pattern alternative outside this operand.
             let operator = self.pos;
             let previous = self.tree.errors.len();
-            self.tail(start, 7, true, Boundary::Expression, false);
-            if self.rejected_since(previous) {
+            let binding = self.at(b".")
+                && (0..start.token)
+                    .rev()
+                    .find(|&i| !Self::trivia(self.tree.leaves[i as usize].kind))
+                    .is_some_and(|i| self.word_at(i) == b"let");
+            self.tail(start, if binding { 6 } else { 7 }, true, Boundary::Expression, false);
+            if self.tree.errors[previous..]
+                .iter()
+                .any(|d| d.rejects_parse() && d.reason != E::Expected("method call after generic arguments"))
+            {
                 self.diagnostic_at(operator, E::Expected("pattern"));
             } else {
                 self.diagnostic_span(start.token, self.end, E::Expected("pattern"));
@@ -272,31 +315,50 @@ impl Parser<'_> {
             0
         };
         loop {
+            let before = self.tree.errors.len();
+            let end = self.end;
             if self.at(b".") && !self.at(b"..") || self.at(b"->") {
                 if previous_power == 2 && self.word_at(self.end - 1) == b"." {
                     self.missing("parenthesized range before field access");
                 }
                 blocklike = self.member_access(m);
-                continue;
+                if !blocklike && self.eat(b"(") {
+                    self.call_arguments(m);
+                    self.finish(m, N::Postfix);
+                }
             } else if self.at(b"?") {
+                blocklike = false;
                 let op = self.mark();
                 self.bump();
                 self.finish(op, N::Operator);
                 self.finish(m, N::Postfix);
+                if structs
+                    && (self.name() && matches!(self.following(), b":" | b"(")
+                        || self.literal() && self.following() == b":")
+                {
+                    self.ternary(op);
+                }
             } else if boundary != Boundary::Expression && blocklike {
                 break;
             } else if self.eat(b"(") {
                 self.call_arguments(m);
                 self.finish(m, N::Postfix);
             } else if self.eat(b"[") {
+                let open = self.end - 1;
                 self.expr();
+                if self.at(b",")
+                    && !self.rejected_since(before)
+                    && self.tree.source[self.tree.offset(end)..self.tree.offset(open)].contains(&b'\n')
+                {
+                    self.diagnostic_at(open, E::Expected("semicolon before array"));
+                }
                 self.expect("]");
                 self.finish(m, N::Postfix);
             } else {
                 let Some((op, power)) = self.infix() else {
                     break;
                 };
-                if power < min {
+                if power < min || boundary == Boundary::ConstArgument && op.starts_with(b">") {
                     break;
                 }
                 if op == b"+" && self.at(b"++") || op == b"-" && self.postfix_decrement() {
@@ -338,9 +400,30 @@ impl Parser<'_> {
                 let previous = self.tree.errors.len();
                 self.finish(op_mark, N::Operator);
                 if op == b"as" {
+                    let ty = self.pos;
                     self.cast_type();
+                    if self.at(b"?") && matches!(self.word_at(ty), b"*" | b"&") {
+                        previous_power = 0;
+                        self.missing("pointer type without try operator");
+                    }
+                    if self.rejected_since(previous) && self.end > ty {
+                        let angle = self.significant(ty + 1);
+                        if self.word_at(angle) == b"<"
+                            && matches!(
+                                self.kind_at(self.significant(angle + 1)),
+                                Some(Kind::Literal(_) | Kind::Punct(b'<'))
+                            )
+                        {
+                            let width = 1 + u32::from(self.word_at(angle + 1) == b"<");
+                            self.diagnostic_span(
+                                angle,
+                                angle + width,
+                                E::Expected("parenthesized cast before comparison or shift"),
+                            );
+                        }
+                    }
                 } else if !matches!(op, b".." | b"..=") || self.expr_starts() && (structs || !self.at(b"{")) {
-                    let rhs_boundary = if op.starts_with(b"..") {
+                    let rhs_boundary = if op.starts_with(b"..") || boundary == Boundary::ConstArgument && power != 1 {
                         boundary
                     } else {
                         Boundary::Expression
@@ -360,9 +443,16 @@ impl Parser<'_> {
                     .copied()
                     .filter(|n| matches!(n.kind, N::Let | N::LetChain));
                 let chain = left_let.is_some() || right_let.is_some();
-                if chain && op != b"&&" {
-                    self.diagnostic_span(op_mark.token, op_end, E::Expected("conjunction in let condition"));
-                } else if chain && !self.chain_allowed {
+                if chain && op != b"&&" && !self.rejected_since(previous) {
+                    if power == 1
+                        && left_let.is_some_and(|n| n.kind == N::LetChain)
+                        && let Some(first) = self.tree.nodes[m.node as usize..].iter().find(|n| n.kind == N::Let)
+                    {
+                        self.diagnostic_span(first.first, first.end, E::Expected("let condition outside assignment"));
+                    } else {
+                        self.diagnostic_span(op_mark.token, op_end, E::Expected("conjunction in let condition"));
+                    }
+                } else if chain && op == b"&&" && !self.chain_allowed {
                     // Each previous conjunction has already reported its let operands.
                     for node in [left_let, right_let].into_iter().flatten() {
                         if node.kind == N::Let {
@@ -380,10 +470,40 @@ impl Parser<'_> {
                         N::Binary
                     },
                 );
+                blocklike = false;
+                continue;
             }
-            blocklike = false;
+            if previous_power == CAST_POWER && !self.rejected_since(before) {
+                self.diagnostic_span(m.token, end, E::Expected("parenthesized cast before postfix operator"));
+                previous_power = 0;
+            }
         }
         blocklike
+    }
+
+    // After a try operator, two values separated by a colon need an if expression.
+    fn ternary(&mut self, op: Mark) {
+        let start = self.pos;
+        let line_break = self.tree.source[self.tree.offset(self.end)..self.tree.offset(self.pos)].contains(&b'\n');
+        let name = self.name();
+        let before = self.tree.errors.len();
+        self.expr();
+        let colon = self.pos;
+        if !self.eat(b":") || !self.expr_starts() {
+            if line_break {
+                self.diagnostic_span(op.token + 1, op.token + 1, E::Expected("semicolon"));
+            } else {
+                self.diagnostic_at(start, E::Expected("operator after try expression"));
+            }
+            return;
+        }
+        let joint = name && colon == start + 1 && self.pos == colon + 1 && self.name();
+        self.expr();
+        if joint {
+            self.diagnostic_at(colon, E::Expected("path separator"));
+        } else if !self.rejected_since(before) {
+            self.diagnostic_span(op.token, self.end, E::Expected("if expression"));
+        }
     }
 
     // The grammar can split punctuation. Highlight the operator at the cursor without consuming it.
@@ -397,19 +517,48 @@ impl Parser<'_> {
         }
     }
 
-    // Arithmetic binds more tightly than shifts. Leave closing angles for the generic list.
-    pub(super) fn unbraced_const(&mut self, start: Mark) {
-        if self.pos == start.token {
-            self.binary(10, true, Boundary::Expression);
-        } else {
-            self.tail(start, 10, true, Boundary::Expression, false);
+    // A joint comparison or assignment cannot split into a prefix and a second operand here.
+    pub(super) fn reject_infix(&mut self, expected: &'static str) -> bool {
+        let invalid = match self.current() {
+            Some(Kind::Punct(b'<')) => self.at(b"<=") || self.at(b"<<=") || self.at(b"<-"),
+            Some(Kind::Punct(b'-')) => self.at(b"-=") || self.at(b"->"),
+            Some(Kind::Punct(b'!' | b'&' | b'*' | b'|')) => self.word_at(self.pos + 1) == b"=",
+            _ => false,
+        };
+        if invalid {
+            let m = self.mark();
+            self.advance(self.unexpected_punctuation());
+            self.diagnostic_span(m.token, self.end, E::Expected(expected));
+            self.finish(m, N::Error);
         }
-        self.diagnostic_span(start.token, self.end, E::Expected("braced const argument"));
+        invalid
     }
 
-    fn infix(&self) -> Option<(&'static [u8], u8)> {
+    // A closing angle ends a const argument. An assignment instead takes a complete expression.
+    pub(super) fn unbraced_const(&mut self, start: Mark) {
+        let previous = self.tree.errors.len();
+        if self.at(b"|") {
+            if self.at(b"||") && self.after_next() == b">" {
+                self.eat(b"||");
+            } else {
+                self.closure(true, Boundary::ConstArgument);
+            }
+        } else if self.at(b"..=") {
+            self.eat(b"..=");
+            self.binary(10, true, Boundary::ConstArgument);
+        } else if self.pos == start.token || self.end == start.token + 1 && self.word_at(start.token) == b"-" {
+            self.binary(10, true, Boundary::Expression);
+        } else {
+            self.tail(start, 1, true, Boundary::ConstArgument, false);
+        }
+        if !self.rejected_since(previous) {
+            self.diagnostic_span(start.token, self.end, E::Expected("braced const argument"));
+        }
+    }
+
+    pub(super) fn infix(&self) -> Option<(&'static [u8], u8)> {
         let Some(Kind::Punct(first)) = self.current() else {
-            return (self.word() == b"as").then_some((b"as", 12));
+            return (self.word() == b"as").then_some((b"as", CAST_POWER));
         };
         let options: &[(&'static [u8], u8)] = match first {
             b'=' => &[(b"=>", 0), (b"==", 5), (b"=", 1)],
@@ -433,7 +582,7 @@ impl Parser<'_> {
             .find(|(op, _)| op.len() == 1 || self.joint_tokens(&op[1..]) != 0)
     }
 
-    fn expr_starts(&self) -> bool {
+    pub(super) fn expr_starts(&self) -> bool {
         self.path_start()
             || self.at(b"..")
             || self.lifetime()
@@ -487,13 +636,6 @@ impl Parser<'_> {
     }
 
     fn member_access(&mut self, m: Mark) -> bool {
-        if matches!(self.following(), b"match" | b"yield") && self.outer_operator() == Some(b"as") {
-            self.diagnostic_span(
-                m.token,
-                self.end,
-                E::Expected("parenthesized cast before postfix operator"),
-            );
-        }
         let op = self.mark();
         if self.eat(b"->") {
             self.diagnostic_span(op.token, self.end, E::Expected("."));
@@ -526,10 +668,21 @@ impl Parser<'_> {
             }
             self.bump();
             if self.eat(b"::") {
+                let separator = self.end - 2;
                 let start = self.pos;
                 let before = self.tree.errors.len();
+                let displaced = self.name() && self.following() == b"<";
+                if displaced {
+                    self.bump();
+                }
                 self.generics(false);
-                if !self.at(b"(") && !self.rejected_since(before) {
+                if displaced && !self.rejected_since(before) {
+                    if self.at(b"(") {
+                        self.diagnostic_span(start, self.end, E::Expected("angle brackets around generic arguments"));
+                    } else {
+                        self.diagnostic_span(separator, separator + 2, E::Expected("method call"));
+                    }
+                } else if !self.at(b"(") && !self.rejected_since(before) {
                     if self.at(b">") {
                         let extra = self.pos;
                         while self.eat(b">") {}
@@ -570,7 +723,7 @@ impl Parser<'_> {
         }
     }
 
-    fn if_branches(&mut self) {
+    fn if_branches(&mut self, boundary: Boundary) {
         let mut branches = Vec::new();
         loop {
             let keyword = self.end - 1;
@@ -582,9 +735,54 @@ impl Parser<'_> {
                     self.diagnostic_span(keyword + 1, keyword + 1, E::Expected("condition"));
                 } else if self.at(b"else") {
                     self.diagnostic_at(keyword, E::Expected("if body"));
+                } else if let [.., rhs, head, _] = self.tree.nodes.as_slice()
+                    && head.kind == N::Binary
+                {
+                    if rhs.kind == N::Block {
+                        self.diagnostic_at(keyword, E::Expected("if body"));
+                    } else if self.word_at(rhs.first) == b"if"
+                        && let Some(op) = rhs.edge.checked_sub(1).and_then(|i| self.tree.nodes.get(i as usize))
+                        && op.kind == N::Operator
+                        && self.word_at(op.first) == b"&"
+                    {
+                        self.diagnostic_span(
+                            op.end,
+                            self.significant(rhs.first + 1),
+                            E::Expected("condition without a second if"),
+                        );
+                    }
                 }
             }
-            self.block();
+            // A single name inside the first braces is ambiguous until a second block follows it.
+            let shorthand = if boundary == Boundary::Expression && self.at(b"{") && self.after_next() == b"}" {
+                let first = self.significant(self.pos + 1);
+                self.tree
+                    .nodes
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .take(2)
+                    .find(|n| n.kind == N::Path && n.end == self.end)
+                    .filter(|_| self.name_at(first))
+                    .map(|n| n.first)
+            } else {
+                None
+            };
+            if self.lifetime() && self.following() == b"{" {
+                let start = self.pos;
+                self.bump();
+                self.block();
+                self.diagnostic_span(start, self.end, E::Expected("labeled block"));
+            } else {
+                self.block();
+            }
+            if let Some(path) = shorthand
+                && self.at(b"{")
+                && !self.rejected_since(before)
+            {
+                self.diagnostic_span(path, self.end, E::Expected("parenthesized struct literal"));
+                self.block();
+            }
             if !self.eat(b"else") {
                 break;
             }
@@ -636,7 +834,7 @@ impl Parser<'_> {
             let previous = self.tree.errors.len();
             self.bump();
             if self.eat(b"if") {
-                self.if_branches();
+                self.if_branches(Boundary::Statement);
             } else {
                 self.block();
             }
@@ -692,6 +890,17 @@ impl Parser<'_> {
                 }
             }
             p.expr();
+            if p.name() && p.following() == b"(" && !p.rejected_since(previous) {
+                // A second call is missing its separator. A malformed call has its own error.
+                let next = p.pos;
+                p.expr();
+                if !p.rejected_since(previous) {
+                    p.diagnostic_at(next, E::Expected("argument separator"));
+                }
+            }
+            if base && p.at(b",") && p.after_next() == b":" {
+                p.diagnostic_span(start, p.end, E::Expected("base after struct fields"));
+            }
             fields = name && p.end == start + 1 || base && p.at(b")");
             if p.at(b";") && !p.rejected_since(previous) {
                 p.closure_statements(start);
@@ -711,7 +920,17 @@ impl Parser<'_> {
         let [.., body, root] = self.tree.nodes.as_slice() else {
             return;
         };
-        if root.kind != N::Expression || root.first != start || body.first <= start {
+        let body = if root.kind == N::Aggregate && self.word_at(start) == b"(" && body.kind == N::Expression {
+            let Some(body) = self.tree.nodes.iter().rev().nth(2) else {
+                return;
+            };
+            body
+        } else if root.kind == N::Expression {
+            body
+        } else {
+            return;
+        };
+        if root.first != start || body.first <= start {
             return;
         }
         let Some(pipe) = (start..body.first)
@@ -729,11 +948,46 @@ impl Parser<'_> {
             pipe
         };
         let previous = self.tree.errors.len();
-        while self.eat(b";") && self.expr_starts() {
+        while self.eat(b";") {
+            if self.at(b"let") {
+                self.statement();
+                break;
+            }
+            if !self.expr_starts() {
+                break;
+            }
             self.expr();
         }
         if !self.rejected_since(previous) {
             self.diagnostic_span(first, pipe + 1, E::Expected("braces around closure body"));
+        }
+    }
+
+    // A brace in a condition normally starts a block. A field separator rules that out.
+    fn brace_separator(&self, arrays: bool) -> Option<u32> {
+        let first = self.significant(self.pos + 1);
+        let kind = self.kind_at(first)?;
+        let name = matches!(kind, Kind::Ident | Kind::RawIdent);
+        let sep = self.significant(first + 1);
+        match self.word_at(sep) {
+            b":" if name && self.word_at(sep + 1) != b":" => Some(sep),
+            b"," if name
+                || arrays && matches!(kind, Kind::Literal(_)) && self.word_at(self.significant(sep + 1)) != b"}" =>
+            {
+                Some(sep)
+            }
+            _ => None,
+        }
+    }
+
+    fn missing_struct_path(&mut self, m: Mark, block: bool) {
+        let previous = self.tree.errors.len();
+        let sep = self.significant(self.pos + 1);
+        self.struct_fields();
+        if !self.rejected_since(previous) {
+            self.diagnostic_span(m.token, self.end, E::Expected("struct path"));
+        } else if block {
+            self.diagnostic_at(sep, E::Expected("semicolon"));
         }
     }
 
@@ -815,7 +1069,7 @@ impl Parser<'_> {
         }
     }
 
-    fn decimal_after_dot(&self) -> bool {
+    pub(super) fn decimal_after_dot(&self) -> bool {
         let word = self.word_at(self.pos + 1);
         let digits = word
             .strip_suffix(b"f32")
@@ -827,6 +1081,9 @@ impl Parser<'_> {
     fn prefix(&mut self, structs: bool, boundary: Boundary) -> bool {
         let m = self.mark();
         let mut blocklike = false;
+        if self.reject_infix("expression") {
+            return false;
+        }
         let role = if self.at(b"..") {
             let mut ranges = Vec::new();
             let (inclusive, last) = loop {
@@ -887,7 +1144,20 @@ impl Parser<'_> {
             self.bump();
             N::Literal
         } else if self.eat(b"(") {
+            let before = self.tree.errors.len();
             self.list(")", Self::expr);
+            if self.at(b"::")
+                && !self.rejected_since(before)
+                && self.tree.nodes[m.node as usize..].iter().all(|n| match n.kind {
+                    N::Path | N::Aggregate | N::Prefix | N::Binary => true,
+                    N::Operator => matches!(self.word_at(n.first), b"&" | b"+"),
+                    N::Literal => self.word_at(n.first - 1) == b";",
+                    _ => false,
+                })
+            {
+                self.diagnostic_span(m.token, self.end, E::Expected("angle brackets around type"));
+                self.path(false);
+            }
             N::Aggregate
         } else if self.eat(b"[") {
             if !self.eat(b"]") {
@@ -916,8 +1186,22 @@ impl Parser<'_> {
             }
             N::Aggregate
         } else if self.at(b"{") {
-            self.block();
-            return true;
+            if let Some(sep) = self.brace_separator(true) {
+                self.bump();
+                if self.word_at(sep) == b"," {
+                    let previous = self.tree.errors.len();
+                    self.list("}", Self::expr);
+                    if !self.rejected_since(previous) {
+                        self.diagnostic_span(m.token, self.end, E::Expected("array brackets"));
+                    }
+                } else {
+                    self.missing_struct_path(m, false);
+                }
+                N::Error
+            } else {
+                self.block();
+                return true;
+            }
         } else if self.lifetime() {
             if self.word() == b"'static" || self.word() == b"'_" {
                 self.missing("label name");
@@ -940,7 +1224,7 @@ impl Parser<'_> {
             }
             return block;
         } else if self.eat(b"if") {
-            self.if_branches();
+            self.if_branches(boundary);
             blocklike = true;
             N::Expression
         } else if self.eat(b"while") {
@@ -1009,22 +1293,38 @@ impl Parser<'_> {
                 self.unstable("explicit_tail_calls");
             }
             self.bump();
-            if matches!(keyword, b"break" | b"continue") && self.lifetime() {
+            let labeled = keyword == b"break" && self.lifetime() && self.following() == b":";
+            if matches!(keyword, b"break" | b"continue") && self.lifetime() && !labeled {
                 self.bump();
             }
             if keyword != b"continue" && self.expr_starts() && (structs || !self.at(b"{")) {
+                let start = self.pos;
+                let name = self.name();
                 self.binary(1, structs, Boundary::Expression);
+                if labeled {
+                    self.diagnostic_span(start, self.end, E::Expected("parenthesized labeled expression"));
+                } else if keyword == b"break"
+                    && name
+                    && self.end == start + 1
+                    && matches!(self.current(), Some(Kind::Literal(_)))
+                {
+                    self.diagnostic_at(start, E::Expected("lifetime label"));
+                }
             }
             N::Expression
         } else if (self.at(b"async") && self.edition == Edition::E2015 && matches!(self.following(), b"move" | b"use")
             || self.at(b"move") && self.following() == b"async")
-            && self.after_next() == b"{"
+            && matches!(self.after_next(), b"{" | b"|")
         {
             self.bump();
             self.bump();
-            self.diagnostic_span(m.token, self.end, E::Expected("async block qualifiers"));
-            self.block();
-            blocklike = true;
+            self.diagnostic_span(m.token, self.end, E::Expected("async qualifiers"));
+            if self.at(b"|") {
+                self.closure(structs, Boundary::Expression);
+            } else {
+                self.block();
+                blocklike = true;
+            }
             N::Error
         } else if self.at(b"move") && self.following() == b"(" {
             self.unstable("move_expr");
@@ -1095,8 +1395,24 @@ impl Parser<'_> {
                 blocklike = self.at(b"{") && boundary != Boundary::MatchArm;
                 self.token_tree();
                 N::Expression
-            } else if structs && self.eat(b"{") {
+            } else if self.at(b"{") {
+                let previous = self.tree.errors.len();
+                let separator = if structs {
+                    None
+                } else if let Some(sep) = self.brace_separator(false) {
+                    Some(sep)
+                } else {
+                    return false;
+                };
+                self.bump();
                 self.struct_fields();
+                if let Some(sep) = separator {
+                    if self.rejected_since(previous) {
+                        self.diagnostic_at(sep, E::Expected("block or match arm"));
+                    } else {
+                        self.diagnostic_span(m.token, self.end, E::Expected("parenthesized struct literal"));
+                    }
+                }
                 N::Aggregate
             } else {
                 return false;
@@ -1129,18 +1445,28 @@ impl Parser<'_> {
             self.attrs();
             let pattern = self.mark();
             self.pattern(true);
-            let may_omit = self.tree.leaves[pattern.token as usize..self.end.max(pattern.token) as usize]
-                .iter()
-                .any(|t| t.kind == Kind::Punct(b'!'));
             if self.eat(b"if") {
                 self.condition(true);
             }
-            if self.at(b",") || self.at(b"}") {
-                if !may_omit {
-                    self.missing("match arm body");
+            // The grammar permits a final pattern without a body. A comma requires a never pattern.
+            if self.at(b"}") {
+                break;
+            }
+            if !self.at(b"=>") {
+                let never = self.tree.leaves[pattern.token as usize..self.end.max(pattern.token) as usize]
+                    .iter()
+                    .any(|t| t.kind == Kind::Punct(b'!'));
+                if self.at(b",") {
+                    if !never {
+                        self.missing("match arm body");
+                    }
+                    self.bump();
+                    continue;
                 }
-                self.eat(b",");
-                continue;
+                if never && self.pos != before {
+                    self.missing_after("match arm comma");
+                    continue;
+                }
             }
             let arrow = self.expect("=>");
             let body = self.pos;
@@ -1188,12 +1514,12 @@ impl Parser<'_> {
             self.block();
             true
         } else {
-            self.closure(structs);
+            self.closure(structs, Boundary::Expression);
             false
         }
     }
 
-    fn closure(&mut self, structs: bool) {
+    fn closure(&mut self, structs: bool, boundary: Boundary) {
         if self.expect("|") {
             while !self.eof() && !self.at(b"|") {
                 let param = self.mark();
@@ -1216,13 +1542,22 @@ impl Parser<'_> {
         }
         if self.eat(b"->") {
             self.ty();
-            self.block();
+            if self.at(b"|") && self.following() != b";" {
+                let before = self.tree.errors.len();
+                let start = self.pos;
+                self.nested(|p| p.closure(structs, Boundary::Expression));
+                if !self.rejected_since(before) || !self.at(b";") {
+                    self.diagnostic_at(start, E::Expected("braced closure body"));
+                }
+            } else {
+                self.block();
+            }
         } else if self.depth >= super::FLATTEN_DEPTH && self.at(b"{") {
             let body = self.mark();
             self.block();
             self.expression_tail(body, structs, true);
         } else {
-            self.binary(1, structs, Boundary::Expression);
+            self.binary(1, structs, boundary);
         }
         for mark in nested.into_iter().rev() {
             self.finish(mark, N::Expression);

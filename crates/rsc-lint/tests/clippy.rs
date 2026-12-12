@@ -281,10 +281,12 @@ fn member_policy() {
 }
 
 /// The stock fixture must preserve the configured binding and integer comparison at their original sites.
-/// An inert workspace expectation must leave both Clippy levels intact.
+/// An inert workspace expectation must leave all three Clippy levels intact.
 #[test]
 fn stock_controls() {
-    use rsc_lint::clippy::{DISALLOWED_NAMES, Decision, IDENTITY_OP, SourcePolicy, disallowed_name, identity_op};
+    use rsc_lint::clippy::{
+        DISALLOWED_NAMES, Decision, EQ_OP, IDENTITY_OP, SourcePolicy, disallowed_name, eq_op, identity_op,
+    };
     let src = include_str!("fixtures/stock/suppressions.rs");
     let tree = rsc_syntax::parse(src.as_bytes(), rsc_syntax::Edition::E2021);
     let policy = SourcePolicy::read(&tree, 4096, |_| false).unwrap();
@@ -294,7 +296,19 @@ fn stock_controls() {
     assert!(disallowed_name(name, Some(&config)).is_some());
     let at = src.find("configuration_probe: i32").unwrap();
     assert_eq!(policy.at(at, DISALLOWED_NAMES, &[], Deny), Some(Decision::Level(Deny)));
+    let compare = tree.root().operators().find(|op| op.text() == b"==").unwrap();
+    assert_eq!(
+        policy.at(compare.range().start, EQ_OP, &[], Deny),
+        Some(Decision::Level(Deny))
+    );
+    assert_eq!(
+        eq_op(compare, Some(at), Some(at)).unwrap().to_string(),
+        "equal expressions as operands to `==`"
+    );
+    assert!(eq_op(compare, Some(at), Some(at + 1)).is_none());
+    assert!(eq_op::<usize>(compare, None, None).is_none());
     let plus = tree.root().operators().find(|op| op.text() == b"+").unwrap();
+    assert!(eq_op(plus, Some(at), Some(at)).is_none());
     assert_eq!(plus.range().start, src.find("+ 0").unwrap());
     assert_eq!(
         policy.at(plus.range().start, IDENTITY_OP, &[], Deny),
@@ -304,4 +318,89 @@ fn stock_controls() {
         identity_op(plus, None, Some(0i32)),
         Some("this operation has no effect")
     );
+}
+
+/// Preserve the primary spelling and all alternatives. A suffix digit can make an octal alternative invalid.
+/// A UUID and binary bit fields deliberately use unequal groups. Neither warrants an extra report.
+#[test]
+fn numeric_spellings() {
+    use rsc_lint::clippy::numeric_literal;
+    let source = "fn f(){ (01, 01u8, 00, 0xf32, 0xAb_cd_1, 255_8, 256_8, 1.0e0_32, 1.123456e-3_f64, 0b1101_1, 0x12345678_1234_1234_1234_123456789abc, 65535); }";
+    let tree = rsc_syntax::parse(source.as_bytes(), rsc_syntax::Edition::E2024);
+    let mut got = Vec::new();
+    for lit in tree.root().literals() {
+        numeric_literal(lit, 16_384, |m| {
+            let range = lit.range();
+            let edits = m
+                .suggestions()
+                .map(|(mode, s)| {
+                    assert_eq!(
+                        mode,
+                        if m.rule.ends_with("_literal_suffix") {
+                            "MachineApplicable"
+                        } else {
+                            "MaybeIncorrect"
+                        }
+                    );
+                    s
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            got.push((source.get(range).unwrap(), m.rule, edits));
+        });
+    }
+    assert_eq!(
+        got,
+        [
+            ("01", "clippy::zero_prefixed_literal", "1,0o1"),
+            ("01u8", "clippy::unseparated_literal_suffix", "01_u8"),
+            ("01u8", "clippy::zero_prefixed_literal", "1u8"),
+            ("0xAb_cd_1", "clippy::mixed_case_hex_literals", ""),
+            ("0xAb_cd_1", "clippy::unusual_byte_groupings", "0x000A_bcd1"),
+            ("255_8", "clippy::mistyped_literal_suffixes", "255_u8"),
+            ("256_8", "clippy::inconsistent_digit_grouping", "2_568"),
+            ("1.0e0_32", "clippy::mistyped_literal_suffixes", "1.0e0_f32"),
+            ("1.123456e-3_f64", "clippy::separated_literal_suffix", "1.123456e-3f64"),
+            ("1.123456e-3_f64", "clippy::unreadable_literal", "1.123_456e-3_f64"),
+            ("65535", "clippy::decimal_literal_representation", "0xFFFF"),
+        ]
+        .map(|(s, rule, fix)| (s, rule, fix.to_owned()))
+    );
+}
+
+/// The configured threshold includes its lower endpoint. Only a mask or aligned value warrants hexadecimal notation.
+#[test]
+fn representation_threshold() {
+    let tree = rsc_syntax::parse(b"fn f(){(255, 256, 257, 1024, 1025);}", rsc_syntax::Edition::E2024);
+    let mut changes = Vec::new();
+    for lit in tree.root().literals() {
+        rsc_lint::clippy::numeric_literal(lit, 256, |m| {
+            assert_eq!(m.message, "integer literal has a better hexadecimal representation");
+            changes.extend(m.suggestions().map(|(_, s)| s));
+        });
+    }
+    assert_eq!(changes, ["0x0100", "0x0400"]);
+}
+
+/// The numerator alone can erase division. A reference excludes plain integer division.
+/// A constant expression equal to one does not have the same remainder diagnostic as a literal.
+#[test]
+fn arithmetic_forms() {
+    use rsc_lint::clippy::{
+        IntegerOperand::{Constant, Literal, Negated, Other, Reference},
+        integer_checks,
+    };
+    let tree = rsc_syntax::parse(b"fn f(){ x / y; x % y; x & y; }", rsc_syntax::Edition::E2024);
+    let [div, rem, and] = tree.root().operators().collect::<Vec<_>>().try_into().unwrap();
+    let checks = |op, l, r| integer_checks(op, l, r).map(|(rule, _)| rule).collect::<Vec<_>>();
+    assert_eq!(
+        checks(div, Literal(0), Other),
+        ["clippy::erasing_op", "clippy::integer_division"]
+    );
+    assert_eq!(checks(div, Other, Literal(0)), ["clippy::integer_division"]);
+    assert_eq!(checks(div, Constant(0), Reference), ["clippy::erasing_op"]);
+    assert_eq!(checks(and, Other, Constant(0)), ["clippy::erasing_op"]);
+    assert_eq!(checks(rem, Other, Literal(1)), ["clippy::modulo_one"]);
+    assert_eq!(checks(rem, Other, Negated(-1)), ["clippy::modulo_one"]);
+    assert!(checks(rem, Other, Constant(1)).is_empty());
 }

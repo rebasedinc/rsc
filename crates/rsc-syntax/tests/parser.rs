@@ -1485,6 +1485,19 @@ fn type_error_owners() {
         ("type T = Foo<Assoc =   >;", "   "),
         ("type T = Foo<const N: usize>;", "const N: usize"),
         ("type T = Foo<if true {}>;", "if true {}"),
+        ("type T = Foo<1 == 2>;", "1 == 2"),
+        ("type T = Foo<1 = 2>;", ";"),
+        ("type T = Foo<-N>;", "-N"),
+        ("type T = Foo<|x| x>;", "|x| x"),
+        ("impl<Y<A, B>> Tr for T {}", "Y<A, B>"),
+        ("pub(crate::path) struct T;", "crate::path"),
+        ("pub impl(::path) trait T {}", "::path"),
+        ("fn f(_: impl ??Sized) {}", "?Sized"),
+        ("fn f<F: for<'a> ?Copy>() {}", "?"),
+        ("fn f(_: impl Fn<'a>(&'a T)) {}", "<'a>"),
+        ("fn f(*mut self) {}", "self"),
+        ("type T = fn(A::B { x }: T);", "A::B { x }"),
+        ("unsafe trait T = Send;", "unsafe trait T = Send;"),
         ("type T = Foo<1 + 2>;", "1 + 2"),
         ("type T = Foo<A::B = u8>;", "="),
         ("impl Foo + Bar for T {}", "Foo + Bar"),
@@ -1533,6 +1546,20 @@ fn expression_error_owners() {
         ("for i 0..3 {}", " "),
         ("x.f::<A, B>;", "<A, B>"),
         ("x.f::<T>>>>();", ">>>"),
+        ("let n = x ? true : false;", "? true : false"),
+        ("let n = f() as Vec<T>(x);", "f() as Vec<T>"),
+        ("let n = x as u8.foo(,);", ","),
+        ("let n = a as u8 << 1;", "<<"),
+        ("let x = {1, 2};", "{1, 2}"),
+        ("(A, B)::new();", "(A, B)"),
+        ("f::<<<<Ty<u8>>();", "<<<"),
+        ("f::<<<<T as Tr>::Output>();", "<<"),
+        ("let x.y = z;", "x.y"),
+        ("let s::T>>::f;", "s::T>>::f"),
+        ("let x = || -> () |_;", ";"),
+        ("match v { A, B => 0 }", ","),
+        ("if cond 'a {}", "'a {}"),
+        ("if x == S { y: 1 } {}", "S { y: 1 }"),
         ("42 as u32.yield;", "42 as u32"),
         ("S { 42 };", "42"),
         ("S { ..base, };", "..base"),
@@ -1566,4 +1593,46 @@ fn missing_field_separator_and_raw_terminator() {
         let d = tree.diagnostics().iter().find(|d| d.rejects_parse()).unwrap();
         assert_eq!(d.range, at..at, "{input}");
     }
+}
+
+/// Tuple types, negative const arguments and qualified paths must survive malformed-neighbor recovery.
+/// The depth guard must also permit an explicit sequence of first type arguments.
+#[test]
+fn ambiguous_type_boundaries() {
+    let chain = format!("type T={}u8{};", "F::<".repeat(96), ">".repeat(96));
+    for edition in [Edition::E2015, Edition::E2024] {
+        for source in [
+            "impl(crate::T) {} impl (A, B) {}",
+            "struct S(pub (crate::T)); type V = Vec<-1>;",
+            "fn f(){ g::<<T as Tr>::Assoc>(); if flag { module::run() } }",
+            "fn f(){ let x = (v as usize).to_string(); let y = v? + 1; }",
+            &chain,
+        ] {
+            let tree = parse(source.as_bytes(), edition);
+            assert!(tree.diagnostics().is_empty(), "{source}: {:?}", tree.diagnostics());
+            assert_eq!(tree.root().text(), source.as_bytes());
+        }
+    }
+}
+
+/// Coalesce only adjacent copies of an unknown character. Keep every token for the editor.
+/// A raw lifetime can share the closing quote of a malformed character with the next token.
+#[test]
+fn lexical_recovery_ranges() {
+    let tree = parse("m!(··· ·);".as_bytes(), Edition::E2024);
+    let errors = tree.diagnostics().iter().map(|d| d.range.clone()).collect::<Vec<_>>();
+    assert_eq!(errors, [3..9, 10..12]);
+    assert_eq!(
+        tree.root()
+            .descendants()
+            .filter(|n| n.kind() == NodeKind::Error)
+            .count(),
+        4
+    );
+    for (source, range) in [("m!('r#long'id);", 3..11), ("m!('12);", 4..5)] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(tree.diagnostics()[0].range, range);
+        assert_eq!(tree.root().text(), source.as_bytes());
+    }
+    assert!(!parse("m!('🐛);".as_bytes(), Edition::E2024).diagnostics()[0].rejects_parse());
 }

@@ -172,6 +172,35 @@ fn blocking_syntax_error_after_an_edit() {
     }
 }
 
+/// Rust delays missing item types and numeric lifetimes. A stray closer precedes recovered openers.
+/// The editor still needs the earlier diagnostic when a fresh or retained lint check selects the later one.
+#[test]
+fn deferred_diagnostics_keep_editor_order() {
+    let rules = Rules::compile(&[RULE], |_, l| l).unwrap();
+    let limits = Limits::default();
+    let original = parse(b"fn f() {}", Edition::E2024);
+    let file = rules.check_file(&original, limits).unwrap();
+    let module = rules.module_revision(&original, limits.work).unwrap();
+    for (source, first, selected) in [
+        ("const A = 0; struct S<_> {}", 7..7, 22..23),
+        ("static A: = 0; const B = ;", 9..9, 25..26),
+        ("m!('12); fn f(,) {}", 4..5, 14..15),
+        ("m!('1 + 1');", 3..5, 9..12),
+        ("fn f(){m!([)]);}", 10..11, 13..14),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(tree.diagnostics()[0].range, first, "{source}");
+        let error = rules.check(&tree, limits).unwrap_err();
+        let CheckError::Syntax(ref d) = error else {
+            panic!("{source}")
+        };
+        assert_eq!(d.range, selected, "{source}");
+        assert!(tree.diagnostics().contains(d));
+        assert_eq!(file.update(&tree, limits).unwrap_err(), error);
+        assert_eq!(module.update(&tree, limits.work).unwrap_err(), error);
+    }
+}
+
 /// A later parser limit makes recovery incomplete even when an earlier escape already rejects the file.
 /// A caller with too little work must receive the budget error before diagnostic selection.
 #[test]

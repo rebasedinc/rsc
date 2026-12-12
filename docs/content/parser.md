@@ -29,7 +29,8 @@ The tree retains comments, whitespace, invalid UTF-8, and the rest of an unfinis
 Use the diagnostic range to highlight the defect. Use the token range to recover the full spelling.
 For example, in `m!("a\q");` the invalid escape points to `q` at `6..7`. The string token still covers `3..8`.
 A diagnostic can also cover several tokens, such as a complete `try!(value)` call in Rust 2021.
-The diagnostic list stays in source order.
+The diagnostic list stays in source order. `ParseDiagnostic::is_deferred()` identifies a diagnostic that Rust holds until after immediate errors.
+Repeated copies of an unknown character share a diagnostic. The tree still keeps a token for each character.
 An invalid binary digit points to that digit. A nondecimal float highlights the numeric part before its suffix.
 An empty character points between its quotes. An unfinished raw string points to the start of the literal.
 An indented opening fence includes the leading spaces. Its token still starts at the first dash.
@@ -37,6 +38,8 @@ An indented opening fence includes the leading spaces. Its token still starts at
 A malformed comparison such as `a < b <= c` points to the first comparison operator.
 In `a==>b`, the missing operand keeps its own error. A malformed operand cannot establish a chained comparison.
 A generic argument such as `1 + 2` needs braces. Its error stops before the closing angle.
+A negative const argument such as `Vec<-1>` keeps the minus sign. In `f::<<<<Ty<u8>>()`, the error covers the three surplus opening angles.
+Parentheses after a cast to a generic type start a call. The error covers the cast before the call.
 An inherent implementation can name a bare trait object. A trait implementation needs a single path before `for`.
 
 In `Struct S {}`, the error covers the keyword at `0..6`. A macro such as `Struct!()` can use that name.

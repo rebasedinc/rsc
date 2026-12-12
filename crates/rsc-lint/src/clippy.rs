@@ -3,8 +3,10 @@
 //! The caller supplies the effective levels after configuration and source suppressions.
 //! A candidate is evidence for a comparison. It never authorizes an edit or replaces a driver result.
 
+mod numeric;
 mod policy;
 
+pub use numeric::{NumericMatch, numeric_literal};
 pub use policy::{Decision, SourcePolicy};
 
 use std::{collections::BTreeSet, fmt};
@@ -194,4 +196,75 @@ impl PackageMetadata<'_> {
         .filter(move |(_, missing)| enabled && *missing)
         .map(move |(field, _)| fmt::from_fn(move |f| write!(f, "package `{name}` is missing `{field}` metadata")))
     }
+}
+
+/// Equal operands in a binary expression.
+pub const EQ_OP: &str = "clippy::eq_op";
+
+/// Compare stable keys for resolved, side-effect-free operands outside test functions and expansions.
+/// Use binding identities or typed constants. A call or an unknown identity has no key.
+/// Textual equality cannot distinguish bindings or prove that two evaluations return the same value.
+pub fn eq_op<'a, K: Eq>(
+    operator: rsc_syntax::SyntaxOperator<'a>,
+    left: Option<K>,
+    right: Option<K>,
+) -> Option<impl fmt::Display + use<'a, K>> {
+    let op = str::from_utf8(operator.text()).ok()?;
+    (matches!(
+        op,
+        "==" | "!=" | "<" | "<=" | ">" | ">=" | "-" | "/" | "&" | "|" | "^" | "&&" | "||"
+    ) && left? == right?)
+        .then(|| fmt::from_fn(move |f| write!(f, "equal expressions as operands to `{op}`")))
+}
+
+/// One resolved operand of a primitive integer operation. Parentheses do not change its form.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IntegerOperand<T> {
+    /// A reference to an integer.
+    Reference,
+    /// An integer literal with its typed value.
+    Literal(T),
+    /// Unary minus with its evaluated result.
+    Negated(T),
+    /// Another simple constant, excluding named user constants and casts.
+    Constant(T),
+    /// A known integer expression outside these constant forms.
+    Other,
+}
+
+/// Compare three rules on one binary expression. Supply the actual integer type, excluding overloads and unknown facts.
+/// A zero numerator and an integer divisor can produce two independent findings.
+pub fn integer_checks<T>(
+    operator: rsc_syntax::SyntaxOperator<'_>,
+    left: IntegerOperand<T>,
+    right: IntegerOperand<T>,
+) -> impl Iterator<Item = (&'static str, &'static str)>
+where
+    T: Copy + Ord + From<bool> + std::ops::Not<Output = T>,
+{
+    use IntegerOperand::{Constant, Literal, Negated, Reference};
+    let op = operator.text();
+    let zero = T::from(false);
+    let is_zero = |x| matches!(x, Literal(v) | Negated(v) | Constant(v) if v == zero);
+    let erases = match op {
+        b"/" => is_zero(left),
+        b"*" | b"&" => is_zero(left) || is_zero(right),
+        _ => false,
+    };
+    let remainder = match (op, right) {
+        (b"%", Literal(n)) if n == T::from(true) => Some("any number modulo 1 will be 0"),
+        (b"%", Negated(n)) if n < zero && n == !zero => Some("any number modulo -1 will panic/overflow or result in 0"),
+        _ => None,
+    };
+    [
+        erases.then_some((
+            "clippy::erasing_op",
+            "this operation will always return zero. This is likely not the intended outcome",
+        )),
+        remainder.map(|m| ("clippy::modulo_one", m)),
+        (op == b"/" && left != Reference && right != Reference)
+            .then_some(("clippy::integer_division", "integer division")),
+    ]
+    .into_iter()
+    .flatten()
 }
