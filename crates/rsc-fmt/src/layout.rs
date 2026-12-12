@@ -4535,6 +4535,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
             }
         }
+        // Breaking the arguments cannot make room for the opening parenthesis after a method name.
+        if lines.bytes.len() - lines.start >= 100
+            && lists.is_empty()
+            && matches!(part.role, Role::Word)
+            && part.text.is_ascii()
+            && next.as_ref().is_some_and(|p| matches!(p.role, Role::CallOpen(..)))
+            && let Some(Role::Postfix(receiver)) = previous.as_ref().map(|p| &p.role)
+            && let Some(statement) = statements.current.as_mut()
+            && statement.scope.node.range().start == *receiver
+            && lines.bytes[lines.start..].trim_ascii_start().starts_with(b".")
+        {
+            statement.retain = true;
+        }
         let restored = statements.finish(
             next.as_ref().map_or(usize::MAX, |n| n.range.start),
             &mut lines,

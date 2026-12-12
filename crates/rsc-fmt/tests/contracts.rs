@@ -1975,3 +1975,18 @@ fn nested_callback_can_break_before_its_parameters() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// The method name and opening parenthesis need one line. A failed split must leave the statement intact.
+#[test]
+fn overflowing_method_keeps_the_original_statement() {
+    let source = br##"fn f(){picker.delegate.remove_worktree_from_window_with_pending_changes_and_save_the_current_workspace_configuration(&path,window,cx); next( );}
+"##;
+    let expected = br##"fn f() {
+    picker.delegate.remove_worktree_from_window_with_pending_changes_and_save_the_current_workspace_configuration(&path,window,cx);
+    next();
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
