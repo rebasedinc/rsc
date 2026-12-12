@@ -381,6 +381,45 @@ impl<'s> Parts<'s> {
         Ok(())
     }
 
+    /// Check a name against the line it would occupy after the list or binding breaks.
+    fn wide_name(&self, part: &Part<'_>, lines: &Lines<'_>, lists: &Lists) -> bool {
+        let mut frames = self.stack.iter().rev().map(|f| f.node);
+        let Some(mut owner) = frames.next() else { return false };
+        let name = part.text.strip_prefix(b"r#").unwrap_or(part.text);
+        if !matches!(name.first(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
+            || !name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        {
+            return false;
+        }
+        let mut start = part.range.start;
+        let mut width = part.text.len();
+        if owner.kind() == NodeKind::Prefix {
+            start = owner.range().start;
+            let Some(size) = chains::operand_width(owner) else {
+                return false;
+            };
+            width = size;
+            let Some(parent) = frames.next() else { return false };
+            owner = parent;
+        }
+        let (indent, separator) = match owner.kind() {
+            NodeKind::Postfix | NodeKind::Aggregate if owner.range().start < start => {
+                (usize::from(lists.last().is_some_and(|list| !list.vertical())), 1)
+            }
+            NodeKind::Statement
+                if matches!(self.source[part.range.end..owner.range().end].trim_ascii(), b"" | b";") =>
+            {
+                (
+                    usize::from(owner.range().start < start && !lines.at_start()),
+                    usize::from(owner.text().ends_with(b";")),
+                )
+            }
+            NodeKind::Binary if owner.range().start == start => (usize::from(!lines.at_start()), 0),
+            _ => return false,
+        };
+        (lines.depth + indent) * 4 + width + separator > 100
+    }
+
     /// Each visit consumes a child or closes its owner. The stack holds only active ancestors.
     fn read(&mut self) -> LayoutResult<Option<Part<'s>>> {
         self.chain = None;
@@ -3074,7 +3113,6 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 frame.node.kind() == NodeKind::Postfix
                     && trailing_call_comment(frame.children.clone(), part.range.end, source)
             });
-        let mut next = parts.read()?;
         if lines.at_start()
             && !lines.bytes.is_empty()
             && let Some(prev) = &previous
@@ -3088,9 +3126,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             lines.start = lines.bytes.len();
         }
         statements.start(statement, &lines);
-        if matches!(part.role, Role::Word) && lines.depth * 4 + part.text.len() + 5 > 100 && !lists.is_empty() {
-            statements.check_literal(part.text, &lists, lines.depth, options.style_edition);
+        if matches!(part.role, Role::Word) && lines.depth * 4 + part.text.len() + 6 > 100 {
+            if let Some(statement) = statements.current.as_mut()
+                && parts.wide_name(&part, &lines, &lists)
+            {
+                statement.retain = true;
+            } else if !lists.is_empty() {
+                statements.check_literal(part.text, &lists, lines.depth, options.style_edition);
+            }
         }
+        let mut next = parts.read()?;
         if let Some(brace) = control_brace {
             headers.push((brace, lines.start, lines.column()));
         }
@@ -4119,6 +4164,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     }
                     kept_macro = !item;
                 } else {
+                    if (lines.depth + 1) * 4 + part.text.len() > 100
+                        && let Some(statement) = statements.current.as_mut()
+                        && node.children().any(|child| {
+                            matches!(child, Element::Token(Kind::Ident | Kind::RawIdent, r)
+                                if (lines.depth + 1) * 4 + r.len() + 1 > 100 && source[r.clone()].is_ascii())
+                        })
+                    {
+                        statement.retain = true;
+                    }
                     kept_macro = write_macro_group(&mut lines, node, &lists, source, layout, options.style_edition)?;
                 }
                 if kept_macro

@@ -2443,3 +2443,44 @@ fn bind() {
         assert!(matches!(format(&formatted, options), Ok(Cow::Borrowed(b)) if b == expected));
     }
 }
+
+/// An argument needs space for its comma. Splitting an unbreakable name changed the enclosing block or lost its layout.
+#[test]
+fn an_unbreakable_name_keeps_only_its_statement() {
+    let v87 = "x".repeat(87);
+    let v88 = "x".repeat(88);
+    let v97 = "x".repeat(97);
+    let source = format!(
+        r#"fn read_all(){{
+let one={{read (  {v87}  )}};
+let two={{read (  {v88}  )}};
+let three={{read! (  {v88}  )}};
+let four={{{v97}}};
+let five=read(thing);
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn read_all() {{
+    let one = {{
+        read(
+            {v87},
+        )
+    }};
+    let two = {{
+        read (  {v88}  )
+    }};
+    let three = {{
+        read! (  {v88}  )
+    }};
+    let four = {{
+        {v97}
+    }};
+    let five = read(thing);
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
