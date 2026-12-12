@@ -4426,3 +4426,15 @@ fn compact_tuple_closure_counts_its_body() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A line comment forces a vertical generic list. The old layout lost its indentation and split short block comments.
+#[test]
+fn generic_comments_control_parameter_breaks() {
+    check_default_styles!("chain-width/generic-note");
+}
+
+/// Keep empty field lists beside the last bound. Empty structs and enums previously used a separate brace line.
+#[test]
+fn empty_fields_keep_the_final_predicate() {
+    check_default_styles!("chain-width/empty-where");
+}

@@ -19,7 +19,7 @@ enum Body {
     Module,
     Fields,
     Enum,
-    EmptyStruct,
+    EmptyFields,
     Match,
     MatchArm,
     ArmComments,
@@ -1159,14 +1159,11 @@ impl<'s> Parts<'s> {
                             }
                         }
                         Kind::Punct(b'{')
-                            if frame.body == Body::Fields
-                                && parent == NodeKind::Item
-                                && self.source[range.end..frame.node.range().end]
-                                    .trim_ascii_start()
-                                    .starts_with(b"}")
-                                && matches!(item_head(frame.node, self.source), b"struct" | b"union") =>
+                            if parent == NodeKind::Item
+                                && matches!(frame.body, Body::Fields | Body::Enum)
+                                && frame.children.clone().all(|c| matches!(c, Element::Token(..))) =>
                         {
-                            Role::Brace(Body::EmptyStruct)
+                            Role::Brace(Body::EmptyFields)
                         }
                         Kind::Punct(b'{' | b'}') if parent == NodeKind::Block => Role::Brace(frame.body),
                         Kind::Punct(b'{' | b'}')
@@ -5223,8 +5220,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             }
             Role::Brace(body) if part.text == b"{" => {
                 let empty = next.as_ref().is_some_and(|n| n.text == b"}");
-                if matches!(body, Body::Fields | Body::EmptyStruct)
+                if matches!(body, Body::Fields | Body::EmptyFields)
                     && lines.bytes[lines.start..].trim_ascii_start().len() + 2 + usize::from(empty) > 100
+                    || body == Body::Trait && lines.bytes[lines.start..].trim_ascii_start() == b">"
                     || body == Body::FunctionBlock
                         && (lines.column() + 2 > 100
                             || result_line == Some(lines.start) && lines.column() + lines.depth * 4 + 2 > 100)
@@ -5237,6 +5235,24 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.space();
                 }
                 lines.write(b"{");
+                if body == Body::EmptyFields
+                    && let Some(comment) = next.as_ref()
+                    && matches!(comment.role, Role::Comment(Kind::BlockComment(Doc::None)))
+                    && let Some(frame) = parts.stack.last()
+                    && frame.children.clone().all(|c| {
+                        matches!(
+                            c,
+                            Element::Token(Kind::Whitespace | Kind::Punct(b'}') | Kind::BlockComment(Doc::None), _)
+                        )
+                    })
+                    && let Some(rest) = source[comment.range.start..frame.node.range().end].strip_suffix(b"}")
+                    && !rest.trim_ascii_end().contains(&b'\n')
+                {
+                    lines.write(rest.trim_ascii_end());
+                    while next.as_ref().is_some_and(|p| matches!(p.role, Role::Comment(_))) {
+                        next = parts.read()?;
+                    }
+                }
                 // A lone comment may share the opening line. Any statement moves the comment into the body.
                 let lone_comment = next.as_ref().filter(|p| {
                     (control_open || matches!(body, Body::Module | Body::FunctionBlock))
@@ -5248,18 +5264,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         && !p.text.contains(&b'\n')
                         && source[p.range.end..].trim_ascii_start().starts_with(b"}")
                 });
-                if empty {
+                if next.as_ref().is_some_and(|n| n.text == b"}") {
                     let after_where = previous.as_ref().is_some_and(|p| matches!(p.role, Role::WhereEnd));
                     let split = if let Some((_, used)) = empty_impl_where
                         .take_if(|(end, _)| after_where && previous.as_ref().is_some_and(|p| p.range.start == *end))
                     {
                         used > 100
                     } else {
-                        after_where
+                        after_where && body != Body::EmptyFields
                             || split_empty
                             || body == Body::IfBranch
                             || ends_supertraits
-                            || body == Body::EmptyStruct && lines.column() + 3 > 100
+                            || body == Body::EmptyFields && lines.column() + 3 > 100
                             || body == Body::Impl && lines.bytes[lines.start..].trim_ascii_start() == b"{"
                             || body == Body::FunctionBlock && {
                                 let tail = lines.bytes[lines.start..].trim_ascii_start();
@@ -5691,7 +5707,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             let field_header = matches!(part.role, Role::Word)
                 && next
                     .as_ref()
-                    .is_some_and(|p| matches!(p.role, Role::Brace(Body::Fields | Body::EmptyStruct)) && p.text == b"{");
+                    .is_some_and(|p| matches!(p.role, Role::Brace(Body::Fields | Body::EmptyFields)) && p.text == b"{");
             let function_name = previous.as_ref().is_some_and(|p| p.text == b"fn")
                 && next.as_ref().is_some_and(|p| matches!(p.role, Role::EmptyCall(Some(_)) | Role::ListOpen(ListKind::Parameters { .. }, _)));
             // The path separator can overflow even before the function name.
@@ -5774,12 +5790,18 @@ fn write_comment(
     let tuple_fields = list
         .as_deref()
         .is_some_and(|l| matches!(l.kind, ListKind::TupleFields { .. }));
+    let generic = list
+        .as_deref()
+        .is_some_and(|l| matches!(l.kind, ListKind::Generics { .. }) && !l.vertical());
     let argument_prefix = (list.is_some() || body == Some(Body::Fields))
         && matches!(part.role, Role::Comment(Kind::BlockComment(Doc::None)))
         && !part.text.contains(&b'\n')
-        && previous
-            .is_some_and(|p| matches!(p.text, b"," | b"(" | b"[") || p.text == b"{" && body == Some(Body::Fields))
-        && (empty_parameters || tuple_fields || next.is_some_and(|p| part.shares_line(p, source)));
+        && previous.is_some_and(|p| {
+            matches!(p.text, b"," | b"(" | b"[")
+                || p.text == b"<" && generic
+                || p.text == b"{" && body == Some(Body::Fields)
+        })
+        && (empty_parameters || generic || tuple_fields || next.is_some_and(|p| part.shares_line(p, source)));
     let packed = list.as_deref().is_some_and(|l| l.vertical() && l.kind.packed());
     let after_element =
         packed && previous.is_some_and(|p| p.text == b",") && matches!(part.role, Role::Comment(Kind::LineComment(_)));
@@ -5805,7 +5827,7 @@ fn write_comment(
         if let Some(indent) = alias_indent {
             lines.bytes.spaces(indent);
         }
-    } else if previous.is_some_and(|p| !matches!(p.text, b"(" | b"[")) {
+    } else if previous.is_some_and(|p| !matches!(p.text, b"(" | b"[") && !(generic && p.text == b"<")) {
         lines.space();
     }
     if inline && part.range.start < lines.comments.0 && matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
@@ -5950,7 +5972,7 @@ fn write_comment(
             if let Some(Role::Attribute { inline: single, field: true, .. }) = previous.map(|prev| &prev.role) {
                 return *single && inline;
             }
-            binding || final_argument || empty_parameters || tuple_fields && argument_prefix || part.shares_line(p, source)
+            binding || final_argument || empty_parameters || (generic || tuple_fields) && argument_prefix || part.shares_line(p, source)
                 || previous.is_some_and(|prev| matches!(prev.role, Role::ValueAfter(n, _) if prev.text == b"=" && n.range().start == p.range.start))
         })
     {
@@ -6126,7 +6148,9 @@ fn write_part(
             }
             if !next.is_some_and(|p| p.text == b";") {
                 lines.write(b",");
-                lines.end_line(part.has_trailing_comment(next, source));
+                if !next.is_some_and(|p| matches!(p.role, Role::Brace(Body::EmptyFields))) {
+                    lines.end_line(part.has_trailing_comment(next, source));
+                }
             }
             lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
         }

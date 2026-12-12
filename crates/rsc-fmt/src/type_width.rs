@@ -458,6 +458,8 @@ pub(super) fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Opti
             width += match kind {
                 Kind::Punct(b'}') if node.kind() == NodeKind::Pattern => 1 + usize::from(previous != b"{"),
                 Kind::Punct(b'|' | b'@') if node.kind() == NodeKind::Pattern => 3,
+                Kind::LineComment(_) if node.kind() == NodeKind::Generics => return Some(101),
+                Kind::BlockComment(_) if node.kind() == NodeKind::Generics => chains::token_width(text).unwrap_or(101) + 1,
                 Kind::BlockComment(_) if bytes[start - base] == b'+' => {
                     // Standalone comments force a break. Ignore newlines between ordinary bounds.
                     let before = &bytes[..r.start - base];
