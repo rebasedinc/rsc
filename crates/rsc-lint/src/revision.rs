@@ -6,7 +6,7 @@ use rsc_syntax::{NodeKind, SyntaxNode, SyntaxTree};
 
 use crate::{
     CheckError, Finding, Level, Limits, Rule, Rules,
-    check::{Evaluation, Event, opaque},
+    check::{Capture, Evaluation, Event, opaque},
 };
 
 /// Work performed by this request. Reading an existing result performs no lint work.
@@ -94,7 +94,7 @@ impl<'rules> Rules<'rules> {
     ) -> Result<CheckedFile<'p, 'rules, 't>, CheckError<'rules>> {
         let mut work = Work::default();
         let mut events = Vec::new();
-        let findings = self.evaluate(tree, limits, Some(&mut events), &mut work, walk)?;
+        let findings = self.evaluate(tree, limits, Capture::File(&mut events), &mut work, walk)?;
         Ok(CheckedFile {
             rules: self,
             tree,

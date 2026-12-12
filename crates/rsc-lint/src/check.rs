@@ -1,11 +1,13 @@
 //! Dispatch enabled attribute rules and apply scoped expectations during one tree walk.
 
+pub(super) mod modules;
 mod policy;
 
 use std::ops::Range;
 
 use rsc_syntax::{Element, NodeKind, ParseDiagnostic, SyntaxNode, SyntaxTree};
 
+use self::modules::Action;
 use crate::{
     EXPECTATION_INDEX, Finding, Level, Origin, Pattern, Rule, Rules, Work,
     attribute::{Attribute, trivia},
@@ -141,22 +143,31 @@ impl Event {
     }
 }
 
+pub(super) enum Capture<'p> {
+    None,
+    File(&'p mut Vec<Event>),
+    Module(&'p mut Vec<Action>),
+}
+
 struct Scopes<'p, 'a> {
     registry: &'p Rules<'a>,
     remaining_findings: usize,
     findings: Vec<Finding<'a>>,
-    events: Option<&'p mut Vec<Event>>,
+    capture: Capture<'p>,
+    // Only scopes opened in this file can close at its byte offsets.
+    base: usize,
     active: Vec<Expectation>,
     for_rule: Vec<Option<usize>>,
 }
 
 impl<'p, 'a> Scopes<'p, 'a> {
-    fn new(registry: &'p Rules<'a>, limit: usize, events: Option<&'p mut Vec<Event>>) -> Self {
+    fn new(registry: &'p Rules<'a>, limit: usize, capture: Capture<'p>) -> Self {
         Self {
             registry,
             remaining_findings: limit,
             findings: Vec::new(),
-            events,
+            capture,
+            base: 0,
             active: Vec::new(),
             for_rule: Vec::new(),
         }
@@ -174,6 +185,16 @@ impl<'p, 'a> Scopes<'p, 'a> {
             && self.registry.rules[index].level == Level::Forbid
         {
             return Err(CheckError::ForbiddenExpectation(event.range));
+        }
+        if let Capture::Module(actions) = &mut self.capture
+            && let Effect::Match(rule) = event.effect
+        {
+            actions.push(Action::Match {
+                rule,
+                at: event.at,
+                range: event.range,
+            });
+            return Ok(());
         }
         if let Effect::Match(index) = event.effect
             && let Some(&Some(active)) = self.for_rule.get(index)
@@ -202,7 +223,7 @@ impl<'p, 'a> Scopes<'p, 'a> {
                 expected_rule: target.map(|i| self.registry.rules[i].name),
             });
         }
-        if let Some(events) = &mut self.events {
+        if let Capture::File(events) = &mut self.capture {
             assert!(events.last().is_none_or(|last| last.at <= event.at));
             events.push(event);
         }
@@ -210,7 +231,9 @@ impl<'p, 'a> Scopes<'p, 'a> {
     }
 
     fn close(&mut self, until: usize) -> Result<(), CheckError<'a>> {
-        while let Some(expectation) = self.active.pop_if(|e| e.scope.end <= until) {
+        while self.active.len() > self.base
+            && let Some(expectation) = self.active.pop_if(|e| e.scope.end <= until)
+        {
             self.for_rule[expectation.rule] = expectation.previous;
             if !expectation.fulfilled && self.registry.rules[EXPECTATION_INDEX].level != Level::Allow {
                 self.apply(Event {
@@ -228,7 +251,7 @@ impl<'p, 'a> Scopes<'p, 'a> {
             self.for_rule.resize(self.registry.rules.len(), None);
         }
         let previous = self.for_rule[rule];
-        if previous.is_some_and(|index| self.active[index].scope == scope) {
+        if previous.is_some_and(|index| index >= self.base && self.active[index].scope == scope) {
             return Err(CheckError::DuplicateExpectation(marker));
         }
         self.for_rule[rule] = Some(self.active.len());
@@ -287,6 +310,14 @@ impl<'p, 'a> Scopes<'p, 'a> {
         if !supported {
             return Err(CheckError::ExpectationScope(marker));
         }
+        if let Capture::Module(actions) = &mut self.capture {
+            actions.push(Action::Expect {
+                rule: index,
+                scope: owner.range(),
+                marker,
+            });
+            return Ok(());
+        }
         self.add(index, owner.range(), marker)
     }
 }
@@ -338,7 +369,7 @@ impl<'a> Rules<'a> {
     /// # Errors
     /// Returns a typed error for invalid syntax, an invalid expectation, or exhausted limits.
     pub fn check(&self, tree: &SyntaxTree<'_>, limits: Limits) -> Result<Vec<Finding<'a>>, CheckError<'a>> {
-        self.evaluate(tree, limits, None, &mut Work::default(), |evaluation| {
+        self.evaluate(tree, limits, Capture::None, &mut Work::default(), |evaluation| {
             evaluation.walk(tree.root())
         })
     }
@@ -347,7 +378,7 @@ impl<'a> Rules<'a> {
         &self,
         tree: &'t SyntaxTree<'_>,
         limits: Limits,
-        events: Option<&mut Vec<Event>>,
+        capture: Capture<'_>,
         work: &mut Work,
         walk: impl FnOnce(&mut Evaluation<'_, 'a, 't>) -> Result<(), CheckError<'a>>,
     ) -> Result<Vec<Finding<'a>>, CheckError<'a>> {
@@ -364,7 +395,7 @@ impl<'a> Rules<'a> {
         let mut evaluation = Evaluation {
             source: tree.source(),
             remaining,
-            scopes: Scopes::new(self, limits.findings, events),
+            scopes: Scopes::new(self, limits.findings, capture),
             candidates: Vec::new(),
             work,
         };
@@ -406,6 +437,12 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
             let (attr, matching) = self.candidates[i];
             self.dispatch(owner, attr, matching, &[])?;
         }
+        // A declaration's own attributes precede the child file in evaluation order.
+        if let Capture::Module(actions) = &mut self.scopes.capture
+            && external_module(owner, self.source, &mut self.remaining)?
+        {
+            actions.push(Action::Child(owner.range()));
+        }
         Ok(())
     }
 
@@ -443,7 +480,7 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
                 self.candidates.push((attr, matching));
             }
         }
-        if (self.scopes.events.is_some() || !self.scopes.active.is_empty())
+        if (matches!(self.scopes.capture, Capture::File(_)) || !self.scopes.active.is_empty())
             && external_module(owner, source, &mut self.remaining)?
         {
             self.scopes.apply(Event {

@@ -1,6 +1,9 @@
 //! Check selected rules and original ranges. Compare edits, policy changes, and undo with clean checks.
 
-use rsc_lint::{CheckError, CheckedFile, Level, Limits, Origin, RuleFile, Rules};
+use rsc_lint::{
+    CheckError, CheckedFile, Finding, Level, Limits, LinkProblem, ModuleError, Origin, RuleFile, Rules,
+    UNFULFILLED_EXPECTATION,
+};
 use rsc_syntax::{Edition, SyntaxTree, parse};
 
 const POLICY: RuleFile<'static> = RuleFile {
@@ -28,6 +31,7 @@ pub(super) fn input(bytes: &[u8]) {
                 assert_eq!(restored.findings(), previous.findings());
 
                 change_policy(&next, &before, &after, limits);
+                check_child(&rules, &after, next.findings());
             }
         }
     }
@@ -91,4 +95,42 @@ fn change_policy(next: &CheckedFile<'_, '_, '_>, before: &SyntaxTree<'_>, after:
         undo.findings(),
         off.check(before, limits).expect("reduced original check")
     );
+}
+
+// A parent can consume only visible matches of its own rule. Nested directives keep their matches.
+fn check_child(rules: &Rules<'_>, tree: &SyntaxTree<'_>, clean: &[Finding<'_>]) {
+    const RULE: &str = "workspace::handwritten_allow";
+    let marker = br#"#[cfg_attr(any(), expect(workspace::handwritten_allow, reason = "case"))] mod child;"#;
+    let root = parse(marker, tree.edition());
+    let parent = rules.prepare_module(&root, 256).expect("fixed parent");
+    let child = rules
+        .prepare_module(tree, usize::MAX)
+        .expect("previously checked input");
+    let limits = Limits {
+        work: usize::MAX,
+        findings: clean.len() + 1,
+    };
+    let result = parent.check(0, limits, |id, _| (id == 0).then_some((1, &child)));
+    if let Err(ModuleError::Link {
+        parent: 1,
+        problem: LinkProblem::Missing,
+        range,
+    }) = &result
+    {
+        // The input itself declares another file. The pair supplies no bytes for it.
+        assert!(range.start < range.end && range.end <= tree.source().len());
+        return;
+    }
+    let rows = result.expect("complete parent and child");
+    assert!(rows[&1].iter().eq(clean.iter().filter(|f| f.rule != RULE)));
+    if clean.iter().any(|f| f.rule == RULE) {
+        assert_eq!(rows[&0], []);
+    } else {
+        let stale = &rows[&0];
+        assert_eq!(stale.len(), 1);
+        assert_eq!(
+            (stale[0].rule, stale[0].expected_rule, stale[0].range.clone()),
+            (UNFULFILLED_EXPECTATION, Some(RULE), 0..73)
+        );
+    }
 }

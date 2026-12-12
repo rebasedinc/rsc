@@ -82,6 +82,32 @@ The default output budget is 16,384 findings. A caller can set both budgets usin
 Exhaustion returns a typed error. For a named rule, the error includes the rule, origin, and source range.
 The caller must discard an incomplete evaluation. An unchanged source tree can serve a new policy without another parse.
 
+## Check expectations across module files
+
+An expectation on `mod child;` can cover a finding in the child file. The nearest expectation for that rule owns the match.
+A single-file check reports `CheckError::ExternalModule` when an active expectation needs another file.
+
+1. Compile one registry for the selected modules. Use the same edition in each file.
+2. Call `rules.prepare_module(&tree, limits.work)` for each file. Keep the result with the exact source revision and registry.
+3. Assign each module instance a unique number. Two declarations can share a prepared source under different numbers.
+4. Call `root.check(root_id, limits, resolve)` on the prepared root.
+5. In `resolve`, use the parent number and the declaration's byte range to return the child number and prepared source.
+6. Return `None` for a missing source. Discard the whole result on error.
+
+The declaration range includes its attributes and visibility. Subrosa owns module resolution, including paths.
+The evaluator visits authored declarations before expansion. It reads no files and runs no macros.
+It rejects a missing child, a repeated module number, a different registry, or a different edition at the declaring file.
+A successful check gives one entry per visited module. Each finding uses byte offsets in its own source.
+An unfulfilled expectation points to its directive, even when the last relevant match disappeared from another file.
+
+Preparation records matches, enabled directives, and external declarations. It produces no verdict about the module tree.
+The work budget for preparation applies to one file. The traversal spends one work unit per recorded entry across all files.
+The output limit applies across the whole traversal. A declaration's attributes precede its child. The next sibling follows that child.
+When every rule is off, the evaluator returns an empty root result without requesting a child.
+
+After a source edit, prepare the changed file again. Reuse the other prepared files with the current links.
+Combining them checks scopes again without running predicates. A different registry requires new preparation.
+
 ## Reuse findings after an edit
 
 1. Call `Rules::check_file` with the current tree and limits. Keep the returned `CheckedFile` with that revision and policy.
