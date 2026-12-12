@@ -776,10 +776,7 @@ impl Parser<'_> {
         self.path(false);
         if self.at(b"<") {
             let argument = self.significant(self.pos + 1);
-            if matches!(
-                self.tree.leaves.get(argument as usize).map(|t| t.kind),
-                Some(Kind::Lifetime | Kind::RawLifetime)
-            ) {
+            if matches!(self.kind_at(argument), Some(Kind::Lifetime | Kind::RawLifetime)) {
                 let after = self.significant(argument + 1);
                 let rest = &self.tree.source[self.tree.offset(after)..];
                 if rest.starts_with(b",")
@@ -886,7 +883,7 @@ impl Parser<'_> {
         } else if matches!(self.word(), b"-" | b"!" | b"*" | b"&") {
             self.prefix_operator(structs);
             N::Prefix
-        } else if matches!(self.current(), Some(Kind::Literal(_))) || matches!(self.word(), b"true" | b"false") {
+        } else if self.literal() {
             self.bump();
             N::Literal
         } else if self.eat(b"(") {

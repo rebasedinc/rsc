@@ -82,7 +82,7 @@ impl Parser<'_> {
         let second = self.significant(first.saturating_add(1));
         matches!(self.word_at(first), b"#" | b">" | b"const")
             || matches!(
-                self.tree.leaves.get(first as usize).map(|l| l.kind),
+                self.kind_at(first),
                 Some(Kind::Ident | Kind::RawIdent | Kind::Lifetime | Kind::RawLifetime)
             ) && matches!(self.word_at(second), b">" | b"," | b":" | b"=" | b"?")
                 && !self.tree.source[self.tree.offset(second)..].starts_with(b"::")
@@ -322,13 +322,7 @@ impl Parser<'_> {
                 if self.edition >= crate::Edition::E2018 {
                     self.unstable("async_trait_bounds");
                     self.bump();
-                } else if matches!(
-                    self.tree
-                        .leaves
-                        .get(self.significant(self.pos + 1) as usize)
-                        .map(|t| t.kind),
-                    Some(Kind::Ident | Kind::RawIdent)
-                ) {
+                } else if self.name_at(self.significant(self.pos + 1)) {
                     self.recover("Rust 2018 or later for an async trait bound");
                 }
             }
@@ -401,7 +395,7 @@ impl Parser<'_> {
         let next = self.significant(self.pos + 1);
         self.edition >= crate::Edition::E2018
             || matches!(
-                self.tree.leaves.get(next as usize).map(|l| l.kind),
+                self.kind_at(next),
                 Some(Kind::Ident | Kind::RawIdent | Kind::Lifetime | Kind::RawLifetime)
             )
             || matches!(
@@ -415,12 +409,7 @@ impl Parser<'_> {
         let mut next = self.pos;
         let mut count = 0;
         let mut leaf_name = false;
-        while self
-            .tree
-            .leaves
-            .get(next as usize)
-            .is_some_and(|t| matches!(t.kind, Kind::Ident | Kind::RawIdent))
-        {
+        while self.name_at(next) {
             next = self.significant(next + 1);
             if self.word_at(next) != b"<" {
                 leaf_name = true;
@@ -439,10 +428,7 @@ impl Parser<'_> {
         for _ in 0..count {
             while self.word_at(next) == b"," {
                 next = self.significant(next + 1);
-                if !matches!(
-                    self.tree.leaves.get(next as usize).map(|t| t.kind),
-                    Some(Kind::Ident | Kind::RawIdent)
-                ) {
+                if !self.name_at(next) {
                     return false;
                 }
                 next = self.significant(next + 1);
@@ -923,7 +909,7 @@ impl Parser<'_> {
             self.block();
         } else {
             self.eat(b"-");
-            if matches!(self.current(), Some(Kind::Literal(_))) || matches!(self.word(), b"true" | b"false") {
+            if self.literal() {
                 let m = self.mark();
                 self.bump();
                 self.finish(m, N::Literal);

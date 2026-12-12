@@ -291,7 +291,10 @@ impl<'s> Parser<'s> {
         );
     }
     fn current(&self) -> Option<Kind> {
-        self.tree.leaves.get(self.pos as usize).map(|l| l.kind)
+        self.kind_at(self.pos)
+    }
+    fn kind_at(&self, index: u32) -> Option<Kind> {
+        self.tree.leaves.get(index as usize).map(|leaf| leaf.kind)
     }
     fn trivia(kind: Kind) -> bool {
         matches!(
@@ -469,8 +472,14 @@ impl<'s> Parser<'s> {
         None
     }
 
+    fn literal(&self) -> bool {
+        matches!(self.current(), Some(Kind::Literal(_))) || matches!(self.word(), b"true" | b"false")
+    }
     fn name(&self) -> bool {
-        matches!(self.current(), Some(Kind::Ident | Kind::RawIdent))
+        self.name_at(self.pos)
+    }
+    fn name_at(&self, index: u32) -> bool {
+        matches!(self.kind_at(index), Some(Kind::Ident | Kind::RawIdent))
     }
     fn path_start(&self) -> bool {
         self.name() || matches!(self.word(), b"self" | b"Self" | b"super" | b"crate" | b"$") || self.at(b"::")

@@ -124,13 +124,7 @@ impl Parser<'_> {
             ),
             b"safe" => matches!(self.following(), b"fn" | b"extern" | b"static"),
             b"auto" => self.following() == b"trait",
-            b"union" => matches!(
-                self.tree
-                    .leaves
-                    .get(self.significant(self.pos + 1) as usize)
-                    .map(|l| l.kind),
-                Some(Kind::Ident | Kind::RawIdent)
-            ),
+            b"union" => self.name_at(self.significant(self.pos + 1)),
             b"macro_rules" => self.following() == b"!" && !matches!(self.after_next(), b"{" | b"(" | b"["),
             _ => false,
         }
@@ -145,10 +139,7 @@ impl Parser<'_> {
                 let tail = &self.tree.source[self.tree.offset(next)..];
                 !tail.starts_with(b"<=") && !tail.starts_with(b"<<=") && !tail.starts_with(b"<-")
             }
-            _ => matches!(
-                self.tree.leaves.get(next as usize).map(|l| l.kind),
-                Some(Kind::Ident | Kind::RawIdent)
-            ),
+            _ => self.name_at(next),
         }
     }
 
@@ -466,10 +457,7 @@ impl Parser<'_> {
         let foreign = target == b"extern";
         if foreign {
             let mut next = self.significant(self.pos + 1);
-            if matches!(
-                self.tree.leaves.get(next as usize).map(|l| l.kind),
-                Some(Kind::Literal(_))
-            ) {
+            if matches!(self.kind_at(next), Some(Kind::Literal(_))) {
                 next = self.significant(next + 1);
             }
             target = self.word_at(next);
