@@ -2484,3 +2484,76 @@ let five=read(thing);
         check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
     }
 }
+
+/// A short block can fit below a binding. Missing keywords and delimiters forced a second break inside the block.
+#[test]
+fn a_binding_counts_the_whole_block_and_call() {
+    let v60 = "x".repeat(60);
+    let v69 = "x".repeat(69);
+    let v71 = "x".repeat(71);
+    let v72 = "x".repeat(72);
+    let v74 = "x".repeat(74);
+    let source = format!(
+        r#"fn f(){{
+let value=async move {{ read({v69}) }};
+let value=call(|| -> () {{read!({v60})}});
+let value=run({{read({v72})}});
+let value=unsafe {{read({v69})}};
+let value=run(|x| {{read({v74})}});
+let value=async move {{read({v71})}};
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    let value =
+        async move {{ read({v69}) }};
+    let value =
+        call(|| -> () {{ read!({v60}) }});
+    let value =
+        run({{ read({v72}) }});
+    let value =
+        unsafe {{ read({v69}) }};
+    let value =
+        run(|x| read({v74}));
+    let value = async move {{
+        read({v71})
+    }};
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// A method can fit below its receiver. The formatter split the block before checking that line.
+#[test]
+fn a_short_block_can_move_with_its_method() {
+    let v65 = "x".repeat(65);
+    let v66 = "x".repeat(66);
+    let v69 = "x".repeat(69);
+    let source = format!(
+        r#"fn f(){{
+let value=obj.get(unsafe {{read({v65})}});
+let value=obj.get(unsafe {{read({v66})}});
+let value=obj.get(unsafe {{read({v69})}});
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    let value =
+        obj.get(unsafe {{ read({v65}) }});
+    let value = obj
+        .get(unsafe {{ read({v66}) }});
+    let value = obj.get(unsafe {{
+        read({v69})
+    }});
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}

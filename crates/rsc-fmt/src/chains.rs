@@ -753,10 +753,15 @@ impl<'s> Shape<'s> {
         let Some((method, tries)) = before_tries(call) else {
             return false;
         };
+        let argument = sole_argument(method);
+        if let Some(arg) = argument
+            && let Some(width) = block_call_width(method, arg, tries)
+        {
+            return column + width + suffix > 100 && indent + width.saturating_sub(self.receiver) + suffix <= 100;
+        }
         let Some(width) = operand_width(call) else {
             return false;
         };
-        let argument = sole_argument(method);
         // A short method can share its line with a field or binary expression.
         // Otherwise the method and the receiver each reserve the try operators.
         let combined = tries != 0
@@ -1693,16 +1698,16 @@ fn closure_reserve(arg: SyntaxNode<'_>) -> usize {
 }
 
 /// Include the return type and the space before the closure body.
-fn closure_prefix_width(arg: SyntaxNode<'_>, block: SyntaxNode<'_>) -> Option<usize> {
+fn closure_prefix_width(arg: SyntaxNode<'_>, block: SyntaxNode<'_>) -> Option<(usize, bool)> {
     if let Some(result) = arg.children().find_map(|c| match c {
         Element::Node(n) if n.kind() == NodeKind::Type => Some(n),
         _ => None,
     }) {
-        closure_head(arg).and_then(|h| {
-            crate::type_width::flat(result, result.range().start).map(|w| usize::from(h.width) + 4 + usize::from(w))
-        })
+        let head = closure_head(arg)?;
+        let width = crate::type_width::flat(result, result.range().start)?;
+        Some((usize::from(head.width) + 4 + usize::from(width), true))
     } else {
-        flat_width(arg, arg.range().start, block.range().start, None).map(|(head, _)| head)
+        flat_width(arg, arg.range().start, block.range().start, None).map(|(head, _)| (head, false))
     }
 }
 
@@ -1727,7 +1732,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
             && (block.kind() == NodeKind::Block
                 || extend && block.kind() == NodeKind::Postfix && block.text().ends_with(b")"))
         {
-            let head = closure_prefix_width(arg, block)?;
+            let (head, _) = closure_prefix_width(arg, block)?;
             if extend {
                 let tail = if block.kind() == NodeKind::Block {
                     block_tail(block)
@@ -2250,17 +2255,78 @@ pub(super) fn free_call_head(value: SyntaxNode<'_>, room: usize) -> Option<usize
     Some(operand_width(path)? + 1 + tries)
 }
 
+/// Count the braces that remain after a short block or closure moves below a binding.
+fn block_value_width(value: SyntaxNode<'_>) -> Option<usize> {
+    let (prefix, block) = match value.kind() {
+        NodeKind::Block => (0, value),
+        NodeKind::Expression if is_closure(value) => {
+            let body = closure_tail(value)?;
+            let (head, typed) = closure_prefix_width(value, body)?;
+            if !typed {
+                let tail = if body.kind() == NodeKind::Block {
+                    block_tail(body)?
+                } else {
+                    body
+                };
+                // A closure can lose its braces only when its call stays on one line.
+                let flat = match tail.kind() {
+                    NodeKind::Postfix => {
+                        sole_argument(tail).is_some_and(|n| matches!(n.kind(), NodeKind::Path | NodeKind::Literal))
+                            && matches!(tail.children().next(), Some(Element::Node(callee)) if free_callee(callee))
+                    }
+                    NodeKind::Expression => {
+                        crate::macro_args::Shape::call(tail).is_some_and(|(_, s)| !s.wraps_arguments)
+                    }
+                    _ => false,
+                };
+                if !flat {
+                    return None;
+                }
+                return Some(head + operand_width(tail)?);
+            }
+            (head, body)
+        }
+        NodeKind::Expression => {
+            let Element::Token(Kind::Keyword, first) = value.children().next()? else {
+                return None;
+            };
+            if !matches!(&value.text()[..first.len()], b"async" | b"unsafe" | b"const" | b"try") {
+                return None;
+            }
+            let block = closure_tail(value)?;
+            let (head, _) = flat_width(value, value.range().start, block.range().start, None)?;
+            (head + 1, block)
+        }
+        _ => return None,
+    };
+    if block.kind() != NodeKind::Block {
+        return None;
+    }
+    Some(prefix + b"{  }".len() + usize::from(inline_block_width(block)?))
+}
+
+/// A longer receiver can split independently of the final method.
+fn block_call_width(call: SyntaxNode<'_>, arg: SyntaxNode<'_>, tries: usize) -> Option<usize> {
+    let Element::Node(callee) = call.children().next()? else {
+        return None;
+    };
+    if !free_callee(callee) && short_receiver(call).is_none() {
+        return None;
+    }
+    let width = block_value_width(arg)?;
+    let (open, _) = flat_width(call, call.range().start, arg.range().start, None)?;
+    Some(open + width + 1 + tries)
+}
+
 /// Move an assignment value when its first line fits below the binding.
 pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize, suffix: usize) -> bool {
     let room = 100usize.saturating_sub(column + suffix);
     if value.range().len() <= room / 3 {
         return false;
     }
-    if value.kind() == NodeKind::Block
-        && let Some(width) = inline_block_width(value)
-    {
-        let total = usize::from(width) + b"{  }".len();
-        return total > room && indent + total + suffix <= 100;
+    let fits_below = |width: usize| width > room && indent + width + suffix <= 100;
+    if block_value_width(value).is_some_and(fits_below) {
+        return true;
     }
     if matches!(value.kind(), NodeKind::Aggregate | NodeKind::Prefix)
         && value.range().len() + 5 > room
@@ -2294,10 +2360,13 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
         return (shape.count <= 1 || shape.width <= 62) && width > room && indent + width + suffix <= 100;
     }
     if value.kind() == NodeKind::Postfix
-        && value.text().contains(&b'{')
+        && (value.text().contains(&b'{') || value.text().contains(&b'|'))
         && let Some((call, tries)) = before_tries(value)
         && let Some(arg) = sole_argument(call)
     {
+        if block_call_width(call, arg, tries).is_some_and(fits_below) {
+            return true;
+        }
         if is_closure(arg)
             && let Some(header) = closure_head(arg).filter(|h| h.match_width != 0)
             && let Some((open, _)) = flat_width(call, call.range().start, arg.range().start, None)
