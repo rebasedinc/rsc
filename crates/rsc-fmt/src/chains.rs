@@ -1851,9 +1851,9 @@ pub(super) fn guard_width(condition: SyntaxNode<'_>) -> Option<usize> {
     measure_flat(condition, span.start, span.end, None, true).map(|(width, _)| width)
 }
 
-/// Count single-column Latin letters and punctuation, and double-column ideographs and emoticons.
+/// Count single-column letters and symbols, and double-column ideographs and emoticons.
 /// Leave combining sequences and other unsupported characters to the enclosing layout.
-fn token_width(text: &[u8]) -> Option<usize> {
+pub(super) fn token_width(text: &[u8]) -> Option<usize> {
     if text.contains(&b'\n') {
         return None;
     }
@@ -1862,7 +1862,13 @@ fn token_width(text: &[u8]) -> Option<usize> {
     }
     core::str::from_utf8(text).ok()?.chars().try_fold(0, |width, ch| {
         let cells = match ch {
-            ' '..='~' | '\u{a0}'..='\u{2ff}' | '\u{2010}'..='\u{2027}' | '\u{2600}'..='\u{2613}' => 1,
+            ' '..='~'
+            | '\u{a0}'..='\u{2ff}'
+            | '\u{370}'..='\u{482}'
+            | '\u{2010}'..='\u{2027}'
+            | '\u{2190}'..='\u{21ff}'
+            | '\u{232b}'..='\u{23df}'
+            | '\u{2600}'..='\u{2613}' => 1,
             '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}' | '\u{1f600}'..='\u{1f64f}' => {
                 2
             }

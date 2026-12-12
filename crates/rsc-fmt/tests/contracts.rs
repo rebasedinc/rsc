@@ -2557,3 +2557,107 @@ let value=obj.get(unsafe {{read({v69})}});
         check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
     }
 }
+
+/// Adjacent arm comments share a column. The formatter ignored pattern widths and lost the alignment.
+#[test]
+fn match_comments_align_with_their_own_group() {
+    let source = br##"fn code(){
+match op{
+Start=>1,// start
+Op::Long|Op::Last=>2,// more
+End=>3,// end
+
+Other=>4,// other
+Some(x) if ok=>f(x),// call
+_=>0,
+}
+}
+"##;
+    let expected = br##"fn code() {
+    match op {
+        Start => 1,               // start
+        Op::Long | Op::Last => 2, // more
+        End => 3,                 // end
+
+        Other => 4,            // other
+        Some(x) if ok => f(x), // call
+        _ => 0,
+    }
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// Comments align by display width. Byte counts moved comments after Greek letters and wide characters.
+#[test]
+fn trailing_comments_measure_text_in_columns() {
+    let source = r##"fn f(){
+let arr=[
+"αβ", // greek
+"ab", // latin
+"界", // wide
+"abz", // three
+];
+let v = Foo{
+a:'·', // middle
+b:'→', // arrow
+long:'c', // latin
+};
+}
+"##
+    .as_bytes();
+    let expected = r##"fn f() {
+    let arr = [
+        "αβ",  // greek
+        "ab",  // latin
+        "界",  // wide
+        "abz", // three
+    ];
+    let v = Foo {
+        a: '·',    // middle
+        b: '→',    // arrow
+        long: 'c', // latin
+    };
+}
+"##
+    .as_bytes();
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A final comment can span several lines. The second line lost the space for the arm separator.
+#[test]
+fn a_final_arm_comment_continues_after_the_separator() {
+    let source = br##"fn f(){
+match x{
+First=>2, // first
+A=>1, // second
+// more
+}
+match x{
+0=>12, // zero
+13..=23=>x-12,// hours
+_=>x, // fallback
+}
+}
+"##;
+    let expected = br##"fn f() {
+    match x {
+        First => 2, // first
+        A => 1,     // second
+                     // more
+    }
+    match x {
+        0 => 12,           // zero
+        13..=23 => x - 12, // hours
+        _ => x,            // fallback
+    }
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

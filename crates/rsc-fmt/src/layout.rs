@@ -1782,16 +1782,32 @@ impl<'s> Lines<'s> {
         }
     }
 
-    /// Inspect each run once. Stop at a blank line, a separate comment or a field without a comment.
+    /// List offsets count bytes. Only the padding before a comment needs display columns.
+    fn printed_width(&self, offset: usize) -> usize {
+        let text = &self.bytes[self.start..];
+        text.get(offset..)
+            .and_then(chains::token_width)
+            .unwrap_or_else(|| text.len().saturating_sub(offset))
+    }
+
+    /// Inspect each run once. Stop at a blank line, a separate comment or an item without a comment.
     fn align_comments(&mut self, children: Children<'_>, first: &Part<'_>, source: &[u8]) {
         let mut rest = children.filter(|e| !matches!(e, Element::Token(Kind::Whitespace | Kind::Punct(b','), _)));
         let mut end = first.range.end;
-        let mut column = self.column() + 1;
+        let current = self.printed_width(0);
+        let mut column = current + 1;
         // The first element, comma and comment limit how far the group can move right.
-        let reserved = self.column().saturating_sub(self.depth * 4) + first.text.len();
+        let reserved =
+            current.saturating_sub(self.depth * 4) + chains::token_width(first.text).unwrap_or(first.text.len());
         let mut fixed = false;
         while let Some(element) = rest.next() {
             let (start, prefix, value) = match element {
+                Element::Node(pattern) if pattern.kind() == NodeKind::Pattern => {
+                    let Some((prefix, value)) = arm_value(pattern, &mut rest) else {
+                        break;
+                    };
+                    (pattern.range().start, prefix, value)
+                }
                 Element::Node(n) => (n.range().start, 0, n),
                 Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, name) => {
                     let (Some(Element::Token(Kind::Punct(b':'), _)), Some(Element::Node(n))) =
@@ -1803,10 +1819,18 @@ impl<'s> Lines<'s> {
                 }
                 _ => break,
             };
-            let Some(Element::Token(Kind::LineComment(Doc::None), range)) = rest.next() else {
+            let Some(Element::Token(Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None), range)) = rest.next()
+            else {
                 break;
             };
-            if blank_line(&source[end..start]) || source[value.range().end..range.start].contains(&b'\n') {
+            if blank_line(&source[end..start])
+                || source[value.range().end..range.start].contains(&b'\n')
+                || source[range.clone()].contains(&b'\n')
+            {
+                break;
+            }
+            let empty = value.kind() == NodeKind::Block && value.text()[1..].trim_ascii_start() == b"}";
+            if value.kind() == NodeKind::Block && !empty && chains::block_tail(value).is_none() {
                 break;
             }
             end = range.end;
@@ -1815,6 +1839,10 @@ impl<'s> Lines<'s> {
             }
             let Some(width) = (if value.kind() == NodeKind::Field {
                 type_width::field(value).map(usize::from)
+            } else if empty {
+                Some(2)
+            } else if value.kind() == NodeKind::Block {
+                chains::block_tail(value).and_then(chains::operand_width)
             } else {
                 chains::operand_width(value)
             }) else {
@@ -1823,10 +1851,12 @@ impl<'s> Lines<'s> {
             };
             fixed = reserved + prefix + width > 100;
             if !fixed {
-                column = column.max(self.depth * 4 + prefix + width + 2);
+                column = column.max(self.depth * 4 + prefix + width + 2 - usize::from(empty));
             }
         }
-        self.comments = (end, column);
+        if end > first.range.end {
+            self.comments = (end, column);
+        }
     }
 
     fn packed_separator(&mut self, width: usize) {
@@ -2378,6 +2408,31 @@ fn packed_width(children: &Children<'_>, source: &[u8]) -> Option<usize> {
         }
         _ => width,
     })
+}
+
+/// Include the pattern, optional guard and arrow in the width of a match arm.
+fn arm_value<'s>(
+    pattern: SyntaxNode<'s>,
+    rest: &mut impl Iterator<Item = Element<'s>>,
+) -> Option<(usize, SyntaxNode<'s>)> {
+    let mut width = type_width::flat(pattern, pattern.range().start)
+        .map(usize::from)
+        .or_else(|| chains::operand_width(pattern))?
+        + b" => ".len();
+    let mut arrow = rest.next()?;
+    if matches!(arrow, Element::Token(Kind::Keyword, _)) {
+        let Element::Node(guard) = rest.next()? else {
+            return None;
+        };
+        width += b" if ".len() + chains::guard_width(guard)?;
+        arrow = rest.next()?;
+    }
+    let (Element::Token(Kind::Punct(b'='), _), Element::Token(Kind::Punct(b'>'), _), Element::Node(value)) =
+        (arrow, rest.next()?, rest.next()?)
+    else {
+        return None;
+    };
+    Some((width, value))
 }
 
 /// Adjacent trailing comments align by element width, even when a row holds several elements.
@@ -3096,10 +3151,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         // The next read can enter another field. Take the iterator while the comment still owns it.
         if matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
             && part.range.start >= lines.comments.0
-            && lines.bytes.last() == Some(&b',')
+            && (lines.bytes.last() == Some(&b',')
+                || bodies.last() == Some(&Body::Match) && lines.bytes.ends_with(b"{}"))
             && previous.as_ref().is_some_and(|p| p.shares_line(&part, source))
             && let Some(frame) = parts.stack.last_mut()
-            && (matches!(frame.body, Body::Fields | Body::Enum)
+            && (matches!(frame.body, Body::Fields | Body::Enum | Body::Match)
                 || matches!(frame.node.kind(), NodeKind::Aggregate | NodeKind::Postfix)
                     && lists.last().is_some_and(|l| l.vertical() && !l.kind.packed()))
         {
@@ -4064,13 +4120,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             element_column,
                             alignment,
                         } => {
-                            let width = lines.column().saturating_sub(*element_column);
                             lines.write(b",");
                             if part.has_trailing_comment(next.as_ref(), source) {
                                 if *alignment == 0
                                     && call.kind.packed()
                                     && let Role::ElementComma(children) = &part.role
                                 {
+                                    let width = lines.printed_width(*element_column).saturating_sub(1);
                                     *alignment = comment_width(children, source, width);
                                 }
                             } else {
@@ -4885,11 +4941,13 @@ fn write_comment(
     }
     if inline && part.range.start < lines.comments.0 && matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
     {
-        if lines.column() + part.text.len() > 100 {
+        let column = lines.printed_width(0);
+        let width = chains::token_width(part.text).unwrap_or(part.text.len());
+        if column + width > 100 {
             // Rustfmt starts the next alignment at the column of an overlong comment.
-            lines.comments.1 = lines.column();
-        } else if lines.comments.1 + part.text.len() <= 100 {
-            lines.bytes.spaces(lines.comments.1.saturating_sub(lines.column()));
+            lines.comments.1 = column;
+        } else if lines.comments.1 + width <= 100 {
+            lines.bytes.spaces(lines.comments.1.saturating_sub(column));
         }
     }
     let first_end = part.range.start + part.text.len();
@@ -4937,6 +4995,8 @@ fn write_comment(
                     column.saturating_sub(offset + 1)
                 }
             }
+            // The earlier arms already reserved a comma for this comment group.
+            _ if body == Some(Body::Match) && first_end == lines.comments.0 => column + 1,
             _ => column,
         })
     } else if grouped && closing_list.is_some() {
@@ -4956,7 +5016,7 @@ fn write_comment(
     }) = list
     {
         if packed && inline && !grouped {
-            let width = column.saturating_sub(*element_column + 2);
+            let width = lines.printed_width(*element_column).saturating_sub(2);
             let padding = alignment.saturating_sub(width);
             if column + padding + part.text.len() <= 100 {
                 lines.bytes.spaces(padding);
