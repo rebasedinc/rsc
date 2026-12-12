@@ -196,6 +196,15 @@ impl Group {
     }
 }
 
+/// A named parameter can put its attribute on a separate line if the type cannot fit.
+pub(super) fn parameter(node: SyntaxNode<'_>) -> Option<(u8, u8)> {
+    let mut parts = node.children().filter_map(|c| match c {
+        Element::Node(n) if n.kind() != NodeKind::Attribute => flat(n, n.range().start),
+        _ => None,
+    });
+    Some((parts.next()?, parts.next()?))
+}
+
 /// Function pointer parameters share one parent. Each comma ends the attributes of one parameter.
 pub(super) fn single_attribute(node: SyntaxNode<'_>, at: usize) -> bool {
     let mut count = 0;

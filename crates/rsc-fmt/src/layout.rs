@@ -100,6 +100,7 @@ enum Role<'s> {
     CallClose,
     TupleClose,
     RecordValue(SyntaxNode<'s>),
+    FieldType(SyntaxNode<'s>),
     RecordComma,
     RecordClose,
     RecordRest,
@@ -135,6 +136,7 @@ enum Role<'s> {
     Attribute {
         node: Option<SyntaxNode<'s>>,
         inline: bool,
+        parameter: Option<(u8, u8)>,
         field: bool,
     },
     VisibilityEnd,
@@ -414,6 +416,12 @@ impl<'s> Parts<'s> {
         {
             return false;
         }
+        if statement.kind() == NodeKind::Item && self.stack.iter().any(|f| f.node.kind() == NodeKind::Field) {
+            // A field type can use a continuation. A function pointer fits its inputs without reserving a comma.
+            let nested = lists.last().is_some_and(|list| list.vertical());
+            let comma = !nested || !self.stack.iter().any(|f| f.body == Body::FunctionPointer);
+            return (lines.depth + usize::from(!nested)) * 4 + part.text.len() + usize::from(comma) > 100;
+        }
         // Prefixes and grouping parentheses cannot split from the operand. A tuple has its own comma.
         let mut wrapped = None;
         while frame.node.kind() == NodeKind::Prefix
@@ -575,6 +583,9 @@ impl<'s> Parts<'s> {
                         NodeKind::Item => {
                             let (item_body, role) = item_layout(node, self.source, &mut self.observed);
                             body = item_body;
+                            if matches!(body, Body::Fields | Body::Enum) {
+                                self.statement = Some(node);
+                            }
                             role
                         }
                         NodeKind::Attribute if parent == NodeKind::Aggregate && skip(node, self.source) == Skip::Item => {
@@ -604,6 +615,9 @@ impl<'s> Parts<'s> {
                             Some(Role::Attribute {
                                 node: (!verbatim).then_some(node),
                                 inline,
+                                parameter: if inline && parent == NodeKind::Parameter {
+                                    type_width::parameter(frame.node)
+                                } else { None },
                                 field: parent == NodeKind::Field,
                             })
                         }
@@ -976,6 +990,10 @@ impl<'s> Parts<'s> {
                             .following_node(&mut self.next_child)
                             .filter(|n| matches!(n.kind(), NodeKind::Path | NodeKind::Literal))
                             .map_or(Role::Punct(b':'), Role::RecordValue),
+                        Kind::Punct(b':') if parent == NodeKind::Field => frame
+                            .following_node(&mut self.next_child)
+                            .filter(|n| n.kind() == NodeKind::Type)
+                            .map_or(Role::Punct(b':'), Role::FieldType),
                         Kind::Punct(b':') if parent == NodeKind::Where => {
                             Role::WhereColon(type_width::where_bounds(frame.children.clone(), self.source))
                         }
@@ -1353,10 +1371,12 @@ impl<'s> Parts<'s> {
                     // Style 2021 keeps a lone jump as the value of an arm, even after a leading comment.
                     if terminator
                         && !(self.style == crate::StyleEdition::E2021
-                            && self
-                                .stack
-                                .last_mut()
-                                .is_some_and(|parent| matches!(parent.body, Body::ArmTail(_))))
+                            && self.stack.last_mut().is_some_and(|parent| {
+                                matches!(parent.body, Body::ArmTail(_))
+                                    || parent.body == Body::MatchArm
+                                        && chains::block_tail(parent.node)
+                                            .is_some_and(|tail| is_jump(tail, self.source))
+                            }))
                     {
                         return Ok(Some(Part {
                             text: b";",
@@ -1441,6 +1461,9 @@ fn parameters(node: SyntaxNode<'_>) -> ListKind {
                 }
                 NodeKind::Parameter => {
                     variadic = n.text().ends_with(b"...");
+                    if n.text().contains(&b'/') && n.tokens().any(|(k, _)| matches!(k, Kind::LineComment(_))) {
+                        flat = Some(101);
+                    }
                     flat = flat.and_then(|sum| {
                         if sum > 100 {
                             return Some(sum);
@@ -1676,6 +1699,19 @@ fn item_layout<'s>(
             }
             _ => import = false,
         }
+    }
+    // Rustfmt retains a declaration with default field values. A discriminant has no field type.
+    if matches!(head, Some(b"struct" | b"enum" | b"union"))
+        && node.text().contains(&b'=')
+        && node.descendants().any(|field| {
+            field.kind() == NodeKind::Field
+                && field
+                    .children()
+                    .skip_while(|c| !matches!(c, Element::Node(n) if n.kind() == NodeKind::Type))
+                    .any(|c| matches!(c, Element::Token(Kind::Punct(b'='), _)))
+        })
+    {
+        return (Body::Block, Some(Role::ProtectedItem));
     }
     let body = match head {
         Some(b"impl") => Body::Impl,
@@ -5453,7 +5489,10 @@ fn write_comment(
             && !lines.at_start()
             && !next.is_some_and(|p| matches!(p.role, Role::WhereStart(_)));
     let alias_indent = next
-        .is_some_and(|p| matches!(p.role, Role::TypeEquals { after_where: true, .. }))
+        .is_some_and(|p| {
+            matches!(p.role, Role::TypeEquals { .. })
+                && !previous.is_some_and(|prev| matches!(prev.role, Role::WhereEnd))
+        })
         .then_some((lines.depth + 1) * 4);
     if !inline {
         lines.line();
@@ -5565,6 +5604,14 @@ fn write_comment(
                 .spaces(column + usize::from(closes_list && line.trim_ascii_start().starts_with(b"*")));
         }
         lines.write(line.trim_ascii());
+    }
+    if let Some(indent) = alias_indent
+        && (!inline || grouped || matches!(part.role, Role::Comment(Kind::LineComment(_))))
+        && next.is_some_and(|p| matches!(p.role, Role::TypeEquals { after_where: false, .. }))
+    {
+        lines.line();
+        lines.bytes.spaces(indent);
+        return Ok(());
     }
     if closing_body
         && matches!(body, Some(Body::InlineTail { .. }))
@@ -5688,14 +5735,24 @@ fn write_part(
             lines.write(part.text);
             lines.bytes.spaces(2);
         }
-        Role::Attribute { node, inline, .. } => {
+        Role::Attribute {
+            node,
+            inline,
+            parameter,
+            ..
+        } => {
             let start = lines.start;
             if let Some(node) = node {
                 lines.attribute(node)?;
             } else {
                 lines.write(part.text);
             }
-            if inline && start == lines.start && !next.is_some_and(|p| matches!(p.role, Role::Comment(_))) {
+            let split = parameter.is_some_and(|(name, ty)| {
+                // Reserve the space after the attribute and the final comma.
+                let end = lines.column() + 2 + usize::from(name);
+                end > 100 || end + 2 <= 100 && end + 2 + usize::from(ty) > 100
+            });
+            if inline && !split && start == lines.start && !next.is_some_and(|p| matches!(p.role, Role::Comment(_))) {
                 lines.space();
             } else {
                 lines.end_line(part.has_trailing_comment(next, source));
@@ -5839,6 +5896,23 @@ fn write_part(
         Role::Punct(b':') => {
             lines.write(b":");
             lines.space();
+        }
+        Role::FieldType(ty) => {
+            lines.write(b":");
+            let column = lines.column() + 1;
+            let indent = (lines.depth + 1) * 4;
+            // Move a complete type below the name before opening its generic arguments.
+            if column + 3 * ty.range().len() >= 100
+                && let Some(width) = type_width::flat(ty, ty.range().start).map(usize::from)
+                && column + width >= 100
+                && indent + width < 100
+                && (width <= 60 || !type_width::breaks_tuple(ty))
+            {
+                lines.line();
+                lines.bytes.spaces(indent);
+            } else {
+                lines.space();
+            }
         }
         Role::TypeEquals { width, after_where } => {
             if after_where {

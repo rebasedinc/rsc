@@ -4245,3 +4245,39 @@ fn multiline_macro_strings() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A field type can fit below its name. An indivisible name that exceeds this line must preserve only its declaration.
+#[test]
+fn field_types_keep_their_own_budget() {
+    let source = include_bytes!("fixtures/chain-width/field-types.rs");
+    let expected = include_bytes!("fixtures/chain-width/field-types-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A multiline jump can stay the value of a match arm. A semicolon changes the style 2021 output.
+#[test]
+fn multiline_arm_jump_uses_the_style_edition() {
+    let source = b"fn f(){match x{123=>{return Err(E{some: long, foo: bar, name:long_name, more: three})}, _=>{}}}";
+    for style in STYLES {
+        let end = if style == StyleEdition::E2021 { "" } else { ";" };
+        let expected = format!(
+            "fn f() {{
+    match x {{
+        123 => {{
+            return Err(E {{
+                some: long,
+                foo: bar,
+                name: long_name,
+                more: three,
+            }}){end}
+        }}
+        _ => {{}}
+    }}
+}}
+"
+        );
+        check(source, expected.as_bytes(), Edition::E2021, style);
+    }
+}
