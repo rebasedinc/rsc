@@ -3700,3 +3700,144 @@ let other = [ ( {v88}, ) ] ;
         check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
     }
 }
+
+/// The final method can move with a predicate. Splitting at the Boolean operator first lost the block around both conditions.
+#[test]
+fn a_boolean_callback_keeps_both_conditions_on_the_method_line() {
+    let source = br##"fn select(){
+if let Some(row) = table.find(|n| n.is::<TableSectionElement>() && n.local_name() == &tag!("tbody")) { take(row); }
+if let Some(row) = table.nodes().iter().find(|n| n.is::<TableSectionElement>() && n.local_name() == &tag!("tbody")) { take(row); }
+if let Some(row) = table.find(|n| n.is::<TableSectionElement>() || n.local_name() == &tag!("tbody")) { take(row); }
+}
+"##;
+    let expected = br##"fn select() {
+    if let Some(row) =
+        table.find(|n| n.is::<TableSectionElement>() && n.local_name() == &tag!("tbody"))
+    {
+        take(row);
+    }
+    if let Some(row) = table
+        .nodes()
+        .iter()
+        .find(|n| n.is::<TableSectionElement>() && n.local_name() == &tag!("tbody"))
+    {
+        take(row);
+    }
+    if let Some(row) =
+        table.find(|n| n.is::<TableSectionElement>() || n.local_name() == &tag!("tbody"))
+    {
+        take(row);
+    }
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A long predicate needs a block. Breaking at the operator first split the header before its opening brace.
+#[test]
+fn a_long_boolean_callback_keeps_its_block() {
+    let source = br##"fn select(){
+if let Some(row) = table.find(|n| n.is::<InteractiveTableSectionHeaderElement>() && n.local_name() == &tag!("tbody")) { take(row); }
+if let Some(row) = table.nodes().iter().find(|n| n.is::<InteractiveTableSectionHeaderElement>() && n.local_name() == &tag!("tbody")) { take(row); }
+if let Some(row) = table.find(|n| n.is::<InteractiveTableSectionHeaderElement>() || n.local_name() == &tag!("tbody")) { take(row); }
+}
+"##;
+    let expected = br##"fn select() {
+    if let Some(row) = table.find(|n| {
+        n.is::<InteractiveTableSectionHeaderElement>() && n.local_name() == &tag!("tbody")
+    }) {
+        take(row);
+    }
+    if let Some(row) = table.nodes().iter().find(|n| {
+        n.is::<InteractiveTableSectionHeaderElement>() && n.local_name() == &tag!("tbody")
+    }) {
+        take(row);
+    }
+    if let Some(row) = table.find(|n| {
+        n.is::<InteractiveTableSectionHeaderElement>() || n.local_name() == &tag!("tbody")
+    }) {
+        take(row);
+    }
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A closure block moves the call terminator. Counting it twice split a macro until the next pass.
+#[test]
+fn a_predicate_reserves_only_punctuation_on_its_own_line() {
+    let v52 = "x".repeat(52);
+    let v62 = "x".repeat(62);
+    let v64 = "x".repeat(64);
+    let source = format!(
+        r#"fn f(){{
+if let Some(item) = node.find(|n| n.verify::<{v52}>() && n.name() == &tag!("a")) {{ take(item); }}
+if let Some(item) = node.find(|n| n.verify::<{v62}>() && n.name() == &tag!("a")) {{ take(item); }}
+let item = node.find(|n| n.valid() && n.kind() != {v64} && n.other());
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    if let Some(item) = node.find(|n| {{
+        n.verify::<{v52}>() && n.name() == &tag!("a")
+    }}) {{
+        take(item);
+    }}
+    if let Some(item) = node.find(|n| {{
+        n.verify::<{v62}>()
+            && n.name() == &tag!("a")
+    }}) {{
+        take(item);
+    }}
+    let item = node.find(|n| {{
+        n.valid()
+            && n.kind() != {v64}
+            && n.other()
+    }});
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// A negated call includes its closure body. Counting only the braces moved the operator on the second pass.
+#[test]
+fn negation_keeps_the_full_predicate_width() {
+    let source = br##"fn f(){
+if ready { if ready {
+if inner.starts_with("$cursor") && !inner["$cursor".len()..].starts_with(|c: char| {c.is_ascii_alphanumeric() || c == '_'}) { return true; }
+}}
+if command.is_empty() || !command.chars().all(|character| {character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')}) { return true; }
+}
+"##;
+    let expected = br##"fn f() {
+    if ready {
+        if ready {
+            if inner.starts_with("$cursor")
+                && !inner["$cursor".len()..]
+                    .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            {
+                return true;
+            }
+        }
+    }
+    if command.is_empty()
+        || !command.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+    {
+        return true;
+    }
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

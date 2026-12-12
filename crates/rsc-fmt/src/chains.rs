@@ -456,16 +456,26 @@ impl<'s> Shape<'s> {
             } else {
                 body
             };
-            comparison_width(tail).or_else(|| flat_closure_body(tail))
+            predicate_width(tail).or_else(|| flat_closure_body(tail))
         });
         let match_head = closure_body.and_then(match_width);
         let macro_tail = closure_body
             .filter(|_| links > 1)
             .and_then(|body| Some((body.range().start, macro_tail_width(body)?)));
+        let single_block = closure_body.filter(|body| links == 1 && body.kind() == NodeKind::Block);
         let closure_body =
             closure_body.filter(|&body| flat_tail.is_some() || match_head.is_some() || multiline_closure_body(body));
         let mut measured = if multiline_tuple(head) {
             Some((101, 101))
+        } else if links == 1
+            && let Some(arg) = argument
+            && let Some(block) = single_block
+            && block_tail(block).is_some_and(is_predicate)
+            && let Some(width) = guard_width(arg).filter(|&w| w <= 60)
+        {
+            // A short predicate can lose its braces when the method moves below its receiver.
+            flat_width(node, dot, arg.range().start, last_dot)
+                .map(|(header, receiver)| (header + width + 1 + tries, receiver))
         } else if links > 1
             && let Some(list) = closure_list.as_ref().filter(|l| l.first.is_none() && l.call_tail)
             && let Some((_, open)) = call
@@ -538,7 +548,7 @@ impl<'s> Shape<'s> {
                         Element::Node(n) if n.kind() == NodeKind::Block => {
                             // Replace the opening brace with the tail. Only a flat value needs a closing parenthesis here.
                             if let Some(tail) = single_tail_width(n, true) {
-                                if block_tail(n).is_some_and(is_comparison) {
+                                if block_tail(n).is_some_and(is_predicate) {
                                     return method_line(n, usize::from(tail));
                                 }
                                 return Some(ClosureWidth::Value(line_width(width + usize::from(tail) + tries)));
@@ -963,18 +973,15 @@ pub(super) fn is_closure(value: SyntaxNode<'_>) -> bool {
             .any(|c| matches!(c, Element::Token(Kind::Punct(b'|'), _)))
 }
 
-fn is_comparison(body: SyntaxNode<'_>) -> bool {
+fn is_predicate(body: SyntaxNode<'_>) -> bool {
     matches!(
         crate::binary::operator(body),
-        Some(b"==" | b"!=" | b"<" | b"<=" | b">" | b">=")
+        Some(b"==" | b"!=" | b"<" | b"<=" | b">" | b">=" | b"&&" | b"||")
     )
 }
 
-pub(super) fn comparison_width(body: SyntaxNode<'_>) -> Option<usize> {
-    if is_comparison(body) && !body.descendants().any(is_closure) && crate::binary::flat_value(body) {
-        return operand_width(body).filter(|&width| width <= 100);
-    }
-    None
+pub(super) fn predicate_width(body: SyntaxNode<'_>) -> Option<usize> {
+    is_predicate(body).then(|| binary_tail_width(body)).flatten()
 }
 
 pub(super) fn closure_tail(value: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {

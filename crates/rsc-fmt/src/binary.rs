@@ -126,10 +126,14 @@ pub(super) fn wraps(mut group: SyntaxNode<'_>, first: usize, mut room: usize) ->
             return !arithmetic_or_bitwise(op.text())
                 || chains::operand_width(left).is_none_or(|w| w + 2 + op.text().len() > 4);
         }
-        let Some(width) = shape
-            .and_then(|chain| chain.closure_width())
-            .or_else(|| chains::operand_width(right))
-        else {
+        let Some(width) = shape.and_then(|chain| chain.closure_width()).or_else(|| {
+            // Negation wraps the call, so the chain cannot supply its closure width here.
+            if right.kind() == NodeKind::Prefix && right.text().starts_with(b"!") && right.text().contains(&b'|') {
+                chains::guard_width(right)
+            } else {
+                chains::operand_width(right)
+            }
+        }) else {
             return crate::layout::record_open(right).is_some()
                 && chains::operand_width(left).is_some_and(|width| width > 4);
         };

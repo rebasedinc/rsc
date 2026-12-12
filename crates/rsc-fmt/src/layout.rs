@@ -3796,7 +3796,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                 return true;
                             }
                             if matches!(list.kind, ListKind::ClosureArgument(_))
-                                && let Some(width) = chains::comparison_width(body)
+                                && let Some(width) = chains::predicate_width(body)
                                 && lines.column()
                                     + width
                                     + usize::from(closing_punctuation(suffix, true, lists.iter().rev()).0)
@@ -4529,7 +4529,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         }
                         statement.retain = true;
                     }
-                    kept_macro = write_macro_group(&mut lines, node, &lists, source, layout, options.style_edition)?;
+                    // A newly inserted closure block puts the enclosing call's punctuation on the next line.
+                    let surrounding = match inserted_blocks.last() {
+                        Some((end, InsertedBlock::Closure)) if *end == node.range().end => &source[..*end],
+                        _ => source,
+                    };
+                    kept_macro =
+                        write_macro_group(&mut lines, node, &lists, surrounding, layout, options.style_edition)?;
                 }
                 if kept_macro
                     && let Some(Role::Postfix(receiver)) = next.as_ref().map(|p| &p.role)
