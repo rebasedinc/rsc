@@ -233,13 +233,12 @@ pub(super) fn write_meta(
     let mut overlong = false;
     if metadata(node, prefix, derive, |text, space, depth| {
         width += text.len() + usize::from(space);
-        // A separate literal needs one indentation level and room for a comma.
+        // A separate argument needs one indentation level and room for a comma.
         // Style 2024 lets ordinary strings exceed that width. Named values keep their own layout.
         overlong |= depth != 0
             && !assigned
             && column + 4 + text.len() >= 100
-            && (style == crate::StyleEdition::E2021 || !text.starts_with(b"\""))
-            && text.contains(&b'"');
+            && (style == crate::StyleEdition::E2021 || !text.starts_with(b"\""));
         assigned = text == b"=";
     })
     .is_none()

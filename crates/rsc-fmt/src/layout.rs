@@ -5646,6 +5646,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
             }
         }
+        if matches!(part.role, Role::Attribute { .. })
+            && lines.at_start()
+            && let Some(&(_, column)) = closure_headers.last()
+        {
+            lines.bytes.spaces(column);
+        }
         while let Some(chain) = chains.pop_if(|c| next.as_ref().is_none_or(|n| n.range.start >= c.span.end)) {
             let extra = usize::from(chain.indent == ChainIndent::Continuation) + usize::from(chain.assignment);
             lines.depth = lines.depth.checked_sub(extra).ok_or_else(|| part.range.clone())?;

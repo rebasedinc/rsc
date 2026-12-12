@@ -4515,3 +4515,15 @@ fn match_arms_distinguish_nested_matches_from_conditions() {
 fn final_match_arm_attaches_the_comma_before_a_comment() {
     check_default_styles!("chain-width/arm-control");
 }
+
+/// A split closure keeps stacked attributes aligned. The old layout returned to the indentation of the statement.
+#[test]
+fn closure_parameter_attributes_align_after_the_pipe() {
+    check_default_styles!("chain-width/pipe-attr");
+}
+
+/// An indivisible name must fit on a separate line before the group can split. The old layout checked only literals.
+#[test]
+fn wide_attribute_names_keep_their_group() {
+    check_default_styles!("chain-width/wide-attr");
+}
