@@ -2386,16 +2386,24 @@ fn measure_flat(
                 && (kind == Kind::Punct(b'{')
                     || last_dot.is_some_and(|at| range.start < at)
                         && tokens.peek().is_some_and(|(k, _)| *k == Kind::Punct(b'{'))
-                    || !group.text().contains(&b'\n') && crate::macro_args::Shape::read(group).is_none())
+                    || (!group.text().contains(&b'\n')
+                        || last_dot.is_some_and(|at| range.start > at) && crate::macro_args::block_group(group))
+                        && crate::macro_args::Shape::read(group).is_none())
             {
                 let raw = group.text();
                 if raw.contains(&b'\n') {
                     if range.start < last_dot? {
                         return Some((101, prefix));
                     }
-                    // The final method shares its line with the space after ! and the first row of the macro.
+                    // Only the first row shares the final method's line.
                     let (_, first) = crate::macro_args::rows(group).next()?;
-                    return first.is_ascii().then_some((width + 1 + first.len(), prefix));
+                    let space = if raw[0] == b'{' {
+                        1
+                    } else {
+                        let before = &source[..range.start - start];
+                        before.len() - before.trim_ascii_end().len()
+                    };
+                    return first.is_ascii().then_some((width + space + first.len(), prefix));
                 }
                 if !raw.is_ascii() {
                     return None;

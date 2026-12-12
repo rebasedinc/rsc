@@ -1684,7 +1684,7 @@ impl<'s> Lines<'s> {
     /// Return whether the continuation rows fit at the new indentation.
     fn indented_macro(&mut self, node: SyntaxNode<'_>) -> bool {
         let text = node.text();
-        if text[1..text.len() - 1].trim_ascii().is_empty() {
+        if text.starts_with(b"{") && text[1..text.len() - 1].trim_ascii().is_empty() {
             self.write(b"{}");
             return true;
         }
@@ -2171,6 +2171,7 @@ fn packed_literals(array: SyntaxNode<'_>) -> bool {
 enum CallFit {
     Default,
     ClosureList(u8),
+    OpaqueGroup,
     Receiver(u8),
     Method(chains::LastMethod),
     Packed(chains::MethodHeaders),
@@ -2189,6 +2190,7 @@ fn list_open<'s>(
     let mut line_comment = false;
     let mut multiline_binary = false;
     let mut nested_call = false;
+    let mut opaque_group = false;
     let mut nested_chain = false;
     let mut nested_list = false;
     let mut prior_record = false;
@@ -2273,10 +2275,14 @@ fn list_open<'s>(
                 }
                 nested_call |= chains::multiline_call(value);
             } else if value.kind() == NodeKind::Expression
-                && value.text().len() > 30
-                && let Some((group, shape)) = macro_args::Shape::call(value)
+                && (value.text().len() > 30 || value.text().contains(&b'\n'))
+                && let Some(group) = macro_args::call_group(value)
             {
-                nested_call |= group.range().start - value.range().start + shape.width > 60;
+                if let Some(shape) = macro_args::Shape::read(group) {
+                    nested_call |= group.range().start - value.range().start + shape.width > 60;
+                } else {
+                    opaque_group |= macro_args::block_group(group);
+                }
             }
         }
         if let Element::Token(token, range) = child
@@ -2332,6 +2338,7 @@ fn list_open<'s>(
     let vertical = line_comment
         || multiline_binary && !short_callee
         || arguments == 1 && wide_record
+        || arguments > 1 && opaque_group && !kind.call()
         || matches!(kind, ListKind::Tuple { packed: false, .. }) && chains::multiline_tuple(node)
         || closure_list.as_ref().is_some_and(|args| args.required > 60)
         || nested_chain && !short_callee
@@ -2347,7 +2354,9 @@ fn list_open<'s>(
                     kind.call() && list_bytes > 60 && chains::long_argument_list(node)
                 });
     if kind.call() && arguments != 0 {
-        if let Some(args) = closure_list.filter(|list| list.first.is_some()) {
+        if arguments > 1 && opaque_group {
+            fit = CallFit::OpaqueGroup;
+        } else if let Some(args) = closure_list.filter(|list| list.first.is_some()) {
             fit = CallFit::ClosureList(args.required);
         }
         Role::CallOpen(kind, vertical, node, fit)
@@ -3575,6 +3584,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     omit_comma: matches!(kind, ListKind::Parameters { variadic: true, .. }),
                 };
                 if let Role::CallOpen(_, _, call, fit) = part.role {
+                    // Do not introduce a trailing comma around opaque input visible to an attribute macro.
+                    start.vertical |= scope.is_none() && matches!(fit, CallFit::OpaqueGroup);
                     // The closing brace replaces the source comma after a match arm.
                     let limit = inserted_blocks
                         .last()
@@ -3817,14 +3828,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     }
                     kept_macro = !item;
                 } else {
-                    kept_macro = write_macro_group(
-                        &mut lines,
-                        node,
-                        &lists,
-                        &source[part.range.end..],
-                        layout,
-                        options.style_edition,
-                    )?;
+                    kept_macro = write_macro_group(&mut lines, node, &lists, source, layout, options.style_edition)?;
                 }
                 if kept_macro
                     && let Some(Role::Postfix(receiver)) = next.as_ref().map(|p| &p.role)
@@ -4904,11 +4908,12 @@ fn write_macro_group(
     lines: &mut Lines<'_>,
     node: SyntaxNode<'_>,
     lists: &[List],
-    suffix: &[u8],
+    source: &[u8],
     layout: macro_args::Layout,
     style: crate::StyleEdition,
 ) -> LayoutResult<bool> {
     let text = node.text();
+    let suffix = &source[node.range().end..];
     let Some(shape) = macro_args::Shape::read(node) else {
         if matches!(layout, macro_args::Layout::Assertion)
             && let Some(chain) = macro_args::Assertion::read(
@@ -4946,7 +4951,27 @@ fn write_macro_group(
             lines.write(b")");
             return Ok(false);
         }
-        lines.write(text);
+        if matches!(layout, macro_args::Layout::Separate)
+            && lists.last().is_some_and(|list| {
+                list.vertical() || matches!(list.kind, ListKind::SingleArgument { .. } | ListKind::Array { .. })
+            })
+            && macro_args::block_group(node)
+        {
+            let before = &source[..node.range().start];
+            let path = before.trim_ascii_end();
+            if path.ends_with(b"!") && !before[path.len()..].contains(&b'\n') {
+                lines.raw(&before[path.len()..]);
+            }
+            let start = lines.bytes.len();
+            let line = lines.start;
+            if !lines.indented_macro(node) {
+                lines.bytes.truncate(start);
+                lines.start = line;
+                lines.write(text);
+            }
+        } else {
+            lines.write(text);
+        }
         return Ok(true);
     };
     let layout = match layout {

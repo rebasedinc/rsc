@@ -37,6 +37,18 @@ pub(super) fn rows(node: SyntaxNode<'_>) -> impl Iterator<Item = (Option<usize>,
     })
 }
 
+/// Only a separate closing row lets the formatter shift an opaque macro as a block.
+pub(super) fn block_group(group: SyntaxNode<'_>) -> bool {
+    let text = group.text();
+    !text.starts_with(b"{")
+        && text.iter().rposition(|&b| b == b'\n').is_some_and(|at| {
+            text[at + 1..]
+                .trim_ascii()
+                .iter()
+                .all(|b| matches!(b, b')' | b']' | b'}'))
+        })
+}
+
 pub(super) struct Shape {
     pub(super) width: usize,
     pub(super) count: usize,

@@ -1571,3 +1571,52 @@ fn match_closures_fit_the_call_and_its_binding() {
     }
     formatter_check::input(source);
 }
+
+/// A multiline macro moves with its list. A flat measurement can join adjacent calls or split the receiver.
+#[test]
+fn multiline_macro_arguments_follow_the_list() {
+    let source = br##"fn fetch(){
+db.connect().run(sql!(
+    SELECT path FROM marks
+    WHERE active = true
+));
+let migrations = [sql! (
+    CREATE TABLE marks (path TEXT);
+),sql!(
+    CREATE INDEX paths ON marks(path);
+)];
+fs.insert(path!("/"),json!({
+    "project": {
+        "files": []
+    }
+})).await;
+}
+"##;
+    let expected = br##"fn fetch() {
+    db.connect().run(sql!(
+        SELECT path FROM marks
+        WHERE active = true
+    ));
+    let migrations = [
+        sql! (
+            CREATE TABLE marks (path TEXT);
+        ),
+        sql!(
+            CREATE INDEX paths ON marks(path);
+        ),
+    ];
+    fs.insert(
+        path!("/"),
+        json!({
+            "project": {
+                "files": []
+            }
+        }),
+    )
+    .await;
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
