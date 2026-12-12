@@ -4404,3 +4404,33 @@ fn destructured_parameter_keeps_its_list_vertical() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// An alternative with multiline fields needs a separate line. Its flat width can hide the required break.
+#[test]
+fn wide_match_alternatives_start_a_line() {
+    let source = include_bytes!("fixtures/chain-width/alternative.rs");
+    let expected = include_bytes!("fixtures/chain-width/alternative-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// Long predicates must split before a call or match. The old width check stopped at the first unknown block.
+#[test]
+fn split_boolean_operands_as_a_group() {
+    let source = include_bytes!("fixtures/chain-width/logic.rs");
+    let expected = include_bytes!("fixtures/chain-width/logic-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A long discriminant can follow the equals sign on a new line. Its value could overflow a tuple variant.
+#[test]
+fn enum_discriminant_fits_after_tuple() {
+    let source = include_bytes!("fixtures/chain-width/disc.rs");
+    let expected = include_bytes!("fixtures/chain-width/disc-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

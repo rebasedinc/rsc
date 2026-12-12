@@ -506,6 +506,7 @@ impl<'s> Shape<'s> {
             && node.descendants().take_while(|n| n.range().start < last).any(|n| {
                 n.range().end <= last
                     && (n.kind() == NodeKind::Attribute && n.range().start > dot
+                        || n.kind() == NodeKind::Pattern && n.text().contains(&b'{') && n.range().start > dot
                         || n.kind() == NodeKind::Literal && n.text().contains(&b'\n')
                         || n.kind() == NodeKind::Postfix && long_argument_list(n))
             })
@@ -2001,7 +2002,10 @@ pub(super) fn long_argument_list(node: SyntaxNode<'_>) -> bool {
     for child in parts {
         if let Element::Node(arg) = child {
             count += 1;
-            if matches!(arg.kind(), NodeKind::Path | NodeKind::Literal) {
+            if matches!(
+                arg.kind(),
+                NodeKind::Path | NodeKind::Literal | NodeKind::Postfix | NodeKind::Prefix
+            ) {
                 width += operand_width(arg).unwrap_or(0);
             }
         }
@@ -2315,7 +2319,11 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize) -> Option<b
         return Some(false);
     }
     // Keep the first word of the condition beside its keyword, even for a multiline body.
-    if header.tokens().next().is_some_and(|(k, r)| {
+    let first = header.tokens().find(|(k, r)| {
+        *k != Kind::Whitespace
+            && !(*k == Kind::Keyword && r.start == header.range().start && header.text().starts_with(b"let"))
+    });
+    if first.is_some_and(|(k, r)| {
         let used = prefix + r.end - header.range().start;
         is_word(k) && column + used > 100 && indent + used <= 100
     }) {
@@ -2731,6 +2739,16 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
         && let Some(head) = closure_head(value)
     {
         let width = usize::from(head.width);
+        // Align split parameters below the first pipe. The last parameter must also fit there.
+        if width > 100
+            && column > indent
+            && value.children().any(|c| {
+                matches!(c, Element::Node(param) if param.kind() == NodeKind::Parameter
+                && crate::type_width::field(param).is_some_and(|w| fits_below(usize::from(w) + 2)))
+            })
+        {
+            return true;
+        }
         if head.match_width != 0 {
             return column + usize::from(head.match_width) > 102
                 && indent + usize::from(head.match_width) + suffix <= 100;

@@ -130,12 +130,21 @@ pub(super) fn wraps(mut group: SyntaxNode<'_>, first: usize, mut room: usize) ->
             // Negation wraps the call, so the chain cannot supply its closure width here.
             if right.kind() == NodeKind::Prefix && right.text().starts_with(b"!") && right.text().contains(&b'|') {
                 chains::guard_width(right)
+            } else if chains::is_if(right) {
+                crate::layout::short_if_width(right).map(usize::from)
             } else {
                 chains::operand_width(right)
             }
         }) else {
-            return crate::layout::record_open(right).is_some()
-                && chains::operand_width(left).is_some_and(|width| width > 4);
+            // A bare block can stay beside the operator. A multiline call or match breaks the sequence.
+            return chains::is_if(right)
+                || matches!(op.text(), b"&&" | b"||")
+                    && (chains::is_match(right)
+                        || matches!(right.kind(), NodeKind::Postfix | NodeKind::Aggregate)
+                            && right.text().contains(&b'{')
+                        || op.range().start != first && crate::macro_args::call_group(right).is_some())
+                || crate::layout::record_open(right).is_some()
+                    && chains::operand_width(left).is_some_and(|width| width > 4);
         };
         let spaces = if group.kind() == NodeKind::Range { 0 } else { 2 };
         let Some(remaining) = room.checked_sub(op.text().len() + spaces + width) else {

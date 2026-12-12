@@ -1209,7 +1209,12 @@ impl<'s> Parts<'s> {
                                 after_where: first_where.is_some_and(|at| at > range.start),
                             }
                         }
-                        Kind::Punct(b'=') if matches!(parent, NodeKind::Let | NodeKind::Statement | NodeKind::Item) => {
+                        Kind::Punct(b'=')
+                            if matches!(
+                                parent,
+                                NodeKind::Let | NodeKind::Statement | NodeKind::Item | NodeKind::Field
+                            ) =>
+                        {
                             let value = frame.following_node(&mut self.next_child).or_else(|| {
                                 frame.children.clone().find_map(|child| match child {
                                     Element::Node(n) => Some(n),
@@ -1259,11 +1264,17 @@ impl<'s> Parts<'s> {
                             let group = if parent == NodeKind::Pattern {
                                 let mut group =
                                     type_width::Group::pattern(frame.children.clone(), named, frame.arm_pattern);
-                                if self.source[frame.node.range().end..]
-                                    .trim_ascii_start()
-                                    .starts_with(b"in")
-                                {
+                                let after = self.source[frame.node.range().end..].trim_ascii_start();
+                                if after.starts_with(b"in") {
                                     group.width = group.width.saturating_add(2);
+                                } else if !named
+                                    && !frame.arm_pattern
+                                    && after
+                                        .strip_prefix(b")")
+                                        .is_some_and(|s| s.trim_ascii_start().starts_with(b"=>"))
+                                {
+                                    // An inner tuple also reserves the enclosing pattern's closing parenthesis.
+                                    group.width = group.width.saturating_add(5);
                                 }
                                 group
                             } else {
@@ -1604,7 +1615,22 @@ fn path_alternatives(node: SyntaxNode<'_>, first: usize) -> Option<(usize, bool)
                 }
             }
             Element::Token(Kind::Punct(b'|') | Kind::Whitespace, _) => {}
-            _ => return type_width::flat(node, first + 1).map(|width| (3 + usize::from(width), false)),
+            _ => {
+                // Each multiline record starts its own alternative.
+                if node
+                    .children()
+                    .any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), r) if wide_fields(node, r.end)))
+                {
+                    return Some((101, false));
+                }
+                return type_width::flat(node, first + 1)
+                    .map(|width| (3 + usize::from(width), false))
+                    .or_else(|| {
+                        node.tokens()
+                            .any(|(k, _)| matches!(k, Kind::LineComment(_)))
+                            .then_some((101, false))
+                    });
+            }
         }
     }
     Some((remaining, packed))
@@ -2892,6 +2918,17 @@ fn list_open<'s>(
             }
             arguments += 1;
             last = Some(value);
+            if kind.call()
+                && (value.kind() == NodeKind::Prefix
+                    || macro_args::call_group(value).is_some_and(|g| g.text().starts_with(b"{")))
+                && value.text().contains(&b'\n')
+                && value.tokens().any(|(k, r)| {
+                    matches!(k, Kind::Literal(_))
+                        && node.text()[r.start - node.range().start..r.end - node.range().start].contains(&b'\n')
+                })
+            {
+                nested_call = true;
+            }
             if value.kind() == NodeKind::Literal && literal_row.is_none() {
                 literal_row = value.text().iter().position(|&b| b == b'\n');
             }
@@ -2963,7 +3000,8 @@ fn list_open<'s>(
                 if let Some(shape) = macro_args::Shape::read(group) {
                     nested_call |= group.range().start - value.range().start + shape.width > 60;
                 } else {
-                    opaque_group |= macro_args::block_group(group);
+                    opaque_group |= macro_args::block_group(group)
+                        || matches!(kind, ListKind::Tuple { .. }) && group.text().contains(&b'\n');
                 }
             }
         }
@@ -3447,6 +3485,14 @@ impl List {
                 (outer.kind.singleton() || matches!(outer.kind, ListKind::SingleArgument { .. })) && !outer.vertical()
             });
         let suffix = match self.kind {
+            ListKind::Record if following.starts_with(b"=>") => 5,
+            _ if self.kind.call()
+                && parent.is_none()
+                && following == b")"
+                && lines.bytes[lines.start..].trim_ascii_start().starts_with(b".") =>
+            {
+                1
+            }
             _ if nested => usize::from(closing_punctuation(following, false, parents.iter().rev()).0),
             ListKind::Parameters { suffix, .. } => usize::from(suffix),
             _ => usize::from(following.first().is_some_and(|&byte| {
@@ -3637,7 +3683,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 .filter(|s| s.span == node.range())
                 .or_else(|| chains::Shape::read(chains::before_indices(node)))
         });
-        kept_macro &= part.text == b"?";
+        // Closing punctuation cannot shorten an opaque macro's last line.
+        kept_macro &= matches!(part.text, b"?" | b")" | b"]" | b";" | b"(");
         // The next read can enter another field. Take the iterator while the comment still owns it.
         if matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
             && part.range.start >= lines.comments.0
@@ -3900,7 +3947,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             } else {
                 suffix + usize::from(argument_comma)
             };
-            let reserve = if guard_end == Some(chain.span.end) { 5 } else { reserve };
+            let reserve = if guard_end.is_some_and(|(end, _)| end == chain.span.end) {
+                5
+            } else {
+                reserve
+            };
             let split_links = chain.split_at(column, (lines.depth + 1) * 4, reserve);
             if split_links || assignment || chain.follow_receiver {
                 let indent = if !split_links {
@@ -4015,11 +4066,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             }
             Role::ClosePipe(node) => {
                 lines.write(b"|");
-                if closure_headers
-                    .last()
-                    .is_some_and(|&(start, _)| start == node.range().start)
-                {
-                    closure_headers.pop();
+                if let Some((_, column)) = closure_headers.pop_if(|(start, _)| *start == node.range().start) {
+                    if next.as_ref().is_some_and(|p| p.text == b"-")
+                        && let ListKind::Parameters {
+                            result: Some(width), ..
+                        } = parameters(node)
+                        && lines.column() + 6 + usize::from(width) > 100
+                    {
+                        lines.line();
+                        lines.bytes.spaces(column);
+                    }
                     // A split parameter list keeps the original block around a match.
                     keep_closure_block = next.as_ref().map(|p| p.range.start);
                     if lists.last().is_some_and(List::vertical)
@@ -4327,15 +4383,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.write(b"| ");
             }
             Role::Guard(condition) => {
-                if lines.bytes[lines.start..].trim_ascii_start().len() > 4
-                    && (next
-                        .as_ref()
-                        .is_some_and(|p| matches!(p.role, Role::OriginalExpression) && p.text.contains(&b'\n'))
-                        || chains::guard_width(condition).is_some_and(|width| lines.column() + 4 + width + 5 > 100))
+                let short = lines.bytes[lines.start..].trim_ascii_start().len() <= 4;
+                if next
+                    .as_ref()
+                    .is_some_and(|p| matches!(p.role, Role::OriginalExpression) && p.text.contains(&b'\n'))
+                    || chains::guard_width(condition).is_some_and(|width| lines.column() + 4 + width + 5 > 100)
                 {
-                    lines.line();
-                    lines.depth += 1;
-                    guard_end = Some(condition.range().end);
+                    if short {
+                        lines.space();
+                    } else {
+                        lines.line();
+                        lines.depth += 1;
+                    }
+                    guard_end = Some((condition.range().end, !short));
                 } else {
                     lines.space();
                 }
@@ -4407,7 +4467,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     });
                 let suffix = source[span.end..].trim_ascii_start();
                 // A grouped receiver reserves its closing parenthesis and the punctuation after the chain.
-                let reserve = if suffix.starts_with(b")")
+                let reserve = if guard_end.is_some_and(|(end, _)| end == span.end) {
+                    5
+                } else if suffix.starts_with(b")")
                     && let Some(chain) = chains
                         .last()
                         .filter(|c| c.span.start < span.start && span.end < c.first_dot)
@@ -4416,6 +4478,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         source[chain.span.end..].trim_ascii_start().first(),
                         Some(b';' | b',')
                     ))
+                } else if lists.is_empty()
+                    && matches!(part.text, b"&&" | b"||")
+                    && suffix.starts_with(b")")
+                    && !matches!(inserted_blocks.last(), Some((end, InsertedBlock::Closure)) if *end == span.end)
+                {
+                    usize::from(closing_width(suffix))
                 } else {
                     usize::from(
                         suffix.starts_with(b";")
@@ -4801,7 +4869,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 list.close(
                     &mut lines,
                     next.as_ref().map_or(&[], |p| {
-                        if list.kind.singleton() && matches!(p.text, b")" | b"]" | b",") {
+                        if list.kind.singleton() && matches!(p.text, b")" | b"]" | b",")
+                            || list.kind == ListKind::Record && p.text == b"="
+                        {
                             &source[p.range.start..]
                         } else {
                             p.text
@@ -5410,19 +5480,21 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                 .as_ref()
                                 .is_some_and(|p| matches!(p.role, Role::Brace(_)) && p.text == b"}")
                             && lines.column() == lines.depth * 4 + 1;
-                        let split_guard = matches!(second.role, Role::ArmArrow(_))
-                            && guard_end.take_if(|end| *end <= part.range.start).is_some();
+                        let split_guard = guard_end
+                            .take_if(|(end, _)| matches!(second.role, Role::ArmArrow(_)) && *end <= part.range.start);
                         if spaced {
                             lines.space();
                         }
                         lines.write(&source[part.range.start..second.range.end]);
                         part = second;
                         next = parts.read()?;
-                        if split_guard {
+                        if matches!(split_guard, Some((_, true))) {
                             lines.depth -= 1;
                         }
                         // A multi-line guard puts a nonempty arm on its own line, even when the pattern stayed put.
-                        let split_guard = split_guard || block_guard;
+                        let split_guard = split_guard.is_some()
+                            || block_guard
+                            || matches!(part.role, Role::ArmArrow(_)) && lines.column() + 2 > 100;
                         if let Role::ArmArrow(Some(tail)) = part.role
                             && scope.is_none()
                             && next.as_ref().is_some_and(|p| matches!(p.role, Role::Comment(_)))
@@ -5436,8 +5508,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         // A flat arm reserves one column for its comma. A block needs no comma.
                         } else if let Role::ArmArrow(Some(tail)) = part.role
                             && scope.is_none()
-                            && (tail.kind() == NodeKind::Postfix
-                                || block_guard && matches!(tail.kind(), NodeKind::Literal | NodeKind::Path))
+                            && (matches!(tail.kind(), NodeKind::Postfix | NodeKind::Path)
+                                || block_guard && tail.kind() == NodeKind::Literal)
                             && (split_guard || tail.range().len() > 100usize.saturating_sub(lines.column() + 2) / 3)
                             && let Some(width) = chains::arm_tail_width(tail)
                             && (split_guard || lines.column() + 2 + usize::from(width.inline) > 100)
@@ -5565,10 +5637,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             // An indivisible string can exceed the line limit. The older style keeps the original match.
             } else if matches!(part.role, Role::Word)
                 && (part.text.starts_with(b"\"") || lines.depth * 4 >= 100)
-                && next.as_ref().is_some_and(|p| matches!(p.text, b"}" | b";"))
+                && (next.as_ref().is_some_and(|p| matches!(p.text, b"}" | b";" | b"." | b"|"))
+                    || previous.as_ref().is_some_and(|p| matches!(p.role, Role::Alternative { .. })))
             {
-                if options.style_edition == crate::StyleEdition::E2021
-                    && bodies.last() == Some(&Body::MatchArm)
+                if (next.as_ref().is_some_and(|p| p.text == b".")
+                    || options.style_edition == crate::StyleEdition::E2021
+                        && bodies.last() == Some(&Body::MatchArm))
                     && let Some(statement) = statements.current.as_mut()
                 {
                     statement.retain = true;
