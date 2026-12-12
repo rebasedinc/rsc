@@ -271,6 +271,26 @@ In upstream issue 2973, pinned rustfmt changes the indentation inside a multilin
 Under both styles, `stringify!` returns 30 bytes for the source and 37 bytes for the pinned output.
 Both styles use the target that preserves the original literal. Every other output byte matches the pinned fixture. [Upstream fixture](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-2973.rs) · [Accepted target](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2973.rs)
 
+## Other differences in comment handling
+
+Both default styles of `nightly-2026-12-05` can discard a comment between a module name and its opening brace.
+For example, pinned rustfmt removes `/* before */` from `mod child /* before */ { fn item() {} }`.
+It also removes a line comment in the same position. The native formatter preserves the comment.
+The comparison counts these cases as byte differences.
+
+The same pin reports `left behind trailing whitespace` for the following input under both styles.
+The space after the block comment matters. The command makes that space explicit.
+
+```sh
+printf 'fn f(){unsafe // before\n{ /* after */ \n}\n}\n' |
+    rustfmt +nightly-2026-12-05 --edition 2021 --style-edition 2024 --emit stdout
+```
+
+Change the style edition to `2021` to reproduce the other failure.
+Both commands exit with status 1. Removing that space or the first comment lets rustfmt finish.
+The native formatter keeps both comments and removes the trailing space.
+Pinned rustfmt accepts those bytes without further changes. This example has no effect on the pinned pass count.
+
 ## When rustfmt produces invalid Rust
 
 The launch styles use the pinned rustfmt bytes when the output is valid, preserves meaning and stays stable.

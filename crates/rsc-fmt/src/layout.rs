@@ -899,7 +899,10 @@ impl<'s> Parts<'s> {
                         }
                         Kind::Keyword
                             if parent == NodeKind::Expression
-                                && matches!(&self.source[range.clone()], b"if" | b"while" | b"for" | b"match")
+                                && matches!(
+                                    &self.source[range.clone()],
+                                    b"if" | b"while" | b"for" | b"loop" | b"match"
+                                )
                                 && (frame.body != Body::Match || &self.source[range.clone()] == b"match") =>
                         {
                             self.control_brace = frame.node.children().find_map(|c| match c {
@@ -3092,12 +3095,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             headers.push((brace, lines.start, lines.column()));
         }
         let mut split_empty = false;
+        let mut control_open = false;
         while headers.last().is_some_and(|&(at, _, _)| {
             at < part.range.start || at == part.range.start && matches!(part.role, Role::Brace(_))
         }) {
             if let Some((at, start, column)) = headers.pop()
                 && at == part.range.start
             {
+                control_open = matches!(part.role, Role::Brace(Body::Block));
                 // An empty block uses the space left by the condition, even when the brace moves down.
                 if matches!(part.role, Role::Brace(Body::Block))
                     && let Some(close) = next.as_ref().filter(|n| n.text == b"}")
@@ -4308,6 +4313,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.space();
                 }
                 lines.write(b"{");
+                // A lone comment may share the opening line. Any statement moves the comment into the body.
+                let lone_comment = next.as_ref().filter(|p| {
+                    (control_open || matches!(body, Body::Module | Body::FunctionBlock))
+                        && matches!(
+                            p.role,
+                            Role::Comment(Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None))
+                        )
+                        && part.shares_line(p, source)
+                        && !p.text.contains(&b'\n')
+                        && source[p.range.end..].trim_ascii_start().starts_with(b"}")
+                });
                 if empty {
                     let after_where = previous.as_ref().is_some_and(|p| matches!(p.role, Role::WhereEnd));
                     let split = if let Some((_, used)) = empty_impl_where
@@ -4346,12 +4362,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     && {
                         let row = lines.bytes[lines.start..].trim_ascii_start();
                         let tail = usize::from(width) + b"  };".len();
-                        row.starts_with(b"let ") && row.len() + tail <= 50 && lines.column() + tail <= 100
+                        (row.starts_with(b"let ") || row.starts_with(b"super let "))
+                            && row.len() + tail <= 50
+                            && lines.column() + tail <= 100
                     }
                 {
                     bodies.push(body);
                     lines.space();
                 } else if part.range.start < inline_if_end
+                    || control_open
+                        && lone_comment.is_some_and(|p| {
+                            matches!(p.role, Role::Comment(Kind::BlockComment(_)))
+                                && lines.column() + p.text.len() + 3 <= 100
+                        })
                     || matches!(body, Body::InlineTail { width, suffix, chained } if usize::from(width) + 3 + statements.chain_suffix(chained, &lines) <= inline_room(&lines, &lists, suffix))
                 {
                     bodies.push(Body::InlineTail {
@@ -4372,7 +4395,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         body
                     });
                     lines.depth += 1;
-                    lines.end_line(body == Body::ArmComments && part.has_trailing_comment(next.as_ref(), source));
+                    lines.end_line(
+                        lone_comment.is_some()
+                            || body == Body::ArmComments && part.has_trailing_comment(next.as_ref(), source),
+                    );
                 }
             }
             Role::Brace(_) if part.text == b"}" => {
@@ -4415,6 +4441,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 )?;
                 if call_end && next.as_ref().is_some_and(|p| matches!(p.role, Role::ElementComma(_))) {
                     next = parts.read()?;
+                }
+                if next.as_ref().is_some_and(|p| {
+                    matches!(p.role, Role::Brace(Body::Block)) && headers.last().is_some_and(|h| h.0 == p.range.start)
+                }) {
+                    lines.line();
                 }
                 // Set the continuation before the comment. An inline comment can also have more lines.
                 if let Some(Part {
@@ -4896,6 +4927,12 @@ fn write_comment(
                 .spaces(column + usize::from(closes_list && line.trim_ascii_start().starts_with(b"*")));
         }
         lines.write(line.trim_ascii());
+    }
+    if closing_body
+        && matches!(body, Some(Body::InlineTail { .. }))
+        && matches!(part.role, Role::Comment(Kind::BlockComment(_)))
+    {
+        return Ok(());
     }
     if previous.is_some_and(|p| p.text == b"=" && matches!(p.role, Role::ValueAfter(_, _)))
         && matches!(part.role, Role::Comment(Kind::BlockComment(_)))

@@ -2361,3 +2361,85 @@ let brief = call(first, const { VALUE });
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A header comment needs its own line. A lone trailing comment stays beside the opening brace.
+#[test]
+fn comments_follow_the_control_header_and_empty_body() {
+    let source = br##"fn repeat(){
+'label: loop // stop here
+{break 'label;}
+while ok /* not ready */ {work();}
+loop { // pending
+}
+if ready { /* ok */ }
+}
+mod tests { // keep
+}
+fn stub() { // keep
+}
+mod more { // move with the body
+fn item(){}
+}
+"##;
+    let expected = br##"fn repeat() {
+    'label: loop
+    // stop here
+    {
+        break 'label;
+    }
+    while ok
+    /* not ready */
+    {
+        work();
+    }
+    loop { // pending
+    }
+    if ready { /* ok */ }
+}
+mod tests { // keep
+}
+fn stub() { // keep
+}
+mod more {
+    // move with the body
+    fn item() {}
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A short super let uses the same limit as let. Ignoring its prefix displaced the else block.
+#[test]
+fn a_super_let_binding_counts_its_prefix() {
+    let source = br##"#![feature(super_let)]
+fn bind(){
+super let x = (&1,) else {3};
+super let identifier_ab = Some(1) else {return};
+super let identifier_abc = Some(1) else {return};
+}
+"##;
+    let expected = br##"#![feature(super_let)]
+fn bind() {
+    super let x = (&1,) else { 3 };
+    super let identifier_ab = Some(1) else { return };
+    super let identifier_abc = Some(1) else {
+        return;
+    };
+}
+"##;
+    let tree = parse(source, Edition::E2021);
+    let formatted = parse(expected, Edition::E2021);
+    for input in [&tree, &formatted] {
+        assert_eq!(input.diagnostics().len(), 3);
+        for diagnostic in input.diagnostics() {
+            assert_eq!(diagnostic.reason, rsc_syntax::ParseError::RequiresFeature("super_let"));
+        }
+    }
+    for style_edition in STYLES {
+        let options = Options { style_edition };
+        assert_eq!(format(&tree, options).unwrap().as_ref(), expected);
+        assert!(matches!(format(&formatted, options), Ok(Cow::Borrowed(b)) if b == expected));
+    }
+}
