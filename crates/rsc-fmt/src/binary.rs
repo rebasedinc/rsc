@@ -104,6 +104,14 @@ pub(super) fn breakable(op: &[u8]) -> bool {
     matches!(op, b"&&" | b"||" | b"==" | b"!=" | b"<" | b"<=" | b">" | b">=") || arithmetic_or_bitwise(op)
 }
 
+/// Only matches with arms need separate lines for their bodies.
+pub(super) fn multiline_match(node: SyntaxNode<'_>) -> bool {
+    chains::is_match(node)
+        && node
+            .children()
+            .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Pattern))
+}
+
 /// Count the remaining operands from the right. Each operator consumes part of the available line.
 pub(super) fn wraps(mut group: SyntaxNode<'_>, first: usize, mut room: usize) -> bool {
     while let Some((left, op, right)) = operands(group) {
@@ -116,7 +124,7 @@ pub(super) fn wraps(mut group: SyntaxNode<'_>, first: usize, mut room: usize) ->
         let shape = (right.kind() == NodeKind::Postfix)
             .then(|| chains::Shape::read(right))
             .flatten();
-        if shape.as_ref().is_some_and(|chain| chain.wraps(0)) {
+        if multiline_match(right) || shape.as_ref().is_some_and(|chain| chain.wraps(0)) {
             return !arithmetic_or_bitwise(op.text())
                 || chains::operand_width(left).is_none_or(|w| w + 2 + op.text().len() > 4);
         }
@@ -130,12 +138,11 @@ pub(super) fn wraps(mut group: SyntaxNode<'_>, first: usize, mut room: usize) ->
                 chains::operand_width(right)
             }
         }) else {
-            // A bare block can stay beside the operator. A multiline call or match breaks the sequence.
+            // A bare block can stay beside the operator.
             return chains::is_if(right)
                 || matches!(op.text(), b"&&" | b"||")
-                    && (chains::is_match(right)
-                        || matches!(right.kind(), NodeKind::Postfix | NodeKind::Aggregate)
-                            && right.text().contains(&b'{')
+                    && (matches!(right.kind(), NodeKind::Postfix | NodeKind::Aggregate)
+                        && right.text().contains(&b'{')
                         || op.range().start != first && crate::macro_args::call_group(right).is_some())
                 || crate::layout::record_open(right).is_some()
                     && chains::operand_width(left).is_some_and(|width| width > 4);

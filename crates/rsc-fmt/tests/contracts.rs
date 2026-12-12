@@ -4611,3 +4611,9 @@ fn inline_variant_ends_beside_its_field_comment() {
 fn borrowed_const_fits_an_inline_block() {
     check_default_styles!("chain-width/borrowed-const");
 }
+
+/// A match operand can span several lines. The old layout kept the entire sum beside the callee.
+#[test]
+fn match_operand_controls_argument_breaks() {
+    check_default_styles!("chain-width/match-operand");
+}

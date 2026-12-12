@@ -3031,8 +3031,9 @@ fn list_open<'s>(
             if value.kind() == NodeKind::Literal && literal_row.is_none() {
                 literal_row = value.text().iter().position(|&b| b == b'\n');
             }
-            multiline_binary |=
-                value.kind() == NodeKind::Binary && value.text().contains(&b'\n') && binary::commented_operator(value);
+            multiline_binary |= value.kind() == NodeKind::Binary
+                && (value.text().contains(&b'\n') && binary::commented_operator(value)
+                    || binary::right_operand(value).is_some_and(binary::multiline_match));
             if arguments == 1 && matches!(kind, ListKind::Array { .. }) && value.range().len() > 58 {
                 wide_record = chains::record_start(value).is_some_and(|head| head > 60);
             }
@@ -4602,6 +4603,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     .is_some_and(|(group, binary)| *binary && *group == span);
                 let value_operator = binary::arithmetic_or_bitwise(part.text);
                 let outer_list = (value_operator || part.text == b"as")
+                    && next.as_ref().is_none_or(|p| p.text != b"match")
                     && lists.last().is_some_and(|list| {
                         matches!(list.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
                             && (list.kind.call()
