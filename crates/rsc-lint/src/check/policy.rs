@@ -30,8 +30,8 @@ impl<'a> Changes<'a> {
             current[index] = new.by_name.get(name).copied();
         }
         let mut previous = vec![None; new.rules.len()];
-        for (&name, patterns) in &old.by_attribute {
-            for pattern in patterns {
+        for (&name, &slot) in &old.by_attribute {
+            for pattern in &old.patterns[slot].all {
                 if let Some(index) = current[pattern.rule] {
                     previous[index] = Some((name, pattern.without_reason));
                 }
@@ -39,8 +39,8 @@ impl<'a> Changes<'a> {
         }
         let mut reusable = vec![false; new.rules.len()];
         let mut fresh = BTreeMap::<_, Vec<_>>::new();
-        for (&name, patterns) in &new.by_attribute {
-            for pattern in patterns {
+        for (&name, &slot) in &new.by_attribute {
+            for pattern in &new.patterns[slot].all {
                 reusable[pattern.rule] = previous[pattern.rule] == Some((name, pattern.without_reason));
                 if !reusable[pattern.rule] {
                     fresh.entry(name).or_default().push(*pattern);

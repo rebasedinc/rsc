@@ -7,7 +7,7 @@ use std::ops::Range;
 
 use rsc_syntax::{Element, NodeKind, ParseDiagnostic, SyntaxNode, SyntaxTree};
 
-use self::modules::Action;
+use self::modules::Inputs;
 use crate::{
     EXPECTATION_INDEX, Finding, Level, Origin, Pattern, Rule, Rules, Work,
     attribute::{Attribute, trivia},
@@ -146,7 +146,7 @@ impl Event {
 pub(super) enum Capture<'p> {
     None,
     File(&'p mut Vec<Event>),
-    Module(&'p mut Vec<Action>),
+    Module(&'p mut Inputs),
 }
 
 struct Scopes<'p, 'a> {
@@ -185,16 +185,6 @@ impl<'p, 'a> Scopes<'p, 'a> {
             && self.registry.rules[index].level == Level::Forbid
         {
             return Err(CheckError::ForbiddenExpectation(event.range));
-        }
-        if let Capture::Module(actions) = &mut self.capture
-            && let Effect::Match(rule) = event.effect
-        {
-            actions.push(Action::Match {
-                rule,
-                at: event.at,
-                range: event.range,
-            });
-            return Ok(());
         }
         if let Effect::Match(index) = event.effect
             && let Some(&Some(active)) = self.for_rule.get(index)
@@ -287,19 +277,16 @@ impl<'p, 'a> Scopes<'p, 'a> {
             range: marker.clone(),
             effect: Effect::Directive(index),
         })?;
-        if rules.rules[index].level == Level::Allow {
+        let enabled = rules.rules[index].level != Level::Allow;
+        if !enabled && !matches!(self.capture, Capture::Module(_)) {
             return Ok(());
         }
         let supported = supports_expectation(attr, owner, leading, remaining)?;
-        if !supported {
+        if enabled && !supported {
             return Err(CheckError::ExpectationScope(marker));
         }
-        if let Capture::Module(actions) = &mut self.capture {
-            actions.push(Action::Expect {
-                rule: index,
-                scope: owner.range(),
-                marker,
-            });
+        if let Capture::Module(inputs) = &mut self.capture {
+            inputs.expectation(index, owner.range(), marker, supported, enabled);
             return Ok(());
         }
         self.add(index, owner.range(), marker)
@@ -445,13 +432,24 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
         self.inspect(owner)?;
         for i in 0..self.candidates.len() {
             let (attr, matching) = self.candidates[i];
-            self.dispatch(owner, attr, matching, &[])?;
+            if let Capture::Module(inputs) = &mut self.scopes.capture {
+                inputs.attribute(
+                    owner.range().start,
+                    attr,
+                    self.source,
+                    self.scopes.registry,
+                    &mut self.remaining,
+                    self.work,
+                )?;
+            } else {
+                self.dispatch(owner, attr, matching, &[])?;
+            }
         }
         // A declaration's own attributes precede the child file in evaluation order.
-        if let Capture::Module(actions) = &mut self.scopes.capture
+        if let Capture::Module(inputs) = &mut self.scopes.capture
             && external_module(owner, self.source, &mut self.remaining)?
         {
-            actions.push(Action::Child(owner.range()));
+            inputs.child(owner.range());
         }
         Ok(())
     }
@@ -486,8 +484,10 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
                 self.scopes
                     .register(name, attr, owner, &mut leading, &mut self.remaining)?;
             }
-            if let Some(matching) = registry.by_attribute.get(attr.name) {
-                self.candidates.push((attr, matching));
+            if matches!(self.scopes.capture, Capture::Module(_)) {
+                self.candidates.push((attr, &[]));
+            } else if let Some(&slot) = registry.by_attribute.get(attr.name) {
+                self.candidates.push((attr, &registry.patterns[slot].all));
             }
         }
         if (matches!(self.scopes.capture, Capture::File(_)) || !self.scopes.active.is_empty())

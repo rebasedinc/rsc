@@ -99,6 +99,7 @@ impl<'a> Rules<'a> {
             rules: vec![builtin],
             by_name: BTreeMap::from([(("sr", "unfulfilled_expectation"), crate::EXPECTATION_INDEX)]),
             by_attribute: BTreeMap::new(),
+            patterns: Vec::new(),
         };
         let mut total = 0usize;
         for (index, &file) in files.iter().enumerate() {
@@ -202,13 +203,19 @@ impl<'a> Rules<'a> {
             }
             let level = level(name, Level::Warn);
             if level != Level::Allow {
-                self.by_attribute
-                    .entry(attribute.as_bytes())
-                    .or_default()
-                    .push(Pattern {
-                        rule: index,
-                        without_reason,
-                    });
+                let slot = *self.by_attribute.entry(attribute.as_bytes()).or_insert_with(|| {
+                    self.patterns.push(crate::Patterns::default());
+                    self.patterns.len() - 1
+                });
+                let group = &mut self.patterns[slot];
+                let pattern = Pattern {
+                    rule: index,
+                    without_reason,
+                };
+                group.all.push(pattern);
+                if !without_reason {
+                    group.with_reason.push(pattern);
+                }
             }
             self.rules.push(Rule {
                 name,

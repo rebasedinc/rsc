@@ -100,13 +100,24 @@ It rejects a missing child, a repeated module number, a different registry, or a
 A successful check gives one entry per visited module. Each finding uses byte offsets in its own source.
 An unfulfilled expectation points to its directive, even when the last relevant match disappeared from another file.
 
-Preparation records matches, enabled directives, and external declarations. It produces no verdict about the module tree.
-The work budget for preparation applies to one file. The traversal spends one work unit per recorded entry across all files.
-The output limit applies across the whole traversal. A declaration's attributes precede its child. The next sibling follows that child.
+Preparation records each candidate attribute's name, range, and top-level reason status once.
+It keeps native directives, their scope boundaries, and external declarations. It borrows no source bytes after preparation.
+The work budget for preparation applies to one file. The original traversal spends one unit per match, active directive, or child declaration.
+The output limit applies across all modules. A declaration's attributes precede its child. The next sibling follows that child.
 When every rule is off, the evaluator returns an empty root result without requesting a child.
 
-After a source edit, prepare the changed file again. Reuse the other prepared files with the current links.
-Combining them checks scopes again without running predicates. A different registry requires new preparation.
+## Try a temporary rule across modules
+
+1. Call `root.check_linked(root_id, limits, resolve)` for the first check. Keep the returned `CheckedModules`.
+2. Give readers `checked.findings()`. They share the same report without any evaluation.
+3. Compile the changed selection. Call `checked.recheck(&selection, limits)` while the source revisions and links still apply.
+4. After a source edit, prepare the changed file under the original registry. Use the current links for a new check.
+
+A different selection uses the recorded attributes and the validated links. It needs no tree or resolver.
+The evaluator checks directive targets, levels, and scopes again. A removed or forbidden target fails the request.
+Each recorded directive, declaration, and candidate attribute costs one work unit. Each additional match on an attribute costs one more.
+A failed request leaves the original report available. The original registry can borrow that report when the output budget permits it.
+A completely disabled initial selection captured no syntax. Enabling a rule then returns `ModuleError::Unprepared` and requires preparation.
 
 ## Reuse findings after an edit
 

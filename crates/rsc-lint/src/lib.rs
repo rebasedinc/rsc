@@ -26,7 +26,7 @@ mod revision;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-pub use check::modules::{LinkProblem, ModuleError, PreparedModule};
+pub use check::modules::{CheckedModules, LinkProblem, ModuleError, ModuleFindings, PreparedModule};
 pub use check::{CheckError, Limits, RuleLimit};
 pub use definition::{DefinitionError, DefinitionProblem, RuleFile};
 pub use revision::{CheckedFile, ExampleError, Work};
@@ -81,13 +81,27 @@ struct Pattern {
     without_reason: bool,
 }
 
+// A v1 attribute has two possible selections. Compile both in declaration order.
+#[derive(Debug, Default)]
+struct Patterns {
+    all: Vec<Pattern>,
+    with_reason: Vec<Pattern>,
+}
+
+impl Patterns {
+    fn select(&self, reason: bool) -> &[Pattern] {
+        if reason { &self.with_reason } else { &self.all }
+    }
+}
+
 /// Compiled rules and dispatch tables for one effective policy.
 /// The tables borrow the definitions and allocate no storage per source revision.
 #[derive(Debug)]
 pub struct Rules<'a> {
     rules: Vec<Rule<'a>>,
     by_name: BTreeMap<(&'a str, &'a str), usize>,
-    by_attribute: BTreeMap<&'a [u8], Vec<Pattern>>,
+    by_attribute: BTreeMap<&'a [u8], usize>,
+    patterns: Vec<Patterns>,
 }
 
 impl<'a> Rules<'a> {

@@ -110,7 +110,7 @@ fn check_child(rules: &Rules<'_>, tree: &SyntaxTree<'_>, clean: &[Finding<'_>]) 
         work: usize::MAX,
         findings: clean.len() + 1,
     };
-    let result = parent.check(0, limits, |id, _| (id == 0).then_some((1, &child)));
+    let result = parent.check_linked(0, limits, |id, _| (id == 0).then_some((1, &child)));
     if let Err(ModuleError::Link {
         parent: 1,
         problem: LinkProblem::Missing,
@@ -121,7 +121,8 @@ fn check_child(rules: &Rules<'_>, tree: &SyntaxTree<'_>, clean: &[Finding<'_>]) 
         assert!(range.start < range.end && range.end <= tree.source().len());
         return;
     }
-    let rows = result.expect("complete parent and child");
+    let linked = result.expect("complete parent and child");
+    let rows = linked.findings();
     assert!(rows[&1].iter().eq(clean.iter().filter(|f| f.rule != RULE)));
     if clean.iter().any(|f| f.rule == RULE) {
         assert_eq!(rows[&0], []);
@@ -133,4 +134,20 @@ fn check_child(rules: &Rules<'_>, tree: &SyntaxTree<'_>, clean: &[Finding<'_>]) 
             (UNFULFILLED_EXPECTATION, Some(RULE), 0..73)
         );
     }
+
+    // Change one predicate and enable a previously unselected attribute. The file check supplies
+    // independent matches. The parent consumes only visible allow matches.
+    let file = RuleFile {
+        name: "temporary",
+        bytes: b"v1 workspace::extra attribute derive => Review.\nv1 workspace::expect_reason attribute expect => Review.\nv1 workspace::handwritten_allow attribute allow => Explain.",
+    };
+    let next = Rules::compile(&[file], |_, level| level).expect("temporary definitions");
+    let more = Limits {
+        work: usize::MAX,
+        findings: tree.source().len() + 1,
+    };
+    let clean = next.check(tree, more).expect("same legal directives");
+    let current = linked.recheck(&next, more).expect("complete linked result");
+    assert!(current[&1].iter().eq(clean.iter().filter(|f| f.rule != RULE)));
+    assert_eq!(current[&0], rows[&0]);
 }
