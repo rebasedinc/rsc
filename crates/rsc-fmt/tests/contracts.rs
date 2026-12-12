@@ -386,6 +386,81 @@ fn nested_method_arguments_keep_their_breaks() {
     }
 }
 
+/// A call must use the indentation of its final method, including a continuation after a binding.
+/// Checking only one argument misses deeper receiver breaks. Counting a try incorrectly can move a binding without saving a line.
+#[test]
+fn nested_methods_respect_continuation_lines() {
+    let source = include_bytes!("fixtures/chain-width/nested-methods.rs");
+    let expected = include_bytes!("fixtures/chain-width/nested-methods-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// The chain, list and binding must count preserved macro groups and closure bodies.
+/// Dropping a group or reading borrowed closure pipes as an operator can hide a required break.
+#[test]
+fn chain_width_includes_macros_and_closures() {
+    let source = include_bytes!("fixtures/chain-width/macro-arguments.rs");
+    let expected = include_bytes!("fixtures/chain-width/macro-arguments-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// The first line of a multiline argument must fit before the renderer writes the body.
+/// Counting only the method name misses closure parameters and continued strings.
+#[test]
+fn nested_method_measures_the_first_argument_line() {
+    let source = br#"fn panel(){
+view.child(button("dismiss","Dismiss").on_click(cx.listener(|this,_,_,cx|{this.update();cx.notify();})));
+view.child(item.text().child("Use the local system notification settings to configure the application. \
+                     Select an action to change the current setting."));
+}
+"#;
+    let expected = br#"fn panel() {
+    view.child(
+        button("dismiss", "Dismiss").on_click(cx.listener(|this, _, _, cx| {
+            this.update();
+            cx.notify();
+        })),
+    );
+    view.child(item.text().child(
+        "Use the local system notification settings to configure the application. \
+                     Select an action to change the current setting.",
+    ));
+}
+"#;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// Removing an arm block must leave room for the method, try operator and new comma.
+/// Omitting the try from the width calculation makes the second pass break the argument list.
+#[test]
+fn match_arm_reserves_the_method_suffix() {
+    let source = b"fn edit(){if ready{let edit=match kind{
+DependencyType::Production=>{toml.add_dependency(&requirement,source.as_ref(),raw)?}
+DependencyType::Dev=>{toml.add_dev_dependency(&requirement,source.as_ref(),raw)?}
+};}}
+";
+    let expected = b"fn edit() {
+    if ready {
+        let edit = match kind {
+            DependencyType::Production => {
+                toml.add_dependency(&requirement, source.as_ref(), raw)?
+            }
+            DependencyType::Dev => toml.add_dev_dependency(&requirement, source.as_ref(), raw)?,
+        };
+    }
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// A single method can exceed the chain width. Breaking inside its argument wastes space on the next line.
 #[test]
 fn nested_method_uses_the_available_argument_line() {

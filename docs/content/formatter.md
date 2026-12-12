@@ -62,8 +62,11 @@ When a method call cannot fit a literal, the formatter can retain the enclosing 
 | --- | --- |
 | Measure a receiver, its methods and the final argument | [`chains::Shape::measure`](../../crates/rsc-fmt/src/chains.rs) |
 | Measure the final method on its own line | [`chains::LastMethod::measure`](../../crates/rsc-fmt/src/chains.rs) |
+| Check a nested method at the caller's indentation | [`chains::LastMethod::fits_argument`](../../crates/rsc-fmt/src/chains.rs) |
 | Decide whether a method break saves a line | [`chains::Shape::split_at`](../../crates/rsc-fmt/src/chains.rs) |
 | Decide whether to move the entire argument or break an inner call | [`chains::move_argument`](../../crates/rsc-fmt/src/chains.rs) |
+| Compare the initializer beside the binding and below it | [`chains::move_value`](../../crates/rsc-fmt/src/chains.rs) |
+| Check a method and its try operators before removing match arm braces | [`chains::arm_tail_width`](../../crates/rsc-fmt/src/chains.rs) |
 | Identify lists that already require separate lines | [`layout::list_open`](../../crates/rsc-fmt/src/layout.rs) |
 | Fit an argument at the actual column with closing punctuation | [`ListStart::fit_call`](../../crates/rsc-fmt/src/layout.rs) |
 | Wrap a list after its final width becomes known | [`List::close`](../../crates/rsc-fmt/src/layout.rs) |
@@ -79,6 +82,15 @@ The [multiple argument test](../../crates/rsc-fmt/tests/fixtures/chain-width/arg
 The formatter measures the chain through the opening parenthesis. It also measures the method on a separate line.
 Each measurement includes the closing punctuation. A trailing comma moves with the argument.
 The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/arguments-default.rs) shows when a break before the method saves space.
+
+The [nested calls](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-methods.rs) test the same method at two indentation levels.
+`list_open` records the widths in `CallFit`. Only `ListStart::fit_call` knows the column where the argument starts.
+An initializer can move below its binding if the extra indentation changes where the method breaks.
+The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-methods-default.rs) also shows how a second `?` can change the break.
+
+The [macro examples](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-arguments.rs) include a repeated array element, a pattern and an interpolation.
+When the formatter copies a macro group, the chain and the list both count its original spelling.
+The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-arguments-default.rs) keeps the macro tokens intact.
 
 ## Qualification
 

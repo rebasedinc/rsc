@@ -84,7 +84,7 @@ enum Role<'s> {
     ClosePipe(SyntaxNode<'s>),
     EmptyCall(Option<SyntaxNode<'s>>),
     ListOpen(ListKind, bool),
-    CallOpen(ListKind, bool, SyntaxNode<'s>, u8),
+    CallOpen(ListKind, bool, SyntaxNode<'s>, CallFit),
     ElementComma(Children<'s>),
     CallClose,
     TupleClose,
@@ -397,10 +397,7 @@ impl<'s> Parts<'s> {
                                     tail.kind(),
                                     NodeKind::Literal | NodeKind::Path | NodeKind::Postfix | NodeKind::Aggregate
                                 )
-                                && !chains::multiline_tuple(tail)
-                                && !chains::multiline_call(tail)
-                                && !chains::Shape::read(tail).is_some_and(|s| s.wraps(0))
-                                && let Some(width) = chains::operand_width(tail).and_then(|w| u8::try_from(w).ok())
+                                && let Some(width) = chains::arm_tail_width(tail)
                             {
                                 body = Body::ArmTail(width);
                             }
@@ -1830,6 +1827,14 @@ fn packed_literals(array: SyntaxNode<'_>) -> bool {
     width.saturating_sub(2) > 60
 }
 
+#[derive(Clone, Copy)]
+enum CallFit {
+    Default,
+    Receiver(u8),
+    Method(chains::LastMethod),
+    Closure(u8, chains::ClosureHead),
+}
+
 fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
     if kind == ListKind::Record && wide_fields(node, start) {
         return Role::ListOpen(kind, true);
@@ -1844,7 +1849,7 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
     let mut sole_call = false;
     let mut field = false;
     let mut wide_receiver = false;
-    let mut receiver_call = 0;
+    let mut fit = CallFit::Default;
     let mut closure = None;
     for child in node.children() {
         if let Element::Node(value) = child
@@ -1882,13 +1887,26 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
             );
             nested_call |= matches!(kind, ListKind::Tuple { .. }) && binary::has_wide_record(value);
             if value.kind() == NodeKind::Postfix && (value.text().len() > 30 || value.text().contains(&b'\n')) {
+                if arguments == 1
+                    && kind.call()
+                    && let Some((open, head)) = chains::method_closure(value)
+                {
+                    fit = CallFit::Closure(open, head);
+                }
                 if let Some(shape) = chains::Shape::read(value) {
                     let split = shape.receiver_wraps();
                     if arguments == 1 && shape.receiver > 60 && !split {
                         wide_receiver = true;
                         if kind.call() && shape.receiver_call() {
-                            receiver_call = chains::line_width(shape.receiver);
+                            fit = CallFit::Receiver(chains::line_width(shape.receiver));
                         }
+                    }
+                    if arguments == 1
+                        && kind.call()
+                        && !split
+                        && let Some(method) = shape.argument_method()
+                    {
+                        fit = CallFit::Method(method);
                     }
                     nested_chain |= split || shape.wraps(0) || shape.argument_chain;
                 }
@@ -1912,8 +1930,8 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
         }
     }
     let short_callee = kind.call() && arguments == 1 && closure.is_none() && chains::short_callee(node);
-    if !short_callee || field || line_comment {
-        receiver_call = 0;
+    if field || line_comment || matches!(fit, CallFit::Receiver(_)) && !short_callee {
+        fit = CallFit::Default;
     }
     let short_callee = short_callee && !wide_receiver;
     let kind = if matches!(kind, ListKind::Array { .. }) {
@@ -1953,7 +1971,7 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
                     kind.call() && list_bytes > 60 && chains::long_argument_list(node)
                 });
     if kind.call() && arguments != 0 {
-        Role::CallOpen(kind, vertical, node, receiver_call)
+        Role::CallOpen(kind, vertical, node, fit)
     } else {
         Role::ListOpen(kind, vertical)
     }
@@ -1971,7 +1989,7 @@ impl ListStart {
     fn fit_call(
         &mut self,
         call: SyntaxNode<'_>,
-        receiver_call: u8,
+        fit: CallFit,
         lines: &Lines<'_>,
         lists: &[List],
         statements: &mut Statements<'_>,
@@ -1982,29 +2000,34 @@ impl ListStart {
         if method {
             statements.method(end, lines);
         }
-        let occupied = |suffix: &[u8]| {
-            let reserve = closing_punctuation(suffix, false, lists).0;
-            lines.column() + 2 + usize::from(reserve)
-        };
+        let reserve = |suffix: &[u8]| usize::from(closing_punctuation(suffix, false, lists).0);
         let ListKind::SingleArgument {
             combine_chain,
             nested_call,
         } = &mut self.kind
         else {
             // A nested method shares its last line with the closing punctuation of its callers.
-            if method
-                && !self.vertical
-                && matches!(self.kind, ListKind::Arguments { packed: false })
-                && lists
+            if method && !self.vertical && matches!(self.kind, ListKind::Arguments { packed: false }) {
+                let suffix = source[end..].trim_ascii_start();
+                let nested = lists
                     .last()
-                    .is_some_and(|list| !list.vertical() && matches!(list.kind, ListKind::SingleArgument { .. }))
-            {
-                let used = occupied(&source[end..]);
+                    .is_some_and(|list| !list.vertical() && matches!(list.kind, ListKind::SingleArgument { .. }));
+                if !nested && !suffix.starts_with(b"?") {
+                    return;
+                }
+                // The chain and the method each reserve a try in addition to the printed punctuation.
+                let tries = suffix
+                    .iter()
+                    .filter(|b| !b.is_ascii_whitespace())
+                    .take_while(|&&b| b == b'?')
+                    .take(100)
+                    .count();
+                let used = lines.column() + 2 + reserve(suffix) + 2 * tries;
                 self.argument_width = u8::try_from(100usize.saturating_sub(used).min(60)).expect("default call width");
             }
             return;
         };
-        if self.vertical && receiver_call == 0 {
+        if self.vertical && matches!(fit, CallFit::Default) {
             return;
         }
 
@@ -2018,9 +2041,23 @@ impl ListStart {
         } else {
             &source[end..]
         };
-        let used = occupied(suffix);
+        let reserve = reserve(suffix);
+        let used = lines.column() + 2 + reserve;
+        let indent = (lines.depth + 1) * 4;
+        if self.vertical
+            && let CallFit::Method(method) = fit
+        {
+            self.vertical = !method.fits_argument(lines.column() + 1, indent, 1 + reserve);
+            return;
+        }
+        if !self.vertical
+            && let CallFit::Closure(open, head) = fit
+        {
+            self.vertical = head.first_line(usize::from(open), lines.column() + 1) > 60;
+            return;
+        }
         // A receiver that breaks inside its own call can share a short callee's line.
-        if receiver_call != 0 {
+        if let CallFit::Receiver(receiver_call) = fit {
             let jump = lines.bytes[lines.start..].trim_ascii_start().starts_with(b"return ");
             if used + usize::from(receiver_call) + usize::from(jump) > 100 {
                 self.vertical = false;
@@ -2043,7 +2080,6 @@ impl ListStart {
                 .current
                 .as_ref()
                 .is_some_and(|s| s.scope.node.range().start == call.range().start);
-        let indent = (lines.depth + 1) * 4;
         let mut room = 100usize.saturating_sub(used);
         // A separate argument must also fit at its indentation with a trailing comma.
         if room + indent >= 100 && !*combine_chain && chains::short_callee(call) {
@@ -2401,16 +2437,33 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 );
             }
             let assignment = previous.as_ref().is_some_and(|p| {
-                matches!(p.role, Role::ValueAfter(value, _) if value.range() == chain.span)
+                matches!(p.role, Role::ValueAfter(value, _) if value.range() == chain.span
                     && binary::assignment(p.text)
-            }) && chain.move_after_assignment(column, indent, suffix);
+                    && chain.move_after_assignment(value, column, indent, suffix))
+            });
             if assignment {
                 lines.bytes.truncate(lines.bytes.len() - 1);
                 lines.line();
                 lines.depth += 1;
                 column = indent;
             }
-            let split_links = chain.split_at(column, (lines.depth + 1) * 4, suffix + usize::from(argument_comma));
+            let reserve = if column == 0 && chain.argument_method().is_some() {
+                if lists.last().is_some_and(|list| {
+                    matches!(
+                        list.kind,
+                        ListKind::SingleArgument {
+                            combine_chain: false,
+                            ..
+                        }
+                    )
+                }) {
+                    column = lines.column();
+                }
+                usize::from(closing_punctuation(&source[chain.span.end..], false, &lists).0)
+            } else {
+                suffix + usize::from(argument_comma)
+            };
+            let split_links = chain.split_at(column, (lines.depth + 1) * 4, reserve);
             if split_links || assignment || chain.follow_receiver {
                 let indent = if !split_links {
                     ChainIndent::Inline
@@ -2829,8 +2882,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     argument_width: 60,
                     omit_comma: matches!(kind, ListKind::Parameters { variadic: true, .. }),
                 };
-                if let Role::CallOpen(_, _, call, receiver_call) = part.role {
-                    start.fit_call(call, receiver_call, &lines, &lists, &mut statements, source);
+                if let Role::CallOpen(_, _, call, fit) = part.role {
+                    start.fit_call(call, fit, &lines, &lists, &mut statements, source);
                 }
                 let kind = start.kind;
                 let column = lines.column();
