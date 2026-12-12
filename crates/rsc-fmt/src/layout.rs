@@ -31,7 +31,7 @@ enum Body {
     Function,
     FunctionBlock,
     FunctionPointer,
-    InlineTail { width: u8, chained: bool },
+    InlineTail { width: u8, suffix: u8, chained: bool },
     ClosureTail { width: u8, chained: bool },
     LetElse(u8),
     TypeAlias,
@@ -531,7 +531,7 @@ impl<'s> Parts<'s> {
                         NodeKind::Block if parent == NodeKind::Generics => {
                             if let Some(width) = type_width::const_tail(node) {
                                 // Reserve the separator or closing bracket of the generic list.
-                                body = Body::InlineTail { width: width + 1, chained: false };
+                                body = Body::InlineTail { width: width + 1, suffix: 1, chained: false };
                             }
                             None
                         }
@@ -557,7 +557,7 @@ impl<'s> Parts<'s> {
                         {
                             if let Some(width) = chains::inline_block_width(node) {
                                 let (suffix, chained) = closing_punctuation(&self.source[range.end..], false, core::iter::empty());
-                                body = Body::InlineTail { width: width + suffix, chained };
+                                body = Body::InlineTail { width: width + suffix, suffix, chained };
                             }
                             None
                         }
@@ -2011,6 +2011,34 @@ impl<'s> Statements<'s> {
         }
     }
 
+    fn check_literal(&mut self, text: &[u8], lists: &Lists, depth: usize, style: crate::StyleEdition) {
+        let Some(list) = lists.last() else { return };
+        let Some(statement) = self.current.as_mut() else { return };
+        let mut rows = text.split(|&b| b == b'\n');
+        let Some(first) = rows.next() else { return };
+        // A free call can carry a wide raw string. Methods also check the remaining rows.
+        if text.len() > 100
+            && (self.method.is_some() || !text.starts_with(b"r"))
+            && lists.iter().any(|l| l.kind.call())
+            && rows.any(|row| row.len() > 100 && row.is_ascii())
+        {
+            statement.retain = true;
+        }
+        // Reserve a comma on the argument row. Style 2024 permits an overlong escaped string.
+        if (depth + usize::from(!list.vertical())) * 4 + first.len() < 100 || !first.is_ascii() {
+            return;
+        }
+        if first.len() == text.len() {
+            statement.retain |= style == crate::StyleEdition::E2021
+                && text.starts_with(b"\"")
+                && self.method.is_none()
+                && (list.kind.call()
+                    || matches!(list.kind, ListKind::Tuple { .. }) && lists.iter().any(|l| l.kind.call()));
+        } else if list.vertical() && (text.starts_with(b"\"") || text.starts_with(b"b\"")) {
+            statement.retain |= style == crate::StyleEdition::E2021 || !first.ends_with(b"\\");
+        }
+    }
+
     fn finish(
         &mut self,
         next: usize,
@@ -2258,7 +2286,11 @@ fn packed_width(children: &Children<'_>, source: &[u8]) -> Option<usize> {
             _ => return None,
         }
     };
-    let width = chains::operand_width(value)? + leading.map_or(0, |r| r.len() + 6);
+    let width = if value.kind() == NodeKind::Literal && value.text().contains(&b'\n') {
+        value.text().len()
+    } else {
+        chains::operand_width(value)?
+    } + leading.map_or(0, |r| r.len() + 6);
     Some(match rest.next() {
         Some(Element::Token(Kind::LineComment(_), range))
             if !source[value.range().end..range.start].contains(&b'\n') =>
@@ -2337,6 +2369,7 @@ fn list_open<'s>(
         return Role::ListOpen(kind, true);
     }
     let mut line_comment = false;
+    let mut literal_row = None;
     let mut multiline_binary = false;
     let mut nested_call = false;
     let mut opaque_group = false;
@@ -2364,6 +2397,9 @@ fn list_open<'s>(
                 return Role::ListOpen(kind, true);
             }
             arguments += 1;
+            if value.kind() == NodeKind::Literal && literal_row.is_none() {
+                literal_row = value.text().iter().position(|&b| b == b'\n');
+            }
             multiline_binary |=
                 value.kind() == NodeKind::Binary && value.text().contains(&b'\n') && binary::commented_operator(value);
             if arguments == 1 && matches!(kind, ListKind::Array { .. }) && value.range().len() > 58 {
@@ -2484,7 +2520,11 @@ fn list_open<'s>(
     } else {
         None
     };
+    // Only the first row of a multiline argument can share the opening delimiter.
     let vertical = line_comment
+        || literal_row.is_some_and(|width| {
+            width > 60 || arguments > 1 || !(short_callee || matches!(kind, ListKind::Array { .. }))
+        })
         || multiline_binary && !short_callee
         || arguments == 1 && wide_record
         || arguments > 1 && opaque_group && !kind.call()
@@ -2538,6 +2578,17 @@ impl ListStart {
             statements.method(end, lines);
         }
         let reserve = |suffix: &[u8]| usize::from(closing_punctuation(suffix, false, lists.iter().rev()).0);
+        let method_tries = || {
+            if method && chains::short_receiver(call).is_none() {
+                source[end..]
+                    .trim_ascii_start()
+                    .iter()
+                    .take_while(|&&b| b == b'?')
+                    .count()
+            } else {
+                0
+            }
+        };
         if let ListKind::ClosureArgument(Some(head)) = self.kind
             && head.macro_width != 0
         {
@@ -2555,13 +2606,8 @@ impl ListStart {
         if let ListKind::ClosureArgument(Some(head)) = &mut self.kind
             && head.match_width != 0
         {
-            let tail = &source[end..];
-            let tries = if method && chains::short_receiver(call).is_none() {
-                tail.trim_ascii_start().iter().take_while(|&&b| b == b'?').count()
-            } else {
-                0
-            };
-            self.vertical |= head.move_match(lines.column() + 1, reserve(tail) + tries * 2, tries);
+            let tries = method_tries();
+            self.vertical |= head.move_match(lines.column() + 1, reserve(&source[end..]) + tries * 2, tries);
         }
         let ListKind::SingleArgument {
             combine_chain,
@@ -2571,7 +2617,7 @@ impl ListStart {
             if !self.vertical
                 && let CallFit::ClosureList(width) = fit
             {
-                let used = lines.column() + 2 + reserve(&source[end..]);
+                let used = lines.column() + 2 + reserve(&source[end..]) + method_tries() * 2;
                 self.vertical = used + usize::from(width) > 100
                     || lists
                         .last()
@@ -2893,7 +2939,7 @@ impl List {
 }
 
 /// A single block argument can use the line. A nested call or several arguments share the call width.
-fn inline_room(lines: &Lines<'_>, lists: &Lists, block: bool) -> usize {
+fn inline_room(lines: &Lines<'_>, lists: &Lists, suffix: u8) -> usize {
     let end = lines.bytes.len();
     let mut room = 100usize.saturating_sub(end - lines.start);
     for (depth, list) in lists.iter().rev().enumerate() {
@@ -2909,8 +2955,8 @@ fn inline_room(lines: &Lines<'_>, lists: &Lists, block: bool) -> usize {
             break;
         }
         if direct || nested {
-            // The closing parenthesis counts against the line, outside the arguments' 60 columns.
-            room = room.min((60 + usize::from(block && direct)).saturating_sub(end - start));
+            // Closing punctuation uses the line width but sits outside the argument list.
+            room = room.min((60 + if direct { usize::from(suffix) } else { 0 }).saturating_sub(end - start));
         }
     }
     room
@@ -2997,32 +3043,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             lines.start = lines.bytes.len();
         }
         statements.start(statement, &lines);
-        // Style 2021 must fit the string and its comma even after the arguments move to separate lines.
-        if options.style_edition == crate::StyleEdition::E2021
-            && matches!(part.role, Role::Word)
-            && lines.depth * 4 + part.text.len() + 5 > 100
-            && part.text.starts_with(b"\"")
-            && statements.method.is_none()
-            && let Some(list) = lists.last()
-            && (lines.depth + usize::from(!list.vertical())) * 4 + part.text.len() + 1 > 100
-            && (list.kind.call() || matches!(list.kind, ListKind::Tuple { .. }) && lists.iter().any(|l| l.kind.call()))
-            && part.text.is_ascii()
-            && !part.text.contains(&b'\n')
-            && let Some(statement) = statements.current.as_mut()
-        {
-            statement.retain = true;
-        }
-        if matches!(part.role, Role::Word)
-            && part.text.len() > 100
-            && lists.iter().any(|list| list.kind.call())
-            && part
-                .text
-                .split(|&b| b == b'\n')
-                .skip(1)
-                .any(|row| row.len() > 100 && row.is_ascii())
-            && let Some(statement) = statements.current.as_mut()
-        {
-            statement.retain = true;
+        if matches!(part.role, Role::Word) && lines.depth * 4 + part.text.len() + 5 > 100 && !lists.is_empty() {
+            statements.check_literal(part.text, &lists, lines.depth, options.style_edition);
         }
         if let Some(brace) = control_brace {
             headers.push((brace, lines.start, lines.column()));
@@ -4217,7 +4239,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         }
                         _ => {
                             usize::from(width) + statements.chain_suffix(chained, &lines)
-                                <= inline_room(&lines, &lists, false)
+                                <= inline_room(&lines, &lists, 0)
                         }
                     } =>
             {
@@ -4286,10 +4308,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     bodies.push(body);
                     lines.space();
                 } else if part.range.start < inline_if_end
-                    || matches!(body, Body::InlineTail { width, chained } if usize::from(width) + 3 + statements.chain_suffix(chained, &lines) <= inline_room(&lines, &lists, true))
+                    || matches!(body, Body::InlineTail { width, suffix, chained } if usize::from(width) + 3 + statements.chain_suffix(chained, &lines) <= inline_room(&lines, &lists, suffix))
                 {
                     bodies.push(Body::InlineTail {
                         width: 0,
+                        suffix: 0,
                         chained: false,
                     });
                     lines.space();

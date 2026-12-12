@@ -2112,3 +2112,119 @@ fn a_macro_guard_can_move_with_its_closure() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A newline inside a literal must keep its bytes. Counting it as an argument break left the surrounding list on one line.
+#[test]
+fn a_multiline_string_moves_as_an_argument() {
+    let source = br##"fn store(){
+dir.insert(path(),r#"
+[workspace]
+members = ["alpha"]
+"#);
+let value = parse("name
+field");
+let label = f("one
+two");
+entry.expect("This entry should have an associated value before the next step \
+in the operation");
+}
+"##;
+    let expected = br##"fn store() {
+    dir.insert(
+        path(),
+        r#"
+[workspace]
+members = ["alpha"]
+"#,
+    );
+    let value = parse(
+        "name
+field",
+    );
+    let label = f("one
+two");
+    entry.expect(
+        "This entry should have an associated value before the next step \
+in the operation",
+    );
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A borrow and singleton tuple commas take space. Losing their width joined long chains.
+#[test]
+fn method_arguments_reserve_their_printed_punctuation() {
+    let source = br##"fn configure(){
+async_wasm_func.call_async(&mut caller, &[], &mut []).await?;
+linker.root().func_wrap("f", |mut cx, (r,): (ResourceAny,)| { r.drop(); Ok(()) })?;
+let func=Func::wrap(&mut store,|| -> Result<()> { Err(ThrownException.into()) });
+}
+"##;
+    let expected = br##"fn configure() {
+    async_wasm_func
+        .call_async(&mut caller, &[], &mut [])
+        .await?;
+    linker
+        .root()
+        .func_wrap("f", |mut cx, (r,): (ResourceAny,)| {
+            r.drop();
+            Ok(())
+        })?;
+    let func = Func::wrap(&mut store, || -> Result<()> { Err(ThrownException.into()) });
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// Only the opening line of a wrapped macro shares the method line. Counting its contents split the receiver.
+#[test]
+fn a_borrowed_macro_can_split_inside_a_method() {
+    let source = br##"fn run(){
+site_packages.child("easy-install.pth").write_str(&format!("something\n{}\nanother thing\n", target.path().to_str().unwrap()))?;
+}
+"##;
+    let expected = br##"fn run() {
+    site_packages.child("easy-install.pth").write_str(&format!(
+        "something\n{}\nanother thing\n",
+        target.path().to_str().unwrap()
+    ))?;
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A try reduces the room for the final method. Ignoring it put a callback on the wrong line.
+#[test]
+fn a_try_counts_before_the_callback_moves() {
+    let source = br##"fn configure(){
+registry_for_borrowed_resource_types.root().func_wrap("f", |mut cx, (r,): (ResourceAny,)| { r.drop(); Ok(()) })?;
+registry_for_shared_borrowed_resource_types.root().func_wrap("f", |mut cx, (r,): (ResourceAny,)| { r.drop(); Ok(()) })?;
+}
+"##;
+    let expected = br##"fn configure() {
+    registry_for_borrowed_resource_types.root().func_wrap(
+        "f",
+        |mut cx, (r,): (ResourceAny,)| {
+            r.drop();
+            Ok(())
+        },
+    )?;
+    registry_for_shared_borrowed_resource_types
+        .root()
+        .func_wrap("f", |mut cx, (r,): (ResourceAny,)| {
+            r.drop();
+            Ok(())
+        })?;
+}
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

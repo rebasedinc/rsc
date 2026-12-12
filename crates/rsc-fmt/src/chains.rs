@@ -208,7 +208,7 @@ impl LastMethod {
             let (through_open, before_method) = header()?;
             let argument_width = width.checked_sub(through_open + 1 + tries)?;
             // A single literal, path or method can use the full line. Nested functions share the list width.
-            if through_open > 60
+            if through_open + tries > 60
                 || !braced
                     && argument_width > 60
                     && argument.is_none_or(|arg| {
@@ -1224,7 +1224,7 @@ pub(super) fn short_callee(call: SyntaxNode<'_>) -> bool {
             || method_suffix(callee).is_some_and(|name| name.len() + 1 < 4))
 }
 
-/// Three unpacked arguments give the final method at least five lines when it wraps.
+/// Three unpacked arguments or a second argument with a block closure need at least five lines.
 fn tall_arguments(call: SyntaxNode<'_>) -> bool {
     let mut count = 0;
     let mut short = true;
@@ -1232,7 +1232,8 @@ fn tall_arguments(call: SyntaxNode<'_>) -> bool {
         if let Element::Node(arg) = child {
             count += 1;
             short = short && short_argument(arg);
-            if !short && count >= 3 {
+            if !short && count >= 3 || count == 2 && is_closure(arg) && closure_head(arg).is_some_and(|head| head.block)
+            {
                 return true;
             }
         }
@@ -2502,8 +2503,18 @@ fn measure_flat(
             && (matches!(kind, Kind::Punct(b'(' | b'[')) || kind == Kind::Punct(b'{') && last_dot.is_some())
         {
             while groups.next_if(|g| g.range().start < range.start).is_some() {}
+            let group = groups.next_if(|g| g.range().start == range.start && g.range().end <= end);
+            // A wrapped macro after the last dot shares only its opening delimiter with the method.
+            if last_dot.is_some_and(|at| range.start > at)
+                && kind == Kind::Punct(b'(')
+                && group.is_some_and(|g| {
+                    g.range().len() > 62 && crate::macro_args::Shape::read(g).is_some_and(|s| s.wraps_arguments)
+                })
+            {
+                return Some((width + 1, prefix));
+            }
             // The renderer copies an unrecognized macro group. Count its spelling, including internal spaces.
-            if let Some(group) = groups.next_if(|g| g.range().start == range.start && g.range().end <= end)
+            if let Some(group) = group
                 && (kind == Kind::Punct(b'{')
                     || last_dot.is_some_and(|at| range.start < at)
                         && tokens.peek().is_some_and(|(k, _)| *k == Kind::Punct(b'{'))
@@ -2697,6 +2708,15 @@ fn measure_flat(
         let next_word = is_word(kind);
         if comma && !matches!(kind, Kind::Punct(b')' | b']' | b'>')) {
             width += 2;
+        } else if comma && parameters && kind == Kind::Punct(b')') {
+            // The comma in a singleton tuple belongs to the closure parameter's pattern or type.
+            let tuple = token_owner(node, range.start);
+            if matches!(tuple.kind(), NodeKind::Pattern | NodeKind::Type)
+                && tuple.text().starts_with(b"(")
+                && tuple.children().filter(|c| matches!(c, Element::Node(_))).count() == 1
+            {
+                width += 1;
+            }
         }
         comma = kind == Kind::Punct(b',');
         let closes_operand = matches!(previous, b")" | b"]" | b"?");
@@ -2707,6 +2727,7 @@ fn measure_flat(
             width += match kind {
                 Kind::BlockComment(Doc::None) if matches!(previous, b"," | b"(" | b"[") => columns + 1,
                 Kind::Punct(b',') => 0,
+                Kind::Punct(b'[' | b'(') if previous == b"mut" => 2,
                 Kind::Punct(p @ (b'&' | b'|'))
                     if !parameters
                         && !matches!(previous, b"" | b"(" | b"[" | b"," | b"&")
