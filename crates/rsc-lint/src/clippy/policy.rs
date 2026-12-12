@@ -256,21 +256,26 @@ impl<'a> SourcePolicy<'a> {
         self.resolve(None, rule, groups, inherited)
     }
 
-    fn resolve(&self, at: Option<usize>, rule: &str, groups: &[&str], inherited: Level) -> Decision {
-        let scope = |name: &str| {
-            let entries = self.levels.get(name)?;
-            match at {
-                Some(pos) => entries.get(enclosing(entries, pos)?),
-                None => entries.first().filter(|s| s.file),
-            }
-        };
-        let selected = std::iter::once(rule)
+    fn scope(&self, at: Option<usize>, name: &str) -> Option<&Scope> {
+        let entries = self.levels.get(name)?;
+        match at {
+            Some(pos) => entries.get(enclosing(entries, pos)?),
+            None => entries.first().filter(|s| s.file),
+        }
+    }
+
+    fn selected(&self, at: Option<usize>, rule: &str, groups: &[&str]) -> Option<&Decision> {
+        std::iter::once(rule)
             .chain(groups.iter().copied())
-            .filter_map(|name| scope(name.strip_prefix("clippy::")?))
-            .max_by_key(|entry| entry.marker);
-        let action = selected.map_or(Decision::Level(inherited), |entry| entry.action.clone());
+            .filter_map(|name| self.scope(at, name.strip_prefix("clippy::")?))
+            .max_by_key(|entry| entry.marker)
+            .map(|entry| &entry.action)
+    }
+
+    fn resolve(&self, at: Option<usize>, rule: &str, groups: &[&str], inherited: Level) -> Decision {
+        let action = self.selected(at, rule, groups).cloned().unwrap_or(Decision::Level(inherited));
         if action == Decision::Level(Level::Warn)
-            && let Some(group) = scope("warnings")
+            && let Some(group) = self.scope(at, "warnings")
         {
             return group.action.clone();
         }
