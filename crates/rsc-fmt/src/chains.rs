@@ -1365,6 +1365,7 @@ pub(super) fn inline_block_width(block: SyntaxNode<'_>) -> Option<u8> {
                 && matches!(tail.text().first(), Some(b'(' | b'['))
                 && !multiline_tuple(tail)
                 && !multiline_array(tail)
+                && aggregate_fits(tail, 0) != Some(false)
         {
             let width = operand_width(tail)?;
             if width <= 60
@@ -1645,6 +1646,40 @@ fn argument_break(argument: SyntaxNode<'_>, as_argument: bool) -> Option<usize> 
 /// A nested function has 60 columns when its callee fits before the opening parenthesis.
 pub(super) fn nested_call_wraps(prefix: usize, width: usize) -> bool {
     prefix <= 61 && width > 60
+}
+
+/// A try uses one column after a nested call. The tuple comma belongs to the enclosing list.
+pub(super) fn element_call(value: SyntaxNode<'_>) -> Option<u8> {
+    if !nested_argument(value) {
+        return None;
+    }
+    let (_, tries) = before_tries(value)?;
+    Some(line_width(tries))
+}
+
+/// A single element can use the line only if it still fits on its own row with a comma.
+/// An inner call shares the 60 columns of its element, even after the binding moves.
+fn aggregate_fits(mut value: SyntaxNode<'_>, mut indent: usize) -> Option<bool> {
+    while value.kind() == NodeKind::Aggregate && matches!(value.text().first(), Some(b'(' | b'[')) {
+        let mut element = None;
+        for child in value.children() {
+            match child {
+                Element::Token(Kind::Punct(b';'), _) => return None,
+                Element::Node(_) if element.is_some() => return operand_width(value).map(|w| w <= 62),
+                Element::Node(node) => element = Some(node),
+                _ => {}
+            }
+        }
+        value = element?;
+        indent += 4;
+        if matches!(value.kind(), NodeKind::Path | NodeKind::Literal) {
+            return operand_width(value).map(|w| indent + w < 100);
+        }
+        if nested_argument(value) {
+            return operand_width(value).map(|w| w <= 60);
+        }
+    }
+    None
 }
 
 /// A single array can enclose another array. The first list with several elements sets the break.
@@ -2746,15 +2781,8 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
     if multiline_tuple(value) {
         return false;
     }
-    // A single element can use the line if it also fits on an indented row with its comma.
-    if value.kind() == NodeKind::Aggregate && matches!(value.text().first(), Some(b'(' | b'[')) {
-        let mut elements = value.children().filter(|c| matches!(c, Element::Node(_)));
-        if let Some(Element::Node(element)) = elements.next()
-            && matches!(element.kind(), NodeKind::Path | NodeKind::Literal)
-            && elements.next().is_none()
-        {
-            return operand_width(element).is_some_and(|width| indent + 4 + width < 100);
-        }
+    if let Some(fits) = aggregate_fits(value, indent) {
+        return fits;
     }
     if matches!(value.kind(), NodeKind::Literal | NodeKind::Path)
         || crate::binary::flat_value(value)
@@ -2782,6 +2810,17 @@ pub(super) fn move_value(mut value: SyntaxNode<'_>, column: usize, indent: usize
         match children.next() {
             Some(Element::Node(op)) if op.kind() == NodeKind::Operator && op.text() == b"?" => value = receiver,
             Some(Element::Token(Kind::Punct(b'('), _)) if free_callee(receiver) => {
+                if let Some(arg) = sole_argument(value) {
+                    if let Some(fits) = aggregate_fits(arg, indent + 4) {
+                        return fits;
+                    }
+                    if matches!(arg.kind(), NodeKind::Expression | NodeKind::Prefix)
+                        && nested_argument(arg)
+                        && operand_width(arg).is_some_and(|w| w > 60)
+                    {
+                        return false;
+                    }
+                }
                 return flat_call(value);
             }
             _ => return false,

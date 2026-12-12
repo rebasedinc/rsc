@@ -1103,7 +1103,7 @@ impl<'s> Parts<'s> {
                         }
                         Kind::Punct(b'(') if frame.body == Body::Tuple => list_open(
                             ListKind::Tuple {
-                                singleton: false,
+                                elements: Elements::Multiple,
                                 packed: false,
                             },
                             frame.node,
@@ -1126,10 +1126,19 @@ impl<'s> Parts<'s> {
                         Kind::Punct(b'[') if frame.body == Body::Array => {
                             if packed_literals(frame.node) {
                                 frame.body = Body::PackedArray;
-                                Role::ListOpen(ListKind::Array { packed: true }, true)
+                                Role::ListOpen(
+                                    ListKind::Array {
+                                        elements: Elements::Multiple,
+                                        packed: true,
+                                    },
+                                    true,
+                                )
                             } else {
                                 list_open(
-                                    ListKind::Array { packed: false },
+                                    ListKind::Array {
+                                        elements: Elements::Multiple,
+                                        packed: false,
+                                    },
                                     frame.node,
                                     range.end,
                                     &mut self.first_argument,
@@ -2216,17 +2225,25 @@ impl<'s> Statements<'s> {
     }
 }
 
+/// Only a sole function or macro call inherits the element width.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Elements {
+    Multiple,
+    Single,
+    Call { tries: u8 },
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ListKind {
     Arguments {
         packed: bool,
     },
     SingleArgument {
-        nested_call: bool,
+        call_tries: Option<u8>,
         combine_chain: bool,
     },
     Tuple {
-        singleton: bool,
+        elements: Elements,
         packed: bool,
     },
     ClosureArgument(Option<chains::ClosureHead>),
@@ -2246,6 +2263,7 @@ enum ListKind {
         owner: GenericOwner,
     },
     Array {
+        elements: Elements,
         packed: bool,
     },
     Repeat,
@@ -2263,7 +2281,7 @@ impl ListKind {
     fn packed(self) -> bool {
         matches!(
             self,
-            Self::Array { packed: true } | Self::Tuple { packed: true, .. } | Self::Arguments { packed: true }
+            Self::Array { packed: true, .. } | Self::Tuple { packed: true, .. } | Self::Arguments { packed: true }
         )
     }
 
@@ -2572,7 +2590,7 @@ fn list_open<'s>(
     let mut arguments = 0;
     let mut short_elements = true;
     let mut wide_record = false;
-    let mut sole_call = false;
+    let mut call_tries = None;
     let mut field = false;
     let mut wide_receiver = false;
     let mut fit = CallFit::Default;
@@ -2609,7 +2627,7 @@ fn list_open<'s>(
                     && value
                         .children()
                         .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Operator && n.text() == b"."));
-                sole_call = chains::nested_argument(value);
+                call_tries = chains::element_call(value);
             }
             nested_call |= prior_record || chains::multiline_tuple(value);
             prior_record = value.kind() == NodeKind::Block
@@ -2686,12 +2704,27 @@ fn list_open<'s>(
         fit = CallFit::Default;
     }
     let short_callee = short_callee && !wide_receiver;
-    let kind = if matches!(kind, ListKind::Array { .. }) {
-        ListKind::Array { packed: short_elements }
-    } else if matches!(kind, ListKind::Tuple { .. }) {
-        ListKind::Tuple {
-            singleton: arguments == 1,
-            packed: short_elements,
+    let kind = if matches!(kind, ListKind::Array { .. } | ListKind::Tuple { .. }) {
+        let elements = match last {
+            Some(value) if arguments == 1 => {
+                if let Some(tries) = chains::element_call(value) {
+                    Elements::Call { tries }
+                } else {
+                    Elements::Single
+                }
+            }
+            _ => Elements::Multiple,
+        };
+        if matches!(kind, ListKind::Array { .. }) {
+            ListKind::Array {
+                elements,
+                packed: short_elements,
+            }
+        } else {
+            ListKind::Tuple {
+                elements,
+                packed: short_elements,
+            }
         }
     } else if kind.call()
         && arguments == 1
@@ -2700,7 +2733,7 @@ fn list_open<'s>(
         ListKind::ClosureArgument(chains::closure_head(value))
     } else if kind.call() && arguments == 1 {
         ListKind::SingleArgument {
-            nested_call: sole_call,
+            call_tries,
             combine_chain: short_callee && !field,
         }
     } else if kind.call() {
@@ -2838,7 +2871,7 @@ impl ListStart {
         }
         let ListKind::SingleArgument {
             combine_chain,
-            nested_call,
+            call_tries,
         } = &mut self.kind
         else {
             if !self.vertical
@@ -2926,7 +2959,7 @@ impl ListStart {
             let jump = lines.bytes[lines.start..].trim_ascii_start().starts_with(b"return ");
             if used + usize::from(receiver_call) + usize::from(jump) > 100 {
                 self.vertical = false;
-                *nested_call = true;
+                *call_tries = Some(0);
                 *combine_chain = true;
             }
         }
@@ -2939,12 +2972,18 @@ impl ListStart {
             return;
         }
 
-        // A try can hide the statement terminator from the closing parenthesis.
+        // The closing parenthesis sees only the first try. Reserve the full suffix before writing the argument.
         if reserve > 1
             && suffix.trim_ascii_start().starts_with(b"?")
-            && suffix.iter().copied().find(|b| !b.is_ascii_whitespace() && *b != b'?') == Some(b';')
+            && (lists.last().is_none_or(List::vertical)
+                || suffix.iter().copied().find(|b| !b.is_ascii_whitespace() && *b != b'?') == Some(b';'))
             && call.range().len() > 100usize.saturating_sub(used) / 3
-            && chains::single_argument_overflows(call, 100usize.saturating_sub(used))
+            && chains::single_argument_overflows(
+                call,
+                100usize.saturating_sub(
+                    used + usize::from(lines.bytes[lines.start..].trim_ascii_start().starts_with(b"return ")),
+                ),
+            )
         {
             self.vertical = true;
             return;
@@ -2965,7 +3004,7 @@ impl ListStart {
             .last()
             .and_then(|outer| outer.nested_room(lines.bytes.len() + 1, lines.start))
             .map_or(room, |w| w.saturating_sub(1));
-        if *nested_call {
+        if call_tries.is_some() {
             self.argument_width = u8::try_from(prefix_room.min(60)).expect("default call width");
         }
         if !*combine_chain || short_statement {
@@ -3025,16 +3064,34 @@ impl List {
         matches!(self.layout, ListLayout::Vertical { .. })
     }
 
+    fn nested_width(&self) -> Option<usize> {
+        match self.kind {
+            ListKind::SingleArgument {
+                call_tries: Some(tries),
+                ..
+            } => Some(usize::from(self.argument_width.saturating_sub(tries))),
+            ListKind::Array {
+                elements: Elements::Call { tries },
+                ..
+            }
+            | ListKind::Tuple {
+                elements: Elements::Call { tries },
+                ..
+            } => Some(60usize.saturating_sub(usize::from(tries))),
+            _ => None,
+        }
+    }
+
     /// Each nested call inherits the remaining width of its argument line.
     /// If the opening parenthesis does not fit, the enclosing list decides where to break.
     fn nested_room(&self, open: usize, line: usize) -> Option<usize> {
         let ListLayout::Horizontal { start, .. } = self.layout else {
             return None;
         };
-        if start < line || !matches!(self.kind, ListKind::SingleArgument { nested_call: true, .. }) {
+        if start < line {
             return None;
         }
-        usize::from(self.argument_width).checked_sub(open - start)
+        self.nested_width()?.checked_sub(open - start)
     }
 
     /// The two launch styles omit part of the prefix when measuring a vertical block.
@@ -3119,7 +3176,13 @@ impl List {
             }
         ) && first_dot
             .is_some_and(|at| at >= lines.start && at - start <= 60 && at - lines.start + 2 <= 100);
-        let comma = matches!(self.kind, ListKind::Tuple { singleton: true, .. });
+        let comma = matches!(
+            self.kind,
+            ListKind::Tuple {
+                elements: Elements::Single | Elements::Call { .. },
+                ..
+            }
+        );
         let columns = end - lines.start + 1 + suffix + usize::from(comma || jump && suffix != 0 && !chain);
         let size = end - start;
         let outer_can_wrap = parent.is_some_and(|outer| {
@@ -3131,6 +3194,18 @@ impl List {
                 .next_back()
                 .map_or(start, |at| at + 2);
             matches!(self.kind, ListKind::Tuple { .. })
+                && !matches!(
+                    outer.kind,
+                    ListKind::SingleArgument { .. }
+                        | ListKind::Tuple {
+                            elements: Elements::Single,
+                            ..
+                        }
+                        | ListKind::Array {
+                            elements: Elements::Single,
+                            ..
+                        }
+                )
                 || self.kind.call()
                     && matches!(outer.kind, ListKind::Arguments { .. })
                     && start >= lines.start
@@ -3179,7 +3254,13 @@ impl List {
             }
             lines.line();
             lines.depth -= 1;
-        } else if matches!(self.kind, ListKind::Tuple { singleton: true, .. }) {
+        } else if matches!(
+            self.kind,
+            ListKind::Tuple {
+                elements: Elements::Single | Elements::Call { .. },
+                ..
+            }
+        ) {
             lines.write(b",");
         } else if record && end > start {
             lines.space();
@@ -3209,7 +3290,13 @@ fn inline_room(lines: &Lines<'_>, lists: &Lists, suffix: u8) -> usize {
             room = room.saturating_sub(usize::from(head.method_tries));
         }
         let direct = depth == 0 && matches!(list.kind, ListKind::Arguments { .. });
-        let nested = matches!(list.kind, ListKind::SingleArgument { nested_call: true, .. });
+        let nested = matches!(
+            list.kind,
+            ListKind::SingleArgument {
+                call_tries: Some(_),
+                ..
+            }
+        );
         if depth != 0 && !nested {
             break;
         }
@@ -5670,19 +5757,21 @@ fn write_macro_group(
         }
         if matches!(
             list.kind,
-            ListKind::ClosureArgument(_) | ListKind::SingleArgument { nested_call: false, .. }
+            ListKind::ClosureArgument(_) | ListKind::SingleArgument { call_tries: None, .. }
         ) {
             break;
         }
-        if !matches!(list.kind, ListKind::SingleArgument { .. }) {
+        let Some(width) = list.nested_width() else {
             provisional = true;
             break;
-        }
-        limit = limit.min(60usize.saturating_sub(lines.bytes.len() - start + closers));
+        };
+        limit = limit.min(width.saturating_sub(lines.bytes.len() - start + closers));
     }
     if !provisional {
-        limit =
-            limit.min(100usize.saturating_sub(lines.bytes.len() - lines.start + usize::from(closing_width(suffix))));
+        let row = &lines.bytes[lines.start..];
+        let punctuation = closing_punctuation(suffix, false, lists.iter().rev()).0;
+        let jump = usize::from(row.trim_ascii_start().starts_with(b"return "));
+        limit = limit.min(100usize.saturating_sub(row.len() + usize::from(punctuation) + jump));
     }
     let vertical = shape.count != 0 && (shape.width > limit || shape.wraps_arguments);
     if vertical

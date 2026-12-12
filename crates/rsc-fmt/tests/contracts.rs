@@ -3308,3 +3308,189 @@ struct Example {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A call in a single element has 60 columns. Counting only its argument left the call flat or moved its binding.
+#[test]
+fn a_single_element_shares_its_width_with_a_nested_call() {
+    let v52 = "x".repeat(52);
+    let v54 = "x".repeat(54);
+    let v55 = "x".repeat(55);
+    let v75 = "x".repeat(75);
+    let source = format!(
+        r#"fn f(){{
+let value=(read({v54}),);
+let value=(read({v55}),);
+let value=[read({v54})?];
+let value=[&read({v54})];
+let value=run([read({v75})]);
+let value=run(read!({v75}));
+let value=(read(1,{v52}),);
+let value={{ [read({v55})] }};
+let value=|| -> () {{ (read!({v54}),) }};
+let value=[read({v55}), y];
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    let value = (read({v54}),);
+    let value = (read(
+        {v55},
+    ),);
+    let value = [read(
+        {v54},
+    )?];
+    let value = [&read(
+        {v54},
+    )];
+    let value = run([read(
+        {v75},
+    )]);
+    let value = run(read!(
+        {v75}
+    ));
+    let value = (read(
+        1,
+        {v52},
+    ),);
+    let value = {{
+        [read(
+            {v55},
+        )]
+    }};
+    let value = || -> () {{
+        (read!(
+            {v54}
+        ),)
+    }};
+    let value = [
+        read({v55}),
+        y,
+    ];
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// A list can split inside a call. Moving the call first left no room for the innermost element and its comma.
+#[test]
+fn a_nested_list_can_break_before_the_outer_call() {
+    let v75 = "x".repeat(75);
+    let v83 = "x".repeat(83);
+    let v84 = "x".repeat(84);
+    let source = format!(
+        r#"fn f(){{
+let value=get(({v83},));
+let value=get([{v84}]);
+let value=get(({v75}, a));
+let value=get([{v75}, a]);
+let value=[({v83},)];
+let value=(({v84},),);
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    let value =
+        get(({v83},));
+    let value = get([
+        {v84},
+    ]);
+    let value = get((
+        {v75},
+        a,
+    ));
+    let value = get([
+        {v75},
+        a,
+    ]);
+    let value =
+        [({v83},)];
+    let value = ((
+        {v84},
+    ),);
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// The comma ends a vertical element. Counting the outer delimiter instead split a macro again on the next pass.
+#[test]
+fn a_vertical_element_reserves_its_comma_once() {
+    let v54 = "x".repeat(54);
+    let v84 = "x".repeat(84);
+    let v85 = "x".repeat(85);
+    let source = format!(
+        r#"fn f(){{
+let value=[y,read!({v84})];
+let value=[read({v85})?,y];
+let value=run(read({v54})?);
+let value={{read({v85})??}};
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    let value = [
+        y,
+        read!({v84}),
+    ];
+    let value = [
+        read(
+            {v85},
+        )?,
+        y,
+    ];
+    let value = run(read(
+        {v54},
+    )?);
+    let value = {{
+        read(
+            {v85},
+        )??
+    }};
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// A return reserves one extra column. Missing it left the last try or a macro on a full line.
+#[test]
+fn a_return_reserves_the_jump_and_all_tries() {
+    let v80 = "x".repeat(80);
+    let v81 = "x".repeat(81);
+    let source = format!(
+        r#"fn f(){{
+return read!({v81});
+return read({v81})?;
+return read({v80})??;
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    return read!(
+        {v81}
+    );
+    return read(
+        {v81},
+    )?;
+    return read(
+        {v80},
+    )??;
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
