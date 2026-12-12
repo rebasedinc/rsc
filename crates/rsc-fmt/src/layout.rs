@@ -4187,6 +4187,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                     && lists.last().is_some_and(|list| list.kind.call() && !list.vertical())
                         })
                         || lists.is_empty()
+                            && body.kind() == NodeKind::Postfix
+                            && body.range().len() > 20
+                            && chains::Shape::read(body).is_some_and(|s| s.wraps(0))
+                        || lists.is_empty()
                             && chains::binary_tail_width(body).is_some_and(|width| {
                                 lines.column()
                                     + width

@@ -2838,15 +2838,24 @@ pub(super) fn move_value(
                 && indent + usize::from(head.match_width) + suffix <= 100;
         }
         if body.kind() == NodeKind::Aggregate
-            && let Some(open) = record_start(body)
+            && body.text().ends_with(b"}")
+            && let Some(first) = record_start(body).or_else(|| operand_width(body))
         {
-            return fits_below(width + open);
+            return fits_below(width + first);
         }
         let tail = if body.kind() == NodeKind::Block {
             block_tail(body)
         } else {
             Some(body)
         };
+        if body.kind() == NodeKind::Postfix
+            && let Some(call) = operand_width(body)
+            && fits_below(width + call)
+            && flat_call(body)
+            && !Shape::read(body).is_some_and(|s| s.wraps(indent + width + suffix))
+        {
+            return true;
+        }
         if let Some(binary) = tail.and_then(binary_tail_width) {
             return fits_below(width + binary);
         }

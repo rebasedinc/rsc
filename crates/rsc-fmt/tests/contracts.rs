@@ -4485,3 +4485,21 @@ fn an_import_comment_cannot_hide_the_closing_brace() {
         );
     }
 }
+
+/// A closure can move when the complete call fits below the binding. The old layout split the call inside the closure.
+#[test]
+fn closure_calls_fit_below_the_binding() {
+    check_default_styles!("chain-width/closure-assign");
+}
+
+/// A closure block must enclose a chain that needs several lines. The old layout left the receiver beside the pipes.
+#[test]
+fn closure_blocks_enclose_long_method_chains() {
+    check_default_styles!("chain-width/long-closure");
+}
+
+/// A short record fits on the closure line below the binding. The old layout split its fields.
+#[test]
+fn closure_bindings_include_compact_fields() {
+    check_default_styles!("chain-width/record-closure");
+}
