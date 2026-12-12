@@ -2661,3 +2661,45 @@ _=>x, // fallback
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// The final parameter determines the call width. A singleton tuple cost an extra column and an array lost its separator.
+#[test]
+fn typed_closures_fit_tuple_and_array_parameters() {
+    let v25 = "x".repeat(25);
+    let v41 = "x".repeat(41);
+    let v42 = "x".repeat(42);
+    let source = format!(
+        r#"fn f(){{
+{v41}.root().func_wrap("f",1,|(a,):(ResourceAny,)|{{r.drop();Ok(())}})?;
+{v42}.root().func_wrap("f",1,|(a,):(ResourceAny,)|{{r.drop();Ok(())}})?;
+{v25}.root().func_wrap("f",1,|a:[u32;8]|{{r.drop();Ok(())}})?;
+}}
+"#
+    );
+    let expected = format!(
+        r#"fn f() {{
+    {v41}
+        .root()
+        .func_wrap("f", 1, |(a,): (ResourceAny,)| {{
+            r.drop();
+            Ok(())
+        }})?;
+    {v42}
+        .root()
+        .func_wrap("f", 1, |(a,): (ResourceAny,)| {{
+            r.drop();
+            Ok(())
+        }})?;
+    {v25}
+        .root()
+        .func_wrap("f", 1, |a: [u32; 8]| {{
+            r.drop();
+            Ok(())
+        }})?;
+}}
+"#
+    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}

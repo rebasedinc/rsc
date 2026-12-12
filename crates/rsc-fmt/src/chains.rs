@@ -1687,14 +1687,35 @@ pub(super) fn closure_call_overflows(body: SyntaxNode<'_>, used: usize) -> bool 
     closure_call_width(body).is_some_and(|width| used + width > 60)
 }
 
-/// A single identifier fits between the pipes without a separator.
+/// A lone identifier needs no separator. A singleton tuple already includes its comma.
 fn closure_reserve(arg: SyntaxNode<'_>) -> usize {
     let mut params = arg.children().filter_map(|c| match c {
         Element::Node(n) if n.kind() == NodeKind::Parameter => Some(n),
         _ => None,
     });
     let Some(first) = params.next() else { return 2 };
-    usize::from(params.next().is_some() || !matches!(first.single_token(), Some(Kind::Ident | Kind::RawIdent)))
+    if params.next().is_some() {
+        return 1;
+    }
+    if matches!(first.single_token(), Some(Kind::Ident | Kind::RawIdent)) {
+        return 0;
+    }
+    if let Some(Element::Node(tuple)) = first.children().last()
+        && tuple.text().starts_with(b"(")
+        && tuple
+            .text()
+            .strip_suffix(b")")
+            .is_some_and(|s| s.trim_ascii_end().ends_with(b","))
+        && tuple
+            .children()
+            .filter(|c| matches!(c, Element::Node(_)))
+            .take(2)
+            .count()
+            == 1
+    {
+        return 0;
+    }
+    1
 }
 
 /// Include the return type and the space before the closure body.
@@ -2876,7 +2897,10 @@ fn measure_flat(
                     2
                 }
                 Kind::Punct(b';')
-                    if owner.is_some_and(|n| n.kind() == NodeKind::Aggregate && n.text().starts_with(b"[")) =>
+                    if owner.is_some_and(|n| {
+                        (n.kind() == NodeKind::Aggregate || parameters && n.kind() == NodeKind::Type)
+                            && n.text().starts_with(b"[")
+                    }) =>
                 {
                     2
                 }
