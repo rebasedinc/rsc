@@ -394,7 +394,10 @@ fn f() {
 
 The first pass removes the comma after `0 => {}`. The comment stays on a separate line.
 The second pass writes `0 => {} // note`. The third pass keeps that layout.
-These cases have no approved target. They remain outside the qualification count.
+The native formatter removes the optional comma in one pass and keeps the comment on its own line.
+A separate comment can contain a disabled arm. Moving the comment can make it appear to describe the preceding arm.
+The formatter keeps a blank line before a separate comment. It also keeps a trailing comment beside the brace.
+The [comment placement test](../../crates/rsc-fmt/tests/contracts.rs) checks both forms. These cases remain separate from exact rustfmt matches.
 
 A caller can define `vec!` with separate rules for lists with and without a trailing comma.
 Rustfmt adds a comma to the upstream array example. This selects a different rule.

@@ -759,6 +759,32 @@ fn match_arm_comments_follow_the_printed_block() {
     }
 }
 
+/// A standalone comment can contain another arm. Attaching it to the preceding brace changes what it appears to describe.
+/// Dropping the optional comma must keep both the comment position and the blank line on the next pass.
+#[test]
+fn a_final_arm_preserves_comment_placement() {
+    for (input, body) in [("{}", "{}"), ("{ f(); }", "{\n            f();\n        }")] {
+        for comment in [
+            "\n        // note",
+            "\n        // _ => nope(),",
+            "\n\n        // note",
+            "\n        // one\n        // two",
+            "\n        /* note */",
+        ] {
+            let source = format!("fn f(){{\nmatch a {{\n1 => {{}}\n0 => {input},{comment}\n}}\n}}\n");
+            let expected =
+                format!("fn f() {{\n    match a {{\n        1 => {{}}\n        0 => {body}{comment}\n    }}\n}}\n");
+            for style in STYLES {
+                check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+            }
+        }
+    }
+    let trailing = b"fn f() {\n    match a {\n        1 => {}\n        0 => {} // note\n    }\n}\n";
+    for style in STYLES {
+        check(trailing, trailing, Edition::E2024, style);
+    }
+}
+
 /// A single method can exceed the chain width. Breaking inside its argument wastes space on the next line.
 #[test]
 fn nested_method_uses_the_available_argument_line() {
