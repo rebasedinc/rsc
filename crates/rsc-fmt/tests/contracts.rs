@@ -4173,3 +4173,55 @@ let value = try bikeshed Foo<{v67},Bar>{{}};
         assert!(matches!(format(&formatted, options), Ok(Cow::Borrowed(b)) if b == expected.as_bytes()));
     }
 }
+
+/// A comment after the final comma follows the last source name when imports move. Dropping the group lost that attachment.
+#[test]
+fn grouped_imports_keep_comments_with_their_names() {
+    let source = br##"use source::{
+    Schema,
+    Active,
+    Switch,
+    //    Optional,
+    //    Unused
+};
+
+use source::{
+    Third,
+    // Reason
+    Second,
+    First,
+};
+"##;
+    let expected = br##"use source::{
+    Active,
+    Schema,
+    Switch,
+    //    Optional,
+    //    Unused
+};
+
+use source::{
+    First,
+    // Reason
+    Second,
+    Third,
+};
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A documentation comment belongs to the import. Misclassifying it separated the path from its group.
+#[test]
+fn import_docs_are_outside_the_group() {
+    let source = br##"/// See the source.
+use std::{process::Command,env,path::PathBuf};
+"##;
+    let expected = br##"/// See the source.
+use std::{env, path::PathBuf, process::Command};
+"##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

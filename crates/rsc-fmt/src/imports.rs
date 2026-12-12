@@ -1,8 +1,8 @@
 //! Layout and ordering of use declarations from the tokens of a parsed item.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::{cmp::Ordering, iter::Peekable, ops::Range, str};
-use rsc_syntax::{Element, Kind, NodeKind, SyntaxNode};
+use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode};
 
 use crate::StyleEdition;
 use crate::output::Output;
@@ -16,23 +16,92 @@ pub(super) struct Import<'s> {
 
 struct Path<'s> {
     absolute: bool,
+    commented: bool,
     names: Names<'s>,
     group: Option<Vec<Path<'s>>>,
     alias: Option<&'s str>,
 }
 
+/// Standalone comments between names lead the next name. A final run follows the last name.
+#[derive(Default)]
+struct Comments<'s> {
+    before: &'s [u8],
+    inline: &'s [u8],
+    after: &'s [u8],
+}
+
+impl<'s> Comments<'s> {
+    /// Each comma ends one name. Borrow consecutive standalone comments as one slice.
+    fn attach(node: SyntaxNode<'s>, group: &mut [Path<'s>]) -> ImportResult<()> {
+        let base = node.range().start;
+        let mut count = 0;
+        let mut newline = false;
+        let mut run = None;
+        for child in node.children() {
+            match child {
+                Element::Token(Kind::Whitespace, r) => {
+                    newline = node.text()[r.start - base..r.end - base].contains(&b'\n');
+                    continue;
+                }
+                Element::Token(Kind::LineComment(_), r) => {
+                    let last = count == group.len();
+                    let index = count
+                        .checked_sub(usize::from(!newline || last))
+                        .ok_or_else(|| node.range())?;
+                    let path = group.get_mut(index).ok_or_else(|| node.range())?;
+                    let Names::Single(_, notes) = &mut path.names else {
+                        return Err(node.range());
+                    };
+                    let notes = notes.get_or_insert_with(Box::default);
+                    if newline {
+                        let start = *run.get_or_insert(r.start);
+                        let rows = &node.text()[start - base..r.end - base];
+                        if last {
+                            notes.after = rows;
+                        } else {
+                            notes.before = rows;
+                        }
+                    } else {
+                        notes.inline = node.text()[r.start - base..r.end - base].trim_ascii_end();
+                    }
+                }
+                Element::Token(Kind::Punct(b','), _) => {
+                    count += 1;
+                    run = None;
+                }
+                _ => {}
+            }
+            newline = false;
+        }
+        Ok(())
+    }
+
+    fn write(rows: &[u8], out: &mut Output<'_>, indent: usize) {
+        if !rows.is_empty() {
+            for row in rows.split(|&b| b == b'\n') {
+                out.push(b'\n');
+                if !row.trim_ascii().is_empty() {
+                    out.spaces(indent);
+                    out.extend_from_slice(row.trim_ascii());
+                }
+            }
+        }
+    }
+}
+
 /// A group often contains many single names. Only a path with several segments needs a buffer.
 enum Names<'s> {
-    Single(&'s str),
+    Single(&'s str, Option<Box<Comments<'s>>>),
     Path(Vec<&'s str>),
 }
 
 impl<'s> Names<'s> {
     fn push(&mut self, name: &'s str) {
         match self {
-            Self::Path(names) if names.is_empty() => *self = Self::Single(name),
+            Self::Path(names) if names.is_empty() => *self = Self::Single(name, None),
             Self::Path(names) => names.push(name),
-            Self::Single(first) => {
+            Self::Single(first, notes) => {
+                debug_assert!(notes.is_none());
                 let mut names = Vec::new();
                 names.extend([*first, name]);
                 *self = Self::Path(names);
@@ -46,14 +115,60 @@ impl<'s> core::ops::Deref for Names<'s> {
 
     fn deref(&self) -> &Self::Target {
         match self {
-            Self::Single(name) => core::slice::from_ref(name),
+            Self::Single(name, _) => core::slice::from_ref(name),
             Self::Path(names) => names,
         }
     }
 }
 
 impl<'s> Import<'s> {
-    pub(super) fn read(node: SyntaxNode<'s>, source: &'s [u8], style: StyleEdition) -> Result<Self, Range<usize>> {
+    /// The ordinary layout still owns nested groups and comments within a path.
+    pub(super) fn comments(node: SyntaxNode<'_>) -> Option<bool> {
+        if !node.text().contains(&b'/') {
+            return Some(false);
+        }
+        let mut group = false;
+        let mut names = 0;
+        let mut expects_name = false;
+        let mut newline = false;
+        let mut commented = false;
+        let mut simple = true;
+        for child in node.children() {
+            match child {
+                Element::Token(Kind::Whitespace, r) => {
+                    let base = node.range().start;
+                    newline = node.text()[r.start - base..r.end - base].contains(&b'\n');
+                    continue;
+                }
+                Element::Token(Kind::LineComment(Doc::None), _) if group && expects_name && (newline || names > 0) => {
+                    commented = true
+                }
+                Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _) => return None,
+                Element::Token(Kind::Punct(b'{'), _) if !group => {
+                    group = true;
+                    expects_name = true;
+                }
+                Element::Token(Kind::Punct(b'}'), _) => group = false,
+                Element::Token(Kind::Punct(b','), _) if group => expects_name = true,
+                Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, _) if group && expects_name => {
+                    names += 1;
+                    expects_name = false;
+                }
+                _ if group => simple = false,
+                _ => {}
+            }
+            newline = false;
+        }
+        // A slash in a leading attribute does not restrict the path grammar.
+        (!commented || simple && names > 1).then_some(commented)
+    }
+
+    pub(super) fn read(
+        node: SyntaxNode<'s>,
+        source: &'s [u8],
+        style: StyleEdition,
+        commented: bool,
+    ) -> Result<Self, Range<usize>> {
         let mut children = node.children();
         let mut prefix = None;
         loop {
@@ -68,7 +183,7 @@ impl<'s> Import<'s> {
         }
         let mut tokens = children
             .filter_map(|child| match child {
-                Element::Token(Kind::Whitespace, _) => None,
+                Element::Token(Kind::Whitespace | Kind::LineComment(Doc::None), _) => None,
                 Element::Token(Kind::Ident | Kind::Keyword | Kind::RawIdent | Kind::Punct(_), span) => {
                     Some(str::from_utf8(&source[span.clone()]).map_err(|_| span))
                 }
@@ -76,7 +191,7 @@ impl<'s> Import<'s> {
                 Element::Node(n) => Some(Err(n.range())),
             })
             .peekable();
-        let path = Path::read(&mut tokens, style, 0, &node.range())?;
+        let path = Path::read(&mut tokens, style, 0, &node.range(), commented.then_some(node))?;
         if tokens.next().transpose()? != Some(";") || tokens.next().transpose()?.is_some() {
             return Err(node.range());
         }
@@ -109,6 +224,7 @@ impl<'s> Path<'s> {
         style: StyleEdition,
         depth: usize,
         range: &Range<usize>,
+        comments: Option<SyntaxNode<'s>>,
     ) -> ImportResult<Self> {
         // The parser also bounds nested import lists. Keep the layout stack bounded independently.
         if depth > 64 {
@@ -117,6 +233,7 @@ impl<'s> Path<'s> {
         let absolute = separator(tokens, range)?;
         let mut path = Self {
             absolute,
+            commented: comments.is_some(),
             names: Names::Path(Vec::new()),
             group: None,
             alias: None,
@@ -126,13 +243,16 @@ impl<'s> Path<'s> {
             if first == "{" {
                 let mut list = Vec::new();
                 while tokens.peek() != Some(&Ok("}")) {
-                    list.push(Self::read(tokens, style, depth + 1, range)?);
+                    list.push(Self::read(tokens, style, depth + 1, range, None)?);
                     if tokens.next_if_eq(&Ok(",")).is_none() {
                         break;
                     }
                 }
                 if tokens.next().transpose()? != Some("}") {
                     return Err(range.clone());
+                }
+                if let Some(node) = comments {
+                    Comments::attach(node, &mut list)?;
                 }
                 list.sort_by(|a, b| a.order(b, style));
                 if list.len() == 1 && list[0].names.first() != Some(&"self") {
@@ -238,10 +358,11 @@ impl<'s> Path<'s> {
             let line_start = out.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
             let column = out.len() - line_start;
             let nested = group.iter().any(|p| p.group.is_some());
+            let commented = self.commented;
             let separators = group.len().saturating_sub(1) * 2;
             // Both launch profiles use at most 98 columns for the flat declaration, including its final two delimiters.
             let flat_width = || column + separators + group.iter().map(Self::path_width).sum::<usize>() + 2;
-            if !nested && flat_width() <= 98 {
+            if !commented && !nested && flat_width() <= 98 {
                 for (i, p) in group.iter().enumerate() {
                     if i > 0 {
                         out.extend_from_slice(b", ");
@@ -254,7 +375,15 @@ impl<'s> Path<'s> {
                 let mut wrapped = false;
                 let mut used = indent;
                 for (i, path) in group.iter().enumerate() {
-                    let packable = !nested || path.group.is_none() && path.names.len() == 1 && !path.absolute;
+                    let notes = match &path.names {
+                        Names::Single(_, notes) => notes.as_deref(),
+                        _ => None,
+                    };
+                    if let Some(notes) = notes {
+                        Comments::write(notes.before, out, indent);
+                    }
+                    let packable =
+                        !commented && (!nested || path.group.is_none() && path.names.len() == 1 && !path.absolute);
                     // The final comma enters the budget once the names span more than one row.
                     let width = path.path_width() + usize::from(wrapped || i + 1 < group.len());
                     if previous_packable && packable && used + 1 + width < 100 {
@@ -268,6 +397,13 @@ impl<'s> Path<'s> {
                     }
                     path.write(out, depth + 1);
                     out.push(b',');
+                    if let Some(notes) = notes {
+                        if !notes.inline.is_empty() {
+                            out.push(b' ');
+                            out.extend_from_slice(notes.inline);
+                        }
+                        Comments::write(notes.after, out, indent);
+                    }
                     used += width;
                     previous_packable = packable;
                 }

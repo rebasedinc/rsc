@@ -146,7 +146,7 @@ enum Role<'s> {
     ProtectedItem,
     SkippedItem(SyntaxNode<'s>),
     OriginalExpression,
-    Import(SyntaxNode<'s>),
+    Import(SyntaxNode<'s>, bool),
     Comment(Kind),
 }
 
@@ -1646,12 +1646,9 @@ fn item_layout<'s>(
                 if head.is_none() || matches!(word, b"impl" | b"trait") {
                     if import
                         && word == b"use"
-                        && !(node.text().contains(&b'/')
-                            && node
-                                .children()
-                                .any(|c| matches!(c, Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _))))
+                        && let Some(commented) = Import::comments(node)
                     {
-                        return (Body::Block, Some(Role::Import(node)));
+                        return (Body::Block, Some(Role::Import(node, commented)));
                     }
                     if word == b"macro_rules" {
                         return (Body::MacroDefinition, None);
@@ -4760,9 +4757,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                 }
             }
-            Role::Import(_) => {
-                while let Role::Import(node) = part.role {
-                    let import = Import::read(node, source, options.style_edition)?;
+            Role::Import(..) => {
+                while let Role::Import(node, commented) = part.role {
+                    let import = Import::read(node, source, options.style_edition, commented)?;
                     part.role = Role::ProtectedItem;
                     let comment = if next.as_ref().is_some_and(|p| {
                         matches!(
@@ -4779,7 +4776,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     };
                     imports.push((import, comment));
                     if !next.as_ref().is_some_and(|p| {
-                        matches!(p.role, Role::Import(_)) && !blank_line(&source[part.range.end..p.range.start])
+                        matches!(p.role, Role::Import(..)) && !blank_line(&source[part.range.end..p.range.start])
                     }) {
                         break;
                     }
@@ -5892,7 +5889,7 @@ fn write_part(
         | Role::ParametersClose
         | Role::ArrayClose
         | Role::Brace(_)
-        | Role::Import(_)
+        | Role::Import(..)
         | Role::Macro(_, _, _) => return Err(part.range.clone()),
     }
     Ok(())

@@ -318,6 +318,18 @@ Those spaces belong to the documentation token. They can mark a Markdown line br
 The native formatter aligns the comment and preserves its text. This difference still counts against byte equality.
 The [regression test](../../crates/rsc-fmt/tests/contracts.rs) uses `/// First  \n` followed by `/// Second` and `#[rustfmt::skip]`.
 
+Both styles can change a comment twice when they sort a group of imports.
+
+```rust
+use source::{C,B,A, // after
+// test
+};
+```
+
+The first pass aligns `// test` with `// after` at seven spaces. The second pass moves it to four spaces.
+The third pass keeps that indentation. The native formatter keeps the first comment with `A` and aligns the standalone comment with the names.
+This gives the second output in one pass. The first-pass comparison still counts a difference.
+
 The same pin reports `left behind trailing whitespace` for the following input under both styles.
 The space after the block comment matters. The command makes that space explicit.
 
