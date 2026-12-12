@@ -1995,10 +1995,20 @@ impl<'s> Lines<'s> {
         self.write(&source[content..node.range().end]);
     }
 
-    fn rule_call(&mut self, call: &macro_args::RuleCall<'_>) {
-        self.write(call.head);
-        self.write(call.args);
-        self.write(b")");
+    fn rule_call(&mut self, call: &macro_args::RuleCall<'_>) -> Option<()> {
+        if call.group.range().len() > 62
+            && let Some(path) = call.head.strip_suffix(b"!(")
+            && !macro_args::is_stringify(path)
+            && macro_args::Shape::read(call.group).is_some_and(|shape| shape.wraps_arguments)
+        {
+            self.write(&call.head[..call.head.len() - 1]);
+            write_arguments(self, call.group, macro_args::Layout::Separate, true).ok()?;
+        } else {
+            self.write(call.head);
+            self.write(call.args());
+            self.write(b")");
+        }
+        Some(())
     }
 
     /// Only rewrite a complete list of braced call expansions. A matcher always keeps its source tokens.
@@ -2081,7 +2091,7 @@ impl<'s> Lines<'s> {
             }
             let left = macro_args::RuleCall::read(&mut parts, source)?;
             self.line();
-            self.rule_call(&left);
+            self.rule_call(&left)?;
             let mut rest = Stack::<macro_args::RuleCall<'_>, 2>::new();
             let mut width = self.column();
             let mut operator = &[][..];
@@ -2115,7 +2125,7 @@ impl<'s> Lines<'s> {
                 }
                 self.write(operator);
                 self.space();
-                self.rule_call(right);
+                self.rule_call(right)?;
             }
             if semicolon {
                 self.write(b";");
@@ -6467,6 +6477,17 @@ fn write_macro_group(
         }
         _ => macro_args::Layout::Separate,
     };
+    write_arguments(lines, node, layout, vertical)?;
+    Ok(false)
+}
+
+fn write_arguments(
+    lines: &mut Lines<'_>,
+    node: SyntaxNode<'_>,
+    layout: macro_args::Layout,
+    vertical: bool,
+) -> LayoutResult<()> {
+    let text = node.text();
     lines.write(&text[..1]);
     if vertical {
         lines.line();
@@ -6474,6 +6495,10 @@ fn write_macro_group(
     }
     let mut index = 0;
     macro_args::arguments(node, |arg| {
+        if let Some(comment) = arg.leading {
+            lines.write(comment.trim_ascii_end());
+            lines.line();
+        }
         // Stringification can distinguish adjacent macro arguments from arguments separated by whitespace.
         if arg.separated {
             let split = match layout {
@@ -6501,7 +6526,7 @@ fn write_macro_group(
         lines.depth -= 1;
     }
     lines.write(&text[text.len() - 1..]);
-    Ok(false)
+    Ok(())
 }
 
 /// Reserve the flat closing punctuation. A Rust call drops an optional comma in its flat layout.

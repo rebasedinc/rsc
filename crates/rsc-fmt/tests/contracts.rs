@@ -4464,3 +4464,23 @@ fn empty_macro_definition_keeps_comments() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// The argument limit applies inside a macro definition. Copying a long call left its arguments on one line.
+#[test]
+fn macros_in_rules_use_the_argument_limit() {
+    let source = include_bytes!("fixtures/chain-width/maccall.rs");
+    let expected = include_bytes!("fixtures/chain-width/maccall-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A line comment before the format string needs its own line. Copying the group left it beside the delimiter.
+#[test]
+fn first_macro_comment_has_a_separate_line() {
+    let source = include_bytes!("fixtures/chain-width/leadnote.rs");
+    let expected = include_bytes!("fixtures/chain-width/leadnote-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

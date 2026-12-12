@@ -152,7 +152,7 @@ impl Shape {
         let mut multiline = false;
         arguments(node, |arg| {
             width += usize::from(arg.separated) + arg.text.len() + usize::from(arg.comma);
-            multiline |= arg.multiline;
+            multiline |= arg.multiline || arg.leading.is_some();
             separated |= arg.separated;
             trailing_comma = arg.comma;
             short_values &= arg.simple && arg.text.len() <= 10;
@@ -170,6 +170,7 @@ impl Shape {
 
 pub(super) struct Argument<'s> {
     pub(super) text: &'s [u8],
+    pub(super) leading: Option<&'s [u8]>,
     pub(super) comma: bool,
     pub(super) separated: bool,
     simple: bool,
@@ -189,12 +190,18 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
     let close = if open == b'(' { b')' } else { b']' };
     let mut first = None;
     let mut previous_comma = None;
+    let mut leading = None;
     let mut end = 0;
     let mut need_operand = true;
     let mut simple = true;
     let mut literal = None;
     while let Some(child) = children.next() {
         match child {
+            Element::Token(Kind::LineComment(Doc::None), r)
+                if leading.is_none() && first.is_none() && previous_comma.is_none() =>
+            {
+                leading = Some(&text[r.start - start..r.end - start]);
+            }
             Element::Token(Kind::Punct(p), range) if p == close || p == b',' => {
                 if let Some(begin) = first.take() {
                     if need_operand {
@@ -208,12 +215,13 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                     }
                     emit(Argument {
                         text: value,
+                        leading: leading.take(),
                         comma: p == b',',
                         separated: previous_comma.is_some_and(|end| end < begin),
                         simple,
                         multiline,
                     });
-                } else if p == b',' {
+                } else if p == b',' || leading.is_some() {
                     return None;
                 }
                 if p == close {
@@ -640,10 +648,10 @@ pub(super) fn rows_fit(node: SyntaxNode<'_>, format: usize, available: usize) ->
 }
 
 /// Read a call in a rule expansion. The path can start with a metavariable such as `$crate`.
-/// Keep the arguments as one slice. Only whitespace next to the parentheses can change.
+/// Borrow the group so that nested macro calls can use the same argument layout as outer calls.
 pub(super) struct RuleCall<'s> {
     pub(super) head: &'s [u8],
-    pub(super) args: &'s [u8],
+    pub(super) group: SyntaxNode<'s>,
 }
 
 impl<'s> RuleCall<'s> {
@@ -670,7 +678,7 @@ impl<'s> RuleCall<'s> {
                         }
                         dollar = token == Kind::Punct(b'$');
                     }
-                    return Some(Self { head, args });
+                    return Some(Self { head, group });
                 }
                 _ => return None,
             }
@@ -678,7 +686,12 @@ impl<'s> RuleCall<'s> {
         None
     }
 
+    pub(super) fn args(&self) -> &'s [u8] {
+        let bytes = self.group.text();
+        bytes[1..bytes.len() - 1].trim_ascii()
+    }
+
     pub(super) fn width(&self) -> usize {
-        self.head.len() + self.args.len() + 1
+        self.head.len() + self.args().len() + 1
     }
 }
