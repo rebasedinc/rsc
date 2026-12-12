@@ -356,12 +356,23 @@ fn attributed(node: SyntaxNode<'_>) -> bool {
 }
 
 pub(super) fn variant_width(variant: SyntaxNode<'_>) -> Option<usize> {
-    fields(variant).try_fold(0, |width, f| {
-        if attributed(f) {
-            return None;
+    let mut width = 0;
+    let mut separator = 0;
+    for child in variant.children() {
+        match child {
+            Element::Node(f) if f.kind() == NodeKind::Field => {
+                if attributed(f) {
+                    return None;
+                }
+                width += separator + usize::from(field(f)?);
+                separator = 2;
+            }
+            Element::Token(Kind::LineComment(_), _) => return None,
+            Element::Token(Kind::BlockComment(_), r) => width += r.len() + 2,
+            _ => {}
         }
-        Some(width + 2 * usize::from(width != 0) + usize::from(field(f)?))
-    })
+    }
+    Some(width)
 }
 
 /// A mix of single-line and multiline variants expands all named field lists.
@@ -490,7 +501,7 @@ pub(super) fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Opti
                 Kind::Punct(b',' | b';' | b':') => 2,
                 Kind::Punct(b'(') if previous == b"pub" && node.children().any(|c|
                     matches!(c, Element::Node(n) if n.kind() == NodeKind::Visibility && n.range().contains(&r.start))) => 1,
-                Kind::Punct(b'[' | b'(' | b'&' | b'*') => 1 + usize::from(previous == b">" || separate_prefix(previous)),
+                Kind::Punct(b'[' | b'(' | b'&' | b'*') => 1 + usize::from(matches!(previous, b">" | b"]") || separate_prefix(previous)),
                 Kind::Punct(b'<') => 1 + usize::from(separate_prefix(previous) && !matches!(previous, b"impl" | b"for")),
                 Kind::Punct(b'#' | b'.') => 1,
                 Kind::Punct(b'>' | b']' | b')' | b'!') => 1,

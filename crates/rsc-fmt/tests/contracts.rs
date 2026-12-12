@@ -4438,3 +4438,15 @@ fn generic_comments_control_parameter_breaks() {
 fn empty_fields_keep_the_final_predicate() {
     check_default_styles!("chain-width/empty-where");
 }
+
+/// Empty variants keep their comments before the discriminant. The old layout misaligned multiline comments.
+#[test]
+fn field_comments_respect_variant_delimiters() {
+    check_default_styles!("chain-width/variant-note");
+}
+
+/// A long comment counts against the tuple field budget. The attribute used to touch its comment.
+#[test]
+fn tuple_attributes_reserve_comment_width() {
+    check_default_styles!("chain-width/mixed-params");
+}

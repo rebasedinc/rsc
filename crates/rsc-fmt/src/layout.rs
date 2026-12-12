@@ -235,6 +235,19 @@ impl<'s> Frame<'s> {
         }
     }
 
+    /// Return the closing brace of a fieldless body. Only block comments can stay inside a single line.
+    fn field_end(&self, inline: bool) -> Option<usize> {
+        for child in self.children.clone() {
+            match child {
+                Element::Token(Kind::Whitespace | Kind::BlockComment(Doc::None), _) => {}
+                Element::Token(Kind::LineComment(Doc::None), _) if !inline => {}
+                Element::Token(Kind::Punct(b'}'), r) => return Some(r.start),
+                _ => return None,
+            }
+        }
+        None
+    }
+
     /// A record owns the field name and colon. Nested calls own their internal commas.
     /// Leave trailing comments and the separator for the list.
     fn skipped_element(&mut self, end: &mut usize) {
@@ -1159,10 +1172,11 @@ impl<'s> Parts<'s> {
                             }
                         }
                         Kind::Punct(b'{')
-                            if parent == NodeKind::Item
-                                && matches!(frame.body, Body::Fields | Body::Enum)
-                                && frame.children.clone().all(|c| matches!(c, Element::Token(..))) =>
+                            if (parent == NodeKind::Item && matches!(frame.body, Body::Fields | Body::Enum)
+                                || parent == NodeKind::Field && matches!(frame.body, Body::Record | Body::Fields))
+                                && frame.field_end(false).is_some() =>
                         {
+                            frame.body = Body::Fields;
                             Role::Brace(Body::EmptyFields)
                         }
                         Kind::Punct(b'{' | b'}') if parent == NodeKind::Block => Role::Brace(frame.body),
@@ -1311,7 +1325,10 @@ impl<'s> Parts<'s> {
                             let (width, vertical) = tuple_fields(frame.children.clone(), self.source);
                             Role::ListOpen(ListKind::TupleFields { width }, vertical)
                         }
-                        Kind::Punct(b',') if frame.body == Body::TupleFields => {
+                        Kind::Punct(b',')
+                            if frame.body == Body::TupleFields
+                                || parent == NodeKind::Field && frame.body == Body::Record =>
+                        {
                             Role::ElementComma(frame.children.clone())
                         }
                         Kind::Punct(b')') if frame.body == Body::TupleFields => Role::TupleClose,
@@ -2760,6 +2777,7 @@ pub(super) fn block_argument(mut value: SyntaxNode<'_>) -> bool {
 /// Each line comment needs a row. A separate block comment after an attribute also keeps its row.
 fn tuple_fields(children: Children<'_>, source: &[u8]) -> (u8, bool) {
     let mut fields = 0;
+    let mut commented = false;
     let mut width = 0usize;
     let mut separator = None;
     for child in children {
@@ -2767,10 +2785,15 @@ fn tuple_fields(children: Children<'_>, source: &[u8]) -> (u8, bool) {
             Element::Token(Kind::Punct(b')'), _) => break,
             Element::Token(Kind::Punct(b','), r) => separator = Some(r.end),
             Element::Token(Kind::LineComment(_), _) => return (0, true),
-            Element::Token(Kind::BlockComment(_), r)
-                if separator.is_some_and(|end| source[end..r.start].contains(&b'\n')) =>
-            {
-                return (0, true);
+            Element::Token(Kind::BlockComment(_), r) => {
+                if source[r.clone()].contains(&b'\n')
+                    || separator.is_some_and(|end| source[end..r.start].contains(&b'\n'))
+                {
+                    return (0, true);
+                }
+                // The list budget reserves six bytes for each inline comment.
+                commented = true;
+                width += r.len() + 6;
             }
             Element::Node(f) if f.kind() == NodeKind::Field => {
                 separator = None;
@@ -2795,7 +2818,10 @@ fn tuple_fields(children: Children<'_>, source: &[u8]) -> (u8, bool) {
             _ => {}
         }
     }
-    (chains::line_width(width), width > 60 && fields > 1 || width > 100)
+    (
+        chains::line_width(width),
+        width > 60 && (fields > 1 || fields == 1 && commented) || width > 100,
+    )
 }
 
 /// Only a final comment group can move in front of the closing parenthesis.
@@ -3651,6 +3677,10 @@ impl List {
         ) {
             lines.write(b",");
         } else if record && end > start {
+            // A leading block comment reserves six bytes in the list budget, including the space we emitted.
+            if self.kind == ListKind::Variant && size + 4 > 35 && lines.bytes[start..].starts_with(b" /*") {
+                lines.write(b",");
+            }
             lines.space();
         }
         lines.write(&[self.kind.closer()]);
@@ -4905,13 +4935,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             }
                         }
                         ListLayout::Horizontal { .. }
-                            if matches!(call.kind, ListKind::TupleFields { .. })
+                            if matches!(call.kind, ListKind::TupleFields { .. } | ListKind::Variant)
                                 && next.as_ref().is_some_and(|p| {
                                     matches!(p.role, Role::Comment(Kind::BlockComment(Doc::None)))
                                 })
                                 && matches!(&part.role, Role::ElementComma(rest) if matches!(
                                     rest.clone().filter(|c| !matches!(c, Element::Token(Kind::Whitespace, _))).nth(1),
-                                    Some(Element::Token(Kind::Punct(b')'), _))
+                                    Some(Element::Token(Kind::Punct(b')' | b'}'), _))
                                 )) => {}
                         ListLayout::Horizontal { .. } => {
                             commas.push(lines.bytes.len());
@@ -5239,16 +5269,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     && let Some(comment) = next.as_ref()
                     && matches!(comment.role, Role::Comment(Kind::BlockComment(Doc::None)))
                     && let Some(frame) = parts.stack.last()
-                    && frame.children.clone().all(|c| {
-                        matches!(
-                            c,
-                            Element::Token(Kind::Whitespace | Kind::Punct(b'}') | Kind::BlockComment(Doc::None), _)
-                        )
-                    })
-                    && let Some(rest) = source[comment.range.start..frame.node.range().end].strip_suffix(b"}")
-                    && !rest.trim_ascii_end().contains(&b'\n')
+                    && let Some(close) = frame.field_end(true)
+                    && let rest = source[comment.range.start..close].trim_ascii_end()
+                    && !rest.contains(&b'\n')
                 {
-                    lines.write(rest.trim_ascii_end());
+                    lines.write(rest);
                     while next.as_ref().is_some_and(|p| matches!(p.role, Role::Comment(_))) {
                         next = parts.read()?;
                     }
@@ -5778,7 +5803,7 @@ fn write_comment(
         && (closing_body && needs_body_comma(body, previous)
             || closing_list.is_some_and(List::trailing_comma)
                 && !lines.at_start()
-                && previous.is_some_and(|p| p.text != b","))
+                && previous.is_some_and(|p| p.text != b"," && !matches!(p.role, Role::Comment(_))))
     {
         lines.write(b",");
     }
@@ -5976,10 +6001,20 @@ fn write_comment(
                 || previous.is_some_and(|prev| matches!(prev.role, Role::ValueAfter(n, _) if prev.text == b"=" && n.range().start == p.range.start))
         })
     {
-        if binding || matches!(p.role, Role::Word | Role::Prefix | Role::VisibilityEnd | Role::ShortIf { .. }) {
+        // A vertical field reserves the comment allowance, a space, a comma and the closing delimiter.
+        if argument_prefix
+            && (tuple_fields && list.as_deref().is_some_and(List::vertical) || body == Some(Body::Fields))
+            && let Some(field) = parts.stack.iter().rev().map(|f| f.node).find(|n| n.kind() == NodeKind::Field && n.range().start == p.range.start)
+            && let width = type_width::field(field).map_or_else(|| field.range().len(), usize::from)
+            && let indent = lines.depth * 4
+            && let extra = if !tuple_fields && matches!(p.role, Role::Attribute { .. }) { indent.saturating_sub(1) } else { 0 }
+            && indent + part.text.len() + width + 9 + extra > 100
+        {
+            lines.line();
+        } else if binding || matches!(p.role, Role::Word | Role::Prefix | Role::VisibilityEnd | Role::ShortIf { .. } | Role::Attribute { .. }) {
             lines.space();
         }
-    } else {
+    } else if !(body == Some(Body::EmptyFields) && part.has_trailing_comment(next, source)) {
         lines.line();
     }
     Ok(())
