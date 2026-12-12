@@ -32,9 +32,10 @@ impl<'s> Output<'s> {
 
     #[cold]
     fn edit(source: &[u8], end: usize, bytes: &[u8]) -> Self {
-        // Reserve at most 64 KiB of unwritten input when the first edit appears early.
-        let capacity = (end + bytes.len()).max(source.len().min(64 * 1024));
-        let mut out = Vec::with_capacity(capacity.next_power_of_two());
+        // Most edits change little of the file. Allow growth without rounding the whole file up to a power of two.
+        let expected = source.len() + (source.len() / 16).max(16);
+        let capacity = expected.min(end + 64 * 1024).max(end + bytes.len());
+        let mut out = Vec::with_capacity(capacity);
         out.extend_from_slice(&source[..end]);
         out.extend_from_slice(bytes);
         Self::Edited(out)
