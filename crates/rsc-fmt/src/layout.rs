@@ -270,6 +270,8 @@ struct Parts<'s> {
     impl_type: Option<u8>,
     next_hash: usize,
     chain: Option<SyntaxNode<'s>>,
+    // The list and the renderer inspect the first argument in succession.
+    first_argument: Option<chains::Shape<'s>>,
     binary_groups: Vec<SyntaxNode<'s>>,
     stack: Frames<'s>,
     // Only the active frame can look ahead before returning a token.
@@ -899,6 +901,7 @@ impl<'s> Parts<'s> {
                             },
                             frame.node,
                             range.end,
+                            &mut self.first_argument,
                         ),
                         Kind::Punct(b',') if frame.body == Body::Tuple => Role::ElementComma(frame.children.clone()),
                         Kind::Punct(b')') if frame.body == Body::Tuple => Role::TupleClose,
@@ -931,7 +934,12 @@ impl<'s> Parts<'s> {
                                 frame.body = Body::PackedArray;
                                 Role::ListOpen(ListKind::Array { packed: true }, true)
                             } else {
-                                list_open(ListKind::Array { packed: false }, frame.node, range.end)
+                                list_open(
+                                    ListKind::Array { packed: false },
+                                    frame.node,
+                                    range.end,
+                                    &mut self.first_argument,
+                                )
                             }
                         }
                         Kind::Punct(b',') if frame.body == Body::Array => Role::ElementComma(frame.children.clone()),
@@ -946,7 +954,7 @@ impl<'s> Parts<'s> {
                             Role::EmptyCall((frame.body == Body::Function).then_some(frame.node))
                         }
                         Kind::Punct(b'(') if frame.body == Body::Function => {
-                            list_open(parameters(frame.node), frame.node, range.end)
+                            list_open(parameters(frame.node), frame.node, range.end, &mut self.first_argument)
                         }
                         Kind::Punct(b',') if frame.body == Body::Function => Role::ParametersComma,
                         Kind::Punct(b')') if frame.body == Body::Function => Role::ParametersClose,
@@ -957,14 +965,17 @@ impl<'s> Parts<'s> {
                             if frame.node.descendants().any(|n| n.kind() == NodeKind::Block) {
                                 Role::ListOpen(ListKind::Record, true)
                             } else {
-                                list_open(ListKind::Record, frame.node, range.end)
+                                list_open(ListKind::Record, frame.node, range.end, &mut self.first_argument)
                             }
                         }
                         Kind::Punct(b'}') if frame.body == Body::Record => Role::RecordClose,
                         Kind::Punct(b',') if frame.body == Body::Record => Role::RecordComma,
-                        Kind::Punct(b'(') if parent == NodeKind::Postfix => {
-                            list_open(ListKind::Arguments { packed: false }, frame.node, range.end)
-                        }
+                        Kind::Punct(b'(') if parent == NodeKind::Postfix => list_open(
+                            ListKind::Arguments { packed: false },
+                            frame.node,
+                            range.end,
+                            &mut self.first_argument,
+                        ),
                         Kind::Punct(b',') if parent == NodeKind::Postfix => Role::ElementComma(frame.children.clone()),
                         Kind::Punct(b',') if parent == NodeKind::Field && frame.body != Body::Fields => {
                             Role::ListComma(false)
@@ -1324,6 +1335,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
         impl_type: None,
         next_hash,
         chain: None,
+        first_argument: None,
         binary_groups: Vec::new(),
         stack,
         next_child: None,
@@ -1888,7 +1900,12 @@ enum CallFit {
     Closure(u8, chains::ClosureHead),
 }
 
-fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
+fn list_open<'s>(
+    kind: ListKind,
+    node: SyntaxNode<'s>,
+    start: usize,
+    first_argument: &mut Option<chains::Shape<'s>>,
+) -> Role<'s> {
     if kind == ListKind::Record && wide_fields(node, start) {
         return Role::ListOpen(kind, true);
     }
@@ -1962,6 +1979,9 @@ fn list_open(kind: ListKind, node: SyntaxNode<'_>, start: usize) -> Role<'_> {
                         }
                     }
                     nested_chain |= split || shape.wraps(0) || shape.argument_chain;
+                    if arguments == 1 {
+                        *first_argument = Some(shape);
+                    }
                 }
                 nested_call |= chains::multiline_call(value);
             } else if value.kind() == NodeKind::Expression
@@ -2399,6 +2419,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut bodies = Vec::new();
     let mut lists: Vec<List> = Vec::new();
     let mut list_scratch = Vec::new();
+    let mut imports = Vec::new();
     let mut commas = Vec::new();
     let mut chains: Vec<BrokenChain> = Vec::new();
     let mut continuations = Vec::new();
@@ -2430,6 +2451,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         let control_brace = parts.control_brace;
         let impl_type = parts.impl_type;
         let chain = parts.chain.take();
+        let shape = chain.and_then(|node| {
+            parts
+                .first_argument
+                .take()
+                .filter(|s| s.span == node.range())
+                .or_else(|| chains::Shape::read(node))
+        });
         kept_macro &= part.text == b"?";
         let mut next = parts.read()?;
         if lines.at_start()
@@ -2534,7 +2562,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.space();
             }
         }
-        if let Some(chain) = chain.and_then(chains::Shape::read) {
+        if let Some(chain) = shape {
             // A call in a block has its own column even while the outer list stays open.
             // A horizontal argument list can still split at its commas and reset the receiver column.
             let mut column = if lists.last().is_some_and(|list| {
@@ -3318,7 +3346,6 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
             }
             Role::Import(_) => {
-                let mut group = Vec::new();
                 while let Role::Import(node) = part.role {
                     let import = Import::read(node, source, options.style_edition)?;
                     part.role = Role::ProtectedItem;
@@ -3335,7 +3362,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     } else {
                         None
                     };
-                    group.push((import, comment));
+                    imports.push((import, comment));
                     if !next.as_ref().is_some_and(|p| {
                         matches!(p.role, Role::Import(_)) && !blank_line(&source[part.range.end..p.range.start])
                     }) {
@@ -3347,13 +3374,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 // Keep an attached multiline comment with its import when sorting preserves that position.
                 let trailing = next.as_ref().is_some_and(|p| {
                     matches!(p.role, Role::Comment(Kind::BlockComment(Doc::None))) && part.shares_line(p, source)
-                }) && group
-                    .last()
-                    .is_some_and(|(last, _)| group.iter().all(|(i, _)| !i.order(last, options.style_edition).is_gt()));
-                let count = group.len();
-                group.sort_by(|(a, _), (b, _)| a.order(b, options.style_edition));
+                }) && imports.last().is_some_and(|(last, _)| {
+                    imports
+                        .iter()
+                        .all(|(i, _)| !i.order(last, options.style_edition).is_gt())
+                });
+                let count = imports.len();
+                imports.sort_by(|(a, _), (b, _)| a.order(b, options.style_edition));
                 lines.line();
-                for (i, (import, comment)) in group.into_iter().enumerate() {
+                for (i, (import, comment)) in imports.drain(..).enumerate() {
                     for prefix in import.prefix() {
                         if prefix.kind() == NodeKind::Visibility {
                             lines.write(prefix.text());
