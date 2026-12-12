@@ -537,7 +537,8 @@ impl Parser<'_> {
             self.unstable("const_trait_impl");
             self.bump();
         }
-        let negative = self.at(b"!");
+        // Before a body or where clause the bang is the entire self type.
+        let negative = self.at(b"!") && !matches!(self.following(), b"{" | b"where");
         if negative {
             self.unstable("negative_impls");
             self.bump();

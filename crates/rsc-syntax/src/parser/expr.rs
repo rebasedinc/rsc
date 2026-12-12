@@ -14,8 +14,25 @@ enum Boundary {
 impl Parser<'_> {
     pub(super) fn expr(&mut self) {
         let outer = core::mem::replace(&mut self.in_condition, false);
-        self.binary(1, true, Boundary::Expression);
+        if self.depth >= super::FLATTEN_DEPTH && self.at(b"|") {
+            // Closure parameters and the body already guard their own recursion.
+            let m = self.mark();
+            self.closure(true);
+            self.finish(m, N::Expression);
+            self.expression_tail(m, true, false);
+        } else {
+            self.binary(1, true, Boundary::Expression);
+        }
         self.in_condition = outer;
+    }
+
+    // Finish the operand after its body has returned. A postfix can introduce another argument list.
+    fn expression_tail(&mut self, m: Mark, structs: bool, block: bool) {
+        if !self.closing() && !self.at(b",") && !self.at(b";") && !self.eof() {
+            self.nested(|p| {
+                p.tail(m, 1, structs, Boundary::Expression, block);
+            });
+        }
     }
 
     pub(super) fn block(&mut self) {
@@ -84,12 +101,22 @@ impl Parser<'_> {
             }
             self.expect(";");
         } else if !self.eat(b";") {
-            let blocklike = self.binary(1, true, Boundary::Statement);
+            let blocklike = self.group_operand(Boundary::Statement);
             if !self.eat(b";") && !blocklike && !self.at(b"}") {
                 self.missing("semicolon");
             }
         }
         self.finish(m, N::Statement);
+    }
+
+    // A block or parenthesis already bounds its first path. Calls, operators and nested
+    // syntax still enter their own guarded argument, right operand or block.
+    fn group_operand(&mut self, boundary: Boundary) -> bool {
+        if self.depth >= super::FLATTEN_DEPTH && self.name() {
+            self.binary_inner(1, true, boundary)
+        } else {
+            self.binary(1, true, boundary)
+        }
     }
 
     fn binary(&mut self, min: u8, structs: bool, boundary: Boundary) -> bool {
@@ -133,7 +160,9 @@ impl Parser<'_> {
             frames.push((m, kind));
         }
         if !self.at(b")") && !self.halted {
-            self.expr();
+            let outer = core::mem::replace(&mut self.in_condition, false);
+            self.group_operand(Boundary::Expression);
+            self.in_condition = outer;
         }
         while let Some((m, kind)) = frames.pop() {
             if self.eat(b",") {
@@ -703,6 +732,10 @@ impl Parser<'_> {
         if self.eat(b"->") {
             self.ty();
             self.block();
+        } else if self.depth >= super::FLATTEN_DEPTH && self.at(b"{") {
+            let body = self.mark();
+            self.block();
+            self.expression_tail(body, structs, true);
         } else {
             self.binary(1, structs, Boundary::Expression);
         }

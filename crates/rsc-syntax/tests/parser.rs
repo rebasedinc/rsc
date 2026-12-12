@@ -154,3 +154,108 @@ fn lexical_error_ownership() {
         .collect();
     assert_eq!(damaged, [br#""\z""#.as_slice(), br#""\q""#, b"/* open"]);
 }
+
+/// An inherent impl can name the never type. Treating every bang as polarity loses its entire item.
+/// A negative trait impl still needs its feature diagnostic and a target.
+#[test]
+fn never_type_and_negative_impls() {
+    for edition in [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024] {
+        for src in [b"impl ! {}".as_slice(), b"impl ! where T: X {}"] {
+            let tree = parse(src, edition);
+            assert_eq!(tree.diagnostics(), []);
+            let ty = tree.root().descendants().find(|n| n.kind() == NodeKind::Type).unwrap();
+            assert_eq!((ty.text(), ty.range()), (b"!".as_slice(), 5..6));
+        }
+        let negative = parse(b"impl !Trait for T {}", edition);
+        assert_eq!(
+            negative.diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::RequiresFeature("negative_impls"),
+                range: 5..6,
+            }]
+        );
+        assert!(
+            parse(b"impl !Trait {}", edition)
+                .diagnostics()
+                .iter()
+                .any(ParseDiagnostic::rejects_parse)
+        );
+    }
+}
+
+/// Generated integer aliases nest a carry type and another named argument at every level.
+/// Losing a sibling while unwinding the type chain silently changes the type of the alias.
+#[test]
+fn nested_types_keep_trailing_arguments() {
+    let left = "T<".repeat(64);
+    let right = ", B>".repeat(64);
+    let src = format!("type Num = {left}U{right};");
+    let tree = parse(src.as_bytes(), Edition::E2018);
+    assert_eq!(tree.diagnostics(), []);
+    let mut types = tree.root().descendants().filter(|n| n.kind() == NodeKind::Type);
+    for i in 0..=64 {
+        assert_eq!(types.next().unwrap().range(), 11 + i * 2..src.len() - 1 - i * 4);
+    }
+    for i in 0..64 {
+        let at = 11 + 128 + 3 + 4 * i;
+        assert_eq!(types.next().unwrap().range(), at..at + 1);
+    }
+    assert!(types.next().is_none());
+}
+
+/// A generated sum nests right operands. The parser must retain every operator and its grouping
+/// instead of exhausting the grammar stack while entering the first operand of each group.
+#[test]
+fn grouped_right_operands_keep_their_operators() {
+    let src = format!("fn f(){{{}x{}}}", "(x + ".repeat(42), ")".repeat(42));
+    let tree = parse(src.as_bytes(), Edition::E2021);
+    assert_eq!(tree.diagnostics(), []);
+    let mut binary = tree.root().descendants().filter(|n| n.kind() == NodeKind::Binary);
+    for i in 0..42 {
+        assert_eq!(binary.next().unwrap().range(), 8 + 5 * i..src.len() - 2 - i);
+    }
+    assert!(binary.next().is_none());
+}
+
+/// A generated parser nests method calls with closure bodies. Missing a block changes the
+/// enclosing scope of an attribute. A postfix after the block still belongs to the closure body.
+#[test]
+fn closure_arguments_keep_their_blocks() {
+    let src = format!("fn f(){{{}s{}}}", "s.map(|s| {".repeat(35), "}.next())".repeat(35));
+    let tree = parse(src.as_bytes(), Edition::E2018);
+    assert_eq!(tree.diagnostics(), []);
+    let mut blocks = tree
+        .root()
+        .descendants()
+        .filter(|n| n.kind() == NodeKind::Block)
+        .skip(1);
+    for i in 0..35 {
+        assert_eq!(blocks.next().unwrap().range(), 17 + i * 11..src.len() - 9 - i * 9);
+    }
+    assert!(blocks.next().is_none());
+}
+
+/// A box pattern must stop a clean lint result at the keyword. Recovery must retain the next item.
+#[test]
+fn rejected_box_pattern() {
+    let source = b"fn f(box x: X) {} fn g() { let r#box = Box(x); }";
+    for edition in [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024] {
+        let tree = parse(source, edition);
+        assert_eq!(
+            tree.diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::Expected("pattern"),
+                range: 5..8,
+            }]
+        );
+        assert_eq!(
+            tree.root()
+                .descendants()
+                .filter(|n| n.kind() == NodeKind::Item)
+                .last()
+                .unwrap()
+                .text(),
+            b"fn g() { let r#box = Box(x); }"
+        );
+    }
+}

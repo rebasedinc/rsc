@@ -318,7 +318,7 @@ impl Parser<'_> {
             )
     }
 
-    // Flatten single-argument path types when the native grammar stack is nearly full.
+    // Flatten a chain of first type arguments. Its remaining arguments must be simple names.
     fn simple_type_chain(&mut self) -> bool {
         let mut next = self.pos;
         let mut count = 0;
@@ -345,6 +345,16 @@ impl Parser<'_> {
             return false;
         }
         for _ in 0..count {
+            while self.word_at(next) == b"," {
+                next = self.significant(next + 1);
+                if !matches!(
+                    self.tree.leaves.get(next as usize).map(|t| t.kind),
+                    Some(Kind::Ident | Kind::RawIdent)
+                ) {
+                    return false;
+                }
+                next = self.significant(next + 1);
+            }
             if self.word_at(next) != b">" {
                 return false;
             }
@@ -363,6 +373,9 @@ impl Parser<'_> {
         }
         self.simple_type_name();
         while let Some((path, args)) = frames.pop() {
+            while self.eat(b",") {
+                self.simple_type_name();
+            }
             self.bump();
             self.finish(args, N::Generics);
             self.finish(path, N::Path);
@@ -533,8 +546,7 @@ impl Parser<'_> {
             return;
         }
         if self.at(b"box") {
-            self.unstable("box_patterns");
-            self.bump();
+            self.recover("pattern");
             self.pattern(false);
             return;
         }
