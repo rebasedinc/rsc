@@ -110,7 +110,7 @@ impl Inputs {
                     limit: RuleLimit::Work,
                     rule: rule.name,
                     origin: rule.origin.clone(),
-                    range: attr.node.range(),
+                    range: attr.range(),
                 });
             }
             *remaining -= group.all.len();
@@ -120,7 +120,7 @@ impl Inputs {
         let name = self.name(attr.name);
         self.push(
             at,
-            attr.node.range(),
+            attr.range(),
             Kind::Attribute {
                 name,
                 slot: slot.map(|index| u16::try_from(index).expect("bounded rule count")),

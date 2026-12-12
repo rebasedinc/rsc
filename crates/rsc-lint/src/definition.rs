@@ -203,19 +203,13 @@ impl<'a> Rules<'a> {
             }
             let level = level(name, Level::Warn);
             if level != Level::Allow {
-                let slot = *self.by_attribute.entry(attribute.as_bytes()).or_insert_with(|| {
-                    self.patterns.push(crate::Patterns::default());
-                    self.patterns.len() - 1
-                });
-                let group = &mut self.patterns[slot];
-                let pattern = Pattern {
-                    rule: index,
-                    without_reason,
-                };
-                group.all.push(pattern);
-                if !without_reason {
-                    group.with_reason.push(pattern);
-                }
+                self.index(
+                    attribute.as_bytes(),
+                    Pattern {
+                        rule: index,
+                        without_reason,
+                    },
+                );
             }
             self.rules.push(Rule {
                 name,
@@ -228,5 +222,17 @@ impl<'a> Rules<'a> {
             });
         }
         Ok(())
+    }
+
+    fn index(&mut self, name: &'a [u8], pattern: Pattern) {
+        let slot = *self.by_attribute.entry(name).or_insert_with(|| {
+            self.patterns.push(crate::Patterns::default());
+            self.patterns.len() - 1
+        });
+        let group = &mut self.patterns[slot];
+        group.all.push(pattern);
+        if !pattern.without_reason {
+            group.with_reason.push(pattern);
+        }
     }
 }

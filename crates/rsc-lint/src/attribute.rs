@@ -51,7 +51,8 @@ fn parts<'a>(node: SyntaxNode<'a>, source: &'a [u8]) -> impl Iterator<Item = Par
 pub(super) struct Attribute<'a> {
     pub name: &'a [u8],
     pub inner: bool,
-    pub node: SyntaxNode<'a>,
+    start: usize,
+    end: usize,
     args: SyntaxNode<'a>,
 }
 
@@ -79,9 +80,14 @@ impl<'a> Attribute<'a> {
         Some(Self {
             name: name.strip_prefix(b"r#").unwrap_or(name),
             inner,
-            node,
+            start: node.range().start,
+            end: node.range().end,
             args,
         })
+    }
+
+    pub(super) fn range(self) -> std::ops::Range<usize> {
+        self.start..self.end
     }
 
     pub(super) fn has_reason(self, source: &'a [u8]) -> bool {

@@ -129,7 +129,7 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
             self.inspect(owner)?;
             for i in 0..self.candidates.len() {
                 let attr = self.candidates[i].0;
-                let start = attr.node.range().start;
+                let start = attr.range().start;
                 retained.clear();
                 while let Some((_, rule)) = hits.next_if(|&(at, _)| at == start) {
                     retained.push(rule);

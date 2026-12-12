@@ -273,7 +273,7 @@ impl<'p, 'a> Scopes<'p, 'a> {
         remaining: &mut usize,
     ) -> Result<(), CheckError<'a>> {
         let rules = self.registry;
-        let marker = attr.node.range();
+        let marker = attr.range();
         let Some(&index) = rules.by_name.get(&name) else {
             return Err(CheckError::UnknownExpectation(marker));
         };
@@ -308,7 +308,7 @@ fn supports_expectation<'a>(
     leading: &mut Option<usize>,
     remaining: &mut usize,
 ) -> Result<bool, CheckError<'a>> {
-    let marker = attr.node.range();
+    let marker = attr.range();
     Ok(if attr.inner {
         matches!(owner.kind(), NodeKind::File | NodeKind::Item | NodeKind::Block)
     } else {
@@ -466,7 +466,6 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
     fn inspect(&mut self, owner: SyntaxNode<'t>) -> Result<(), CheckError<'a>> {
         self.enter(owner)?;
         self.work.visited_items += usize::from(owner.kind() == NodeKind::Item);
-        let registry = self.scopes.registry;
         let source = self.source;
         let mut leading = None;
 
@@ -493,11 +492,7 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
                 self.scopes
                     .register(name, attr, owner, &mut leading, &mut self.remaining)?;
             }
-            if matches!(self.scopes.capture, Capture::Module(_)) {
-                self.candidates.push((attr, &[]));
-            } else if let Some(&slot) = registry.by_attribute.get(attr.name) {
-                self.candidates.push((attr, &registry.patterns[slot].all));
-            }
+            self.candidate(attr);
         }
         if (matches!(self.scopes.capture, Capture::File(_)) || !self.scopes.active.is_empty())
             && external_module(owner, source, &mut self.remaining)?
@@ -509,6 +504,15 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
             })?;
         }
         Ok(())
+    }
+
+    fn candidate(&mut self, attr: Attribute<'t>) {
+        let registry = self.scopes.registry;
+        if matches!(self.scopes.capture, Capture::Module(_)) {
+            self.candidates.push((attr, &[]));
+        } else if let Some(&slot) = registry.by_attribute.get(attr.name) {
+            self.candidates.push((attr, &registry.patterns[slot].all));
+        }
     }
 
     // Merge fresh predicates and retained matches in declaration order, before applying the output limit.
@@ -532,7 +536,7 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
                     limit: RuleLimit::Work,
                     rule: rule.name,
                     origin: rule.origin.clone(),
-                    range: attr.node.range(),
+                    range: attr.range(),
                 })?;
                 self.work.predicates += 1;
                 if pattern.without_reason && *reason.get_or_insert_with(|| attr.has_reason(self.source)) {
@@ -544,7 +548,7 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
             };
             self.scopes.apply(Event {
                 at: owner.range().start,
-                range: attr.node.range(),
+                range: attr.range(),
                 effect: Effect::Match(index),
             })?;
         }
