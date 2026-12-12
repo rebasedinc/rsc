@@ -31,6 +31,11 @@ The formatter preserves a Rust script's frontmatter and formats the Rust code af
 
 `#[rustfmt::skip]` protects the item, statement, or field that carries it. The formatter reads the directive from its parsed attribute path.
 It treats the word `skip` in a documentation comment as text.
+`#[rustfmt::skip::macros(html)]` preserves the input to `html!` inside the annotated item.
+`#[rustfmt::skip::attributes(flags)]` protects `#[flags(...)]` even when the directive follows it.
+Both directives apply to nested items. A sibling outside the scope uses its own formatting rules.
+An inner directive such as `#![rustfmt::skip::macros(html)]` applies throughout its enclosing scope.
+
 The formatter spaces attribute paths and literal values. Nested metadata lists can break across lines.
 Custom attribute arguments keep their punctuation, including a trailing comma. [Attribute examples](../../crates/rsc-fmt/tests/fixtures/attribute-layout)
 
@@ -228,6 +233,13 @@ Changing `a+-b` to `a + -b` can change the punctuation spacing visible to a proc
 The native formatter preserves both token sequences while formatting the caller.
 For supported comma-separated macro arguments, the formatter can break the line inside the macro call.
 It keeps the original delimiters, literal spellings, and trailing comma. [Nested macro examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap)
+In a `macro_rules!` definition, the formatter can wrap a sequence of calls joined by `&&` or `||`.
+It preserves the matcher and leaves unsupported expansions, including repetitions, in their original form.
+
+Both default rustfmt styles change `#[error("missing",)]` to `#[error("missing")]`.
+A derive macro can inspect the comma. The native formatter keeps it.
+The comparison still counts this change as a byte difference.
+
 For a multiline method chain in `assert!` or `debug_assert!`, style 2021 can keep the receiver beside the opening parenthesis.
 Style 2024 gives the chain its own line. [Style 2021](../../crates/rsc-fmt/tests/fixtures/macro-wrap/assertions-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/macro-wrap/assertions-2024.rs)
 A short chain can use one line. After a multiline receiver, a method aligns with the receiver's closing parenthesis.
@@ -301,6 +313,12 @@ The first pass inserts the semicolon. Its width moves the break inside `String::
 The third pass keeps that layout. The native formatter reserves the semicolon before it measures the receiver.
 The source and both reference outputs produce the same error string. [Receiver example](../../crates/rsc-fmt/tests/fixtures/return-receiver)
 
+Both styles also change a callback inside 13 nested `if` blocks twice.
+On the first pass, rustfmt splits the receiver before `.icon_size` and `.on_click`.
+On the second pass, it joins those methods and moves `cx.listener(` to the next line.
+The third pass keeps that layout. The approved output aligns the inner method chain with its receiver to stay within 100 columns.
+[Source](../../crates/rsc-fmt/tests/fixtures/callback-width/source.rs) · [First pass](../../crates/rsc-fmt/tests/fixtures/callback-width/first.rs) · [Stable output](../../crates/rsc-fmt/tests/fixtures/callback-width/stable.rs)
+
 A caller can define `vec!` with separate rules for lists with and without a trailing comma.
 Rustfmt adds a comma to the upstream array example. This selects a different rule.
 The native formatter keeps the list on one line when it fits and a line break would change observable spacing. [Array example](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/configs/indent_style/block_array.rs)
@@ -308,5 +326,6 @@ The native formatter keeps the list on one line when it fits and a line break wo
 Run `cargo xtask compare-fmt --manifest FILE` to compare project files under both styles.
 Each manifest line contains the Rust language edition, a tab, and a file path.
 The command runs the pinned rustfmt on isolated file copies.
-It checks the approved decoder change and the exact receiver example. Both must stay stable on the third reference pass.
+It checks the approved decoder change and the exact receiver and callback examples.
+Each approved result must stay stable on the third reference pass.
 Any other second-pass difference fails qualification.

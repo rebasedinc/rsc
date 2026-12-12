@@ -3116,7 +3116,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.space();
             }
         }
-        if let Some(chain) = shape {
+        if let (Some(chain), Some(node)) = (shape, chain) {
             // A call in a block has its own column even while the outer list stays open.
             // A horizontal argument list can still split at its commas and reset the receiver column.
             let mut column = if lists.last().is_some_and(|list| {
@@ -3190,6 +3190,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             if split_links || assignment || chain.follow_receiver {
                 let indent = if !split_links {
                     ChainIndent::Inline
+                } else if lines.at_start()
+                    && lists
+                        .last()
+                        .is_some_and(|list| matches!(list.kind, ListKind::ClosureArgument(_)))
+                    && chains::align_callback_method(node, lines.column())
+                {
+                    ChainIndent::Aligned
                 } else if lines.column() + chain.receiver <= (lines.depth + 1) * 4 {
                     ChainIndent::KeepFirst
                 } else {

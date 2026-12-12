@@ -2034,3 +2034,20 @@ fn free_call_literal_respects_the_style_margin() {
     check(source, legacy, Edition::E2021, StyleEdition::E2021);
     check(source, modern, Edition::E2021, StyleEdition::E2024);
 }
+
+/// The last method exceeds the margin at normal continuation depth.
+/// Both the source and the first rustfmt output must reach the approved stable layout in one pass.
+#[test]
+fn nested_callback_reaches_stable_layout() {
+    let stable = include_bytes!("fixtures/callback-width/stable.rs");
+    for source in [
+        include_bytes!("fixtures/callback-width/source.rs").as_slice(),
+        include_bytes!("fixtures/callback-width/first.rs").as_slice(),
+    ] {
+        for edition in EDITIONS {
+            for style in STYLES {
+                check(source, stable, edition, style);
+            }
+        }
+    }
+}

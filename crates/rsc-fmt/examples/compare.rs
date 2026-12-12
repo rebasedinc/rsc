@@ -100,11 +100,13 @@ fn compare(work: &Path, inputs: &[(String, Edition, PathBuf)]) -> Result<()> {
                         && style == "2024"
                         && path.ends_with("src/codecs/pnm/decoder.rs")
                         && known_decoder_change(once, &twice))
-                        || (matches!(year.as_str(), "2021" | "2024") && known_receiver_change(source, once, &twice))
+                        || (matches!(year.as_str(), "2021" | "2024")
+                            && (known_receiver_change(source, once, &twice)
+                                || known_callback_change(source, once, &twice)))
                     {
                         reference(work, year, style, std::slice::from_ref(name))?;
                         if fs::read(name)? != twice {
-                            return Err("the approved return layout changed on its third reference pass".into());
+                            return Err("the approved layout changed on its third reference pass".into());
                         }
                         counts.exceptions += 1;
                         &twice
@@ -161,7 +163,14 @@ fn compare(work: &Path, inputs: &[(String, Edition, PathBuf)]) -> Result<()> {
     Ok(())
 }
 
-/// Only the recorded receiver example can use this second pass in both styles.
+/// A different source or output must still report a new reference conflict.
+fn known_callback_change(source: &[u8], first: &[u8], second: &[u8]) -> bool {
+    source == include_bytes!("../tests/fixtures/callback-width/source.rs")
+        && first == include_bytes!("../tests/fixtures/callback-width/first.rs")
+        && second == include_bytes!("../tests/fixtures/callback-width/stable.rs")
+}
+
+/// Check the recorded receiver example in both styles.
 fn known_receiver_change(source: &[u8], first: &[u8], second: &[u8]) -> bool {
     source == include_bytes!("../tests/fixtures/return-receiver/source.rs")
         && first == include_bytes!("../tests/fixtures/return-receiver/first.rs")

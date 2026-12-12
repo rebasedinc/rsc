@@ -1182,6 +1182,17 @@ pub(super) fn method_call(call: SyntaxNode<'_>) -> bool {
     matches!(call.children().next(), Some(Element::Node(callee)) if method_suffix(callee).is_some())
 }
 
+/// A callback can align the links with their receiver if one more indent would overflow the method name.
+pub(super) fn align_callback_method(call: SyntaxNode<'_>, column: usize) -> bool {
+    let Some(Element::Node(callee)) = call.children().next() else {
+        return false;
+    };
+    method_suffix(callee).is_some_and(|name| {
+        let end = column + name.len() + 2;
+        end <= 100 && end + 4 > 100 && name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    })
+}
+
 /// A short path can keep its first method at the start of a continuation.
 pub(super) fn short_receiver(call: SyntaxNode<'_>) -> Option<&[u8]> {
     let Element::Node(callee) = call.children().next()? else {
