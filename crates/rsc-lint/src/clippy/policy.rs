@@ -96,6 +96,13 @@ struct Marker {
     missing: Option<&'static str>,
 }
 
+#[derive(Debug)]
+struct AttributeMatch {
+    rule: &'static str,
+    message: &'static str,
+    range: Range<usize>,
+}
+
 impl Marker {
     // Raw attribute names and spaces between the hash and the bracket still set levels.
     // Clippy skips them when it checks attribute spelling.
@@ -113,16 +120,37 @@ impl Marker {
         }
         let allow = attr.name == b"allow";
         let replace = (allow && !attr.inner).then_some(name.start);
-        let missing = (!reason).then_some(if allow {
-            "`allow` attribute without specifying a reason"
-        } else {
-            "`expect` attribute without specifying a reason"
-        });
+        let missing = (!reason).then_some(missing_reason(allow));
         (replace.is_some() || missing.is_some()).then_some(Self {
             range,
             replace,
             missing,
         })
+    }
+
+    fn matches(&self) -> impl Iterator<Item = AttributeMatch> {
+        [
+            self.replace.map(|start| AttributeMatch {
+                rule: "clippy::allow_attributes",
+                message: "#[allow] attribute found",
+                range: start..start + b"allow".len(),
+            }),
+            self.missing.map(|message| AttributeMatch {
+                rule: "clippy::allow_attributes_without_reason",
+                message,
+                range: self.range.clone(),
+            }),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
+fn missing_reason(allow: bool) -> &'static str {
+    if allow {
+        "`allow` attribute without specifying a reason"
+    } else {
+        "`expect` attribute without specifying a reason"
     }
 }
 
@@ -353,10 +381,10 @@ impl<'a> SourcePolicy<'a> {
             .iter()
             .filter(move |m| enabled(m.range.clone()))
             .flat_map(move |m| {
-                let finding = |rule, inherited, message, range| {
-                    let Decision::Level(level) =
-                        self.resolve(Some(m.range.start), rule, &["clippy::restriction"], inherited)
-                    else {
+                m.matches().filter_map(move |candidate| {
+                    let AttributeMatch { rule, message, range } = candidate;
+                    let inherited = if rule == "clippy::allow_attributes" { allow_attributes } else { without_reason };
+                    let Decision::Level(level) = self.resolve(Some(m.range.start), rule, &["clippy::restriction"], inherited) else {
                         return None;
                     };
                     (level != Level::Allow).then_some(Finding {
@@ -366,27 +394,7 @@ impl<'a> SourcePolicy<'a> {
                         range,
                         expected_rule: None,
                     })
-                };
-                [
-                    m.replace.and_then(|start| {
-                        finding(
-                            "clippy::allow_attributes",
-                            allow_attributes,
-                            "#[allow] attribute found",
-                            start..start + b"allow".len(),
-                        )
-                    }),
-                    m.missing.and_then(|text| {
-                        finding(
-                            "clippy::allow_attributes_without_reason",
-                            without_reason,
-                            text,
-                            m.range.clone(),
-                        )
-                    }),
-                ]
-                .into_iter()
-                .flatten()
+                })
             })
     }
 }
