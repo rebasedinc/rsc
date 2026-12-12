@@ -3693,6 +3693,34 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     block || commented_arm.is_some(),
                     body == Some(Body::ArmComments),
                 )?;
+                // Set the continuation before the comment. An inline comment can also have more lines.
+                if let Some(Part {
+                    role: Role::Postfix(receiver),
+                    text: b".",
+                    range,
+                    ..
+                }) = next.as_ref()
+                    && let Some(chain) = chains
+                        .last_mut()
+                        .filter(|c| c.span.start == *receiver && c.first_dot <= range.start)
+                    && matches!(chain.indent, ChainIndent::KeepFirst | ChainIndent::Pending)
+                {
+                    if chain.first_dot == range.start
+                        && chain.root_line.take().is_some_and(|start| {
+                            // A closing brace can end the line before a separate comment.
+                            start != lines.start
+                                && lines
+                                    .bytes
+                                    .get(start..)
+                                    .is_some_and(|rows| rows.trim_ascii_end().contains(&b'\n'))
+                        })
+                    {
+                        chain.indent = ChainIndent::Aligned;
+                    } else {
+                        lines.depth += 1;
+                        chain.indent = ChainIndent::Continuation;
+                    }
+                }
                 let trailing = previous
                     .as_ref()
                     .is_some_and(|p| p.text != b"," && p.shares_line(&part, source));
@@ -3802,9 +3830,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                 chain.indent = ChainIndent::Aligned
                             }
                             ChainIndent::Inline => {}
-                            ChainIndent::KeepFirst => chain.indent = ChainIndent::Pending,
+                            ChainIndent::KeepFirst if lines.column() <= (lines.depth + 1) * 4 => {}
                             ChainIndent::Continuation | ChainIndent::Aligned => lines.line(),
-                            ChainIndent::Pending => {
+                            ChainIndent::KeepFirst | ChainIndent::Pending => {
                                 lines.line();
                                 lines.depth += 1;
                                 chain.indent = ChainIndent::Continuation;

@@ -311,13 +311,21 @@ impl<'s> Shape<'s> {
         let mut call = None;
         let mut generic_break = None;
         let mut empty_call = false;
+        let mut commented = false;
         while head.kind() == NodeKind::Postfix {
             let mut children = head.children();
             let Some(Element::Node(receiver)) = children.next() else {
                 return None;
             };
-            let suffix =
-                children.find(|e| !matches!(e, Element::Token(Kind::Whitespace | Kind::LineComment(Doc::None), _)));
+            let mut comment = false;
+            let suffix = children.find(|e| match e {
+                Element::Token(Kind::Whitespace, _) => false,
+                Element::Token(Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None), _) => {
+                    comment = true;
+                    false
+                }
+                _ => true,
+            });
             match suffix {
                 Some(Element::Node(op))
                     if first_dot.is_none() && op.kind() == NodeKind::Operator && op.text() == b"?" =>
@@ -326,6 +334,7 @@ impl<'s> Shape<'s> {
                 }
                 Some(Element::Node(op)) if op.kind() == NodeKind::Operator && op.text() == b"." => {
                     let at = op.range().start;
+                    commented |= comment;
                     root = receiver;
                     first_dot = Some(at);
                     last_dot.get_or_insert(at);
@@ -362,6 +371,27 @@ impl<'s> Shape<'s> {
         }
         let dot = first_dot?;
         let span = node.range();
+        // A comment between links forces a break even before the first dot.
+        // Comments in arguments belong to the argument list.
+        if commented {
+            let end = root.range().end;
+            return Some(Self {
+                span,
+                receiver: flat_width(root, end, end, None).map_or(5, |(width, _)| width),
+                first_dot: dot,
+                follow_receiver: false,
+                root,
+                width: 101,
+                links,
+                closure: None,
+                flat_closure: 0,
+                argument_chain: false,
+                packed: None,
+                assignment_width: None,
+                final_call: None,
+                last_method: None,
+            });
+        }
         // A final call that wraps its arguments leaves only the opening delimiter on the receiver line.
         let argument = call.and_then(|(method, _)| sole_argument(method));
         // The argument list can stay beside the receiver even when the final closure needs a block.

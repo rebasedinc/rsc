@@ -33,6 +33,7 @@ The formatter spaces attribute paths and literal values. Nested metadata lists c
 Custom attribute arguments keep their punctuation, including a trailing comma. [Attribute examples](../../crates/rsc-fmt/tests/fixtures/attribute-layout)
 
 Long types can break inside their argument lists. A method chain can break before a method or inside its final call.
+A separate comment before a field or method uses the indentation of that link. [Chain comments](../../crates/rsc-fmt/tests/fixtures/chain-width/comments-default.rs)
 An outer call can break before its nested arguments. An index stays with its receiver when the next method wraps. [Nested calls](../../crates/rsc-fmt/tests/fixtures/nested-layout) · [Indexed receivers](../../crates/rsc-fmt/tests/fixtures/chain-receivers)
 Nested calls reserve the closing parentheses that share their line. An argument on its own line reserves space for its comma.
 Short array and tuple elements can share a line up to a trailing comment.

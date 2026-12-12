@@ -373,6 +373,17 @@ fn nested_calls_and_method_chains() {
     }
 }
 
+/// A comment before a dot shares the indentation of that method or field.
+/// Waiting for the first dot leaves the comment beside the receiver and can join later methods.
+#[test]
+fn chain_comments_start_the_continuation() {
+    let source = include_bytes!("fixtures/chain-width/comments.rs");
+    let expected = include_bytes!("fixtures/chain-width/comments-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// A final method can share its receiver's line while its argument wraps.
 /// Counting only that first line can join every enclosing call on one line.
 #[test]
