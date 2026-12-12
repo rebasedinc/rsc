@@ -4605,3 +4605,9 @@ fn short_tuple_arguments_split_at_the_outer_list() {
 fn inline_variant_ends_beside_its_field_comment() {
     check_default_styles!("chain-width/variant-close");
 }
+
+/// A short const argument can borrow a call result. The old layout split the surrounding unsafe block.
+#[test]
+fn borrowed_const_fits_an_inline_block() {
+    check_default_styles!("chain-width/borrowed-const");
+}

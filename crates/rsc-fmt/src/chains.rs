@@ -3348,8 +3348,10 @@ fn measure_flat(
             && matches!(previous, b"async" | b"move" | b"unsafe" | b"const" | b"try")
             && let Some(block) = owner.filter(|n| n.kind() == NodeKind::Block)
             && block_tail(block).is_some_and(|tail| {
-                matches!(tail.kind(), NodeKind::Literal | NodeKind::Path | NodeKind::Postfix)
-                    || crate::macro_args::Shape::call(tail).is_some_and(|(_, shape)| !shape.wraps_arguments)
+                matches!(
+                    chain_operand(tail).kind(),
+                    NodeKind::Literal | NodeKind::Path | NodeKind::Postfix
+                ) || crate::macro_args::Shape::call(tail).is_some_and(|(_, shape)| !shape.wraps_arguments)
             })
         {
             inline_blocks += 1;
