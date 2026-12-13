@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-rsc-syntax = { path = "../rsc-syntax" }
+rsc-syntax = { path = "../rsc-syntax", version = "0.1.0" }
 
 [lints]
 workspace = true
