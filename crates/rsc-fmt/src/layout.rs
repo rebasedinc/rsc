@@ -2496,23 +2496,23 @@ impl<'s> Lines<'s> {
             self.write(text);
             return true;
         }
-        let common = macro_args::rows(node).skip(1).filter_map(|(indent, _)| indent).min();
+        let common = macro_args::rows(node).skip(1).filter_map(|row| row.indent).min();
         let Some(common) = common else {
             self.write(text);
             return true;
         };
         let mut fits = true;
         let mut rows = macro_args::rows(node);
-        self.write(rows.next().expect("opening delimiter").1);
-        for (indent, row) in rows {
+        self.write(rows.next().expect("opening delimiter").text);
+        for row in rows {
             self.raw(b"\n");
             // Measure the block shift even for rows whose literal spelling prevents a change.
-            let width = indent.unwrap_or(0) + row.len();
-            fits &= self.depth * 4 + width.saturating_sub(common) <= 100 || !row.is_ascii();
-            if let Some(indent) = indent {
+            let width = row.indent.unwrap_or(0) + row.text.len();
+            fits &= self.depth * 4 + width.saturating_sub(common) <= 100 || !row.text.is_ascii();
+            if let Some(indent) = row.indent {
                 self.bytes.spaces(self.depth * 4 + indent - common);
             }
-            self.raw(row);
+            self.raw(row.text);
         }
         fits
     }

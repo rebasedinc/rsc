@@ -3635,7 +3635,7 @@ fn measure_flat(
                         return Some((101, prefix));
                     }
                     // Only the first row shares the final method's line.
-                    let (_, first) = crate::macro_args::rows(group).next()?;
+                    let first = crate::macro_args::rows(group).next()?.text;
                     let space = if raw[0] == b'{' {
                         1
                     } else {

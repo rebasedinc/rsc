@@ -3,8 +3,13 @@
 use alloc::vec::Vec;
 use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode};
 
+pub(super) struct Row<'s> {
+    pub(super) indent: Option<usize>,
+    pub(super) text: &'s [u8],
+}
+
 /// Return each row of a macro group and its indentation. Lines inside a literal or doc comment keep their prefix.
-pub(super) fn rows(node: SyntaxNode<'_>) -> impl Iterator<Item = (Option<usize>, &[u8])> {
+pub(super) fn rows(node: SyntaxNode<'_>) -> impl Iterator<Item = Row<'_>> {
     let mut start = node.range().start;
     let mut protected = node
         .tokens()
@@ -27,14 +32,14 @@ pub(super) fn rows(node: SyntaxNode<'_>) -> impl Iterator<Item = (Option<usize>,
         let row = if keep_end { row } else { trimmed };
         start = end + 1;
         if inside || row.is_empty() {
-            return (None, row);
+            return Row { indent: None, text: row };
         }
         let body = row.trim_ascii_start();
         let indent = row[..row.len() - body.len()]
             .iter()
             .map(|&b| if b == b'\t' { 4 } else { 1 })
             .sum();
-        (Some(indent), body)
+        Row { indent: Some(indent), text: body }
     })
 }
 
