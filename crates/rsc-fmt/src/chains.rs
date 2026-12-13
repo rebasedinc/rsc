@@ -1201,7 +1201,7 @@ pub(super) fn multiline_loop(body: SyntaxNode<'_>) -> Option<&[u8]> {
     (block.kind() == NodeKind::Block && block.text()[1..].trim_ascii_start() != b"}").then_some(keyword)
 }
 
-/// A closure with a multiline call body needs braces around that call.
+/// A closure needs braces when its call or tuple takes more than one line.
 pub(super) fn multiline_closure_body(body: SyntaxNode<'_>) -> bool {
     if is_if(body) {
         return crate::layout::short_if_width(body).is_none();
@@ -1215,6 +1215,7 @@ pub(super) fn multiline_closure_body(body: SyntaxNode<'_>) -> bool {
             if matches!(callee.kind(), NodeKind::Path | NodeKind::Postfix))
                 && multiline_call(body)
         }
+        NodeKind::Aggregate => multiline_tuple(body),
         NodeKind::Expression => crate::macro_args::Shape::call(body).is_some_and(|(_, s)| s.wraps_arguments),
         _ => false,
     }
@@ -2139,13 +2140,13 @@ fn inline_call_body(tail: SyntaxNode<'_>) -> bool {
         }
 }
 
-/// Measure the same call before and after the formatter adds braces to a closure.
+/// The final argument uses the same width before and after the formatter adds closure braces.
 fn closure_call_width(body: SyntaxNode<'_>) -> Option<usize> {
-    if !body.text().ends_with(b")")
-        || !(body.kind() == NodeKind::Postfix
-            || crate::macro_args::Shape::call(body).is_some_and(|(_, s)| !s.wraps_arguments))
-    {
-        return None;
+    match body.kind() {
+        NodeKind::Postfix => {}
+        NodeKind::Aggregate if body.text().starts_with(b"(") => {}
+        NodeKind::Expression if crate::macro_args::Shape::call(body).is_some_and(|(_, s)| !s.wraps_arguments) => {}
+        _ => return None,
     }
     operand_width(body).filter(|&width| width <= 60)
 }
@@ -2226,7 +2227,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
             && let Some(Element::Node(block)) = arg.children().last()
             && (block.kind() == NodeKind::Block
                 || extend
-                    && (block.kind() == NodeKind::Postfix && block.text().ends_with(b")")
+                    && (matches!(block.kind(), NodeKind::Postfix | NodeKind::Aggregate)
                         || flat_closure_body(block).is_some()))
         {
             let (head, _) = closure_prefix_width(arg, block)?;
@@ -3419,11 +3420,9 @@ pub(super) fn move_value(
             }
         }
         if is_closure(arg)
-            && let Some(block) = arg.children().find_map(|c| match c {
-                Element::Node(n) if n.kind() == NodeKind::Block => Some(n),
-                _ => None,
-            })
-            && let Some((head, _)) = flat_width(value, value.range().start, block.range().start, None)
+            && let Some(body) = closure_tail(arg)
+            && (body.kind() == NodeKind::Block || multiline_closure_body(body))
+            && let Some((head, _)) = flat_width(value, value.range().start, body.range().start, None)
         {
             // Reserve both braces and the closing parenthesis when measuring the closure header.
             return head + 3 > room && indent + head + 3 + suffix <= 100;

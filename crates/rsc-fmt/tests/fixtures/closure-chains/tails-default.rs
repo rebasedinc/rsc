@@ -26,4 +26,13 @@ fn check() {
         v == required_identifier_for_the_active_entry_in_the_currently_selected_configuration_group
     };
     let typed = |v| -> usize { v + 1 };
+    let result = consume(|(k, deps)| {
+        (
+            k.clone(),
+            deps.iter()
+                .cloned()
+                .filter(|d| dirties.contains(&d))
+                .collect(),
+        )
+    });
 }
