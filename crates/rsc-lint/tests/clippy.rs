@@ -384,25 +384,26 @@ fn source_spellings() {
     assert_eq!(tree.diagnostics(), &[]);
     let policy = SourcePolicy::read(&tree, 4096, |_| false).unwrap();
     let mut got = Vec::new();
+    let mut record = |hit: spelling::Finding| {
+        let entry = rsc_lint::catalog::clippy(hit.rule).unwrap();
+        let rule = RulePolicy::new(hit.rule, entry.groups, Warn, Warn).with_limits(Warn, false);
+        let (_, decision) = rule.at(&policy, 0, hit.range.start).unwrap().decision();
+        if decision != Decision::Level(Allow) {
+            assert_eq!(decision, Decision::Level(Warn), "{}", hit.rule);
+            got.push(hit);
+        }
+    };
     for node in tree.root().descendants() {
-        let Some(lit) = rsc_syntax::LiteralExpr::cast(node) else {
-            continue;
-        };
-        numeric_literal(lit, 16_384, |m| {
-            let entry = rsc_lint::catalog::clippy(m.rule).unwrap();
-            let rule = RulePolicy::new(m.rule, entry.groups, Warn, Warn).with_limits(Warn, false);
-            let (_, decision) = rule.at(&policy, 0, lit.range().start).unwrap().decision();
-            if decision == Decision::Level(Allow) {
-                return;
-            }
-            assert_eq!(decision, Decision::Level(Warn), "{}", m.rule);
-            got.push(spelling::Finding {
-                range: lit.range(),
-                rule: m.rule,
-                message: m.message,
-                edits: m.suggestions().collect(),
+        if let Some(lit) = rsc_syntax::LiteralExpr::cast(node) {
+            numeric_literal(lit, 16_384, |m| {
+                record(spelling::Finding {
+                    range: lit.range(),
+                    rule: m.rule,
+                    message: m.message,
+                    edits: m.suggestions().collect(),
+                });
             });
-        });
+        }
     }
     assert_eq!(got, spelling::expected());
 }
