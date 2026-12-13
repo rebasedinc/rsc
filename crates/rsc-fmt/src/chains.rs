@@ -2769,7 +2769,7 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize, style: crat
         NodeKind::Expression => crate::macro_args::Shape::call(test).is_some_and(|(_, shape)| !shape.wraps_arguments),
         _ => false,
     };
-    // Only a statement that fits at the original indentation can cost an extra line.
+    // Moving the header also indents the statements and their continuation lines.
     let end = header.range().end;
     let minimum = 100usize.saturating_sub(indent + 4) / 3;
     Some(flat && !value.descendants().any(|n| {
@@ -2781,6 +2781,7 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize, style: crat
             // The 2021 layout reserves a comma after a literal on its own line.
             NodeKind::TokenTree => n.children().any(|child| matches!(child,
                 Element::Token(Kind::Literal(_), r) if indent + 8 + r.len() + usize::from(style == crate::StyleEdition::E2021) > 100)),
+            NodeKind::Postfix if n.text().ends_with(b")") => literal_call_overflows(n, indent, style),
             NodeKind::Statement => {
                 let tail = usize::from(n.text().ends_with(b";"));
                 flat_width(n, span.start, span.end - tail, None)
@@ -2794,6 +2795,26 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize, style: crat
             _ => false,
         }
     }))
+}
+
+/// A method can fit on its own line even when the full statement needs several lines.
+fn literal_call_overflows(call: SyntaxNode<'_>, indent: usize, style: crate::StyleEdition) -> bool {
+    let Some(argument) = sole_argument(call).filter(|n| n.kind() == NodeKind::Literal) else {
+        return false;
+    };
+    let Some(width) = token_width(argument.text()) else {
+        return false;
+    };
+    let Some(Element::Node(callee)) = call.children().next() else {
+        return false;
+    };
+    let Some(method) = method_suffix(callee) else {
+        return indent + 8 + width + usize::from(style == crate::StyleEdition::E2021) > 100;
+    };
+    // A chain puts the argument one level below the method. A single method can stay beside its receiver.
+    let chained = matches!(callee.children().next(), Some(Element::Node(receiver)) if method_call(receiver));
+    indent + 8 + 4 * usize::from(chained) + width + 1 > 100
+        || token_width(method).is_some_and(|name| (97..=100).contains(&(indent + 4 + name + 3 + width)))
 }
 
 /// Count only the blocks and argument lists that enclose this callback.

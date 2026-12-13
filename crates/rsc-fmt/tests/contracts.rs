@@ -4546,9 +4546,9 @@ fn tuple_attributes_reserve_comment_width() {
     check_default_styles!("chain-width/mixed-params");
 }
 
-/// A block can move when its header fits below the binding. Macros in the body used to prevent this break.
+/// Moving a header also indents the body. The formatter rejected short macros and overlooked long method arguments.
 #[test]
-fn control_header_fits_independently_of_body_macros() {
+fn control_header_accounts_for_body_indentation() {
     check_default_styles!("chain-width/control-limits");
 }
 
