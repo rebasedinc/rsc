@@ -2889,7 +2889,7 @@ fn block_value_width(value: SyntaxNode<'_>) -> Option<usize> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum BlockPrefix {
+pub(super) enum BlockPrefix {
     AsyncMove,
     Const,
     Other,
@@ -2930,6 +2930,37 @@ impl BlockPrefix {
             Self::Other => 0,
         }
     }
+}
+
+/// Style 2024 can inline a final if expression except inside a typed closure.
+pub(super) fn expression_block_width(
+    block: SyntaxNode<'_>,
+    owner: SyntaxNode<'_>,
+    style: crate::StyleEdition,
+) -> Option<u8> {
+    inline_block_width(block).or_else(|| {
+        if let Some(tail) = block_tail(block) {
+            return (style == crate::StyleEdition::E2024 && is_if(tail) && !is_closure(owner))
+                .then(|| crate::layout::short_if_width(tail))?;
+        }
+        // Rustfmt includes the unsafe keyword in the span when it checks for a comment between braces.
+        if owner.kind() == NodeKind::Expression && owner.text().starts_with(b"unsafe") {
+            return None;
+        }
+        crate::layout::single_block_comment(block)
+    })
+}
+
+/// Use the same width check as the renderer before splitting the surrounding list.
+pub(super) fn multiline_block(value: SyntaxNode<'_>, style: crate::StyleEdition) -> Option<BlockPrefix> {
+    let prefix = BlockPrefix::read(value)?;
+    let block = if value.kind() == NodeKind::Block {
+        value
+    } else {
+        closure_tail(value)?
+    };
+    let empty = block.text().strip_prefix(b"{")?.trim_ascii_start() == b"}";
+    (!empty && expression_block_width(block, value, style).is_none()).then_some(prefix)
 }
 
 #[derive(Clone, Copy)]

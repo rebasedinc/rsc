@@ -741,7 +741,7 @@ impl<'s> Parts<'s> {
                             None
                         }
                         NodeKind::Block if frame.body == Body::Match && node.text()[1..].trim_ascii_start().starts_with(b"/")
-                            && let Some(line) = arm_comments(node) => {
+                            && let Some(line) = block_comments(node) => {
                             let content = &node.text()[1..range.len()-1];
                             if content.trim_ascii().contains(&b'\n') {
                                 body = Body::ArmComments;
@@ -789,6 +789,10 @@ impl<'s> Parts<'s> {
                             }
                             None
                         }
+                        NodeKind::Block if closure_block && let Some(width) = single_block_comment(node) => {
+                            body = Body::InlineTail { width, suffix: 0, chained: false };
+                            None
+                        }
                         NodeKind::Block if closure_block => {
                             let rest = &self.source[range.end..];
                             let tail = chains::single_tail_width(node, true).or_else(|| {
@@ -815,7 +819,7 @@ impl<'s> Parts<'s> {
                                             b"async" | b"unsafe" | b"const" | b"try"
                                         )) =>
                         {
-                            if let Some(width) = chains::inline_block_width(node) {
+                            if let Some(width) = chains::expression_block_width(node, frame.node, self.style) {
                                 let (suffix, chained) = closing_punctuation(&self.source[range.end..], false, core::iter::empty());
                                 body = Body::InlineTail { width: width + suffix, suffix, chained };
                             }
@@ -1337,6 +1341,7 @@ impl<'s> Parts<'s> {
                             },
                             frame.node,
                             range.end,
+                            self.style,
                             &mut self.first_argument,
                         ),
                         Kind::Punct(b',') if frame.body == Body::Tuple => Role::ElementComma(frame.children.clone()),
@@ -1373,6 +1378,7 @@ impl<'s> Parts<'s> {
                                     },
                                     frame.node,
                                     range.end,
+                                    self.style,
                                     &mut self.first_argument,
                                 )
                             }
@@ -1388,9 +1394,13 @@ impl<'s> Parts<'s> {
                         {
                             Role::EmptyCall((frame.body == Body::Function).then_some(frame.node))
                         }
-                        Kind::Punct(b'(') if frame.body == Body::Function => {
-                            list_open(parameters(frame.node), frame.node, range.end, &mut self.first_argument)
-                        }
+                        Kind::Punct(b'(') if frame.body == Body::Function => list_open(
+                            parameters(frame.node),
+                            frame.node,
+                            range.end,
+                            self.style,
+                            &mut self.first_argument,
+                        ),
                         Kind::Punct(b',') if frame.body == Body::Function => Role::ParametersComma,
                         Kind::Punct(b')') if frame.body == Body::Function => Role::ParametersClose,
                         Kind::Punct(b'{') if parent == NodeKind::Field && frame.body == Body::Record => {
@@ -1400,7 +1410,13 @@ impl<'s> Parts<'s> {
                             if frame.node.descendants().any(|n| n.kind() == NodeKind::Block) {
                                 Role::ListOpen(ListKind::Record, true)
                             } else {
-                                list_open(ListKind::Record, frame.node, range.end, &mut self.first_argument)
+                                list_open(
+                                    ListKind::Record,
+                                    frame.node,
+                                    range.end,
+                                    self.style,
+                                    &mut self.first_argument,
+                                )
                             }
                         }
                         Kind::Punct(b'}') if frame.body == Body::Record => Role::RecordClose,
@@ -1409,6 +1425,7 @@ impl<'s> Parts<'s> {
                             ListKind::Arguments { packed: false },
                             frame.node,
                             range.end,
+                            self.style,
                             &mut self.first_argument,
                         ),
                         Kind::Punct(b',') if parent == NodeKind::Postfix => Role::ElementComma(frame.children.clone()),
@@ -1624,7 +1641,7 @@ fn parameters(node: SyntaxNode<'_>) -> ListKind {
 }
 
 /// One block comment can share a line with both braces.
-fn single_block_comment(block: SyntaxNode<'_>) -> Option<u8> {
+pub(super) fn single_block_comment(block: SyntaxNode<'_>) -> Option<u8> {
     let text = block.text().strip_prefix(b"{")?.strip_suffix(b"}")?.trim_ascii();
     if text.len() > 96 || !text.starts_with(b"/*") {
         return None;
@@ -1752,7 +1769,7 @@ pub(super) fn nested_group(node: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
 }
 
 /// A comment-only block can share its first line with the opening brace.
-fn arm_comments(block: SyntaxNode<'_>) -> Option<bool> {
+fn block_comments(block: SyntaxNode<'_>) -> Option<bool> {
     let mut line = false;
     for child in block.children() {
         match child {
@@ -3066,6 +3083,7 @@ fn list_open<'s>(
     mut kind: ListKind,
     node: SyntaxNode<'s>,
     start: usize,
+    style: crate::StyleEdition,
     first_argument: &mut Option<chains::Shape<'s>>,
 ) -> Role<'s> {
     if kind == ListKind::Record && wide_fields(node, start) {
@@ -3078,7 +3096,7 @@ fn list_open<'s>(
     let mut opaque_group = false;
     let mut nested_chain = false;
     let mut nested_list = false;
-    let mut prior_record = false;
+    let mut prior_block = None;
     let mut arguments = 0;
     let mut short_elements = true;
     let mut wide_record = false;
@@ -3134,10 +3152,8 @@ fn list_open<'s>(
                         .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Operator && n.text() == b"."));
                 call_tries = chains::element_call(value);
             }
-            nested_call |= prior_record || chains::multiline_tuple(value);
-            prior_record = value.kind() == NodeKind::Block
-                && value.children().any(|c| matches!(c, Element::Node(_)))
-                && chains::single_tail_width(value, false).is_none();
+            nested_call |= prior_block.is_some() || chains::multiline_tuple(value);
+            prior_block = chains::multiline_block(value, style);
             nested_call = nested_call || block_argument(value);
             nested_list |= matches!(
                 value.kind(),
@@ -3150,6 +3166,11 @@ fn list_open<'s>(
             );
             nested_call |= matches!(kind, ListKind::Tuple { .. }) && binary::has_wide_record(value);
             let operand = chains::chain_operand(value);
+            if !nested_call && operand.kind() == NodeKind::Postfix && operand.text().contains(&b'{') {
+                nested_call = operand
+                    .children()
+                    .any(|c| matches!(c, Element::Node(n) if chains::multiline_block(n, style).is_some()));
+            }
             if operand.kind() == NodeKind::Postfix && (operand.text().len() > 30 || operand.text().contains(&b'\n')) {
                 let value = operand;
                 if arguments == 1
@@ -3277,6 +3298,8 @@ fn list_open<'s>(
         })
         || multiline_binary && !short_callee
         || arguments == 1 && wide_record
+        // A final const block can share the opening line only with a short callee.
+        || prior_block == Some(chains::BlockPrefix::Const) && kind.call() && !short_callee
         || arguments > 1 && opaque_group && !kind.call()
         || matches!(kind, ListKind::Tuple { packed: false, .. }) && chains::multiline_tuple(node)
         || closure_list.as_ref().is_some_and(|args| args.required > 60)
@@ -5536,16 +5559,21 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         next = parts.read()?;
                     }
                 }
-                // A lone comment may share the opening line. Any statement moves the comment into the body.
+                // A comment group can share the opening line. Any statement moves it into the body.
                 let lone_comment = next.as_ref().filter(|p| {
-                    (control_open || matches!(body, Body::Module | Body::FunctionBlock))
+                    matches!(body, Body::Block | Body::Module | Body::FunctionBlock)
                         && matches!(
                             p.role,
                             Role::Comment(Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None))
                         )
-                        && part.shares_line(p, source)
+                        && (part.shares_line(p, source)
+                            || control_open && matches!(p.role, Role::Comment(Kind::BlockComment(_))))
                         && !p.text.contains(&b'\n')
-                        && source[p.range.end..].trim_ascii_start().starts_with(b"}")
+                        && (source[p.range.end..].trim_ascii_start().starts_with(b"}")
+                            || matches!(p.role, Role::Comment(Kind::LineComment(_)))
+                                && parts.stack.last().is_some_and(|f| {
+                                    f.node.kind() == NodeKind::Block && block_comments(f.node).is_some()
+                                }))
                 });
                 if next.as_ref().is_some_and(|n| n.text == b"}") {
                     let after_where = previous.as_ref().is_some_and(|p| matches!(p.role, Role::WhereEnd));
@@ -6115,7 +6143,11 @@ fn write_comment(
         && previous.is_some_and(|p| !matches!(p.text, b"," | b"("));
     let parameter_end = parameters && !flat_declaration && !argument_prefix && lines.bytes.last() == Some(&b',');
     let last_note = insert_comma && matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)));
+    let inline_comment = closing_body
+        && matches!(body, Some(Body::InlineTail { .. }))
+        && matches!(part.role, Role::Comment(Kind::BlockComment(_)));
     let inline = (flat_declaration
+        || inline_comment
         || last_note
         || field_note
         || parameter_end
@@ -6161,16 +6193,19 @@ fn write_comment(
     }
     let first_end = part.range.start + part.text.len();
     let grouped = first_end < part.range.end;
-    // Style 2021 gives a continuing comment one extra space, independent of the pattern width.
-    let arm_line = body == Some(Body::ArmComments) && inline && parts.style == crate::StyleEdition::E2021;
-    let column = if arm_line {
+    // Style 2021 indents a comment-only block's continuation one space past the block indentation.
+    let block_line = inline
+        && parts.style == crate::StyleEdition::E2021
+        && (body == Some(Body::ArmComments)
+            || body == Some(Body::Block) && grouped && closing_body && previous.is_some_and(|p| p.text == b"{"));
+    let column = if block_line {
         lines.depth * 4 + 1
     } else {
         lines.bytes.len() - lines.start
     };
     let continuation = if before_bound && grouped {
         alias_indent
-    } else if arm_line {
+    } else if block_line {
         Some(column)
     } else if grouped && previous.is_some_and(Part::leads_empty_arm) {
         // Only the first comment line follows the extra indentation of the empty block.
@@ -6267,10 +6302,7 @@ fn write_comment(
         lines.bytes.spaces(indent);
         return Ok(());
     }
-    if closing_body
-        && matches!(body, Some(Body::InlineTail { .. }))
-        && matches!(part.role, Role::Comment(Kind::BlockComment(_)))
-    {
+    if inline_comment {
         return Ok(());
     }
     if previous.is_some_and(|p| p.text == b"=" && matches!(p.role, Role::ValueAfter(_, _)))

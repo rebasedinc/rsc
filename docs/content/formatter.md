@@ -171,6 +171,10 @@ The formatter compares the printed call beside the binding and below it. It also
 A vertical argument reserves its comma. A horizontal argument shares its line with the closing parentheses.
 When the closure needs braces, the formatter fits its parameters and opening brace at each position.
 
+In a list with other arguments, a call around a multiline block needs its own line.
+A final `async` block can start beside the preceding argument.
+Style 2024 can keep a short final `if` expression on one line with the block braces.
+
 A block receiver includes the space before its closing brace.
 Both launch styles measure a `const` block before adding the prefix.
 When the prefix alone makes the receiver too wide, the formatter keeps the original chain statement.

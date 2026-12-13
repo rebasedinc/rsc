@@ -494,6 +494,8 @@ fn binding_fits_a_generic_method_call() {
 
 /// An async or unsafe argument can fit between its braces.
 /// Omitting the block width can keep a chain of more than 60 columns on one line.
+/// A nested call around a multiline block must also split a list with other arguments.
+/// A lone line comment can stay beside the opening brace. A block comment can fit between the braces.
 #[test]
 fn chain_width_includes_inline_block_arguments() {
     check_default_styles!("chain-width/block-arguments");

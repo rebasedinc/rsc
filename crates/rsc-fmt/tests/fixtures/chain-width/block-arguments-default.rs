@@ -39,3 +39,39 @@ fn select() {
     self.go(async { get(previously_buffered_bytes_in_the_input_stream_before_the_current_message) })
         .await
 }
+fn send_request() {
+    send(a, async {
+        read();
+    });
+    send(
+        async {
+            read();
+        },
+        a,
+    );
+    send(
+        const {
+            read();
+        },
+    );
+    Ok(ctx.get().hooks.send(
+        a,
+        Box::new(async {
+            read();
+        }),
+    ));
+}
+fn comments() {
+    send(
+        a,
+        Box::new(async {
+            // pending
+        }),
+    );
+    send({ /* empty */ }, a);
+    send(
+        a,
+        Box::new(async { // pending
+        }),
+    );
+}
