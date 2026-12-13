@@ -1292,7 +1292,9 @@ impl<'s> Parts<'s> {
                             }
                             Role::ImplFor(width.saturating_add(suffix))
                         }
-                        Kind::Keyword if parent == NodeKind::Path && &self.source[range.clone()] == b"as" => Role::Infix,
+                        Kind::Keyword if parent == NodeKind::Path && &self.source[range.clone()] == b"as" => {
+                            Role::Infix
+                        }
                         Kind::Keyword if frame.body == Body::Match && &self.source[range.clone()] == b"if" => frame
                             .following_node(&mut self.next_child)
                             .map_or(Role::Word, Role::Guard),
@@ -1783,7 +1785,11 @@ fn parameters(node: SyntaxNode<'_>) -> ListKind {
         }
     }
     // A declaration reserves its semicolon even when a where clause moves it to another line.
-    let terminator = if node.text().ends_with(b";") { 1 } else { 2 * usize::from(!where_clause) };
+    let terminator = if node.text().ends_with(b";") {
+        1
+    } else {
+        2 * usize::from(!where_clause)
+    };
     ListKind::Parameters {
         where_clause,
         suffix: u8::try_from(width + terminator).unwrap_or(u8::MAX),

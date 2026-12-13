@@ -176,7 +176,10 @@ fn macro_expression_offsets_and_recovery() {
         .filter(|n| n.kind() == NodeKind::TokenTree && n.text().starts_with(b"("));
     let expr = groups.next().expect("argument").parse_expression().expect("closure");
     assert_eq!(
-        expr.root().operators().map(|op| (op.text(), op.range())).collect::<Vec<_>>(),
+        expr.root()
+            .operators()
+            .map(|op| (op.text(), op.range()))
+            .collect::<Vec<_>>(),
         [(b"+".as_slice(), 9..10)]
     );
     assert!(groups.next().expect("non-Rust argument").parse_expression().is_none());
