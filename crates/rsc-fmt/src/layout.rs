@@ -38,6 +38,7 @@ enum Body {
     TraitAlias,
     Trait,
     ReturnType,
+    ReturnGroup,
     TypeArguments(bool),
     Binder,
     TypeParameters(GenericOwner),
@@ -878,8 +879,13 @@ impl<'s> Parts<'s> {
                             }
                             None
                         }
-                        NodeKind::Type if parent == NodeKind::Item && frame.body == Body::Function => {
-                            body = Body::ReturnType;
+                        NodeKind::Type if parent == NodeKind::Item && frame.body == Body::Function
+                            || frame.body == Body::ReturnGroup => {
+                            body = if type_width::grouped_result(node).is_some() {
+                                Body::ReturnGroup
+                            } else {
+                                Body::ReturnType
+                            };
                             None
                         }
                         NodeKind::TokenTree => Some(Role::Macro(
@@ -1340,6 +1346,12 @@ impl<'s> Parts<'s> {
                             }
                             Role::ListOpen(ListKind::Types(group), false)
                         }
+                        Kind::Punct(b'(') if frame.body == Body::ReturnGroup => {
+                            let mut group = type_width::Group::read(frame.node, range.start, b')', false);
+                            group.width = 0;
+                            group.trailing_comma = false;
+                            Role::ListOpen(ListKind::Types(group), false)
+                        }
                         Kind::Punct(b'(') if frame.body == Body::FunctionPointer => Role::ListOpen(
                             ListKind::Types(type_width::Group::function(frame.node, range.start)),
                             false,
@@ -1368,7 +1380,7 @@ impl<'s> Parts<'s> {
                         }
                         Kind::Punct(b'>') if matches!(frame.body, Body::TypeArguments(_)) => Role::ParametersClose,
                         Kind::Punct(b')')
-                            if matches!(frame.body, Body::TypeTuple | Body::FunctionPointer)
+                            if matches!(frame.body, Body::TypeTuple | Body::FunctionPointer | Body::ReturnGroup)
                                 || parent == NodeKind::Path =>
                         {
                             Role::ParametersClose
@@ -4996,13 +5008,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
                 lines.write(b"[");
             }
-            Role::ReturnBound if return_bounds.is_some_and(|c| c.split_bounds && part.range.start < c.end) => {
+            Role::ReturnBound
+                if let Some(bounds) = return_bounds.filter(|c| c.split_bounds && part.range.start < c.end) =>
+            {
                 if lines.bytes[lines.start..].trim_ascii() == b">" {
                     lines.space();
                 } else {
                     lines.line();
-                    if options.style_edition == crate::StyleEdition::E2021 {
-                        lines.bytes.spaces(lines.depth * 4 + 7);
+                    if bounds.hanging != 0 {
+                        lines.bytes.spaces(lines.depth * 4 + bounds.hanging);
                     }
                 }
                 lines.write(b"+ ");
@@ -5063,7 +5077,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         }
                     }
                 }
-                if result > 0 && lines.depth * 4 + result <= 100 {
+                if result > 0
+                    && (lines.depth * 4 + result <= 100
+                        || return_bounds.is_some_and(|b| b.split_bounds && !b.vertical && part.range.end < b.end))
+                {
                     result_line = Some(lines.start);
                     // Only a separate return line reserves the indentation again before the brace.
                     result_indent = if split { lines.depth * 4 } else { 0 };
@@ -5178,7 +5195,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                     || column + 2 + usize::from(flat) + usize::from(suffix) > 100)
                         }
                         ListKind::Types(_) if type_break == Some(part.range.start) => true,
-                        ListKind::Types(_) if let Some(c) = return_bounds.filter(|c| c.open == part.range.start) => {
+                        ListKind::Types(_) if return_bounds.is_some_and(|c| c.group == Some(part.range.start)) => true,
+                        // A flat first bound includes the arguments of its own result type.
+                        ListKind::Types(_) if return_bounds.is_some_and(|c| part.range.start < c.flat_end) => false,
+                        ListKind::Types(_)
+                            if let Some(c) = return_bounds.filter(|c| c.open == Some(part.range.start)) =>
+                        {
                             c.vertical
                         }
                         ListKind::Types(g) if part.range.start < try_header.0 => {
@@ -6164,6 +6186,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             && !empty_impl_where.is_some_and(|(end, used)| used <= 100 && part.range.start <= end)
         {
             let final_bound = matches!(part.role, Role::ReturnBound)
+                || return_bounds.is_some_and(|c| c.split_bounds && part.range.end <= c.flat_end)
                 || matches!(part.role, Role::ParametersClose)
                     && (return_bounds.is_some_and(|c| part.range.end <= c.end)
                         || part.text == b">" && next.as_ref().is_some_and(|p| matches!(p.text, b":" | b"(")))

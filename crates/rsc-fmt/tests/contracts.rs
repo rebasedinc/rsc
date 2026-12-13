@@ -3964,6 +3964,37 @@ fn a_record_keeps_joint_field_punctuation() {
     }
 }
 
+/// A grouped callback kept all its bounds on the result line. The two styles indent the group differently.
+#[test]
+fn a_grouped_callback_splits_its_bounds_inside_the_parentheses() {
+    let source = br"fn visitors()->(impl Fn(AlphabeticalTraversal, Box<dyn TreeSink<AlphabeticalTraversal>>) -> BoxFuture<'static,Result<Box<dyn Sealed>,Status>> + Send + Sync + 'static) {todo!()}
+";
+    let legacy = br"fn visitors() -> (impl Fn(
+    AlphabeticalTraversal,
+    Box<dyn TreeSink<AlphabeticalTraversal>>,
+) -> BoxFuture<'static, Result<Box<dyn Sealed>, Status>>
+        + Send
+        + Sync
+        + 'static) {
+    todo!()
+}
+";
+    let current = br"fn visitors() -> (
+    impl Fn(
+        AlphabeticalTraversal,
+        Box<dyn TreeSink<AlphabeticalTraversal>>,
+    ) -> BoxFuture<'static, Result<Box<dyn Sealed>, Status>>
+    + Send
+    + Sync
+    + 'static
+) {
+    todo!()
+}
+";
+    check(source, legacy, Edition::E2021, StyleEdition::E2021);
+    check(source, current, Edition::E2021, StyleEdition::E2024);
+}
+
 /// A long capture list can break after its opening angle bracket. An unsplit list exceeded the line limit.
 #[test]
 fn precise_captures_split_within_the_bound() {

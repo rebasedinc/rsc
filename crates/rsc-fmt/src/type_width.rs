@@ -4,23 +4,45 @@ use rsc_syntax::{Children, Element, Kind, NodeKind, SyntaxNode};
 
 use crate::chains;
 
-/// Measure a precise capture bound before the signature chooses a line for its arrow.
+/// Measure the bounds of an opaque result before the signature chooses a line for its arrow.
 /// Only the first line of a multiline result needs space after the parameters.
 #[derive(Clone, Copy)]
 pub(super) struct ReturnBounds {
-    pub(super) open: usize,
+    pub(super) open: Option<usize>,
+    pub(super) flat_end: usize,
+    pub(super) group: Option<usize>,
+    pub(super) hanging: usize,
     pub(super) end: usize,
     pub(super) split_params: bool,
     pub(super) split_bounds: bool,
     pub(super) vertical: bool,
 }
 
+/// A comma makes this a tuple. Only a grouped opaque type continues its bounds inside the parentheses.
+pub(super) fn grouped_result(result: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
+    if !result.text().starts_with(b"(") {
+        return None;
+    }
+    let mut inner = result
+        .children()
+        .filter(|c| !matches!(c, Element::Token(Kind::Whitespace, _)));
+    inner.next()?;
+    let Element::Node(ty) = inner.next()? else { return None };
+    (ty.text().starts_with(b"impl")
+        && matches!(ty.children().next(), Some(Element::Token(Kind::Keyword, _)))
+        && matches!(inner.next(), Some(Element::Token(Kind::Punct(b')'), _))))
+    .then_some(ty)
+}
+
 impl ReturnBounds {
     pub(super) fn read(signature: SyntaxNode<'_>, indent: usize, after_params: usize, legacy: bool) -> Option<Self> {
-        let ty = signature.children().find_map(|child| match child {
+        let result = signature.children().find_map(|child| match child {
             Element::Node(n) if n.kind() == NodeKind::Type => Some(n),
             _ => None,
         })?;
+        let inner = grouped_result(result);
+        let grouped = inner.is_some();
+        let ty = inner.unwrap_or(result);
         let mut children = ty.children();
         let Element::Token(Kind::Keyword, head) = children.next()? else {
             return None;
@@ -31,6 +53,7 @@ impl ReturnBounds {
         let mut plus = None;
         let mut list = None;
         let mut capture = false;
+        let mut open = None;
         for child in children {
             match child {
                 Element::Token(Kind::Punct(b'+'), r) if plus.is_none() => plus = Some(r.start),
@@ -38,13 +61,55 @@ impl ReturnBounds {
                     capture = &ty.text()[r.start - head.start..r.end - head.start] == b"use";
                 }
                 Element::Node(n) if capture && n.kind() == NodeKind::Generics => list = Some(n),
+                Element::Node(n) if plus.is_none() && n.kind() == NodeKind::Path => {
+                    open = trait_arguments(n);
+                }
                 _ => {}
             }
         }
-        let list = list?;
+        let bounds = usize::from(flat(ty, head.end)?);
+        let Some(list) = list else {
+            // Measure the arrow and both parentheses before moving a grouped result to its own line.
+            let prefix = 3 + 2 * usize::from(grouped);
+            let vertical_group = grouped && !legacy && indent + prefix + bounds > 100;
+            let base = if vertical_group { 4 } else { prefix };
+            let split_bounds = plus.is_some() && indent + base + bounds > 100;
+            let hanging = if legacy { 7 + usize::from(grouped) } else { 0 };
+            // A split parameter list leaves its closing parenthesis and a space before the arrow.
+            let offset = if legacy && plus.is_some() {
+                hanging
+            } else if split_bounds && !vertical_group && after_params == indent + 1 {
+                base + after_params + 1
+            } else {
+                base
+            };
+            let first_width = match plus {
+                Some(end) => usize::from(flat_until(ty, head.end, end)?),
+                None => bounds,
+            };
+            let vertical = open.is_some() && indent + offset + first_width > 100;
+            let line = if vertical {
+                usize::from(flat_until(ty, head.end, open? + 1)?)
+            } else if split_bounds {
+                first_width
+            } else {
+                bounds
+            };
+            // A closing parenthesis on a later line does not contribute to the signature width.
+            let close = usize::from(grouped && (split_bounds || vertical));
+            return Some(Self {
+                open,
+                flat_end: if vertical { 0 } else { plus.unwrap_or_else(|| ty.range().end) },
+                group: vertical_group.then_some(result.range().start),
+                hanging,
+                end: result.range().end,
+                split_params: !vertical_group && after_params + prefix + 5 + line > 100 + close,
+                split_bounds,
+                vertical,
+            });
+        };
         let open = list.range().start;
         let width = 3 + usize::from(flat(list, open)?); // use<...>
-        let bounds = usize::from(flat(ty, head.end)?);
         // The reference measures the bounds without "impl ". The arrow consumes three columns.
         let split_bounds = indent + 3 + bounds > 100;
         let hanging = legacy && plus.is_some();
@@ -67,7 +132,10 @@ impl ReturnBounds {
             after_params + 1
         };
         Some(Self {
-            open,
+            open: Some(open),
+            flat_end: 0,
+            group: None,
+            hanging: if legacy { 7 } else { 0 },
             end: ty.range().end,
             split_params,
             split_bounds,
