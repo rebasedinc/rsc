@@ -2032,6 +2032,32 @@ where
     }
 }
 
+/// Style 2021 keeps an initializer that exceeds the continuation width.
+/// The formatter joined the lines and rejected the semicolon before a comment.
+#[test]
+fn long_string_initializers_keep_the_style_margin() {
+    let url = "https://example.com/releases/2026/december/assets/meshes/courtyard/stone-arch/normal-map-high.png";
+    let source =
+        format!("const URL: &str =\n    \"{url}\";\nfn f(){{let url=\n        \"{url}\"; // keep\nfetch(url);}}");
+    let legacy = format!(
+        "const URL: &str =\n    \"{url}\";\nfn f() {{\n    let url=\n        \"{url}\"; // keep\n    fetch(url);\n}}\n"
+    );
+    let modern =
+        format!("const URL: &str = \"{url}\";\nfn f() {{\n    let url = \"{url}\"; // keep\n    fetch(url);\n}}\n");
+    check(
+        source.as_bytes(),
+        legacy.as_bytes(),
+        Edition::E2021,
+        StyleEdition::E2021,
+    );
+    check(
+        source.as_bytes(),
+        modern.as_bytes(),
+        Edition::E2021,
+        StyleEdition::E2024,
+    );
+}
+
 /// Style 2021 keeps the statement if a string cannot fit on its own argument line.
 /// Style 2024 still formats the list. Applying one rule to both styles changed the wrong call.
 #[test]

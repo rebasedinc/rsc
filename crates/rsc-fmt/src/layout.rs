@@ -34,6 +34,7 @@ enum Body {
     InlineTail { width: u8, suffix: u8, chained: bool },
     ClosureTail { width: u8, header: bool },
     LetElse(u8),
+    LiteralItem,
     TypeAlias,
     TraitAlias,
     Trait,
@@ -753,7 +754,7 @@ impl<'s> Parts<'s> {
                         NodeKind::Item => {
                             let (item_body, role) = item_layout(node, self.source, &mut self.observed);
                             body = item_body;
-                            if matches!(body, Body::Fields | Body::Enum) {
+                            if matches!(body, Body::Fields | Body::Enum | Body::LiteralItem) {
                                 self.statement = Some(node);
                             }
                             role
@@ -2053,6 +2054,9 @@ fn item_layout<'s>(
             }
             Element::Node(n) if trait_comment && n.kind() == NodeKind::Path => {
                 return (Body::Block, Some(Role::ProtectedItem));
+            }
+            Element::Node(n) if n.kind() == NodeKind::Literal && matches!(head, Some(b"const" | b"static")) => {
+                return (Body::LiteralItem, None);
             }
             Element::Node(n) if function && observable::function_body(n) => {
                 if observed.is_none_or(|outer| outer.range().end <= node.range().start) {
@@ -4990,10 +4994,21 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 } else {
                     None
                 };
-                if call.is_some_and(|head| indent + head > 100)
-                    && let Some(statement) = statements.current.as_mut()
-                {
-                    statement.retain = true;
+                if let Some(statement) = statements.current.as_mut() {
+                    statement.retain |= call.is_some_and(|head| indent + head > 100);
+                    // A literal needs room for the semicolon. Raw strings and style 2024 strings can exceed the margin.
+                    if semicolon
+                        && part.text == b"="
+                        && indent + value.range().len() >= 100
+                        && let Some(Kind::Literal(kind)) = value.single_token()
+                        && (matches!(
+                            kind,
+                            Literal::ByteStr | Literal::RawByteStr | Literal::CStr | Literal::RawCStr
+                        ) || kind == Literal::Str && options.style_edition == crate::StyleEdition::E2021)
+                    {
+                        statement.retain |=
+                            chains::token_width(value.text()).is_some_and(|width| indent + width >= 100);
+                    }
                 }
                 // A line comment can share the equals sign's line. Indent through the end of the value.
                 if let Some(comment) = next
@@ -6495,6 +6510,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             && !matches!(part.role, Role::OriginalExpression)
             && lists.is_empty()
             && lines.bytes.len() - lines.start > if result_line == Some(lines.start) { 102 } else { 100 }
+            // A trailing comment delays the newline. The semicolon still ends the statement.
+            && !(part.text == b";" && part.has_trailing_comment(next.as_ref(), source))
             && !statements.current.iter().chain(statements.enclosing.iter()).any(|s| s.retain)
             && !empty_impl_where.is_some_and(|(end, used)| used <= 100 && part.range.start <= end)
         {
