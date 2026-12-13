@@ -231,10 +231,7 @@ fn arm_blocks_keep_nested_control_flow() {
 #[test]
 fn path_roots_depend_on_the_edition_and_role() {
     for (absolute, plain) in [
-        (
-            b"use ::api::{A, B};".as_slice(),
-            b"use api::{A, B};".as_slice(),
-        ),
+        (b"use ::api::{A, B};".as_slice(), b"use api::{A, B};".as_slice()),
         (b"pub(in ::outer::inner) fn f() {}", b"pub(in outer::inner) fn f() {}"),
     ] {
         for edition in [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024] {
@@ -251,6 +248,28 @@ fn path_roots_depend_on_the_edition_and_role() {
     ] {
         assert!(!format_tree::equivalent(&tree(before), &tree(after)));
     }
+}
+
+/// Moving an alias or a macro import can change resolution even if all crate names survive.
+#[test]
+fn crate_order_preserves_bindings_and_scope() {
+    let tree = |s: &'static [u8]| parse(s, Edition::E2015);
+    let original = tree(b"extern crate std as z; extern crate core; #[macro_use] extern crate m;");
+    assert!(format_tree::equivalent(
+        &original,
+        &tree(b"extern crate core; extern crate std as z; #[macro_use] extern crate m;")
+    ));
+    for changed in [
+        b"extern crate core as z; extern crate std; #[macro_use] extern crate m;".as_slice(),
+        b"extern crate core; #[macro_use] extern crate m; extern crate std as z;",
+        b"extern crate core; extern crate core; extern crate std as z; #[macro_use] extern crate m;",
+    ] {
+        assert!(!format_tree::equivalent(&original, &tree(changed)));
+    }
+    assert!(!format_tree::equivalent(
+        &tree(b"mod z; mod a;"),
+        &tree(b"mod a; mod z;")
+    ));
 }
 
 /// Reordering conditional imports must keep each attribute and its macro punctuation on the same binding.

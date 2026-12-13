@@ -7,7 +7,7 @@ use rsc_syntax::{Children, Doc, Edition, Element, Kind, Literal, NodeKind, Synta
 use crate::Options;
 use crate::attributes::{Directives, Skip, Target, skip};
 use crate::chains;
-use crate::imports::Import;
+use crate::imports::{Import, ImportKind};
 use crate::output::Output;
 use crate::{binary, macro_args, macro_input, observable, type_width};
 
@@ -161,7 +161,7 @@ enum Role<'s> {
     ProtectedItem,
     SkippedItem(SyntaxNode<'s>),
     OriginalExpression,
-    Import(SyntaxNode<'s>, bool),
+    Import(SyntaxNode<'s>, ImportKind),
     Comment(Kind),
 }
 
@@ -197,12 +197,16 @@ impl Part<'_> {
         self.text == b"}" && matches!(self.role, Role::Brace(Body::MatchArm))
     }
 
-    fn keeps_blank_before(&self, next: &Self, style: crate::StyleEdition) -> bool {
+    fn keeps_blank_before(&self, next: &Self, style: crate::StyleEdition, owner: Option<&Frame<'_>>) -> bool {
         if matches!(next.role, Role::Brace(_)) && next.text == b"}" || matches!(next.role, Role::GroupEdge) {
             return false;
         }
         match self.role {
-            Role::Brace(body) if self.text == b"{" => body == Body::Module || matches!(next.role, Role::Comment(_)),
+            Role::Brace(body) if self.text == b"{" => {
+                body == Body::Module
+                    || matches!(next.role, Role::Comment(_))
+                        && owner.is_none_or(|f| f.node.kind() != NodeKind::Block || block_comments(f.node).is_some())
+            }
             Role::GroupEdge
             | Role::GroupComment(true)
             | Role::ListOpen(ListKind::Record, _)
@@ -2104,12 +2108,20 @@ fn item_layout<'s>(
             }
             Element::Token(Kind::Ident | Kind::Keyword, range) => {
                 let word = &source[range];
+                if head == Some(b"extern")
+                    && word == b"crate"
+                    && node.text().starts_with(b"extern")
+                    && !node.text().contains(&b'/')
+                    && observed.is_none_or(|n| n.range().end <= node.range().start)
+                {
+                    return (Body::Block, Some(Role::Import(node, ImportKind::ExternCrate)));
+                }
                 if head.is_none() || matches!(word, b"impl" | b"trait") {
                     if import
                         && word == b"use"
                         && let Some(commented) = Import::comments(node)
                     {
-                        return (Body::Block, Some(Role::Import(node, commented)));
+                        return (Body::Block, Some(Role::Import(node, ImportKind::Use { commented })));
                     }
                     if word == b"macro_rules" {
                         return (Body::MacroDefinition, None);
@@ -4374,7 +4386,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             && !lines.bytes.is_empty()
             && let Some(prev) = &previous
             && blank_line(&source[prev.range.end..part.range.start])
-            && prev.keeps_blank_before(&part, options.style_edition)
+            && prev.keeps_blank_before(&part, options.style_edition, parts.stack.last())
             && !continuations
                 .last()
                 .is_some_and(|(value, _)| value.start == part.range.start)
@@ -5943,10 +5955,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                 }
             }
-            Role::Import(..) => {
+            Role::Import(_, group) => {
+                let external = matches!(group, ImportKind::ExternCrate);
                 let mut single = None;
-                while let Role::Import(node, commented) = part.role {
-                    let import = Import::read(node, source, parts.edition, options.style_edition, commented)?;
+                while let Role::Import(node, kind) = part.role {
+                    let import = Import::read(node, source, parts.edition, options.style_edition, kind)?;
                     part.role = Role::ProtectedItem;
                     let comment = if next.as_ref().is_some_and(|p| {
                         matches!(
@@ -5962,7 +5975,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         None
                     };
                     let more = next.as_ref().is_some_and(|p| {
-                        matches!(p.role, Role::Import(..)) && !blank_line(&source[part.range.end..p.range.start])
+                        matches!(p.role, Role::Import(_, kind) if matches!(kind, ImportKind::ExternCrate) == external)
+                            && !blank_line(&source[part.range.end..p.range.start])
                     });
                     if !more && imports.is_empty() {
                         single = Some((import, comment));
@@ -5981,10 +5995,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 }) && imports.last().is_none_or(|(last, _)| {
                     imports
                         .iter()
-                        .all(|(i, _)| !i.order(last, options.style_edition).is_gt())
+                        .all(|(i, _)| !i.order(last, options.style_edition, group).is_gt())
                 });
                 let count = imports.len() + usize::from(single.is_some());
-                imports.sort_by(|(a, _), (b, _)| a.order(b, options.style_edition));
+                imports.sort_by(|(a, _), (b, _)| a.order(b, options.style_edition, group));
                 lines.line();
                 for (i, (import, comment)) in single.into_iter().chain(imports.drain(..)).enumerate() {
                     for prefix in import.prefix() {
@@ -5996,7 +6010,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             lines.line();
                         }
                     }
-                    lines.write(b"use ");
+                    lines.write(if external { b"extern crate " } else { b"use " });
                     import.write_path(&mut lines.bytes, lines.depth);
                     if let Some(comment) = comment {
                         lines.bytes.push(b' ');

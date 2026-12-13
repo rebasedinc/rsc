@@ -1,4 +1,4 @@
-//! Layout and ordering of use declarations from the tokens of a parsed item.
+//! Layout and ordering of imports and external crate declarations from the tokens of a parsed item.
 
 use alloc::{boxed::Box, vec::Vec};
 use core::{cmp::Ordering, iter::Peekable, ops::Range, str};
@@ -8,6 +8,12 @@ use crate::StyleEdition;
 use crate::output::Output;
 
 type ImportResult<T> = Result<T, Range<usize>>;
+
+#[derive(Clone, Copy)]
+pub(super) enum ImportKind {
+    Use { commented: bool },
+    ExternCrate,
+}
 
 pub(super) struct Import<'s> {
     prefix: Option<SyntaxNode<'s>>,
@@ -244,9 +250,10 @@ impl<'s> Import<'s> {
         source: &'s [u8],
         edition: Edition,
         style: StyleEdition,
-        commented: bool,
+        kind: ImportKind,
     ) -> Result<Self, Range<usize>> {
         let mut children = node.children();
+        let commented = matches!(kind, ImportKind::Use { commented: true });
         let mut prefix = None;
         loop {
             match children.next() {
@@ -254,7 +261,11 @@ impl<'s> Import<'s> {
                     prefix = Some(node);
                 }
                 Some(Element::Token(Kind::Whitespace, _)) => {}
-                Some(Element::Token(Kind::Keyword, span)) if &source[span.clone()] == b"use" => break,
+                Some(Element::Token(Kind::Keyword, span)) => match (kind, &source[span]) {
+                    (ImportKind::ExternCrate, b"extern") => {}
+                    (ImportKind::ExternCrate, b"crate") | (ImportKind::Use { .. }, b"use") => break,
+                    _ => return Err(node.range()),
+                },
                 _ => return Err(node.range()),
             }
         }
@@ -278,8 +289,16 @@ impl<'s> Import<'s> {
             .peekable();
         let mut path = Path::read(&mut tokens, style, 0, &node.range(), commented && !trailing)?;
         // Rust 2015 resolves a named import from the crate root before sorting.
-        if edition == Edition::E2015 && path.names.first().is_some_and(|name| !matches!(*name, "*" | "self" | "super" | "crate")) {
+        if edition == Edition::E2015
+            && path
+                .names
+                .first()
+                .is_some_and(|name| !matches!(*name, "*" | "self" | "super" | "crate"))
+        {
             path.absolute = false;
+        }
+        if matches!(kind, ImportKind::ExternCrate) && path.crate_key().is_none() {
+            return Err(node.range());
         }
         if let Some(ref mut children) = notes {
             if trailing {
@@ -313,7 +332,10 @@ impl<'s> Import<'s> {
         })
     }
 
-    pub(super) fn order(&self, other: &Self, style: StyleEdition) -> Ordering {
+    pub(super) fn order(&self, other: &Self, style: StyleEdition, kind: ImportKind) -> Ordering {
+        if matches!(kind, ImportKind::ExternCrate) {
+            return self.path.crate_key().cmp(&other.path.crate_key());
+        }
         self.path.order(&other.path, style)
     }
 
@@ -404,6 +426,17 @@ impl<'s> Path<'s> {
             self.commented = one.commented;
         }
         Ok(())
+    }
+
+    // Both supported styles compare crate names lexically, with the original binding before its aliases.
+    fn crate_key(&self) -> Option<(&str, Option<&str>)> {
+        let Tail::Binding(alias) = self.tail else {
+            return None;
+        };
+        Some((
+            self.names.first()?.trim_start_matches("r#"),
+            alias.map(|s| s.trim_start_matches("r#")),
+        ))
     }
 
     fn sort_names(&self) -> impl Iterator<Item = &'s str> + '_ {

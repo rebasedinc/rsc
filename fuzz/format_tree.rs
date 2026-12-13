@@ -9,6 +9,7 @@ enum Event<'a> {
     Leave,
     Token(Kind, &'a [u8]),
     Imports(Vec<Vec<&'a [u8]>>),
+    Crates(Vec<Vec<&'a [u8]>>),
 }
 
 pub(crate) fn equivalent(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>) -> bool {
@@ -172,6 +173,23 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                     }
                 }
                 if inner.kind() == NodeKind::Item
+                    && inner.text().starts_with(b"extern")
+                    && let Some(Element::Token(Kind::Keyword, r)) = significant(inner).nth(1)
+                    && &tree.source()[r] == b"crate"
+                    && !inner.text().contains(&b'/')
+                {
+                    let binding = inner
+                        .tokens()
+                        .filter_map(|(kind, r)| (kind != Kind::Whitespace).then_some(&tree.source()[r]))
+                        .collect();
+                    if let Some(Event::Crates(group)) = events.last_mut() {
+                        group.push(binding);
+                    } else {
+                        events.push(Event::Crates(vec![binding]));
+                    }
+                    continue;
+                }
+                if inner.kind() == NodeKind::Item
                     && let Some(paths) = import_paths(inner, tree)
                 {
                     if let Some(Event::Imports(group)) = events.last_mut() {
@@ -272,7 +290,7 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
         }
     }
     for event in &mut events {
-        if let Event::Imports(paths) = event {
+        if let Event::Imports(paths) | Event::Crates(paths) = event {
             paths.sort_unstable();
         }
     }

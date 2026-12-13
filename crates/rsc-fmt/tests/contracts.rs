@@ -416,6 +416,29 @@ fn operator_comments_keep_their_scope() {
     formatter_check::input(source);
 }
 
+/// External crates sort by the original name and then the alias. Moving across macro imports changes scope.
+#[test]
+fn external_crates_keep_aliases_and_macro_boundaries() {
+    let source = b"extern crate std as z; extern crate std as a; extern crate core;
+#[macro_use] extern crate macros;
+extern crate zebra; extern crate api;
+
+extern crate alpha;";
+    let expected = b"extern crate core;
+extern crate std as a;
+extern crate std as z;
+#[macro_use]
+extern crate macros;
+extern crate api;
+extern crate zebra;
+
+extern crate alpha;
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2015, style);
+    }
+}
+
 /// Sorted imports keep their attributes and trailing comments. The selected style orders each group.
 #[test]
 fn import_sort_keeps_trailing_comments() {
@@ -432,6 +455,16 @@ fn import_sort_keeps_trailing_comments() {
         check(source, expected, Edition::E2021, style);
     }
     formatter_check::input(source);
+}
+
+/// A comment before the first statement starts the body. A comment-only block keeps its leading blank line.
+#[test]
+fn first_body_comment_keeps_its_context() {
+    let source = b"fn f(){\n\n // note\n run();\n}\nfn g(){\n\n // note\n}";
+    let expected = b"fn f() {\n    // note\n    run();\n}\nfn g() {\n\n    // note\n}\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
 }
 
 /// A line comment ends a list element's line. An inline block comment leaves both neighbors on their line.
