@@ -909,7 +909,8 @@ impl<'s> Parts<'s> {
                         NodeKind::Block
                             if matches!(parent, NodeKind::Aggregate | NodeKind::Postfix | NodeKind::Statement)
                                 || parent == NodeKind::Item
-                                    && self.source[range.end..frame.node.range().end].trim_ascii() == b";"
+                                    && (self.source[range.end..frame.node.range().end].trim_ascii() == b";"
+                                        || item_head(frame.node, self.source) == b"const")
                                 || parent == NodeKind::Expression
                                     && frame.body != Body::AttributedExpression
                                     && (frame.saw_pipe

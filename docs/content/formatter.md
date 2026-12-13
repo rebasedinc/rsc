@@ -473,6 +473,17 @@ fn main() {}
 
 The compiler accepts the source. After rustfmt removes the import, the compiler reports an unfulfilled lint expectation.
 
+### An attribute can read the visibility of a constant block
+
+The last [constant block](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/const-block-items.rs) starts with `pub`.
+The [pinned visitor](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/visitor.rs#L546) rebuilds the item from `const` and its body.
+Both styles of `nightly-2026-12-05` omit the visibility. The unmodified example still compiles.
+
+The compiler example adds a procedural attribute before `#[expect(unused)]` on the last block.
+It reports whether the input contains the identifier `pub` outside any group.
+The original and both native styles give `true`. Both rustfmt styles give `false`.
+The [native target](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/const-block-items.rs) restores only `pub ` before the last `const`.
+
 ### A child module can export a macro to later siblings
 
 The [four declarations](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/configs/reorder_modules/true.rs) have no outer attributes.
