@@ -190,6 +190,16 @@ where
     }
 }
 
+fn workspace_features<'a>(
+    keys: impl Iterator<Item = &'a str>,
+    negative: Level,
+    redundant: Level,
+) -> impl Iterator<Item = FeatureName<'a>> {
+    let mut seen = BTreeSet::new();
+    keys.flat_map(move |key| feature_names(key, negative, redundant))
+        .filter(move |issue| seen.insert((issue.name, issue.suffix)))
+}
+
 /// The rule for package metadata that helps users select a crate.
 pub const CARGO_COMMON_METADATA: &str = "clippy::cargo_common_metadata";
 
@@ -273,16 +283,9 @@ impl CargoPolicy {
         if self.negative == Level::Allow && self.redundant == Level::Allow {
             return;
         }
-        let mut seen = BTreeSet::new();
-        for &(_, keys) in members {
-            for issue in keys
-                .iter()
-                .flat_map(|key| feature_names(key, self.negative, self.redundant))
-            {
-                if seen.insert((issue.name, issue.suffix)) {
-                    report(issue.rule, issue.level, &issue);
-                }
-            }
+        let keys = members.iter().flat_map(|(_, keys)| keys.iter().copied());
+        for issue in workspace_features(keys, self.negative, self.redundant) {
+            report(issue.rule, issue.level, &issue);
         }
     }
 }
