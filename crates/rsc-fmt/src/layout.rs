@@ -577,6 +577,7 @@ impl<'s> Parts<'s> {
                 usize::from(owner.range().start < start && lines.column() + part.text.len() > lines.depth * 4 + width),
                 usize::from(owner.text().ends_with(b";")),
             ),
+            NodeKind::Let if owner.range().end == end => (usize::from(!lines.at_start()), 0),
             NodeKind::Binary
                 if owner.range().start == start || binary::operator(owner).is_some_and(binary::assignment) =>
             {
@@ -779,10 +780,15 @@ impl<'s> Parts<'s> {
                             body = Body::FunctionBlock;
                             None
                         }
-                        NodeKind::Block if parent == NodeKind::Condition && self.source[range.end..].trim_ascii_start().starts_with(b"=>") => {
-                            // A guard block keeps its braces and reserves the arm arrow.
-                            if let Some(width) = chains::inline_block_width(node) {
-                                body = Body::InlineTail { width: width + 5, suffix: 5, chained: false };
+                        NodeKind::Block if parent == NodeKind::LetChain
+                            || parent == NodeKind::Binary && self.binary_groups.last().is_some_and(|n| n.kind() == NodeKind::LetChain)
+                            || parent == NodeKind::Condition && self.source[range.end..].trim_ascii_start().starts_with(b"=>") => {
+                            // Only the final block of a guard reserves room for the arm arrow.
+                            let suffix = if parent == NodeKind::Condition { 5 } else { 0 };
+                            if let Some(width) = chains::inline_block_width(node)
+                                .or_else(|| chains::block_tail(node).filter(|&n| chains::is_if(n)).and_then(short_if_width))
+                            {
+                                body = Body::InlineTail { width: width + suffix, suffix, chained: false };
                             }
                             None
                         }
@@ -2994,6 +3000,8 @@ fn fields_overflow(node: SyntaxNode<'_>, start: usize, pack_rest: bool) -> bool 
     let mut minimum = 0;
     let mut nested = 0;
     let mut comma = false;
+    let mut note = false;
+    let mut multiple = false;
     for (token, range) in node.tokens().filter(|(_, r)| r.start >= start) {
         match token {
             Kind::Whitespace => continue,
@@ -3007,8 +3015,12 @@ fn fields_overflow(node: SyntaxNode<'_>, start: usize, pack_rest: bool) -> bool 
             {
                 break;
             }
-            Kind::Punct(b'{') => nested += 1,
-            Kind::Punct(b'}') => nested -= 1,
+            Kind::Punct(b'{' | b'(' | b'[') => nested += 1,
+            Kind::Punct(b'}' | b')' | b']') => nested -= 1,
+            Kind::BlockComment(Doc::None) if nested == 0 && node.kind() == NodeKind::Aggregate => {
+                minimum += range.len() + 2;
+                note = true;
+            }
             Kind::Punct(b':') if nested == 0 => {
                 // Only a field separator needs a space. A path separator keeps both colons together.
                 let at = range.start - node.range().start;
@@ -3016,12 +3028,14 @@ fn fields_overflow(node: SyntaxNode<'_>, start: usize, pack_rest: bool) -> bool 
             }
             _ => {}
         }
+        multiple |= comma && nested == 0;
         minimum += usize::from(comma) * 2;
         comma = token == Kind::Punct(b',');
         if !comma && !matches!(token, Kind::LineComment(_) | Kind::BlockComment(_)) {
             minimum += range.len();
         }
-        if minimum > 18 {
+        // Reserve one indentation level around a comment in a list of fields.
+        if minimum + 4 * usize::from(note && multiple) > 18 {
             return true;
         }
     }
@@ -4858,7 +4872,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     let mut inline = part.shares_line(comment, source);
                     let mut separate = false;
                     if inline
-                        && parts.stack.last().is_some_and(|f| f.node.kind() == NodeKind::Item)
+                        && parts
+                            .stack
+                            .last()
+                            .is_some_and(|f| matches!(f.node.kind(), NodeKind::Item | NodeKind::Let))
                         && let Some(width) = chains::token_width(comment.text)
                     {
                         // Reserve one continuation indent and the semicolon before fitting either part.
@@ -4866,7 +4883,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         inline = used <= 100;
                         separate = inline
                             && matches!(comment.role, Role::Comment(Kind::BlockComment(_)))
-                            && initializer_width(value).is_none_or(|w| used + 1 + w > 100);
+                            && (initializer_width(value).is_none_or(|w| used + 1 + w > 100)
+                                || !semicolon
+                                    && value.kind() == NodeKind::Postfix
+                                    && chains::Shape::read(value).is_some_and(|s| s.wraps(used + 1)));
                     }
                     if inline
                         && matches!(comment.role, Role::Comment(Kind::BlockComment(_)))
@@ -5067,8 +5087,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             || (span.start..part.range.start).contains(&last_binary_break)
                                 && (value_operator || binary::left_value_broke(root, last_binary_break))
                             || (past_indent
-                                || root.kind() != NodeKind::Binary
-                                || next.as_ref().is_some_and(|p| p.range.end == span.end))
+                                || range
+                                || next.as_ref().is_some_and(|p| {
+                                    p.range.end == span.end
+                                        && (root.kind() != NodeKind::LetChain || p.text.len() + 4 > available)
+                                }))
                                 && binary::wraps(root, part.range.start, available))
                 {
                     // The last operand must fit beside the operator, closing parenthesis and try operators.
@@ -6052,7 +6075,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         Role::Punct(b',') => body == Some(Body::Fields),
                         _ => false,
                     }) && (parameter_note
-                        || matches!(part.role, Role::Comment(Kind::LineComment(Doc::None))) && trailing)
+                        || trailing
+                            && (matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
+                                || next.as_ref().is_some_and(|p| matches!(p.role, Role::RecordComma))))
                 };
                 let moved = if comma {
                     lines.write(b",");
@@ -6067,9 +6092,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     &part,
                     previous.as_ref(),
                     next.as_ref().filter(|p| {
-                        !continuations
-                            .last()
-                            .is_some_and(|(span, _)| span.start == p.range.start)
+                        !matches!(moved.as_ref().map(|s| &s.role), Some(Role::RecordComma))
+                            && !continuations
+                                .last()
+                                .is_some_and(|(span, _)| span.start == p.range.start)
                     }),
                     body,
                     lists.last_mut(),
@@ -6432,7 +6458,10 @@ fn write_comment(
     if argument_prefix
         && !flat_declaration
         && next.is_some_and(|p| {
-            parameters && p.text != b")"
+            list.as_deref()
+                .is_some_and(|l| l.kind == ListKind::Record && l.vertical())
+                && p.text != b"}"
+                || parameters && p.text != b")"
                 || body == Some(Body::Fields) && list.is_none() && p.text != b"}" && !matches!(p.role, Role::Comment(_))
         })
     {
@@ -6674,7 +6703,7 @@ fn write_comment(
             && indent + part.text.len() + width + 9 + extra > 100
         {
             lines.line();
-        } else if binding || parameters && argument_prefix && p.text != b")" || matches!(p.role, Role::Word | Role::Prefix | Role::VisibilityEnd | Role::ShortIf { .. } | Role::Attribute { .. }) {
+        } else if binding || parameters && argument_prefix && p.text != b")" || matches!(p.role, Role::RecordRest | Role::Word | Role::Prefix | Role::VisibilityEnd | Role::ShortIf { .. } | Role::Attribute { .. }) {
             lines.space();
         }
     } else if !(body == Some(Body::EmptyFields) && part.has_trailing_comment(next, source)) {
