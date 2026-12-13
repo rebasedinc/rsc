@@ -67,9 +67,19 @@ impl<'a> RulePolicy<'a> {
         self.clone().select(source, module, None).decision()
     }
 
+    fn targets(&self) -> impl Iterator<Item = LintTarget<'a>> + use<'a> {
+        std::iter::once(self.rule)
+            .chain(self.groups.iter().copied())
+            .filter_map(|name| name.strip_prefix("clippy::").map(LintTarget::Clippy))
+    }
+
     fn select(mut self, source: &SourcePolicy<'_>, module: usize, at: Option<usize>) -> Self {
-        if let Some(action) = source.selected(at, self.rule, self.groups) {
-            self.direct = (Some(module), action);
+        if let Some(entry) = self
+            .targets()
+            .filter_map(|target| source.scope(at, target))
+            .max_by_key(|entry| entry.marker)
+        {
+            self.direct = (Some(module), entry.action.clone());
         }
         if (at.is_some() || self.direct.1 == Decision::Level(Level::Warn))
             && let Some(group) = source.scope(at, LintTarget::Warnings)
@@ -461,14 +471,6 @@ impl<'a> SourcePolicy<'a> {
             Some(pos) => entries.get(enclosing(entries, pos)?),
             None => entries.first().filter(|s| s.file),
         }
-    }
-
-    fn selected(&self, at: Option<usize>, rule: &str, groups: &[&str]) -> Option<Decision> {
-        std::iter::once(rule)
-            .chain(groups.iter().copied())
-            .filter_map(|name| self.scope(at, LintTarget::Clippy(name.strip_prefix("clippy::")?)))
-            .max_by_key(|entry| entry.marker)
-            .map(|entry| entry.action.clone())
     }
 
     fn resolve(&self, at: Option<usize>, rule: &str, groups: &[&str], inherited: Level) -> Decision {
