@@ -19,6 +19,7 @@ const GROUP_LIMIT: usize = 4096;
 
 pub(crate) enum Input<'a> {
     Items,
+    Expression,
     Editable(&'a mut Vec<edit::Point>),
 }
 
@@ -40,7 +41,18 @@ pub(crate) fn file<'s>(source: &'s [u8], edition: Edition, input: Input<'_>) -> 
     p.tree.leaves.shrink_to_fit();
     p.skip_trivia();
     let root = Mark { token: 0, node: 0 };
-    p.items(false);
+    match input {
+        Input::Items | Input::Editable(_) => p.items(false),
+        Input::Expression => {
+            p.expr();
+            if !p.eof() {
+                let rest = p.mark();
+                p.diagnostic(E::Expected("end of expression"));
+                p.end = p.len();
+                p.finish(rest, N::Error);
+            }
+        }
+    }
     p.end = p.len();
     p.finish(root, N::File);
     if p.overflow || p.tree.nodes.len().saturating_add(p.damaged.len()) >= u32::MAX as usize {

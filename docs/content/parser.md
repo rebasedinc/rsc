@@ -15,6 +15,10 @@ assert_eq!(condition.text(), b"a + 2 == b");
 assert_eq!(&source[condition.range()], b"a + 2 == b");
 ```
 
+For `include!` in a constant initializer, pass the included bytes to `rsc_syntax::parse_expression`.
+The parser reads one expression and reports trailing tokens. The file root keeps the original offsets.
+Use the caller's grammar to choose the entry point. A syntax error in an item file must stay an error.
+
 To visit direct children, call `children()`. Each child is a node or a token with its original byte range.
 Use `child_nodes()` when you need only the direct grammatical children. Each step skips intervening tokens and the previous child's subtree.
 `descendants()` walks nodes in source order. Use `descendants_pruned()` to skip a node kind and its entire subtree.

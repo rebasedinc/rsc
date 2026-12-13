@@ -72,8 +72,8 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 
 Select literal expressions in expanded syntax before the compiler lowers them.
 For example, lowering can remove the literal from `format!("{}", 123456u32)`.
-For an array expression from `include!`, keep the token ranges in the included file.
-Resolve the policy at the include call. The array has no module of its own.
+For an initializer from `include!`, use `rsc_syntax::parse_expression` on the included bytes.
+Keep the token ranges in the included file. Inherit policy from the include call before applying local directives.
 
 An authored argument such as `0u8` in `vec![0u8; n]` can survive expansion as an expression.
 The parser preserves the argument in a token tree. The host must verify the expression and its original range.
@@ -141,6 +141,9 @@ For `eq_op`, use stable identities for resolved bindings or typed constants. Ski
 Use `eq_assertion` for direct standard `assert_eq!`, `assert_ne!` and their debug variants outside test functions.
 Resolve the macro identity before the comparison. The range covers both arguments, including their separator.
 For example, `assert_eq!(f64::RADIX, 2, "radix")` selects `f64::RADIX, 2`.
+For floating literals, compare the bit patterns after rounding to the resolved type.
+For example, `1.0 / 1.000000001` has equal operands at `f32` precision. They differ at `f64` precision.
+Keep positive and negative zero distinct. Do not infer a type from spelling alone.
 Use the definition identity for a named user constant. With `const CAP: usize = 8;`, `assert_eq!(CAP, 8)` gives no finding.
 Two uses of `CAP` have the same identity.
 For `integer_checks`, keep literal, negation, reference and other constant forms separate.

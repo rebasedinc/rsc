@@ -375,3 +375,9 @@ impl<'a> Iterator for Children<'a> {
 pub fn parse(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
     crate::parser::file(source, edition, crate::parser::Input::Items)
 }
+
+/// Parse one complete expression file, such as the input of `include!` in a constant initializer.
+/// The file root retains the original bytes. Additional nontrivia tokens cause a diagnostic.
+pub fn parse_expression(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
+    crate::parser::file(source, edition, crate::parser::Input::Expression)
+}

@@ -9,7 +9,7 @@ mod tree;
 pub use parser::edit::ParseRevision;
 pub use tree::{
     Children, Condition, Element, LiteralExpr, NodeKind, ParseDiagnostic, ParseError, SyntaxNode, SyntaxOperator,
-    SyntaxTree, parse,
+    SyntaxTree, parse, parse_expression,
 };
 
 mod escape;

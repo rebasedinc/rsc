@@ -1636,3 +1636,22 @@ fn lexical_recovery_ranges() {
     }
     assert!(!parse("m!('🐛);".as_bytes(), Edition::E2024).diagnostics()[0].rejects_parse());
 }
+
+/// An expression included from a generated file has no enclosing item. Keep its literal at its physical offset.
+/// Parsing only the first expression would hide trailing tokens from the editor.
+#[test]
+fn included_expression() {
+    for edition in [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024] {
+        let tree = rsc_syntax::parse_expression(b"Version { minor: 102 }", edition);
+        assert_eq!(tree.diagnostics(), []);
+        assert!(tree.root().literals().map(|n| n.range()).eq(std::iter::once(17..20)));
+        let trailing = rsc_syntax::parse_expression(b"1, 2", edition);
+        assert_eq!(
+            trailing.diagnostics(),
+            [ParseDiagnostic {
+                reason: ParseError::Expected("end of expression"),
+                range: 1..2,
+            }]
+        );
+    }
+}
