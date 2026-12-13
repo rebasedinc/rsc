@@ -29,6 +29,7 @@ The [formatter guide](../../../../../docs/content/formatter.md#when-rustfmt-chan
 | Input | Observable difference | Exact target |
 | --- | --- | --- |
 | [Issue 1468](source/issue-1468.rs) | A comma inside a tuple selects another macro arm. | [Indent the opaque invocation one level inside its function. Keep the relative positions of its rows.](preserved/issue-1468.rs) |
+| [Issue 2256](source/issue-2256.rs) | Removing four empty imports breaks a crate that expects the `unused_imports` lint. | [Restore the four imports and keep the reference comments.](preserved/issue-2256.rs) |
 | [Issue 2445](source/issue-2445.rs) | A macro forwards a record to `stringify!`. A space before `{` changes the returned string. | [Keep the adjacent brace in `Test{`. Format all field comments.](preserved/issue-2445.rs) |
 | [Issue 2479](source/issue-2479.rs) | A custom `Debug` derive records the spelling of the last variant. | [Keep `TOGGLE` without a trailing comma.](preserved/issue-2479.rs) |
 | [Adjacent derives](source/configs/merge_derives/true.rs) | A custom `Eq` derive loses the later `Debug` attribute on four enums. | [Keep the separate derives on each enum.](preserved/configs/merge_derives/true.rs) |
@@ -36,5 +37,6 @@ The [formatter guide](../../../../../docs/content/formatter.md#when-rustfmt-chan
 | [Duplicate imports](source/imports/imports_granularity_default-with-dups.rs) | Removing `::self` imports a function that can shadow another function. | [Keep the suffix on the second import.](preserved/imports_granularity_default-with-dups.rs) |
 | [Issue 5270](source/issue-5270/merge_derives_true.rs) | A custom derive can inspect a later `#[derive(Clone)]`. Merging them hides that attribute. | Use the source. Only the two merges differ. |
 | [Issue 5730](source/issue_5730.rs) | Removing the empty statement breaks a caller that expects the `redundant_semicolons` lint. | Use the source. Only the semicolon inside the expansion differs. |
+| [Macro rule separator](source/macro_not_expr.rs) | An attribute on the definition reports a new semicolon after the last arm. | Use the source. Only that semicolon differs. |
 | [Block documentation](source/6639-non-idempotent-block-doc-comments) | A macro receives the spaces before `*/` as part of the documentation string. | Use the source for `inner-block-doc-comment`, `naive-outer-block-comment`, `outer-block-doc-comment` and `rustc-sample-2`. |
 | [Markdown](source/markdown-comment.rs) | Trimming a single space changes the text of two documentation attributes. | [Trim ordinary comments only.](preserved/markdown-comment.rs) |

@@ -450,6 +450,31 @@ fn main() {
 }
 ```
 
+### Empty imports can fulfill a lint expectation
+
+The [source for issue 2256](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-2256.rs) imports `Cow` and includes four empty imports.
+Both styles of `nightly-2026-12-05` remove the empty imports. A crate that uses `Cow` can then fail to compile.
+The [native target](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2256.rs) restores those four lines.
+One empty import suffices to show the failure.
+
+```rust
+#![deny(unfulfilled_lint_expectations)]
+#![expect(unused_imports)]
+use std::{};
+
+fn main() {}
+```
+
+The compiler accepts the source. After rustfmt removes the import, the compiler reports an unfulfilled lint expectation.
+
+### A macro attribute can observe a new rule separator
+
+Both styles add a semicolon after the last arm in [this definition](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/macro_not_expr.rs).
+An attribute on the definition can read the final token inside the braces.
+Our compiler example generates a Boolean constant that records whether the last token is a semicolon.
+It reports `false` for the source and the native output. It reports `true` for both rustfmt outputs.
+The difference requires an observer such as this attribute. The macro invocation alone produces the same expansion.
+
 ## Other differences in comment handling
 
 Both default styles of `nightly-2026-12-05` can discard a comment between a module name and its opening brace.
