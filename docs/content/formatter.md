@@ -470,6 +470,19 @@ fn main() {}
 
 The compiler accepts the source. After rustfmt removes the import, the compiler reports an unfulfilled lint expectation.
 
+### A method attribute can observe the delimiter of a macro call
+
+The [method in issue 5735](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue_5735.rs) calls `vec!` with braces.
+Both default styles of `nightly-2026-12-05` replace them with brackets.
+The compiler example supplies a local `vec!` that accepts the declaration inside the call.
+A procedural attribute on the method reads the delimiter of the group after `vec!`.
+The attribute generates a Boolean constant that records whether the group uses braces.
+
+The constant is `true` for the original and both native styles. Both rustfmt styles produce `false`.
+The [expected method](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue_5735.rs) keeps the braces and the space before the opening brace.
+It follows the reference elsewhere, including the removal of the empty arguments in `Vec<>`.
+When the method has the attribute, the formatter also keeps `<>` because the attribute can read those tokens.
+
 ### A macro attribute can observe a new rule separator
 
 Both styles add a semicolon after the last arm in [this definition](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/macro_not_expr.rs).
