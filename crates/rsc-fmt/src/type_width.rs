@@ -288,6 +288,7 @@ pub(super) struct WhereBounds {
     pub(super) first: u8,
     pub(super) width: u8,
     pub(super) break_until: usize,
+    pub(super) first_inputs: Option<usize>,
 }
 
 /// Measure the first bound and all bounds of one predicate. Stop at its comma.
@@ -295,6 +296,7 @@ pub(super) fn where_bounds(children: Children<'_>, source: &[u8]) -> Option<Wher
     let mut width = 0u8;
     let mut first = None;
     let mut first_lifetime = None;
+    let mut inputs = None;
     let mut last_trait = 0;
     for child in children {
         let size = match child {
@@ -313,6 +315,16 @@ pub(super) fn where_bounds(children: Children<'_>, source: &[u8]) -> Option<Wher
             Element::Token(Kind::Keyword, r) if &source[r.clone()] == b"for" => 4,
             Element::Node(n) if matches!(n.kind(), NodeKind::Path | NodeKind::Generics) => {
                 last_trait = n.range().start;
+                // A function trait can split its inputs while its name stays beside the colon.
+                if first.is_none()
+                    && n.kind() == NodeKind::Path
+                    && let Some(open) = n.children().find_map(|c| match c {
+                        Element::Token(Kind::Punct(b'('), r) => Some(r),
+                        _ => None,
+                    })
+                {
+                    inputs = Some((open.start, width.saturating_add(flat_until(n, last_trait, open.end)?)));
+                }
                 flat(n, last_trait)?
             }
             _ => return None,
@@ -320,7 +332,8 @@ pub(super) fn where_bounds(children: Children<'_>, source: &[u8]) -> Option<Wher
         width = width.saturating_add(size);
     }
     Some(WhereBounds {
-        first: first.unwrap_or(width),
+        first: inputs.map(|(_, prefix)| prefix).or(first).unwrap_or(width),
+        first_inputs: first.and(inputs).map(|(open, _)| open),
         width,
         // Only group lifetime bounds when every trait comes before them.
         break_until: first_lifetime.filter(|&at| at > last_trait).unwrap_or(source.len()),
@@ -449,7 +462,7 @@ pub(super) fn const_tail(block: SyntaxNode<'_>) -> Option<u8> {
 
 /// A restricted visibility ends in a closing parenthesis before a tuple field type.
 pub(super) fn separate_prefix(previous: &[u8]) -> bool {
-    previous.starts_with(b"'") || matches!(previous, b"mut" | b"const" | b"impl" | b"for" | b"pub" | b")")
+    previous.starts_with(b"'") || matches!(previous, b"mut" | b"const" | b"impl" | b"dyn" | b"for" | b"pub" | b")")
 }
 
 /// A width above 100 has the same layout decision as 101. Each step consumes a physical token.

@@ -293,10 +293,20 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                 simple = false;
             }
             Element::Token(Kind::Punct(p @ (b'&' | b'|' | b'=' | b'!')), r) if !need_operand => {
+                let next = children.next()?;
+                // A nested invocation stays one operand when its arguments fit the call limit. Count both delimiters.
+                if p == b'!'
+                    && let Element::Node(group) = next
+                    && group.range().len() <= 62
+                    && group.text().is_ascii()
+                {
+                    end = group.range().end;
+                    simple = false;
+                    continue;
+                }
                 let second = if matches!(p, b'!' | b'=') { b'=' } else { p };
                 let adjacent = r.end;
-                if !matches!(children.next(), Some(Element::Token(Kind::Punct(b), r)) if b == second && r.start == adjacent)
-                {
+                if !matches!(next, Element::Token(Kind::Punct(b), r) if b == second && r.start == adjacent) {
                     return None;
                 }
                 need_operand = true;

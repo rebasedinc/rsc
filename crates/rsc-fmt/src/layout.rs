@@ -169,6 +169,10 @@ impl Part<'_> {
         next.is_some_and(|p| matches!(p.role, Role::Comment(_)) && self.shares_line(p, source))
     }
 
+    fn ends_item(&self, next: Option<&Self>, source: &[u8]) -> bool {
+        !next.is_some_and(|p| p.text == b";") && !self.has_trailing_comment(next, source)
+    }
+
     fn leads_empty_arm(&self) -> bool {
         matches!(self.role, Role::ArmArrow(Some(tail)) if tail.kind() == NodeKind::Block
             && tail.text().strip_prefix(b"{").is_some_and(|rest| rest.trim_ascii_start() == b"}"))
@@ -200,6 +204,7 @@ struct Frame<'s> {
     body: Body,
     arm_pattern: bool,
     after_path: bool,
+    after_item: bool,
     saw_pipe: bool,
     saw_comma: bool,
     after_arm_block: bool,
@@ -227,6 +232,7 @@ impl<'s> Frame<'s> {
             },
             arm_pattern: body == Body::ArmPattern,
             after_path: false,
+            after_item: false,
             saw_pipe: false,
             saw_comma: false,
             after_arm_block: false,
@@ -574,6 +580,11 @@ impl<'s> Parts<'s> {
                     if closure_block {
                         node = chains::closure_block(node);
                     }
+                    // Rustfmt retains one empty statement after a local item, except after a use declaration.
+                    let after_item = frame.after_item;
+                    frame.after_item = parent == NodeKind::Block
+                        && node.kind() == NodeKind::Item
+                        && item_head(node, self.source) != b"use";
                     frame.after_path = parent == NodeKind::Pattern && node.kind() == NodeKind::Path;
                     let mut range = node.range();
                     if frame.body == Body::Match {
@@ -601,7 +612,7 @@ impl<'s> Parts<'s> {
                     }
                     let mut body = Body::Block;
                     let role = match node.kind() {
-                        NodeKind::Statement if node.text() == b";" => continue,
+                        NodeKind::Statement if node.text() == b";" && !after_item => continue,
                         NodeKind::Generics if matches!(parent, NodeKind::Item | NodeKind::Path)
                             && empty_angles(node)
                             && !self.observed.is_some_and(|n| n.range().contains(&range.start)) => {
@@ -1937,6 +1948,7 @@ struct Lines<'s> {
     style: crate::StyleEdition,
     // Source end and output column of the current group of trailing comments.
     comments: (usize, usize),
+    type_depth: usize,
     start: usize,
     depth: usize,
 }
@@ -1947,6 +1959,7 @@ impl<'s> Lines<'s> {
             bytes: Output::new(source),
             style,
             comments: (0, 0),
+            type_depth: 0,
             start: 0,
             depth: 0,
         }
@@ -2289,7 +2302,15 @@ impl<'s> Lines<'s> {
         }
     }
 
+    // Only a type continuation changes the base depth for its arguments. Alignment spaces do not.
+    fn type_line(&mut self, indent: usize) {
+        self.line();
+        self.type_depth = indent / 4;
+        self.bytes.spaces(indent);
+    }
+
     fn line(&mut self) {
+        self.type_depth = 0;
         if !self.at_start() {
             self.bytes.push(b'\n');
             self.start = self.bytes.len();
@@ -3503,6 +3524,7 @@ enum ListLayout {
         first_dot: Option<usize>,
     },
     Vertical {
+        parent_depth: usize,
         comment_column: Option<usize>,
         element_column: usize,
         alignment: usize,
@@ -3586,23 +3608,18 @@ impl List {
             return;
         }
         let record = matches!(self.kind, ListKind::Record | ListKind::Variant);
-        let ListLayout::Horizontal { start, first_dot } = self.layout else {
-            if !lines.at_start() && self.trailing_comma() {
-                lines.write(b",");
-            }
-            lines.line();
-            lines.depth -= 1;
-            lines.write(&[self.kind.closer()]);
-            if matches!(
-                self.kind,
-                ListKind::Generics {
-                    owner: GenericOwner::Impl2021,
-                    ..
+        let (start, first_dot) = match self.layout {
+            ListLayout::Horizontal { start, first_dot } => (start, first_dot),
+            ListLayout::Vertical { parent_depth, .. } => {
+                if !lines.at_start() && self.trailing_comma() {
+                    lines.write(b",");
                 }
-            ) {
+                lines.line();
                 lines.depth -= 1;
+                lines.write(&[self.kind.closer()]);
+                lines.depth = parent_depth;
+                return;
             }
-            return;
         };
         if let ListKind::Types(group) = self.kind {
             if group.singleton {
@@ -3961,8 +3978,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 .is_some_and(|p| p.text == b"!" || matches!(p.role, Role::ImplFor(_)))
         {
             if lines.bytes.len() - lines.start + 1 + usize::from(width) > 100 {
-                lines.line();
-                lines.bytes.spaces((lines.depth + 1) * 4);
+                lines.type_line((lines.depth + 1) * 4);
             } else {
                 lines.space();
             }
@@ -4365,21 +4381,24 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     let fits = indent + usize::from(bounds.width) < 100;
                     let move_first = fits || column + usize::from(bounds.first) + 1 > 100;
                     if !fits {
-                        where_wrap = Some((indent + 4 * usize::from(move_first), bounds.break_until));
+                        where_wrap = Some((
+                            indent + 4 * usize::from(move_first),
+                            bounds.break_until,
+                            bounds.first_inputs,
+                        ));
                     }
                     if move_first {
-                        lines.line();
-                        lines.bytes.spaces(indent);
+                        lines.type_line(indent);
                     }
                 }
                 lines.space();
             }
             Role::WhereBound => {
-                if let Some((indent, end)) = where_wrap
+                if let Some((indent, end, _)) = where_wrap
                     && part.range.start < end
+                    && !lines.extendable()
                 {
-                    lines.line();
-                    lines.bytes.spaces(indent);
+                    lines.type_line(indent);
                 } else {
                     lines.space();
                 }
@@ -4965,7 +4984,21 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     split_closure,
                     first_comma: commas.depth,
                     layout: if vertical {
+                        let parent_depth = lines.depth;
+                        match kind {
+                            ListKind::Generics {
+                                owner: GenericOwner::Impl2021,
+                                ..
+                            } => lines.depth += 1,
+                            ListKind::Types(_) => {
+                                let first_bound =
+                                    where_wrap.is_some_and(|(_, _, inputs)| inputs == Some(part.range.start));
+                                lines.depth = lines.type_depth.max(parent_depth + usize::from(first_bound));
+                            }
+                            _ => {}
+                        }
                         ListLayout::Vertical {
+                            parent_depth,
                             comment_column: None,
                             element_column: (lines.depth + 1) * 4,
                             alignment: 0,
@@ -4978,13 +5011,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     },
                 });
                 if vertical {
-                    lines.depth += 1 + usize::from(matches!(
-                        kind,
-                        ListKind::Generics {
-                            owner: GenericOwner::Impl2021,
-                            ..
-                        }
-                    ));
+                    lines.depth += 1;
                     lines.line();
                 } else if record && !next.as_ref().is_some_and(|p| matches!(p.role, Role::RecordClose)) {
                     lines.space();
@@ -5032,6 +5059,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             comment_column,
                             element_column,
                             alignment,
+                            ..
                         } => {
                             lines.write(b",");
                             if part.has_trailing_comment(next.as_ref(), source) {
@@ -6089,6 +6117,7 @@ fn write_comment(
                 comment_column,
                 element_column,
                 alignment,
+                ..
             },
         ..
     }) = list
@@ -6251,15 +6280,21 @@ fn write_part(
                 lines.depth = saved.2;
                 lines.write(part.text);
             }
-            lines.end_line(part.has_trailing_comment(next, source));
+            if part.ends_item(next, source) {
+                lines.line();
+            }
         }
         Role::ProtectedItem => {
             lines.write(part.text);
-            lines.end_line(part.has_trailing_comment(next, source));
+            if part.ends_item(next, source) {
+                lines.line();
+            }
         }
         Role::SkippedItem(node) => {
             lines.skipped_item(node, previous, source);
-            lines.end_line(part.has_trailing_comment(next, source));
+            if part.ends_item(next, source) {
+                lines.line();
+            }
         }
         Role::OriginalExpression => {
             if previous.is_some_and(|p| matches!(p.role, Role::Word)) {
@@ -6297,8 +6332,7 @@ fn write_part(
         }
         Role::ImplFor(width) => {
             if lines.bytes.len() - lines.start + 5 + usize::from(width) > 100 {
-                lines.line();
-                lines.bytes.spaces((lines.depth + 1) * 4);
+                lines.type_line((lines.depth + 1) * 4);
             } else {
                 lines.space();
             }
@@ -6434,7 +6468,9 @@ fn write_part(
             if part.range.is_empty() && matches!(bodies.last(), Some(Body::LetElse(_) | Body::ArmTail(_))) => {}
         Role::Punct(b';') => {
             lines.write(b";");
-            lines.end_line(part.has_trailing_comment(next, source));
+            if part.ends_item(next, source) {
+                lines.line();
+            }
         }
         Role::Punct(b',') | Role::ListComma(_) => {
             if !next.is_some_and(|n| matches!(n.text, b")" | b"]" | b">")) {

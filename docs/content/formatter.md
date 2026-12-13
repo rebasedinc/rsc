@@ -64,6 +64,8 @@ The tests cover one-element tuples, borrowed arguments, and closures under both 
 A multiline tuple type can split its enclosing field list. A multiline field attribute ends before the field type.
 A function pointer measures its inputs and return type together.
 Style 2021 uses one more indentation level for a wrapped `impl` parameter list than style 2024. [Signature examples](../../crates/rsc-fmt/tests/fixtures/signatures)
+A type list follows the indentation of its `impl` header or `where` bound.
+A function trait can keep its name beside the colon when its inputs need separate lines.
 An empty trait implementation can place a single `where` predicate on its header line. [Where clauses](../../crates/rsc-fmt/tests/fixtures/where-layout)
 A const parameter includes its default expression when the formatter measures the list. [Const defaults](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-4816/lib.rs)
 
@@ -195,6 +197,8 @@ A match shares only its header with the parameter list. A comment in the match c
 The [match examples](../../crates/rsc-fmt/tests/fixtures/closure-chains/subjects-default.rs) show how the binding and the call limit the space for that header.
 The [closure examples](../../crates/rsc-fmt/tests/fixtures/closure-chains/tails-default.rs) cover ranges, nested blocks and comparisons that fit below a binding.
 An explicit return type or a statement semicolon keeps the braces.
+Rustfmt keeps one extra semicolon after a local item, except after a `use` declaration.
+The [statement examples](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/statements.rs) include comments between the item and the semicolon.
 A multiline `while` or `for` body gets a closure block in both styles.
 Style 2024 also wraps a multiline `loop` when the final callback shares the call line.
 The [pinned closure rules](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/closures.rs#L455) distinguish these cases.
