@@ -2407,9 +2407,8 @@ impl<'s> Lines<'s> {
     }
 
     /// Align a block comment's stars or preserve the relative indentation of its prose.
-    fn block_comment(&mut self, text: &str, column: usize, inline: bool, edition: Edition, style: crate::StyleEdition) {
+    fn block_comment(&mut self, text: &str, indent: usize, inline: bool, edition: Edition, style: crate::StyleEdition) {
         let modern = style == crate::StyleEdition::E2024;
-        let indent = if inline && !modern { column } else { self.depth * 4 };
         let keep_first = inline && modern;
         let mut rows = text.lines();
         let first = rows.next().unwrap_or_default();
@@ -6002,14 +6001,14 @@ fn write_comment(
         && (closing_body
             || next.is_some_and(|n| matches!(n.role, Role::Comment(_)))
                 && parts.stack.last().is_some_and(|frame| frame.field_end(false).is_some()));
-    if lines.bytes.last() != Some(&b',')
+    let insert_comma = lines.bytes.last() != Some(&b',')
         && (field_note
             || variant_comma
             || closing_body && needs_body_comma(body, previous)
             || closing_list.is_some_and(List::trailing_comma)
                 && !lines.at_start()
-                && previous.is_some_and(|p| p.text != b"," && !matches!(p.role, Role::Comment(_))))
-    {
+                && previous.is_some_and(|p| p.text != b"," && !matches!(p.role, Role::Comment(_))));
+    if insert_comma {
         lines.write(b",");
     }
     let tuple_fields = list
@@ -6043,7 +6042,9 @@ fn write_comment(
         .is_some_and(|p| matches!(p.role, Role::CallClose) || tuple_fields && matches!(p.role, Role::TupleClose))
         && previous.is_some_and(|p| !matches!(p.text, b"," | b"("));
     let parameter_end = parameters && !flat_declaration && !argument_prefix && lines.bytes.last() == Some(&b',');
+    let last_note = insert_comma && matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)));
     let inline = (flat_declaration
+        || last_note
         || field_note
         || parameter_end
         || argument_prefix
@@ -6067,7 +6068,10 @@ fn write_comment(
         if let Some(indent) = alias_indent {
             lines.bytes.spaces(indent);
         }
-    } else if previous.is_some_and(|p| !matches!(p.text, b"(" | b"[") && !(generic && p.text == b"<")) {
+    } else if previous.is_some_and(|p| !matches!(p.text, b"(" | b"[") && !(generic && p.text == b"<"))
+        && !(matches!(part.role, Role::Comment(Kind::BlockComment(_)))
+            && next.is_some_and(|p| matches!(p.role, Role::Punct(b')'))))
+    {
         lines.space();
     }
     if inline
@@ -6165,7 +6169,12 @@ fn write_comment(
         && part.text.contains(&b'\n')
         && let Ok(text) = core::str::from_utf8(part.text)
     {
-        lines.block_comment(text, column, inline, parts.edition, parts.style);
+        let indent = if inline && (parameters || parts.style == crate::StyleEdition::E2021) {
+            column
+        } else {
+            lines.depth * 4
+        };
+        lines.block_comment(text, indent, inline, parts.edition, parts.style);
     } else {
         lines.write(part.text.trim_ascii_end());
     }
