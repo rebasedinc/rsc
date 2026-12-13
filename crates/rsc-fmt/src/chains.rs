@@ -2537,6 +2537,28 @@ fn flat_method_argument(arg: SyntaxNode<'_>) -> bool {
             && !body.descendants().any(|n| n.kind() == NodeKind::Postfix && multiline_call(n)))
 }
 
+/// The opening brace ends the first line of a control-flow argument.
+pub(super) fn control_argument_width(value: SyntaxNode<'_>) -> Option<usize> {
+    if value.kind() != NodeKind::Expression {
+        return None;
+    }
+    let mut children = value.children();
+    let Element::Token(Kind::Keyword, keyword) = children.next()? else {
+        return None;
+    };
+    match &value.text()[..keyword.len()] {
+        b"if" if crate::layout::short_if_width(value).is_none() => {}
+        b"match" | b"while" | b"for" => {}
+        _ => return None,
+    }
+    let brace = children.find_map(|child| match child {
+        Element::Node(block) if block.kind() == NodeKind::Block => Some(block.range().start),
+        Element::Token(Kind::Punct(b'{'), r) => Some(r.start),
+        _ => None,
+    })?;
+    Some(flat_width(value, keyword.start, brace, None)?.0 + b" {".len())
+}
+
 /// Keep a binary expression or method call intact when it fits on its own argument line.
 pub(super) fn move_argument(
     call: SyntaxNode<'_>,
@@ -3194,6 +3216,11 @@ pub(super) fn move_value(
             return true;
         }
         if let Some(arg) = argument {
+            if let Some(width) = control_argument_width(arg)
+                && let Some((open, _)) = flat_width(call, call.range().start, arg.range().start, None)
+            {
+                return width <= 60 && fits_below(open + width + 1 + tries);
+            }
             if let Some((width, block)) = block_call_width(call, arg, tries) {
                 let method = method_call(call);
                 let extra = if method && !is_closure(arg) { 2 * tries } else { 0 };

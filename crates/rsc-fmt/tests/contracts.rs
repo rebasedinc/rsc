@@ -578,7 +578,7 @@ let messages_count=remaining.map_or(messages_count,|remaining|messages_count.min
 
 /// A control header must reserve the space after the keyword and enough room for an empty block.
 /// Missing a column can make the formatter decline an awaited call or join the braces after a long condition.
-/// A loop can move its condition below the keyword. An if statement with an indivisible long name keeps its source.
+/// Calls must measure the header before the condition splits inside its argument.
 #[test]
 fn control_headers_fit_calls_and_empty_blocks() {
     check_default_styles!("chain-width/conditions");

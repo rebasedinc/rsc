@@ -3124,6 +3124,7 @@ enum CallFit {
     ClosureList(u8),
     ClosureCall(chains::ClosureCall),
     Block(chains::BlockArgument),
+    Control(u8),
     OpaqueGroup,
     Receiver(u8),
     Method(chains::LastMethod),
@@ -3379,6 +3380,10 @@ fn list_open<'s>(
             fit = CallFit::OpaqueGroup;
         } else if let Some(args) = closure_list.filter(|list| list.first.is_some()) {
             fit = CallFit::ClosureList(args.required);
+        } else if arguments == 1
+            && let Some(width) = last.and_then(chains::control_argument_width)
+        {
+            fit = CallFit::Control(chains::line_width(width));
         } else if matches!(fit, CallFit::Default)
             && let Some(block) = last.and_then(|arg| chains::BlockArgument::read(node, start, arg, arguments == 1))
         {
@@ -3550,6 +3555,10 @@ impl ListStart {
             + usize::from(arm_semicolon && suffix.iter().all(|b| b.is_ascii_whitespace() || *b == b'?'));
         let used = lines.column() + 2 + reserve;
         let indent = (lines.depth + 1) * 4;
+        if let CallFit::Control(width) = fit {
+            self.vertical |= width > 60 || used + usize::from(width) > 100;
+            return;
+        }
         if let CallFit::ClosureCall(callback) = fit {
             let placement = callback.placement(used, indent, reserve + 1, *combine_chain);
             self.vertical |= placement == chains::Placement::Argument;
