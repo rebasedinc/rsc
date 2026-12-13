@@ -755,3 +755,48 @@ impl<'s> RuleCall<'s> {
         self.head.len() + self.args().len() + 1
     }
 }
+
+/// A single nested call shares the outer argument limit. Only existing gaps can become line breaks.
+pub(super) fn nested_arguments(
+    node: SyntaxNode<'_>,
+    style: crate::StyleEdition,
+) -> Option<(SyntaxNode<'_>, Layout, Shape)> {
+    if node.range().len() <= 62 || !node.text().starts_with(b"(") {
+        return None;
+    }
+    let mut group = node;
+    // Each call consumes part of the 60 columns before the argument list.
+    loop {
+        let mut parts = group.children().skip(1);
+        let Element::Node(call) = parts.find(|part| {
+            !matches!(
+                part,
+                Element::Token(Kind::Ident | Kind::RawIdent | Kind::Punct(b':' | b'!'), _)
+            )
+        })?
+        else {
+            return None;
+        };
+        let head = &group.text()[1..call.range().start - group.range().start];
+        if head.is_empty()
+            || call.range().start - node.range().start > 60
+            || !call.text().starts_with(b"(")
+            || !matches!(parts.next(), Some(Element::Token(Kind::Punct(b')'), _)))
+        {
+            return None;
+        }
+        let layout = head
+            .strip_suffix(b"!")
+            .map_or(Layout::Separate, |path| path_layout(path, style));
+        if matches!(layout, Layout::Verbatim) {
+            return None;
+        }
+        let outer = node.range().len() - call.range().len();
+        if let Some(shape) = Shape::with_prefix(call, outer)
+            && shape.count > 1
+        {
+            return (shape.wraps_arguments && !shape.multiline && !shape.short_values).then_some((call, layout, shape));
+        }
+        group = call;
+    }
+}

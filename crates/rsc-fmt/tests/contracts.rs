@@ -4666,3 +4666,9 @@ fn closure_calls_use_the_width_after_each_break() {
 fn record_patterns_count_toward_the_closure_width() {
     check_default_styles!("chain-width/closure-pattern");
 }
+
+/// The outer call limits the first argument line. Ignoring it left a long callee inline and split a chain before its closure.
+#[test]
+fn nested_calls_share_the_outer_argument_width() {
+    check_default_styles!("chain-width/nested-call-heads");
+}

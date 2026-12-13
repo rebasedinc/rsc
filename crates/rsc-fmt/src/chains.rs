@@ -1869,6 +1869,30 @@ pub(super) fn method_closure(argument: SyntaxNode<'_>) -> Option<(u8, ClosureHea
     Some((line_width(open), head))
 }
 
+/// Keep a nested chain together when moving its final method still leaves the closure on a separate line.
+pub(super) fn split_nested_closure(call: SyntaxNode<'_>, room: usize, continuation: usize) -> Option<bool> {
+    let method = sole_argument(call)?;
+    let Element::Node(callee) = method.children().next()? else {
+        return None;
+    };
+    let name = method_suffix(callee)?;
+    let arg = sole_argument(method).filter(|&a| is_closure(a))?;
+    let body = closure_tail(arg)?;
+    let tail = if body.kind() == NodeKind::Block {
+        block_tail(body)?
+    } else {
+        body
+    };
+    if !method_call(tail) {
+        return None;
+    }
+    let head = closure_head(arg)?;
+    let open = flat_width(method, method.range().start, arg.range().start, None)?.0;
+    // The header includes the space after the closing pipe. Count the dot and both parentheses.
+    let width = name.len() + 3 + usize::from(head.width) + operand_width(tail)?;
+    Some(width > continuation && head.placement(line_width(open), 100 - room) == Placement::Block)
+}
+
 /// Find the opening brace and count the closing parentheses that share the record's last line.
 fn record_header(mut arg: SyntaxNode<'_>) -> Option<(usize, usize)> {
     if !arg.text().contains(&b'{') {
@@ -2564,7 +2588,7 @@ pub(super) fn move_argument(
     call: SyntaxNode<'_>,
     room: usize,
     indent: usize,
-    prefix_room: usize,
+    nested: Option<usize>,
     column: usize,
     short: bool,
 ) -> bool {
@@ -2583,6 +2607,10 @@ pub(super) fn move_argument(
                 .position(|&b| b == b'\n')
                 .is_some_and(|end| end > room && arg.text()[..end].is_ascii());
     }
+    if grouped_operand(arg).is_some_and(|inner| inner.kind() == NodeKind::Binary) {
+        return operand_width(arg).is_some_and(|width| width > room);
+    }
+    let prefix_room = nested.unwrap_or(room);
     if let Some((brace, closers)) = record_header(arg)
         && let Some((width, _)) = measure_flat(arg, arg.range().start, brace, None, true)
     {
@@ -2607,6 +2635,11 @@ pub(super) fn move_argument(
         && crate::binary::operator(arg).is_some_and(crate::binary::breakable)
         && !crate::binary::flat_value(arg)
     {
+        return true;
+    }
+    // Breaking the inner arguments cannot shorten the callee on the first line.
+    let limit = prefix_room.min(room).min(60);
+    if !short && nested.is_some() && free_call_head(arg, limit).is_some_and(|head| head > limit) {
         return true;
     }
     let Some(width) = operand_width(arg).filter(|&w| w > room + usize::from(short)) else {
@@ -2655,7 +2688,6 @@ pub(super) fn move_argument(
     let Some(Element::Node(callee)) = children.next() else {
         return false;
     };
-    let limit = prefix_room.min(room).min(60);
     !short
         && free_callee(callee)
         && !path_breaks(callee, limit + 2)
@@ -3201,6 +3233,14 @@ pub(super) fn move_value(
     if let Some(group) = crate::macro_args::call_group(value)
         && let Some((prefix, _)) = flat_width(value, value.range().start, group.range().start, None)
     {
+        if let Some((inner, _, _)) = crate::macro_args::nested_arguments(group, style)
+            && matches!(
+                crate::macro_args::layout(value, style),
+                crate::macro_args::Layout::Separate
+            )
+        {
+            return fits_below(prefix + inner.range().start - group.range().start + 1);
+        }
         if let Some(shape) = crate::macro_args::Shape::read(group) {
             return (shape.count <= 1 || shape.width <= 62) && fits_below(prefix + shape.width);
         }

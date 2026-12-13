@@ -3537,7 +3537,24 @@ impl ListStart {
             }
             return;
         };
+        let nested_room = || {
+            lists
+                .last()
+                .and_then(|outer| outer.nested_room(lines.bytes.len() + 1, lines.start))
+                .map(|w| w.saturating_sub(1))
+        };
         if self.vertical && matches!(fit, CallFit::Default) {
+            if let Some(room) = nested_room()
+                && call.text().contains(&b'|')
+                && chains::split_nested_closure(
+                    call,
+                    room,
+                    (lines.column() + 1 + room).saturating_sub((lines.depth + 1) * 4),
+                ) == Some(true)
+            {
+                self.vertical = false;
+                self.split_closure = true;
+            }
             return;
         }
 
@@ -3577,12 +3594,6 @@ impl ListStart {
             self.vertical = !method.fits_argument(lines.column() + 1, indent, 1 + reserve);
             return;
         }
-        let nested_room = || {
-            lists
-                .last()
-                .and_then(|outer| outer.nested_room(lines.bytes.len() + 1, lines.start))
-                .map(|w| w.saturating_sub(1))
-        };
         if !self.vertical
             && let CallFit::Closure(open, head) = fit
         {
@@ -3638,9 +3649,9 @@ impl ListStart {
         if room + indent >= 100 && !*combine_chain && chains::short_callee(call) {
             room = 100usize.saturating_sub(indent + 1);
         }
-        let prefix_room = nested_room().unwrap_or(room);
+        let prefix_room = nested_room();
         if call_tries.is_some() {
-            self.argument_width = u8::try_from(prefix_room.min(60)).expect("default call width");
+            self.argument_width = u8::try_from(prefix_room.unwrap_or(room).min(60)).expect("default call width");
         }
         if !*combine_chain || short_statement {
             self.vertical = chains::move_argument(call, room, indent, prefix_room, lines.column() + 1, short_statement);
@@ -3851,7 +3862,15 @@ impl List {
         let nested_call = self.kind.call()
             && parent
                 .and_then(|outer| outer.nested_room(start, lines.start))
-                .is_some_and(|room| size + 1 > room);
+                .is_some_and(|room| {
+                    // Splitting an empty call would put only its closing parenthesis on the next line.
+                    // Keep both delimiters together and let the parent choose its break.
+                    size > room
+                        || size == room
+                            && !(self.nested_width().is_some()
+                                && lines.bytes.ends_with(b"()")
+                                && !lines.bytes.ends_with(b"!()"))
+                });
         let full = nested_call
             || !outer_can_wrap
                 && columns + usize::from(record) > 100
@@ -4472,8 +4491,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                 && chains::flat_closure_body(body)
                                     .or_else(|| record_closure_width(body, suffix))
                                     .or_else(|| {
-                                        matches!(list.kind, ListKind::ClosureArgument(Some(h)) if h.call)
-                                            .then(|| chains::operand_width(body))?
+                                        matches!(list.kind, ListKind::ClosureArgument(Some(h))
+                                            if h.call || list.vertical() && chains::method_call(body))
+                                        .then(|| chains::operand_width(body))?
                                     })
                                     .is_some_and(|width| {
                                         let end = closing_punctuation(suffix, true, lists.iter().rev()).0;
@@ -4871,12 +4891,30 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         source[chain.span.end..].trim_ascii_start().first(),
                         Some(b';' | b',')
                     ))
-                } else if lists.is_empty()
-                    && matches!(part.text, b"&&" | b"||")
-                    && suffix.starts_with(b")")
+                } else if suffix.starts_with(b",") && lists.last().is_some_and(List::vertical) {
+                    1
+                } else if suffix.starts_with(b")")
+                    && lists.last().is_none_or(List::vertical)
                     && !matches!(inserted_blocks.last(), Some((end, InsertedBlock::Closure)) if *end == span.end)
                 {
-                    usize::from(closing_width(suffix))
+                    // Each enclosing binary expression still needs its closing parenthesis.
+                    let mut end = span.end;
+                    let mut groups = 0;
+                    // Two frames per level cover a full line of opening parentheses.
+                    for frame in parts.stack.iter().rev().take(2 * 100) {
+                        if frame.node.range().start > span.start || frame.node.kind() == NodeKind::Binary {
+                            continue;
+                        }
+                        if frame.node.kind() != NodeKind::Aggregate
+                            || frame.body == Body::Tuple
+                            || !frame.node.text().starts_with(b"(")
+                        {
+                            break;
+                        }
+                        groups += 1;
+                        end = frame.node.range().end;
+                    }
+                    groups + usize::from(closing_punctuation(&source[end..], false, lists.iter().rev()).0)
                 } else {
                     usize::from(
                         suffix.starts_with(b";")
@@ -5051,11 +5089,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if let Role::CallOpen(_, _, call, fit) = part.role {
                     // Do not introduce a trailing comma around opaque input visible to an attribute macro.
                     start.vertical |= scope.is_none() && matches!(fit, CallFit::OpaqueGroup);
-                    // The closing brace replaces the source comma after a match arm.
-                    let limit = inserted_blocks
-                        .last()
-                        .filter(|(_, kind)| matches!(kind, InsertedBlock::Arm { .. }))
-                        .map_or(source.len(), |&(end, _)| end);
+                    // Punctuation after an inserted block belongs to its closing line.
+                    let limit = inserted_blocks.last().map_or(source.len(), |&(end, _)| end);
                     // A receiver can end its own line before the tries and semicolon of the full chain.
                     if !vertical
                         && matches!(kind, ListKind::Arguments { .. })
@@ -5357,6 +5392,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     next.as_ref().map_or(&[], |p| {
                         if arm_end == Some(part.range.end) {
                             b";"
+                        } else if inserted_blocks.last().is_some_and(|&(end, _)| end == part.range.end) {
+                            b""
                         } else if list.kind.singleton() && matches!(p.text, b")" | b"]" | b",")
                             || list.kind == ListKind::Record && p.text == b"="
                         {
@@ -6280,6 +6317,15 @@ fn write_comment(
         && !next.is_some_and(|p| matches!(p.role, Role::WhereStart(_)));
     // A comment can start the continuation before the first plus sign.
     let before_bound = next.is_some_and(|p| matches!(p.role, Role::AssociatedBound(_)));
+    // A comment aligned with the closing brace before `else` stays at the brace indentation.
+    let before_else = !inline
+        && closing_body
+        && previous.is_some_and(|p| p.text != b"{")
+        && next.is_some_and(|brace| {
+            let column = |at: usize| source[..at].iter().rev().take_while(|&&b| b != b'\n').count();
+            source[brace.range.end..].trim_ascii_start().starts_with(b"else")
+                && column(part.range.start) <= column(brace.range.start)
+        });
     let alias_indent = next
         .is_some_and(|p| {
             before_bound
@@ -6287,9 +6333,21 @@ fn write_comment(
                     && !previous.is_some_and(|prev| matches!(prev.role, Role::WhereEnd))
         })
         .then_some((lines.depth + 1) * 4);
+    let comment_indent = if before_else {
+        Some(lines.depth.saturating_sub(1) * 4)
+    } else {
+        alias_indent
+    };
     if !inline {
+        if closing_body
+            && !lines.at_start()
+            && previous.is_some_and(|p| blank_line(&source[p.range.end..part.range.start]))
+        {
+            lines.line();
+            lines.raw(b"\n");
+        }
         lines.line();
-        if let Some(indent) = alias_indent {
+        if let Some(indent) = comment_indent {
             lines.bytes.spaces(indent);
         }
     } else if previous.is_some_and(|p| !matches!(p.text, b"(" | b"[") && !(generic && p.text == b"<"))
@@ -6368,7 +6426,7 @@ fn write_comment(
     } else if grouped && closing_list.is_some() {
         Some(lines.depth * 4)
     } else {
-        alias_indent
+        comment_indent
     };
     let closes_list = closing_list.is_some();
     if let Some(List {
@@ -6845,6 +6903,14 @@ fn write_macro_group(
 ) -> LayoutResult<bool> {
     let text = node.text();
     let suffix = &source[node.range().end..];
+    if matches!(layout, macro_args::Layout::Separate)
+        && let Some((inner, layout, shape)) = macro_args::nested_arguments(node, style)
+    {
+        lines.write(&source[node.range().start..inner.range().start]);
+        write_macro_arguments(lines, inner, layout, shape, true)?;
+        lines.write(&source[inner.range().end..node.range().end]);
+        return Ok(false);
+    }
     let shape = macro_args::Shape::measure(node);
     let chain = match layout {
         macro_args::Layout::Assertion => shape.is_none() || text.contains(&b'|') && text.contains(&b'!'),
