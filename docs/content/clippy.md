@@ -89,6 +89,12 @@ Clippy anchors the package reports at byte zero of the configuration file or cra
 The metadata rule checks the description, license or license file, repository, keywords and categories.
 Each list requires a nonempty entry. Set `cargo-ignore-publish = true` to include private packages in that check.
 Both attribute rules default to allow. Select active sites that support expectations and reasons, starting at Rust 1.81.
+Use `attribute_matches` for authored attributes. Resolve the level at the candidate start with the inherited `RulePolicy`.
+Only a direct or conditional outer `allow` can suggest `expect`. The edit covers the five bytes of the name.
+Use `AttributeMatch::expanded` for each local expansion. Supply the compiler's attribute name, range and reason flag.
+An expanded attribute can lack a reason. It gives no replacement.
+Distinguish occurrences by compiler syntax context within one invocation. A syntax context identifies the expansion that produced the source.
+Repeated visits to one occurrence count once. Distinct contexts can have identical source and call ranges.
 A conditional attribute can report the payload alone. An inert native expectation never changes Clippy policy.
 
 ## Semantic inputs

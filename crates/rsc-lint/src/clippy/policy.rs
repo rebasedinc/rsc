@@ -96,11 +96,36 @@ struct Marker {
     missing: Option<&'static str>,
 }
 
+/// A Clippy attribute candidate before the host applies the enclosing module policy.
 #[derive(Debug)]
-struct AttributeMatch {
-    rule: &'static str,
-    message: &'static str,
-    range: Range<usize>,
+pub struct AttributeMatch {
+    /// Qualified Clippy name.
+    pub rule: &'static str,
+    /// Primary diagnostic text.
+    pub message: &'static str,
+    /// Original name or attribute range.
+    pub range: Range<usize>,
+}
+
+impl AttributeMatch {
+    /// Check one compiler-validated lint attribute from a local expansion.
+    /// An expansion can lack a reason. Clippy never suggests changing the macro's `allow` to `expect`.
+    /// Pass each occurrence separately, even when two expansions have the same source ranges.
+    pub fn expanded(name: &str, range: Range<usize>, has_reason: bool) -> Option<Self> {
+        if has_reason || range.is_empty() || !matches!(name, "allow" | "expect") {
+            return None;
+        }
+        Some(Self {
+            rule: "clippy::allow_attributes_without_reason",
+            message: missing_reason(name == "allow"),
+            range,
+        })
+    }
+
+    /// Return the applicability and replacement at this range for comparison with the driver.
+    pub fn suggestion(&self) -> Option<(&'static str, &'static str)> {
+        (self.rule == "clippy::allow_attributes").then_some(("MachineApplicable", "expect"))
+    }
 }
 
 impl Marker {
@@ -368,33 +393,44 @@ impl<'a> SourcePolicy<'a> {
             .1
     }
 
-    /// Compare the two restriction rules for authored lint attributes. Both default to allow.
-    /// The host selects active code where the minimum Rust version supports expectations and reasons (1.81).
-    /// Each marker yields at most two findings. The driver still tracks fulfilled expectations.
+    /// Select authored candidates at active sites where the minimum Rust version supports reasons and expectations.
+    /// Apply each inherited [`RulePolicy`] at the start of the candidate range. Compare local expansions separately.
+    pub fn attribute_matches(
+        &self,
+        mut enabled: impl FnMut(Range<usize>) -> bool,
+    ) -> impl Iterator<Item = AttributeMatch> {
+        self.markers
+            .iter()
+            .filter(move |m| enabled(m.range.clone()))
+            .flat_map(Marker::matches)
+    }
+
+    /// Check one file with the default `warnings` level and no parent directives.
+    /// Use [`Self::attribute_matches`] for linked modules or a project that changes `warnings`.
     pub fn attributes(
         &self,
         allow_attributes: Level,
         without_reason: Level,
-        mut enabled: impl FnMut(Range<usize>) -> bool,
+        enabled: impl FnMut(Range<usize>) -> bool,
     ) -> impl Iterator<Item = Finding<'static>> {
-        self.markers
-            .iter()
-            .filter(move |m| enabled(m.range.clone()))
-            .flat_map(move |m| {
-                m.matches().filter_map(move |candidate| {
-                    let AttributeMatch { rule, message, range } = candidate;
-                    let inherited = if rule == "clippy::allow_attributes" { allow_attributes } else { without_reason };
-                    let Decision::Level(level) = self.resolve(Some(m.range.start), rule, &["clippy::restriction"], inherited) else {
-                        return None;
-                    };
-                    (level != Level::Allow).then_some(Finding {
-                        rule,
-                        level,
-                        message,
-                        range,
-                        expected_rule: None,
-                    })
-                })
+        self.attribute_matches(enabled).filter_map(move |candidate| {
+            let AttributeMatch { rule, message, range } = candidate;
+            let inherited = if rule == "clippy::allow_attributes" {
+                allow_attributes
+            } else {
+                without_reason
+            };
+            let Decision::Level(level) = self.resolve(Some(range.start), rule, &["clippy::restriction"], inherited)
+            else {
+                return None;
+            };
+            (level != Level::Allow).then_some(Finding {
+                rule,
+                level,
+                message,
+                range,
+                expected_rule: None,
             })
+        })
     }
 }

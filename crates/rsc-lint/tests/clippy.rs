@@ -530,3 +530,48 @@ fn numeric_arguments() {
         )]
     );
 }
+
+/// A parent can deny warnings while a child restores them. Flattening the inherited levels mislabels one of these findings.
+/// Clippy offers a replacement only for the authored name. An expansion can still lack a reason.
+#[test]
+fn inherited_attribute_levels() {
+    use rsc_lint::clippy::{AttributeMatch, Decision, RulePolicy, SourcePolicy};
+    use rsc_syntax::{Edition::E2024, parse};
+
+    let parent = parse(b"#[deny(warnings)] mod child;", E2024);
+    let child = parse(
+        b"#[allow(dead_code)] fn f() {} #[warn(warnings)] #[allow(dead_code)] fn g() {}",
+        E2024,
+    );
+    let root = SourcePolicy::read(&parent, 512, |_| false).unwrap();
+    let source = SourcePolicy::read(&child, 512, |_| false).unwrap();
+    let findings = source
+        .attribute_matches(|_| true)
+        .map(|m| {
+            let action = RulePolicy::new(m.rule, &["clippy::restriction"], Warn, Warn)
+                .at(&root, 0, 18)
+                .unwrap()
+                .at(&source, 1, m.range.start)
+                .unwrap()
+                .decision()
+                .1;
+            (action, m.suggestion(), m.range)
+        })
+        .collect::<Vec<_>>();
+    let edit = Some(("MachineApplicable", "expect"));
+    assert_eq!(
+        findings,
+        [
+            (Decision::Level(Deny), edit, 2..7),
+            (Decision::Level(Deny), None, 0..19),
+            (Decision::Level(Warn), edit, 50..55),
+            (Decision::Level(Warn), None, 48..67),
+        ]
+    );
+    let m = AttributeMatch::expanded("allow", 12..31, false).unwrap();
+    assert_eq!(m.rule, "clippy::allow_attributes_without_reason");
+    assert_eq!(m.range, 12..31);
+    assert_eq!(m.suggestion(), None);
+    assert!(AttributeMatch::expanded("allow", 12..44, true).is_none());
+    assert!(AttributeMatch::expanded("warn", 12..30, false).is_none());
+}
