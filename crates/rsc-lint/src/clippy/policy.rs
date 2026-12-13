@@ -138,13 +138,26 @@ pub struct AttributeMatch {
     pub range: Range<usize>,
 }
 
+// Clippy trims whitespace after the opening bracket. A comment or raw prefix hides the spelling,
+// even though the compiler still applies the level. A conditional payload starts at its name.
+fn spells_name(bytes: &[u8], name: &[u8]) -> bool {
+    let body = bytes
+        .strip_prefix(b"#[")
+        .or_else(|| bytes.strip_prefix(b"#!["))
+        .unwrap_or(bytes);
+    str::from_utf8(body).is_ok_and(|s| s.trim_start().as_bytes().starts_with(name))
+}
+
 impl AttributeMatch {
     /// Check one compiler-validated lint attribute from a local expansion.
     /// The name and the attribute must share a syntax context. Exclude interpolated meta variables.
     /// An expansion can lack a reason. Clippy never suggests changing the macro's `allow` to `expect`.
     /// Pass each occurrence separately, even when two expansions have the same source ranges.
-    pub fn expanded(name: &str, range: Range<usize>, has_reason: bool) -> Option<Self> {
-        if has_reason || range.is_empty() || !matches!(name, "allow" | "expect") {
+    pub fn expanded(tree: &SyntaxTree<'_>, name: &str, range: Range<usize>, has_reason: bool) -> Option<Self> {
+        if has_reason
+            || !matches!(name, "allow" | "expect")
+            || !spells_name(tree.source().get(range.clone())?, name.as_bytes())
+        {
             return None;
         }
         Some(Self {
@@ -161,20 +174,17 @@ impl AttributeMatch {
 }
 
 impl Marker {
-    // Raw attribute names and spaces between the hash and the bracket still set levels.
-    // Clippy skips them when it checks attribute spelling.
     fn new(attr: Attribute<'_>, source: &[u8], reason: bool) -> Option<Self> {
         if !matches!(attr.name, b"allow" | b"expect") {
             return None;
         }
         let range = attr.range();
+        if !spells_name(&source[range.clone()], attr.name) {
+            return None;
+        }
         let name = source
             .subslice_range(attr.name)
             .expect("attribute name belongs to the source");
-        let prefix = &source[range.start..name.start];
-        if prefix.ends_with(b"r#") || !(attr.conditional || prefix.starts_with(b"#[") || prefix.starts_with(b"#![")) {
-            return None;
-        }
         Self::authored(
             range,
             attr.name == b"allow",
@@ -249,6 +259,7 @@ pub fn attribute_argument(
         _ => return Err(range),
     };
     Ok(Marker::authored(range, allow, Some(name.start), has_reason)
+        .filter(|_| spells_name(bytes, &source[name]))
         .into_iter()
         .flat_map(|m| m.matches()))
 }

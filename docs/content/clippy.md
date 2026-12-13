@@ -108,7 +108,8 @@ A derive can also copy an enum attribute onto several generated items.
 Keep the original occurrence on the enum. Its copies can share its range and syntax context.
 Resolve the level at the candidate start with the inherited `RulePolicy`.
 Only a direct or conditional outer `allow` can suggest `expect`. The edit covers the five bytes of the name.
-Use `AttributeMatch::expanded` for each local expansion. Supply the compiler's attribute name, range and reason flag.
+Whitespace after `#[` preserves both checks. A comment before the name hides both checks. The attribute still sets lint levels.
+Use `AttributeMatch::expanded` for each local expansion. Supply the original tree and the compiler's attribute name, range and reason flag.
 Exclude an interpolated name from another context, such as the caller's `allow` in `#[$meta]`.
 An expanded attribute can lack a reason. It gives no replacement.
 An authored attribute inside `cfg_select!` can keep its source context. The parser keeps that argument in a token tree.

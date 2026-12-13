@@ -194,7 +194,7 @@ fn crate_policy() {
 }
 
 /// The replacement covers only the name. Missing reasons highlight the entire active payload.
-/// Self-suppression, a reason, and an inactive payload each remove different findings.
+/// A comment before the name hides both spelling checks. The directive still controls later attributes on its item.
 #[test]
 fn attribute_ranges() {
     use rsc_lint::clippy::SourcePolicy;
@@ -203,7 +203,9 @@ fn attribute_ranges() {
 #[allow(clippy::allow_attributes)] fn two() {}
 #[cfg_attr(all(), expect(dead_code))] fn three() {}
 #[cfg_attr(any(), allow(dead_code))] fn four() {}
-#[allow(clippy::restriction)] fn five() {}"#;
+#[allow(clippy::restriction)] fn five() {}
+#[/* documented */ allow(dead_code)] fn six() {}
+#[/* scoped */ allow(clippy::restriction)] #[allow(dead_code)] fn seven() {}"#;
     let tree = rsc_syntax::parse(src.as_bytes(), rsc_syntax::Edition::E2024);
     let policy = SourcePolicy::read(&tree, 4096, |r| src.as_bytes()[..r.start].ends_with(b"all(), ")).unwrap();
     let rows = policy
@@ -600,12 +602,14 @@ fn inherited_attribute_levels() {
             (Decision::Level(Warn), None, 48..67),
         ]
     );
-    let m = AttributeMatch::expanded("allow", 12..31, false).unwrap();
+    let expansion = parse(b"m! { #[allow(dead_code)] #[/*x*/allow(dead_code)] }", E2024);
+    let m = AttributeMatch::expanded(&expansion, "allow", 5..24, false).unwrap();
     assert_eq!(m.rule, "clippy::allow_attributes_without_reason");
-    assert_eq!(m.range, 12..31);
+    assert_eq!(m.range, 5..24);
     assert_eq!(m.suggestion(), None);
-    assert!(AttributeMatch::expanded("allow", 12..44, true).is_none());
-    assert!(AttributeMatch::expanded("warn", 12..30, false).is_none());
+    assert!(AttributeMatch::expanded(&expansion, "allow", 25..49, false).is_none());
+    assert!(AttributeMatch::expanded(&expansion, "allow", 5..24, true).is_none());
+    assert!(AttributeMatch::expanded(&expansion, "warn", 5..24, false).is_none());
 }
 
 /// Macro arguments can contain active operators without grammatical operator nodes.
