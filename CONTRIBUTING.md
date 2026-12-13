@@ -42,9 +42,16 @@ A control also checks that the native marker preserves Clippy findings and the f
 
 The command installs nothing. The fixture uses edition 2021, which all four compilers support.
 
+## Check the Clippy catalog
+
+1. Run `cargo xtask lint-catalog` to compare the catalog with `clippy-driver -W help` at the repository pin.
+2. After an approved pin change, run `cargo xtask lint-catalog --write`. Review the generated diff in `crates/rsc-lint/src/catalog/pinned.rs`.
+3. Check renamed and removed rules, aliases, options and examples against upstream sources. The help tables omit that history.
+4. Check the provider for each changed rule. The gate rejects a stale catalog.
+
 ## Fuzz targets
 
-1. Select `lexer`, `parser`, `reparse`, `lint_rules`, or `lint` for TARGET.
+1. Select `lexer`, `parser`, `reparse`, `lint_rules`, `lint_catalog`, or `lint` for TARGET.
 2. Run `cargo xtask fuzz TARGET --build` to build the target with libFuzzer and AddressSanitizer.
 3. For an approved campaign, run `cargo xtask fuzz TARGET --runs COUNT --seed SEED` with positive integers.
 4. Reproduce the failure from `fuzz/artifacts/TARGET/`. Copy the input into `fuzz/corpus/TARGET/` after the fix.

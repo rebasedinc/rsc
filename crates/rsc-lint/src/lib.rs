@@ -19,6 +19,7 @@
 //! ```
 
 mod attribute;
+pub mod catalog;
 mod check;
 pub mod clippy;
 mod definition;

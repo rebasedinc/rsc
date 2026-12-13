@@ -48,3 +48,10 @@ path = "../crates/rsc-syntax/fuzz/reparse.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "lint_catalog"
+path = "../xtask/fuzz/catalog.rs"
+test = false
+doc = false
+bench = false

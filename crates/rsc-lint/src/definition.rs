@@ -7,6 +7,8 @@ use std::{
 
 use crate::{Level, MISPLACED_EXPECTATION, Origin, Pattern, Predicate, Rule, Rules, UNFULFILLED_EXPECTATION};
 
+pub(super) const NATIVE_DEFAULT: Level = Level::Warn;
+
 /// The maximum total definition size for one selection.
 const MAX_BYTES: usize = 1024 * 1024;
 /// The maximum number of definitions and files for one selection.
@@ -112,7 +114,7 @@ impl<'a> Rules<'a> {
             let key = name.split_once("::").expect("qualified built-in name");
             let index = registry.rules.len();
             assert!(registry.by_name.insert(key, index).is_none());
-            let selected = level(name, Level::Warn);
+            let selected = level(name, NATIVE_DEFAULT);
             if name == MISPLACED_EXPECTATION && selected != Level::Allow {
                 registry.index(
                     b"expect",
@@ -244,7 +246,7 @@ impl<'a> Rules<'a> {
                     slot.insert(index);
                 }
             }
-            let level = level(name, Level::Warn);
+            let level = level(name, NATIVE_DEFAULT);
             if level != Level::Allow {
                 let predicate = if without_reason {
                     Predicate::WithoutReason

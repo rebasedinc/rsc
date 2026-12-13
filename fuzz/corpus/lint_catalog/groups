@@ -1,0 +1,11 @@
+Lint checks loaded by this crate:
+  name default meaning
+  ---- ------- -------
+  clippy::one-rule  warn  a rule with spaces
+  clippy::two  allow  disabled
+
+Lint groups loaded by this crate:
+  name sub-lints
+  ---- ---------
+  clippy::default  clippy::one-rule
+  clippy::two-members  clippy::one-rule, clippy::two

@@ -1,0 +1,73 @@
+//! Discover rule identities independently of which evaluator owns a check.
+//! The pinned Clippy inventory never adds a predicate to the active structural rules.
+
+mod pinned;
+
+use crate::{Level, Rules, definition::NATIVE_DEFAULT};
+
+/// Rust toolchain that supplied the Clippy catalog.
+pub const CHANNEL: &str = pinned::CHANNEL;
+
+/// The evaluator responsible for the verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provider {
+    /// Structural checks in rsc, including workspace definitions.
+    Native,
+    /// The reference driver still owns this rule.
+    Clippy,
+}
+
+/// One rule before the host applies project settings and source attributes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entry<'a> {
+    /// The unique qualified name, with underscores.
+    pub name: &'a str,
+    /// Level before project or source settings.
+    pub default: Level,
+    /// The driver's explanation or the native rule message.
+    pub description: &'a str,
+    /// Canonical groups in name order. Overlapping groups share one entry.
+    pub groups: &'static [&'static str],
+    /// The current evaluator, independent of comparison progress.
+    pub provider: Provider,
+}
+
+impl<'a> Entry<'a> {
+    /// Additional spellings verified for the pinned comparison cases.
+    pub fn aliases(self) -> impl Iterator<Item = &'a str> {
+        self.groups
+            .contains(&"clippy::default")
+            .then_some("clippy::all")
+            .into_iter()
+            .chain((self.name == "clippy::disallowed_names").then_some("clippy::blacklisted_name"))
+    }
+
+    /// All project selectors for this identity, including the rule itself.
+    pub fn selectors(self) -> impl Iterator<Item = &'a str> {
+        std::iter::once(self.name)
+            .chain(self.groups.iter().copied())
+            .chain(self.aliases())
+    }
+}
+
+/// Find a pinned Clippy rule by canonical name. Groups never have their own verdict.
+pub fn clippy(name: &str) -> Option<Entry<'static>> {
+    let index = pinned::RULES.binary_search_by_key(&name, |entry| entry.name).ok()?;
+    Some(pinned::RULES[index])
+}
+
+impl<'a> Rules<'a> {
+    /// List the selected definitions, including disabled rules, followed by the pinned driver inventory.
+    /// The returned entries borrow only the original definitions.
+    pub fn catalog(&self) -> impl Iterator<Item = Entry<'a>> {
+        self.iter()
+            .map(|rule| Entry {
+                name: rule.name,
+                default: NATIVE_DEFAULT,
+                description: rule.message,
+                groups: &[],
+                provider: Provider::Native,
+            })
+            .chain(pinned::RULES.iter().copied())
+    }
+}

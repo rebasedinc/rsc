@@ -3,6 +3,14 @@
 Clippy still supplies every Clippy diagnostic. The [comparison API](../../crates/rsc-lint/src/clippy.rs) has no entry in the active registry.
 A comparison starts no process. It cannot fail a project check, claim an expectation or authorize an edit.
 
+## Discover rules
+
+`Rules::catalog` lists the built-ins, project definitions and pinned Clippy rules. It includes rules with level `allow`.
+`catalog::CHANNEL` identifies the driver. Each row names its provider, default, description and groups.
+`Entry::selectors` includes the rule, its groups and known aliases. The catalog recognizes `clippy::all` and `clippy::blacklisted_name`.
+The driver remains the authority for other aliases and removed names.
+Run `cargo xtask lint-catalog` to check both tables. Normal requests use the checked-in data.
+
 ## Inputs and scope
 
 1. Select the same package, source revision, edition, Clippy configuration and levels for both checks.
