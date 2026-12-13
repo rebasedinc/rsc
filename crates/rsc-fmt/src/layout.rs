@@ -1988,6 +1988,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
 
 struct Lines<'s> {
     bytes: Output<'s>,
+    edition: Edition,
     style: crate::StyleEdition,
     // Source end and output column of the current group of trailing comments.
     comments: (usize, usize),
@@ -1997,9 +1998,10 @@ struct Lines<'s> {
 }
 
 impl<'s> Lines<'s> {
-    fn new(source: &'s [u8], style: crate::StyleEdition) -> Self {
+    fn new(source: &'s [u8], edition: Edition, style: crate::StyleEdition) -> Self {
         Self {
             bytes: Output::new(source),
+            edition,
             style,
             comments: (0, 0),
             type_depth: 0,
@@ -2439,8 +2441,9 @@ impl<'s> Lines<'s> {
     }
 
     /// Align a block comment's stars or preserve the relative indentation of its prose.
-    fn block_comment(&mut self, text: &str, indent: usize, inline: bool, edition: Edition, style: crate::StyleEdition) {
-        let modern = style == crate::StyleEdition::E2024;
+    fn block_comment(&mut self, text: &str, indent: usize, inline: bool) {
+        let edition = self.edition;
+        let modern = self.style == crate::StyleEdition::E2024;
         let keep_first = inline && modern;
         let mut rows = text.lines();
         let first = rows.next().unwrap_or_default();
@@ -3899,7 +3902,7 @@ fn inline_room(lines: &Lines<'_>, lists: &Lists, suffix: u8) -> usize {
 }
 
 fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> LayoutResult<Cow<'s, [u8]>> {
-    let mut lines = Lines::new(source, options.style_edition);
+    let mut lines = Lines::new(source, parts.edition, options.style_edition);
     let mut bodies = Bodies::new();
     let mut lists = Lists::new();
     let mut list_scratch = Vec::new();
@@ -6290,7 +6293,7 @@ fn write_comment(
         } else {
             lines.depth * 4
         };
-        lines.block_comment(text, indent, inline, parts.edition, parts.style);
+        lines.block_comment(text, indent, inline);
     } else {
         lines.write(part.text.trim_ascii_end());
     }
