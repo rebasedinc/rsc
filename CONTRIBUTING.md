@@ -41,8 +41,8 @@ A control also checks that the native marker preserves Clippy findings and the f
 2. Run `cargo xtask compare-lint` to check all four pairs. A missing compiler or driver fails the command.
 
 The command installs nothing. All four compilers support the edition 2021 marker fixture.
-The pinned driver also checks [numeric literals](crates/rsc-lint/tests/fixtures/stock/numbers.rs) in edition 2024.
-The native test and the driver check the same [expected results](crates/rsc-lint/tests/fixtures/numeric.rs) independently.
+The pinned driver also checks [numeric literals](crates/rsc-lint/tests/fixtures/stock/spelling.rs) in edition 2024.
+The native test and the driver check the same [expected results](crates/rsc-lint/tests/fixtures/spelling.rs) independently.
 Each check covers the complete list, including group suppressions, warning caps, ranges, replacements and applicability.
 Add related cases to that fixture. Use one driver invocation for rules with compatible inputs and settings.
 

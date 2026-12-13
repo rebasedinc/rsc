@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-pub(super) const SOURCE: &str = include_str!("stock/numbers.rs");
+pub(super) const SOURCE: &str = include_str!("stock/spelling.rs");
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Finding {

@@ -4,8 +4,8 @@ use std::{ffi::OsString, fs, io::Read, path::Path, process::Stdio};
 
 use crate::{command, step, wait};
 
-#[path = "../../crates/rsc-lint/tests/fixtures/numeric.rs"]
-mod numeric;
+#[path = "../../crates/rsc-lint/tests/fixtures/spelling.rs"]
+mod spelling;
 
 pub(super) fn run(paths: &[OsString]) -> Result<(), String> {
     let mut query = command("rustc")?
@@ -126,16 +126,16 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
     }
     eprintln!("{label} matched all three primary ranges");
     if channel == crate::pinned_channel()? {
-        numbers(channel)?;
+        spellings(channel)?;
     }
     Ok(())
 }
 
 /// Compare all spelling rules in one invocation. The native test reads the same literal expectations.
-fn numbers(channel: &str) -> Result<(), String> {
-    let expected = numeric::expected();
+fn spellings(channel: &str) -> Result<(), String> {
+    let expected = spelling::expected();
     let rules: std::collections::BTreeSet<_> = expected.iter().map(|hit| hit.rule).collect();
-    let label = format!("{channel} numeric literals");
+    let label = format!("{channel} source spellings");
     let mut child = crate::catalog::driver(channel)
         .args([
             "--edition=2024",
@@ -145,12 +145,12 @@ fn numbers(channel: &str) -> Result<(), String> {
             "--cap-lints=warn",
         ])
         .args(rules.iter().map(|name| format!("-W{name}")))
-        .arg("crates/rsc-lint/tests/fixtures/stock/numbers.rs")
+        .arg("crates/rsc-lint/tests/fixtures/stock/spelling.rs")
         .stderr(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
         .map_err(|e| format!("{label}: {e}"))?;
-    let stderr = child.stderr.take().ok_or("missing numeric diagnostics")?;
+    let stderr = child.stderr.take().ok_or("missing spelling diagnostics")?;
     let (status, diagnostics) = capture(&label, &mut child, stderr, 131_072)?;
     if !status.success() {
         return Err(format!("{label}: {status}\n{diagnostics}"));
@@ -175,8 +175,8 @@ fn numbers(channel: &str) -> Result<(), String> {
 }
 
 // Match the pinned driver's compact output for controlled ASCII fixtures. Reject a changed shape.
-// The primary and every suggestion must cover the whole literal, including its type suffix.
-fn matches_finding(line: &str, hit: &numeric::Finding) -> bool {
+// The primary and every suggestion must cover the whole source spelling.
+fn matches_finding(line: &str, hit: &spelling::Finding) -> bool {
     let header = format!(
         r#""message":"{}","code":{{"code":"{}","explanation":null}},"level":"warning","spans":["#,
         hit.message, hit.rule
@@ -196,7 +196,7 @@ fn matches_finding(line: &str, hit: &numeric::Finding) -> bool {
     }
     // A source denial can add a note before the suggestions. It must select this rule.
     if primary.contains(r#""message":"the lint level is defined here""#) {
-        let Some(start) = numeric::SOURCE.find(hit.rule) else { return false };
+        let Some(start) = spelling::SOURCE.find(hit.rule) else { return false };
         let Some(note) = spans.next() else { return false };
         if !exact_span(note, &(start..start + hit.rule.len())) || !note.contains(no_edit) {
             return false;

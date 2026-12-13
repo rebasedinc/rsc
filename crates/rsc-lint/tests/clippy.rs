@@ -372,19 +372,22 @@ fn stock_controls() {
     );
 }
 
-#[path = "fixtures/numeric.rs"]
-mod numeric;
+#[path = "fixtures/spelling.rs"]
+mod spelling;
 
 /// Preserve the primary spelling and all alternatives. A suffix digit can make an octal alternative invalid.
 /// A group suppression must preserve the other finding on the same literal. A denial must respect the warning cap.
 #[test]
-fn numeric_spellings() {
+fn source_spellings() {
     use rsc_lint::clippy::{Decision, RulePolicy, SourcePolicy, numeric_literal};
-    let tree = rsc_syntax::parse(numeric::SOURCE.as_bytes(), rsc_syntax::Edition::E2024);
+    let tree = rsc_syntax::parse(spelling::SOURCE.as_bytes(), rsc_syntax::Edition::E2024);
     assert_eq!(tree.diagnostics(), &[]);
     let policy = SourcePolicy::read(&tree, 4096, |_| false).unwrap();
     let mut got = Vec::new();
-    for lit in tree.root().literals() {
+    for node in tree.root().descendants() {
+        let Some(lit) = rsc_syntax::LiteralExpr::cast(node) else {
+            continue;
+        };
         numeric_literal(lit, 16_384, |m| {
             let entry = rsc_lint::catalog::clippy(m.rule).unwrap();
             let rule = RulePolicy::new(m.rule, entry.groups, Warn, Warn).with_limits(Warn, false);
@@ -393,7 +396,7 @@ fn numeric_spellings() {
                 return;
             }
             assert_eq!(decision, Decision::Level(Warn), "{}", m.rule);
-            got.push(numeric::Finding {
+            got.push(spelling::Finding {
                 range: lit.range(),
                 rule: m.rule,
                 message: m.message,
@@ -401,7 +404,7 @@ fn numeric_spellings() {
             });
         });
     }
-    assert_eq!(got, numeric::expected());
+    assert_eq!(got, spelling::expected());
 }
 
 /// The configured threshold includes its lower endpoint. Only a mask or aligned value warrants hexadecimal notation.
