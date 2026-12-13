@@ -65,7 +65,9 @@ A multiline tuple type can split its enclosing field list. A multiline field att
 A function pointer measures its inputs and return type together.
 Style 2021 uses one more indentation level for a wrapped `impl` parameter list than style 2024. [Signature examples](../../crates/rsc-fmt/tests/fixtures/signatures)
 A type list follows the indentation of its `impl` header or `where` bound.
-A function trait can keep its name beside the colon when its inputs need separate lines.
+A trait can keep its name beside the colon when its arguments need separate lines.
+A function with no parameters can keep `()` together when its return type must break inside its type arguments.
+The formatter keeps an [enum declaration](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/crash-on-enum-generics/issue_6137.rs) unchanged if the default type cannot start beside its bounds.
 An empty trait implementation can place a single `where` predicate on its header line. [Where clauses](../../crates/rsc-fmt/tests/fixtures/where-layout)
 A const parameter includes its default expression when the formatter measures the list. [Const defaults](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-4816/lib.rs)
 

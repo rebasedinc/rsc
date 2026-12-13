@@ -106,9 +106,7 @@ impl Group {
         let inner_prefix = last
             .or(first)
             .filter(|n| {
-                (n.text().starts_with(b"(")
-                    || n.text().starts_with(b"dyn Fn")
-                        && !n.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'+'), _))))
+                n.text().starts_with(b"(")
                     && (last.is_none() && (close == b'>' || singleton)
                         || method && flat(*n, n.range().start).is_none_or(|w| w > 62))
             })
@@ -315,15 +313,16 @@ pub(super) fn where_bounds(children: Children<'_>, source: &[u8]) -> Option<Wher
             Element::Token(Kind::Keyword, r) if &source[r.clone()] == b"for" => 4,
             Element::Node(n) if matches!(n.kind(), NodeKind::Path | NodeKind::Generics) => {
                 last_trait = n.range().start;
-                // A function trait can split its inputs while its name stays beside the colon.
+                // A trait can split its arguments while its name stays beside the colon.
                 if first.is_none()
                     && n.kind() == NodeKind::Path
                     && let Some(open) = n.children().find_map(|c| match c {
-                        Element::Token(Kind::Punct(b'('), r) => Some(r),
+                        Element::Token(Kind::Punct(b'('), r) => Some(r.start),
+                        Element::Node(args) if args.kind() == NodeKind::Generics => Some(args.range().start),
                         _ => None,
                     })
                 {
-                    inputs = Some((open.start, width.saturating_add(flat_until(n, last_trait, open.end)?)));
+                    inputs = Some((open, width.saturating_add(flat_until(n, last_trait, open + 1)?)));
                 }
                 flat(n, last_trait)?
             }
@@ -436,6 +435,42 @@ pub(super) fn compact_variants(item: SyntaxNode<'_>) -> bool {
             });
         *first.get_or_insert(multiline) == multiline
     })
+}
+
+/// Rustfmt retains a declaration if a default type cannot start beside its parameter bounds.
+pub(super) fn default_overflows(item: SyntaxNode<'_>, indent: usize) -> bool {
+    let Some(params) = item.children().find_map(|c| match c {
+        Element::Node(n) if n.kind() == NodeKind::Generics => Some(n),
+        _ => None,
+    }) else {
+        return false;
+    };
+    if !params.text().contains(&b'=') {
+        return false;
+    }
+    let mut start = params.range().start + 1;
+    let mut default = false;
+    for child in params.children() {
+        match child {
+            Element::Token(Kind::Punct(b','), comma) => {
+                start = comma.end;
+                default = false;
+            }
+            Element::Token(Kind::Punct(b'='), _) => default = true,
+            Element::Node(ty) if default && ty.kind() == NodeKind::Type => {
+                // Reserve one column for the opening angle bracket or the parameter comma.
+                let end = ty
+                    .descendants()
+                    .find(|n| n.kind() == NodeKind::Generics)
+                    .map_or_else(|| ty.range().end, |args| args.range().start);
+                if flat_until(params, start, end).is_some_and(|width| indent + usize::from(width) + 1 > 100) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 pub(super) fn breaks_tuple(node: SyntaxNode<'_>) -> bool {

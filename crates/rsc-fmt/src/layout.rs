@@ -458,6 +458,14 @@ impl<'s> Parts<'s> {
         {
             return true;
         }
+        if statement.kind() == NodeKind::Item && self.stack.iter().any(|f| f.node.kind() == NodeKind::Where) {
+            // Each nested argument must fit its own line with a comma before the list can use one line.
+            let pending = lists
+                .iter()
+                .filter(|list| !list.vertical() && matches!(list.kind, ListKind::Types(_)))
+                .count();
+            return (lines.depth + pending) * 4 + part.text.len() + 1 > 100;
+        }
         if statement.kind() == NodeKind::Item && self.stack.iter().any(|f| f.node.kind() == NodeKind::Field) {
             // A field type can use a continuation. A function pointer fits its inputs without reserving a comma.
             let nested = lists.last().is_some_and(|list| list.vertical());
@@ -1437,7 +1445,10 @@ impl<'s> Parts<'s> {
                             }
                         }
                         Kind::Punct(b'+') if frame.body == Body::ReturnType => Role::ReturnBound,
-                        Kind::Punct(b'+') if matches!(frame.body, Body::TypeAlias | Body::TraitAlias) => {
+                        Kind::Punct(b'+')
+                            if matches!(frame.body, Body::TypeAlias | Body::TraitAlias)
+                                || parent == NodeKind::Type && item_head(frame.node, self.source) == b"dyn" =>
+                        {
                             Role::AssociatedBound(frame.node)
                         }
                         Kind::Punct(b'+') if frame.body == Body::Trait => Role::TraitBound,
@@ -2537,7 +2548,7 @@ impl<'s> Statements<'s> {
         {
             let statement = Statement {
                 scope: SourceScope::start(node, lines),
-                retain: false,
+                retain: node.kind() == NodeKind::Item && type_width::default_overflows(node, (lines.depth + 1) * 4),
                 wrapped_pattern: false,
             };
             if let Some(previous) = self.current.replace(statement) {
@@ -3824,6 +3835,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut headers = Headers::new();
     let mut try_header = (0, 0);
     let mut result_line = None;
+    let mut result_indent = 0;
     let mut captures: Option<type_width::Captures> = None;
     let mut empty_impl_where = None;
     let mut where_wrap = None;
@@ -4192,7 +4204,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             Role::AssociatedBound(item) => {
                 if part.range.start >= associated_bounds.0 {
                     let (end, width) = type_width::bounds_tail(item, part.range.start);
-                    let split = lines.at_start() || lines.column() + width > 100;
+                    let comma = lists
+                        .last()
+                        .is_some_and(|list| list.vertical() && list.trailing_comma());
+                    let limit = if result_line == Some(lines.start) { 103 } else { 100 };
+                    let split = lines.at_start() || lines.column() + width + usize::from(comma) > limit;
                     associated_bounds = (end, split);
                     if split {
                         lines.depth += 1;
@@ -4785,7 +4801,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         after,
                         lines.style == crate::StyleEdition::E2021,
                     );
-                    captures.is_none_or(|c| c.split_params)
+                    // Keep empty parameters together when the result must break inside its type arguments.
+                    match captures {
+                        Some(c) => c.split_params,
+                        None if lines.depth * 4 + result > 100 => !node.children().any(|c| {
+                            matches!(c, Element::Node(n) if n.kind() == NodeKind::Type
+                                && n.descendants().any(|ty| ty.kind() == NodeKind::Generics))
+                        }),
+                        None => true,
+                    }
                 } else {
                     false
                 };
@@ -4810,8 +4834,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         }
                     }
                 }
-                if split && result > 0 && lines.depth * 4 + result <= 100 {
+                if result > 0 && lines.depth * 4 + result <= 100 {
                     result_line = Some(lines.start);
+                    // Only a separate return line reserves the indentation again before the brace.
+                    result_indent = if split { lines.depth * 4 } else { 0 };
                 }
             }
             Role::ListOpen(kind, vertical) | Role::CallOpen(kind, vertical, _, _) => {
@@ -5142,6 +5168,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     && lines.bytes[lines.start..].trim_ascii_start() == b")"
                 {
                     result_line = Some(lines.start);
+                    result_indent = lines.depth * 4;
                 }
                 if split_return {
                     lines.line();
@@ -5405,10 +5432,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 let empty = next.as_ref().is_some_and(|n| n.text == b"}");
                 if matches!(body, Body::Fields | Body::EmptyFields)
                     && lines.bytes[lines.start..].trim_ascii_start().len() + 2 + usize::from(empty) > 100
-                    || body == Body::Trait && lines.bytes[lines.start..].trim_ascii_start() == b">"
+                    || body == Body::Trait
+                        && (lines.column() + 2 > 100 || lines.bytes[lines.start..].trim_ascii_start() == b">")
                     || body == Body::FunctionBlock
                         && (lines.column() + 2 > 100
-                            || result_line == Some(lines.start) && lines.column() + lines.depth * 4 + 2 > 100)
+                            || result_line == Some(lines.start) && lines.column() + result_indent + 2 > 100)
                 {
                     lines.line();
                 } else if !previous.as_ref().is_some_and(|p| {
@@ -5454,7 +5482,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             || body == Body::IfBranch
                             || body == Body::MatchArm && lines.column() >= 100
                             || ends_supertraits
-                            || body == Body::EmptyFields && lines.column() + 3 > 100
+                            || body == Body::EmptyFields && lines.column() + 1 > 100
                             || body == Body::Impl && lines.bytes[lines.start..].trim_ascii_start() == b"{"
                             || body == Body::FunctionBlock && {
                                 let tail = lines.bytes[lines.start..].trim_ascii_start();
@@ -5464,6 +5492,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                     || captures.is_some_and(|c| {
                                         c.split_bounds && previous.as_ref().is_some_and(|p| p.range.end == c.end)
                                     })
+                                    || tail == b"> {"
                                     || tail == b"where {"
                                     || tail == b"{"
                                     || lines.column() + 1 > 100
