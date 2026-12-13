@@ -191,11 +191,15 @@ enum Issue {
 
 // Integer groups run right to left. Fractional groups run left to right.
 // Only the group farthest from the decimal point can be short.
-fn groups(text: &str, fraction: bool) -> Result<Option<usize>, Issue> {
+fn groups(text: &str, fraction: bool, check_length: bool) -> Result<Option<usize>, Issue> {
     let mut parts = text.split('_').map(str::len);
     let short = if fraction { parts.next_back() } else { parts.next() }.unwrap_or(0);
     let Some(width) = parts.next() else {
-        return if short > 5 { Err(Issue::Long) } else { Ok(None) };
+        return if check_length && short > 5 {
+            Err(Issue::Long)
+        } else {
+            Ok(None)
+        };
     };
     if short > width || parts.any(|n| n != width) {
         return Err(Issue::Uneven);
@@ -203,14 +207,14 @@ fn groups(text: &str, fraction: bool) -> Result<Option<usize>, Issue> {
     Ok(Some(width))
 }
 
-fn grouping(n: Number<'_>) -> Result<(), Issue> {
+fn grouping(n: Number<'_>, lint_fractions: bool) -> Result<(), Issue> {
     // Clippy permits bit fields and the conventional 8-4-4-4-12 spelling of a UUID.
     if n.prefix == "0b" && n.whole.contains('_')
         || n.prefix == "0x" && n.whole.len() == 36 && n.whole.split('_').map(str::len).eq([8, 4, 4, 4, 12])
     {
         return Ok(());
     }
-    let whole = groups(n.whole, false)?;
+    let whole = groups(n.whole, false, true)?;
     if n.prefix.is_empty() && whole.is_some_and(|w| w > 4) {
         return Err(Issue::Large);
     }
@@ -218,7 +222,7 @@ fn grouping(n: Number<'_>) -> Result<(), Issue> {
         return Err(Issue::Long);
     }
     if let Some(f) = n.fraction {
-        let consistent = match (whole, groups(f, true)?) {
+        let consistent = match (whole, groups(f, true, lint_fractions)?) {
             (_, Some(b)) if b > 4 => return Err(Issue::Large),
             (Some(a), Some(b)) => a == b,
             (Some(a), None) => f.len() <= a,
@@ -232,11 +236,29 @@ fn grouping(n: Number<'_>) -> Result<(), Issue> {
     Ok(())
 }
 
+/// Effective settings for the invoking package. Defaults follow the pinned driver.
+#[derive(Clone, Copy, Debug)]
+pub struct NumericOptions {
+    /// Inclusive lower bound for `literal-representation-threshold`.
+    pub threshold: u64,
+    /// `unreadable-literal-lint-fractions` controls length alone. Grouping still applies.
+    pub lint_fractions: bool,
+}
+
+impl Default for NumericOptions {
+    fn default() -> Self {
+        Self {
+            threshold: 16_384,
+            lint_fractions: true,
+        }
+    }
+}
+
 /// Compare one validated authored literal with the pinned driver. Skip inactive code and macro expansions.
-/// Pass the configured `literal-representation-threshold` (default 16,384). Apply source levels to each match.
+/// Apply source levels to each match.
 /// The callback borrows the spelling. No replacement text is built during the scan.
-pub fn numeric_literal<'a>(literal: LiteralExpr<'a>, threshold: u64, emit: impl FnMut(NumericMatch<'a>)) {
-    spelling(literal.text(), false, threshold, emit);
+pub fn numeric_literal<'a>(literal: LiteralExpr<'a>, options: NumericOptions, emit: impl FnMut(NumericMatch<'a>)) {
+    spelling(literal.text(), false, options, emit);
 }
 
 /// Check one compiler-selected number in an expression or pattern. Exclude the unary minus.
@@ -250,7 +272,7 @@ pub fn numeric_token<'a>(
     tree: &SyntaxTree<'a>,
     range: Range<usize>,
     expanded: bool,
-    threshold: u64,
+    options: NumericOptions,
     emit: impl FnMut(NumericMatch<'a>),
 ) -> Result<(), Range<usize>> {
     if !matches!(
@@ -259,15 +281,15 @@ pub fn numeric_token<'a>(
     ) {
         return Err(range);
     }
-    spelling(&tree.source()[range], expanded, threshold, emit);
+    spelling(&tree.source()[range], expanded, options, emit);
     Ok(())
 }
 
-fn spelling<'a>(bytes: &'a [u8], expanded: bool, threshold: u64, mut emit: impl FnMut(NumericMatch<'a>)) {
+fn spelling<'a>(bytes: &'a [u8], expanded: bool, options: NumericOptions, mut emit: impl FnMut(NumericMatch<'a>)) {
     // Plain short decimals cannot trigger a spelling check or reach the default threshold.
     if !bytes.first().is_some_and(u8::is_ascii_digit)
         || bytes == b"0"
-        || bytes.len() < 5 && threshold >= 10_000 && bytes[0] != b'0' && bytes.iter().all(u8::is_ascii_digit)
+        || bytes.len() < 5 && options.threshold >= 10_000 && bytes[0] != b'0' && bytes.iter().all(u8::is_ascii_digit)
     {
         return;
     }
@@ -333,7 +355,7 @@ fn spelling<'a>(bytes: &'a [u8], expanded: bool, threshold: u64, mut emit: impl 
             "mistyped literal suffix",
             Change::Group(fixed),
         );
-    } else if !expanded && let Err(issue) = grouping(n) {
+    } else if !expanded && let Err(issue) = grouping(n, options.lint_fractions) {
         let (rule, message) = match issue {
             Issue::Large => ("clippy::large_digit_groups", "digit groups should be smaller"),
             Issue::Long => ("clippy::unreadable_literal", "long literal lacking separators"),
@@ -358,7 +380,7 @@ fn spelling<'a>(bytes: &'a [u8], expanded: bool, threshold: u64, mut emit: impl 
     }
     if decimal
         && let Some(value) = integer(body, 10)
-        && value >= u128::from(threshold)
+        && value >= u128::from(options.threshold)
         && hex_preferred(value)
     {
         report(

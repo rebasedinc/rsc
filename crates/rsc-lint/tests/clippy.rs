@@ -2,7 +2,7 @@
 
 use rsc_lint::{
     Level::{Allow, Deny, Warn},
-    clippy::feature_names,
+    clippy::{NumericOptions, feature_names},
 };
 
 /// A prefix and suffix produce separate findings. Dropping one hides a second policy violation.
@@ -397,6 +397,17 @@ fn source_spellings() {
         }
     };
     for node in tree.root().descendants() {
+        if let Some(m) = rsc_lint::clippy::precedence(node) {
+            record(spelling::Finding {
+                range: node.range(),
+                rule: m.rule,
+                message: m.message.to_owned(),
+                edits: m
+                    .edits()
+                    .map(|(range, text)| (range, "MachineApplicable", text))
+                    .collect(),
+            });
+        }
         rsc_lint::clippy::formatting(node, |m| {
             record(spelling::Finding {
                 range: m.range,
@@ -415,7 +426,7 @@ fn source_spellings() {
                     edits: m.removals().map(|r| (r, "MachineApplicable", String::new())).collect(),
                 });
             }
-            numeric_literal(lit, 16_384, |m| {
+            numeric_literal(lit, NumericOptions::default(), |m| {
                 record(spelling::Finding {
                     range: lit.range(),
                     rule: m.rule,
@@ -484,18 +495,55 @@ fn continuation_columns() {
     assert_eq!(sites, [("clippy::possible_missing_comma", at..at)]);
 }
 
-/// The configured threshold includes its lower endpoint. Only a mask or aligned value warrants hexadecimal notation.
+/// The representation threshold includes its endpoint. Disabling fraction length checks must preserve grouping and integer checks.
 #[test]
-fn representation_threshold() {
-    let tree = rsc_syntax::parse(b"fn f(){(255, 256, 257, 1024, 1025);}", rsc_syntax::Edition::E2024);
-    let mut changes = Vec::new();
-    for lit in tree.root().literals() {
-        rsc_lint::clippy::numeric_literal(lit, 256, |m| {
-            assert_eq!(m.message, "integer literal has a better hexadecimal representation");
-            changes.extend(m.suggestions().map(|(_, s)| s));
-        });
-    }
-    assert_eq!(changes, ["0x0100", "0x0400"]);
+fn numeric_options() {
+    let source = b"fn f(){(255, 256, 257, 1024, 1025, 1.123456, 1_234.123456, 1.12345_6, 123456.0, 1.123_456);}";
+    let tree = rsc_syntax::parse(source, rsc_syntax::Edition::E2024);
+    assert_eq!(tree.diagnostics(), &[]);
+    let changes = |options| {
+        let mut found = Vec::new();
+        for lit in tree.root().literals() {
+            rsc_lint::clippy::numeric_literal(lit, options, |m| {
+                let mut edits = m.suggestions();
+                let (mode, replacement) = edits.next().unwrap();
+                assert_eq!(mode, "MaybeIncorrect");
+                assert_eq!(edits.next(), None);
+                found.push((str::from_utf8(lit.text()).unwrap(), m.rule, replacement));
+            });
+        }
+        found
+    };
+    let hex = "clippy::decimal_literal_representation";
+    let long = "clippy::unreadable_literal";
+    let wide = ("1.12345_6", "clippy::large_digit_groups", "1.123_456".to_owned());
+    let integer = ("123456.0", long, "123_456.0".to_owned());
+    assert_eq!(
+        changes(NumericOptions::default()),
+        [
+            ("1.123456", long, "1.123_456".into()),
+            ("1_234.123456", long, "1_234.123_456".into()),
+            wide.clone(),
+            integer.clone(),
+        ]
+    );
+    assert_eq!(
+        changes(NumericOptions {
+            threshold: 256,
+            lint_fractions: false
+        }),
+        [
+            ("256", hex, "0x0100".into()),
+            ("1024", hex, "0x0400".into()),
+            (
+                "1_234.123456",
+                "clippy::inconsistent_digit_grouping",
+                "1_234.123_456".into()
+            ),
+            wide,
+            integer,
+        ]
+    );
 }
 
 /// The numerator alone can erase division. A reference excludes plain integer division.
@@ -609,7 +657,7 @@ fn numeric_arguments() {
     let quoted = src.rfind("0u8").unwrap();
     let mut found = Vec::new();
     let mut check = |range| {
-        numeric_token(&tree, range, false, 16_384, |m| {
+        numeric_token(&tree, range, false, NumericOptions::default(), |m| {
             found.push((m.rule, m.suggestions().next()))
         })
     };
@@ -753,7 +801,7 @@ fn expanded_numbers() {
     let src = b"macro_rules! n { () => { 123456u32 } }";
     let tree = rsc_syntax::parse(src, rsc_syntax::Edition::E2024);
     let mut found = Vec::new();
-    numeric_token(&tree, 25..34, true, 16_384, |m| found.push(m.rule)).unwrap();
+    numeric_token(&tree, 25..34, true, NumericOptions::default(), |m| found.push(m.rule)).unwrap();
     assert_eq!(found, ["clippy::unseparated_literal_suffix"]);
 }
 

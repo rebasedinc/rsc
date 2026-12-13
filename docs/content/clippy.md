@@ -96,6 +96,8 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `separated_literal_suffix` | `1_u8` gives `1u8`. | `1u8` has no separator. |
 | `unseparated_literal_suffix` | `1u8` gives `1_u8`. | `1_u8` has a separator. |
 | `decimal_literal_representation` | `65535` gives `0xFFFF`. | `255` falls below the default threshold. |
+| `precedence` | `a + b << c` gives `(a + b) << c`. | `(a + b) << c` already specifies the grouping. |
+| `precedence_bits` | `a << b ^ c >> d` gives `(a << b) ^ (c >> d)`. | `a << b >> c` chains two shifts. |
 | `suspicious_assignment_formatting` | `x =-y` puts the minus next to the assignment. | `x = -y` separates the operators. |
 | `suspicious_unary_op_formatting` | `x +- y` puts the space after the minus. | `x + -y` attaches the minus to its operand. |
 | `possible_missing_else` | `if a {} if b {}` leaves a gap on one line. | A line break separates the statements. |
@@ -103,6 +105,18 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `possible_missing_comma` | An array element continues with `-` at the same column on the next line. | A deeper indentation indicates a continuation. |
 | `needless_raw_strings` | `br#"bytes"#` gives `b"bytes"`. | `r"\n"` needs the backslash. |
 | `needless_raw_string_hashes` | `r#"\d+"#` gives `r"\d+"` under the default setting. | `r#"a"b"#` needs its hashes. |
+
+## Operator precedence
+
+Call `precedence` on active authored expressions. Compare the complete expression and apply all parts of a suggestion together.
+Only direct operands count. A shift competes with arithmetic. A bitwise operator also competes with shifts.
+Use `precedence_bits` only when all competing operands are shifts. Otherwise use `precedence`.
+
+The pinned driver suggests `(a - b) | c` for `a - b /* keep */ | c`.
+The candidate keeps the comment and both gaps. A comment can explain why a mask applies after subtraction.
+
+For `|x: W| -> _ { x }.clone()`, the method receives the closure. Insert parentheses around the closure.
+Without the return type, the method receives the block value. Leave that call alone.
 
 ## Formatting and raw strings
 
@@ -131,9 +145,12 @@ For example, replacing `pub(/* reason */ in super)` with `pub(super)` would dele
 ## Numeric literals
 
 1. Pass each eligible `LiteralExpr` to `numeric_literal` once. Exclude inactive sources and generated tokens.
-2. Use the package's `literal-representation-threshold`. The default is 16,384. The threshold includes its lower endpoint.
+2. Pass both package settings in `NumericOptions`. Use the same settings for `numeric_token`.
 3. Apply `SourcePolicy::at` to each candidate at the start of the literal. One literal can trigger several rules.
 4. Compare the entire original range, including the suffix. Call `suggestions()` only when the comparison needs the alternatives.
+
+The inclusive `literal-representation-threshold` defaults to 16,384. The setting `unreadable-literal-lint-fractions` defaults to true.
+Setting it to false silences the length warning for `1.123456`. The mixed spelling `1_234.123456` still has inconsistent groups.
 
 Check decimal groups on both sides of the decimal point. A full group wider than four digits can trigger `large_digit_groups`.
 Unequal full groups within one part take precedence over their width. A suspected type suffix takes precedence over both.

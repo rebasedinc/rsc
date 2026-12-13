@@ -134,3 +134,18 @@ pub fn quotes() {
         "plain",
     );
 }
+
+pub fn precedence_cases(a: u32, b: u32, c: u32, d: u32, tail: String) {
+    let _ = a+b << c;
+    let _ = a | b >> c;
+    let _ = a << b ^ c >> d;
+    let _ = a + b & c << d;
+    let _ = a >> b % c;
+    let _ = a * b << c / d;
+    let _ = a - b /* keep */ | c;
+    let _ = (a + b) << c;
+    let _ = a << b >> c;
+    let _ = a | b & c;
+    let _ = |s: String| { s }.clone();
+    let _ = move |s: &str| -> String { tail.clone() + s }.clone();
+}

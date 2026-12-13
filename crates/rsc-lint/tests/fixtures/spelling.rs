@@ -46,6 +46,7 @@ pub(super) fn expected(native: bool) -> Vec<Finding> {
     }
     layout(&mut findings);
     strings(&mut findings, native);
+    operators(&mut findings, native);
     findings
 }
 
@@ -262,4 +263,44 @@ fn strings(findings: &mut Vec<Finding>, native: bool) {
     }
     let edits = if native { [4..5, 18..19] } else { [3..5, 18..20] };
     add("r####\"r##\"ok\"#\"##\"####", HASHES, &edits);
+}
+
+fn operators(findings: &mut Vec<Finding>, native: bool) {
+    let general = "clippy::precedence";
+    let bits = "clippy::precedence_bits";
+    let comment = if native {
+        "(a - b) /* keep */ | c"
+    } else {
+        "(a - b) | c"
+    };
+    for (expr, rule, edit) in [
+        ("a+b << c", general, "(a+b) << c"),
+        ("a | b >> c", bits, "a | (b >> c)"),
+        ("a << b ^ c >> d", bits, "(a << b) ^ (c >> d)"),
+        ("a + b & c << d", general, "(a + b) & (c << d)"),
+        ("a >> b % c", general, "a >> (b % c)"),
+        ("a * b << c / d", general, "(a * b) << (c / d)"),
+        ("a - b /* keep */ | c", general, comment),
+    ] {
+        let start = anchor(expr);
+        let range = start..start + expr.len();
+        findings.push(Finding {
+            rule,
+            message: "operator precedence might not be obvious".into(),
+            edits: vec![(range.clone(), "MachineApplicable", edit.to_owned())],
+            range,
+        });
+    }
+    let receiver = "move |s: &str| -> String { tail.clone() + s }";
+    let start = anchor(receiver);
+    let end = start + receiver.len();
+    findings.push(Finding {
+        rule: general,
+        range: start..end + ".clone()".len(),
+        message: "precedence might not be obvious".into(),
+        edits: vec![
+            (start..start, "MachineApplicable", "(".into()),
+            (end..end, "MachineApplicable", ")".into()),
+        ],
+    });
 }

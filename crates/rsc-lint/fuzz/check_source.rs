@@ -39,6 +39,16 @@ pub(super) fn input(bytes: &[u8]) {
     let tree = parse(bytes, Edition::E2024);
     if tree.diagnostics().is_empty() {
         for node in tree.root().descendants() {
+            if let Some(hit) = rsc_lint::clippy::precedence(node) {
+                let mut end = node.range().start;
+                for (range, edit) in hit.edits() {
+                    assert!(end <= range.start && range.end <= node.range().end);
+                    end = range.end;
+                    // Adding parentheses must retain every comment and operand.
+                    let keep = |b: &u8| !b.is_ascii_whitespace() && !matches!(b, b'(' | b')');
+                    assert!(bytes[range].iter().copied().filter(keep).eq(edit.bytes().filter(keep)));
+                }
+            }
             rsc_lint::clippy::formatting(node, |hit| {
                 let gap = &bytes[hit.range.clone()];
                 assert!(node.range().start <= hit.range.start && hit.range.end <= node.range().end);
@@ -72,7 +82,7 @@ pub(super) fn input(bytes: &[u8]) {
                 assert_eq!(token.range, 0..edited.len());
                 assert_eq!(quoted_body(literal.text()), quoted_body(&edited));
             }
-            rsc_lint::clippy::numeric_literal(literal, 16_384, |hit| {
+            rsc_lint::clippy::numeric_literal(literal, rsc_lint::clippy::NumericOptions::default(), |hit| {
                 assert!(rsc_lint::catalog::clippy(hit.rule).is_some());
                 for (mode, replacement) in hit.suggestions() {
                     if mode == "MachineApplicable" {
