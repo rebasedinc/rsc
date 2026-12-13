@@ -2384,11 +2384,14 @@ let brief = call(first, const { VALUE });
 }
 
 /// A header comment needs its own line. A lone trailing comment stays beside the opening brace.
+/// A comment before the condition must not push the loop body onto another line.
 #[test]
 fn comments_follow_the_control_header_and_empty_body() {
     let source = br##"fn repeat(){
 'label: loop // stop here
 {break 'label;}
+while /* one */ //two
+ok {}
 while ok /* not ready */ {work();}
 loop { // pending
 }
@@ -2408,6 +2411,9 @@ fn item(){}
     {
         break 'label;
     }
+    while
+    /* one */ //two
+    ok {}
     while ok
     /* not ready */
     {

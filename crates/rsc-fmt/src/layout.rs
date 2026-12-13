@@ -4315,10 +4315,24 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             } else {
                 (0, false)
             };
-        let tries = if matches!(
+        // Only a keyword of the enclosing expression introduces the condition. A postfix `.await` does not.
+        let comment = matches!(
             part.role,
             Role::Comment(Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None))
-        ) {
+        );
+        let condition_note = comment
+            && !headers.is_empty()
+            && previous.as_ref().is_some_and(|prev| {
+                matches!(prev.text, b"if" | b"while" | b"for" | b"await")
+                    && parts.stack.last().is_some_and(|frame| {
+                        frame.node.kind() == NodeKind::Expression
+                            && frame
+                                .node
+                                .children()
+                                .any(|c| matches!(c, Element::Token(Kind::Keyword, r) if r == prev.range))
+                    })
+            });
+        let tries = if comment {
             parts.chain_tries(part.range.start)
         } else {
             0
@@ -6098,6 +6112,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     &mut part,
                     &mut next,
                     block
+                        || condition_note
                         || commented_arm.is_some()
                         || previous.as_ref().is_some_and(|p| {
                             p.binding_prefix() || p.text == b"=" && matches!(p.role, Role::ValueAfter(_, _))
@@ -6108,11 +6123,25 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if call_end && next.as_ref().is_some_and(|p| matches!(p.role, Role::ElementComma(_))) {
                     next = parts.read()?;
                 }
-                if next.as_ref().is_some_and(|p| {
-                    matches!(p.role, Role::Brace(Body::Block))
-                        && p.range.start != try_header.0
-                        && headers.last().is_some_and(|h| h.0 == p.range.start)
-                }) {
+                if condition_note
+                    && !part.text.contains(&b'\n')
+                    && let Some(tail) = next.as_ref().filter(|p| {
+                        matches!(p.role, Role::Comment(Kind::LineComment(Doc::None))) && part.shares_line(p, source)
+                    })
+                {
+                    part.range.end = tail.range.end;
+                    part.text = &source[part.range.clone()];
+                    part.role = Role::Comment(Kind::LineComment(Doc::None));
+                    next = parts.read()?;
+                }
+                let between_keywords = condition_note && next.as_ref().is_some_and(|p| p.text == b"await");
+                if condition_note && !between_keywords
+                    || next.as_ref().is_some_and(|p| {
+                        matches!(p.role, Role::Brace(Body::Block))
+                            && p.range.start != try_header.0
+                            && headers.last().is_some_and(|h| h.0 == p.range.start)
+                    })
+                {
                     lines.line();
                 }
                 // Set the continuation before the comment. An inline comment can also have more lines.
@@ -6181,7 +6210,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     &part,
                     previous.as_ref(),
                     next.as_ref().filter(|p| {
-                        !matches!(moved.as_ref().map(|s| &s.role), Some(Role::RecordComma))
+                        (!condition_note || between_keywords && !part.text.contains(&b'\n'))
+                            && !matches!(moved.as_ref().map(|s| &s.role), Some(Role::RecordComma))
                             && !continuations
                                 .last()
                                 .is_some_and(|(span, _)| span.start == p.range.start)
@@ -6190,6 +6220,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lists.last_mut(),
                     parts,
                 )?;
+                if condition_note && let Some((_, start, _)) = headers.last_mut() {
+                    // A comment before the condition does not split the condition itself.
+                    *start = lines.start;
+                }
                 if let Some(separator) = moved {
                     part.range.end = separator.range.end;
                 }
@@ -6746,7 +6780,9 @@ fn write_comment(
         && part.text.contains(&b'\n')
         && let Ok(text) = core::str::from_utf8(part.text)
     {
-        let inline = inline && !parts.chain_comments.contains(&part.range.start);
+        // A comment between `for` and `await` follows the loop indentation, even after a label.
+        let inline =
+            inline && !parts.chain_comments.contains(&part.range.start) && !previous.is_some_and(|p| p.text == b"for");
         let indent = if inline && (parameters || parts.style == crate::StyleEdition::E2021) {
             column
         } else {
