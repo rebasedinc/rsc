@@ -1,0 +1,6 @@
+mod parent {
+    pub(/* local */ self) struct A;
+    pub(in // keep the scope
+        super) struct B;
+    pub(crate) struct C;
+}

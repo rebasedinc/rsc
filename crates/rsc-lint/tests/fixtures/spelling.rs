@@ -12,7 +12,37 @@ pub(super) struct Finding {
     pub edits: Vec<(&'static str, String)>,
 }
 
-pub(super) fn expected() -> Vec<Finding> {
+pub(super) fn expected(preserve_comments: bool) -> Vec<Finding> {
+    let mut findings = numbers();
+    let short = ("clippy::pub_with_shorthand", "usage of `pub` without `in`");
+    let long = ("clippy::pub_without_shorthand", "usage of `pub` with `in`");
+    let needless = "clippy::needless_pub_self";
+    let commented = if preserve_comments { None } else { Some("pub(super)") };
+    for (text, (rule, message), edit) in [
+        ("pub(self)", (needless, "unnecessary `pub(self)`"), Some("")),
+        ("pub(self)", short, Some("pub(in self)")),
+        ("pub(in self)", (needless, "unnecessary `pub(in self)`"), Some("")),
+        ("pub(in self)", long, Some("pub(self)")),
+        ("pub(super)", short, Some("pub(in super)")),
+        ("pub(in super)", long, Some("pub(super)")),
+        ("pub(crate)", short, Some("pub(in crate)")),
+        ("pub(in crate)", long, Some("pub(crate)")),
+        ("pub ( /* reason */ in super )", long, commented),
+    ] {
+        let start = SOURCE
+            .find(&format!("{text} mod "))
+            .expect("fixture contains the module");
+        findings.push(Finding {
+            range: start..start + text.len(),
+            rule,
+            message,
+            edits: edit.into_iter().map(|e| ("MachineApplicable", e.to_owned())).collect(),
+        });
+    }
+    findings
+}
+
+fn numbers() -> Vec<Finding> {
     let zero = ("clippy::zero_prefixed_literal", "this is a decimal constant");
     let uneven = (
         "clippy::inconsistent_digit_grouping",

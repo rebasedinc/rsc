@@ -375,7 +375,7 @@ fn stock_controls() {
 #[path = "fixtures/spelling.rs"]
 mod spelling;
 
-/// Preserve the primary spelling and all alternatives. A suffix digit can make an octal alternative invalid.
+/// Preserve exact spellings and ordered alternatives. Never erase a visibility comment or suggest an item edit on a field.
 /// A group suppression must preserve the other finding on the same literal. A denial must respect the warning cap.
 #[test]
 fn source_spellings() {
@@ -403,9 +403,18 @@ fn source_spellings() {
                     edits: m.suggestions().collect(),
                 });
             });
+        } else if node.kind() == rsc_syntax::NodeKind::Item {
+            rsc_lint::clippy::item_visibility(node, |m| {
+                record(spelling::Finding {
+                    range: m.range,
+                    rule: m.rule,
+                    message: m.message,
+                    edits: m.suggestion.into_iter().map(|(mode, s)| (mode, s.to_owned())).collect(),
+                });
+            });
         }
     }
-    assert_eq!(got, spelling::expected());
+    assert_eq!(got, spelling::expected(true));
 }
 
 /// The configured threshold includes its lower endpoint. Only a mask or aligned value warrants hexadecimal notation.

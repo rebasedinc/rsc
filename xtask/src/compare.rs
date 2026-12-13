@@ -133,7 +133,7 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
 
 /// Compare all spelling rules in one invocation. The native test reads the same literal expectations.
 fn spellings(channel: &str) -> Result<(), String> {
-    let expected = spelling::expected();
+    let expected = spelling::expected(false);
     let rules: std::collections::BTreeSet<_> = expected.iter().map(|hit| hit.rule).collect();
     let label = format!("{channel} source spellings");
     let mut child = crate::catalog::driver(channel)
@@ -196,7 +196,9 @@ fn matches_finding(line: &str, hit: &spelling::Finding) -> bool {
     }
     // A source denial can add a note before the suggestions. It must select this rule.
     if primary.contains(r#""message":"the lint level is defined here""#) {
-        let Some(start) = spelling::SOURCE.find(hit.rule) else { return false };
+        let Some(start) = spelling::SOURCE.find(hit.rule) else {
+            return false;
+        };
         let Some(note) = spans.next() else { return false };
         if !exact_span(note, &(start..start + hit.rule.len())) || !note.contains(no_edit) {
             return false;

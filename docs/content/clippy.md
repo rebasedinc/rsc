@@ -75,6 +75,9 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `cargo_common_metadata` | An empty description gives one description warning. | A license file satisfies the license requirement. |
 | `allow_attributes` | `#[allow(dead_code)]` selects `allow` at `2..7`. | `#![allow(dead_code)]` is an inner attribute. |
 | `allow_attributes_without_reason` | `#[expect(dead_code)]` selects the entire attribute. | `#[allow(dead_code, reason="fixture")]` supplies a reason. |
+| `needless_pub_self` | `pub(self) mod m {}` needs no visibility. | A field has a different scope. |
+| `pub_with_shorthand` | `pub(crate)` gives `pub(in crate)`. | `pub` has no restriction. |
+| `pub_without_shorthand` | `pub(in super)` gives `pub(super)`. | `pub(in crate::parent)` has no shorthand. |
 | `disallowed_names` | The local binding in `let foo = 1;` uses a default name. | `let r#foo = 1;` preserves its raw spelling. |
 | `identity_op` | `u8_value & 255` keeps every bit. | `u16_value & 255` removes the high byte. |
 | `double_comparisons` | For integers, `a < b || a > b` gives `a != b`. | A NaN makes both comparisons false and the replacement true. |
@@ -93,6 +96,14 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `separated_literal_suffix` | `1_u8` gives `1u8`. | `1u8` has no separator. |
 | `unseparated_literal_suffix` | `1u8` gives `1_u8`. | `1_u8` has a separator. |
 | `decimal_literal_representation` | `65535` gives `0xFFFF`. | `255` falls below the default threshold. |
+
+## Item visibility
+
+Pass each active free item to `item_visibility`. Exclude associated items, foreign items and external expansions.
+A free item belongs to a module or block. Check the direct visibility once. Nested items have their own visibility.
+Resolve the policy for each match. `pub(self)` can trigger both a removal and a spelling preference.
+Never combine overlapping edits. The comparison gives no edit when the visibility includes a comment.
+For example, replacing `pub(/* reason */ in super)` with `pub(super)` would delete the reason.
 
 ## Numeric literals
 

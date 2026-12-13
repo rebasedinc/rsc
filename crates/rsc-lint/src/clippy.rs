@@ -5,9 +5,11 @@
 
 mod numeric;
 mod policy;
+mod visibility;
 
 pub use numeric::{NumericMatch, numeric_literal, numeric_token};
 pub use policy::{AttributeMatch, CrateLevel, Decision, RulePolicy, SourcePolicy, attribute_argument};
+pub use visibility::{VisibilityMatch, item_visibility};
 
 use std::{collections::BTreeSet, fmt};
 

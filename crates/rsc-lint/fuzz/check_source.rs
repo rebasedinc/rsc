@@ -38,7 +38,18 @@ pub(super) fn input(bytes: &[u8]) {
     }
     let tree = parse(bytes, Edition::E2024);
     if tree.diagnostics().is_empty() {
-        for literal in tree.root().literals() {
+        for node in tree.root().descendants() {
+            if node.kind() == rsc_syntax::NodeKind::Item {
+                rsc_lint::clippy::item_visibility(node, |hit| {
+                    let source = &bytes[hit.range];
+                    assert!(source.starts_with(b"pub") && source.ends_with(b")"));
+                    // Only a comment can put a slash in a validated restricted visibility.
+                    assert_eq!(hit.suggestion.is_none(), source.contains(&b'/'));
+                });
+            }
+            let Some(literal) = rsc_syntax::LiteralExpr::cast(node) else {
+                continue;
+            };
             rsc_lint::clippy::numeric_literal(literal, 16_384, |hit| {
                 assert!(rsc_lint::catalog::clippy(hit.rule).is_some());
                 for (mode, replacement) in hit.suggestions() {

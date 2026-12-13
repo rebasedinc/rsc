@@ -43,3 +43,18 @@ pub fn keep_suffix() {
 pub fn keep_grouping() {
     let _ = (2_34567u32, 65536);
 }
+
+pub mod scopes {
+    pub(self) mod first {}
+    pub(in self) mod second {}
+    pub(super) mod third {}
+    pub(in super) mod fourth {}
+    pub(crate) mod fifth {}
+    pub(in crate) mod sixth {}
+    pub(in crate::scopes) mod nested {}
+    pub ( /* reason */ in super ) mod spaced {}
+    pub struct Fields {
+        pub(self) value: u32,
+    }
+    pub fn read(item: Fields) -> u32 { item.value }
+}
