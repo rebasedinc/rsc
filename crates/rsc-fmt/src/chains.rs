@@ -996,6 +996,15 @@ impl<'s> Shape<'s> {
         {
             return true;
         }
+        // Prefer a separate receiver line when moving the chain avoids a break before the closure.
+        if let Some(call) = &self.closure
+            && call.nested == 0
+            && call.outer <= 60
+            && call.break_width(column + suffix).is_some()
+            && call.break_width(indent + suffix).is_none()
+        {
+            return true;
+        }
         // A split before the final method already leaves its arguments on the continuation.
         if self.last_method.is_some_and(|m| {
             m.tall_width != 0
@@ -1272,13 +1281,20 @@ impl ChainClosure {
         if self.nested != 0 && end + 1 > 100 {
             return Some(outer);
         }
-        self.head.wraps(end).then_some(prefix)
+        // A direct method already includes the chain suffix. A nested call needs its own closing delimiters.
+        let wraps = if self.nested == 0 && self.head.block {
+            self.head.width >= 60 || self.head.header_overflows(end)
+        } else {
+            self.head.wraps(end)
+        };
+        wraps.then_some(prefix)
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ClosureHead {
     width: u8,
+    reserve: u8,
     block: bool,
     pub(super) macro_width: u8,
     pub(super) method_tries: u8,
@@ -1315,10 +1331,12 @@ impl ClosureHead {
         }
     }
 
+    fn header_overflows(self, used: usize) -> bool {
+        used + usize::from(self.width) + 2 + usize::from(self.reserve) > 100
+    }
+
     pub(super) fn split_call(self, call: SyntaxNode<'_>, after_open: usize, suffix: usize) -> bool {
-        let used = after_open + usize::from(self.width) + 2 + suffix;
-        used + 2 > 100
-            && sole_argument(call).is_some_and(|arg| used + closure_reserve(arg) > 100)
+        self.header_overflows(after_open + suffix)
             && Shape::measure(call, false).is_some_and(|shape| shape.closure_call().is_some())
     }
 
@@ -1369,7 +1387,6 @@ pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
             _ => None,
         })
         .last()?;
-    let block = body.kind() == NodeKind::Block && body.range().len() > 2 && block_tail(body).is_none();
     let subject = match_subject(body);
     let match_width = subject
         .and_then(match_header_width)
@@ -1379,8 +1396,13 @@ pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
     } else {
         Some(body)
     };
+    // A macro with braces keeps the surrounding closure block.
+    let block = body.kind() == NodeKind::Block
+        && body.range().len() > 2
+        && tail.is_none_or(|expr| crate::macro_args::call_group(expr).is_some_and(|g| g.text().starts_with(b"{")));
     Some(ClosureHead {
         width: line_width(width),
+        reserve: line_width(closure_reserve(value)),
         block,
         method_tries: 0,
         call: tail.is_some_and(inline_call_body),
@@ -3555,7 +3577,8 @@ fn measure_flat(
         if kind == Kind::Punct(b'{')
             && !closed_pipe
             && record.is_none()
-            && let Some(aggregate) = owner.filter(|n| n.kind() == NodeKind::Aggregate)
+            && let Some(aggregate) =
+                owner.filter(|n| n.kind() == NodeKind::Aggregate || parameters && n.kind() == NodeKind::Pattern)
         {
             width += 3;
             record = Some((aggregate.range().end, width));

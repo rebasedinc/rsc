@@ -4623,3 +4623,9 @@ fn match_operand_controls_argument_breaks() {
 fn closure_calls_use_the_width_after_each_break() {
     check_default_styles!("chain-width/nested-method");
 }
+
+/// A closure header includes each field in a record pattern. The old layout kept the entire chain beside the binding.
+#[test]
+fn record_patterns_count_toward_the_closure_width() {
+    check_default_styles!("chain-width/closure-pattern");
+}
