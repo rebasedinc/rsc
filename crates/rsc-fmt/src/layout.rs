@@ -6322,7 +6322,10 @@ fn write_comment(
         .is_some_and(|p| matches!(p.role, Role::CallClose) || tuple_fields && matches!(p.role, Role::TupleClose))
         && previous.is_some_and(|p| !matches!(p.text, b"," | b"("));
     let parameter_end = parameters && !flat_declaration && !argument_prefix && lines.bytes.last() == Some(&b',');
-    let last_note = insert_comma && matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)));
+    let last_note = insert_comma
+        && (matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
+            || body == Some(Body::Match) && matches!(part.role, Role::Comment(Kind::BlockComment(Doc::None)))
+                && !part.text.contains(&b'\n'));
     let inline_comment = closing_body
         && matches!(body, Some(Body::InlineTail { .. }))
         && matches!(part.role, Role::Comment(Kind::BlockComment(_)));
@@ -6573,7 +6576,9 @@ fn next_is_item(current: &Part<'_>, next: Option<&Part<'_>>, headers: &Headers, 
         return false;
     }
     next.is_some_and(|p| {
-        !(p.text == b"}" && needs_body_comma(parent, Some(current)))
+        // A nested match needs its comma before the final comment. Leave the brace on the current line.
+        !((p.text == b"}" || parent == Some(Body::Match) && matches!(p.role, Role::Comment(_)))
+            && needs_body_comma(parent, Some(current)))
             && !headers.last().is_some_and(|&(brace, _, _)| brace == p.range.start)
             && !matches!(
                 p.role,
