@@ -238,7 +238,10 @@ impl Shape {
         let mut multiline = false;
         arguments(node, |arg| {
             width += usize::from(arg.separated) + arg.text.len() + usize::from(arg.comma);
-            multiline |= arg.multiline || arg.leading.is_some() || arg.trailing.is_some();
+            if let Some(Leading::Inline(comment)) = arg.leading {
+                width += comment.len() + 1;
+            }
+            multiline |= arg.multiline || matches!(arg.leading, Some(Leading::Lines(_))) || arg.trailing.is_some();
             separated |= arg.separated;
             trailing_comma = arg.comma;
             short_values &= arg.simple && arg.text.len() <= 10;
@@ -254,9 +257,14 @@ impl Shape {
     }
 }
 
+pub(super) enum Leading<'s> {
+    Inline(&'s [u8]),
+    Lines(&'s [u8]),
+}
+
 pub(super) struct Argument<'s> {
     pub(super) text: &'s [u8],
-    pub(super) leading: Option<&'s [u8]>,
+    pub(super) leading: Option<Leading<'s>>,
     pub(super) trailing: Option<&'s [u8]>,
     pub(super) comma: bool,
     pub(super) separated: bool,
@@ -278,6 +286,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
     let mut first = None;
     let mut previous_comma = None;
     let mut leading = None;
+    let mut prefix = None;
     let mut trailing = None;
     let mut end = 0;
     let mut need_operand = true;
@@ -287,10 +296,33 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
     let mut copied = 0;
     while let Some(child) = children.next() {
         match child {
-            Element::Token(Kind::LineComment(Doc::None), r)
-                if leading.is_none() && first.is_none() && previous_comma.is_none() =>
-            {
-                leading = Some(&text[r.start - start..r.end - start]);
+            // Outer documentation belongs to the first argument. An inner attribute cannot attach to it.
+            Element::Token(
+                kind @ (Kind::LineComment(Doc::None | Doc::Outer)
+                | Kind::BlockComment(Doc::None | Doc::Outer)
+                | Kind::Punct(b'#')),
+                mut r,
+            ) if first.is_none() && previous_comma.is_none() => {
+                if kind == Kind::Punct(b'#') {
+                    let Element::Node(meta) = children.next()? else {
+                        return None;
+                    };
+                    if !meta.text().starts_with(b"[") {
+                        return None;
+                    }
+                    r.end = meta.range().end;
+                }
+                if text[r.start - start..r.end - start].contains(&b'\n') {
+                    return None;
+                }
+                simple &= matches!(kind, Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None));
+                let from = *prefix.get_or_insert(r.start);
+                let note = &text[from - start..r.end - start];
+                leading = Some(match kind {
+                    Kind::BlockComment(Doc::None) if from == r.start => Leading::Inline(note),
+                    Kind::LineComment(Doc::None) => Leading::Lines(note.trim_ascii_end()),
+                    _ => Leading::Lines(note),
+                });
             }
             Element::Token(Kind::LineComment(Doc::None), r)
                 if !need_operand

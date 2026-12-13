@@ -4788,3 +4788,14 @@ fn comments_inside_grouping_parentheses() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// An outer doc comment belongs to one macro argument. Packing the values together can hide that boundary.
+/// The macro can read the trailing spaces in its documentation.
+#[test]
+fn macro_docs_keep_their_spelling_and_argument() {
+    let source = b"fn f(){m!(/// doc  \n A,    B,);m!(// note  \n A,    B,);}";
+    let expected = b"fn f() {\n    m!(\n        /// doc  \n        A,\n        B,\n    );\n    m!(\n        // note\n        A, B,\n    );\n}\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

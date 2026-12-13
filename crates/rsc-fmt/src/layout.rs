@@ -7448,6 +7448,9 @@ fn write_macro_arguments(
     };
     let layout = match layout {
         macro_args::Layout::Array if vertical && shape.short_values && node.text()[0] == b'[' => layout,
+        macro_args::Layout::Separate if vertical && shape.short_values && node.text()[0] == b'(' => {
+            macro_args::Layout::Array
+        }
         macro_args::Layout::Format(index)
             if vertical
                 && shape.count > usize::from(index)
@@ -7474,9 +7477,21 @@ fn write_arguments(
     }
     let mut index = 0;
     macro_args::arguments(node, |arg| {
-        if let Some(comment) = arg.leading {
-            lines.write(comment.trim_ascii_end());
-            lines.line();
+        match arg.leading {
+            Some(macro_args::Leading::Inline(note)) => {
+                lines.write(note);
+                lines.space();
+            }
+            Some(macro_args::Leading::Lines(notes)) => {
+                for row in notes.split(|&b| b == b'\n') {
+                    let row = row.trim_ascii_start();
+                    if !row.is_empty() {
+                        lines.write(row);
+                        lines.line();
+                    }
+                }
+            }
+            None => {}
         }
         // Stringification can distinguish adjacent macro arguments from arguments separated by whitespace.
         if arg.separated {
