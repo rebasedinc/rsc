@@ -86,6 +86,53 @@ impl<'a> RulePolicy<'a> {
         self.clone().select(source, module, None).decision()
     }
 
+    /// Resolve a package check without a build. Only inner attributes on the file can affect the result.
+    /// Return `None` when a crate condition needs compiler input or a directive lowers a forbidden level.
+    ///
+    /// # Errors
+    /// Returns a blocking syntax error or a work limit.
+    pub fn unconditional_crate_level(
+        &self,
+        tree: &SyntaxTree<'_>,
+        work: usize,
+    ) -> Result<Option<Decision>, CheckError<'static>> {
+        let source = tree.source();
+        let mut remaining = work
+            .checked_sub(tree.diagnostics().len())
+            .ok_or(CheckError::Work(0..source.len()))?;
+        if let Some(error) = blocking_error(tree) {
+            return Err(CheckError::Syntax(error.clone()));
+        }
+        let mut policy = SourcePolicy {
+            levels: BTreeMap::new(),
+            markers: Vec::new(),
+            len: source.len(),
+        };
+        let mut decision = self.clone().decision().1;
+        for node in tree.root().child_nodes() {
+            remaining = remaining.checked_sub(1).ok_or_else(|| CheckError::Work(node.range()))?;
+            if node.kind() != NodeKind::Attribute {
+                continue;
+            }
+            remaining = remaining
+                .checked_sub(node.range().len())
+                .ok_or_else(|| CheckError::Work(node.range()))?;
+            let Some(attr) = Attribute::cast(node, source).filter(|a| a.inner) else {
+                continue;
+            };
+            if matches!(attr.name, b"cfg" | b"cfg_attr") {
+                return Ok(None);
+            }
+            policy.record(attr, source, &(0..source.len()), true);
+            let next = self.crate_level(&policy, 0).1;
+            if decision == Decision::Level(Level::Forbid) && next != decision {
+                return Ok(None);
+            }
+            decision = next;
+        }
+        Ok(Some(decision))
+    }
+
     fn targets(&self) -> impl Iterator<Item = LintTarget<'a>> + use<'a> {
         std::iter::once(self.rule)
             .chain(self.groups.iter().copied())

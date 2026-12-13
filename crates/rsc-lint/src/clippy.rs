@@ -34,6 +34,19 @@ pub struct FeatureName<'a> {
     suffix: bool,
 }
 
+impl FeatureName<'_> {
+    /// Give the user manual advice. A rename can break downstream feature selections.
+    #[must_use]
+    pub fn help(self) -> String {
+        let caution = if self.rule == NEGATIVE_FEATURE_NAMES {
+            ", but make sure the feature adds functionality"
+        } else {
+            ""
+        };
+        format!("consider renaming the feature to \"{}\"{caution}", self.suggested)
+    }
+}
+
 impl fmt::Display for FeatureName<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let position = if self.suffix { "suffix" } else { "prefix" };
@@ -190,7 +203,9 @@ where
     }
 }
 
-fn workspace_features<'a>(
+/// Visit each matching affix once per invocation. The first member with a given key owns the match.
+/// Supply the resolved keys in member order. Sort each member's keys before joining the sequences.
+pub fn workspace_features<'a>(
     keys: impl Iterator<Item = &'a str>,
     negative: Level,
     redundant: Level,

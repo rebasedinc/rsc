@@ -123,6 +123,8 @@ Use resolved Cargo metadata, including inherited fields and implicit features. T
 Call `CargoPolicy::check` once per driver invocation with every member from `cargo metadata --no-deps`, in Cargo order.
 Use the invoking crate's effective levels. The metadata findings precede the feature findings.
 Pass each member's feature keys in sorted order. Identical keys across members share one set of findings in that invocation.
+For a feature comparison, pass the same sequence to `workspace_features`. Use `FeatureName::help` for manual advice.
+Use `RulePolicy::unconditional_crate_level` without a compiler. An unresolved crate condition or a forbidden override stops this comparison.
 A prefix check precedes a suffix check. A key can trigger both checks.
 The negative prefixes are `no-`, `no_`, `not-` and `not_`. The redundant prefixes use `use` or `with` and the same separators.
 The redundant suffixes are `-support` and `_support`.

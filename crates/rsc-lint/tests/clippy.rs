@@ -10,7 +10,7 @@ use rsc_lint::{
 #[test]
 fn feature_affixes() {
     let rows = feature_names("no_é-support", Deny, Warn)
-        .map(|m| (m.rule, m.level, m.suggested, m.to_string()))
+        .map(|m| (m.rule, m.level, m.suggested, m.to_string(), m.help()))
         .collect::<Vec<_>>();
     assert_eq!(
         rows,
@@ -19,13 +19,15 @@ fn feature_affixes() {
                 "clippy::negative_feature_names",
                 Deny,
                 "é-support",
-                r#"the "no_" prefix in the feature name "no_é-support" is negative"#.into()
+                r#"the "no_" prefix in the feature name "no_é-support" is negative"#.into(),
+                r#"consider renaming the feature to "é-support", but make sure the feature adds functionality"#.into()
             ),
             (
                 "clippy::redundant_feature_names",
                 Warn,
                 "no_é",
-                r#"the "-support" suffix in the feature name "no_é-support" is redundant"#.into()
+                r#"the "-support" suffix in the feature name "no_é-support" is redundant"#.into(),
+                r#"consider renaming the feature to "no_é""#.into()
             ),
         ]
     );
@@ -775,4 +777,23 @@ fn pointer_address() {
     assert_eq!(manual_dangling_ptr(4, align, false), Some("dangling"));
     assert_eq!(manual_dangling_ptr(4, align, true), Some("dangling_mut"));
     assert_eq!(manual_dangling_ptr(4, None, true), None);
+}
+
+/// A build-free comparison cannot assume a crate condition or let the first item silence the whole crate.
+#[test]
+fn package_directives_without_build() {
+    use rsc_lint::clippy::{Decision, NEGATIVE_FEATURE_NAMES, RulePolicy};
+    use rsc_syntax::{Edition::E2024, parse};
+    let rule = RulePolicy::new(NEGATIVE_FEATURE_NAMES, &["clippy::cargo"], Allow, Deny);
+    let decide = |bytes: &[u8]| rule.unconditional_crate_level(&parse(bytes, E2024), 512).unwrap();
+    assert_eq!(
+        decide(b"#![warn(clippy::cargo)] #[cfg_attr(test, allow(clippy::cargo))] fn f() {}"),
+        Some(Decision::Level(Deny))
+    );
+    assert_eq!(decide(b"#![cfg_attr(test, warn(clippy::cargo))]"), None);
+    assert_eq!(decide(b"#![cfg(unix)] #![deny(clippy::cargo)]"), None);
+    assert_eq!(
+        decide(b"#![forbid(clippy::negative_feature_names)] #![allow(clippy::cargo)]"),
+        None
+    );
 }
