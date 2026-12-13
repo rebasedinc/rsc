@@ -4766,3 +4766,25 @@ fn record_patterns_count_toward_the_closure_width() {
 fn nested_calls_share_the_outer_argument_width() {
     check_default_styles!("chain-width/nested-call-heads");
 }
+
+/// A block comment stays against its parenthesis. A line comment moves both parentheses and keeps the inner block aligned.
+#[test]
+fn comments_inside_grouping_parentheses() {
+    let source = b"fn f(){let x=(/* value */ { #![allow(unused)] x } /* end */);let y=(/* value */ (a+b) // end
+);}";
+    let expected = b"fn f() {
+    let x = (/* value */{
+        #![allow(unused)]
+        x
+    }/* end */);
+    let y = (
+        /* value */
+        (a + b)
+        // end
+    );
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}

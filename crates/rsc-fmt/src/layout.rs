@@ -49,6 +49,7 @@ enum Body {
     Impl,
     SingleWhere(u8),
     TypeTuple,
+    Group(bool),
     Tuple,
     Array,
     PackedArray,
@@ -73,6 +74,8 @@ enum Role<'s> {
     Word,
     TupleIndex,
     Punct(u8),
+    GroupEdge,
+    GroupComment(bool),
     RootColon,
     TypeEquals {
         width: u8,
@@ -194,12 +197,16 @@ impl Part<'_> {
     }
 
     fn keeps_blank_before(&self, next: &Self, style: crate::StyleEdition) -> bool {
-        if matches!(next.role, Role::Brace(_)) && next.text == b"}" {
+        if matches!(next.role, Role::Brace(_)) && next.text == b"}" || matches!(next.role, Role::GroupEdge) {
             return false;
         }
         match self.role {
             Role::Brace(body) if self.text == b"{" => body == Body::Module || matches!(next.role, Role::Comment(_)),
-            Role::ListOpen(ListKind::Record, _) | Role::WhereStart(_) | Role::WhereEnd => false,
+            Role::GroupEdge
+            | Role::GroupComment(true)
+            | Role::ListOpen(ListKind::Record, _)
+            | Role::WhereStart(_)
+            | Role::WhereEnd => false,
             Role::Attribute { field: true, .. } | Role::ElementComma(_) if matches!(next.role, Role::Comment(_)) => {
                 false
             }
@@ -564,11 +571,7 @@ impl<'s> Parts<'s> {
         }
         // Prefixes and grouping parentheses cannot split from the operand. A tuple has its own comma.
         let mut wrapped = None;
-        while frame.node.kind() == NodeKind::Prefix
-            || frame.body == Body::Block
-                && frame.node.kind() == NodeKind::Aggregate
-                && frame.node.text().starts_with(b"(")
-        {
+        while frame.node.kind() == NodeKind::Prefix || frame.body == Body::Group(false) {
             wrapped = Some(frame.node);
             let Some(parent) = frames.next() else { return false };
             frame = parent;
@@ -1044,13 +1047,8 @@ impl<'s> Parts<'s> {
                             .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)))
                     {
                         body = Body::TypeTuple;
-                    } else if node.kind() == NodeKind::Aggregate
-                        && node.text().starts_with(b"(")
-                        && node
-                            .children()
-                            .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)))
-                    {
-                        body = Body::Tuple;
+                    } else if node.kind() == NodeKind::Aggregate && node.text().starts_with(b"(") {
+                        body = parentheses(node);
                     } else if node.kind() == NodeKind::Aggregate && node.text().starts_with(b"[") {
                         body = Body::Array;
                     } else if node.kind() == NodeKind::Aggregate
@@ -1101,9 +1099,13 @@ impl<'s> Parts<'s> {
                         && node.range().start == frame.node.range().start
                         && match node.kind() {
                             NodeKind::Literal => node.text().ends_with(b"."),
-                            NodeKind::Expression => node
-                                .children()
-                                .any(|c| matches!(c, Element::Token(Kind::Punct(b'|'), _))),
+                            // A try on the closure keeps its original precedence without a new pair.
+                            NodeKind::Expression => {
+                                !frame.node.text().ends_with(b"?")
+                                    && node
+                                        .children()
+                                        .any(|c| matches!(c, Element::Token(Kind::Punct(b'|'), _)))
+                            }
                             _ => false,
                         };
                     if let Some(op) = binary::operator(node)
@@ -1468,6 +1470,15 @@ impl<'s> Parts<'s> {
                                 || parent == NodeKind::Path =>
                         {
                             Role::ParametersClose
+                        }
+                        Kind::Punct(b'(' | b')') if frame.body == Body::Group(true) => Role::GroupEdge,
+                        Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None)
+                            if let Body::Group(split) = frame.body
+                                && (self.source[frame.node.range().start..range.start].trim_ascii_end() == b"("
+                                    || self.source[range.end..frame.node.range().end].trim_ascii_start() == b")")
+                                && !self.source[range.clone()].contains(&b'\n') =>
+                        {
+                            Role::GroupComment(split)
                         }
                         Kind::Punct(b'(') if frame.body == Body::Tuple => list_open(
                             ListKind::Tuple {
@@ -1870,6 +1881,22 @@ fn follows_attribute(parent: SyntaxNode<'_>, start: usize) -> bool {
                 Element::Token(k, _) => *k != Kind::Whitespace,
             })
             .is_some_and(|child| matches!(child, Element::Node(n) if n.range().start == start))
+}
+
+/// A line comment outside the expression needs both parentheses on separate lines.
+/// Comments between an attribute and its expression belong to the expression.
+fn parentheses(node: SyntaxNode<'_>) -> Body {
+    let mut attribute = false;
+    let mut split = false;
+    for child in node.children() {
+        match child {
+            Element::Token(Kind::Punct(b','), _) => return Body::Tuple,
+            Element::Node(n) => attribute = n.kind() == NodeKind::Attribute,
+            Element::Token(Kind::LineComment(Doc::None), _) if !attribute => split = true,
+            _ => {}
+        }
+    }
+    Body::Group(split)
 }
 
 /// Keep one pair around an expression. Tuples and comments have their own delimiters.
@@ -5967,6 +5994,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.line();
                 } else if !previous.as_ref().is_some_and(|p| {
                     matches!(p.text, b"(" | b"[")
+                        || matches!(p.role, Role::GroupComment(_))
                         || p.text == b"<" && matches!(p.role, Role::ListOpen(_, _) | Role::Generic)
                 }) {
                     lines.space();
@@ -6886,6 +6914,7 @@ fn next_is_item(current: &Part<'_>, next: Option<&Part<'_>>, headers: &Headers, 
             && !matches!(
                 p.role,
                 Role::Generic
+                    | Role::GroupComment(_)
                     | Role::Infix
                     | Role::Binary(_)
                     | Role::Postfix(_)
@@ -7147,6 +7176,25 @@ fn write_part(
             lines.write(part.text);
         }
         Role::Punct(b'{') | Role::Punct(b'}') => return Err(part.range.clone()),
+        Role::GroupEdge if part.text == b")" => {
+            lines.line();
+            lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
+            lines.write(b")");
+        }
+        Role::GroupEdge => {
+            if keyword_before_group(prior) {
+                lines.space();
+            }
+            lines.write(b"(");
+            lines.line();
+            lines.depth += 1;
+        }
+        Role::GroupComment(true) => {
+            lines.line();
+            lines.write(part.text.trim_ascii_end());
+            lines.line();
+        }
+        Role::GroupComment(false) => lines.write(part.text),
         Role::Punct(b'(') if keyword_before_group(prior) => {
             lines.space();
             lines.write(part.text);
