@@ -2507,12 +2507,23 @@ impl<'s> Lines<'s> {
         for row in rows {
             self.raw(b"\n");
             // Measure the block shift even for rows whose literal spelling prevents a change.
-            let width = row.indent.unwrap_or(0) + row.text.len();
-            fits &= self.depth * 4 + width.saturating_sub(common) <= 100 || !row.text.is_ascii();
+            let mut width = (row.indent.unwrap_or(0) + row.text.len()).saturating_sub(common);
             if let Some(indent) = row.indent {
                 self.bytes.spaces(self.depth * 4 + indent - common);
             }
             self.raw(row.text);
+            if !row.comment.is_empty() {
+                if row.text.is_empty() {
+                    self.bytes.spaces((self.depth + 1) * 4);
+                    width = 4;
+                } else {
+                    self.space();
+                    width += 1;
+                }
+                self.raw(row.comment);
+                width += row.comment.len();
+            }
+            fits &= self.depth * 4 + width <= 100 || !row.text.is_ascii() || !row.comment.is_ascii();
         }
         fits
     }

@@ -6,11 +6,39 @@ use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode};
 pub(super) struct Row<'s> {
     pub(super) indent: Option<usize>,
     pub(super) text: &'s [u8],
+    pub(super) comment: &'s [u8],
+}
+
+/// Only a single record argument owns the indentation of its field comments.
+fn record(node: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
+    if !node.text().starts_with(b"(") || !node.text().contains(&b'/') {
+        return None;
+    }
+    let mut parts = node
+        .children()
+        .skip(1)
+        .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
+    let Element::Token(Kind::Ident | Kind::RawIdent, _) = parts.next()? else {
+        return None;
+    };
+    let Element::Node(fields) = parts.next()? else {
+        return None;
+    };
+    (fields.text().starts_with(b"{") && matches!(parts.next(), Some(Element::Token(Kind::Punct(b')'), _))))
+        .then_some(fields)
 }
 
 /// Return each row of a macro group and its indentation. Lines inside a literal or doc comment keep their prefix.
 pub(super) fn rows(node: SyntaxNode<'_>) -> impl Iterator<Item = Row<'_>> {
     let mut start = node.range().start;
+    let mut comments = record(node)
+        .into_iter()
+        .flat_map(|fields| fields.children())
+        .filter_map(|e| match e {
+            Element::Token(Kind::LineComment(Doc::None), r) => Some(r.start),
+            _ => None,
+        })
+        .peekable();
     let mut protected = node
         .tokens()
         .filter(|(k, _)| {
@@ -30,16 +58,31 @@ pub(super) fn rows(node: SyntaxNode<'_>) -> impl Iterator<Item = Row<'_>> {
         while protected.next_if(|(_, r)| r.end <= start + trimmed.len()).is_some() {}
         let keep_end = protected.peek().is_some_and(|(_, r)| r.start < end);
         let row = if keep_end { row } else { trimmed };
+        let comment = comments
+            .next_if(|&at| at < end)
+            .filter(|_| !inside && start != node.range().start);
+        let (row, comment) = match comment {
+            Some(at) => (row[..at - start].trim_ascii_end(), &row[at - start..]),
+            None => (row, &[][..]),
+        };
         start = end + 1;
         if inside || row.is_empty() {
-            return Row { indent: None, text: row };
+            return Row {
+                indent: None,
+                text: row,
+                comment,
+            };
         }
         let body = row.trim_ascii_start();
         let indent = row[..row.len() - body.len()]
             .iter()
             .map(|&b| if b == b'\t' { 4 } else { 1 })
             .sum();
-        Row { indent: Some(indent), text: body }
+        Row {
+            indent: Some(indent),
+            text: body,
+            comment,
+        }
     })
 }
 

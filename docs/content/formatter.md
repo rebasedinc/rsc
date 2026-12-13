@@ -404,6 +404,13 @@ The examples cover these specific inputs. Each issue can contain other cases.
 The tokens `1 . 0` can also select a different macro arm from the literal `1.0`.
 The formatter closes gaps around named field and method dots. It keeps numeric tokens separate and preserves literal text.
 
+In [issue 2445](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-2445.rs), the third call starts with `Test{`.
+When the macro forwards the record to `stringify!`, the call returns `"Test{ field: i32, }"`.
+Both pinned styles insert a space before the brace.
+The result becomes `"Test { field: i32, }"`.
+The native formatter keeps the brace adjacent and aligns the field comments.
+The [corrected target](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2445.rs) differs from the pinned target by one byte.
+
 ## Other differences in comment handling
 
 Both default styles of `nightly-2026-12-05` can discard a comment between a module name and its opening brace.
