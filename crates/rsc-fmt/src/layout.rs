@@ -6959,10 +6959,6 @@ fn write_macro_group(
         }
         return Ok(true);
     };
-    let layout = match layout {
-        macro_args::Layout::Assertion => macro_args::Layout::Format(1),
-        other => other,
-    };
     let mut limit = usize::MAX;
     let mut provisional = false;
     for (closers, list) in lists.iter().rev().enumerate() {
@@ -7000,8 +6996,23 @@ fn write_macro_group(
         lines.write(text);
         return Ok(true);
     }
+    write_macro_arguments(lines, node, layout, shape, vertical)?;
+    Ok(false)
+}
+
+fn write_macro_arguments(
+    lines: &mut Lines<'_>,
+    node: SyntaxNode<'_>,
+    layout: macro_args::Layout,
+    shape: macro_args::Shape,
+    vertical: bool,
+) -> LayoutResult<()> {
     let layout = match layout {
-        macro_args::Layout::Array if vertical && shape.short_values && text[0] == b'[' => layout,
+        macro_args::Layout::Assertion => macro_args::Layout::Format(1),
+        other => other,
+    };
+    let layout = match layout {
+        macro_args::Layout::Array if vertical && shape.short_values && node.text()[0] == b'[' => layout,
         macro_args::Layout::Format(index)
             if vertical
                 && shape.count > usize::from(index)
@@ -7011,8 +7022,7 @@ fn write_macro_group(
         }
         _ => macro_args::Layout::Separate,
     };
-    write_arguments(lines, node, layout, vertical)?;
-    Ok(false)
+    write_arguments(lines, node, layout, vertical)
 }
 
 fn write_arguments(

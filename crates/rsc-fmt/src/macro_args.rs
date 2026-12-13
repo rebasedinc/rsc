@@ -173,6 +173,10 @@ impl Shape {
     }
 
     pub(super) fn measure(node: SyntaxNode<'_>) -> Option<Self> {
+        Self::with_prefix(node, 0)
+    }
+
+    fn with_prefix(node: SyntaxNode<'_>, prefix: usize) -> Option<Self> {
         let mut width = 2;
         let mut count = 0;
         let mut short_values = true;
@@ -192,7 +196,7 @@ impl Shape {
             count,
             short_values,
             multiline,
-            wraps_arguments: multiline || separated && width - 2 - usize::from(trailing_comma) > 60,
+            wraps_arguments: multiline || separated && prefix + width - 2 - usize::from(trailing_comma) > 60,
         })
     }
 }
@@ -365,7 +369,10 @@ pub(super) fn layout(owner: SyntaxNode<'_>, style: crate::StyleEdition) -> Layou
         Element::Node(n) if n.kind() == rsc_syntax::NodeKind::Path => Some(n.text()),
         _ => None,
     });
-    let path = path.unwrap_or_default();
+    path_layout(path.unwrap_or_default(), style)
+}
+
+fn path_layout(path: &[u8], style: crate::StyleEdition) -> Layout {
     if is_stringify(path) {
         return Layout::Verbatim;
     }
