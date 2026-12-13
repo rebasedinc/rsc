@@ -854,6 +854,6 @@
 2015	2024	source/view_types.rs	expected/view_types.rs
 2015	2021	source/visibility.rs	expected/visibility.rs
 2015	2024	source/visibility.rs	expected/visibility.rs
-2015	2024	source/where-clause/empty-where-ret-ty-style-edition-2024.rs	expected/where-clause/empty-where-ret-ty-style-edition-2024.rs
+2015	2024	source/where-clause/empty-where-ret-ty-style-edition-2024.rs	preserved/where-clause/empty-where-ret-ty-style-edition-2024.rs
 2015	2021	source/where-clause-rfc.rs	expected/where-clause-rfc.rs
 2015	2024	source/where-clause-rfc.rs	expected/where-clause-rfc.rs

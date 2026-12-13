@@ -91,15 +91,17 @@ const _: [(); 1] = [(); select!({
 })];
 const _: [(); 2] = [(); select!({ return (a, b, c,); })];
 
-// Each matcher rejects a change to the punctuation or the empty binder.
+// Each matcher requires the original punctuation and keywords.
 macro_rules! require {
     (for<> $name:ident) => {};
+    (fn $name:ident() where {}) => {};
     ($text:literal,) => {};
     ($item:item end) => {};
 }
 require!(struct Key; end);
 require!(enum Choice {} end);
 require!(for<> T);
+require!(fn run() where {});
 require!("value" /**/, /**/);
 
 macro_rules! tokens {

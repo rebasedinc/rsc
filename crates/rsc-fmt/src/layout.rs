@@ -7129,7 +7129,8 @@ fn write_macro_group(
     }
     let Some(shape) = shape else {
         if text.starts_with(b"(")
-            && text[..text.len() - 1].trim_ascii_end().ends_with(b";")
+            && (text[..text.len() - 1].trim_ascii_end().ends_with(b";")
+                || text[1..].trim_ascii_start().starts_with(b"fn "))
             && macro_args::items(node, |_| {}).is_some()
         {
             lines.write(b"(");

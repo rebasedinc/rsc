@@ -411,6 +411,13 @@ The result becomes `"Test { field: i32, }"`.
 The native formatter keeps the brace adjacent and aligns the field comments.
 The [corrected target](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2445.rs) differs from the pinned target by one byte.
 
+A macro can match the `where` keyword even when the clause has no predicates.
+In the [style 2024 example](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/where-clause/empty-where-ret-ty-style-edition-2024.rs), rustfmt removes the keyword from the first `i1!` call.
+The call can then select a different macro arm.
+Rustfmt also removes the keyword from a declaration inside `macro_rules! m1`.
+An attribute that inspects the definition counts seven `where` keywords instead of eight.
+The [corrected target](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/where-clause/empty-where-ret-ty-style-edition-2024.rs) restores only those two keywords.
+
 ## Other differences in comment handling
 
 Both default styles of `nightly-2026-12-05` can discard a comment between a module name and its opening brace.

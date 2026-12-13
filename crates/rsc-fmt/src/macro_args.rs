@@ -163,15 +163,18 @@ pub(super) fn call_group(owner: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     })
 }
 
-/// Split declarations at outer semicolons. A macro can observe spacing inside each item.
+/// Split declarations at outer semicolons and empty function bodies. A macro can observe each token inside an item.
 pub(super) fn items<'s>(node: SyntaxNode<'s>, mut emit: impl FnMut(&'s [u8])) -> Option<()> {
     let text = node.text();
     let offset = node.range().start;
+    let is_function = |start: usize| text[start..].trim_ascii_start().starts_with(b"fn ");
     let mut start = 1;
+    let mut function = is_function(start);
     for child in node.children() {
         let range = match child {
             Element::Token(Kind::Punct(b'#' | b'$'), _) => return None,
             Element::Token(Kind::Punct(b';'), r) => r,
+            Element::Node(body) if function && body.text() == b"{}" => body.range(),
             _ => continue,
         };
         let end = range.end - offset;
@@ -180,7 +183,7 @@ pub(super) fn items<'s>(node: SyntaxNode<'s>, mut emit: impl FnMut(&'s [u8])) ->
         if start > 1 && item.len() == part.len()
             || !matches!(
                 item.split(u8::is_ascii_whitespace).next()?,
-                b"const" | b"static" | b"type"
+                b"const" | b"static" | b"type" | b"fn"
             )
             || item.contains(&b'\n')
         {
@@ -188,6 +191,7 @@ pub(super) fn items<'s>(node: SyntaxNode<'s>, mut emit: impl FnMut(&'s [u8])) ->
         }
         emit(item);
         start = end;
+        function = is_function(start);
     }
     (start > 1 && matches!(text[start..].trim_ascii(), b")" | b"}")).then_some(())
 }
