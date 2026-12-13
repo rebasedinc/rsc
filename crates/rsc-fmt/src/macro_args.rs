@@ -1,5 +1,6 @@
 //! Read comma-separated macro arguments whose boundary whitespace can change without affecting their tokens.
 
+use alloc::vec::Vec;
 use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode};
 
 /// Return each row of a macro group and its indentation. Lines inside a literal or doc comment keep their prefix.
@@ -211,7 +212,7 @@ pub(super) struct Argument<'s> {
     multiline: bool,
 }
 
-/// Visit the original spelling of each value. A comma belongs to the value before it.
+/// Visit each value with its original comma. Only named field and method dots can lose surrounding spaces.
 pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)) -> Option<()> {
     let text = node.text();
     let start = node.range().start;
@@ -230,6 +231,8 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
     let mut need_operand = true;
     let mut simple = true;
     let mut literal = None;
+    let mut compact = Vec::new();
+    let mut copied = 0;
     while let Some(child) = children.next() {
         match child {
             Element::Token(Kind::LineComment(Doc::None), r)
@@ -253,12 +256,17 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                     if need_operand {
                         return None;
                     }
-                    let value = &text[begin - start..end - start];
                     // The literal owns its internal newlines. Move only its delimiters and separators.
-                    let multiline = value.contains(&b'\n');
+                    let multiline = text[begin - start..end - start].contains(&b'\n');
                     if multiline && literal != Some((begin, end)) {
                         return None;
                     }
+                    let value = if compact.is_empty() {
+                        &text[begin - start..end - start]
+                    } else {
+                        compact.extend_from_slice(&text[copied - start..end - start]);
+                        compact.as_slice()
+                    };
                     emit(Argument {
                         text: value,
                         leading: leading.take(),
@@ -268,6 +276,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                         simple,
                         multiline,
                     });
+                    compact.clear();
                 } else if p == b',' || leading.is_some() {
                     return None;
                 }
@@ -288,7 +297,23 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                 end = r.end;
                 need_operand = false;
             }
-            Element::Token(Kind::Punct(b'.'), _) if !need_operand => need_operand = true,
+            Element::Token(Kind::Punct(b'.'), dot) if !need_operand => {
+                // Joining a literal to a dot can turn three tokens into a floating-point literal.
+                need_operand = true;
+                if literal.is_none_or(|(_, stop)| stop != end)
+                    && (dot.start != end || text.get(dot.end - start).is_some_and(u8::is_ascii_whitespace))
+                    && let Some(Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, name)) =
+                        children.clone().next()
+                {
+                    if text[end - start..name.start - start].contains(&b'\n') {
+                        return None;
+                    }
+                    let from = if compact.is_empty() { first? } else { copied };
+                    compact.extend_from_slice(&text[from - start..end - start]);
+                    compact.push(b'.');
+                    copied = name.start;
+                }
+            }
             Element::Token(Kind::Punct(b'-' | b'!' | b'&' | b'*'), r) if need_operand => {
                 first.get_or_insert(r.start);
             }

@@ -340,10 +340,69 @@ In upstream issue 2973, pinned rustfmt changes the indentation inside a multilin
 Under both styles, `stringify!` returns 30 bytes for the source and 37 bytes for the pinned output.
 Both styles use the target that preserves the original literal. Every other output byte matches the pinned fixture. [Upstream fixture](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-2973.rs) · [Accepted target](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2973.rs)
 
-Two more pinned fixtures show why token preservation matters.
-In [issue 1468](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-1468.rs), rustfmt adds commas to tuples inside a macro.
-In [Markdown comments](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/markdown-comment.rs), it removes spaces from documentation tokens.
-The native formatter keeps the original tokens. Both fixtures still count as byte differences.
+## When rustfmt changes program behavior
+
+Correctness takes precedence when the same compiler gives different results after formatting.
+Require a reproducer, the pinned reference bytes and an independent expected output for each correction.
+A difference in line breaks alone still fails the comparison.
+The [fixture record](../../crates/rsc-fmt/tests/fixtures/rustfmt/README.md#compiler-evidence-for-preserved-targets) identifies each corrected target.
+The examples below use `nightly-2026-12-05` with the default 2021 and 2024 styles.
+
+### A comma selects a different macro arm
+
+```rust
+macro_rules! select {
+    ({ return ($a:expr, $b:expr, $c:expr); }) => { 1 };
+    ({ return ($a:expr, $b:expr, $c:expr,); }) => { 2 };
+}
+pub fn branch() -> u8 {
+    select!({
+        return (DecoderResult::Malformed(1, 0), unread_handle_trail.unread(), handle.written());
+    })
+}
+```
+
+The local macro matches the tuple from [fixture 1468](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-1468.rs).
+It discards the expressions, so the example needs no decoder library.
+The source returns `1`. Rustfmt wraps the tuple and adds a comma after `handle.written()`.
+The compiler then selects the second arm and returns `2`. A second pass leaves that change in place.
+The native formatter preserves `1`. The original decoder can use a different matcher.
+
+### An import changes which function runs
+
+```rust
+mod parser {
+    pub mod token {}
+    pub fn token() -> u8 { 2 }
+}
+mod fallback {
+    pub fn token() -> u8 { 1 }
+}
+use parser::token::self;
+use fallback::*;
+pub fn result() -> u8 { token() }
+```
+
+The `::self` import brings the module into scope. The function comes from `fallback::*`.
+Removing `::self` also imports the function from `parser`. That explicit import takes precedence over the glob import.
+The source and native output return `1`. The rustfmt output returns `2`.
+A local function with the same name can also cause a duplicate definition error. [rustfmt #7138](https://github.com/rust-lang/rustfmt/issues/7138)
+
+### Other compiler examples
+
+The compiler test checks the selected arm, the imported function and the byte length of a raw string.
+Run `cargo xtask test -p rsc-fmt --test attribute_macros`.
+The examples cover these specific inputs. Each issue can contain other cases.
+
+| Input | What the native formatter preserves | Report |
+| --- | --- | --- |
+| An item followed by another macro token | The boundary after the item has no extra comma. | [#4375](https://github.com/rust-lang/rustfmt/issues/4375), [#6496](https://github.com/rust-lang/rustfmt/issues/6496) |
+| A comma between comments in a macro | The macro receives exactly one comma. | [#6797](https://github.com/rust-lang/rustfmt/issues/6797) |
+| `for<> T` in a macro | The matcher still sees `for<>`. | [#5316](https://github.com/rust-lang/rustfmt/issues/5316) |
+| A raw string with a backslash before a newline | The string retains its spaces. | [#7302](https://github.com/rust-lang/rustfmt/issues/7302) |
+
+The tokens `1 . 0` can also select a different macro arm from the literal `1.0`.
+The formatter closes gaps around named field and method dots. It keeps numeric tokens separate and preserves literal text.
 
 ## Other differences in comment handling
 

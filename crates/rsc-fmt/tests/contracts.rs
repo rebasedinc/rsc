@@ -77,6 +77,23 @@ fn preserve_macro_input_and_format_its_caller() {
     }
 }
 
+/// A field dot can lose spaces. Joining numeric tokens or changing a literal can change the macro input.
+#[test]
+fn macro_chains_keep_their_tokens() {
+    for style in STYLES {
+        check(
+            br#"fn f(){call!(first, x() . read("a . b") . field);call!(1 . 0);}"#,
+            br#"fn f() {
+    call!(first, x().read("a . b").field);
+    call!(1 . 0);
+}
+"#,
+            Edition::E2021,
+            style,
+        );
+    }
+}
+
 /// The selected style orders numbered imports independently of the language edition.
 #[test]
 fn import_order_uses_style_edition() {
@@ -3236,6 +3253,17 @@ struct Named {
     #[cfg(unix)] /* first */ pub first: usize,
 }
 "##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// Comments on both sides of a field comma must keep one separator. A variant keeps its discriminant comment.
+#[test]
+fn comments_keep_their_field_and_variant() {
+    let source = b"struct Data {field:String /* type */ , /* end */\n}\nenum Color {Green /* grass */ = 1,}";
+    let expected =
+        b"struct Data {\n    field: String /* type */, /* end */\n}\nenum Color {\n    Green /* grass */ = 1,\n}\n";
     for style in STYLES {
         check(source, expected, Edition::E2021, style);
     }

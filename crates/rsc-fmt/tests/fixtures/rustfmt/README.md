@@ -18,3 +18,18 @@ The target restores that literal and keeps every other reference byte. [Pinned t
 
 Both profiles of the block array example use the source as the expected output.
 The pinned formatter adds a trailing comma. A caller-defined `vec!` macro can select a different rule when it sees that comma. [Source](source/configs/indent_style/block_array.rs) · [Pinned target](expected/configs/indent_style/block_array.rs)
+
+## Compiler evidence for preserved targets
+
+Compare all 859 profiles byte for byte. The pinned targets stay in `expected`.
+A corrected target changes only the construct for which a compiler example demonstrates a different result.
+The [compiler test](../../attribute_macros.rs) formats [these inputs](../attribute-input/source.rs) in both styles.
+The [formatter guide](../../../../../docs/content/formatter.md#when-rustfmt-changes-program-behavior) describes the reproductions.
+
+| Input | Observable difference | Exact target |
+| --- | --- | --- |
+| [Issue 1468](source/issue-1468.rs) | A comma inside a tuple selects another macro arm. | [Indent the opaque invocation one level inside its function. Keep the relative positions of its rows.](preserved/issue-1468.rs) |
+| [Duplicate imports](source/imports/imports_granularity_default-with-dups.rs) | Removing `::self` imports a function that can shadow another function. | [Keep the suffix on the second import.](preserved/imports_granularity_default-with-dups.rs) |
+| [Issue 5270](source/issue-5270/merge_derives_true.rs) | A custom derive can inspect a later `#[derive(Clone)]`. Merging them hides that attribute. | Use the source. Only the two merges differ. |
+| [Block documentation](source/6639-non-idempotent-block-doc-comments) | A macro receives the spaces before `*/` as part of the documentation string. | Use the source for `inner-block-doc-comment`, `naive-outer-block-comment`, `outer-block-doc-comment` and `rustc-sample-2`. |
+| [Markdown](source/markdown-comment.rs) | Trimming a single space changes the text of two documentation attributes. | [Trim ordinary comments only.](preserved/markdown-comment.rs) |

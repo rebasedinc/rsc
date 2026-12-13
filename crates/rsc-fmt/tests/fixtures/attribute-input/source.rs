@@ -69,3 +69,52 @@ const _: [(); 88] = [(); assert!(
         .get_sorted_records_by_group(group_with_a_very_long_name)
         .next()?.is_complete
 ).len()];
+
+// A comma after the last tuple element selects the second arm.
+macro_rules! select {
+    ({ return ($a:expr, $b:expr, $c:expr); }) => { 1 };
+    ({ return ($a:expr, $b:expr, $c:expr,); }) => { 2 };
+}
+const _: [(); 1] = [(); select!({
+    return (DecoderResult::Malformed(1, 0), unread_handle_trail.unread(), handle.written());
+})];
+const _: [(); 2] = [(); select!({ return (a, b, c,); })];
+
+// Each matcher rejects a change to the punctuation or the empty binder.
+macro_rules! require {
+    (for<> $name:ident) => {};
+    ($text:literal,) => {};
+    ($item:item end) => {};
+}
+require!(struct Key; end);
+require!(enum Choice {} end);
+require!(for<> T);
+require!("value" /**/, /**/);
+
+macro_rules! tokens {
+    (1 . 0) => { 1 };
+    (1.0) => { 2 };
+}
+const _: [(); 1] = [(); tokens!(1 . 0)];
+
+// Only the glob imports the function. Dropping ::self would import a second function and shadow the first.
+mod names {
+    mod parser {
+        pub mod token {}
+        pub const fn token() -> usize { 2 }
+    }
+    mod fallback {
+        pub const fn token() -> usize { 1 }
+    }
+    use parser::token::self;
+    use fallback::*;
+    const _: [(); 1] = [(); token()];
+}
+
+// A backslash in a raw string never escapes the next line.
+macro_rules! text {
+    ($s:literal) => { $s };
+}
+const _: [(); 25] = [(); text! {r#"
+        x \
+           y"#}.len()];
