@@ -71,7 +71,7 @@ enum InsertedBlock {
 
 enum Role<'s> {
     Word,
-    TupleIndex(crate::StyleEdition),
+    TupleIndex,
     Punct(u8),
     RootColon,
     TypeEquals {
@@ -416,6 +416,7 @@ struct Parts<'s> {
     impl_type: Option<u8>,
     next_hash: usize,
     chain: Option<SyntaxNode<'s>>,
+    chain_comments: Range<usize>,
     // The list and the renderer inspect the first argument in succession.
     first_argument: Option<chains::Shape<'s>>,
     binary_groups: Stack<SyntaxNode<'s>, 2>,
@@ -453,6 +454,44 @@ impl<'s> Parts<'s> {
                 _ => return None,
             }
         }
+    }
+
+    /// A dot keeps the preceding question marks on the receiver. Only operators outside comments count.
+    fn chain_tries(&mut self, start: usize) -> usize {
+        if start < self.chain_comments.end {
+            return 0;
+        }
+        let mut tries = 0;
+        for frame in self
+            .stack
+            .iter()
+            .rev()
+            .take_while(|f| f.node.kind() == NodeKind::Postfix)
+        {
+            for child in frame.children.clone() {
+                match child {
+                    Element::Token(
+                        Kind::Whitespace | Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None),
+                        r,
+                    ) => {
+                        // Remember rejected runs too. Each comment needs only one lookahead.
+                        self.chain_comments = r.end..r.end;
+                    }
+                    // An attribute can observe punctuation spacing. Leave its question marks in place.
+                    Element::Node(op)
+                        if self.observed.is_none() && op.kind() == NodeKind::Operator && op.text() == b"?" =>
+                    {
+                        tries += 1
+                    }
+                    Element::Node(op) if op.kind() == NodeKind::Operator && op.text() == b"." => {
+                        self.chain_comments = start..op.range().start;
+                        return tries;
+                    }
+                    _ => return 0,
+                }
+            }
+        }
+        0
     }
 
     fn group_comments(
@@ -935,6 +974,7 @@ impl<'s> Parts<'s> {
                         NodeKind::Operator if parent == NodeKind::Binary && node.text() == b"as" => {
                             Some(Role::Binary(frame.node))
                         }
+                        NodeKind::Operator if self.chain_comments.contains(&range.start) => continue,
                         NodeKind::Operator => Some(match parent {
                             NodeKind::Prefix => Role::Prefix,
                             NodeKind::Range if binary::operator(frame.node).is_some() => Role::Binary(frame.node),
@@ -1097,7 +1137,7 @@ impl<'s> Parts<'s> {
                     }
                 }
                 Some(Element::Token(Kind::Whitespace, _)) => continue,
-                Some(Element::Token(kind, range)) => {
+                Some(Element::Token(kind, mut range)) => {
                     let named = frame.after_path;
                     if !matches!(kind, Kind::LineComment(_) | Kind::BlockComment(_)) {
                         frame.after_path = false;
@@ -1195,7 +1235,22 @@ impl<'s> Parts<'s> {
                                     .map(|width| Role::TraitColon { width, end })
                             })
                             .unwrap_or(Role::Punct(b':')),
-                        Kind::Literal(_) if parent == NodeKind::Postfix => Role::TupleIndex(self.style),
+                        Kind::Literal(_) if parent == NodeKind::Postfix => {
+                            // The lexer can put two tuple indices in one literal. Let each dot start a chain link.
+                            let dot = self.source[range.clone()].iter().position(|&b| b == b'.');
+                            if let Some(offset) = dot {
+                                let end = range.start + offset.max(1);
+                                if end < range.end {
+                                    self.next_child = Some(Element::Token(kind, end..range.end));
+                                }
+                                range.end = end;
+                            }
+                            if dot == Some(0) {
+                                Role::Postfix(frame.node.range().start)
+                            } else {
+                                Role::TupleIndex
+                            }
+                        }
                         Kind::Punct(b'@') if parent == NodeKind::Pattern => Role::Infix,
                         Kind::Keyword if parent == NodeKind::Statement && &self.source[range.clone()] == b"else" => {
                             Role::LetElse
@@ -2065,6 +2120,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
         impl_type: None,
         next_hash,
         chain: None,
+        chain_comments: 0..0,
         first_argument: None,
         binary_groups: Stack::new(),
         directives: Directives::default(),
@@ -3347,7 +3403,9 @@ fn list_open<'s>(
                     .children()
                     .any(|c| matches!(c, Element::Node(n) if chains::multiline_block(n, style).is_some()));
             }
-            if operand.kind() == NodeKind::Postfix && (operand.text().len() > 30 || operand.text().contains(&b'\n')) {
+            if operand.kind() == NodeKind::Postfix
+                && (operand.text().len() > 30 || operand.text().contains(&b'\n') || operand.text().contains(&b'/'))
+            {
                 let value = operand;
                 if arguments == 1
                     && kind.call()
@@ -4136,6 +4194,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         lines.script_header(source, header);
     }
     let mut current = parts.read()?;
+    let mut after_index = false;
     let mut kept_macro = false;
     while let Some(mut part) = current {
         // Calls and chains must see a new match arm's semicolon on the first pass.
@@ -4235,6 +4294,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             } else {
                 (0, false)
             };
+        let tries = if matches!(
+            part.role,
+            Role::Comment(Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None))
+        ) {
+            parts.chain_tries(part.range.start)
+        } else {
+            0
+        };
         let mut next = parts.read()?;
         let mut split_empty = false;
         let mut control_open = false;
@@ -4594,7 +4661,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         })
                         || lists.is_empty()
                             && body.kind() == NodeKind::Postfix
-                            && body.range().len() > 20
+                            && (body.range().len() > 20 || body.text().contains(&b'/'))
                             && chains::Shape::read(body).is_some_and(|s| s.wraps(0))
                         || lists.is_empty()
                             && chains::binary_tail_width(body).is_some_and(|width| {
@@ -6001,6 +6068,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
             }
             Role::Comment(_) => {
+                for _ in 0..tries {
+                    lines.write(b"?");
+                }
                 let block = previous.as_ref().is_some_and(Part::closes_arm);
                 let body = bodies.last().copied();
                 parts.group_comments(
@@ -6025,18 +6095,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.line();
                 }
                 // Set the continuation before the comment. An inline comment can also have more lines.
-                if let Some(Part {
-                    role: Role::Postfix(receiver),
-                    text: b".",
-                    range,
-                    ..
-                }) = next.as_ref()
-                    && let Some(chain) = chains
-                        .last_mut()
-                        .filter(|c| c.span.start == *receiver && c.first_dot <= range.start)
+                let dot = parts.chain_comments.end;
+                if parts.chain_comments.contains(&part.range.start)
+                    && let Some(chain) = chains.last_mut().filter(|c| c.first_dot <= dot)
+                    && parts
+                        .stack
+                        .last()
+                        .is_some_and(|f| f.node.range().start == chain.span.start)
                     && matches!(chain.indent, ChainIndent::KeepFirst | ChainIndent::Pending)
                 {
-                    if chain.first_dot == range.start
+                    if chain.first_dot == dot
                         && chain.root_line.take().is_some_and(|start| {
                             // A closing brace can end the line before a separate comment.
                             start != lines.start
@@ -6175,6 +6243,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                 lines.depth += 1;
                                 chain.indent = ChainIndent::Continuation;
                             }
+                        }
+                    }
+                    // Style 2021 keeps a space between numeric fields even across comments and line breaks.
+                    if after_index
+                        && options.style_edition == crate::StyleEdition::E2021
+                        && next.as_ref().is_some_and(|p| matches!(p.role, Role::TupleIndex))
+                    {
+                        if lines.at_start() {
+                            lines.bytes.spaces(lines.depth * 4 + 1);
+                        } else {
+                            lines.space();
                         }
                     }
                 }
@@ -6381,6 +6460,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         if lines.start != line_start {
             last_line_break = part.range.start;
         }
+        if !matches!(part.role, Role::Comment(_)) {
+            after_index = matches!(part.role, Role::TupleIndex);
+        }
         previous = Some(part);
         current = next;
     }
@@ -6532,6 +6614,13 @@ fn write_comment(
         if let Some(indent) = comment_indent {
             lines.bytes.spaces(indent);
         }
+    } else if parts.chain_comments.contains(&part.range.start)
+        && let Some(prev) = previous.filter(|p| matches!(p.role, Role::Comment(Kind::BlockComment(Doc::None))))
+    {
+        // Only the question marks moved. Keep the whitespace between adjacent comments.
+        for gap in source[prev.range.end..part.range.start].split(|&b| b == b'?') {
+            lines.raw(gap);
+        }
     } else if previous.is_some_and(|p| !matches!(p.text, b"(" | b"[") && !(generic && p.text == b"<"))
         && !(matches!(part.role, Role::Comment(Kind::BlockComment(_)))
             && next.is_some_and(|p| matches!(p.role, Role::Punct(b')'))))
@@ -6636,6 +6725,7 @@ fn write_comment(
         && part.text.contains(&b'\n')
         && let Ok(text) = core::str::from_utf8(part.text)
     {
+        let inline = inline && !parts.chain_comments.contains(&part.range.start);
         let indent = if inline && (parameters || parts.style == crate::StyleEdition::E2021) {
             column
         } else {
@@ -6896,29 +6986,15 @@ fn write_part(
             lines.write(b">");
             lines.space();
         }
-        Role::TupleIndex(style) => {
-            if style == crate::StyleEdition::E2021
-                && let Some(dot) = part.text.iter().position(|&b| b == b'.')
-                && (dot + 1 < part.text.len() || next.is_some_and(|p| matches!(p.role, Role::TupleIndex(_))))
-            {
-                lines.write(&part.text[..dot]);
-                lines.space();
-                lines.write(&part.text[dot..]);
-            } else {
-                lines.write(part.text);
-            }
-        }
+        Role::TupleIndex => lines.write(part.text),
         Role::Generic | Role::Postfix(_) => {
             if part.text == b"."
-                && let Some(Role::TupleIndex(style)) = next.map(|p| &p.role)
-                && previous.is_some_and(|p| match p.role {
-                    Role::TupleIndex(_) => *style == crate::StyleEdition::E2021,
-                    Role::Word => {
-                        p.range.end < part.range.start
-                            && p.text.first().is_some_and(u8::is_ascii_digit)
-                            && p.text.last().is_some_and(u8::is_ascii_digit)
-                    }
-                    _ => false,
+                && next.is_some_and(|p| matches!(p.role, Role::TupleIndex))
+                && previous.is_some_and(|p| {
+                    matches!(p.role, Role::Word)
+                        && p.range.end < part.range.start
+                        && p.text.first().is_some_and(u8::is_ascii_digit)
+                        && p.text.last().is_some_and(u8::is_ascii_digit)
                 })
             {
                 lines.space();
@@ -7025,7 +7101,7 @@ fn write_part(
             }
             if previous.is_some_and(|p| {
                 matches!(p.role, Role::Word)
-                    || matches!(p.role, Role::TupleIndex(_)) && !p.text.ends_with(b".")
+                    || matches!(p.role, Role::TupleIndex)
                     || matches!(p.text, b")" | b"]" | b"}" | b">")
             }) {
                 lines.space();

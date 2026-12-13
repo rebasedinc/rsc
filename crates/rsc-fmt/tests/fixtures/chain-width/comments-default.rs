@@ -23,4 +23,15 @@ fn check() {
     let c = if cond { one } else { two }
         // first method
         .run();
+    outer(
+        x? /* ? */
+            .go(),
+    );
+}
+#[test]
+fn setup() {
+    let config = builder()
+        // configure
+        .name(name)
+        .id();
 }

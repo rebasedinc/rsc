@@ -435,6 +435,7 @@ impl<'s> Shape<'s> {
         let mut generic_break = None;
         let mut empty_call = false;
         let mut commented = false;
+        let mut before_dot = false;
         while head.kind() == NodeKind::Postfix {
             let mut children = head.children();
             let Some(Element::Node(receiver)) = children.next() else {
@@ -450,13 +451,17 @@ impl<'s> Shape<'s> {
                 _ => true,
             });
             match suffix {
-                Some(Element::Node(op))
-                    if first_dot.is_none() && op.kind() == NodeKind::Operator && op.text() == b"?" =>
-                {
-                    tries += 1;
+                Some(Element::Node(op)) if op.kind() == NodeKind::Operator && op.text() == b"?" => {
+                    if first_dot.is_none() {
+                        tries += 1;
+                    } else if before_dot {
+                        // The receiver takes the question mark before the comment.
+                        commented |= comment;
+                    }
                 }
                 Some(Element::Node(op)) if op.kind() == NodeKind::Operator && op.text() == b"." => {
                     let at = op.range().start;
+                    before_dot = true;
                     commented |= comment;
                     root = receiver;
                     first_dot = Some(at);
@@ -488,7 +493,7 @@ impl<'s> Shape<'s> {
                     }
                 }
                 Some(Element::Token(Kind::Punct(b'['), _)) => break,
-                _ => {}
+                _ => before_dot = false,
             }
             head = receiver;
         }

@@ -144,6 +144,7 @@ fn comma_belongs_to_its_list() {
 }
 
 /// Nested tuple fields follow the selected style. An integer receiver keeps the space that separates its field.
+/// A comment breaks the chain. Treating two indices as one token delayed the second break until the next pass.
 #[test]
 fn tuple_fields_keep_their_indices() {
     let source = b"fn f(t:((u8,),),name1:(u8,))->u8{t.0.0+t.0 .0+name1 .0}";
@@ -156,6 +157,19 @@ fn tuple_fields_keep_their_indices() {
     check(
         source,
         b"fn f(t: ((u8,),), name1: (u8,)) -> u8 {\n    t.0.0 + t.0.0 + name1.0\n}\n",
+        Edition::E2021,
+        StyleEdition::E2024,
+    );
+    let chain = b"fn f(){parent /* note */.0.1.2;}";
+    check(
+        chain,
+        b"fn f() {\n    parent /* note */\n        .0\n         .1\n         .2;\n}\n",
+        Edition::E2021,
+        StyleEdition::E2021,
+    );
+    check(
+        chain,
+        b"fn f() {\n    parent /* note */\n        .0\n        .1\n        .2;\n}\n",
         Edition::E2021,
         StyleEdition::E2024,
     );
