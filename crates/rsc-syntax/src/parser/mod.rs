@@ -17,12 +17,17 @@ const FLATTEN_DEPTH: usize = 24;
 const DEPTH_LIMIT: usize = 64;
 const GROUP_LIMIT: usize = 4096;
 
-pub(crate) fn file<'s>(source: &'s [u8], edition: Edition, points: Option<&mut Vec<edit::Point>>) -> SyntaxTree<'s> {
+pub(crate) enum Input<'a> {
+    Items,
+    Editable(&'a mut Vec<edit::Point>),
+}
+
+pub(crate) fn file<'s>(source: &'s [u8], edition: Edition, input: Input<'_>) -> SyntaxTree<'s> {
     if source.len() >= u32::MAX as usize {
         return oversized(source, edition);
     }
     let mut p = Parser::new(source, edition);
-    if points.is_some() {
+    if matches!(input, Input::Editable(_)) {
         p.points = Some(Vec::new());
     }
     let mut lexer = lex(source, edition);
@@ -52,7 +57,7 @@ pub(crate) fn file<'s>(source: &'s [u8], edition: Edition, points: Option<&mut V
         p.tree.errors.sort_by_key(|d| d.range.start);
     }
     p.tree.errors.shrink_to_fit();
-    if let Some(points) = points {
+    if let Input::Editable(points) = input {
         *points = p.points.expect("an editable parse records grammar entries");
     }
     p.tree
