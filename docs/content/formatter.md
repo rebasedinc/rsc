@@ -431,6 +431,25 @@ Both rustfmt styles add a comma after `TOGGLE`.
 The [native output](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2479.rs) keeps the original ending.
 These observations depend on the imported derives.
 
+### Removing an empty statement can break a build
+
+The [original macro](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue_5730.rs) expands to one empty statement.
+Both rustfmt styles [remove the semicolon](../../crates/rsc-fmt/tests/fixtures/rustfmt/expected/issue_5730.rs).
+The caller below expects the compiler to detect that statement.
+The source and the native output compile. Rust rejects the rustfmt output because the lint expectation no longer holds.
+
+```rust
+#![deny(unfulfilled_lint_expectations)]
+macro_rules! statement {
+    () => {;};
+}
+
+#[expect(redundant_semicolons, reason = "the rule emits an empty statement")]
+fn main() {
+    statement!();
+}
+```
+
 ## Other differences in comment handling
 
 Both default styles of `nightly-2026-12-05` can discard a comment between a module name and its opening brace.
