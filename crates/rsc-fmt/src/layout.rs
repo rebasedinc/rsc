@@ -5776,8 +5776,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             }
             Role::CallClose | Role::TupleClose | Role::RecordClose | Role::ParametersClose | Role::ArrayClose => {
                 let mut list = lists.pop().ok_or_else(|| part.range.clone())?;
-                if scope.is_some() && matches!(list.kind, ListKind::Types(_)) {
-                    // Preserve the last separator in a type list visible to a macro.
+                if scope.is_some() && bodies.last() == Some(&Body::Fields) && matches!(list.kind, ListKind::Types(_)) {
+                    // A derive can see the last separator in a field type.
                     list.omit_comma = !previous.as_ref().is_some_and(|p| p.text == b",");
                 }
                 let split_return = list.split_return && next.as_ref().is_some_and(|p| p.text == b"-");
@@ -6016,7 +6016,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         lines.bytes.push(b' ');
                         lines.bytes.extend_from_slice(comment);
                     }
-                    if trailing && i + 1 == count {
+                    let empty_statement =
+                        external && comment.is_none() && next.as_ref().is_some_and(|p| p.text == b";");
+                    if (trailing || empty_statement) && i + 1 == count {
                         if let Some(at) = lines.bytes[lines.start..].iter().rposition(|&b| b == b'\n') {
                             lines.start += at + 1;
                         }
