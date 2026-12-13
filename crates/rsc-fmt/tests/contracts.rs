@@ -4511,6 +4511,26 @@ fn nested_record_chain_moves_the_enclosing_method() {
     check_default_styles!("chain-width/forced");
 }
 
+/// A comment beside `&&` protects the whole let chain. Splitting the last operand moved it away from the comment.
+#[test]
+fn operator_comments_keep_let_chains_together() {
+    let source = b"fn f(){if let Some(a) = x
+        // Check both values.
+        && let Some(b) = y && b != a { call(); }}";
+    let expected = b"fn f() {
+    if let Some(a) = x
+        // Check both values.
+        && let Some(b) = y && b != a
+    {
+        call();
+    }
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+}
+
 /// A negated name can precede a let pattern on the same line. A field access still requires a break.
 #[test]
 fn let_chains_distinguish_negated_names_from_fields() {

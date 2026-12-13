@@ -67,7 +67,7 @@ pub(super) fn commented_operator(mut node: SyntaxNode<'_>) -> bool {
         {
             return true;
         }
-        if left.kind() != NodeKind::Binary || operator(left) != Some(op.text()) {
+        if !matches!(left.kind(), NodeKind::Binary | NodeKind::LetChain) || operator(left) != Some(op.text()) {
             break;
         }
         node = left;

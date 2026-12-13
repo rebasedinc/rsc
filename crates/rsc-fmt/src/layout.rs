@@ -958,8 +958,10 @@ impl<'s> Parts<'s> {
                                 macro_args::layout(frame.node, self.style)
                             },
                         )),
-                        NodeKind::Binary if (parent != NodeKind::Binary || binary::operator(frame.node) != binary::operator(node))
-                            && binary::commented_operator(node) => Some(Role::OriginalExpression),
+                        NodeKind::Binary | NodeKind::LetChain
+                            if (!matches!(parent, NodeKind::Binary | NodeKind::LetChain)
+                                || binary::operator(frame.node) != binary::operator(node))
+                                && binary::commented_operator(node) => Some(Role::OriginalExpression),
                         NodeKind::Operator if parent == NodeKind::Binary && binary::assignment(node.text()) => {
                             Some(frame.following_node(&mut self.next_child).map_or(Role::Infix, |value| {
                                 Role::ValueAfter(
