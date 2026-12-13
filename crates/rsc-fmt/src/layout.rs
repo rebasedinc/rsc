@@ -102,7 +102,10 @@ enum Role<'s> {
     CallClose,
     TupleClose,
     RecordValue(SyntaxNode<'s>),
-    FieldType(SyntaxNode<'s>),
+    DeclaredType {
+        ty: SyntaxNode<'s>,
+        item: bool,
+    },
     RecordComma,
     RecordClose,
     RecordRest,
@@ -1129,10 +1132,17 @@ impl<'s> Parts<'s> {
                             .following_node(&mut self.next_child)
                             .filter(|n| matches!(n.kind(), NodeKind::Path | NodeKind::Literal))
                             .map_or(Role::Punct(b':'), Role::RecordValue),
-                        Kind::Punct(b':') if parent == NodeKind::Field => frame
-                            .following_node(&mut self.next_child)
-                            .filter(|n| n.kind() == NodeKind::Type)
-                            .map_or(Role::Punct(b':'), Role::FieldType),
+                        Kind::Punct(b':')
+                            if parent == NodeKind::Field
+                                || parent == NodeKind::Item
+                                    && matches!(item_head(frame.node, self.source), b"const" | b"static") =>
+                        {
+                            let item = parent == NodeKind::Item;
+                            frame
+                                .following_node(&mut self.next_child)
+                                .filter(|n| n.kind() == NodeKind::Type)
+                                .map_or(Role::Punct(b':'), |ty| Role::DeclaredType { ty, item })
+                        }
                         Kind::Punct(b':') if parent == NodeKind::Where => {
                             Role::WhereColon(type_width::where_bounds(frame.children.clone(), self.source))
                         }
@@ -2377,7 +2387,8 @@ impl<'s> Lines<'s> {
 
     fn packed_separator(&mut self, width: usize) {
         if !self.at_start() {
-            if self.column() + width + 2 > 100 {
+            // The nested list reserves one column for a comma before measuring each space and item.
+            if self.column() + width + 2 > 99 {
                 self.line();
             } else {
                 self.space();
@@ -3948,6 +3959,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut commas = Commas::new();
     let mut chains = Stack::<BrokenChain, 2>::new();
     let mut continuations = Stack::<(Range<usize>, bool), 2>::new();
+    let mut type_break = None;
     let mut last_binary_break = 0;
     let mut last_line_break = 0;
     let mut guard_end = None;
@@ -4615,6 +4627,27 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
                 lines.write(b"else");
             }
+            Role::DeclaredType { ty, item } => {
+                lines.write(b":");
+                let column = lines.column() + 1;
+                let indent = (lines.depth + 1) * 4;
+                // Fields reserve a comma. Constants and statics reserve a space and the equals sign.
+                let limit = 99 - usize::from(item);
+                if column + 3 * ty.range().len() > limit
+                    && let Some(width) = type_width::flat(ty, ty.range().start).map(usize::from)
+                    && column + width > limit
+                    && indent + width < 100
+                    && (width <= 60 || !type_width::breaks_tuple(ty))
+                {
+                    if item && let Some(at) = type_width::inner_break(ty, limit.saturating_sub(column)) {
+                        type_break = Some(at);
+                    } else {
+                        lines.line();
+                        lines.bytes.spaces(indent);
+                    }
+                }
+                lines.space();
+            }
             Role::ValueAfter(value, semicolon) => {
                 if part.text == b"="
                     && let Some(statement) = statements.current.as_mut()
@@ -4895,7 +4928,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lists.last_mut().ok_or_else(|| part.range.clone())?.kind = ListKind::Repeat;
                 }
                 lines.write(b";");
-                lines.space();
+                if type_break == Some(part.range.start) {
+                    lines.type_line((lines.depth + 1) * 4);
+                } else {
+                    lines.space();
+                }
             }
             Role::IndexOpen(node) => {
                 let suffix = usize::from(closing_width(&source[node.range().end..]));
@@ -5096,6 +5133,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                 && (lines.bytes[lines.start..].trim_ascii_start() == b">"
                                     || column + 2 + usize::from(flat) + usize::from(suffix) > 100)
                         }
+                        ListKind::Types(_) if type_break == Some(part.range.start) => true,
                         ListKind::Types(_) if let Some(c) = captures.filter(|c| c.open == part.range.start) => {
                             c.vertical
                         }
@@ -6561,6 +6599,7 @@ fn write_part(
             lines.write(part.text);
         }
         Role::IndexOpen(_)
+        | Role::DeclaredType { .. }
         | Role::RepeatSeparator(_)
         | Role::Binary(_)
         | Role::ValueAfter(_, _)
@@ -6706,23 +6745,6 @@ fn write_part(
         Role::Punct(b':') => {
             lines.write(b":");
             lines.space();
-        }
-        Role::FieldType(ty) => {
-            lines.write(b":");
-            let column = lines.column() + 1;
-            let indent = (lines.depth + 1) * 4;
-            // Move a complete type below the name before opening its generic arguments.
-            if column + 3 * ty.range().len() >= 100
-                && let Some(width) = type_width::flat(ty, ty.range().start).map(usize::from)
-                && column + width >= 100
-                && indent + width < 100
-                && (width <= 60 || !type_width::breaks_tuple(ty))
-            {
-                lines.line();
-                lines.bytes.spaces(indent);
-            } else {
-                lines.space();
-            }
         }
         Role::TypeEquals { width, after_where } => {
             if after_where {

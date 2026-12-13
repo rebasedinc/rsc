@@ -497,6 +497,20 @@ pub(super) fn const_tail(block: SyntaxNode<'_>) -> Option<u8> {
     u8::try_from(width.min(101)).ok()
 }
 
+/// Keep the beginning of a constant's type beside its name when the type can break inside its delimiters.
+pub(super) fn inner_break(ty: SyntaxNode<'_>, room: usize) -> Option<usize> {
+    let at = ty.children().find_map(|child| match child {
+        Element::Token(Kind::Punct(b';'), r) => Some(r.start),
+        Element::Node(path) if path.kind() == NodeKind::Path => path.children().find_map(|child| match child {
+            Element::Node(args) if args.kind() == NodeKind::Generics => Some(args.range().start),
+            _ => None,
+        }),
+        _ => None,
+    })?;
+    let prefix = flat_until(ty, ty.range().start, at)?;
+    (usize::from(prefix) < room).then_some(at)
+}
+
 /// A restricted visibility ends in a closing parenthesis before a tuple field type.
 pub(super) fn separate_prefix(previous: &[u8]) -> bool {
     previous.starts_with(b"'") || matches!(previous, b"mut" | b"const" | b"impl" | b"dyn" | b"for" | b"pub" | b")")

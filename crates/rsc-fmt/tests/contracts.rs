@@ -4018,6 +4018,12 @@ const D: usize = /* purpose */
     }
 }
 
+/// Constants reserve the equals sign before the initializer. A packed array used to fill the column for the comma.
+#[test]
+fn declarations_reserve_space_for_their_punctuation() {
+    check_default_styles!("chain-width/declarations");
+}
+
 /// A short initializer block can fit on the next line. Its line comment must stay with the equals sign.
 #[test]
 fn a_static_initializer_keeps_its_line_comment() {
