@@ -829,6 +829,10 @@ impl<'s> RuleCall<'s> {
                 Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Punct(b'$' | b':' | b'!'), r) => {
                     start.get_or_insert(r.start);
                 }
+                Element::Node(group) if group.text().starts_with(b"{") && group.text().contains(&b'\n') => {
+                    let head = &source[start?..group.range().start + 1];
+                    return (!head.contains(&b'\n') && !head.contains(&b'$')).then_some(Self { head, group });
+                }
                 Element::Node(group) if group.text().starts_with(b"(") => {
                     let head = &source[start?..group.range().start + 1];
                     let args = source[group.range().start + 1..group.range().end - 1].trim_ascii();

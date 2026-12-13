@@ -2155,7 +2155,62 @@ impl<'s> Lines<'s> {
         self.write(&source[content..node.range().end]);
     }
 
+    /// Indent a braced expansion only at existing row boundaries.
+    fn braced_rule(&mut self, call: &macro_args::RuleCall<'_>) -> Option<()> {
+        let head = call.head.strip_suffix(b"{")?.trim_ascii_end();
+        let mut rows = macro_args::rows(call.group);
+        if rows.next()?.text != b"{" {
+            return None;
+        }
+        self.write(call.head);
+        if head.ends_with(b"!") {
+            // Shift a single literal relative to the closing brace. All bytes inside the literal stay fixed.
+            let mut parts = call
+                .group
+                .children()
+                .skip(1)
+                .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
+            let Element::Token(Kind::Literal(_), _) = parts.next()? else {
+                return None;
+            };
+            if !matches!(parts.next(), Some(Element::Token(Kind::Punct(b'}'), _))) {
+                return None;
+            }
+            let indent = rows.next()?.indent?;
+            let close = rows.last()?;
+            if close.text != b"}" {
+                return None;
+            }
+            self.line();
+            self.bytes.spaces(self.depth * 4 + indent.saturating_sub(close.indent?));
+            self.raw(call.args());
+        } else {
+            // Each complete field owns one row. Keep its punctuation and any final rest pattern.
+            let mut fields = rows.peekable();
+            while let Some(row) = fields.next() {
+                if fields.peek().is_none() {
+                    if row.text != b"}" {
+                        return None;
+                    }
+                    break;
+                }
+                if row.indent.is_none() || row.text != b".." && !row.text.ends_with(b",") {
+                    return None;
+                }
+                self.line();
+                self.bytes.spaces((self.depth + 1) * 4);
+                self.raw(row.text);
+            }
+        }
+        self.line();
+        self.write(b"}");
+        Some(())
+    }
+
     fn rule_call(&mut self, call: &macro_args::RuleCall<'_>) -> Option<()> {
+        if call.head.ends_with(b"{") {
+            return self.braced_rule(call);
+        }
         if call.group.range().len() > 62
             && let Some(path) = call.head.strip_suffix(b"!(")
             && !macro_args::is_stringify(path)
