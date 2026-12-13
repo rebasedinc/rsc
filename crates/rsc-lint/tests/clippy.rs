@@ -78,23 +78,24 @@ fn feature_policy() {
 }
 
 /// A list replaces the default names unless it contains the extension marker.
-/// Testing the normalized identifier would incorrectly flag raw bindings.
+/// Clippy checks authored macro arguments. Using a normalized name would also flag raw identifiers and names from expansions.
 #[test]
 fn binding_names() {
     use rsc_lint::clippy::disallowed_name;
     let mut names = std::collections::BTreeSet::from(["probe", "β"]);
     assert_eq!(
-        disallowed_name("foo", None).unwrap().to_string(),
+        disallowed_name("foo", false, None).unwrap().to_string(),
         "use of a disallowed/placeholder name `foo`"
     );
-    assert!(disallowed_name("foo", Some(&names)).is_none());
-    assert!(disallowed_name("β", Some(&names)).is_some());
+    assert!(disallowed_name("foo", true, None).is_none());
+    assert!(disallowed_name("foo", false, Some(&names)).is_none());
+    assert!(disallowed_name("β", false, Some(&names)).is_some());
     names.insert("..");
-    assert!(disallowed_name("quux", Some(&names)).is_some());
-    assert!(disallowed_name("probe", Some(&names)).is_some());
-    assert!(disallowed_name("bar", Some(&names)).is_none());
+    assert!(disallowed_name("quux", false, Some(&names)).is_some());
+    assert!(disallowed_name("probe", false, Some(&names)).is_some());
+    assert!(disallowed_name("bar", false, Some(&names)).is_none());
     names.insert("r#baz");
-    assert!(disallowed_name("r#baz", Some(&names)).is_none());
+    assert!(disallowed_name("r#baz", false, Some(&names)).is_none());
 }
 
 /// The integer width controls a mask. Reversing the operands can change a no-op into a real calculation.
@@ -339,8 +340,8 @@ fn stock_controls() {
     let policy = SourcePolicy::read(&tree, 4096, |_| false).unwrap();
     let name = "configuration_probe";
     let config = std::collections::BTreeSet::from([name]);
-    assert!(disallowed_name(name, None).is_none());
-    assert!(disallowed_name(name, Some(&config)).is_some());
+    assert!(disallowed_name(name, false, None).is_none());
+    assert!(disallowed_name(name, false, Some(&config)).is_some());
     let at = src.find("configuration_probe: i32").unwrap();
     assert_eq!(policy.at(at, DISALLOWED_NAMES, &[], Deny), Some(Decision::Level(Deny)));
     let compare = tree.root().operators().find(|op| op.text() == b"==").unwrap();

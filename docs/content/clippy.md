@@ -103,7 +103,9 @@ A conditional attribute can report the payload alone. An inert native expectatio
 ## Semantic inputs
 
 The semantic comparisons require independent binding, type and constant facts.
-Supply an eligible local binding outside test and external macro contexts. The defaults are `foo`, `baz` and `quux`.
+Supply an eligible local binding outside test contexts. The defaults are `foo`, `baz` and `quux`.
+Use the identifier's expansion context for `disallowed_name`. Clippy skips an identifier that a macro creates.
+A caller can supply the same identifier as a macro argument. Clippy checks that authored spelling.
 The `disallowed-names` setting replaces the defaults. An entry of `".."` keeps them.
 Use `BinaryOperator` with the original operator bytes and the expression's expansion context.
 An authored expression in a macro argument can retain its original context.

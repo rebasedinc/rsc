@@ -95,14 +95,16 @@ pub const DISALLOWED_NAMES: &str = "clippy::disallowed_names";
 /// The rule for integer operations that leave an operand unchanged.
 pub const IDENTITY_OP: &str = "clippy::identity_op";
 
-/// Check the original spelling of a resolved local binding outside test and external macro contexts.
+/// Check a resolved local binding outside test contexts. Use the identifier's original spelling and expansion context.
+/// A macro can introduce a binding or keep an authored identifier from an argument.
 /// Pass the validated `disallowed-names` set. An absent setting or a `..` entry includes the defaults.
 /// A raw identifier retains its prefix. Never pass a path that might resolve to a constant.
 pub fn disallowed_name<'a>(
     spelling: &'a str,
+    expanded: bool,
     configured: Option<&BTreeSet<&str>>,
 ) -> Option<impl fmt::Display + use<'a>> {
-    if spelling.starts_with("r#") {
+    if expanded || spelling.starts_with("r#") {
         return None;
     }
     let found = configured.is_some_and(|names| names.contains(spelling))
