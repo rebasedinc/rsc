@@ -98,7 +98,9 @@ Each list requires a nonempty entry. Set `cargo-ignore-publish = true` to includ
 Both attribute rules default to allow. Select active sites that support expectations and reasons, starting at Rust 1.81.
 Use `attribute_matches` for authored attributes. Check the expanded owner when selecting eligible sites.
 A procedural macro can preserve an authored attribute on a method that the macro generates.
-Exclude these external owners even when the attribute retains its original syntax context.
+Exclude each external owner even when its attribute retains the original syntax context.
+A derive can also copy an enum attribute onto several generated items.
+Keep the original occurrence on the enum. Its copies can share its range and syntax context.
 Resolve the level at the candidate start with the inherited `RulePolicy`.
 Only a direct or conditional outer `allow` can suggest `expect`. The edit covers the five bytes of the name.
 Use `AttributeMatch::expanded` for each local expansion. Supply the compiler's attribute name, range and reason flag.
