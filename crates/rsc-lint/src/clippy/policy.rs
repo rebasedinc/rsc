@@ -6,7 +6,7 @@ use rsc_syntax::{Children, Element, Kind, NodeKind, SyntaxTree};
 
 use crate::{
     CheckError, Finding, Level,
-    attribute::Attribute,
+    attribute::{Attribute, LintTarget},
     check::{blocking_error, leading_end, opaque, supports_expectation},
 };
 
@@ -69,10 +69,10 @@ impl<'a> RulePolicy<'a> {
 
     fn select(mut self, source: &SourcePolicy<'_>, module: usize, at: Option<usize>) -> Self {
         if let Some(action) = source.selected(at, self.rule, self.groups) {
-            self.direct = (Some(module), action.clone());
+            self.direct = (Some(module), action);
         }
         if (at.is_some() || self.direct.1 == Decision::Level(Level::Warn))
-            && let Some(group) = source.scope(at, "warnings")
+            && let Some(group) = source.scope(at, LintTarget::Warnings)
         {
             self.warnings = (Some(module), group.action.clone());
         }
@@ -256,7 +256,7 @@ pub fn attribute_argument(
 /// Scoped source levels for the candidate rules. Reuse the index across findings on the same revision.
 #[derive(Debug)]
 pub struct SourcePolicy<'a> {
-    levels: BTreeMap<&'a str, Vec<Scope>>,
+    levels: BTreeMap<LintTarget<'a>, Vec<Scope>>,
     markers: Vec<Marker>,
     len: usize,
 }
@@ -444,20 +444,20 @@ impl<'a> SourcePolicy<'a> {
         self.resolve(None, rule, groups, inherited)
     }
 
-    fn scope(&self, at: Option<usize>, name: &str) -> Option<&Scope> {
-        let entries = self.levels.get(name)?;
+    fn scope<'s>(&'s self, at: Option<usize>, name: LintTarget<'s>) -> Option<&'s Scope> {
+        let entries = self.levels.get(&name)?;
         match at {
             Some(pos) => entries.get(enclosing(entries, pos)?),
             None => entries.first().filter(|s| s.file),
         }
     }
 
-    fn selected(&self, at: Option<usize>, rule: &str, groups: &[&str]) -> Option<&Decision> {
+    fn selected(&self, at: Option<usize>, rule: &str, groups: &[&str]) -> Option<Decision> {
         std::iter::once(rule)
             .chain(groups.iter().copied())
-            .filter_map(|name| self.scope(at, name.strip_prefix("clippy::")?))
+            .filter_map(|name| self.scope(at, LintTarget::Clippy(name.strip_prefix("clippy::")?)))
             .max_by_key(|entry| entry.marker)
-            .map(|entry| &entry.action)
+            .map(|entry| entry.action.clone())
     }
 
     fn resolve(&self, at: Option<usize>, rule: &str, groups: &[&str], inherited: Level) -> Decision {

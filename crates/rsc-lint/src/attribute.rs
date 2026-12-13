@@ -47,6 +47,12 @@ fn parts<'a>(node: SyntaxNode<'a>, source: &'a [u8]) -> impl Iterator<Item = Par
     })
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum LintTarget<'a> {
+    Warnings,
+    Clippy(&'a str),
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Arguments {
     pub reason: bool,
@@ -167,7 +173,7 @@ impl<'a> Attribute<'a> {
     }
 
     // The compiler validates stock targets before the host supplies this file.
-    pub(super) fn lint_arguments(self, source: &'a [u8], mut visit: impl FnMut(&'a str)) -> Arguments {
+    pub(super) fn lint_arguments(self, source: &'a [u8], mut visit: impl FnMut(LintTarget<'a>)) -> Arguments {
         let mut args = Arguments::default();
         for parts in self.fields(source) {
             match parts {
@@ -197,10 +203,10 @@ impl<'a> Attribute<'a> {
                     Some(Part::Text(name)),
                 ] if b == a + 1 => {
                     if let Ok(name) = str::from_utf8(name) {
-                        visit(name);
+                        visit(LintTarget::Clippy(name));
                     }
                 }
-                [Some(Part::Text(b"warnings")), None, None, None] => visit("warnings"),
+                [Some(Part::Text(b"warnings")), None, None, None] => visit(LintTarget::Warnings),
                 _ => {}
             }
         }

@@ -700,3 +700,16 @@ fn assertion_constants() {
     assert!(eq_assertion::<u32>("debug_assert_eq", None, None).is_none());
     assert!(eq_assertion("matches", Some(2), Some(2)).is_none());
 }
+
+/// An unknown Clippy name must not silence an unrelated warning or lower a denied warning.
+#[test]
+fn warnings_keep_their_namespace() {
+    use rsc_lint::clippy::{Decision, IDENTITY_OP, SourcePolicy};
+    use rsc_syntax::{Edition::E2024, parse};
+
+    let source = b"#![deny(warnings)] #[allow(clippy::warnings)] fn f(x:i32)->i32{x+0}";
+    let tree = parse(source, E2024);
+    let policy = SourcePolicy::read(&tree, 1000, |_| false).unwrap();
+    let op = source.iter().position(|&byte| byte == b'+').unwrap();
+    assert_eq!(policy.at(op, IDENTITY_OP, &[], Warn), Some(Decision::Level(Deny)));
+}
