@@ -58,6 +58,7 @@ enum Body {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GenericOwner {
     Function,
+    TraitAlias,
     Impl2021,
     Item,
 }
@@ -942,6 +943,13 @@ impl<'s> Parts<'s> {
                     } else if node.kind() == NodeKind::Generics && parent == NodeKind::Item {
                         body = Body::TypeParameters(match frame.body {
                             Body::Function => GenericOwner::Function,
+                            Body::Trait
+                                if self.source[range.end..frame.node.range().end]
+                                    .trim_ascii_start()
+                                    .starts_with(b"=") =>
+                            {
+                                GenericOwner::TraitAlias
+                            }
                             Body::Impl if self.style == crate::StyleEdition::E2021 => GenericOwner::Impl2021,
                             _ => GenericOwner::Item,
                         });
@@ -1917,6 +1925,7 @@ fn item_layout<'s>(
     let mut head: Option<&[u8]> = None;
     let mut import = true;
     let mut function = false;
+    let mut trait_comment = false;
     for child in node.children() {
         match child {
             Element::Node(n) if n.kind() == NodeKind::Attribute => {
@@ -1933,6 +1942,13 @@ fn item_layout<'s>(
                 }
             }
             Element::Node(n) if n.kind() == NodeKind::Visibility => {}
+            // Rustfmt retains the declaration if rebuilding its supertraits would drop a comment.
+            Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _) if head == Some(b"trait") => {
+                trait_comment = true;
+            }
+            Element::Node(n) if trait_comment && n.kind() == NodeKind::Path => {
+                return (Body::Block, Some(Role::ProtectedItem));
+            }
             Element::Node(n) if function && observable::function_body(n) => {
                 if observed.is_none_or(|outer| outer.range().end <= node.range().start) {
                     *observed = Some(node);
@@ -4639,10 +4655,21 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
             }
             Role::WhereStart(_) => {
-                if previous.as_ref().is_some_and(|p| {
-                    matches!(p.role, Role::TypeEquals { .. })
-                        || matches!(p.role, Role::ParametersClose) && lines.bytes[lines.start..].trim_ascii_start() == b")"
-                }) {
+                let row = lines.bytes[lines.start..].trim_ascii_start();
+                // A split parameter list can share its last line with where. A return type cannot.
+                let declaration = row.starts_with(b">")
+                    && parts
+                        .stack
+                        .iter()
+                        .rev()
+                        .find(|f| f.node.kind() == NodeKind::Item)
+                        .is_some_and(|f| matches!(f.body, Body::Trait | Body::Fields | Body::Enum | Body::TypeAlias));
+                if declaration
+                    || previous.as_ref().is_some_and(|p| {
+                        matches!(p.role, Role::TypeEquals { .. })
+                            || matches!(p.role, Role::ParametersClose) && row == b")"
+                    })
+                {
                     lines.space();
                 } else {
                     lines.line();
@@ -5196,6 +5223,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         ListKind::Generics { width, owner } => {
                             let reserve = match owner {
                                 GenericOwner::Function => 4,
+                                GenericOwner::TraitAlias => 2,
                                 GenericOwner::Impl2021 => 5,
                                 GenericOwner::Item => 0,
                             };
@@ -5725,7 +5753,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 if matches!(body, Body::Fields | Body::EmptyFields)
                     && lines.bytes[lines.start..].trim_ascii_start().len() + 2 + usize::from(empty) > 100
                     || body == Body::Trait
-                        && (lines.column() + 2 > 100 || lines.bytes[lines.start..].trim_ascii_start() == b">")
+                        && (lines.column() + 2 > 100 || lines.bytes[lines.start..].trim_ascii_start().starts_with(b">"))
                     || body == Body::FunctionBlock
                         && (lines.column() + 2 > 100
                             || result_line == Some(lines.start) && lines.column() + result_indent + 2 > 100)
@@ -5780,7 +5808,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             || body == Body::MatchArm && lines.column() >= 100
                             || ends_supertraits
                             || body == Body::EmptyFields && lines.column() + 1 > 100
-                            || body == Body::Impl && lines.bytes[lines.start..].trim_ascii_start() == b"{"
+                            || matches!(body, Body::Impl | Body::Trait)
+                                && lines.bytes[lines.start..].trim_ascii_start() == b"{"
                             || body == Body::FunctionBlock && {
                                 let tail = lines.bytes[lines.start..].trim_ascii_start();
                                 tail.starts_with(b")")
@@ -6343,7 +6372,10 @@ fn write_comment(
     let inline_comment = closing_body
         && matches!(body, Some(Body::InlineTail { .. }))
         && matches!(part.role, Role::Comment(Kind::BlockComment(_)));
+    let trait_note = next.is_some_and(|p| matches!(p.role, Role::Brace(Body::Trait)) && p.text == b"{")
+        && chains::token_width(part.text).is_some_and(|width| lines.column() + 1 + width <= 100);
     let inline = (flat_declaration
+        || trait_note
         || inline_comment
         || last_note
         || field_note
@@ -6547,7 +6579,7 @@ fn write_comment(
             if let Some(Role::Attribute { inline: single, field: true, .. }) = previous.map(|prev| &prev.role) {
                 return *single && inline;
             }
-            binding || final_argument || flat_declaration || (generic || tuple_fields) && argument_prefix || part.shares_line(p, source)
+            binding || trait_note || final_argument || flat_declaration || (generic || tuple_fields) && argument_prefix || part.shares_line(p, source)
                 || previous.is_some_and(|prev| matches!(prev.role, Role::ValueAfter(n, _) if prev.text == b"=" && n.range().start == p.range.start))
         })
     {
