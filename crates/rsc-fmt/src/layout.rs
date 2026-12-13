@@ -2245,7 +2245,16 @@ impl<'s> Lines<'s> {
     }
 
     fn attribute(&mut self, node: SyntaxNode<'_>) {
-        if !crate::attributes::write_meta(node, self.column(), self.style, |text| self.write(text)) {
+        if !crate::attributes::write_meta(node, self.column(), self.style, |text| {
+            if text.starts_with(b"/*")
+                && text.contains(&b'\n')
+                && let Ok(comment) = core::str::from_utf8(text)
+            {
+                self.block_comment(comment, self.column(), false);
+            } else {
+                self.write(text);
+            }
+        }) {
             self.write(node.text());
         }
     }

@@ -328,6 +328,9 @@ An inner attribute on a function can read its signature. An attribute on a state
 The compiler tests cover these locations, conditional attributes, and derives. [Compiler examples](../../crates/rsc-fmt/tests/fixtures/attribute-input)
 Rust passes a block documentation comment to a derive as a string. Changing the indentation before `*/` can change that string.
 The formatter keeps the documentation text. Ordinary block comments use the selected style's indentation.
+A long `derive` list with a final comma can share one indented line or use one line per name.
+The formatter counts the full path when it fits a name beside a comment. [Derive examples](../../crates/rsc-fmt/tests/fixtures/attribute-layout/comments.rs)
+
 Style 2024 preserves multiline strings in standalone blocks of commented-out code. [Block comment examples](../../crates/rsc-fmt/tests/fixtures/block-indentation)
 The pinned compiler verifies these examples. A related upstream issue covers trailing commas in macro calls. [Related rustfmt issue](https://github.com/rust-lang/rustfmt/issues/1419)
 

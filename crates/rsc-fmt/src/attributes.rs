@@ -231,8 +231,21 @@ pub(super) fn write_meta(
     let mut width = open.len();
     let mut assigned = false;
     let mut overlong = false;
-    if metadata(node, prefix, derive, |text, space, depth| {
+    let mut comments = 0;
+    let mut multiline = false;
+    let mut trailing_comma = false;
+    if metadata(node, prefix, derive, |text, space, depth, _| {
         width += text.len() + usize::from(space);
+        if derive && depth != 0 {
+            if text.starts_with(b"/") {
+                comments += 1;
+                multiline |= text.starts_with(b"//") || text.contains(&b'\n');
+                return;
+            }
+            if text != b")" {
+                trailing_comma = text == b",";
+            }
+        }
         // A separate argument needs one indentation level and room for a comma.
         // Style 2024 lets ordinary strings exceed that width. Named values keep their own layout.
         overlong |= depth != 0
@@ -250,16 +263,24 @@ pub(super) fn write_meta(
         matches!(c, Element::Token(Kind::Keyword, r)
         if &raw[r.start - node.range().start..r.end - node.range().start] == b"unsafe")
     });
-    // Rustfmt packs a long derive list on its own lines.
-    if derive && column + width + 3 > 100 {
-        return false;
+    if derive && (multiline || column + width + 3 > 100) {
+        // Keep punctuation visible to other attributes. A vertical derive normally adds a final comma.
+        if !trailing_comma {
+            return false;
+        }
+        let items = width.saturating_sub(open.len() + b"derive(,)]".len());
+        // The list budget charges six columns per comment. The flat width already includes a space.
+        let vertical = multiline || column + 4 + items + (COMMENT_COST - 1) * comments > 100;
+        write(open);
+        write_derive(node, prefix, column + 4, vertical, write);
+        return true;
     }
     let mut groups = Vec::new();
     if !derive && (column + width > 100 || width - open.len() > 70) {
         let mut current: Option<usize> = None;
         let mut offset = open.len();
         let mut after_comma = false;
-        metadata(node, prefix, derive, |text, space, _| {
+        metadata(node, prefix, derive, |text, space, _, _| {
             if let Some(i) = current {
                 let group: &mut MetaGroup = &mut groups[i];
                 group.multiple |= after_comma && text != b")";
@@ -302,7 +323,7 @@ pub(super) fn write_meta(
     let mut col = column + open.len();
     let mut indent = 0;
     let mut newline = false;
-    metadata(node, prefix, derive, |text, space, depth| {
+    metadata(node, prefix, derive, |text, space, depth, _| {
         let closing = text == b")" && current.is_some_and(|i| groups[i].vertical);
         if closing {
             indent -= 1;
@@ -341,6 +362,82 @@ pub(super) fn write_meta(
     true
 }
 
+const COMMENT_COST: usize = 6;
+
+/// Keep a short leading comment with its name. A trailing comment follows the name's comma.
+fn write_derive(node: SyntaxNode<'_>, prefix: usize, indent: usize, vertical: bool, mut write: impl FnMut(&[u8])) {
+    let raw = node.text();
+    let mut newline = false;
+    let mut comment_width = 0;
+    let mut moved_comma = false;
+    let mut pending_comma = false;
+    let mut after_comments = 0;
+    let mut tokens = node
+        .tokens()
+        .filter(|(k, _)| !matches!(k, Kind::Whitespace | Kind::BlockComment(_) | Kind::LineComment(_)));
+    metadata(node, prefix, true, |text, space, depth, at| {
+        if text == b"," && moved_comma {
+            moved_comma = false;
+            newline = true;
+            return;
+        }
+        if !vertical && text == b"," {
+            pending_comma = true;
+            return;
+        }
+        let comment = text.starts_with(b"/");
+        let closing = depth == 1 && text == b")";
+        let mut separate = false;
+        let mut trailing = comment && at < after_comments;
+        if comment {
+            let after = &raw[at + text.len()..];
+            separate = after[..after.len() - after.trim_ascii_start().len()].contains(&b'\n');
+            // Advance to the end of the group once, even when several comments precede the same comma.
+            if at >= after_comments {
+                let start = node.range().start;
+                after_comments = tokens
+                    .find(|(_, r)| r.start > start + at)
+                    .map_or(raw.len(), |(_, r)| r.start - start);
+                let before = &raw[..at];
+                let prior = before.trim_ascii_end();
+                trailing = prior.ends_with(b",")
+                    && !before[prior.len()..].contains(&b'\n')
+                    && (raw[at..after_comments].contains(&b'\n') || raw.get(after_comments) == Some(&b')'));
+                newline &= !trailing;
+                separate |= trailing && text.contains(&b'\n');
+                if vertical && raw.get(after_comments) == Some(&b',') {
+                    write(b",");
+                    moved_comma = true;
+                }
+            }
+        }
+        if pending_comma && !trailing {
+            write(b",");
+            pending_comma = false;
+        }
+        if vertical && !newline && !comment && comment_width > 0 && !closing {
+            let name = raw[at..]
+                .iter()
+                .take_while(|&&b| !matches!(b, b',' | b')' | b'/'))
+                .filter(|b| !b.is_ascii_whitespace())
+                .count();
+            newline = indent + comment_width + COMMENT_COST + name + b", ".len() > 100;
+        }
+        if closing {
+            write(b"\n");
+        } else if newline {
+            write(b"\n");
+            write(b"    ");
+        } else if space {
+            write(b" ");
+        }
+        write(text);
+        newline = depth == 0 && text == b"(" || vertical && (text == b"," || separate);
+        comment_width = if comment { text.len() } else { 0 };
+    })
+    .expect("the derive passed metadata validation");
+}
+
 struct MetaGroup {
     parent: Option<usize>,
     width: usize,
@@ -354,7 +451,7 @@ fn metadata(
     node: SyntaxNode<'_>,
     prefix: usize,
     derive: bool,
-    mut visit: impl FnMut(&[u8], bool, usize),
+    mut visit: impl FnMut(&[u8], bool, usize, usize),
 ) -> Option<()> {
     let start = node.range().start;
     let raw = node.text();
@@ -369,8 +466,12 @@ fn metadata(
     while let Some((kind, r)) = tokens.next() {
         let mut text = &raw[r.start - start..r.end - start];
         // A comment does not replace a derive name or consume its comma.
-        if derive && depth == 1 && kind == Kind::BlockComment(Doc::None) && text.is_ascii() && !text.contains(&b'\n') {
-            visit(text, after_comment || previous != b"(", depth);
+        if derive
+            && depth == 1
+            && matches!(kind, Kind::BlockComment(Doc::None) | Kind::LineComment(Doc::None))
+            && text.is_ascii()
+        {
+            visit(text, after_comment || previous != b"(", depth, r.start - start);
             after_comment = true;
             continue;
         }
@@ -409,7 +510,7 @@ fn metadata(
                 value = false;
             }
             Kind::Punct(b']') if depth == 0 && atom => {
-                visit(text, false, depth);
+                visit(text, false, depth, r.start - start);
                 return (r.end == node.range().end).then_some(());
             }
             _ => return None,
@@ -424,6 +525,7 @@ fn metadata(
                 || previous == b"," && text != b")"
                 || after_comment && !matches!(text, b"," | b")"),
             depth,
+            r.start - start,
         );
         after_comment = false;
         if text == b"(" {

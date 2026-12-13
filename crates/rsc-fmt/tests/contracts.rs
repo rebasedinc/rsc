@@ -1098,7 +1098,7 @@ fn block_tails_fit_their_enclosing_braces() {
     formatter_check::input(source);
 }
 
-/// A derive list separates block comments from its names. A custom attribute keeps its input.
+/// A derive list keeps comments with their names across line breaks. A custom attribute keeps its input.
 /// Only style 2021 aligns a comment with the trailing comment that precedes it.
 #[test]
 fn comments_follow_their_attribute_and_statement() {
