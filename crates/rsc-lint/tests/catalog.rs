@@ -51,4 +51,14 @@ fn renamed_selectors() {
         ]
     );
     assert_eq!(clippy("clippy::blacklisted_name"), None);
+
+    // These three older policies now share one check. Dropping any name loses project settings.
+    assert_eq!(
+        clippy("clippy::map_unwrap_or").unwrap().aliases().collect::<Vec<_>>(),
+        [
+            "clippy::option_map_unwrap_or",
+            "clippy::option_map_unwrap_or_else",
+            "clippy::result_map_unwrap_or_else",
+        ]
+    );
 }

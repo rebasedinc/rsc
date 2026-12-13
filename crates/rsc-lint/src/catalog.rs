@@ -33,13 +33,13 @@ pub struct Entry<'a> {
 }
 
 impl<'a> Entry<'a> {
-    /// Additional spellings verified for the pinned comparison cases.
+    /// The pinned group alias and historical spellings that still select a Clippy rule.
     pub fn aliases(self) -> impl Iterator<Item = &'a str> {
         self.groups
             .contains(&"clippy::default")
             .then_some("clippy::all")
             .into_iter()
-            .chain((self.name == "clippy::disallowed_names").then_some("clippy::blacklisted_name"))
+            .chain(pinned::aliases(self.name).iter().copied())
     }
 
     /// All project selectors for this identity, including the rule itself.

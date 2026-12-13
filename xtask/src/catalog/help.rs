@@ -1,7 +1,8 @@
-//! Read only the two tables that the pinned Clippy driver adds to rustc's help.
+//! Read only the two tables that the selected Clippy driver adds to rustc's help.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(PartialEq, Eq)]
 pub(super) struct Lint<'a> {
     pub(super) level: &'static str,
     pub(super) description: &'a str,

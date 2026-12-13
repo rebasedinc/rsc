@@ -44,10 +44,19 @@ The command installs nothing. The fixture uses edition 2021, which all four comp
 
 ## Check the Clippy catalog
 
-1. Run `cargo xtask lint-catalog` to compare the catalog with `clippy-driver -W help` at the repository pin.
-2. After an approved pin change, run `cargo xtask lint-catalog --write`. Review the generated diff in `crates/rsc-lint/src/catalog/pinned.rs`.
-3. Check renamed and removed rules, aliases, options and examples against upstream sources. The help tables omit that history.
-4. Check the provider for each changed rule. The gate rejects a stale catalog.
+1. Run `cargo xtask lint-catalog --compare stable nightly-2026-12-05` with two installed toolchains.
+   Substitute the previous and candidate toolchains for other comparisons. The command installs nothing and changes no files in the catalog.
+   It prints both driver versions, changed names, defaults, groups and descriptions.
+   Equal tables return success. Differences return failure with a summary. A failed driver or invalid table stops the comparison.
+2. Check the registrations, options, implementations and examples even when the tables agree.
+   For the pinned candidate, the command also verifies known renames and removals.
+   For another candidate, inspect its history separately. Two similar descriptions cannot prove a rename.
+3. On an approved pin change, review `src/tools/clippy/clippy_lints/src/deprecated_lints.rs` from the exact Rust source revision.
+   Update the names, source reference and reviewed channel in [history.rs](xtask/src/catalog/history.rs).
+   Keep moves to rustc separate from the aliases of active Clippy rules.
+4. Run `cargo xtask lint-catalog --write` after the review. Inspect [the generated changes](crates/rsc-lint/src/catalog/pinned.rs).
+5. Run `cargo xtask lint-catalog` to check the pinned catalog. The gate runs this check.
+   A new alias can escape driver help. The source review remains necessary.
 
 ## Fuzz targets
 

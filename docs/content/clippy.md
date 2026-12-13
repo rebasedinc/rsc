@@ -1,15 +1,30 @@
 # Compare native rules with Clippy
 
 Clippy still supplies every Clippy diagnostic. The [comparison API](../../crates/rsc-lint/src/clippy.rs) has no entry in the active registry.
-A comparison starts no process. It cannot fail a project check, claim an expectation or authorize an edit.
+The comparison API starts no process. It cannot fail a project check, claim an expectation or authorize an edit.
 
 ## Discover rules
 
 `Rules::catalog` lists the built-ins, project definitions and pinned Clippy rules. It includes rules with level `allow`.
 `catalog::CHANNEL` identifies the driver. Each row names its provider, default, description and groups.
-`Entry::selectors` includes the rule, its groups and known aliases. The catalog recognizes `clippy::all` and `clippy::blacklisted_name`.
-The driver remains the authority for other aliases and removed names.
-Run `cargo xtask lint-catalog` to check both tables. Normal requests use the checked-in data.
+`Entry::selectors` includes the rule, its groups, the `clippy::all` group alias where applicable and verified historical names.
+For example, `clippy::large_stack_frames` selects `clippy::large_unopt_stack_frames` on the pin.
+The effective policy retains the setting that won. The old spelling creates no second rule.
+A renamed selector can still cause the compiler to report `renamed_and_removed_lints`.
+Removed rules and rules that moved to rustc supply no Clippy selector.
+
+Use the [catalog procedure](../../CONTRIBUTING.md#check-the-clippy-catalog) to compare installed drivers and review an upgrade.
+Normal requests use the checked-in data. Driver help alone cannot establish equivalent behavior.
+
+### A changed rule under the same name
+
+On Rust 1.100.1, `clippy::extend_with_drain` checks vectors. The pinned driver also checks `VecDeque` and `BinaryHeap`.
+Check the resolved types and arguments. A partial range and a different destination type must stay silent.
+
+The pinned driver can suggest `destination.append(&mut source)` for `destination.extend(source.drain())`.
+For a binary heap, the [pinned implementation](https://github.com/rust-lang/rust/blob/61893d563/library/alloc/src/collections/binary_heap/mod.rs#L999) swaps the heaps when the destination has fewer elements.
+An empty destination can take the source's reserved capacity. A later `source.capacity()` can observe that change.
+Compare an empty destination with a larger one. Successful compilation alone cannot authorize the edit.
 
 ## Inputs and scope
 

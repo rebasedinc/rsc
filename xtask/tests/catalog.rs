@@ -1,5 +1,7 @@
 //! The catalog must reconcile both tables before writing any rule.
 
+#[path = "../src/catalog/diff.rs"]
+mod diff;
 #[path = "../src/catalog/help.rs"]
 mod help;
 
@@ -39,4 +41,29 @@ fn inconsistent_tables() {
     ] {
         assert_eq!(help::read(&text).err().as_deref(), Some(error));
     }
+}
+
+/// A release can change a project verdict without changing the number of rules or groups.
+#[test]
+fn changed_policy_with_equal_counts() -> Result<(), String> {
+    let candidate = HELP
+        .replace("warn  a rule with spaces", "deny  new meaning")
+        .replace("clippy::default  clippy::one-rule", "clippy::default  clippy::other")
+        .replace("clippy::two ", "clippy::other ")
+        .replace(", clippy::two\n", ", clippy::other\n");
+    let mut out = Vec::new();
+    let changed = diff::report(&help::read(HELP)?, &help::read(&candidate)?, &mut out).map_err(|e| e.to_string())?;
+    assert!(changed);
+    assert_eq!(
+        String::from_utf8(out).map_err(|e| e.to_string())?,
+        r#"~ clippy::one_rule
+  default Warn -> Deny
+  groups {"clippy::default", "clippy::two_members"} -> {"clippy::two_members"}
+  description "a rule with spaces" -> "new meaning"
+- clippy::two Allow {"clippy::two_members"} "disabled"
++ clippy::other Allow {"clippy::default", "clippy::two_members"} "disabled"
+1 previous only, 1 candidate only, 1 changed
+"#
+    );
+    Ok(())
 }
