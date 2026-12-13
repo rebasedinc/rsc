@@ -508,6 +508,29 @@ fn command_line_warnings() {
     );
 }
 
+/// A command-line cap lowers a source denial. A forced warning survives even a dependency cap and an expectation.
+#[test]
+fn driver_limits() {
+    use rsc_lint::clippy::{Decision, IDENTITY_OP, RulePolicy, SourcePolicy};
+    use rsc_syntax::{Edition::E2024, parse};
+
+    let tree = parse(
+        b"#![deny(warnings)] #[expect(clippy::complexity)] pub fn f(x:i32)->i32{x+0}",
+        E2024,
+    );
+    let file = SourcePolicy::read(&tree, 512, |_| false).unwrap();
+    let rule = RulePolicy::new(IDENTITY_OP, &["clippy::complexity"], Warn, Warn);
+    assert_eq!(
+        rule.clone().with_limits(Warn, false).crate_level(&file, 0),
+        (None, Decision::Level(Warn))
+    );
+    let site = tree.source().len() - 3;
+    let forced = rule.with_limits(Allow, true).at(&file, 0, site).unwrap();
+    assert_eq!(forced.decision(), (None, Decision::Level(Warn)));
+    let quiet = RulePolicy::new(IDENTITY_OP, &[], Warn, Allow).with_limits(Warn, false);
+    assert_eq!(quiet.crate_level(&file, 0), (None, Decision::Level(Allow)));
+}
+
 /// A macro argument can survive as a literal expression. A partial suffix or digits in a string must never supply an edit.
 #[test]
 fn numeric_arguments() {

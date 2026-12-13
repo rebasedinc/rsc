@@ -25,7 +25,12 @@ A child can change either setting. A parent expectation still belongs to its ori
 3. Call `at` at the candidate, then `decision`. For a package check, call `RulePolicy::crate_level` on the root instead.
 4. Read the expectation range in the returned module. Project settings have no module.
 
-The driver disables warning output for `-A warnings`. A source directive can still raise a finding to an error.
+For a driver with command-line limits, call `with_limits` after `new`. Supply the original levels before the cap.
+Apply `--cap-lints` after source directives. A cap of `warn` lowers even a source denial.
+The driver disables ordinary warning output for `-A warnings`, including warnings from a capped denial.
+A matching `--force-warn` on the rule or its group takes precedence over the cap and source directives.
+A command-line limit that changes the decision has no source module.
+
 The host must resolve active code, module identities, initial levels, version support and configuration.
 Clippy still validates forbidden overrides, aliases, macros and command-line exceptions.
 A work limit, syntax error or unsupported directive scope makes the comparison incomplete.

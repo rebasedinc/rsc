@@ -26,6 +26,8 @@ pub struct RulePolicy<'a> {
     rule: &'a str,
     groups: &'a [&'a str],
     silent: bool,
+    cap: Level,
+    force_warn: bool,
     direct: (Option<usize>, Decision),
     warnings: (Option<usize>, Decision),
 }
@@ -37,9 +39,21 @@ impl<'a> RulePolicy<'a> {
             rule,
             groups,
             silent: warnings == Level::Allow,
+            cap: Level::Forbid,
+            force_warn: false,
             direct: (None, Decision::Level(level)),
             warnings: (None, Decision::Level(warnings)),
         }
+    }
+
+    /// Apply the driver's final limits to this rule. Use `Forbid` for an absent `--cap-lints`.
+    /// Set `force_warn` when `--force-warn` names the rule or a group that contains it.
+    /// A forced warning survives both the cap and source expectations. Clippy still checks fulfillment.
+    #[must_use]
+    pub fn with_limits(mut self, cap: Level, force_warn: bool) -> Self {
+        self.cap = cap;
+        self.force_warn = force_warn;
+        self
     }
 
     /// Select a declaration or candidate in this module. Reuse the result for each site in a child file.
@@ -68,14 +82,31 @@ impl<'a> RulePolicy<'a> {
     /// Return the module that holds the directive and its decision. A project setting has no module.
     /// An expectation range belongs to that module, even when another file contains the candidate.
     pub fn decision(self) -> (Option<usize>, Decision) {
-        if self.direct.1 != Decision::Level(Level::Warn) {
-            return self.direct;
+        use Level::{Allow, Deny, Forbid, Warn};
+
+        if self.force_warn {
+            return (None, Decision::Level(Warn));
         }
-        match self.warnings.1 {
-            // Rust disables warning output at startup for `-A warnings`. A source directive can still raise an error.
-            Decision::Level(Level::Warn) if self.silent => (None, Decision::Level(Level::Allow)),
-            Decision::Level(Level::Warn) => self.direct,
-            _ => self.warnings,
+        let selected = if self.direct.1 == Decision::Level(Warn) && self.warnings.1 != Decision::Level(Warn) {
+            self.warnings
+        } else {
+            self.direct
+        };
+        let Decision::Level(level) = selected.1 else {
+            return selected;
+        };
+        // A cap can turn a source denial into a warning that `-A warnings` disables.
+        let effective = match (level, self.cap) {
+            (Allow, _) | (_, Allow) => Allow,
+            (Warn, _) | (_, Warn) if self.silent => Allow,
+            (Warn, _) | (_, Warn) => Warn,
+            (Deny, _) | (_, Deny) => Deny,
+            (Forbid, Forbid) => Forbid,
+        };
+        if level == effective {
+            selected
+        } else {
+            (None, Decision::Level(effective))
         }
     }
 }
