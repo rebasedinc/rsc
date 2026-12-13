@@ -112,13 +112,13 @@ pub fn disallowed_name<'a>(
     found.then(|| fmt::from_fn(move |f| write!(f, "use of a disallowed/placeholder name `{spelling}`")))
 }
 
-/// A resolved operator can come from an authored macro argument or from a local expansion.
+/// A resolved operator can come from a macro argument or an expansion in this crate or a dependency.
 /// Use the expression's expansion context. A macro can preserve an authored argument unchanged.
 #[derive(Clone, Copy, Debug)]
 pub struct BinaryOperator<'a> {
     /// Original bytes at the compiler-selected operator range.
     pub text: &'a [u8],
-    /// Whether the expression itself comes from a local expansion.
+    /// Whether the expression itself comes from an expansion.
     pub expanded: bool,
 }
 
@@ -339,6 +339,7 @@ pub enum IntegerOperand<T> {
 
 /// Compare three rules on one binary expression. Supply the actual integer type, excluding overloads and unknown facts.
 /// Use the original operator bytes at the compiler-selected range, including operators inside macro arguments.
+/// Check division and remainder even in a dependency macro. Resolve their levels at the call site.
 /// A zero numerator and an integer divisor can produce two independent findings.
 pub fn integer_checks<T>(
     operator: BinaryOperator<'_>,

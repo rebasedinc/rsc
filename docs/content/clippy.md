@@ -127,7 +127,10 @@ A caller can supply the same identifier as a macro argument. Clippy checks that 
 The `disallowed-names` setting replaces the defaults. An entry of `".."` keeps them.
 Use `BinaryOperator` with the original operator bytes and the expression's expansion context.
 An authored expression in a macro argument can retain its original context.
-A local expansion can trigger `integer_division` and `modulo_one`. Exclude it from `identity_op`, `eq_op` and `erasing_op`.
+Both local and dependency macros can trigger `integer_division` and `modulo_one`.
+Keep the original operator location and the expansion chain. Resolve the level at the call site.
+Visit nested constant expressions at their use. An array length can precede a loop in the same expansion.
+Exclude expanded operations from `identity_op`, `eq_op` and `erasing_op`.
 For `identity_op`, supply the simple constant value inside a borrow such as `&0` in `x + &0`.
 Keep the reference for `integer_checks`. For example, `x * &0` gives no `erasing_op` finding.
 Compare the surviving operand with its original grouping. For `&x + 0`, Clippy suggests `x`.
