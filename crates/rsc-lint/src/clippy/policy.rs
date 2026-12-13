@@ -139,12 +139,21 @@ impl<'a> RulePolicy<'a> {
             .filter_map(|name| name.strip_prefix("clippy::").map(LintTarget::Clippy))
     }
 
-    fn select(mut self, source: &SourcePolicy<'_>, module: usize, at: Option<usize>) -> Self {
-        if let Some(entry) = self
-            .targets()
+    fn direct_scope<'s>(&self, source: &'s SourcePolicy<'_>, at: Option<usize>) -> Option<&'s Scope>
+    where
+        'a: 's,
+    {
+        self.targets()
             .filter_map(|target| source.scope(at, target))
             .max_by_key(|entry| entry.marker)
-        {
+    }
+
+    fn via_warnings(&self) -> bool {
+        self.direct.1 == Decision::Level(Level::Warn) && self.warnings.1 != Decision::Level(Level::Warn)
+    }
+
+    fn select(mut self, source: &SourcePolicy<'_>, module: usize, at: Option<usize>) -> Self {
+        if let Some(entry) = self.direct_scope(source, at) {
             self.direct = (Some(module), entry.action.clone());
         }
         if (at.is_some() || self.direct.1 == Decision::Level(Level::Warn))
@@ -163,11 +172,7 @@ impl<'a> RulePolicy<'a> {
         if self.force_warn {
             return (None, Decision::Level(Warn));
         }
-        let selected = if self.direct.1 == Decision::Level(Warn) && self.warnings.1 != Decision::Level(Warn) {
-            self.warnings
-        } else {
-            self.direct
-        };
+        let selected = if self.via_warnings() { self.warnings } else { self.direct };
         let Decision::Level(level) = selected.1 else {
             return selected;
         };
