@@ -1284,19 +1284,21 @@ struct ChainClosure {
 impl ChainClosure {
     fn break_width(&self, column: usize) -> Option<usize> {
         let outer = usize::from(self.outer);
-        let prefix = outer + usize::from(self.nested);
-        // The enclosing call reserves its closing parenthesis when the nested method tries the first line.
-        let end = column + prefix;
-        if self.nested != 0 && end + 1 > 100 {
-            return Some(outer);
+        if self.nested != 0 {
+            // The outer call also reserves its closing parenthesis.
+            return match self.head.placement(self.nested, column + outer + 1) {
+                Placement::Argument => Some(outer),
+                Placement::Block => Some(outer + usize::from(self.nested)),
+                Placement::Inline | Placement::Method => None,
+            };
         }
-        // A direct method already includes the chain suffix. A nested call needs its own closing delimiters.
-        let wraps = if self.nested == 0 && self.head.block {
-            self.head.width >= 60 || self.head.header_overflows(end)
+        let end = column + outer;
+        let wraps = if self.head.block {
+            self.head.block_wraps(end)
         } else {
             self.head.wraps(end)
         };
-        wraps.then_some(prefix)
+        wraps.then_some(outer)
     }
 }
 
@@ -1313,12 +1315,22 @@ pub(super) struct ClosureHead {
 }
 
 impl ClosureHead {
-    /// The caller sees the closure header only if the inner method keeps it after the opening parenthesis.
-    pub(super) fn first_line(self, open: usize, column: usize) -> usize {
-        if self.wraps(column + open) {
-            open
+    fn block_wraps(self, used: usize) -> bool {
+        self.width >= 60 || self.header_overflows(used)
+    }
+
+    /// A nested method can move its closure below the opening parenthesis.
+    /// Only the part that stays on the first line counts toward the outer argument limit.
+    pub(super) fn placement(self, open: u8, used: usize) -> Placement {
+        let open = usize::from(open);
+        if open > 60 || used + open > 100 {
+            Placement::Argument
+        } else if self.block_wraps(used + open) {
+            Placement::Block
+        } else if open + usize::from(self.width) + 1 > 60 {
+            Placement::Argument
         } else {
-            open + usize::from(self.width) + 1
+            Placement::Inline
         }
     }
 
@@ -1891,6 +1903,7 @@ fn argument_break(argument: SyntaxNode<'_>, as_argument: bool) -> Option<usize> 
             value = inner;
             continue;
         }
+        let next = sole_argument(value);
         if let Some(open) = call_open(value) {
             if multiline_call(value) {
                 return Some(open);
@@ -1918,15 +1931,22 @@ fn argument_break(argument: SyntaxNode<'_>, as_argument: bool) -> Option<usize> 
                     }
                 }
             }
-            if (as_argument || closers != 0)
-                && !method_call(value)
-                && flat_width(value, open, value.range().end, None)
+            if (as_argument || closers != 0) && !method_call(value) {
+                // A multiline closure still leaves the inner method on the first line.
+                if let Some((method, _)) = next.and_then(method_closure)
+                    && let Some((prefix, _)) = flat_width(value, open, open, None)
+                    && nested_call_wraps(prefix, prefix + usize::from(method) + 1)
+                {
+                    return Some(open);
+                }
+                if flat_width(value, open, value.range().end, None)
                     .is_some_and(|(width, prefix)| nested_call_wraps(prefix, width))
-            {
-                nested = Some(open);
+                {
+                    nested = Some(open);
+                }
             }
         }
-        let Some(next) = sole_argument(value) else {
+        let Some(next) = next else {
             return nested;
         };
         value = next;

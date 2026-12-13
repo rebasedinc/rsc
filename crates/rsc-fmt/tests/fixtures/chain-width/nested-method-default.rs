@@ -27,3 +27,32 @@ fn create() {
         }
     }
 }
+fn release() {
+    pool.memories.deallocate_many(
+        self.memories
+            .into_iter()
+            .map(|(id, image, bytes_resident)| {
+                check();
+                finish()
+            }),
+    );
+    pool.memories.deallocate_many(self.memories.into_iter().map(
+        |(slot, image, bytes_resident)| {
+            check();
+            finish()
+        },
+    ));
+}
+fn transmit() {
+    if ready {
+        if active {
+            futures.push(Box::pin(
+                control_tx
+                    .write_one(Control::ReadStream("d".into()))
+                    .map(|v| {
+                        assert!(v.is_none());
+                    }),
+            ));
+        }
+    }
+}

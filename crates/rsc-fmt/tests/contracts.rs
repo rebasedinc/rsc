@@ -4649,6 +4649,7 @@ fn match_operand_controls_argument_breaks() {
 }
 
 /// A nested call can fit after the argument or the method moves. The old layout always split the closure body.
+/// A multiline closure can move below the method name. Measuring at column zero moved the entire chain instead.
 #[test]
 fn closure_calls_use_the_width_after_each_break() {
     check_default_styles!("chain-width/nested-method");

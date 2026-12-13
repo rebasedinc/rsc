@@ -3277,7 +3277,8 @@ fn list_open<'s>(
     } else if kind.call() && arguments == 1 {
         ListKind::SingleArgument {
             call_tries,
-            combine_chain: short_callee && !field,
+            // A short caller can share the receiver line only if the chain breaks before a dot.
+            combine_chain: short_callee && !field && (nested_chain || !matches!(fit, CallFit::Closure(..))),
         }
     } else if kind.call() {
         ListKind::Arguments { packed: short_elements }
@@ -3309,7 +3310,7 @@ fn list_open<'s>(
             && last.is_some_and(|arg| {
                 arg.text().contains(&b'{') && chains::method_call(arg) && chains::record_chain_breaks(arg)
             })
-        || nested_chain && !short_callee
+        || nested_chain && !short_callee && !(arguments == 1 && matches!(fit, CallFit::Closure(..)))
         || arguments > 1
             && !short_elements
             && (nested_call
@@ -3340,6 +3341,7 @@ fn list_open<'s>(
 /// Resolve a list at its actual opening column before the renderer emits its first element.
 struct ListStart {
     kind: ListKind,
+    split_closure: bool,
     vertical: bool,
     argument_width: u8,
     omit_comma: bool,
@@ -3514,10 +3516,19 @@ impl ListStart {
             self.vertical = !method.fits_argument(lines.column() + 1, indent, 1 + reserve);
             return;
         }
+        let nested_room = || {
+            lists
+                .last()
+                .and_then(|outer| outer.nested_room(lines.bytes.len() + 1, lines.start))
+                .map(|w| w.saturating_sub(1))
+        };
         if !self.vertical
             && let CallFit::Closure(open, head) = fit
         {
-            self.vertical = head.first_line(usize::from(open), lines.column() + 1) > 60;
+            let used = nested_room().map_or(used, |room| used.max(100usize.saturating_sub(room)));
+            let placement = head.placement(open, used);
+            self.vertical = !*combine_chain && placement == chains::Placement::Argument;
+            self.split_closure = placement == chains::Placement::Block;
             return;
         }
         // A receiver that breaks inside its own call can share a short callee's line.
@@ -3566,10 +3577,7 @@ impl ListStart {
         if room + indent >= 100 && !*combine_chain && chains::short_callee(call) {
             room = 100usize.saturating_sub(indent + 1);
         }
-        let prefix_room = lists
-            .last()
-            .and_then(|outer| outer.nested_room(lines.bytes.len() + 1, lines.start))
-            .map_or(room, |w| w.saturating_sub(1));
+        let prefix_room = nested_room().unwrap_or(room);
         if call_tries.is_some() {
             self.argument_width = u8::try_from(prefix_room.min(60)).expect("default call width");
         }
@@ -4224,7 +4232,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
             } else {
                 reserve
             };
-            let split_links = chain.split_at(column, (lines.depth + 1) * 4, reserve);
+            // A break after the method's opening parenthesis keeps the receiver on this line.
+            let split_closure = lists.last().is_some_and(|list| {
+                list.split_closure
+                    && matches!(list.layout, ListLayout::Horizontal { start, .. } if start == lines.bytes.len())
+            });
+            let split_links = !split_closure && chain.split_at(column, (lines.depth + 1) * 4, reserve);
             if split_links || assignment || chain.follow_receiver {
                 let indent = if !split_links {
                     ChainIndent::Inline
@@ -4943,11 +4956,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
                 let mut start = ListStart {
                     kind,
+                    split_closure: false,
                     vertical,
                     argument_width: 60,
                     omit_comma: matches!(kind, ListKind::Parameters { variadic: true, .. }),
                 };
-                let mut split_closure = false;
                 if let Role::CallOpen(_, _, call, fit) = part.role {
                     // Do not introduce a trailing comma around opaque input visible to an attribute macro.
                     start.vertical |= scope.is_none() && matches!(fit, CallFit::OpaqueGroup);
@@ -4998,12 +5011,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         if after_open + reserve <= 100 {
                             let inner = after_open + usize::from(open);
                             start.vertical = inner + reserve + 1 > 100;
-                            split_closure = !start.vertical && head.wraps(inner);
+                            start.split_closure = !start.vertical && head.wraps(inner);
                         }
-                    } else if !start.vertical
-                        && let CallFit::Closure(open, _) = fit
-                    {
-                        start.vertical = lines.column() + 2 + usize::from(open) > 100;
                     }
                 }
                 let kind = start.kind;
@@ -5105,7 +5114,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     argument_width: start.argument_width,
                     omit_comma: start.omit_comma,
                     split_return,
-                    split_closure,
+                    split_closure: start.split_closure,
                     first_comma: commas.depth,
                     layout: if vertical {
                         let parent_depth = lines.depth;

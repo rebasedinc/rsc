@@ -170,6 +170,7 @@ A [nested method](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-method-
 The formatter compares the printed call beside the binding and below it. It also checks the argument on its own line.
 A vertical argument reserves its comma. A horizontal argument shares its line with the closing parentheses.
 When the closure needs braces, the formatter fits its parameters and opening brace at each position.
+If the closure moves below the method name, the outer call counts only the text through the opening parenthesis.
 
 In a list with other arguments, a call around a multiline block needs its own line.
 A final `async` block can start beside the preceding argument.
