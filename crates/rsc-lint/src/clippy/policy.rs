@@ -143,7 +143,12 @@ impl Marker {
         if prefix.ends_with(b"r#") || !(attr.conditional || prefix.starts_with(b"#[") || prefix.starts_with(b"#![")) {
             return None;
         }
-        Self::authored(range, attr.name == b"allow", (!attr.inner).then_some(name.start), reason)
+        Self::authored(
+            range,
+            attr.name == b"allow",
+            (!attr.inner).then_some(name.start),
+            reason,
+        )
     }
 
     fn authored(range: Range<usize>, allow: bool, outer: Option<usize>, reason: bool) -> Option<Self> {
@@ -180,6 +185,40 @@ fn missing_reason(allow: bool) -> &'static str {
     } else {
         "`expect` attribute without specifying a reason"
     }
+}
+
+/// Check one compiler-selected outer `allow` or `expect` inside a macro argument.
+/// The argument retains its original source context. The grammar keeps it in a token tree.
+/// Supply the complete attribute and name ranges and the compiler's reason flag for this revision.
+///
+/// # Errors
+/// Return the attribute range when the original tokens do not match the supplied site.
+pub fn attribute_argument(
+    tree: &SyntaxTree<'_>,
+    range: Range<usize>,
+    name: Range<usize>,
+    has_reason: bool,
+) -> Result<impl Iterator<Item = AttributeMatch> + use<>, Range<usize>> {
+    let source = tree.source();
+    let Some(bytes) = source.get(range.clone()) else {
+        return Err(range);
+    };
+    if !bytes.starts_with(b"#[")
+        || !bytes.ends_with(b"]")
+        || name.start < range.start + 2
+        || name.end >= range.end
+        || !matches!(tree.token_kind(&name), Some(Kind::Ident | Kind::Keyword))
+    {
+        return Err(range);
+    }
+    let allow = match &source[name.clone()] {
+        b"allow" => true,
+        b"expect" => false,
+        _ => return Err(range),
+    };
+    Ok(Marker::authored(range, allow, Some(name.start), has_reason)
+        .into_iter()
+        .flat_map(|m| m.matches()))
 }
 
 /// Scoped source levels for the candidate rules. Reuse the index across findings on the same revision.

@@ -93,6 +93,9 @@ Use `attribute_matches` for authored attributes. Resolve the level at the candid
 Only a direct or conditional outer `allow` can suggest `expect`. The edit covers the five bytes of the name.
 Use `AttributeMatch::expanded` for each local expansion. Supply the compiler's attribute name, range and reason flag.
 An expanded attribute can lack a reason. It gives no replacement.
+An authored attribute inside `cfg_select!` can keep its source context. The parser keeps that argument in a token tree.
+For that site, call `attribute_argument` with both compiler-selected ranges and the reason flag.
+An active `#[allow(dead_code)]` argument yields the name and the full attribute. A string with that spelling gives neither.
 Distinguish occurrences by compiler syntax context within one invocation. A syntax context identifies the expansion that produced the source.
 Repeated visits to one occurrence count once. Distinct contexts can have identical source and call ranges.
 A conditional attribute can report the payload alone. An inert native expectation never changes Clippy policy.

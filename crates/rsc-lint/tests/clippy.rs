@@ -618,3 +618,32 @@ fn expanded_operators() {
         [("clippy::integer_division", "integer division")]
     );
 }
+
+/// An active macro argument retains both authored findings. A quoted copy must never offer an edit.
+#[test]
+fn attribute_arguments() {
+    use rsc_lint::clippy::attribute_argument;
+    let src = br##"select!{#[allow(dead_code)] fn f() {}} const S: &str = "#[allow(dead_code)]";"##;
+    let tree = rsc_syntax::parse(src, rsc_syntax::Edition::E2024);
+    let got = attribute_argument(&tree, 8..27, 10..15, false)
+        .unwrap()
+        .map(|m| (m.rule, m.suggestion(), m.range))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        got,
+        [
+            (
+                "clippy::allow_attributes",
+                Some(("MachineApplicable", "expect")),
+                10..15
+            ),
+            ("clippy::allow_attributes_without_reason", None, 8..27),
+        ]
+    );
+    let quoted = src.len() - 21;
+    let range = quoted..quoted + 19;
+    assert_eq!(
+        attribute_argument(&tree, range.clone(), quoted + 2..quoted + 7, false).err(),
+        Some(range)
+    );
+}

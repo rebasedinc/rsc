@@ -7,7 +7,7 @@ mod numeric;
 mod policy;
 
 pub use numeric::{NumericMatch, numeric_literal, numeric_token};
-pub use policy::{AttributeMatch, Decision, RulePolicy, SourcePolicy};
+pub use policy::{AttributeMatch, Decision, RulePolicy, SourcePolicy, attribute_argument};
 
 use std::{collections::BTreeSet, fmt};
 
