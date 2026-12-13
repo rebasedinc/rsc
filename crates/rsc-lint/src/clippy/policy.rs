@@ -143,8 +143,11 @@ impl Marker {
         if prefix.ends_with(b"r#") || !(attr.conditional || prefix.starts_with(b"#[") || prefix.starts_with(b"#![")) {
             return None;
         }
-        let allow = attr.name == b"allow";
-        let replace = (allow && !attr.inner).then_some(name.start);
+        Self::authored(range, attr.name == b"allow", (!attr.inner).then_some(name.start), reason)
+    }
+
+    fn authored(range: Range<usize>, allow: bool, outer: Option<usize>, reason: bool) -> Option<Self> {
+        let replace = outer.filter(|_| allow);
         let missing = (!reason).then_some(missing_reason(allow));
         (replace.is_some() || missing.is_some()).then_some(Self {
             range,
@@ -153,7 +156,7 @@ impl Marker {
         })
     }
 
-    fn matches(&self) -> impl Iterator<Item = AttributeMatch> {
+    fn matches(&self) -> impl Iterator<Item = AttributeMatch> + use<> {
         [
             self.replace.map(|start| AttributeMatch {
                 rule: "clippy::allow_attributes",
