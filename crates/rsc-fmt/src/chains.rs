@@ -2684,13 +2684,19 @@ pub(super) fn move_argument(
         }
         return !short && width <= budget && inline_chain(arg, width, budget, true);
     }
-    let mut children = arg.children();
+    let Some((inner, tries)) = before_tries(arg) else {
+        return false;
+    };
+    let mut children = inner.children();
     let Some(Element::Node(callee)) = children.next() else {
         return false;
     };
+    if let Some(head) = path_break(callee, limit + 2) {
+        return !short && head > limit;
+    }
     !short
+        && tries == 0
         && free_callee(callee)
-        && !path_breaks(callee, limit + 2)
         && children.any(|e| matches!(e, Element::Token(Kind::Punct(b'('), _)))
         && operand_width(callee).is_some_and(|head| head + 1 > limit)
         && flat_call(arg)
@@ -2841,14 +2847,24 @@ fn assignment_record(value: SyntaxNode<'_>) -> Option<usize> {
     (head - prefix + 2 <= 60).then_some(head + 4)
 }
 
-/// A path can break before the rest of the call when its type arguments exceed their budget.
-fn path_breaks(path: SyntaxNode<'_>, limit: usize) -> bool {
-    path.text().contains(&b'<')
-        && path.children().any(|child| {
-            matches!(child, Element::Node(n) if n.kind() == NodeKind::Generics
-            && crate::type_width::flat_until(path, path.range().start, n.range().end)
-                .is_some_and(|w| usize::from(w) > limit))
-        })
+/// A split path still needs room for its name and the opening angle bracket.
+fn path_break(path: SyntaxNode<'_>, limit: usize) -> Option<usize> {
+    if path.kind() != NodeKind::Path || !path.text().contains(&b'<') {
+        return None;
+    }
+    path.children().find_map(|child| {
+        let Element::Node(args) = child else {
+            return None;
+        };
+        if args.kind() != NodeKind::Generics {
+            return None;
+        }
+        let width = |end| crate::type_width::flat_until(path, path.range().start, end).map(usize::from);
+        if width(args.range().end)? <= limit {
+            return None;
+        }
+        width(args.range().start + 1)
+    })
 }
 
 /// A path can break within type arguments. A plain name must fit with the opening parenthesis.
@@ -2865,8 +2881,8 @@ pub(super) fn free_call_head(value: SyntaxNode<'_>, room: usize) -> Option<usize
     }
     call_open(call)?;
     // A final type argument list can use both columns reserved for the path separator.
-    if path_breaks(path, room + 1 + usize::from(path.text().ends_with(b">"))) {
-        return None;
+    if let Some(head) = path_break(path, room + 1 + usize::from(path.text().ends_with(b">"))) {
+        return Some(head);
     }
     if path.text().contains(&b'(') {
         // A tuple in the last segment can split before the opening parenthesis.

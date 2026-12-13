@@ -11,3 +11,15 @@ fn apply() {
         move |requirement| self.apply_requirement(requirement, None),
     )))
 }
+fn encode() {
+    Some(Output::Record(crate::encoding::convert_to_compact::<
+        crate::encoding::CompactRepresentation,
+    >(value)?));
+}
+fn load() {
+    Some(Output::Record(
+        crate::encoding::convert_to_compact_representation::<crate::encoding::CompactRepresentation>(
+            value,
+        )?,
+    ));
+}
