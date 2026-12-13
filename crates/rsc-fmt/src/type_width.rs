@@ -356,6 +356,13 @@ pub(super) fn single_where(node: SyntaxNode<'_>) -> Option<u8> {
     flat_until(node, range.start, end).filter(|&width| width <= 60 || !breaks_tuple(node))
 }
 
+pub(super) fn empty_angles(node: SyntaxNode<'_>) -> bool {
+    node.text()
+        .strip_prefix(b"<")
+        .and_then(|t| t.strip_suffix(b">"))
+        .is_some_and(|t| t.trim_ascii().is_empty())
+}
+
 fn trait_arguments(path: SyntaxNode<'_>) -> Option<usize> {
     path.children().find_map(|child| match child {
         Element::Token(Kind::Punct(b'('), r) => Some(r.start),

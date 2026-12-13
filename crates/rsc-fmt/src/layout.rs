@@ -237,12 +237,7 @@ struct Frame<'s> {
 
 /// An empty argument list can separate a cast type from a comparison or shift.
 fn removable_angles(node: SyntaxNode<'_>, body: Body, source: &[u8], edition: Edition) -> bool {
-    if !node
-        .text()
-        .strip_prefix(b"<")
-        .and_then(|t| t.strip_suffix(b">"))
-        .is_some_and(|t| t.trim_ascii().is_empty())
-    {
+    if !type_width::empty_angles(node) {
         return false;
     }
     if body != Body::TypePath {
