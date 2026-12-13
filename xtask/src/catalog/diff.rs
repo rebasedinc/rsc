@@ -47,3 +47,38 @@ pub(super) fn report(
     )?;
     Ok(removed + added + changed != 0)
 }
+
+/// Never infer a move from partial data. The driver for each revision must confirm every registered name.
+pub(super) fn modules(
+    previous: (&BTreeMap<String, Lint<'_>>, &str),
+    candidate: (&BTreeMap<String, Lint<'_>>, &str),
+    mut out: impl Write,
+) -> Result<bool, String> {
+    let before = super::help::declarations(previous.1)?;
+    let after = super::help::declarations(candidate.1)?;
+    for (side, driver, source) in [("previous", previous.0, &before), ("candidate", candidate.0, &after)] {
+        if let Some(name) = driver.keys().find(|k| !source.contains_key(*k)) {
+            return Err(format!("{side} source lacks {name}"));
+        }
+        if let Some(name) = source.keys().find(|k| !driver.contains_key(*k)) {
+            return Err(format!("{side} driver lacks {name}"));
+        }
+    }
+    let mut moved = 0;
+    for (rule, old) in &before {
+        if let Some(new) = after.get(rule)
+            && new != old
+        {
+            writeln!(out, "  {rule} module {old} -> {new}").map_err(|e| e.to_string())?;
+            moved += 1;
+        }
+    }
+    writeln!(
+        out,
+        "{} previous registrations, {} candidate registrations, {moved} module moves",
+        before.len(),
+        after.len()
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(moved != 0)
+}

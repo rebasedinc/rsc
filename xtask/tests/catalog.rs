@@ -67,3 +67,37 @@ fn changed_policy_with_equal_counts() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// A module can move without a driver change. A missing or duplicate registration must stop that comparison.
+#[test]
+fn moved_rule_with_identical_help() -> Result<(), String> {
+    let old = include_str!("../../fuzz/corpus/lint_catalog/declarations");
+    let new = old.replace("old::", "new::nested::");
+    let driver = help::read(HELP)?;
+    let mut output = Vec::new();
+    assert!(diff::modules((&driver, old), (&driver, &new), &mut output)?);
+    assert_eq!(
+        output,
+        b"  clippy::one_rule module old -> new::nested\n2 previous registrations, 2 candidate registrations, 1 module moves\n"
+    );
+    for (source, error) in [
+        (
+            old.replace("ONE_RULE_INFO", "LOST_INFO"),
+            "candidate source lacks clippy::one_rule",
+        ),
+        (
+            old.replace("TWO_INFO", "ONE_RULE_INFO"),
+            "duplicate Clippy registration ONE_RULE",
+        ),
+        (old.replace("];", ""), "unterminated Clippy registration list"),
+        (old.replace("TWO_INFO,", "TWO_INFO"), "invalid Clippy registration"),
+    ] {
+        output.clear();
+        assert_eq!(
+            diff::modules((&driver, old), (&driver, &source), &mut output),
+            Err(error.into())
+        );
+        assert!(output.is_empty());
+    }
+    Ok(())
+}

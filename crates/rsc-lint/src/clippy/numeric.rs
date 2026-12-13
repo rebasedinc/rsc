@@ -185,6 +185,7 @@ fn hex_preferred(n: u128) -> bool {
 #[derive(Clone, Copy)]
 enum Issue {
     Long,
+    Large,
     Uneven,
 }
 
@@ -210,15 +211,16 @@ fn grouping(n: Number<'_>) -> Result<(), Issue> {
         return Ok(());
     }
     let whole = groups(n.whole, false)?;
-    if n.prefix.is_empty() && whole.is_some_and(|w| w >= 5) {
-        return Ok(());
+    if n.prefix.is_empty() && whole.is_some_and(|w| w > 4) {
+        return Err(Issue::Large);
     }
     if matches!(n.prefix, "0x" | "0o") && n.whole.find('_').is_some_and(|i| i > 5) {
         return Err(Issue::Long);
     }
     if let Some(f) = n.fraction {
         let consistent = match (whole, groups(f, true)?) {
-            (Some(a), Some(b)) => a == b || b >= 5,
+            (_, Some(b)) if b > 4 => return Err(Issue::Large),
+            (Some(a), Some(b)) => a == b,
             (Some(a), None) => f.len() <= a,
             (None, Some(b)) => n.whole.len() <= b,
             (None, None) => true,
@@ -333,6 +335,7 @@ fn spelling<'a>(bytes: &'a [u8], expanded: bool, threshold: u64, mut emit: impl 
         );
     } else if !expanded && let Err(issue) = grouping(n) {
         let (rule, message) = match issue {
+            Issue::Large => ("clippy::large_digit_groups", "digit groups should be smaller"),
             Issue::Long => ("clippy::unreadable_literal", "long literal lacking separators"),
             Issue::Uneven if prefix.is_empty() => (
                 "clippy::inconsistent_digit_grouping",

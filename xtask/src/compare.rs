@@ -4,6 +4,9 @@ use std::{ffi::OsString, fs, io::Read, path::Path, process::Stdio};
 
 use crate::{command, step, wait};
 
+#[path = "../../crates/rsc-lint/tests/fixtures/numeric.rs"]
+mod numeric;
+
 pub(super) fn run(paths: &[OsString]) -> Result<(), String> {
     let mut query = command("rustc")?
         .args(["--print", "sysroot", "--print", "host-tuple"])
@@ -122,7 +125,91 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
         }
     }
     eprintln!("{label} matched all three primary ranges");
+    if channel == crate::pinned_channel()? {
+        numbers(channel)?;
+    }
     Ok(())
+}
+
+/// Compare all spelling rules in one invocation. The native test reads the same literal expectations.
+fn numbers(channel: &str) -> Result<(), String> {
+    let expected = numeric::expected();
+    let rules: std::collections::BTreeSet<_> = expected.iter().map(|hit| hit.rule).collect();
+    let label = format!("{channel} numeric literals");
+    let mut child = crate::catalog::driver(channel)
+        .args([
+            "--edition=2024",
+            "--crate-type=lib",
+            "--emit=metadata=-",
+            "--error-format=json",
+            "--cap-lints=warn",
+        ])
+        .args(rules.iter().map(|name| format!("-W{name}")))
+        .arg("crates/rsc-lint/tests/fixtures/stock/numbers.rs")
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("{label}: {e}"))?;
+    let stderr = child.stderr.take().ok_or("missing numeric diagnostics")?;
+    let (status, diagnostics) = capture(&label, &mut child, stderr, 131_072)?;
+    if !status.success() {
+        return Err(format!("{label}: {status}\n{diagnostics}"));
+    }
+    let mut lines = diagnostics.lines();
+    for hit in &expected {
+        let line = lines.next().ok_or_else(|| format!("{label}: missing {hit:?}"))?;
+        if !matches_finding(line, hit) {
+            return Err(format!("{label}: expected {hit:?}\nreceived {line}"));
+        }
+    }
+    let summary = format!(r#""message":"{} warnings emitted","code":null"#, expected.len());
+    if !lines.next().is_some_and(|line| line.contains(&summary)) || lines.next().is_some() {
+        return Err(format!("{label}: unexpected diagnostic or summary\n{diagnostics}"));
+    }
+    eprintln!(
+        "{label}: {} rules, {} findings, one driver invocation",
+        rules.len(),
+        expected.len()
+    );
+    Ok(())
+}
+
+// Match the pinned driver's compact output for controlled ASCII fixtures. Reject a changed shape.
+// The primary and every suggestion must cover the whole literal, including its type suffix.
+fn matches_finding(line: &str, hit: &numeric::Finding) -> bool {
+    let header = format!(
+        r#""message":"{}","code":{{"code":"{}","explanation":null}},"level":"warning","spans":["#,
+        hit.message, hit.rule
+    );
+    let mut spans = line.split(r#""byte_start":"#);
+    if !spans.next().is_some_and(|head| head.contains(&header)) {
+        return false;
+    }
+    let exact_span = |span: &str, range: &std::ops::Range<usize>| {
+        span.starts_with(&format!(r#"{},"byte_end":{},"#, range.start, range.end))
+            && span.contains(r#""is_primary":true"#)
+    };
+    let Some(primary) = spans.next() else { return false };
+    let no_edit = r#""suggested_replacement":null,"suggestion_applicability":null"#;
+    if !exact_span(primary, &hit.range) || !primary.contains(no_edit) {
+        return false;
+    }
+    // A source denial can add a note before the suggestions. It must select this rule.
+    if primary.contains(r#""message":"the lint level is defined here""#) {
+        let Some(start) = numeric::SOURCE.find(hit.rule) else { return false };
+        let Some(note) = spans.next() else { return false };
+        if !exact_span(note, &(start..start + hit.rule.len())) || !note.contains(no_edit) {
+            return false;
+        }
+    }
+    for (mode, text) in &hit.edits {
+        let Some(span) = spans.next() else { return false };
+        let edit = format!(r#""suggested_replacement":"{text}","suggestion_applicability":"{mode}""#);
+        if !exact_span(span, &hit.range) || !span.contains(&edit) {
+            return false;
+        }
+    }
+    spans.next().is_none()
 }
 
 /// Drain the pipe while the existing child deadline runs. Closing a full pipe bounds excess output.

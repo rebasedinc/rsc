@@ -37,6 +37,20 @@ pub(super) fn input(bytes: &[u8]) {
         }
     }
     let tree = parse(bytes, Edition::E2024);
+    if tree.diagnostics().is_empty() {
+        for literal in tree.root().literals() {
+            rsc_lint::clippy::numeric_literal(literal, 16_384, |hit| {
+                assert!(rsc_lint::catalog::clippy(hit.rule).is_some());
+                for (mode, replacement) in hit.suggestions() {
+                    if mode == "MachineApplicable" {
+                        // Automatic suffix edits can only add or remove a separator.
+                        let original = literal.text().iter().copied().filter(|&b| b != b'_');
+                        assert!(original.eq(replacement.bytes().filter(|&b| b != b'_')));
+                    }
+                }
+            });
+        }
+    }
     match rules.check(&tree, Limits::default()) {
         Ok(findings) => {
             assert!(findings.is_sorted_by_key(|f| (f.range.start, f.range.end, f.rule)));

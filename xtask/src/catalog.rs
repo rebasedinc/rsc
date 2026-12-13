@@ -11,7 +11,7 @@ use crate::{command_on, compare, pinned_channel};
 const SOURCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../crates/rsc-lint/src/catalog/pinned.rs");
 
 // Older releases reject options in the workspace's clippy.toml. Use the cross-version fixture.
-fn driver(channel: &str) -> std::process::Command {
+pub(super) fn driver(channel: &str) -> std::process::Command {
     let mut command = command_on(channel, "clippy-driver");
     command
         .env_remove("CLIPPY_ARGS")
@@ -34,8 +34,25 @@ fn driver_output(channel: &str, args: &[&str]) -> Result<String, String> {
     Ok(output)
 }
 
+fn registrations(path: &std::ffi::OsStr) -> Result<String, String> {
+    use std::io::Read as _;
+    let mut source = String::new();
+    let file = fs::File::open(path).map_err(|e| format!("opening {path:?}: {e}"))?;
+    file.take(1_048_577)
+        .read_to_string(&mut source)
+        .map_err(|e| format!("reading {path:?}: {e}"))?;
+    if source.len() > 1_048_576 {
+        return Err(format!("registration file {path:?} exceeds one MiB"));
+    }
+    Ok(source)
+}
+
 /// A comparison never regenerates the catalog or changes the selected compiler.
-pub(super) fn compare_installed(previous: &str, candidate: &str) -> Result<(), String> {
+pub(super) fn compare_installed(
+    previous: &str,
+    candidate: &str,
+    sources: Option<(&std::ffi::OsStr, &std::ffi::OsStr)>,
+) -> Result<(), String> {
     for channel in [previous, candidate] {
         if channel.is_empty()
             || channel.len() > 128
@@ -56,7 +73,13 @@ pub(super) fn compare_installed(previous: &str, candidate: &str) -> Result<(), S
         history::explain(&before);
     }
     let mut out = std::io::stdout().lock();
-    let changed = diff::report(&before, &after, &mut out).map_err(|e| e.to_string())?;
+    let mut changed = false;
+    if let Some((old, new)) = sources {
+        let previous = registrations(old)?;
+        let candidate = registrations(new)?;
+        changed = diff::modules((&before, &previous), (&after, &candidate), &mut out)?;
+    }
+    changed |= diff::report(&before, &after, &mut out).map_err(|e| e.to_string())?;
     out.flush().map_err(|e| e.to_string())?;
     if changed {
         return Err("Clippy tables differ. Review the affected rules and their examples.".into());

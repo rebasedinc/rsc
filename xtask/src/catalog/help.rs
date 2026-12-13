@@ -96,3 +96,49 @@ pub(super) fn read(output: &str) -> Result<BTreeMap<String, Lint<'_>>, String> {
     }
     Ok(rules)
 }
+
+/// Read the generated registration list. Ignore only leading comments and blank lines.
+/// The host limits the input to one MiB. An unrecognized row invalidates the list.
+pub(super) fn declarations(source: &str) -> Result<BTreeMap<String, &str>, String> {
+    let mut lines = source
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .skip_while(|line| line.starts_with("//"));
+    if lines.next() != Some("pub static LINTS: &[&::declare_clippy_lint::LintInfo] = &[") {
+        return Err("missing Clippy registration list".into());
+    }
+    let mut declarations = BTreeMap::new();
+    for line in lines.by_ref() {
+        if line == "];" {
+            if declarations.is_empty() || lines.next().is_some() {
+                return Err("empty or ambiguous Clippy registration list".into());
+            }
+            return Ok(declarations);
+        }
+        let (module, id) = line
+            .strip_prefix("crate::")
+            .and_then(|row| row.strip_suffix("_INFO,"))
+            .and_then(|row| row.rsplit_once("::"))
+            .filter(|(module, id)| {
+                module.len() <= 256
+                    && module.split("::").all(|part| {
+                        part.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                            && part
+                                .bytes()
+                                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    })
+                    && id.len() <= 256
+                    && id.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            })
+            .ok_or("invalid Clippy registration")?;
+        let name = format!("clippy::{}", id.to_ascii_lowercase());
+        if declarations.insert(name, module).is_some() {
+            return Err(format!("duplicate Clippy registration {id}"));
+        }
+    }
+    Err("unterminated Clippy registration list".into())
+}

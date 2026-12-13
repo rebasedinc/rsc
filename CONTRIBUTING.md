@@ -40,7 +40,11 @@ A control also checks that the native marker preserves Clippy findings and the f
 1. Use the installed 1.78.0, stable, `nightly-2026-04-01`, and pinned toolchains with their matching Clippy components.
 2. Run `cargo xtask compare-lint` to check all four pairs. A missing compiler or driver fails the command.
 
-The command installs nothing. The fixture uses edition 2021, which all four compilers support.
+The command installs nothing. All four compilers support the edition 2021 marker fixture.
+The pinned driver also checks [numeric literals](crates/rsc-lint/tests/fixtures/stock/numbers.rs) in edition 2024.
+The native test and the driver check the same [expected results](crates/rsc-lint/tests/fixtures/numeric.rs) independently.
+Each check covers the complete list, including group suppressions, warning caps, ranges, replacements and applicability.
+Add related cases to that fixture. Use one driver invocation for rules with compatible inputs and settings.
 
 ## Check the Clippy catalog
 
@@ -48,7 +52,10 @@ The command installs nothing. The fixture uses edition 2021, which all four comp
    Substitute the previous and candidate toolchains for other comparisons. The command installs nothing and changes no files in the catalog.
    It prints both driver versions, changed names, defaults, groups and descriptions.
    Equal tables return success. Differences return failure with a summary. A failed driver or invalid table stops the comparison.
-2. Check the registrations, options, implementations and examples even when the tables agree.
+2. Append both paths to `clippy_lints/src/declared_lints.rs` in driver order to check the registration modules.
+   Use the sources from the exact Rust revisions. Each file must fit in one MiB and match its driver by name.
+   A duplicate, missing or unknown name stops the comparison. Review each module move even when driver help stays unchanged.
+   Check the options, implementations and examples even when the tables agree.
    For the pinned candidate, the command also verifies known renames and removals.
    For another candidate, inspect its history separately. Two similar descriptions cannot prove a rename.
 3. On an approved pin change, review `src/tools/clippy/clippy_lints/src/deprecated_lints.rs` from the exact Rust source revision.

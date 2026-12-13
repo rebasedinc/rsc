@@ -376,38 +376,32 @@ fn stock_controls() {
 mod numeric;
 
 /// Preserve the primary spelling and all alternatives. A suffix digit can make an octal alternative invalid.
-/// A UUID and binary bit fields deliberately use unequal groups. Neither warrants an extra report.
+/// A group suppression must preserve the other finding on the same literal. A denial must respect the warning cap.
 #[test]
 fn numeric_spellings() {
-    use rsc_lint::clippy::numeric_literal;
-    let source = "fn f(){ (01, 01u8, 00, 0xf32, 0xAb_cd_1, 255_8, 256_8, 1.0e0_32, 1.123456e-3_f64, 0b1101_1, 0x12345678_1234_1234_1234_123456789abc, 65535); }";
-    let tree = rsc_syntax::parse(source.as_bytes(), rsc_syntax::Edition::E2024);
+    use rsc_lint::clippy::{Decision, RulePolicy, SourcePolicy, numeric_literal};
+    let tree = rsc_syntax::parse(numeric::SOURCE.as_bytes(), rsc_syntax::Edition::E2024);
+    assert_eq!(tree.diagnostics(), &[]);
+    let policy = SourcePolicy::read(&tree, 4096, |_| false).unwrap();
     let mut got = Vec::new();
     for lit in tree.root().literals() {
         numeric_literal(lit, 16_384, |m| {
-            let range = lit.range();
-            let edits = m
-                .suggestions()
-                .map(|(mode, s)| {
-                    assert_eq!(
-                        mode,
-                        if m.rule.ends_with("_literal_suffix") {
-                            "MachineApplicable"
-                        } else {
-                            "MaybeIncorrect"
-                        }
-                    );
-                    s
-                })
-                .collect::<Vec<_>>()
-                .join(",");
-            got.push((source.get(range).unwrap(), m.rule, edits));
+            let entry = rsc_lint::catalog::clippy(m.rule).unwrap();
+            let rule = RulePolicy::new(m.rule, entry.groups, Warn, Warn).with_limits(Warn, false);
+            let (_, decision) = rule.at(&policy, 0, lit.range().start).unwrap().decision();
+            if decision == Decision::Level(Allow) {
+                return;
+            }
+            assert_eq!(decision, Decision::Level(Warn), "{}", m.rule);
+            got.push(numeric::Finding {
+                range: lit.range(),
+                rule: m.rule,
+                message: m.message,
+                edits: m.suggestions().collect(),
+            });
         });
     }
-    assert_eq!(
-        got,
-        numeric::EXPECTED.map(|(s, rule, fix)| (s, rule, fix.to_owned()))
-    );
+    assert_eq!(got, numeric::expected());
 }
 
 /// The configured threshold includes its lower endpoint. Only a mask or aligned value warrants hexadecimal notation.

@@ -87,6 +87,7 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `mixed_case_hex_literals` | `0xAb` mixes cases. | `0xAB` uses one case. |
 | `unreadable_literal` | `123456` gives `123_456`. | `12345` needs no separator. |
 | `inconsistent_digit_grouping` | `123_45` gives `12_345`. | `1_234` has a short leading group. |
+| `large_digit_groups` | `1.12345_6` gives `1.123_456`. | `1_2345` uses four digits per full group. |
 | `unusual_byte_groupings` | `0xABC_D` gives `0xABCD`. | `0b1101_1` can describe bit fields. |
 | `mistyped_literal_suffixes` | `255_8` gives `255_u8`. | `256_8` exceeds the range of an eight-bit integer. |
 | `separated_literal_suffix` | `1_u8` gives `1u8`. | `1u8` has no separator. |
@@ -100,6 +101,10 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 3. Apply `SourcePolicy::at` to each candidate at the start of the literal. One literal can trigger several rules.
 4. Compare the entire original range, including the suffix. Call `suggestions()` only when the comparison needs the alternatives.
 
+Check decimal groups on both sides of the decimal point. A full group wider than four digits can trigger `large_digit_groups`.
+Unequal full groups within one part take precedence over their width. A suspected type suffix takes precedence over both.
+For example, `1_8` has value 18. The suggestion `1_i8` has value 1. Keep it manual.
+
 Select literal expressions in expanded syntax before the compiler lowers them.
 For example, lowering can remove the literal from `format!("{}", 123456u32)`.
 For an initializer from `include!`, use `rsc_syntax::parse_expression` on the included bytes.
@@ -108,7 +113,7 @@ Keep the token ranges in the included file. Inherit policy from the include call
 An authored argument such as `0u8` in `vec![0u8; n]` can survive expansion as an expression.
 The parser preserves the argument in a token tree. The host must verify the expression and its original range.
 Use `numeric_token` for that range and for a number in a match pattern.
-Pass the token's expansion context. Clippy skips the three digit grouping checks in local expansions.
+Pass the token's expansion context. Clippy skips the four digit grouping checks in local expansions.
 The other six checks can still report a literal at its expansion site.
 Exclude the unary minus. Keep the suffix. A partial token makes the comparison incomplete.
 A macro such as `stringify!` can accept identical text without producing a numeric expression.

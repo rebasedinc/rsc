@@ -1,0 +1,4 @@
+pub static LINTS: &[&::declare_clippy_lint::LintInfo] = &[
+    crate::old::ONE_RULE_INFO,
+    crate::other::TWO_INFO,
+];
