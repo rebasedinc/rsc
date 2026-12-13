@@ -1119,6 +1119,25 @@ fn casts_keep_the_comparison_and_shift_operators() {
     }
 }
 
+/// At 100 columns, a declaration can keep its parameters together while the return type needs another line.
+/// Charging both the same width kept the arrow beside the last parameter.
+#[test]
+fn declaration_returns_reserve_the_brace_width() {
+    let source = b"trait Load{fn load_entry(path:impl AsRef<Path>,working_dir:impl AsRef<Path>)->Result<Self,Self::Err>;}";
+    let legacy = b"trait Load {
+    fn load_entry(path: impl AsRef<Path>, working_dir: impl AsRef<Path>)
+        -> Result<Self, Self::Err>;
+}
+";
+    let modern = b"trait Load {
+    fn load_entry(path: impl AsRef<Path>, working_dir: impl AsRef<Path>)
+    -> Result<Self, Self::Err>;
+}
+";
+    check(source, legacy, Edition::E2021, StyleEdition::E2021);
+    check(source, modern, Edition::E2021, StyleEdition::E2024);
+}
+
 /// Visibility and lifetime prefixes need a space before a type. A qualified path is not a generic argument.
 /// Joining the angle bracket to a keyword or `as` to a macro call changes the width of the path.
 #[test]

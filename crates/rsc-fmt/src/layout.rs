@@ -1752,7 +1752,7 @@ fn commented_binding(node: SyntaxNode<'_>) -> bool {
 }
 
 fn parameters(node: SyntaxNode<'_>) -> ListKind {
-    let mut terminator = if node.text().ends_with(b";") { 1 } else { 2 };
+    let mut where_clause = false;
     let mut width = 0;
     let mut result = None;
     let mut flat = Some(0usize);
@@ -1777,12 +1777,15 @@ fn parameters(node: SyntaxNode<'_>) -> ListKind {
                         type_width::field(n).map(|n| sum + usize::from(sum != 0) * 2 + usize::from(n))
                     });
                 }
-                NodeKind::Where => terminator = 0,
+                NodeKind::Where => where_clause = true,
                 _ => {}
             }
         }
     }
+    // A declaration reserves its semicolon even when a where clause moves it to another line.
+    let terminator = if node.text().ends_with(b";") { 1 } else { 2 * usize::from(!where_clause) };
     ListKind::Parameters {
+        where_clause,
         suffix: u8::try_from(width + terminator).unwrap_or(u8::MAX),
         flat: u8::try_from(flat.unwrap_or(0)).unwrap_or(u8::MAX),
         result,
@@ -3042,6 +3045,7 @@ enum ListKind {
     Record,
     Variant,
     Parameters {
+        where_clause: bool,
         suffix: u8,
         flat: u8,
         result: Option<u8>,
@@ -5778,9 +5782,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     result_line = Some(lines.start);
                     result_indent = lines.depth * 4;
                 }
-                if split_return {
+                // Without a where clause, the return type reserves space for ` {` even on a declaration.
+                let split_signature = matches!(kind, ListKind::Parameters { result: Some(width), where_clause: false, .. }
+                    if !list.vertical() && lines.column() + b" -> ".len() + usize::from(width) + 2 > 100);
+                if split_return || split_signature {
                     lines.line();
-                    lines.bytes.spaces((lines.depth + 1) * 4);
+                    if split_return || options.style_edition == crate::StyleEdition::E2021 {
+                        lines.bytes.spaces((lines.depth + 1) * 4);
+                    }
                 }
             }
             Role::Macro(node, item, layout) => {
