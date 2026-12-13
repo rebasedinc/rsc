@@ -4638,6 +4638,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.space();
                 }
             }
+            Role::WhereStart(_) => {
+                if previous.as_ref().is_some_and(|p| {
+                    matches!(p.role, Role::TypeEquals { .. })
+                        || matches!(p.role, Role::ParametersClose) && lines.bytes[lines.start..].trim_ascii_start() == b")"
+                }) {
+                    lines.space();
+                } else {
+                    lines.line();
+                }
+                lines.write(b"where");
+                lines.line();
+                lines.depth += 1;
+            }
             Role::WhereEnd
                 if let Some((end, used)) = empty_impl_where
                     && end == part.range.start =>
@@ -6713,19 +6726,6 @@ fn write_part(
                 lines.line();
             }
         }
-        Role::WhereStart(_) => {
-            if previous.is_some_and(|p| {
-                matches!(p.role, Role::TypeEquals { .. })
-                    || matches!(p.role, Role::ParametersClose) && lines.bytes[lines.start..].trim_ascii_start() == b")"
-            }) {
-                lines.space();
-            } else {
-                lines.line();
-            }
-            lines.write(b"where");
-            lines.line();
-            lines.depth += 1;
-        }
         Role::WhereComma => {
             if !next.is_some_and(|p| matches!(p.role, Role::WhereEnd)) {
                 lines.write(b",");
@@ -6895,6 +6895,7 @@ fn write_part(
         }
         Role::EmptyCall(_)
         | Role::WhereColon(_)
+        | Role::WhereStart(_)
         | Role::WhereBound
         | Role::AssociatedBound(_)
         | Role::TraitColon { .. }
