@@ -472,6 +472,23 @@ fn main() {}
 
 The compiler accepts the source. After rustfmt removes the import, the compiler reports an unfulfilled lint expectation.
 
+### A child module can export a macro to later siblings
+
+The [four declarations](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/configs/reorder_modules/true.rs) have no outer attributes.
+The files for `lorem` and `dolor` start with `#![macro_use]`.
+Each defines `macro_rules! picked`. The first definition expands `picked!()` to `1`. The second expands it to `2`.
+The files for `ipsum` and `sit` each declare `pub const VALUE: i32 = picked!();`.
+
+In source order, the two constants have values `[1, 2]`.
+Both default styles of `nightly-2026-12-05` [sort the declarations](../../crates/rsc-fmt/tests/fixtures/rustfmt/expected/configs/reorder_modules/true.rs).
+The result is `[2, 1]` even when rustfmt reads all four child files.
+The native formatter keeps the declaration order.
+
+The [44 declarations](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/reorder_modules/enabled_style_edition_2024.rs) reproduce the change in style 2024.
+Use `x86` and `u8` for the definitions. Read the constants in `v0s` and `x86_128`.
+The source declares `ZY_XW` twice. Its file starts with `#![cfg(target_arch = "wasm32")]`, so both declarations are inactive on the test host.
+All other child files are empty. The [sorted parent](../../crates/rsc-fmt/tests/fixtures/rustfmt/expected/reorder_modules/enabled_style_edition_2024.rs) reverses both values with identical child files.
+
 ### A derive can read the commas in a function pointer type
 
 The [binding in issue 2164](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-2164.rs) derives `Debug`, `Copy` and `Clone`.
