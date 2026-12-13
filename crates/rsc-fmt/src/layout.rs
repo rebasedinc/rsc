@@ -39,6 +39,7 @@ enum Body {
     Trait,
     ReturnType,
     ReturnGroup,
+    TypePath,
     TypeArguments(bool),
     Binder,
     TypeParameters(GenericOwner),
@@ -222,12 +223,23 @@ struct Frame<'s> {
     wrapped: bool,
 }
 
-/// Comments and captures are not empty parameters.
-fn empty_angles(node: SyntaxNode<'_>) -> bool {
-    node.text()
+/// An empty argument list can separate a cast type from a comparison or shift.
+fn removable_angles(node: SyntaxNode<'_>, body: Body, source: &[u8], edition: Edition) -> bool {
+    if !node
+        .text()
         .strip_prefix(b"<")
         .and_then(|t| t.strip_suffix(b">"))
         .is_some_and(|t| t.trim_ascii().is_empty())
+    {
+        return false;
+    }
+    if body != Body::TypePath {
+        return true;
+    }
+    let rest = &source[node.range().end..];
+    let next = rsc_syntax::lex(rest, edition)
+        .find(|t| !matches!(t.kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)));
+    !next.is_some_and(|t| t.kind == Kind::Punct(b'<') && rest.get(t.range.end) != Some(&b'='))
 }
 
 impl<'s> Frame<'s> {
@@ -661,7 +673,7 @@ impl<'s> Parts<'s> {
                     let role = match node.kind() {
                         NodeKind::Statement if node.text() == b";" && !after_item => continue,
                         NodeKind::Generics if matches!(parent, NodeKind::Item | NodeKind::Path)
-                            && empty_angles(node)
+                            && removable_angles(node, frame.body, self.source, self.edition)
                             && !self.observed.is_some_and(|n| n.range().contains(&range.start)) => {
                             let before = frame.node.children()
                                 .take_while(|c| !matches!(c, Element::Node(n) if n.range().start == range.start))
@@ -938,7 +950,10 @@ impl<'s> Parts<'s> {
                             range,
                         }));
                     }
-                    if node.kind() == NodeKind::Generics && matches!(parent, NodeKind::Path | NodeKind::Postfix) {
+                    if node.kind() == NodeKind::Path && parent == NodeKind::Type {
+                        body = Body::TypePath;
+                    } else if node.kind() == NodeKind::Generics && matches!(parent, NodeKind::Path | NodeKind::Postfix)
+                    {
                         body = Body::TypeArguments(parent == NodeKind::Postfix);
                     } else if node.kind() == NodeKind::Generics && parent == NodeKind::Item {
                         body = Body::TypeParameters(match frame.body {
@@ -1107,7 +1122,7 @@ impl<'s> Parts<'s> {
                     {
                         let mut tail = frame.children.clone();
                         if matches!(tail.next(), Some(Element::Token(Kind::Punct(b':'), _)))
-                            && matches!(tail.next(), Some(Element::Node(n)) if n.kind() == NodeKind::Generics && empty_angles(n))
+                            && matches!(tail.next(), Some(Element::Node(n)) if n.kind() == NodeKind::Generics && removable_angles(n, frame.body, self.source, self.edition))
                         {
                             frame.children = tail;
                             continue;

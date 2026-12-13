@@ -460,6 +460,15 @@ Pinned rustfmt accepts those bytes without further changes. This example has no 
 The launch styles use the pinned rustfmt bytes when the output is valid, preserves meaning and stays stable.
 The exceptions below apply to specific failures. A different line break in valid, stable Rust still counts as a defect.
 
+### Empty type arguments before a comparison or shift
+
+In [rustfmt #4621](https://github.com/rust-lang/rustfmt/issues/4621), the comparison follows a cast.
+Both default styles turn `x as i32<> < 0` into `x as i32 < 0`.
+The compiler reads `<` as the start of type arguments and rejects the result.
+The same problem affects `<<`.
+The native formatter keeps the empty arguments before these two operators.
+It can remove them before `<=` or inside a parenthesized cast.
+
 ### Extra comma after a match arm comment
 
 With `nightly-2026-12-05`, both default styles can insert an extra comma between a match arm and its comment.

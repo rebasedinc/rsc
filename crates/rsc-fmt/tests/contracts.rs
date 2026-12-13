@@ -1049,6 +1049,16 @@ fn let_conditions_and_range_endpoints_keep_their_scope() {
     }
 }
 
+/// The operator after a cast must stay an operator. Removing empty type arguments made Rust parse generics instead.
+#[test]
+fn casts_keep_the_comparison_and_shift_operators() {
+    let source = b"fn f(x:u8){let _=(x as u32::<> < 7,x as u32<> << 1,x as u32<> <= 4);}";
+    let expected = b"fn f(x: u8) {\n    let _ = (x as u32::<> < 7, x as u32<> << 1, x as u32 <= 4);\n}\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2018, style);
+    }
+}
+
 /// Visibility and lifetime prefixes need a space before a type. A qualified path is not a generic argument.
 /// Joining the opening angle bracket to a keyword also changes the width of its line.
 #[test]
