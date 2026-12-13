@@ -4617,3 +4617,9 @@ fn borrowed_const_fits_an_inline_block() {
 fn match_operand_controls_argument_breaks() {
     check_default_styles!("chain-width/match-operand");
 }
+
+/// A nested call can fit after the argument or the method moves. The old layout always split the closure body.
+#[test]
+fn closure_calls_use_the_width_after_each_break() {
+    check_default_styles!("chain-width/nested-method");
+}

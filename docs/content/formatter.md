@@ -161,6 +161,10 @@ The [receiver examples](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver
 The final method can move below the receiver when the complete argument needs more space than its continuation line.
 The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-calls-default.rs) also covers a macro inside the receiver.
 
+A [nested method](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-method-default.rs) can keep a closure on one line after a break before the dot.
+The formatter compares the printed call beside the binding and below it. It also checks the argument on its own line.
+A vertical argument reserves its comma. A horizontal argument shares its line with the closing parentheses.
+
 The [conditions](../../crates/rsc-fmt/tests/fixtures/chain-width/conditions.rs) include an awaited call and a name that cannot fit after a keyword.
 The formatter measures the last condition line before moving the opening brace.
 An empty block needs room for both braces and any semicolon.

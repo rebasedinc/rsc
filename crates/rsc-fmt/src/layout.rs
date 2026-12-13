@@ -32,7 +32,7 @@ enum Body {
     FunctionBlock,
     FunctionPointer,
     InlineTail { width: u8, suffix: u8, chained: bool },
-    ClosureTail { width: u8, suffix: u8, chained: bool },
+    ClosureTail { width: u8, header: bool },
     LetElse(u8),
     TypeAlias,
     TraitAlias,
@@ -772,11 +772,10 @@ impl<'s> Parts<'s> {
                                 record_closure_width(record, rest).map(chains::line_width)
                             });
                             if let Some(width) = tail {
-                                let (suffix, chained) = closing_punctuation(rest, true, core::iter::empty());
-                                body = Body::ClosureTail { width: width + suffix, suffix, chained };
+                                body = Body::ClosureTail { width, header: false };
                             } else if let Some(width) = chains::match_width(node) {
                                 // The punctuation after the last arm does not use space on the match line.
-                                body = Body::ClosureTail { width: chains::line_width(width), suffix: 0, chained: false };
+                                body = Body::ClosureTail { width: chains::line_width(width), header: true };
                             }
                             None
                         }
@@ -2968,6 +2967,7 @@ fn packed_literals(array: SyntaxNode<'_>) -> bool {
 enum CallFit {
     Default,
     ClosureList(u8),
+    ClosureCall(chains::ClosureCall),
     Block(chains::BlockArgument),
     OpaqueGroup,
     Receiver(u8),
@@ -3085,6 +3085,8 @@ fn list_open<'s>(
                             fit = CallFit::Packed(headers);
                         } else if let Some(method) = shape.argument_method() {
                             fit = CallFit::Method(method);
+                        } else if let Some(call) = shape.closure_call() {
+                            fit = CallFit::ClosureCall(call);
                         }
                     }
                     nested_chain |= split || shape.wraps(0) || shape.argument_chain;
@@ -3290,6 +3292,12 @@ impl ListStart {
             );
         }
         if let ListKind::ClosureArgument(Some(head)) = self.kind
+            && head.call
+            && method
+        {
+            self.vertical |= head.split_call(call, lines.column() + 1, reserve(&source[end..]) + 2 * method_tries());
+        }
+        if let ListKind::ClosureArgument(Some(head)) = self.kind
             && head.macro_width != 0
         {
             let width = usize::from(head.macro_width);
@@ -3378,6 +3386,14 @@ impl ListStart {
         let reserve = reserve(suffix);
         let used = lines.column() + 2 + reserve;
         let indent = (lines.depth + 1) * 4;
+        if let CallFit::ClosureCall(callback) = fit {
+            let placement = callback.placement(used, indent, reserve + 1, *combine_chain);
+            self.vertical |= placement == chains::Placement::Argument;
+            self.omit_comma =
+                *combine_chain && matches!(placement, chains::Placement::Argument | chains::Placement::Inline);
+            *combine_chain = placement == chains::Placement::Method;
+            return;
+        }
         if let CallFit::Packed(headers) = fit {
             self.vertical = headers.move_argument(100usize.saturating_sub(used), indent, *combine_chain);
             return;
@@ -3604,6 +3620,7 @@ impl List {
             });
         let suffix = match self.kind {
             ListKind::Record if following.starts_with(b"=>") => 5,
+            ListKind::SingleArgument { .. } if self.omit_comma && following.starts_with(b";") => 0,
             _ if self.kind.call()
                 && parent.is_none()
                 && following == b")"
@@ -3886,6 +3903,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 try_header = (brace, limit.saturating_sub(reserve));
             }
         }
+        // Measure the suffix before lookahead enters the closure. A vertical caller ends the line with a comma.
+        let closure_end =
+            if matches!(part.role, Role::Brace(Body::ClosureTail { header: false, .. })) && part.text == b"{" {
+                let end = parts.stack.last().expect("an active closure block").node.range().end;
+                closing_punctuation(&source[end..], true, lists.iter().rev())
+            } else {
+                (0, false)
+            };
         let mut next = parts.read()?;
         let mut split_empty = false;
         let mut control_open = false;
@@ -4068,24 +4093,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.depth += 1;
                 column = indent;
             }
-            let reserve = if column == 0 && (chain.argument_method().is_some() || chain.packed.is_some()) {
-                if chain.packed.is_some()
-                    || lists.last().is_some_and(|list| {
-                        matches!(
-                            list.kind,
-                            ListKind::SingleArgument {
-                                combine_chain: false,
-                                ..
-                            }
-                        )
-                    })
-                {
-                    column = lines.column();
-                }
-                usize::from(closing_punctuation(&source[chain.span.end..], false, lists.iter().rev()).0)
-            } else {
-                suffix + usize::from(argument_comma)
-            };
+            let callback = chain.closure_call().is_some();
+            let reserve =
+                if column == 0 && (callback || chain.argument_method().is_some() || chain.packed.is_some()) {
+                    if chain.packed.is_some() || lists.last().is_some_and(|list| {
+                        // A short wrapper permits a method break. A packed argument needs the opposite layout.
+                        matches!(list.kind, ListKind::SingleArgument { combine_chain, .. } if combine_chain == callback)
+                    }) {
+                        column = lines.column();
+                    }
+                    usize::from(closing_punctuation(&source[chain.span.end..], false, lists.iter().rev()).0)
+                } else {
+                    suffix + usize::from(argument_comma)
+                };
             let reserve = if guard_end.is_some_and(|(end, _)| end == chain.span.end) {
                 5
             } else {
@@ -4259,6 +4279,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             if list.kind.call()
                                 && chains::flat_closure_body(body)
                                     .or_else(|| record_closure_width(body, suffix))
+                                    .or_else(|| {
+                                        matches!(list.kind, ListKind::ClosureArgument(Some(h)) if h.call)
+                                            .then(|| chains::operand_width(body))?
+                                    })
                                     .is_some_and(|width| {
                                         let end = closing_punctuation(suffix, true, lists.iter().rev()).0;
                                         width + usize::from(end) > inline_room(&lines, &lists, end)
@@ -5303,7 +5327,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                 }
             }
-            Role::Brace(body @ Body::ClosureTail { width, suffix, chained })
+            Role::Brace(body @ Body::ClosureTail { width, .. })
                 if part.text == b"{"
                     && !next.as_ref().is_some_and(|p| {
                         p.text == b"}"
@@ -5328,12 +5352,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         {
                             true
                         }
-                        Some(list) if list.vertical() && matches!(list.kind, ListKind::ClosureArgument(_)) => {
+                        Some(list)
+                            if list.vertical()
+                                && matches!(list.kind, ListKind::ClosureArgument(head) if !head.is_some_and(|h| h.call)) =>
+                        {
                             next.as_ref().is_some_and(|p| p.text == b"match")
                                 && usize::from(width) + lines.column() <= 100
                         }
                         _ => {
-                            usize::from(width) + statements.chain_suffix(chained, &lines)
+                            let (suffix, chained) = closure_end;
+                            usize::from(width) + usize::from(suffix) + statements.chain_suffix(chained, &lines)
                                 <= inline_room(&lines, &lists, suffix)
                         }
                     } =>
@@ -6776,10 +6804,16 @@ fn closing_punctuation<'a>(
             b'=' if closure && rest.starts_with(b">") => return (width + 5, false),
             b')' | b']' => {
                 // A vertical list ends this line with the argument comma.
-                if let Some(parent) = parents.next()
-                    && parent.vertical()
-                {
-                    return (width + u8::from(parent.trailing_comma()), false);
+                if let Some(parent) = parents.next() {
+                    if parent.vertical() {
+                        return (width + u8::from(parent.trailing_comma()), false);
+                    }
+                    if parent.omit_comma
+                        && matches!(parent.kind, ListKind::SingleArgument { .. })
+                        && rest.trim_ascii_start().starts_with(b";")
+                    {
+                        return (width + 1, false);
+                    }
                 }
                 width += 1;
             }
