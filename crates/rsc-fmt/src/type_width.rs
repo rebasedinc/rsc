@@ -7,7 +7,7 @@ use crate::chains;
 /// Measure a precise capture bound before the signature chooses a line for its arrow.
 /// Only the first line of a multiline result needs space after the parameters.
 #[derive(Clone, Copy)]
-pub(super) struct Captures {
+pub(super) struct ReturnBounds {
     pub(super) open: usize,
     pub(super) end: usize,
     pub(super) split_params: bool,
@@ -15,7 +15,7 @@ pub(super) struct Captures {
     pub(super) vertical: bool,
 }
 
-impl Captures {
+impl ReturnBounds {
     pub(super) fn read(signature: SyntaxNode<'_>, indent: usize, after_params: usize, legacy: bool) -> Option<Self> {
         let ty = signature.children().find_map(|child| match child {
             Element::Node(n) if n.kind() == NodeKind::Type => Some(n),

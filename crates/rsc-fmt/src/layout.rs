@@ -4003,7 +4003,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut try_header = (0, 0);
     let mut result_line = None;
     let mut result_indent = 0;
-    let mut captures: Option<type_width::Captures> = None;
+    let mut return_bounds: Option<type_width::ReturnBounds> = None;
     let mut empty_impl_where = None;
     let mut where_wrap = None;
     let mut previous: Option<Part<'_>> = None;
@@ -4996,7 +4996,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
                 lines.write(b"[");
             }
-            Role::ReturnBound if captures.is_some_and(|c| c.split_bounds && part.range.start < c.end) => {
+            Role::ReturnBound if return_bounds.is_some_and(|c| c.split_bounds && part.range.start < c.end) => {
                 if lines.bytes[lines.start..].trim_ascii() == b">" {
                     lines.space();
                 } else {
@@ -5024,14 +5024,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 };
                 let after = lines.column() + 2;
                 let split = if let Some(node) = signature.filter(|_| after + result > 100) {
-                    captures = type_width::Captures::read(
+                    return_bounds = type_width::ReturnBounds::read(
                         node,
                         lines.depth * 4,
                         after,
                         lines.style == crate::StyleEdition::E2021,
                     );
                     // Keep empty parameters together when the result must break inside its type arguments.
-                    match captures {
+                    match return_bounds {
                         Some(c) => c.split_params,
                         None if lines.depth * 4 + result > 100 => !node.children().any(|c| {
                             matches!(c, Element::Node(n) if n.kind() == NodeKind::Type
@@ -5178,7 +5178,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                     || column + 2 + usize::from(flat) + usize::from(suffix) > 100)
                         }
                         ListKind::Types(_) if type_break == Some(part.range.start) => true,
-                        ListKind::Types(_) if let Some(c) = captures.filter(|c| c.open == part.range.start) => {
+                        ListKind::Types(_) if let Some(c) = return_bounds.filter(|c| c.open == part.range.start) => {
                             c.vertical
                         }
                         ListKind::Types(g) if part.range.start < try_header.0 => {
@@ -5414,7 +5414,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     && lines.column() + 4 + usize::from(width) > 100
                     && let Some(frame) = parts.stack.iter().rev().find(|f| f.body == Body::Function)
                 {
-                    captures = type_width::Captures::read(
+                    return_bounds = type_width::ReturnBounds::read(
                         frame.node,
                         lines.depth * 4,
                         lines.column(),
@@ -5751,7 +5751,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                 tail.starts_with(b")")
                                     || tail.starts_with(b">()")
                                     || tail.starts_with(b"-> ")
-                                    || captures.is_some_and(|c| {
+                                    || return_bounds.is_some_and(|c| {
                                         c.split_bounds && previous.as_ref().is_some_and(|p| p.range.end == c.end)
                                     })
                                     || tail == b"> {"
@@ -6165,7 +6165,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
         {
             let final_bound = matches!(part.role, Role::ReturnBound)
                 || matches!(part.role, Role::ParametersClose)
-                    && (captures.is_some_and(|c| part.range.end <= c.end)
+                    && (return_bounds.is_some_and(|c| part.range.end <= c.end)
                         || part.text == b">" && next.as_ref().is_some_and(|p| matches!(p.text, b":" | b"(")))
                 || matches!(part.role, Role::Word)
                     && previous.as_ref().is_some_and(|p| matches!(p.role, Role::ReturnBound));
