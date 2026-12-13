@@ -418,6 +418,19 @@ Rustfmt also removes the keyword from a declaration inside `macro_rules! m1`.
 An attribute that inspects the definition counts seven `where` keywords instead of eight.
 The [corrected target](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/where-clause/empty-where-ret-ty-style-edition-2024.rs) restores only those two keywords.
 
+### An imported derive can have a familiar name
+
+A crate can import its own `Eq` and `Debug` derives.
+In the [adjacent derives example](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/configs/merge_derives/true.rs), a custom `Eq` records whether a later derive attribute names `Debug`.
+It sees `Debug` on all six enums.
+Both rustfmt styles merge adjacent attributes. The derive then sees `Debug` on only two enums.
+The [native output](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/configs/merge_derives/true.rs) keeps the attributes separate.
+
+In [issue 2479](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-2479.rs), a custom `Debug` records the enum body as text.
+Both rustfmt styles add a comma after `TOGGLE`.
+The [native output](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2479.rs) keeps the original ending.
+These observations depend on the imported derives.
+
 ## Other differences in comment handling
 
 Both default styles of `nightly-2026-12-05` can discard a comment between a module name and its opening brace.
