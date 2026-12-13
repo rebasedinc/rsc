@@ -65,6 +65,11 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 3. Apply `SourcePolicy::at` to each candidate at the start of the literal. One literal can trigger several rules.
 4. Compare the entire original range, including the suffix. Call `suggestions()` only when the comparison needs the alternatives.
 
+Select literal expressions in expanded syntax before the compiler lowers them.
+For example, lowering can remove the literal from `format!("{}", 123456u32)`.
+For an array expression from `include!`, keep the token ranges in the included file.
+Resolve the policy at the include call. The array has no module of its own.
+
 An authored argument such as `0u8` in `vec![0u8; n]` can survive expansion as an expression.
 The parser preserves the argument in a token tree. The host must verify the expression and its original range.
 Use `numeric_token` for that range and for a number in a match pattern.
@@ -91,7 +96,10 @@ Clippy anchors the package reports at byte zero of the configuration file or cra
 The metadata rule checks the description, license or license file, repository, keywords and categories.
 Each list requires a nonempty entry. Set `cargo-ignore-publish = true` to include private packages in that check.
 Both attribute rules default to allow. Select active sites that support expectations and reasons, starting at Rust 1.81.
-Use `attribute_matches` for authored attributes. Resolve the level at the candidate start with the inherited `RulePolicy`.
+Use `attribute_matches` for authored attributes. Check the expanded owner when selecting eligible sites.
+A procedural macro can preserve an authored attribute on a method that the macro generates.
+Exclude these external owners even when the attribute retains its original syntax context.
+Resolve the level at the candidate start with the inherited `RulePolicy`.
 Only a direct or conditional outer `allow` can suggest `expect`. The edit covers the five bytes of the name.
 Use `AttributeMatch::expanded` for each local expansion. Supply the compiler's attribute name, range and reason flag.
 Exclude an interpolated name from another context, such as the caller's `allow` in `#[$meta]`.
@@ -113,7 +121,10 @@ The `disallowed-names` setting replaces the defaults. An entry of `".."` keeps t
 Use `BinaryOperator` with the original operator bytes and the expression's expansion context.
 An authored expression in a macro argument can retain its original context.
 A local expansion can trigger `integer_division` and `modulo_one`. Exclude it from `identity_op`, `eq_op` and `erasing_op`.
-For `identity_op`, compare the surviving operand. The host must account for references and precedence before comparing replacement text.
+For `identity_op`, supply the simple constant value inside a borrow such as `&0` in `x + &0`.
+Keep the reference for `integer_checks`. For example, `x * &0` gives no `erasing_op` finding.
+Compare the surviving operand with its original grouping. For `&x + 0`, Clippy suggests `x`.
+For `n + 0` with `n: &i32`, Clippy suggests `*n`. The host must check precedence before it uses a suggestion.
 Use the actual primitive integer width and signedness. Exclude overloaded operators and unresolved facts.
 A known nonconstant operand differs from missing analysis. A shift such as `1 << 0` can express a bit mask.
 For `eq_op`, use stable identities for resolved bindings or typed constants. Skip test functions and expansion sites.
