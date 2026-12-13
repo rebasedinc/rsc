@@ -399,17 +399,21 @@ fn source_spellings() {
                 record(spelling::Finding {
                     range: lit.range(),
                     rule: m.rule,
-                    message: m.message,
-                    edits: m.suggestions().collect(),
+                    message: m.message.to_owned(),
+                    edits: m.suggestions().map(|(mode, s)| (lit.range(), mode, s)).collect(),
                 });
             });
         } else if node.kind() == rsc_syntax::NodeKind::Item {
             rsc_lint::clippy::item_visibility(node, |m| {
                 record(spelling::Finding {
-                    range: m.range,
+                    range: m.range.clone(),
                     rule: m.rule,
-                    message: m.message,
-                    edits: m.suggestion.into_iter().map(|(mode, s)| (mode, s.to_owned())).collect(),
+                    message: m.message.to_owned(),
+                    edits: m
+                        .suggestion
+                        .into_iter()
+                        .map(|(mode, s)| (m.range.clone(), mode, s.to_owned()))
+                        .collect(),
                 });
             });
         }

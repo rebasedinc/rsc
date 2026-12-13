@@ -175,7 +175,7 @@ fn spellings(channel: &str) -> Result<(), String> {
 }
 
 // Match the pinned driver's compact output for controlled ASCII fixtures. Reject a changed shape.
-// The primary and every suggestion must cover the whole source spelling.
+// Check the primary and every suggested replacement at their own source coordinates.
 fn matches_finding(line: &str, hit: &spelling::Finding) -> bool {
     let header = format!(
         r#""message":"{}","code":{{"code":"{}","explanation":null}},"level":"warning","spans":["#,
@@ -204,10 +204,10 @@ fn matches_finding(line: &str, hit: &spelling::Finding) -> bool {
             return false;
         }
     }
-    for (mode, text) in &hit.edits {
+    for (range, mode, text) in &hit.edits {
         let Some(span) = spans.next() else { return false };
         let edit = format!(r#""suggested_replacement":"{text}","suggestion_applicability":"{mode}""#);
-        if !exact_span(span, &hit.range) || !span.contains(&edit) {
+        if !exact_span(span, range) || !span.contains(&edit) {
             return false;
         }
     }

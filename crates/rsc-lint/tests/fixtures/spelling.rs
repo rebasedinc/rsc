@@ -8,16 +8,16 @@ pub(super) const SOURCE: &str = include_str!("stock/spelling.rs");
 pub(super) struct Finding {
     pub range: Range<usize>,
     pub rule: &'static str,
-    pub message: &'static str,
-    pub edits: Vec<(&'static str, String)>,
+    pub message: String,
+    pub edits: Vec<(Range<usize>, &'static str, String)>,
 }
 
-pub(super) fn expected(preserve_comments: bool) -> Vec<Finding> {
+pub(super) fn expected(native: bool) -> Vec<Finding> {
     let mut findings = numbers();
     let short = ("clippy::pub_with_shorthand", "usage of `pub` without `in`");
     let long = ("clippy::pub_without_shorthand", "usage of `pub` with `in`");
     let needless = "clippy::needless_pub_self";
-    let commented = if preserve_comments { None } else { Some("pub(super)") };
+    let commented = if native { None } else { Some("pub(super)") };
     for (text, (rule, message), edit) in [
         ("pub(self)", (needless, "unnecessary `pub(self)`"), Some("")),
         ("pub(self)", short, Some("pub(in self)")),
@@ -32,11 +32,15 @@ pub(super) fn expected(preserve_comments: bool) -> Vec<Finding> {
         let start = SOURCE
             .find(&format!("{text} mod "))
             .expect("fixture contains the module");
+        let range = start..start + text.len();
         findings.push(Finding {
-            range: start..start + text.len(),
             rule,
-            message,
-            edits: edit.into_iter().map(|e| ("MachineApplicable", e.to_owned())).collect(),
+            message: message.to_owned(),
+            edits: edit
+                .into_iter()
+                .map(|e| (range.clone(), "MachineApplicable", e.to_owned()))
+                .collect(),
+            range,
         });
     }
     findings
@@ -115,11 +119,15 @@ fn numbers() -> Vec<Finding> {
         } else {
             "MaybeIncorrect"
         };
+        let range = start..start + literal.len();
         Finding {
-            range: start..start + literal.len(),
             rule,
-            message,
-            edits: replacements.iter().map(|&s| (applicability, s.to_owned())).collect(),
+            message: message.to_owned(),
+            edits: replacements
+                .iter()
+                .map(|&s| (range.clone(), applicability, s.to_owned()))
+                .collect(),
+            range,
         }
     })
     .collect()
