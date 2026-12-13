@@ -339,7 +339,7 @@ pub(super) fn bounds_tail(node: SyntaxNode<'_>, start: usize) -> (usize, usize) 
 }
 
 /// Measure one where predicate with its keyword. An optional trailing comma consumes no space.
-pub(super) fn single_where(node: SyntaxNode<'_>) -> Option<u8> {
+pub(super) fn single_where(node: SyntaxNode<'_>, observed: bool) -> Option<u8> {
     let range = node.range();
     let comma = node.children().find_map(|c| match c {
         Element::Token(Kind::Punct(b','), r) => Some(r),
@@ -353,7 +353,16 @@ pub(super) fn single_where(node: SyntaxNode<'_>) -> Option<u8> {
     } else {
         range.end
     };
-    flat_until(node, range.start, end).filter(|&width| width <= 60 || !breaks_tuple(node))
+    measure(node, range.start, end, (!observed).then_some(node)).filter(|&width| width <= 60 || !breaks_tuple(node))
+}
+
+/// A trait alias can put the entire where clause after the equals sign.
+pub(super) fn alias_width(item: SyntaxNode<'_>, start: usize, observed: bool) -> Option<u8> {
+    let clause = item.children().find_map(|child| match child {
+        Element::Node(n) if !observed && n.kind() == NodeKind::Where => Some(n),
+        _ => None,
+    });
+    measure(item, start, item.range().end - 1, clause)
 }
 
 pub(super) fn empty_angles(node: SyntaxNode<'_>) -> bool {
@@ -363,7 +372,7 @@ pub(super) fn empty_angles(node: SyntaxNode<'_>) -> bool {
         .is_some_and(|t| t.trim_ascii().is_empty())
 }
 
-fn trait_arguments(path: SyntaxNode<'_>) -> Option<usize> {
+pub(super) fn trait_arguments(path: SyntaxNode<'_>) -> Option<usize> {
     path.children().find_map(|child| match child {
         Element::Token(Kind::Punct(b'('), r) => Some(r.start),
         Element::Node(args) if args.kind() == NodeKind::Generics => Some(args.range().start),
@@ -378,14 +387,27 @@ pub(super) struct WhereBounds {
     pub(super) first_inputs: Option<usize>,
 }
 
+/// A trait path follows its binder directly. A binder on the predicate itself precedes a type instead.
+pub(super) fn after_empty_binder(mut children: Children<'_>) -> Option<Children<'_>> {
+    let significant = |c: &Element<'_>| !matches!(c, Element::Token(Kind::Whitespace, _));
+    let Element::Node(args) = children.find(significant)? else {
+        return None;
+    };
+    if args.kind() != NodeKind::Generics || !empty_angles(args) {
+        return None;
+    }
+    matches!(children.clone().find(significant), Some(Element::Node(n)) if n.kind() == NodeKind::Path)
+        .then_some(children)
+}
+
 /// Measure the first bound and all bounds of one predicate. Stop at its comma.
-pub(super) fn where_bounds(children: Children<'_>, source: &[u8]) -> Option<WhereBounds> {
+pub(super) fn where_bounds(mut children: Children<'_>, source: &[u8], observed: bool) -> Option<WhereBounds> {
     let mut width = 0u8;
     let mut first = None;
     let mut first_lifetime = None;
     let mut inputs = None;
     let mut last_trait = 0;
-    for child in children {
+    while let Some(child) = children.next() {
         let size = match child {
             Element::Token(Kind::Whitespace, _) => continue,
             Element::Token(Kind::Punct(b','), _) => break,
@@ -399,7 +421,13 @@ pub(super) fn where_bounds(children: Children<'_>, source: &[u8]) -> Option<Wher
                 u8::try_from(r.len()).unwrap_or(101)
             }
             // Count the space after the binder with the keyword. Its generic parameters have their own width.
-            Element::Token(Kind::Keyword, r) if &source[r.clone()] == b"for" => 4,
+            Element::Token(Kind::Keyword, r) if &source[r.clone()] == b"for" => {
+                if !observed && let Some(rest) = after_empty_binder(children.clone()) {
+                    children = rest;
+                    continue;
+                }
+                4
+            }
             Element::Node(n) if matches!(n.kind(), NodeKind::Path | NodeKind::Generics) => {
                 last_trait = n.range().start;
                 // A trait can split its arguments while its name stays beside the colon.
@@ -605,6 +633,10 @@ pub(super) fn flat(node: SyntaxNode<'_>, start: usize) -> Option<u8> {
 }
 
 pub(super) fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Option<u8> {
+    measure(node, start, end, None)
+}
+
+fn measure(node: SyntaxNode<'_>, start: usize, end: usize, clause: Option<SyntaxNode<'_>>) -> Option<u8> {
     let mut tokens = node
         .tokens()
         .take_while(|(_, r)| r.start < end)
@@ -618,6 +650,18 @@ pub(super) fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Opti
     let mut blocks = node.descendants().filter(|n| n.kind() == NodeKind::Block);
     while let Some((kind, r)) = tokens.next() {
         let text = &bytes[r.start - base..r.end - base];
+        // Count the same binder spelling as the predicate renderer. A nested function type has its own binder.
+        if text == b"for"
+            && let Some(predicate) = clause
+        {
+            let mut children = predicate.children();
+            if children.any(|c| matches!(c, Element::Token(Kind::Keyword, span) if span == r))
+                && after_empty_binder(children).is_some()
+            {
+                tokens.nth(1);
+                continue;
+            }
+        }
         let next_word = chains::is_word(kind);
         if next_word {
             width += chains::token_width(text)?

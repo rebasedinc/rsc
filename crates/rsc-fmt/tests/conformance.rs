@@ -37,6 +37,35 @@ fn empty_parameters_leave_all_bounds_and_arguments_visible() {
     ));
 }
 
+/// Only an empty trait binder in a where clause can vanish. A broader comparison could hide a lost lifetime or capture.
+#[test]
+fn empty_trait_binders_do_not_hide_other_bounds() {
+    let tree = |s: &'static [u8]| parse(s, Edition::E2021);
+    let plain = tree(b"fn f<F>() where F: Send + Fn() {}");
+    assert!(format_tree::equivalent(
+        &plain,
+        &tree(b"fn f<F>() where F: Send + for<> Fn() {}")
+    ));
+    for src in [
+        b"fn f<F>() where F: Send + for<'a> Fn() {}".as_slice(),
+        b"fn f<F>() where F: for<> Fn() {}",
+        b"fn f<F>() where for<> F: Send + Fn() {}",
+    ] {
+        let changed = tree(src);
+        assert!(changed.diagnostics().is_empty());
+        assert!(!format_tree::equivalent(&plain, &changed));
+    }
+    assert!(!format_tree::equivalent(
+        &tree(b"fn f() -> impl Sized + use<> {}"),
+        &tree(b"fn f() -> impl Sized {}"),
+    ));
+    assert!(!macro_tokens::preserved(
+        &tree(b"#[observe] fn f<F>() where F: Send + for<> Fn() {}"),
+        &tree(b"#[observe] fn f<F>() where F: Send + Fn() {}"),
+        Edition::E2021,
+    ));
+}
+
 /// A joined numeric token represents two tuple fields only in a field-access suffix.
 #[test]
 fn tuple_field_comparison_distinguishes_indices_and_floats() {

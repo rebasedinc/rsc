@@ -434,6 +434,40 @@ struct Parts<'s> {
 }
 
 impl<'s> Parts<'s> {
+    /// An argument list can belong to a trait directly or to the result of a callable trait.
+    /// Look through only that result. A nested type argument has its own indentation.
+    fn continued_bound(&self) -> Option<(SyntaxNode<'s>, SyntaxNode<'s>)> {
+        let mut frames = self.stack.iter().rev();
+        let mut path = frames.next()?;
+        if path.node.kind() == NodeKind::Generics {
+            path = frames.next()?;
+        }
+        if path.node.kind() != NodeKind::Path {
+            return None;
+        }
+        let mut owner = frames.next()?;
+        if owner.node.kind() == NodeKind::Type
+            && let Some(callable) = frames.next()
+            && callable.node.kind() == NodeKind::Path
+            && self.source[callable.node.range().start..owner.node.range().start]
+                .trim_ascii_end()
+                .ends_with(b"->")
+        {
+            path = callable;
+            owner = frames.next()?;
+        }
+        if !matches!(owner.node.kind(), NodeKind::Type | NodeKind::Where)
+            || matches!(owner.body, Body::ReturnType | Body::ReturnGroup)
+            || !self.source[path.node.range().end..owner.node.range().end]
+                .trim_ascii_start()
+                .starts_with(b"+")
+            || owner.body != Body::TypeAlias && item_head(owner.node, self.source) == b"impl"
+        {
+            return None;
+        }
+        Some((owner.node, path.node))
+    }
+
     /// Keep the spacing between comments in an empty input list. Leave its closing parenthesis for the list.
     fn input_comments(&mut self, first: &Part<'s>) -> Option<(&'s [u8], bool)> {
         let Role::Comment(kind @ (Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None))) = first.role else {
@@ -935,7 +969,7 @@ impl<'s> Parts<'s> {
                         NodeKind::Where if matches!(frame.body, Body::Impl | Body::TraitAlias) => {
                             let tail = self.source[range.end..frame.node.range().end].trim_ascii();
                             if (frame.body == Body::TraitAlias || tail.strip_prefix(b"{").is_some_and(|s| s.trim_ascii() == b"}"))
-                                && let Some(width) = type_width::single_where(node)
+                                && let Some(width) = type_width::single_where(node, self.observed.is_some_and(|n| n.range().contains(&range.start)))
                             {
                                 body = Body::SingleWhere(width);
                             }
@@ -1181,6 +1215,15 @@ impl<'s> Parts<'s> {
                             role: Role::MacroRules(item),
                         }));
                     }
+                    if parent == NodeKind::Where
+                        && kind == Kind::Keyword
+                        && &self.source[range.clone()] == b"for"
+                        && !self.observed.is_some_and(|n| n.range().contains(&range.start))
+                        && let Some(rest) = type_width::after_empty_binder(frame.children.clone())
+                    {
+                        frame.children = rest;
+                        continue;
+                    }
                     // Remove the separator and the empty argument list as a unit.
                     if parent == NodeKind::Path
                         && kind == Kind::Punct(b':')
@@ -1240,7 +1283,8 @@ impl<'s> Parts<'s> {
                                 .map_or(Role::Punct(b':'), |ty| Role::DeclaredType { ty, item })
                         }
                         Kind::Punct(b':') if parent == NodeKind::Where => {
-                            Role::WhereColon(type_width::where_bounds(frame.children.clone(), self.source))
+                            let observed = self.observed.is_some_and(|n| n.range().contains(&range.start));
+                            Role::WhereColon(type_width::where_bounds(frame.children.clone(), self.source, observed))
                         }
                         Kind::Punct(b'+') if parent == NodeKind::Where => Role::WhereBound,
                         Kind::Punct(b':') if frame.body == Body::Trait => frame
@@ -1385,8 +1429,12 @@ impl<'s> Parts<'s> {
                         Kind::Punct(b'=') if frame.body == Body::Trait => {
                             frame.body = Body::TraitAlias;
                             Role::TypeEquals {
-                                width: type_width::flat_until(frame.node, range.end, frame.node.range().end - 1)
-                                    .unwrap_or(0),
+                                width: type_width::alias_width(
+                                    frame.node,
+                                    range.end,
+                                    self.observed.is_some_and(|n| n.range().contains(&range.start)),
+                                )
+                                .unwrap_or(0),
                                 after_where: false,
                             }
                         }
@@ -1643,7 +1691,7 @@ impl<'s> Parts<'s> {
                         Kind::Punct(b'+') if frame.body == Body::ReturnType => Role::ReturnBound,
                         Kind::Punct(b'+')
                             if matches!(frame.body, Body::TypeAlias | Body::TraitAlias)
-                                || parent == NodeKind::Type && item_head(frame.node, self.source) == b"dyn" =>
+                                || parent == NodeKind::Type && item_head(frame.node, self.source) != b"impl" =>
                         {
                             Role::AssociatedBound(frame.node)
                         }
@@ -4307,6 +4355,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
     let mut keep_closure_block = None;
     let mut inserted_blocks = Stack::<(usize, InsertedBlock), 2>::new();
     let mut associated_bounds = (0, false);
+    let mut flat_bound_end = 0;
     let mut supertraits: Option<(usize, bool)> = None;
     let mut inline_if_end = 0;
     let mut broken_pattern = None;
@@ -4445,6 +4494,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             parts.chain_tries(part.range.start)
         } else {
             0
+        };
+        let bound = if matches!(part.role, Role::ListOpen(ListKind::Types(_), _)) {
+            parts.continued_bound()
+        } else {
+            None
         };
         // Lookahead leaves the type. Only type arguments and function pointers own these field commas.
         let field_type_end = matches!(part.role, Role::ParametersClose)
@@ -4725,7 +4779,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 lines.write(b"+ ");
             }
             Role::AssociatedBound(item) => {
-                if part.range.start >= associated_bounds.0 {
+                let continued = continuations.last().is_some_and(|(span, _)| *span == item.range());
+                if !continued && part.range.start >= associated_bounds.0 {
                     let (end, width) = type_width::bounds_tail(item, part.range.start);
                     let comma = lists
                         .last()
@@ -4738,7 +4793,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         continuations.push((part.range.start..end, false));
                     }
                 }
-                if associated_bounds.1 {
+                let split = if continued {
+                    !lines.extendable()
+                } else {
+                    associated_bounds.1
+                };
+                if split {
                     lines.line();
                 } else {
                     lines.space();
@@ -4916,6 +4976,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 let indent = (lines.depth + 1) * 4;
                 where_wrap = None;
                 if let Some(bounds) = bounds
+                    && part.range.start >= flat_bound_end
                     && column + usize::from(bounds.width) + 1 > 100
                 {
                     let fits = indent + usize::from(bounds.width) < 100;
@@ -4952,6 +5013,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         < 100 =>
             {
                 empty_impl_where = Some((end, 0));
+                flat_bound_end = end;
                 lines.space();
                 lines.write(b"where ");
             }
@@ -4967,6 +5029,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     lines.line();
                     lines.depth += 1;
                 } else {
+                    flat_bound_end = end;
                     lines.space();
                 }
             }
@@ -5572,12 +5635,31 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         }
                         ListKind::Types(_) if type_break == Some(part.range.start) => true,
                         ListKind::Types(_) if return_bounds.is_some_and(|c| c.group == Some(part.range.start)) => true,
-                        // A flat first bound includes the arguments of its own result type.
-                        ListKind::Types(_) if return_bounds.is_some_and(|c| part.range.start < c.flat_end) => false,
+                        // A flat bound or predicate already includes the widths of its nested types.
+                        ListKind::Types(_)
+                            if part.range.start < flat_bound_end
+                                || return_bounds.is_some_and(|c| part.range.start < c.flat_end) =>
+                        {
+                            false
+                        }
                         ListKind::Types(_)
                             if let Some(c) = return_bounds.filter(|c| c.open == Some(part.range.start)) =>
                         {
                             c.vertical
+                        }
+                        // With multiple bounds the reference remeasures the trait at the continuation indentation.
+                        ListKind::Types(g)
+                            if g.close == b'>'
+                                && let Some((owner, path)) = bound
+                                && owner.kind() == NodeKind::Type
+                                && type_width::trait_arguments(path) == Some(part.range.start)
+                                && let Some(width) = type_width::flat(path, path.range().start) =>
+                        {
+                            let split = g.multiline || (lines.depth + 1) * 4 + usize::from(width) > 100;
+                            if !split {
+                                flat_bound_end = path.range().end;
+                            }
+                            split
                         }
                         ListKind::Types(g) if part.range.start < try_header.0 => {
                             g.multiline || column + usize::from(g.width) > try_header.1
@@ -5641,6 +5723,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 } else {
                     false
                 };
+                if vertical
+                    && let Some((ty, _)) = bound
+                    && ty.kind() == NodeKind::Type
+                    && !continuations.last().is_some_and(|(span, _)| *span == ty.range())
+                {
+                    lines.depth += 1;
+                    continuations.push((ty.range(), false));
+                }
                 lists.push(List {
                     kind,
                     argument_width: start.argument_width,
@@ -5656,8 +5746,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                 ..
                             } => lines.depth += 1,
                             ListKind::Types(_) => {
-                                let first_bound =
-                                    where_wrap.is_some_and(|(_, _, inputs)| inputs == Some(part.range.start));
+                                let first_bound = where_wrap.is_some_and(|(_, _, inputs)| {
+                                    inputs == Some(part.range.start)
+                                        || bound.is_some_and(|(n, path)| {
+                                            n.kind() == NodeKind::Where
+                                                && inputs.is_some_and(|at| path.range().contains(&at))
+                                        })
+                                });
                                 lines.depth = lines.type_depth.max(parent_depth + usize::from(first_bound));
                             }
                             _ => {}
@@ -6158,10 +6253,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 });
                 if next.as_ref().is_some_and(|n| n.text == b"}") {
                     let after_where = previous.as_ref().is_some_and(|p| matches!(p.role, Role::WhereEnd));
-                    let split = if let Some((_, used)) = empty_impl_where
-                        .take_if(|(end, _)| after_where && previous.as_ref().is_some_and(|p| p.range.start == *end))
+                    let split = if let Some((end, used)) = &mut empty_impl_where
+                        && after_where
+                        && previous.as_ref().is_some_and(|p| p.range.start == *end)
                     {
-                        used > 100
+                        // The header budget excludes indentation and both braces. Keep it through the closing brace.
+                        *end = next.as_ref().expect("closing brace").range.start;
+                        *used > 100
                     } else {
                         after_where && body != Body::EmptyFields
                             || split_empty
@@ -6629,6 +6727,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 || return_bounds.is_some_and(|c| c.split_bounds && part.range.end <= c.flat_end)
                 || matches!(part.role, Role::ParametersClose)
                     && (return_bounds.is_some_and(|c| part.range.end <= c.end)
+                        || part.range.end == flat_bound_end && next.as_ref().is_some_and(|p| matches!(p.role, Role::AssociatedBound(_)))
                         || part.text == b">" && next.as_ref().is_some_and(|p| matches!(p.text, b":" | b"(")))
                 || matches!(part.role, Role::Word)
                     && previous.as_ref().is_some_and(|p| matches!(p.role, Role::ReturnBound));

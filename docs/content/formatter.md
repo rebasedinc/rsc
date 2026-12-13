@@ -68,6 +68,14 @@ A function pointer measures its inputs and return type together.
 Style 2021 uses one more indentation level for a wrapped `impl` parameter list than style 2024. [Signature examples](../../crates/rsc-fmt/tests/fixtures/signatures)
 A type list follows the indentation of its `impl` header or `where` bound.
 A trait can keep its name beside the colon when its arguments need separate lines.
+When several bounds share a type, the first bound can wrap inside the return type of a callable trait.
+The first `+` can follow its closing angle bracket. Later bounds use the continuation indentation.
+See the [two callable results](../../crates/rsc-fmt/tests/fixtures/rustfmt/expected/issue-4689/two.rs).
+The formatter measures a wrapped trait from its continuation indentation. A type alias can therefore exceed 100 columns on the first line.
+
+For a single predicate on an empty `impl`, the header measurement excludes the block indentation and the braces.
+It counts the spelling that the formatter emits. Counting a removed `for<>` changed the second pass.
+[Pinned header rule](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/items.rs#L941-L955)
 A function with no parameters can keep `()` together when its return type must break inside its type arguments.
 The formatter keeps an [enum declaration](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/crash-on-enum-generics/issue_6137.rs) unchanged if the default type cannot start beside its bounds.
 An empty trait implementation can place a single `where` predicate on its header line. [Where clauses](../../crates/rsc-fmt/tests/fixtures/where-layout)
@@ -286,7 +294,8 @@ It checks a macro's delimiters, punctuation spacing, and literal spellings separ
 | Closure parameters | Permit the optional comma after the last parameter before the closing pipe. Preserve tuple arity inside each parameter. [Pinned closure layout](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/closures.rs#L319) |
 | Closure bodies | An untyped closure can omit braces around one tail expression. Keep a statement semicolon and any required return-type braces. [Pinned closure logic](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/closures.rs#L60) |
 | Tuple fields | Compare each numeric field in order. Style 2021 separates adjacent fields with a space. Style 2024 joins them. [Pinned field layout](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/chains.rs#L319) |
-| Empty generic lists | Ignore empty item parameters and empty path arguments with their optional `::`. Keep binders and precise captures. [Item parameters](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/items.rs#L3026) · [Path arguments](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/types.rs#L551) |
+| Empty generic lists | Ignore empty item parameters and empty path arguments with their optional `::`. Keep precise captures. The next rule covers binders. [Item parameters](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/items.rs#L3026) · [Path arguments](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/types.rs#L551) |
+| Empty trait binders | Inside a `where` clause, omit `for<>` directly before a trait path. Keep named parameters, predicate binders and comments. [Pinned trait formatter](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/types.rs#L753-L768) |
 | Empty `where` clauses | Ignore the keyword only when the clause contains no predicate. [Declarations](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/items.rs#L3400) · [Functions](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/items.rs#L2783) |
 | Empty statements | Ignore a statement that consists solely of a semicolon. Permit a final semicolon on a return, break, or continue statement. [Pinned statement visitor](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/visitor.rs#L190) · [Jump terminators](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/utils.rs#L341) |
 | External ABI | Compare an implicit C ABI with an explicit `extern "C"`. [Pinned ABI option](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/Configurations.md#force_explicit_abi) |
@@ -353,6 +362,22 @@ Require a reproducer, the pinned reference bytes and an independent expected out
 A difference in line breaks alone still fails the comparison.
 The [fixture record](../../crates/rsc-fmt/tests/fixtures/rustfmt/README.md#compiler-evidence-for-preserved-targets) identifies each corrected target.
 The examples below use `nightly-2026-12-05` with the default 2021 and 2024 styles.
+
+### Formatting must preserve visibility and invalid imports
+
+[Issue 5027](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue_5027.rs) contains invalid items.
+The pinned compiler rejects the original and both formatted files. The pinned formatter removes `pub` from the associated type in `impl Bar`.
+The [native target](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue_5027.rs) restores just that keyword and the following space.
+
+The [compiler example](../../crates/rsc-fmt/tests/fixtures/attribute-input/source.rs) puts an attribute on that implementation.
+The attribute reads the visibility and consumes the item before type checking.
+Both rustfmt styles give the attribute a private type. Both native styles preserve the public type.
+This example tests a valid macro input. It makes no claim that the original file builds.
+
+[Issue 6558](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue_6558.rs) has three imports that the compiler rejects.
+Both pinned styles [delete the first import](../../crates/rsc-fmt/tests/fixtures/rustfmt/expected/issue_6558.rs).
+The compiler then reports two errors. With `use self;` as the only item, the deletion turns a failed build into a successful one.
+The native formatter keeps all three imports. An explicitly named import such as `use self as this;` still compiles.
 
 ### A comma selects a different macro arm
 

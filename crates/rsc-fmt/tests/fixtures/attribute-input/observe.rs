@@ -63,3 +63,17 @@ pub fn see_derive(input: TokenStream) -> TokenStream {
         "compile_error!(\"the first derive lost the following attribute\");".parse().expect("fixed diagnostic")
     }
 }
+
+/// An attribute can generate a public API from the declared visibility of an associated type.
+#[proc_macro_attribute]
+pub fn public_alias(_: TokenStream, item: TokenStream) -> TokenStream {
+    let public = item.into_iter().any(|token| match token {
+        TokenTree::Group(body) => body.stream().into_iter().take(3).map(|t| t.to_string()).eq(["pub", "type", "Iter"]),
+        _ => false,
+    });
+    if public {
+        TokenStream::new()
+    } else {
+        "compile_error!(\"the associated type lost public visibility\");".parse().expect("fixed diagnostic")
+    }
+}

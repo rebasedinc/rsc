@@ -285,6 +285,28 @@ fn tuple_fields_keep_their_indices() {
 }
 
 /// A where clause can follow a multiline parameter list. The semicolon terminates a trait method's last bound.
+/// The empty impl uses the width of the emitted predicate. Counting an omitted binder changed the second pass.
+#[test]
+fn empty_impl_measures_the_printed_where_clause() {
+    let source = b"impl<F> Holder<F> where F: for<> Fn(ApplicationResponseWithDeserializedPayloadAndTransportMetadata) + Send {}";
+    let expected =
+        b"impl<F> Holder<F> where F: Fn(ApplicationResponseWithDeserializedPayloadAndTransportMetadata) + Send {}\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// The header includes the associated type. A second width check split its arguments after the predicate fit.
+#[test]
+fn empty_impl_keeps_the_fitted_type_arguments() {
+    let source = b"impl<'a,T> ExactSizeIterator for ChunkValueStream<'a,T> where T: ExactSizeIterator<Item=ValueTy> {}";
+    let expected =
+        b"impl<'a, T> ExactSizeIterator for ChunkValueStream<'a, T> where T: ExactSizeIterator<Item = ValueTy> {}\n";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// An empty impl can share its header with one predicate. A lifetime bound can force the other bounds onto separate lines.
 #[test]
 fn where_clause_ends_at_its_owner() {
@@ -1193,6 +1215,23 @@ fn let_conditions_and_range_endpoints_keep_their_scope() {
     let expected = include_bytes!("fixtures/let-chain-range/default.rs");
     for style in STYLES {
         check(source, expected, Edition::E2024, style);
+    }
+}
+
+/// A where bound drops an empty lifetime list. Dropping a named lifetime or a comment changes the source contract.
+#[test]
+fn where_trait_binders_keep_lifetimes_and_comments() {
+    let source = b"fn run<F,G,H>(f:F,g:G,h:H) where F: Send + for< > FnMut(&i32), G: for<'a> Fn(&'a str), H: for</*keep*/> Fn() {}";
+    let expected = b"fn run<F, G, H>(f: F, g: G, h: H)
+where
+    F: Send + FnMut(&i32),
+    G: for<'a> Fn(&'a str),
+    H: for< /*keep*/> Fn(),
+{
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
     }
 }
 
@@ -4562,6 +4601,37 @@ fn patterns_align_attributed_fields() {
 #[test]
 fn tuple_argument_with_closure() {
     check_default_styles!("chain-width/recclose");
+}
+
+/// A type alias can fill the first line before its other bounds. Reserving a comma split the arguments too early.
+#[test]
+fn alias_keeps_a_full_first_bound() {
+    let source = b"type ResultsV2 = dyn Iterator<Item = ApplicationResponseWithDeserializedPayloadAndTransportMetadata> + Send + Sync;";
+    let expected =
+        b"type ResultsV2 = dyn Iterator<Item = ApplicationResponseWithDeserializedPayloadAndTransportMetadata>
+    + Send
+    + Sync;
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A callable result wraps inside the first bound. Aligning its arguments with later bounds lost one indentation level.
+#[test]
+fn callable_result_indents_the_first_bound() {
+    let source = b"type Callback = Box<dyn FnMut() -> Response<Reply = ApplicationReply, Error = ApplicationTransportErrorWithContextAndRetryDetails> + Send + Sync>;";
+    let expected = b"type Callback = Box<
+    dyn FnMut() -> Response<
+            Reply = ApplicationReply,
+            Error = ApplicationTransportErrorWithContextAndRetryDetails,
+        > + Send
+        + Sync,
+>;
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
 }
 
 /// The outer type must allow space for each bound after a callable. Moving only its parameters can exceed the width.

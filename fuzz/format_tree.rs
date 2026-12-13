@@ -148,7 +148,7 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                 } else {
                     Previous::Other
                 };
-                // Empty item parameters and path arguments have no elements. Keep binders and precise captures.
+                // Empty item parameters and path arguments have no elements. Keep precise captures.
                 if inner.kind() == NodeKind::Statement && inner.text() == b";"
                     || inner.kind() == NodeKind::Where && inner.text() == b"where"
                 {
@@ -227,7 +227,19 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                 }
             }
             Some(Element::Token(kind, range)) => {
-                let text = &tree.source()[range];
+                let text = &tree.source()[range.clone()];
+                // Rust lowers an empty trait binder and an omitted one to the same parameter list.
+                if node.kind() == NodeKind::Where
+                    && text == b"for"
+                    && let Some(Element::Node(args)) = children.peek()
+                    && args.kind() == NodeKind::Generics
+                    && tree.source()[range.end..args.range().start].trim_ascii().is_empty()
+                    && args.tokens().filter(|(kind, _)| *kind != Kind::Whitespace).count() == 2
+                    && matches!(children.clone().nth(1), Some(Element::Node(path)) if path.kind() == NodeKind::Path)
+                {
+                    children.next();
+                    continue;
+                }
                 if node.kind() == NodeKind::Postfix
                     && kind == Kind::Literal(Literal::Float)
                     && let Some(dot) = text.iter().position(|&b| b == b'.')

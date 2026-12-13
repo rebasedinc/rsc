@@ -143,3 +143,9 @@ macro_rules! cfg_select {
 }
 cfg_select! { _ => { fn foo(){} {} } }
 cfg_select! { _ => {{} {}}}
+
+// The attribute consumes the implementation before type checking.
+#[observe::public_alias]
+impl Bar {
+    pub type Iter<'a, D> = impl DoubleEndedIterator<Item = (SomethingSomethingSomethingLongType<D>)> + ExactSizeIterator + 'a;
+}
