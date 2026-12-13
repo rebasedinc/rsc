@@ -39,6 +39,10 @@ pub(crate) fn file<'s>(source: &'s [u8], edition: Edition, input: Input<'_>) -> 
         p.push_token(token);
     }
     p.tree.leaves.shrink_to_fit();
+    parse_tree(p, input)
+}
+
+fn parse_tree<'s>(mut p: Parser<'s>, input: Input<'_>) -> SyntaxTree<'s> {
     p.skip_trivia();
     let root = Mark { token: 0, node: 0 };
     match input {
@@ -56,7 +60,7 @@ pub(crate) fn file<'s>(source: &'s [u8], edition: Edition, input: Input<'_>) -> 
     p.end = p.len();
     p.finish(root, N::File);
     if p.overflow || p.tree.nodes.len().saturating_add(p.damaged.len()) >= u32::MAX as usize {
-        return oversized(source, edition);
+        return oversized(p.tree.source, p.edition);
     }
     p.check_delimiters();
     preorder(&mut p.tree.nodes);
