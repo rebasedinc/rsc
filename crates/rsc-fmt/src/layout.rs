@@ -1292,6 +1292,7 @@ impl<'s> Parts<'s> {
                             }
                             Role::ImplFor(width.saturating_add(suffix))
                         }
+                        Kind::Keyword if parent == NodeKind::Path && &self.source[range.clone()] == b"as" => Role::Infix,
                         Kind::Keyword if frame.body == Body::Match && &self.source[range.clone()] == b"if" => frame
                             .following_node(&mut self.next_child)
                             .map_or(Role::Word, Role::Guard),

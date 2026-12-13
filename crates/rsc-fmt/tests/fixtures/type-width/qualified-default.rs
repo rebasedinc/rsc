@@ -17,3 +17,5 @@ fn check<T: Link>(arg: &mut <T as Link>::Item) -> i32 {
 }
 pub type DecodingHook =
     Box<dyn for<'a> Fn(GenericReader<'a>) -> ImageResult<Box<dyn ImageDecoder + 'a>> + Send + Sync>;
+type Never = <fn() -> ! as FnRet>::Output;
+type Bundle = <variadic!(Users, Streams) as WithFactory>::Bundle;

@@ -1120,7 +1120,7 @@ fn casts_keep_the_comparison_and_shift_operators() {
 }
 
 /// Visibility and lifetime prefixes need a space before a type. A qualified path is not a generic argument.
-/// Joining the opening angle bracket to a keyword also changes the width of its line.
+/// Joining the angle bracket to a keyword or `as` to a macro call changes the width of the path.
 #[test]
 fn qualified_paths_and_field_types_keep_their_spaces() {
     check_default_styles!("type-width/qualified");

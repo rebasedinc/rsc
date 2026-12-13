@@ -613,7 +613,7 @@ pub(super) fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Opti
         let text = &bytes[r.start - base..r.end - base];
         let next_word = chains::is_word(kind);
         if next_word {
-            width += chains::token_width(text)? + usize::from(word || matches!(previous, b">" | b")" | b"]"));
+            width += chains::token_width(text)? + usize::from(text == b"as" || word || matches!(previous, b">" | b")" | b"]"));
         } else if kind == Kind::Punct(b'{') && node.kind() == NodeKind::Pattern {
             width += if tokens.peek().is_some_and(|(k, _)| *k == Kind::Punct(b'}')) {
                 2

@@ -6,3 +6,5 @@ match <T as Link>::call(){a=>go(a)}
 return <T as Link>::answer();
 }
 pub type DecodingHook=Box<dyn for<'a> Fn(GenericReader<'a>)->ImageResult<Box<dyn ImageDecoder+'a>>+Send+Sync>;
+type Never=<fn()->! as FnRet>::Output;
+type Bundle=<variadic!(Users, Streams) as WithFactory>::Bundle;
