@@ -409,6 +409,35 @@ struct Parts<'s> {
 }
 
 impl<'s> Parts<'s> {
+    /// Keep the spacing between comments in an empty input list. Leave its closing parenthesis for the list.
+    fn input_comments(&mut self, first: &Part<'s>) -> Option<(&'s [u8], bool)> {
+        let Role::Comment(kind @ (Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None))) = first.role else {
+            return None;
+        };
+        let frame = self.stack.last_mut()?;
+        if !matches!(frame.body, Body::Function | Body::FunctionPointer) && frame.node.kind() != NodeKind::Path {
+            return None;
+        }
+        let mut children = frame.children.clone();
+        let mut line = matches!(kind, Kind::LineComment(_));
+        let mut end = first.range.end;
+        loop {
+            let before = children.clone();
+            match children.next()? {
+                Element::Token(Kind::Whitespace, _) => {}
+                Element::Token(k @ (Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None)), range) => {
+                    line = matches!(k, Kind::LineComment(_));
+                    end = range.end;
+                }
+                Element::Token(Kind::Punct(b')'), _) => {
+                    frame.children = before;
+                    return Some((&self.source[first.range.start..end], line));
+                }
+                _ => return None,
+            }
+        }
+    }
+
     fn group_comments(
         &mut self,
         part: &mut Part<'s>,
@@ -5036,8 +5065,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.space();
                 }
                 let column = lines.column();
-                let vertical = start.vertical
+                let comments = if part.text == b"(" && matches!(kind, ListKind::Types(_) | ListKind::Parameters { .. })
+                {
+                    next.as_ref().and_then(|first| parts.input_comments(first))
+                } else {
+                    None
+                };
+                let vertical = start.vertical && comments.is_none()
                     || match kind {
+                        ListKind::Types(_) if let Some((text, _)) = comments => {
+                            text.starts_with(b"//")
+                                || lists.is_empty() && !text.contains(&b'\n') && column + text.len() + 3 > 100
+                        }
+                        ListKind::Parameters { .. } if comments.is_some() => false,
                         ListKind::ClosureArgument(head) => {
                             lists.last().is_some_and(|list| list.split_closure)
                                 || head.is_some_and(|h| h.wraps(column + 1))
@@ -5160,6 +5200,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.line();
                 } else if record && !next.as_ref().is_some_and(|p| matches!(p.role, Role::RecordClose)) {
                     lines.space();
+                }
+                if let Some((text, line)) = comments {
+                    lines.write(text);
+                    // Move the closer before list wrapping can add a comma after a comment.
+                    if line
+                        || vertical
+                        || matches!(kind, ListKind::Parameters { suffix, .. } if lines.column() + 1 + usize::from(suffix) > 100)
+                    {
+                        lines.line();
+                    }
+                    part.range.end = next.as_ref().expect("the first comment").range.start + text.len();
+                    next = parts.read()?;
                 }
             }
             Role::RecordRest => {

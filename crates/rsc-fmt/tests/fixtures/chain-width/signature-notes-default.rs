@@ -9,3 +9,18 @@ impl Buffer {
     ) {
     }
 }
+fn check<F>(f: F)
+where
+    F: Fn(
+        // accepts no arguments
+    ),
+{
+}
+fn ready(f: impl Fn(/* no arguments */)) {}
+fn with_callback(
+    f: fn(
+        // previous parameter
+        // new parameter
+    ),
+) {
+}
