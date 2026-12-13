@@ -309,6 +309,18 @@ pub fn eq_op<'a, K: Eq>(
         .then(|| fmt::from_fn(move |f| write!(f, "equal expressions as operands to `{op}`")))
 }
 
+/// Compare both arguments of a direct standard equality assertion outside test functions.
+/// Use the resolved macro name and the same stable keys as [`eq_op`]. Include evaluated constants.
+/// The primary range starts at the first argument and ends after the second. Exclude any message.
+pub fn eq_assertion<'a, K: Eq>(
+    name: &'a str,
+    left: Option<K>,
+    right: Option<K>,
+) -> Option<impl fmt::Display + use<'a, K>> {
+    (matches!(name, "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne") && left? == right?)
+        .then(|| fmt::from_fn(move |f| write!(f, "identical args used in this `{name}!` macro call")))
+}
+
 /// One resolved operand of a primitive integer operation. Parentheses do not change its form.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IntegerOperand<T> {

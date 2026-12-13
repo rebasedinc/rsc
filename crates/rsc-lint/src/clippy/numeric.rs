@@ -234,10 +234,11 @@ fn grouping(n: Number<'_>) -> Result<(), Issue> {
 /// Pass the configured `literal-representation-threshold` (default 16,384). Apply source levels to each match.
 /// The callback borrows the spelling. No replacement text is built during the scan.
 pub fn numeric_literal<'a>(literal: LiteralExpr<'a>, threshold: u64, emit: impl FnMut(NumericMatch<'a>)) {
-    spelling(literal.text(), threshold, emit);
+    spelling(literal.text(), false, threshold, emit);
 }
 
-/// Check an authored number in a compiler-validated expression or pattern. Exclude the unary minus.
+/// Check one compiler-selected number in an expression or pattern. Exclude the unary minus.
+/// Set `expanded` for a token from a local expansion. An authored macro argument can keep its original context.
 /// A macro can consume a number as data. Only pass active numeric ranges from this revision.
 ///
 /// # Errors
@@ -246,6 +247,7 @@ pub fn numeric_literal<'a>(literal: LiteralExpr<'a>, threshold: u64, emit: impl 
 pub fn numeric_token<'a>(
     tree: &SyntaxTree<'a>,
     range: Range<usize>,
+    expanded: bool,
     threshold: u64,
     emit: impl FnMut(NumericMatch<'a>),
 ) -> Result<(), Range<usize>> {
@@ -255,11 +257,11 @@ pub fn numeric_token<'a>(
     ) {
         return Err(range);
     }
-    spelling(&tree.source()[range], threshold, emit);
+    spelling(&tree.source()[range], expanded, threshold, emit);
     Ok(())
 }
 
-fn spelling<'a>(bytes: &'a [u8], threshold: u64, mut emit: impl FnMut(NumericMatch<'a>)) {
+fn spelling<'a>(bytes: &'a [u8], expanded: bool, threshold: u64, mut emit: impl FnMut(NumericMatch<'a>)) {
     // Plain short decimals cannot trigger a spelling check or reach the default threshold.
     if !bytes.first().is_some_and(u8::is_ascii_digit)
         || bytes == b"0"
@@ -329,7 +331,7 @@ fn spelling<'a>(bytes: &'a [u8], threshold: u64, mut emit: impl FnMut(NumericMat
             "mistyped literal suffix",
             Change::Group(fixed),
         );
-    } else if let Err(issue) = grouping(n) {
+    } else if !expanded && let Err(issue) = grouping(n) {
         let (rule, message) = match issue {
             Issue::Long => ("clippy::unreadable_literal", "long literal lacking separators"),
             Issue::Uneven if prefix.is_empty() => (

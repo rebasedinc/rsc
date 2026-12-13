@@ -109,6 +109,7 @@ pub struct AttributeMatch {
 
 impl AttributeMatch {
     /// Check one compiler-validated lint attribute from a local expansion.
+    /// The name and the attribute must share a syntax context. Exclude interpolated meta variables.
     /// An expansion can lack a reason. Clippy never suggests changing the macro's `allow` to `expect`.
     /// Pass each occurrence separately, even when two expansions have the same source ranges.
     pub fn expanded(name: &str, range: Range<usize>, has_reason: bool) -> Option<Self> {

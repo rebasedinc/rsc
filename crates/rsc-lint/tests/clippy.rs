@@ -517,7 +517,11 @@ fn numeric_arguments() {
     let start = src.find("0u8").unwrap();
     let quoted = src.rfind("0u8").unwrap();
     let mut found = Vec::new();
-    let mut check = |range| numeric_token(&tree, range, 16_384, |m| found.push((m.rule, m.suggestions().next())));
+    let mut check = |range| {
+        numeric_token(&tree, range, false, 16_384, |m| {
+            found.push((m.rule, m.suggestions().next()))
+        })
+    };
     check(start..start + 3).unwrap();
     for site in [
         start..start + 1,
@@ -647,4 +651,29 @@ fn attribute_arguments() {
         attribute_argument(&tree, range.clone(), quoted + 2..quoted + 7, false).err(),
         Some(range)
     );
+}
+
+/// Clippy skips grouping checks in a local expansion. The same token can still require a suffix edit.
+#[test]
+fn expanded_numbers() {
+    use rsc_lint::clippy::numeric_token;
+    let src = b"macro_rules! n { () => { 123456u32 } }";
+    let tree = rsc_syntax::parse(src, rsc_syntax::Edition::E2024);
+    let mut found = Vec::new();
+    numeric_token(&tree, 25..34, true, 16_384, |m| found.push(m.rule)).unwrap();
+    assert_eq!(found, ["clippy::unseparated_literal_suffix"]);
+}
+
+/// An assertion can compare a named constant with its value. Unknown arguments must never match each other.
+#[test]
+fn assertion_constants() {
+    use rsc_lint::clippy::eq_assertion;
+    let radix = f64::RADIX;
+    assert_eq!(
+        eq_assertion("assert_eq", Some(radix), Some(2)).unwrap().to_string(),
+        "identical args used in this `assert_eq!` macro call"
+    );
+    assert!(eq_assertion("assert_ne", Some(radix), Some(3)).is_none());
+    assert!(eq_assertion::<u32>("debug_assert_eq", None, None).is_none());
+    assert!(eq_assertion("matches", Some(2), Some(2)).is_none());
 }

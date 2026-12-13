@@ -68,6 +68,8 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 An authored argument such as `0u8` in `vec![0u8; n]` can survive expansion as an expression.
 The parser preserves the argument in a token tree. The host must verify the expression and its original range.
 Use `numeric_token` for that range and for a number in a match pattern.
+Pass the token's expansion context. Clippy skips the three digit grouping checks in local expansions.
+The other six checks can still report a literal at its expansion site.
 Exclude the unary minus. Keep the suffix. A partial token makes the comparison incomplete.
 A macro such as `stringify!` can accept identical text without producing a numeric expression.
 
@@ -92,6 +94,7 @@ Both attribute rules default to allow. Select active sites that support expectat
 Use `attribute_matches` for authored attributes. Resolve the level at the candidate start with the inherited `RulePolicy`.
 Only a direct or conditional outer `allow` can suggest `expect`. The edit covers the five bytes of the name.
 Use `AttributeMatch::expanded` for each local expansion. Supply the compiler's attribute name, range and reason flag.
+Exclude an interpolated name from another context, such as the caller's `allow` in `#[$meta]`.
 An expanded attribute can lack a reason. It gives no replacement.
 An authored attribute inside `cfg_select!` can keep its source context. The parser keeps that argument in a token tree.
 For that site, call `attribute_argument` with both compiler-selected ranges and the reason flag.
@@ -114,6 +117,9 @@ For `identity_op`, compare the surviving operand. The host must account for refe
 Use the actual primitive integer width and signedness. Exclude overloaded operators and unresolved facts.
 A known nonconstant operand differs from missing analysis. A shift such as `1 << 0` can express a bit mask.
 For `eq_op`, use stable identities for resolved bindings or typed constants. Skip test functions and expansion sites.
+Use `eq_assertion` for direct standard `assert_eq!`, `assert_ne!` and their debug variants outside test functions.
+Resolve the macro identity before the comparison. The range covers both arguments, including their separator.
+For example, `assert_eq!(f64::RADIX, 2, "radix")` selects `f64::RADIX, 2`.
 For `integer_checks`, keep literal, negation, reference and other constant forms separate.
 For example, `0 / x` can trigger both `erasing_op` and `integer_division`. Apply their levels independently.
 Clippy supplies the final diagnostics, suggestions and edits.
