@@ -102,6 +102,10 @@ A conditional attribute can report the payload alone. An inert native expectatio
 The semantic comparisons require independent binding, type and constant facts.
 Supply an eligible local binding outside test and external macro contexts. The defaults are `foo`, `baz` and `quux`.
 The `disallowed-names` setting replaces the defaults. An entry of `".."` keeps them.
+Use `BinaryOperator` with the original operator bytes and the expression's expansion context.
+An authored expression in a macro argument can retain its original context.
+A local expansion can trigger `integer_division` and `modulo_one`. Exclude it from `identity_op`, `eq_op` and `erasing_op`.
+For `identity_op`, compare the surviving operand. The host must account for references and precedence before comparing replacement text.
 Use the actual primitive integer width and signedness. Exclude overloaded operators and unresolved facts.
 A known nonconstant operand differs from missing analysis. A shift such as `1 << 0` can express a bit mask.
 For `eq_op`, use stable identities for resolved bindings or typed constants. Skip test functions and expansion sites.

@@ -110,40 +110,82 @@ pub fn disallowed_name<'a>(
     found.then(|| fmt::from_fn(move |f| write!(f, "use of a disallowed/placeholder name `{spelling}`")))
 }
 
+/// A resolved operator can come from an authored macro argument or from a local expansion.
+/// Use the expression's expansion context. A macro can preserve an authored argument unchanged.
+#[derive(Clone, Copy, Debug)]
+pub struct BinaryOperator<'a> {
+    /// Original bytes at the compiler-selected operator range.
+    pub text: &'a [u8],
+    /// Whether the expression itself comes from a local expansion.
+    pub expanded: bool,
+}
+
+impl<'a> From<rsc_syntax::SyntaxOperator<'a>> for BinaryOperator<'a> {
+    fn from(operator: rsc_syntax::SyntaxOperator<'a>) -> Self {
+        Self {
+            text: operator.text(),
+            expanded: false,
+        }
+    }
+}
+
+/// The operand that survives the removal of an identity operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RetainedOperand {
+    /// Keep the expression before the operator.
+    Left,
+    /// Keep the expression after the operator.
+    Right,
+}
+
+impl fmt::Display for RetainedOperand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("this operation has no effect")
+    }
+}
+
 /// Check one resolved primitive integer operation. Use the actual integer type for the constant values.
 /// `None` means a nonconstant operand. A named user constant does not count as a simple constant.
 /// Do not call this predicate on unknown types, overloaded operators, or unqualified constant evaluation.
 /// For a shift, only a zero right operand matters. A single-bit mask such as `1 << 0` is intentional.
-pub fn identity_op<T>(
-    operator: rsc_syntax::SyntaxOperator<'_>,
-    left: Option<T>,
-    right: Option<T>,
-) -> Option<&'static str>
+pub fn identity_op<T>(operator: BinaryOperator<'_>, left: Option<T>, right: Option<T>) -> Option<RetainedOperand>
 where
     T: Copy + Ord + From<bool> + std::ops::Not<Output = T> + std::ops::Sub<Output = T>,
 {
+    use RetainedOperand::{Left, Right};
+    if operator.expanded {
+        return None;
+    }
     let zero = T::from(false);
     let one = T::from(true);
-    let either = |value| left == Some(value) || right == Some(value);
-    let identity = match operator.text() {
-        b"+" | b"|" | b"^" => either(zero),
-        b"-" | b">>" => right == Some(zero),
-        b"<<" => right == Some(zero) && left != Some(one),
-        b"*" => either(one),
-        b"/" => right == Some(one),
-        b"&" => either(!zero),
-        b"%" => left.zip(right).is_some_and(|(a, b)| {
-            // Compare magnitudes without negating the minimum signed integer.
-            match (a < zero, b < zero) {
-                (false, false) => a < b,
-                (true, true) => a > b,
-                (false, true) => zero - a > b,
-                (true, false) => a > zero - b,
-            }
-        }),
-        _ => false,
+    let either = |value| {
+        if left == Some(value) {
+            Some(Right)
+        } else {
+            (right == Some(value)).then_some(Left)
+        }
     };
-    identity.then_some("this operation has no effect")
+    match operator.text {
+        b"+" | b"|" | b"^" => either(zero),
+        b"-" | b">>" => (right == Some(zero)).then_some(Left),
+        b"<<" => (right == Some(zero) && left != Some(one)).then_some(Left),
+        b"*" => either(one),
+        b"/" => (right == Some(one)).then_some(Left),
+        b"&" => either(!zero),
+        b"%" => left
+            .zip(right)
+            .is_some_and(|(a, b)| {
+                // Compare magnitudes without negating the minimum signed integer.
+                match (a < zero, b < zero) {
+                    (false, false) => a < b,
+                    (true, true) => a > b,
+                    (false, true) => zero - a > b,
+                    (true, false) => a > zero - b,
+                }
+            })
+            .then_some(Left),
+        _ => None,
+    }
 }
 
 /// The rule for package metadata that helps users select a crate.
@@ -250,11 +292,14 @@ pub const EQ_OP: &str = "clippy::eq_op";
 /// Use binding identities or typed constants. A call or an unknown identity has no key.
 /// Textual equality cannot distinguish bindings or prove that two evaluations return the same value.
 pub fn eq_op<'a, K: Eq>(
-    operator: rsc_syntax::SyntaxOperator<'a>,
+    operator: BinaryOperator<'a>,
     left: Option<K>,
     right: Option<K>,
 ) -> Option<impl fmt::Display + use<'a, K>> {
-    let op = str::from_utf8(operator.text()).ok()?;
+    if operator.expanded {
+        return None;
+    }
+    let op = str::from_utf8(operator.text).ok()?;
     (matches!(
         op,
         "==" | "!=" | "<" | "<=" | ">" | ">=" | "-" | "/" | "&" | "|" | "^" | "&&" | "||"
@@ -278,9 +323,10 @@ pub enum IntegerOperand<T> {
 }
 
 /// Compare three rules on one binary expression. Supply the actual integer type, excluding overloads and unknown facts.
+/// Use the original operator bytes at the compiler-selected range, including operators inside macro arguments.
 /// A zero numerator and an integer divisor can produce two independent findings.
 pub fn integer_checks<T>(
-    operator: rsc_syntax::SyntaxOperator<'_>,
+    operator: BinaryOperator<'_>,
     left: IntegerOperand<T>,
     right: IntegerOperand<T>,
 ) -> impl Iterator<Item = (&'static str, &'static str)>
@@ -288,26 +334,25 @@ where
     T: Copy + Ord + From<bool> + std::ops::Not<Output = T>,
 {
     use IntegerOperand::{Constant, Literal, Negated, Reference};
-    let op = operator.text();
     let zero = T::from(false);
     let is_zero = |x| matches!(x, Literal(v) | Negated(v) | Constant(v) if v == zero);
-    let erases = match op {
+    let erases = match operator.text {
         b"/" => is_zero(left),
         b"*" | b"&" => is_zero(left) || is_zero(right),
         _ => false,
     };
-    let remainder = match (op, right) {
+    let remainder = match (operator.text, right) {
         (b"%", Literal(n)) if n == T::from(true) => Some("any number modulo 1 will be 0"),
         (b"%", Negated(n)) if n < zero && n == !zero => Some("any number modulo -1 will panic/overflow or result in 0"),
         _ => None,
     };
     [
-        erases.then_some((
+        (!operator.expanded && erases).then_some((
             "clippy::erasing_op",
             "this operation will always return zero. This is likely not the intended outcome",
         )),
         remainder.map(|m| ("clippy::modulo_one", m)),
-        (op == b"/" && left != Reference && right != Reference)
+        (operator.text == b"/" && left != Reference && right != Reference)
             .then_some(("clippy::integer_division", "integer division")),
     ]
     .into_iter()

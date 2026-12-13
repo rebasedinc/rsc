@@ -108,20 +108,20 @@ fn integer_operations() {
     );
     let [mask, left, right, sub, rem] = tree.root().operators().collect::<Vec<_>>().try_into().unwrap();
     assert_eq!(
-        identity_op(mask, None, Some(255u8)),
-        Some("this operation has no effect")
+        identity_op(mask.into(), None, Some(255u8)),
+        Some(rsc_lint::clippy::RetainedOperand::Left)
     );
-    assert!(identity_op(mask, None, Some(255u16)).is_none());
-    assert!(identity_op(mask, Some(-1i32), None).is_some());
-    assert!(identity_op(left, Some(1), Some(0)).is_none());
-    assert!(identity_op(left, None, Some(0)).is_some());
-    assert!(identity_op(right, Some(1), Some(0)).is_some());
-    assert!(identity_op(sub, None, Some(0)).is_some());
-    assert!(identity_op(sub, Some(0), None).is_none());
-    assert!(identity_op(rem, Some(i128::MAX), Some(i128::MIN)).is_some());
-    assert!(identity_op(rem, Some(i128::MIN), Some(i128::MAX)).is_none());
-    assert!(identity_op(rem, Some(-1), Some(-3)).is_some());
-    assert!(identity_op(rem, Some(0u128), Some(0u128)).is_none());
+    assert!(identity_op(mask.into(), None, Some(255u16)).is_none());
+    assert!(identity_op(mask.into(), Some(-1i32), None).is_some());
+    assert!(identity_op(left.into(), Some(1), Some(0)).is_none());
+    assert!(identity_op(left.into(), None, Some(0)).is_some());
+    assert!(identity_op(right.into(), Some(1), Some(0)).is_some());
+    assert!(identity_op(sub.into(), None, Some(0)).is_some());
+    assert!(identity_op(sub.into(), Some(0), None).is_none());
+    assert!(identity_op(rem.into(), Some(i128::MAX), Some(i128::MIN)).is_some());
+    assert!(identity_op(rem.into(), Some(i128::MIN), Some(i128::MAX)).is_none());
+    assert!(identity_op(rem.into(), Some(-1), Some(-3)).is_some());
+    assert!(identity_op(rem.into(), Some(0u128), Some(0u128)).is_none());
 }
 
 /// A scope must end at its owner. The latest rule or group on that owner wins.
@@ -349,21 +349,21 @@ fn stock_controls() {
         Some(Decision::Level(Deny))
     );
     assert_eq!(
-        eq_op(compare, Some(at), Some(at)).unwrap().to_string(),
+        eq_op(compare.into(), Some(at), Some(at)).unwrap().to_string(),
         "equal expressions as operands to `==`"
     );
-    assert!(eq_op(compare, Some(at), Some(at + 1)).is_none());
-    assert!(eq_op::<usize>(compare, None, None).is_none());
+    assert!(eq_op(compare.into(), Some(at), Some(at + 1)).is_none());
+    assert!(eq_op::<usize>(compare.into(), None, None).is_none());
     let plus = tree.root().operators().find(|op| op.text() == b"+").unwrap();
-    assert!(eq_op(plus, Some(at), Some(at)).is_none());
+    assert!(eq_op(plus.into(), Some(at), Some(at)).is_none());
     assert_eq!(plus.range().start, src.find("+ 0").unwrap());
     assert_eq!(
         policy.at(plus.range().start, IDENTITY_OP, &[], Deny),
         Some(Decision::Level(Deny))
     );
     assert_eq!(
-        identity_op(plus, None, Some(0i32)),
-        Some("this operation has no effect")
+        identity_op(plus.into(), None, Some(0i32)).unwrap().to_string(),
+        "this operation has no effect"
     );
 }
 
@@ -439,7 +439,11 @@ fn arithmetic_forms() {
     };
     let tree = rsc_syntax::parse(b"fn f(){ x / y; x % y; x & y; }", rsc_syntax::Edition::E2024);
     let [div, rem, and] = tree.root().operators().collect::<Vec<_>>().try_into().unwrap();
-    let checks = |op, l, r| integer_checks(op, l, r).map(|(rule, _)| rule).collect::<Vec<_>>();
+    let checks = |op: rsc_syntax::SyntaxOperator<'_>, l, r| {
+        integer_checks(op.into(), l, r)
+            .map(|(rule, _)| rule)
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
         checks(div, Literal(0), Other),
         ["clippy::erasing_op", "clippy::integer_division"]
@@ -574,4 +578,43 @@ fn inherited_attribute_levels() {
     assert_eq!(m.suggestion(), None);
     assert!(AttributeMatch::expanded("allow", 12..44, true).is_none());
     assert!(AttributeMatch::expanded("warn", 12..30, false).is_none());
+}
+
+/// Macro arguments can contain active operators without grammatical operator nodes.
+/// A left identity keeps the right spelling even when both operands have the identity value.
+#[test]
+fn expanded_operators() {
+    use rsc_lint::clippy::{
+        BinaryOperator, IntegerOperand::*, RetainedOperand::Right, eq_op, identity_op, integer_checks,
+    };
+    let source = b"fn f() { consume!(0 + 0u32, 0 / n); }";
+    let tree = rsc_syntax::parse(source, rsc_syntax::Edition::E2024);
+    let plus = BinaryOperator {
+        text: &tree.source()[20..21],
+        expanded: false,
+    };
+    assert_eq!(identity_op(plus, Some(0u32), Some(0)), Some(Right));
+    assert_eq!(
+        identity_op(BinaryOperator { expanded: true, ..plus }, None, Some(0u32)),
+        None
+    );
+    let div = BinaryOperator {
+        text: &tree.source()[30..31],
+        expanded: true,
+    };
+    assert!(
+        eq_op(
+            BinaryOperator {
+                text: b"==",
+                expanded: true
+            },
+            Some(1),
+            Some(1)
+        )
+        .is_none()
+    );
+    assert_eq!(
+        integer_checks(div, Literal(0usize), Other).collect::<Vec<_>>(),
+        [("clippy::integer_division", "integer division")]
+    );
 }
