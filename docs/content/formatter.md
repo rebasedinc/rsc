@@ -533,6 +533,22 @@ Our compiler example generates a Boolean constant that records whether the last 
 It reports `false` for the source and the native output. It reports `true` for both rustfmt outputs.
 The difference requires an observer such as this attribute. The macro invocation alone produces the same expansion.
 
+## Comment preservation
+
+The formatter keeps comments and the code they describe together.
+A comment after the last match arm can contain another arm that the author disabled.
+It stays on its own line. A comment already beside that arm stays beside it.
+A separate group of comments keeps one blank line before it.
+
+The [three source files](../../crates/rsc-fmt/tests/fixtures/rustfmt/README.md#comment-preservation) cover both launch styles.
+In issues 3532 and 4037, the pinned formatter moves standalone comments onto the last match arm.
+In issue 6985 it removes comments between `macro_rules` and `!`.
+The native formatter keeps the line comment and the block comment between those tokens.
+
+The comparison reports these six profiles separately from exact matches and compiler corrections.
+Each target fixes only the documented change. Recheck the original reference at each Rust update.
+Keep the regression when the reference agrees with the native result.
+
 ## Other differences in comment handling
 
 Both default styles of `nightly-2026-12-05` can discard a comment between a module name and its opening brace.

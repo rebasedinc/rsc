@@ -19,6 +19,18 @@ The target restores that literal and keeps every other reference byte. [Pinned t
 Both profiles of the block array example use the source as the expected output.
 The pinned formatter adds a trailing comma. A caller-defined `vec!` macro can select a different rule when it sees that comma. [Source](source/configs/indent_style/block_array.rs) · [Pinned target](expected/configs/indent_style/block_array.rs)
 
+## Comment preservation
+
+Both default styles use the following targets. Each target starts with the original reference.
+The [comment contract](../../../../../docs/content/formatter.md#comment-preservation) specifies the difference. Compare every other byte with the reference.
+Report these six profiles separately from corrections with compiler evidence.
+
+| Input | Reference behavior | Exact target |
+| --- | --- | --- |
+| [Issue 3532](source/issue-3532.rs) | A disabled arm moves beside the previous arm. | [Keep the disabled arm on its own line.](preserved/issue-3532.rs) |
+| [Issue 4037](source/issue_4037.rs) | Two separate comment lines move beside the last arm. | [Keep one blank line before the group.](preserved/issue_4037.rs) |
+| [Issue 6985](source/issue-6985.rs) | Two macro definitions lose comments. | [Keep each comment between `macro_rules` and `!`.](preserved/issue-6985.rs) |
+
 ## Compiler evidence for preserved targets
 
 Compare all 859 profiles byte for byte. The pinned targets stay in `expected`.
