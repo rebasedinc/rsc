@@ -169,11 +169,20 @@ impl<'a> Attribute<'a> {
     }
 
     pub(super) fn arguments(self, source: &'a [u8]) -> Arguments {
-        self.lint_arguments(source, |_| {})
+        self.lint_arguments(source, |_, _| {})
     }
 
     // The compiler validates stock targets before the host supplies this file.
-    pub(super) fn lint_arguments(self, source: &'a [u8], mut visit: impl FnMut(LintTarget<'a>)) -> Arguments {
+    pub(super) fn lint_arguments(
+        self,
+        source: &'a [u8],
+        mut visit: impl FnMut(LintTarget<'a>, std::ops::Range<usize>),
+    ) -> Arguments {
+        let span = |token: &[u8]| {
+            source
+                .subslice_range(token)
+                .expect("lint selector belongs to the source")
+        };
         let mut args = Arguments::default();
         for parts in self.fields(source) {
             match parts {
@@ -197,16 +206,18 @@ impl<'a> Attribute<'a> {
                     args.native_target = true;
                 }
                 [
-                    Some(Part::Text(b"clippy")),
+                    Some(Part::Text(tool @ b"clippy")),
                     Some(Part::Colon(a)),
                     Some(Part::Colon(b)),
                     Some(Part::Text(name)),
                 ] if b == a + 1 => {
                     if let Ok(name) = str::from_utf8(name) {
-                        visit(LintTarget::Clippy(name));
+                        visit(LintTarget::Clippy(name), span(tool).start..span(name.as_bytes()).end);
                     }
                 }
-                [Some(Part::Text(b"warnings")), None, None, None] => visit(LintTarget::Warnings),
+                [Some(Part::Text(name @ b"warnings")), None, None, None] => {
+                    visit(LintTarget::Warnings, span(name).into())
+                }
                 _ => {}
             }
         }

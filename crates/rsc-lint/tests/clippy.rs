@@ -782,13 +782,30 @@ fn pointer_address() {
 /// A build-free comparison cannot assume a crate condition or let the first item silence the whole crate.
 #[test]
 fn package_directives_without_build() {
-    use rsc_lint::clippy::{Decision, NEGATIVE_FEATURE_NAMES, RulePolicy};
+    use rsc_lint::clippy::{CrateLevel, Decision, NEGATIVE_FEATURE_NAMES, RulePolicy};
     use rsc_syntax::{Edition::E2024, parse};
     let rule = RulePolicy::new(NEGATIVE_FEATURE_NAMES, &["clippy::cargo"], Allow, Deny);
     let decide = |bytes: &[u8]| rule.unconditional_crate_level(&parse(bytes, E2024), 512).unwrap();
     assert_eq!(
         decide(b"#![warn(clippy::cargo)] #[cfg_attr(test, allow(clippy::cargo))] fn f() {}"),
-        Some(Decision::Level(Deny))
+        Some(CrateLevel {
+            decision: Decision::Level(Deny),
+            selector: None
+        })
+    );
+    assert_eq!(
+        decide(b"#![deny(clippy::negative_feature_names)]"),
+        Some(CrateLevel {
+            decision: Decision::Level(Deny),
+            selector: Some(8..38)
+        })
+    );
+    assert_eq!(
+        decide(b"#![deny(warnings)] #![warn(clippy::cargo)]"),
+        Some(CrateLevel {
+            decision: Decision::Level(Deny),
+            selector: Some(8..16)
+        })
     );
     assert_eq!(decide(b"#![cfg_attr(test, warn(clippy::cargo))]"), None);
     assert_eq!(decide(b"#![cfg(unix)] #![deny(clippy::cargo)]"), None);

@@ -125,6 +125,7 @@ Use the invoking crate's effective levels. The metadata findings precede the fea
 Pass each member's feature keys in sorted order. Identical keys across members share one set of findings in that invocation.
 For a feature comparison, pass the same sequence to `workspace_features`. Use `FeatureName::help` for manual advice.
 Use `RulePolicy::unconditional_crate_level` without a compiler. An unresolved crate condition or a forbidden override stops this comparison.
+Keep the source selector range in `CrateLevel` separate from the diagnostic location and the manifest link.
 A prefix check precedes a suffix check. A key can trigger both checks.
 The negative prefixes are `no-`, `no_`, `not-` and `not_`. The redundant prefixes use `use` or `with` and the same separators.
 The redundant suffixes are `-support` and `_support`.

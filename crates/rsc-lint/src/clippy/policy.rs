@@ -19,6 +19,15 @@ pub enum Decision {
     Expect(Range<usize>),
 }
 
+/// A package decision and the source selector that supplied it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CrateLevel {
+    /// Action after the project settings and inner attributes.
+    pub decision: Decision,
+    /// Byte range of the rule or group. A project setting has no source range.
+    pub selector: Option<Range<usize>>,
+}
+
 /// The two independent settings that cross a module boundary for one rule.
 /// The host supplies the module identities used by the linked file check.
 #[derive(Clone, Debug)]
@@ -95,7 +104,7 @@ impl<'a> RulePolicy<'a> {
         &self,
         tree: &SyntaxTree<'_>,
         work: usize,
-    ) -> Result<Option<Decision>, CheckError<'static>> {
+    ) -> Result<Option<CrateLevel>, CheckError<'static>> {
         let source = tree.source();
         let mut remaining = work
             .checked_sub(tree.diagnostics().len())
@@ -130,7 +139,14 @@ impl<'a> RulePolicy<'a> {
             }
             decision = next;
         }
-        Ok(Some(decision))
+        let selected = self.clone().select(&policy, 0, None);
+        let directive = if selected.via_warnings() {
+            policy.scope(None, LintTarget::Warnings)
+        } else {
+            self.direct_scope(&policy, None)
+        };
+        let selector = selected.decision().0.and(directive).map(|entry| entry.marker.clone());
+        Ok(Some(CrateLevel { decision, selector }))
     }
 
     fn targets(&self) -> impl Iterator<Item = LintTarget<'a>> + use<'a> {
@@ -145,7 +161,7 @@ impl<'a> RulePolicy<'a> {
     {
         self.targets()
             .filter_map(|target| source.scope(at, target))
-            .max_by_key(|entry| entry.marker)
+            .max_by_key(|entry| entry.marker.start)
     }
 
     fn via_warnings(&self) -> bool {
@@ -172,7 +188,11 @@ impl<'a> RulePolicy<'a> {
         if self.force_warn {
             return (None, Decision::Level(Warn));
         }
-        let selected = if self.via_warnings() { self.warnings } else { self.direct };
+        let selected = if self.via_warnings() {
+            self.warnings
+        } else {
+            self.direct
+        };
         let Decision::Level(level) = selected.1 else {
             return selected;
         };
@@ -196,7 +216,7 @@ impl<'a> RulePolicy<'a> {
 struct Scope {
     owner: Range<usize>,
     file: bool,
-    marker: usize,
+    marker: Range<usize>,
     action: Decision,
     outer: Option<usize>,
 }
@@ -474,7 +494,7 @@ impl<'a> SourcePolicy<'a> {
         // A later arm can precede the children of an earlier arm in the traversal.
         // Sort once, then link each entry to its nearest enclosing directive for this target.
         for entries in policy.levels.values_mut() {
-            entries.sort_unstable_by_key(|s| (s.owner.start, s.marker));
+            entries.sort_unstable_by_key(|s| (s.owner.start, s.marker.start));
             for i in 1..entries.len() {
                 let mut parent = Some(i - 1);
                 while let Some(j) = parent
@@ -499,11 +519,10 @@ impl<'a> SourcePolicy<'a> {
             _ => return false,
         };
         let mut used = false;
-        let args = item.lint_arguments(source, |name| {
+        let args = item.lint_arguments(source, |name, marker| {
             used = true;
             let entries = self.levels.entry(name).or_default();
 
-            let marker = item.range().start;
             if let Some(last) = entries.last_mut().filter(|s| s.owner == *span && s.file == file) {
                 last.marker = marker;
                 last.action = action.clone();
