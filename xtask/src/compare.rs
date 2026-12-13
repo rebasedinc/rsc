@@ -1,6 +1,6 @@
 //! Check lexical and parser decisions with the pinned compiler and native markers with stock drivers.
 
-use std::{ffi::OsString, fs, io::Read as _, path::Path, process::Stdio};
+use std::{ffi::OsString, fs, io::Read, path::Path, process::Stdio};
 
 use crate::{command, step, wait};
 
@@ -90,21 +90,8 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("{label}: {e}"))?;
-    let mut diagnostics = String::new();
     let stderr = child.stderr.take().ok_or("missing Clippy diagnostics")?;
-    // Drain the pipe while waiting. The control has three small diagnostics.
-    let status = std::thread::scope(|scope| {
-        let reader = scope.spawn(|| stderr.take(16_384).read_to_string(&mut diagnostics));
-        let status = crate::exit_status(&label, &mut child)?;
-        reader
-            .join()
-            .map_err(|_| "Clippy diagnostic reader failed")?
-            .map_err(|e| e.to_string())?;
-        Ok::<_, String>(status)
-    })?;
-    if diagnostics.len() == 16_384 {
-        return Err(format!("{label}: diagnostics exceeded the 16 KiB buffer"));
-    }
+    let (status, diagnostics) = capture(&label, &mut child, stderr, 16_384)?;
     // Each expected expression occurs once. The first occurrence of the configured name is its binding.
     let source = include_str!("../../crates/rsc-lint/tests/fixtures/stock/suppressions.rs");
     let controls = [
@@ -136,4 +123,27 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
     }
     eprintln!("{label} matched all three primary ranges");
     Ok(())
+}
+
+/// Drain the pipe while the existing child deadline runs. Closing a full pipe bounds excess output.
+pub(super) fn capture(
+    label: &str,
+    child: &mut std::process::Child,
+    pipe: impl Read + Send,
+    limit: u64,
+) -> Result<(std::process::ExitStatus, String), String> {
+    let mut output = String::new();
+    let status = std::thread::scope(|scope| {
+        let reader = scope.spawn(|| pipe.take(limit).read_to_string(&mut output));
+        let status = crate::exit_status(label, child)?;
+        reader
+            .join()
+            .map_err(|_| "Clippy diagnostic reader failed")?
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>(status)
+    })?;
+    if output.len() as u64 == limit {
+        return Err(format!("{label}: output reached the {limit} byte limit"));
+    }
+    Ok((status, output))
 }
