@@ -56,6 +56,25 @@ impl<'a> RulePolicy<'a> {
         self
     }
 
+    /// Detect a conflict with appending `-A` for this rule in a comparison.
+    /// Use the original project policy on each source file. One conflict keeps the complete driver result.
+    /// A source level can restore the rule. The driver must also resolve expectations, even without a finding.
+    /// An absent conflict cannot certify completeness of the host's inputs or authorize a rule transfer.
+    pub fn blocks_suppression(&self, source: &SourcePolicy<'_>) -> bool {
+        self.force_warn
+            || self.direct.1 == Decision::Level(Level::Forbid)
+            || self.targets().any(|target| {
+                source
+                    .levels
+                    .get(&target)
+                    .is_some_and(|entries| entries.iter().any(|s| s.action != Decision::Level(Level::Allow)))
+            })
+            || source
+                .levels
+                .get(&LintTarget::Warnings)
+                .is_some_and(|entries| entries.iter().any(|s| matches!(s.action, Decision::Expect(_))))
+    }
+
     /// Select a declaration or candidate in this module. Reuse the result for each site in a child file.
     /// Return `None` for a position outside the file.
     pub fn at(&self, source: &SourcePolicy<'_>, module: usize, at: usize) -> Option<Self> {

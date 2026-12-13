@@ -31,6 +31,11 @@ The driver disables ordinary warning output for `-A warnings`, including warning
 A matching `--force-warn` on the rule or its group takes precedence over the cap and source directives.
 A command-line limit that changes the decision has no source module.
 
+Before comparing a disabled rule, call `RulePolicy::blocks_suppression` on each file with the original project settings.
+A project prohibition, a forced warning, or a source override can leave a report after `-A`.
+Keep the entire driver result on any conflict, including an expectation for the rule, a group or `warnings`.
+Keep it when expansion or source coverage is incomplete. A clear result applies only to the indexed directives.
+
 The host must resolve active code, module identities, initial levels, version support and configuration.
 Clippy still validates forbidden overrides, aliases, macros and command-line exceptions.
 A work limit, syntax error or unsupported directive scope makes the comparison incomplete.

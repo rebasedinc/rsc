@@ -717,3 +717,28 @@ fn warnings_keep_their_namespace() {
     let op = source.iter().position(|&byte| byte == b'+').unwrap();
     assert_eq!(policy.at(op, IDENTITY_OP, &[], Warn), Some(Decision::Level(Deny)));
 }
+
+/// Disabling a driver rule can leave a group diagnostic or break a warning expectation.
+/// A forced warning and a project prohibition survive even without source directives.
+#[test]
+fn driver_suppression() {
+    use rsc_lint::{
+        Level::Forbid,
+        clippy::{IDENTITY_OP, RulePolicy, SourcePolicy},
+    };
+    use rsc_syntax::{Edition::E2024, parse};
+
+    let blocked = |rule: &RulePolicy<'_>, src: &[u8]| {
+        let tree = parse(src, E2024);
+        let file = SourcePolicy::read(&tree, 1000, |_| false).unwrap();
+        rule.blocks_suppression(&file)
+    };
+    let policy = |level| RulePolicy::new(IDENTITY_OP, &["clippy::complexity"], level, Warn);
+    let quiet = b"#[allow(clippy::identity_op)] #[warn(clippy::style)] fn f() {}";
+    assert!(!blocked(&policy(Deny), quiet));
+    assert!(blocked(&policy(Forbid), quiet));
+    assert!(blocked(&policy(Warn).with_limits(Allow, true), quiet));
+    assert!(blocked(&policy(Allow), b"#![warn(clippy::complexity)]"));
+    assert!(blocked(&policy(Warn), b"#[expect(warnings)] fn g() {}"));
+    assert!(blocked(&policy(Deny), b"#[expect(clippy::identity_op)] fn h() {}"));
+}
