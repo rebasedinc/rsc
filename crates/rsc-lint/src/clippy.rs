@@ -17,7 +17,17 @@ pub use visibility::{VisibilityMatch, item_visibility};
 
 use std::{collections::BTreeSet, fmt};
 
+use rsc_syntax::{NodeKind as N, SyntaxNode};
+
 use crate::Level;
+
+fn binary(node: SyntaxNode<'_>) -> Option<[SyntaxNode<'_>; 3]> {
+    let mut children = node.child_nodes().filter(|n| n.kind() != N::Attribute);
+    let left = children.next()?;
+    let op = children.next()?;
+    let right = children.next()?;
+    (op.kind() == N::Operator && children.next().is_none()).then_some([left, op, right])
+}
 
 /// Clippy's check for features that turn functionality off.
 pub const NEGATIVE_FEATURE_NAMES: &str = "clippy::negative_feature_names";

@@ -4,6 +4,8 @@ use std::{borrow::Cow, ops::Range};
 
 use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 
+use super::binary;
+
 /// A formatting ambiguity warrants a diagnostic. Only the author can choose the intended operation.
 #[derive(Debug)]
 pub struct FormattingMatch {
@@ -27,14 +29,6 @@ pub fn formatting(node: SyntaxNode<'_>, mut emit: impl FnMut(FormattingMatch)) {
     if let Some(hit) = hit {
         emit(hit);
     }
-}
-
-fn binary(node: SyntaxNode<'_>) -> Option<[SyntaxNode<'_>; 3]> {
-    let mut children = node.child_nodes().filter(|n| n.kind() != N::Attribute);
-    let left = children.next()?;
-    let op = children.next()?;
-    let right = children.next()?;
-    (op.kind() == N::Operator && children.next().is_none()).then_some([left, op, right])
 }
 
 fn operators(node: SyntaxNode<'_>) -> Option<FormattingMatch> {
