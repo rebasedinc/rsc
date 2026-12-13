@@ -29,6 +29,7 @@ The [formatter guide](../../../../../docs/content/formatter.md#when-rustfmt-chan
 | Input | Observable difference | Exact target |
 | --- | --- | --- |
 | [Issue 1468](source/issue-1468.rs) | A comma inside a tuple selects another macro arm. | [Indent the opaque invocation one level inside its function. Keep the relative positions of its rows.](preserved/issue-1468.rs) |
+| [Issue 2164](source/issue-2164.rs) | A local `Debug` derive counts 114 commas instead of 79 in the binding. | [Keep the original commas and punctuation spacing in the wrapped types.](preserved/issue-2164.rs) |
 | [Issue 2256](source/issue-2256.rs) | Removing four empty imports breaks a crate that expects the `unused_imports` lint. | [Restore the four imports and keep the reference comments.](preserved/issue-2256.rs) |
 | [Issue 2445](source/issue-2445.rs) | A macro forwards a record to `stringify!`. A space before `{` changes the returned string. | [Keep the adjacent brace in `Test{`. Format all field comments.](preserved/issue-2445.rs) |
 | [Issue 2479](source/issue-2479.rs) | A custom `Debug` derive records the spelling of the last variant. | [Keep `TOGGLE` without a trailing comma.](preserved/issue-2479.rs) |

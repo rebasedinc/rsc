@@ -1429,12 +1429,18 @@ impl<'s> Parts<'s> {
                         Kind::Punct(b'>') if matches!(frame.body, Body::TypeParameters(_)) => Role::ParametersClose,
                         Kind::Punct(b'<') if let Body::TypeArguments(method) = frame.body => {
                             let mut group = type_width::Group::read(frame.node, range.start, b'>', method);
-                            // A where clause starts on a new line. The result needs no trailing punctuation.
-                            if self.source[frame.node.range().end..]
-                                .trim_ascii_start()
-                                .starts_with(b"where")
-                            {
+                            let end = frame.node.range().end;
+                            let tail = &self.source[end..];
+                            let following = tail.trim_ascii_start();
+                            if following.starts_with(b"where") {
+                                // A where clause starts on a new line.
                                 group.width = group.width.saturating_sub(1);
+                            } else if tail.len() != following.len()
+                                && following.starts_with(b",")
+                                && self.observed.is_some_and(|n| end < n.range().end)
+                            {
+                                // A derive can distinguish `> ,` from joint punctuation.
+                                group.width = group.width.saturating_add(1);
                             }
                             Role::ListOpen(ListKind::Types(group), false)
                         }
@@ -5001,8 +5007,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     if item && let Some(at) = type_width::inner_break(ty, limit.saturating_sub(column)) {
                         type_break = Some(at);
                     } else {
-                        lines.line();
-                        lines.bytes.spaces(indent);
+                        lines.type_line(indent);
                     }
                 }
                 lines.space();
@@ -5742,7 +5747,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 }
             }
             Role::CallClose | Role::TupleClose | Role::RecordClose | Role::ParametersClose | Role::ArrayClose => {
-                let list = lists.pop().ok_or_else(|| part.range.clone())?;
+                let mut list = lists.pop().ok_or_else(|| part.range.clone())?;
+                if scope.is_some() && matches!(list.kind, ListKind::Types(_)) {
+                    // Preserve the last separator in a type list visible to a macro.
+                    list.omit_comma = !previous.as_ref().is_some_and(|p| p.text == b",");
+                }
                 let split_return = list.split_return && next.as_ref().is_some_and(|p| p.text == b"-");
                 let kind = list.kind;
                 let receiver_comma = chains

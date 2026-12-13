@@ -470,6 +470,17 @@ fn main() {}
 
 The compiler accepts the source. After rustfmt removes the import, the compiler reports an unfulfilled lint expectation.
 
+### A derive can read the commas in a function pointer type
+
+The [binding in issue 2164](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-2164.rs) derives `Debug`, `Copy` and `Clone`.
+The compiler example supplies a local `Debug` derive. It counts commas in the input, including those inside groups.
+The original has 79 commas. Both default styles of `nightly-2026-12-05` add 35 commas when they wrap type arguments.
+This example depends on the local derive. It makes no claim about the standard `Debug` derive.
+
+The [native target](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2164.rs) keeps all 79 commas.
+The derive also records identifiers, literals, group delimiters and punctuation spacing.
+Both styles preserve that sequence. A space between `>` and `,` takes one column, so three types need another line.
+
 ### A method attribute can observe the delimiter of a macro call
 
 The [method in issue 5735](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue_5735.rs) calls `vec!` with braces.

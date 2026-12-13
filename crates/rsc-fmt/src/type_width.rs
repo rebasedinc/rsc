@@ -633,7 +633,7 @@ pub(super) fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Opti
                 .next_if(|(k, s)| *k == Kind::Punct(b':') && r.end == s.start)
                 .is_some()
         {
-            width += 2 + usize::from(matches!(previous, b"impl" | b"dyn" | b"mut" | b"as"));
+            width += 2 + usize::from(matches!(previous, b"impl" | b"dyn" | b"mut" | b"const" | b"as"));
         } else if text == b"-"
             && tokens
                 .next_if(|(k, s)| *k == Kind::Punct(b'>') && r.end == s.start)
