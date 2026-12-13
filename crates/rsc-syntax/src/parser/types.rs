@@ -218,7 +218,10 @@ impl Parser<'_> {
                             if p.word().eq_ignore_ascii_case(b"const") && p.after_next() == b":" {
                                 p.recover("const");
                             }
-                            p.take_name();
+                            let name = p.mark();
+                            if p.take_name() {
+                                p.finish(name, N::TypeParameter);
+                            }
                         }
                         if p.eat(b":") {
                             let outer = core::mem::replace(&mut p.in_generic_bound, true);
@@ -931,10 +934,9 @@ impl Parser<'_> {
 
     fn pattern_inner(&mut self, alternatives: bool, reference: bool) {
         let m = self.mark();
-        if alternatives {
-            self.pattern_separator();
-        }
+        let leading = alternatives && self.pattern_separator();
         self.nested(|p| {
+            let first = p.mark();
             p.pattern_one(reference);
             if !reference {
                 if p.eat(b"@") {
@@ -942,6 +944,10 @@ impl Parser<'_> {
                     p.diagnostic_span(m.token, p.end, E::Expected("binding before @"));
                 }
                 p.pattern_expression(m);
+            }
+            // Keep each alternative separate. A binding or a rest belongs to one branch only.
+            if leading || alternatives && p.at(b"|") && !p.at(b"|=") {
+                p.finish(first, N::Pattern);
             }
             while alternatives && p.pattern_separator() {
                 if p.at(b"if") {
@@ -951,6 +957,7 @@ impl Parser<'_> {
                 let part = p.mark();
                 p.pattern_one(false);
                 p.pattern_expression(part);
+                p.finish(part, N::Pattern);
             }
         });
         self.finish(m, N::Pattern);
@@ -1133,6 +1140,7 @@ impl Parser<'_> {
     }
 
     fn pattern_field(&mut self) {
+        let field = self.mark();
         let first = self.pos;
         self.attrs();
         if self.at(b"..") {
@@ -1148,6 +1156,7 @@ impl Parser<'_> {
             if !self.at(b"}") {
                 self.missing("closing brace after rest pattern");
             }
+            self.finish(field, N::PatternField);
             return;
         }
         let before = self.pos;
@@ -1175,6 +1184,7 @@ impl Parser<'_> {
         } else if number {
             self.diagnostic_at(before, E::Expected("field pattern"));
         }
+        self.finish(field, N::PatternField);
     }
 
     fn pattern_bound_starts(&self) -> bool {

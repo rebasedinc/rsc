@@ -18,6 +18,8 @@ pub enum NodeKind {
     Visibility,
     /// A generic parameter or argument list.
     Generics,
+    /// The declared name of a type parameter. Excludes lifetimes, const parameters and type arguments.
+    TypeParameter,
     /// A where clause.
     Where,
     /// A function parameter or closure parameter.
@@ -34,6 +36,8 @@ pub enum NodeKind {
     Type,
     /// A pattern.
     Pattern,
+    /// One named or numbered field in a struct pattern, or its final rest.
+    PatternField,
     /// A literal expression.
     Literal,
     /// A prefix expression.

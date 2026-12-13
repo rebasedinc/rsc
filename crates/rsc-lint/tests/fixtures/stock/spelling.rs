@@ -149,3 +149,87 @@ pub fn precedence_cases(a: u32, b: u32, c: u32, d: u32, tail: String) {
     let _ = |s: String| { s }.clone();
     let _ = move |s: &str| -> String { tail.clone() + s }.clone();
 }
+
+pub struct Record { pub x: i32, pub y: i32, pub z: i32 }
+pub struct Row(pub i32, pub i32, pub i32, pub i32, pub i32);
+
+#[expect(non_camel_case_types, reason = "Compare type parameter names with primitives")]
+pub fn shadow<u32>(n: u32) -> u32 { n }
+pub fn generic<T>(n: T) -> T { n }
+
+#[expect(non_camel_case_types, non_upper_case_globals, reason = "Separate names, const parameters and arguments")]
+pub fn declarations<'a, r#bool, f16, f128, f80, const u8: usize>(source: &'a Option<u32>, _: &Option<u32>) -> &'a Option<u32> { source }
+
+pub fn bindings(pair: (i32, i32), values: &[i32]) {
+    let (r#type @ _, ref value @ _) = pair;
+    let _ = (r#type, value);
+    let [r#match @ ..] = values;
+    let _ = r#match;
+    let [all @ ..] = values;
+    let _ = all;
+    let (a /* explanation */ @ _, b) = pair;
+    let _ = (a, b);
+    if let [_, tail @ ..] = values { let _ = tail; }
+}
+
+pub fn fields(s: Record, row: Row, t: (i32,i32,i32,i32,i32)) {
+    let Record { x: _, y: _, z: _ } = s;
+    let Record { x, y: _, .. } = s;
+    let _ = x;
+    let Record { y: _, z: _, x } = s;
+    let Row(_, _, .., _, _) = row;
+    let (a, _, .., _, b) = t;
+    let _ = (x, a, b);
+    let Record { x, .. } = s;
+    let _ = x;
+    let (a, .., b) = t;
+    let _ = (a, b);
+}
+
+pub fn replace(mut p @ _: &mut i32) -> i32 {
+    let mut local = *p;
+    p = &mut local;
+    *p += 1;
+    *p
+}
+
+pub fn keep(mut p @ _: &mut i32) -> i32 {
+    let (first, rest) = std::slice::from_mut(p).split_at_mut(1);
+    p = &mut first[0];
+    *p += rest.len() as i32;
+    *p
+}
+
+pub fn more(r: Record, row: Row, pair: (u8, u8), values: &[u8]) {
+    let Row(_, /* saved */ .., _, x) = row;
+    let _ = x;
+    let (mut left @ _, right) = pair;
+    left += right;
+    let _ = left;
+    let [all_days /* reason */ @ ..] = values;
+    let _ = all_days;
+    let Record { y: _, z, .. } = r;
+    let _ = z;
+    let closure = |v @ _: i32| v;
+    let _ = closure(1);
+    let _ = if let 0 | 1 = left { 1 } else { 2 };
+}
+
+#[expect(clippy::rest_pattern_accessible_field, reason = "A competing policy on named fields")]
+pub fn competing(s: Record, pair: (u32, u32)) {
+    let Record { z, x: _, .. } = s;
+    let _ = z;
+    let (_, ..) = pair;
+}
+
+pub fn arms(input: i32) -> i32 {
+    match input {
+        v @ 0 | v @ _ => v,
+    }
+}
+
+pub fn reborrow(values: &mut [i32]) {
+    let [borrowed @ ..] = values;
+    borrowed[0] += 1;
+    values[0] += 1;
+}

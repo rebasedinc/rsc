@@ -41,10 +41,11 @@ A control also checks that the native marker preserves Clippy findings and the f
 2. Run `cargo xtask compare-lint` to check all four pairs. A missing compiler or driver fails the command.
 
 The command installs nothing. All four compilers support the edition 2021 marker fixture.
-The pinned driver also checks [numbers, visibility, formatting and raw strings](crates/rsc-lint/tests/fixtures/stock/spelling.rs) in edition 2024.
+The pinned driver also checks [numbers, visibility, formatting, raw strings, precedence, type parameters and patterns](crates/rsc-lint/tests/fixtures/stock/spelling.rs) in edition 2024.
 The native test and the driver check [independent expectations](crates/rsc-lint/tests/fixtures/spelling.rs).
 The native comparison rejects a visibility edit that erases a comment.
 It also rejects two false positives and corrects a raw string edit that would close the literal early.
+Pattern checks keep raw identifiers and comments. Parameter and slice replacements need borrowing facts.
 Keep the reference results until a reviewed pin change. Check each deletion of a multipart edit at its own range.
 Each check covers the complete list, including group suppressions, warning caps, ranges, replacements and applicability.
 Add related cases to that fixture. Use one driver invocation for rules with compatible inputs and settings.

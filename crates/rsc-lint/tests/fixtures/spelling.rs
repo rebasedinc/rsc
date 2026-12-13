@@ -9,6 +9,7 @@ pub(super) struct Finding {
     pub range: Range<usize>,
     pub rule: &'static str,
     pub message: String,
+    pub pattern_help: Option<String>,
     pub edits: Vec<(Range<usize>, &'static str, String)>,
 }
 
@@ -35,6 +36,7 @@ pub(super) fn expected(native: bool) -> Vec<Finding> {
             .expect("fixture contains the module");
         let range = start..start + text.len();
         findings.push(Finding {
+            pattern_help: None,
             rule,
             message: message.to_owned(),
             edits: edit
@@ -47,6 +49,7 @@ pub(super) fn expected(native: bool) -> Vec<Finding> {
     layout(&mut findings);
     strings(&mut findings, native);
     operators(&mut findings, native);
+    patterns(&mut findings, native);
     findings
 }
 
@@ -125,6 +128,7 @@ fn numbers() -> Vec<Finding> {
         };
         let range = start..start + literal.len();
         Finding {
+            pattern_help: None,
             rule,
             message: message.to_owned(),
             edits: replacements
@@ -222,6 +226,7 @@ fn layout(findings: &mut Vec<Finding>) {
     ] {
         let start = anchor(&format!("{before}{text}{after}")) + before.len();
         findings.push(Finding {
+            pattern_help: None,
             range: start..start + text.len(),
             rule,
             message: message.to_owned(),
@@ -238,6 +243,7 @@ const HASHES: (&str, &str) = (
 fn raw(text: &str, (rule, message): (&'static str, &str), parts: &[Range<usize>]) -> Finding {
     let start = anchor(text);
     Finding {
+        pattern_help: None,
         range: start..start + text.len(),
         rule,
         message: message.to_owned(),
@@ -285,6 +291,7 @@ fn operators(findings: &mut Vec<Finding>, native: bool) {
         let start = anchor(expr);
         let range = start..start + expr.len();
         findings.push(Finding {
+            pattern_help: None,
             rule,
             message: "operator precedence might not be obvious".into(),
             edits: vec![(range.clone(), "MachineApplicable", edit.to_owned())],
@@ -295,6 +302,7 @@ fn operators(findings: &mut Vec<Finding>, native: bool) {
     let start = anchor(receiver);
     let end = start + receiver.len();
     findings.push(Finding {
+        pattern_help: None,
         rule: general,
         range: start..end + ".clone()".len(),
         message: "precedence might not be obvious".into(),
@@ -303,4 +311,141 @@ fn operators(findings: &mut Vec<Finding>, native: bool) {
             (end..end, "MachineApplicable", ")".into()),
         ],
     });
+}
+
+fn patterns(findings: &mut Vec<Finding>, native: bool) {
+    let shadow = "clippy::builtin_type_shadow";
+    let field = "clippy::unneeded_field_pattern";
+    let all = (
+        field,
+        "all the struct fields are matched to a wildcard pattern, consider using `..`",
+    );
+    let one = (
+        field,
+        "you matched a field with a wildcard pattern, consider using `..` instead",
+    );
+    let keep_x = Some("try with `Record { x, .. }`");
+    let keep_z = Some("try with `Record { z, .. }`");
+    let rest = (
+        "clippy::redundant_at_rest_pattern",
+        "using a rest pattern to bind an entire slice to a local",
+    );
+    let caution = native.then_some("a direct binding can move a mutable reference");
+    let wild = "clippy::unneeded_wildcard_pattern";
+    let single = (
+        wild,
+        "this pattern is unneeded as the `..` pattern can match that element",
+    );
+    let several = (
+        wild,
+        "these patterns are unneeded as the `..` pattern can match those elements",
+    );
+    let binding = "clippy::redundant_pattern";
+    let parameter = (binding, "removing `@ _` from a parameter requires a borrow check");
+    let p = (binding, "the `p @ _` pattern can be written as just `p`");
+    let v = (binding, "the `v @ _` pattern can be written as just `v`");
+    let raw = if native { "r#type" } else { "type" };
+    let keyword = format!("the `{raw} @ _` pattern can be written as just `{raw}`");
+    let mut report =
+        |context: &str, text: &str, (rule, message): (&'static str, &str), edit: Option<&str>, help: Option<&str>| {
+            let start = anchor(context) + context.find(text).expect("fixture anchor contains the pattern");
+            let range = start..start + text.len();
+            findings.push(Finding {
+                rule,
+                message: message.to_owned(),
+                pattern_help: help.map(str::to_owned),
+                edits: edit
+                    .into_iter()
+                    .map(|s| (range.clone(), "MachineApplicable", s.to_owned()))
+                    .collect(),
+                range,
+            });
+        };
+    for (context, text, name) in [
+        ("shadow<u32>", "u32", "u32"),
+        ("r#bool", "r#bool", "bool"),
+        ("f16, f128", "f16", "f16"),
+        ("f16, f128", "f128", "f128"),
+    ] {
+        let message = format!("this generic shadows the built-in type `{name}`");
+        report(context, text, (shadow, &message), None, None);
+    }
+    report("r#type @ _", "r#type @ _", (binding, &keyword), Some(raw), None);
+    report(
+        "ref value @ _",
+        "ref value @ _",
+        (binding, "the `value @ _` pattern can be written as just `value`"),
+        Some("ref value"),
+        None,
+    );
+    report(
+        "[r#match @ ..]",
+        "[r#match @ ..]",
+        rest,
+        (!native).then_some("r#match"),
+        caution,
+    );
+    report("[all @ ..]", "[all @ ..]", rest, (!native).then_some("all"), caution);
+    report(
+        "a /* explanation */ @ _",
+        "a /* explanation */ @ _",
+        (binding, "the `a @ _` pattern can be written as just `a`"),
+        (!native).then_some("a"),
+        None,
+    );
+    let record = "Record { x: _, y: _, z: _ }";
+    report(record, record, all, None, Some("try with `Record { .. }` instead"));
+    let part = "Record { x, y: _, .. }";
+    report(part, "y: _", one, None, keep_x);
+    report(part, "y: _, ", single, Some(""), None);
+    report("Record { y: _, z: _, x }", "y: _", one, None, None);
+    report("Record { y: _, z: _, x }", "z: _", one, None, keep_x);
+    report("Row(_, _, .., _, _)", "_, _, ", several, Some(""), None);
+    report("Row(_, _, .., _, _)", ", _, _", several, Some(""), None);
+    report("(a, _, .., _, b)", "_, ", single, Some(""), None);
+    report(".., _, b)", ", _", single, Some(""), None);
+    for function in ["replace(mut p @ _", "keep(mut p @ _"] {
+        report(
+            function,
+            "mut p @ _",
+            if native { parameter } else { p },
+            (!native).then_some("mut p"),
+            None,
+        );
+    }
+    report(
+        "_, /* saved */ ",
+        "_, /* saved */ ",
+        single,
+        (!native).then_some(""),
+        None,
+    );
+    report(".., _, x)", ", _", single, Some(""), None);
+    report(
+        "mut left @ _",
+        "mut left @ _",
+        (binding, "the `left @ _` pattern can be written as just `left`"),
+        Some("mut left"),
+        None,
+    );
+    let commented = "[all_days /* reason */ @ ..]";
+    report(commented, commented, rest, (!native).then_some("all_days"), caution);
+    report("Record { y: _, z, .. }", "y: _", one, None, keep_z);
+    report(
+        "|v @ _: i32|",
+        "v @ _",
+        if native { parameter } else { v },
+        (!native).then_some("v"),
+        None,
+    );
+    report("Record { z, x: _, .. }", "x: _", one, None, keep_z);
+    report("let (_, ..) = pair", "_, ", single, Some(""), None);
+    report("v @ 0 | v @ _", "v @ _", v, Some("v"), None);
+    report(
+        "[borrowed @ ..]",
+        "[borrowed @ ..]",
+        rest,
+        (!native).then_some("borrowed"),
+        caution,
+    );
 }

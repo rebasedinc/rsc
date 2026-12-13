@@ -1,0 +1,6 @@
+fn cases<f16>(mut p @ _: &mut i32, x: Row, s: &mut [u8]) {
+    let Row { keep, x: _, y: _, .. } = x;
+    let (r#type @ _, _, .., /* reason */ _, y) = keep;
+    let [all @ ..] = s;
+    match y { n @ 0 | n @ _ => n }
+}

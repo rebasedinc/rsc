@@ -151,7 +151,7 @@ fn spellings(channel: &str) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("{label}: {e}"))?;
     let stderr = child.stderr.take().ok_or("missing spelling diagnostics")?;
-    let (status, diagnostics) = capture(&label, &mut child, stderr, 131_072)?;
+    let (status, diagnostics) = capture(&label, &mut child, stderr, 256 * 1024)?;
     if !status.success() {
         return Err(format!("{label}: {status}\n{diagnostics}"));
     }
@@ -181,6 +181,15 @@ fn matches_finding(line: &str, hit: &spelling::Finding) -> bool {
         r#""message":"{}","code":{{"code":"{}","explanation":null}},"level":"warning","spans":["#,
         hit.message, hit.rule
     );
+    if hit.rule == "clippy::unneeded_field_pattern" {
+        let advice = line
+            .split(r#""message":""#)
+            .filter(|part| part.starts_with("try with "))
+            .filter_map(|part| part.split_once('"').map(|(text, _)| text));
+        if !advice.eq(hit.pattern_help.as_deref()) {
+            return false;
+        }
+    }
     let mut spans = line.split(r#""byte_start":"#);
     if !spans.next().is_some_and(|head| head.contains(&header)) {
         return false;

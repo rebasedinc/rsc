@@ -96,6 +96,11 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `separated_literal_suffix` | `1_u8` gives `1u8`. | `1u8` has no separator. |
 | `unseparated_literal_suffix` | `1u8` gives `1_u8`. | `1_u8` has a separator. |
 | `decimal_literal_representation` | `65535` gives `0xFFFF`. | `255` falls below the default threshold. |
+| `builtin_type_shadow` | `fn f<u32>()` shadows a primitive. | `Vec<u32>` uses a type argument. |
+| `redundant_pattern` | `r#type @ _` keeps `r#type`. | `name @ 1` also tests a value. |
+| `redundant_at_rest_pattern` | `[items @ ..]` binds the entire slice. | `[_, tail @ ..]` omits one element. |
+| `unneeded_field_pattern` | `Record { x, y: _, .. }` ignores `y`. | `Record { x, .. }` has no explicit wildcard. |
+| `unneeded_wildcard_pattern` | `(_, .., _)` has a wildcard on each side of the rest. | `(a, .., b)` binds both ends. |
 | `precedence` | `a + b << c` gives `(a + b) << c`. | `(a + b) << c` already specifies the grouping. |
 | `precedence_bits` | `a << b ^ c >> d` gives `(a << b) ^ (c >> d)`. | `a << b >> c` chains two shifts. |
 | `suspicious_assignment_formatting` | `x =-y` puts the minus next to the assignment. | `x = -y` separates the operators. |
@@ -105,6 +110,27 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `possible_missing_comma` | An array element continues with `-` at the same column on the next line. | A deeper indentation indicates a continuation. |
 | `needless_raw_strings` | `br#"bytes"#` gives `b"bytes"`. | `r"\n"` needs the backslash. |
 | `needless_raw_string_hashes` | `r#"\d+"#` gives `r"\d+"` under the default setting. | `r#"a"b"#` needs its hashes. |
+
+## Generic parameters and patterns
+
+1. Start a fresh `PatternChecks` for each file revision.
+2. Call `visit` in preorder on every active authored node, including parameters. Exclude external expansions.
+3. Resolve `REST_PATTERN_ACCESSIBLE_FIELD` at the requested byte. Return true only for `allow`.
+4. Apply the effective policy to each finding. Check the help and any replacement separately.
+
+The syntax tree separates declared type names, struct fields and alternatives. A const parameter or lifetime cannot shadow a primitive type here.
+The current comparison uses the 20 primitive names of the pin. Keep the original byte range of a raw identifier.
+
+Report all fields together when every field has a wildcard. Otherwise report each wildcard and give advice on the last one.
+An active `rest_pattern_accessible_field` suppresses the conflicting struct deletion. Tuple deletions remain independent.
+
+A direct binding keeps `ref`, `mut` and `r#`. Withhold the edit if it would remove a comment.
+Changing `mut p @ _` to `mut p` on a function parameter can change a lifetime requirement.
+A local borrow can then fail with `E0597`. Compare the parameter finding without proposing the change.
+
+For `values: &mut [i32]`, the pattern in `let [all @ ..] = values;` can borrow the slice again.
+The replacement `let all = values;` moves the reference. A later use of `values` can fail with `E0382`.
+Keep the diagnostic and withhold the replacement until the host can prove equivalent binding types, moves and borrows.
 
 ## Operator precedence
 

@@ -38,7 +38,25 @@ pub(super) fn input(bytes: &[u8]) {
     }
     let tree = parse(bytes, Edition::E2024);
     if tree.diagnostics().is_empty() {
+        let mut patterns = rsc_lint::clippy::PatternChecks::default();
         for node in tree.root().descendants() {
+            patterns.visit(
+                node,
+                |_| true,
+                |hit| {
+                    assert!(node.range().start <= hit.range.start && hit.range.end <= node.range().end);
+                    let original = &bytes[hit.range];
+                    assert!(!original.is_empty());
+                    if let Some(edit) = hit.replacement {
+                        assert!(!original.contains(&b'/'));
+                        if edit.is_empty() {
+                            assert!(original.contains(&b'_') && original.contains(&b','));
+                        } else {
+                            assert!(original.starts_with(edit.as_bytes()) && original.ends_with(b"_"));
+                        }
+                    }
+                },
+            );
             if let Some(hit) = rsc_lint::clippy::precedence(node) {
                 let mut end = node.range().start;
                 for (range, edit) in hit.edits() {

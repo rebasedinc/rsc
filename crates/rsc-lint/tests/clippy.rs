@@ -375,11 +375,15 @@ fn stock_controls() {
 #[path = "fixtures/spelling.rs"]
 mod spelling;
 
-/// Preserve exact gaps, spelling ranges and ordered edits. Never erase a visibility comment or close a raw literal early.
+/// Preserve exact gaps, spelling ranges and ordered edits. Never erase comments, remove raw prefixes or close a literal early.
+/// Parameter edits need a borrow check. A competing field policy must leave tuple edits active.
 /// A group suppression must preserve the other finding on the same literal. A denial must respect the warning cap.
 #[test]
 fn source_spellings() {
-    use rsc_lint::clippy::{Decision, NEEDLESS_RAW_STRINGS, RulePolicy, SourcePolicy, numeric_literal};
+    use rsc_lint::clippy::{
+        Decision, NEEDLESS_RAW_STRINGS, PatternChecks, REST_PATTERN_ACCESSIBLE_FIELD, RulePolicy, SourcePolicy,
+        numeric_literal,
+    };
     let tree = rsc_syntax::parse(spelling::SOURCE.as_bytes(), rsc_syntax::Edition::E2024);
     assert_eq!(tree.diagnostics(), &[]);
     let policy = SourcePolicy::read(&tree, 4096, |_| false).unwrap();
@@ -396,9 +400,26 @@ fn source_spellings() {
             got.push(hit);
         }
     };
+    let mut patterns = PatternChecks::default();
+    let rest = rsc_lint::catalog::clippy(REST_PATTERN_ACCESSIBLE_FIELD).unwrap();
+    let allowed = |at| policy.at(at, rest.name, rest.groups, rest.default) == Some(Decision::Level(Allow));
     for node in tree.root().descendants() {
+        patterns.visit(node, allowed, |m| {
+            record(spelling::Finding {
+                range: m.range.clone(),
+                rule: m.rule,
+                message: m.message.into_owned(),
+                pattern_help: m.help,
+                edits: m
+                    .replacement
+                    .into_iter()
+                    .map(|text| (m.range.clone(), "MachineApplicable", text.to_owned()))
+                    .collect(),
+            });
+        });
         if let Some(m) = rsc_lint::clippy::precedence(node) {
             record(spelling::Finding {
+                pattern_help: None,
                 range: node.range(),
                 rule: m.rule,
                 message: m.message.to_owned(),
@@ -410,6 +431,7 @@ fn source_spellings() {
         }
         rsc_lint::clippy::formatting(node, |m| {
             record(spelling::Finding {
+                pattern_help: None,
                 range: m.range,
                 rule: m.rule,
                 message: m.message.into_owned(),
@@ -420,6 +442,7 @@ fn source_spellings() {
             let plain = level(NEEDLESS_RAW_STRINGS, lit.range().start) != Decision::Level(Allow);
             if let Some(m) = rsc_lint::clippy::raw_string(lit, plain, false) {
                 record(spelling::Finding {
+                    pattern_help: None,
                     range: lit.range(),
                     rule: m.rule,
                     message: m.message.to_owned(),
@@ -428,6 +451,7 @@ fn source_spellings() {
             }
             numeric_literal(lit, NumericOptions::default(), |m| {
                 record(spelling::Finding {
+                    pattern_help: None,
                     range: lit.range(),
                     rule: m.rule,
                     message: m.message.to_owned(),
@@ -437,6 +461,7 @@ fn source_spellings() {
         } else if node.kind() == rsc_syntax::NodeKind::Item {
             rsc_lint::clippy::item_visibility(node, |m| {
                 record(spelling::Finding {
+                    pattern_help: None,
                     range: m.range.clone(),
                     rule: m.rule,
                     message: m.message.to_owned(),
