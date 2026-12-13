@@ -742,3 +742,37 @@ fn driver_suppression() {
     assert!(blocked(&policy(Warn), b"#[expect(warnings)] fn g() {}"));
     assert!(blocked(&policy(Deny), b"#[expect(clippy::identity_op)] fn h() {}"));
 }
+
+/// A comparison with NaN can be neither less nor greater. Replacing the pair with inequality changes its result.
+/// A second comparison that reads another binding cannot share the first pair.
+#[test]
+fn unordered_comparisons() {
+    use rsc_lint::clippy::{
+        PrimitiveOrder::{Float, Total},
+        double_comparisons,
+    };
+    let tree = rsc_syntax::parse(b"fn f(){ a < b || a > b; a == b; }", rsc_syntax::Edition::E2024);
+    let [lt, or, gt, eq] = tree
+        .root()
+        .operators()
+        .map(Into::into)
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    let pair = [1, 2];
+    assert_eq!(double_comparisons(Float, or, (lt, pair), (gt, pair)), None);
+    assert_eq!(double_comparisons(Total, or, (lt, pair), (gt, pair)), Some("!="));
+    assert_eq!(double_comparisons(Float, or, (eq, pair), (gt, pair)), Some(">="));
+    assert_eq!(double_comparisons(Total, or, (eq, pair), (gt, [1, 3])), None);
+}
+
+/// A pointer replacement must preserve the address, including an address below the alignment of its target.
+#[test]
+fn pointer_address() {
+    use rsc_lint::clippy::manual_dangling_ptr;
+    let align = std::num::NonZeroU64::new(4);
+    assert_eq!(manual_dangling_ptr(1, align, false), None);
+    assert_eq!(manual_dangling_ptr(4, align, false), Some("dangling"));
+    assert_eq!(manual_dangling_ptr(4, align, true), Some("dangling_mut"));
+    assert_eq!(manual_dangling_ptr(4, None, true), None);
+}

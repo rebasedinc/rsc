@@ -287,6 +287,48 @@ impl CargoPolicy {
     }
 }
 
+/// The order of the resolved primitive operands.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PrimitiveOrder {
+    /// Exactly one of less, equal and greater holds.
+    Total,
+    /// Either operand can be NaN. All three comparisons can then be false.
+    Float,
+}
+
+/// Reduce two comparisons on the same pair of stable values. Use resolved keys as for [`eq_op`].
+/// Exclude overloaded operators and operands with effects. The replacement must also work for unordered pairs.
+pub fn double_comparisons<K: Eq>(
+    order: PrimitiveOrder,
+    join: BinaryOperator<'_>,
+    (first, left): (BinaryOperator<'_>, [K; 2]),
+    (second, right): (BinaryOperator<'_>, [K; 2]),
+) -> Option<&'static str> {
+    if join.expanded || first.expanded || second.expanded || left != right {
+        return None;
+    }
+    match (join.text, first.text, second.text) {
+        (b"||", b"<", b">") | (b"||", b">", b"<") => (order == PrimitiveOrder::Total).then_some("!="),
+        (b"||", b"<", b"==") | (b"||", b"==", b"<") => Some("<="),
+        (b"||", b">", b"==") | (b"||", b"==", b">") => Some(">="),
+        (b"&&", b"<=", b">=") | (b"&&", b">=", b"<=") => Some("=="),
+        (b"&&", b"<=", b"!=") | (b"&&", b"!=", b"<=") => Some("<"),
+        (b"&&", b">=", b"!=") | (b"&&", b"!=", b">=") => Some(">"),
+        _ => None,
+    }
+}
+
+/// Compare a nonnegative integer literal cast to a thin raw pointer with the target alignment in bytes.
+/// Supply the resolved alignment for the pointee. Use this check only where the API is available.
+/// A smaller address can encode a different resource identifier.
+pub fn manual_dangling_ptr(
+    address: u128,
+    alignment: Option<std::num::NonZeroU64>,
+    mutable: bool,
+) -> Option<&'static str> {
+    (address == u128::from(alignment?.get())).then_some(if mutable { "dangling_mut" } else { "dangling" })
+}
+
 /// Equal operands in a binary expression.
 pub const EQ_OP: &str = "clippy::eq_op";
 

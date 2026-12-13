@@ -54,6 +54,8 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `allow_attributes_without_reason` | `#[expect(dead_code)]` selects the entire attribute. | `#[allow(dead_code, reason="fixture")]` supplies a reason. |
 | `disallowed_names` | The local binding in `let foo = 1;` uses a default name. | `let r#foo = 1;` preserves its raw spelling. |
 | `identity_op` | `u8_value & 255` keeps every bit. | `u16_value & 255` removes the high byte. |
+| `double_comparisons` | For integers, `a < b || a > b` gives `a != b`. | A NaN makes both comparisons false and the replacement true. |
+| `manual_dangling_ptr` | `4 as *const u32` matches a target alignment of four. | `1 as *const u32` has a different address on that target. |
 | `eq_op` | `x == x` reads the same binding twice. | Two calls to `next()` can give different values. |
 | `erasing_op` | `0 / x` always gives zero when it succeeds. | `x / 0` cannot give zero. |
 | `integer_division` | Two primitive integers in `x / y` trigger the rule. | A reference in `x / &y` excludes the operation. |
@@ -144,6 +146,15 @@ Compare the surviving operand with its original grouping. For `&x + 0`, Clippy s
 For `n + 0` with `n: &i32`, Clippy suggests `*n`. The host must check precedence before it uses a suggestion.
 Use the actual primitive integer width and signedness. Exclude overloaded operators and unresolved facts.
 A known nonconstant operand differs from missing analysis. A shift such as `1 << 0` can express a bit mask.
+An identity operation can determine the inferred type. Keeping the operand can change its type and value.
+For example, `a[0] + 0u8` constrains `let a = [128];` to bytes. Removing the addition changes the bitwise complement from 127 to −129.
+A retained operand identifies a comparison candidate only.
+
+For `double_comparisons`, supply two pairs of stable keys in operand order. Both comparisons must use the same primitive domain.
+Exclude effects, overloaded operators and expansions. For floating point, include unordered comparisons even when the example inputs are finite.
+For `manual_dangling_ptr`, check API availability and literal eligibility first. Supply the alignment of the target type on the compilation target.
+The proposed function must produce the exact address of the original pointer.
+
 For `eq_op`, use stable identities for resolved bindings or typed constants. Skip test functions and expansion sites.
 Use `eq_assertion` for direct standard `assert_eq!`, `assert_ne!` and their debug variants outside test functions.
 Resolve the macro identity before the comparison. The range covers both arguments, including their separator.
@@ -160,6 +171,8 @@ Clippy supplies the final diagnostics, suggestions and edits.
 ## Release condition
 
 A comparison on extracted inputs cannot establish complete project equivalence.
-Each rule needs equal findings on the corpus and top 1,000 crates under the same configuration, levels and suppressions.
+Compare each rule on the corpus and top 1,000 crates under the same configuration, levels and suppressions.
+Correctness takes precedence over compatibility. Document each difference with a pinned driver result, a counterexample and a control.
+All other findings must agree.
 A semantic rule also needs qualified analysis. The host must report each owned finding once.
 The [literal tests](../../crates/rsc-lint/tests/clippy.rs) and `cargo xtask compare-lint` protect the controls during development.
