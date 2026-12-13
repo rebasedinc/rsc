@@ -166,6 +166,22 @@ fn required_nightly_feature() {
     assert_eq!(tree.root().text(), b"macro example() {}");
 }
 
+/// A macro argument has local offsets. A later argument can contain tokens that form no Rust expression.
+#[test]
+fn macro_expression_offsets_and_recovery() {
+    let tree = parse(b"call!(|i| { a + i }); select!(|i| { let x = ; });", Edition::E2024);
+    let mut groups = tree
+        .root()
+        .descendants()
+        .filter(|n| n.kind() == NodeKind::TokenTree && n.text().starts_with(b"("));
+    let expr = groups.next().expect("argument").parse_expression().expect("closure");
+    assert_eq!(
+        expr.root().operators().map(|op| (op.text(), op.range())).collect::<Vec<_>>(),
+        [(b"+".as_slice(), 9..10)]
+    );
+    assert!(groups.next().expect("non-Rust argument").parse_expression().is_none());
+}
+
 /// Editors can locate a bad token inside valid syntax, opaque macros, and trailing trivia.
 #[test]
 fn lexical_error_ownership() {

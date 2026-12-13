@@ -20,6 +20,7 @@ const GROUP_LIMIT: usize = 4096;
 pub(crate) enum Input<'a> {
     Items,
     Expression,
+    Group,
     Editable(&'a mut Vec<edit::Point>),
 }
 
@@ -42,12 +43,19 @@ pub(crate) fn file<'s>(source: &'s [u8], edition: Edition, input: Input<'_>) -> 
     parse_tree(p, input)
 }
 
+/// The group already has physical tokens. Its root is the expression inside the temporary tree.
+pub(crate) fn group(source: &[u8], edition: Edition, leaves: Vec<Leaf>) -> SyntaxTree<'_> {
+    let mut p = Parser::new(source, edition);
+    p.tree.leaves = leaves;
+    parse_tree(p, Input::Group)
+}
+
 fn parse_tree<'s>(mut p: Parser<'s>, input: Input<'_>) -> SyntaxTree<'s> {
     p.skip_trivia();
     let root = Mark { token: 0, node: 0 };
     match input {
         Input::Items | Input::Editable(_) => p.items(false),
-        Input::Expression => {
+        Input::Expression | Input::Group => {
             p.expr();
             if !p.eof() {
                 let rest = p.mark();
@@ -57,8 +65,10 @@ fn parse_tree<'s>(mut p: Parser<'s>, input: Input<'_>) -> SyntaxTree<'s> {
             }
         }
     }
-    p.end = p.len();
-    p.finish(root, N::File);
+    if !matches!(input, Input::Group) || !p.tree.errors.is_empty() {
+        p.end = p.len();
+        p.finish(root, N::File);
+    }
     if p.overflow || p.tree.nodes.len().saturating_add(p.damaged.len()) >= u32::MAX as usize {
         return oversized(p.tree.source, p.edition);
     }

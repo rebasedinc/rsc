@@ -2123,11 +2123,18 @@ fn item_layout<'s>(
 }
 
 pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResult<Cow<'s, [u8]>> {
+    if tree.root().kind() != NodeKind::File {
+        return Err(tree.root().range());
+    }
+    layout(tree, options, 0)
+}
+
+fn layout<'s>(tree: &'s SyntaxTree<'_>, options: Options, depth: usize) -> LayoutResult<Cow<'s, [u8]>> {
     let source = tree.source();
     let root = tree.root();
     let next_hash = source.iter().position(|&b| b == b'#').unwrap_or(source.len());
-    let mut observed = None;
-    if next_hash < source.len() {
+    let mut observed = (root.kind() != NodeKind::File).then_some(root);
+    if observed.is_none() && next_hash < source.len() {
         for child in root.children() {
             if let Element::Node(n) = child
                 && observable::inner(n)
@@ -2160,7 +2167,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
         stack,
         next_child: None,
     };
-    render(source, &mut parts, options)
+    render(source, &mut parts, options, depth)
 }
 
 struct Lines<'s> {
@@ -2669,6 +2676,28 @@ impl<'s> Lines<'s> {
             self.line();
         }
         self.write(b"}");
+    }
+
+    fn macro_closure(&mut self, group: SyntaxNode<'_>, options: Options) -> bool {
+        let text = group.text();
+        if !text.starts_with(b"(") || !text.contains(&b'|') || !text.contains(&b'\n') {
+            return false;
+        }
+        let Some(tree) = group.parse_expression() else {
+            return false;
+        };
+        if !chains::grouped_operand(tree.root()).is_some_and(chains::is_closure) {
+            return false;
+        }
+        let Ok(output) = layout(&tree, options, self.depth) else {
+            return false;
+        };
+        let argument = output.trim_ascii();
+        if argument != text && !macro_input::same_gaps(group, argument, self.edition) {
+            return false;
+        }
+        self.write(argument);
+        true
     }
 
     /// Return whether the continuation rows fit at the new indentation.
@@ -4213,8 +4242,14 @@ fn inline_room(lines: &Lines<'_>, lists: &Lists, suffix: u8) -> usize {
     room
 }
 
-fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> LayoutResult<Cow<'s, [u8]>> {
+fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: usize) -> LayoutResult<Cow<'s, [u8]>> {
+    // Only a file can start an expression parse. A closure inside that expression cannot recurse.
+    let file = parts
+        .stack
+        .last()
+        .is_some_and(|frame| frame.node.kind() == NodeKind::File);
     let mut lines = Lines::new(source, parts.edition, options.style_edition);
+    lines.depth = depth;
     let mut bodies = Bodies::new();
     let mut lists = Lists::new();
     let mut list_scratch = Vec::new();
@@ -4425,7 +4460,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 lines.space();
             }
         }
-        if scope.is_none()
+        // A macro argument gets a stricter check of the entire group in macro_closure.
+        if file
+            && scope.is_none()
             && let Some(node) = observed
             && node.range().contains(&part.range.start)
         {
@@ -5757,6 +5794,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 }
                 if matches!(layout, macro_args::Layout::Verbatim | macro_args::Layout::Skipped) {
                     lines.write(part.text);
+                    kept_macro = true;
+                } else if file && matches!(layout, macro_args::Layout::Separate) && lines.macro_closure(node, options) {
                     kept_macro = true;
                 } else if matches!(layout, macro_args::Layout::Format(0))
                     && lists.last().is_some_and(|list| list.kind == ListKind::Record)

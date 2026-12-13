@@ -24,6 +24,10 @@ Use `child_nodes()` when you need only the direct grammatical children. Each ste
 `descendants()` walks nodes in source order. Use `descendants_pruned()` to skip a node kind and its entire subtree.
 Macro delimiters contain token trees, so an operator inside a macro argument retains its original tokens.
 
+Call `SyntaxNode::parse_expression` on a macro token tree to check one group, including its delimiters.
+The parser uses the original tokens and language edition. It returns `None` if the group has a diagnostic or contains no complete expression.
+Offsets in the new tree start at the opening delimiter. The file tree stays unchanged.
+
 ## Work with incomplete input
 
 Read `tree.diagnostics()` before applying an edit. Each diagnostic has a typed reason and a physical byte range.

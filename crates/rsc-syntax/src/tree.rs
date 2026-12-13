@@ -244,6 +244,28 @@ impl<'a> SyntaxNode<'a> {
         (op.kind() == NodeKind::Operator && op.text() == b".").then_some(receiver)
     }
 
+    /// Parse one macro group, including its delimiters, as a Rust expression. The original tree stays opaque.
+    /// Return no tree on diagnostics. Expression offsets start at the opening delimiter.
+    pub fn parse_expression(self) -> Option<SyntaxTree<'a>> {
+        if self.kind() != NodeKind::TokenTree {
+            return None;
+        }
+        let span = self.range();
+        let errors = &self.tree.errors;
+        let first = errors.partition_point(|d| d.range.start < span.start);
+        if errors.get(first).is_some_and(|d| d.range.start < span.end) {
+            return None;
+        }
+        let record = self.record();
+        let mut leaves = self.tree.leaves[record.first as usize..record.end as usize].to_vec();
+        let offset = leaves.first()?.start;
+        for leaf in &mut leaves {
+            leaf.start -= offset;
+        }
+        let expression = crate::parser::group(self.text(), self.edition(), leaves);
+        (expression.errors.is_empty() && expression.root().range() == (0..span.len())).then_some(expression)
+    }
+
     /// Returns the token kind when this node covers exactly one physical token.
     #[inline]
     pub fn single_token(self) -> Option<Kind> {

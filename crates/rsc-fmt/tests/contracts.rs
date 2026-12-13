@@ -77,6 +77,52 @@ fn preserve_macro_input_and_format_its_caller() {
     }
 }
 
+/// A closure inside a macro uses the caller's indentation. An opaque group left its nested condition over the margin.
+#[test]
+fn macro_closure_wraps_the_condition_at_its_own_depth() {
+    let source = br#"fn f() {
+    run!(|item| {
+
+        let x = a;
+        if let Some(key) = b.get_by_key_with_fallback("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx") {
+            return key;
+        }
+
+    });
+}"#;
+    let expected = br#"fn f() {
+    run!(|item| {
+        let x = a;
+        if let Some(key) =
+            b.get_by_key_with_fallback("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx")
+        {
+            return key;
+        }
+    });
+}
+"#;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A macro can forward its closure to `stringify!`. Joining the dereference to the name changes the result.
+#[test]
+fn macro_closure_keeps_the_gap_after_a_dereference() {
+    let source = b"fn f() {
+    work!(|job| {
+
+        let value = job();
+        (* data).a
+
+    });
+}
+";
+    for style in STYLES {
+        check(source, source, Edition::E2021, style);
+    }
+}
+
 /// A field dot can lose spaces. Joining numeric tokens or changing a literal can change the macro input.
 #[test]
 fn macro_chains_keep_their_tokens() {

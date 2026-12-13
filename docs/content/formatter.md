@@ -295,6 +295,9 @@ Changing `a+-b` to `a + -b` can change the punctuation spacing visible to a proc
 The native formatter preserves both token sequences while formatting the caller.
 For supported comma-separated macro arguments, the formatter can break the line inside the macro call.
 It keeps the original delimiters, literal spellings, and trailing comma. [Nested macro examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap)
+For a multiline closure argument, the formatter can wrap a condition at the indentation of the caller.
+It changes only existing whitespace. A macro can forward `* data` to `stringify!`, which distinguishes it from `*data`.
+[Closure example](../../crates/rsc-fmt/tests/fixtures/rustfmt/expected/issue-3234.rs)
 The formatter can put each `const`, `static` or `type` declaration on its own line. It keeps the spacing within each item.
 In a `macro_rules!` definition, the formatter can wrap calls and sequences of calls joined by `&&` or `||`.
 It preserves the matcher and leaves unsupported expansions, including repetitions, in their original form.

@@ -60,6 +60,22 @@ pub(super) fn compare(node: SyntaxNode<'_>, source: &[u8], candidate: &[u8], edi
     }
 }
 
+/// A forwarded token stream can expose even the gap between a name and an operator.
+pub(super) fn same_gaps(node: SyntaxNode<'_>, candidate: &[u8], edition: Edition) -> bool {
+    let mut after = lex(candidate, edition);
+    let start = node.range().start;
+    for (kind, range) in node.tokens() {
+        let Some(token) = after.next() else { return false };
+        if token.error.is_some()
+            || token.kind != kind
+            || kind != Kind::Whitespace && node.text()[range.start - start..range.end - start] != candidate[token.range]
+        {
+            return false;
+        }
+    }
+    after.next().is_none()
+}
+
 fn trivia(kind: Kind) -> bool {
     matches!(
         kind,
