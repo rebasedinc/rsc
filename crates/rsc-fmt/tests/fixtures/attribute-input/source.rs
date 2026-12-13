@@ -43,6 +43,8 @@ const RECORD_TEXT: &str = spelling!(Test{
 const _: () = core::assert!(matches!(RECORD_TEXT.as_bytes(), b"Test{ field: i32, }"));
 // Forwarding to stringify! exposes a removed gap around :: or a new gap after the semicolon.
 const PATH_TEXT: &str = spelling!(T  ::  TYPE_CONST);
+const FIELD_TEXT: &str = spelling!( ( * s ) . a );
+const _: () = core::assert!(matches!(FIELD_TEXT.as_bytes(), b"(* s).a"));
 const REPEAT_TEXT: &str = vec![(input.first_channel(), input.second_channel(), input.third_channel());n];
 const _: () = core::assert!(matches!(PATH_TEXT.as_bytes(), b"T :: TYPE_CONST"));
 const _: () = core::assert!(matches!(REPEAT_TEXT.as_bytes(),
@@ -137,12 +139,26 @@ macro_rules! cfg_select {
     (_ => {fn $($rest:tt)*}) => {
         const _: () = core::assert!(matches!(stringify!($($rest)*).as_bytes(), b"foo(){} {}"));
     };
+    (_ => { x }) => {};
+    (unix => {{ use api::{Write, Read}; }}, _ => fallback) => {};
     (_ => $body:tt) => {
         const _: () = core::assert!(matches!(stringify!($body).as_bytes(), b"{{} {}}"));
     };
 }
 cfg_select! { _ => { fn foo(){} {} } }
 cfg_select! { _ => {{} {}}}
+cfg_select! { _ => { x } }
+cfg_select! { unix => {{ use api::{Write, Read}; }}, _ => fallback }
+
+// An attribute reads commas and rule separators before the compiler expands the macro.
+#[observe::punctuation]
+macro_rules! record {
+    () => {{
+        Struct {
+            field: (42 + 42),
+        };
+    }}
+}
 
 // The attribute consumes the implementation before type checking.
 #[observe::public_alias]

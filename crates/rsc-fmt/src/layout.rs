@@ -1206,7 +1206,9 @@ impl<'s> Parts<'s> {
                             _ => {}
                         }
                     }
-                    if frame.body == Body::MacroDefinition && &self.source[range.clone()] == b"macro_rules" {
+                    if frame.body == Body::MacroDefinition
+                        && matches!(&self.source[range.clone()], b"macro_rules" | b"macro")
+                    {
                         let range = range.start..frame.node.range().end;
                         let item = self.stack.pop().expect("an active syntax frame").node;
                         return Ok(Some(Part {
@@ -2167,7 +2169,7 @@ fn item_layout<'s>(
                     {
                         return (Body::Block, Some(Role::Import(node, ImportKind::Use { commented })));
                     }
-                    if word == b"macro_rules" {
+                    if matches!(word, b"macro_rules" | b"macro") {
                         return (Body::MacroDefinition, None);
                     }
                     head = Some(word);
@@ -2444,13 +2446,79 @@ impl<'s> Lines<'s> {
         Some(())
     }
 
+    /// A literal or one metavariable needs no expression rewrite.
+    fn simple_expansion(&mut self, body: SyntaxNode<'_>) -> Option<()> {
+        let mut parts = body
+            .children()
+            .skip(1)
+            .filter(|c| !matches!(c, Element::Token(Kind::Whitespace, _)));
+        match parts.next()? {
+            Element::Token(Kind::Punct(b'}'), _) => return Some(()),
+            Element::Token(Kind::Literal(_), _) => {}
+            Element::Token(Kind::Punct(b'$'), _) if matches!(parts.next(), Some(Element::Token(Kind::Ident, _))) => {}
+            _ => return None,
+        }
+        if !matches!(parts.next(), Some(Element::Token(Kind::Punct(b'}'), _))) {
+            return None;
+        }
+        self.line();
+        self.write(body.text()[1..body.text().len() - 1].trim_ascii());
+        self.line();
+        Some(())
+    }
+
     /// Write one expansion. The rule list owns the closing delimiter and separator.
     fn rule_expansion(&mut self, body: SyntaxNode<'_>, source: &[u8]) -> Option<()> {
+        if self.simple_expansion(body).is_some() {
+            return Some(());
+        }
         let mut parts = body
             .children()
             .skip(1)
             .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)))
             .peekable();
+        if let Some(Element::Node(block)) = parts.peek()
+            && block.text().starts_with(b"{")
+        {
+            let block = *block;
+            parts.next();
+            if !matches!(parts.next(), Some(Element::Token(Kind::Punct(b'}'), _))) {
+                return None;
+            }
+            // A single short record fits between the two pairs of expansion braces.
+            let mut fields = block
+                .children()
+                .skip(1)
+                .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
+            let (
+                Some(Element::Token(Kind::Ident, name)),
+                Some(Element::Node(record)),
+                Some(Element::Token(Kind::Punct(b';'), _)),
+                Some(Element::Token(Kind::Punct(b'}'), _)),
+            ) = (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
+                return None;
+            };
+            if !record.text().starts_with(b"{") {
+                return None;
+            }
+            let mut flat = Vec::new();
+            macro_args::flatten(record, &mut flat)?;
+            if flat.len() > 22 || self.depth * 4 + name.len() + flat.len() + 2 > 100 {
+                return None;
+            }
+            self.write(b"{");
+            self.line();
+            self.write(&source[name]);
+            self.space();
+            self.write(&flat);
+            self.write(b";");
+            self.line();
+            self.depth -= 1;
+            self.write(b"}");
+            self.depth += 1;
+            return Some(());
+        }
         while let Some(Element::Token(Kind::LineComment(Doc::None), r)) =
             parts.next_if(|e| matches!(e, Element::Token(Kind::LineComment(Doc::None), _)))
         {
@@ -2529,7 +2597,22 @@ impl<'s> Lines<'s> {
         if group.range().end != item.range().end {
             return None;
         }
-        let header = source[start..group.range().start].strip_prefix(b"macro_rules")?;
+        let header = &source[start..group.range().start];
+        if let Some(declaration) = header.strip_prefix(b"macro ") {
+            let signature = declaration.trim_ascii();
+            if signature.starts_with(b"r#") || signature.contains(&b'/') || !signature.ends_with(b")") {
+                return None;
+            }
+            self.write(b"macro ");
+            self.write(signature);
+            self.write(b" {");
+            self.depth += 1;
+            self.simple_expansion(group)?;
+            self.depth -= 1;
+            self.write(b"}");
+            return Some(());
+        }
+        let header = header.strip_prefix(b"macro_rules")?;
         let name = header.trim_ascii_start().strip_prefix(b"!")?.trim_ascii();
         if name.contains(&b'/') {
             return None;
@@ -2551,12 +2634,16 @@ impl<'s> Lines<'s> {
         let mut arms = group
             .children()
             .skip(1)
-            .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
+            .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)))
+            .peekable();
         while let Some(part) = arms.next() {
             let initial = core::mem::take(&mut first);
             if let Element::Token(Kind::LineComment(Doc::None), r) = part {
                 if !initial || source[group.range().start..r.start].contains(&b'\n') {
                     self.line();
+                    if !initial && blank_line(&source[source[..r.start].trim_ascii_end().len()..r.start]) {
+                        self.raw(b"\n");
+                    }
                     self.bytes.spaces((self.depth + 1) * 4);
                 } else {
                     self.space();
@@ -2574,10 +2661,17 @@ impl<'s> Lines<'s> {
                 Some(Element::Token(Kind::Punct(b'='), eq)),
                 Some(Element::Token(Kind::Punct(b'>'), gt)),
                 Some(Element::Node(body)),
-                Some(Element::Token(Kind::Punct(b';'), _)),
-            ] = [Some(part), arms.next(), arms.next(), arms.next(), arms.next()]
+            ] = [Some(part), arms.next(), arms.next(), arms.next()]
             else {
                 return None;
+            };
+            let close: &[u8] = match arms.peek()? {
+                Element::Token(Kind::Punct(b';'), _) => {
+                    arms.next();
+                    b"};"
+                }
+                Element::Token(Kind::Punct(b'}'), _) => b"}",
+                _ => return None,
             };
             if eq.end != gt.start || !body.text().starts_with(b"{") || matcher.text().contains(&b'\n') {
                 return None;
@@ -2589,7 +2683,7 @@ impl<'s> Lines<'s> {
             self.depth += 1;
             self.rule_expansion(body, source)?;
             self.depth -= 1;
-            self.write(b"};");
+            self.write(close);
             self.depth -= 1;
         }
         None
@@ -5973,13 +6067,22 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     }
                 } else if part.text.starts_with(b"{") {
                     if matches!(layout, macro_args::Layout::CfgSelect)
-                        && let Some(breaks) = macro_args::cfg_select_breaks(node)
+                        && let Some(breaks) = crate::cfg_select::gaps(node, lines.depth, options.style_edition)
                     {
                         let mut from = 0;
                         for (gap, indent) in breaks {
                             lines.write(&part.text[from..gap.start]);
-                            lines.line();
-                            lines.bytes.spaces((lines.depth + indent) * 4);
+                            match indent {
+                                crate::cfg_select::Spacing::Line(level) => {
+                                    lines.line();
+                                    if level > 1 && blank_line(&part.text[gap.clone()]) {
+                                        lines.raw(b"\n");
+                                    }
+                                    lines.bytes.spaces((lines.depth + level) * 4);
+                                }
+                                crate::cfg_select::Spacing::Space => lines.space(),
+                                crate::cfg_select::Spacing::Tight => {}
+                            }
                             from = gap.end;
                         }
                         lines.write(&part.text[from..]);
@@ -6599,7 +6702,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         // A multi-line guard puts a nonempty arm on its own line, even when the pattern stayed put.
                         let split_guard = split_guard.is_some()
                             || block_guard
-                            || matches!(part.role, Role::ArmArrow(_)) && lines.column() + 2 > 100;
+                            || matches!(part.role, Role::ArmArrow(_)) && lines.column() + 2 > 100
+                            || matches!(part.role, Role::ArmArrow(Some(tail)) if chains::attributed_tail(tail));
                         let jump = matches!(part.role, Role::ArmArrow(Some(tail)) if is_jump(tail, source));
                         if let Role::ArmArrow(Some(tail)) = part.role
                             && scope.is_none()
@@ -6847,6 +6951,8 @@ fn write_comment(
         && !part.text.contains(&b'\n')
         && previous.is_some_and(|p| {
             matches!(p.text, b"," | b"(" | b"[")
+                || matches!(p.role, Role::Comment(Kind::LineComment(Doc::None)))
+                    && list.as_deref().is_some_and(|l| l.kind.call())
                 || p.text == b"<" && generic
                 || p.text == b"{" && body == Some(Body::Fields)
         })
@@ -6854,9 +6960,9 @@ fn write_comment(
     if argument_prefix
         && !flat_declaration
         && next.is_some_and(|p| {
-            list.as_deref()
-                .is_some_and(|l| l.kind == ListKind::Record && l.vertical())
-                && p.text != b"}"
+            list.as_deref().is_some_and(|l| {
+                matches!(l.kind, ListKind::Record | ListKind::Array { packed: false, .. }) && l.vertical()
+            }) && !matches!(p.text, b"}" | b"]")
                 || parameters && p.text != b")"
                 || body == Some(Body::Fields) && list.is_none() && p.text != b"}" && !matches!(p.role, Role::Comment(_))
         })
@@ -7099,8 +7205,13 @@ fn write_comment(
                 || previous.is_some_and(|prev| matches!(prev.role, Role::ValueAfter(n, _) if prev.text == b"=" && n.range().start == p.range.start))
         })
     {
-        // A vertical field reserves the comment allowance, a space, a comma and the closing delimiter.
+        // A vertical argument reserves the comment allowance, a space, a comma and the closing delimiter.
         if argument_prefix
+            && list.as_deref().is_some_and(|l| l.vertical() && l.kind.call())
+            && lines.column() + p.text.len() + 9 > 100
+        {
+            lines.line();
+        } else if argument_prefix
             && (tuple_fields && list.as_deref().is_some_and(List::vertical) || body == Some(Body::Fields))
             && let Some(field) = parts.stack.iter().rev().map(|f| f.node).find(|n| n.kind() == NodeKind::Field && n.range().start == p.range.start)
             && let width = type_width::field(field).map_or_else(|| field.range().len(), usize::from)

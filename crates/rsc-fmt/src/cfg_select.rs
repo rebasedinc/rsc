@@ -1,0 +1,240 @@
+//! Lay out branches of cfg_select without rewriting the tokens a local macro can inspect.
+
+use alloc::vec::Vec;
+use core::ops::Range;
+use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode};
+
+use crate::{StyleEdition, chains::block_tail};
+
+/// A space or a line break relative to the invocation. The ranges never include a token.
+pub(super) enum Spacing {
+    Line(usize),
+    Space,
+    Tight,
+}
+use Spacing::{Line, Space, Tight};
+
+type Gap = (Range<usize>, Spacing);
+
+/// A predicate, an arrow and its value share a row until a comment, attribute or width forces a break.
+pub(super) fn gaps(group: SyntaxNode<'_>, depth: usize, style: StyleEdition) -> Option<Vec<Gap>> {
+    let text = group.text();
+    let base = group.range().start;
+    let indent = (depth + 1) * 4;
+    let mut out = Vec::new();
+    let mut end = 1;
+    let mut branch = true;
+    let mut value = false;
+    let mut after_arrow = false;
+    let mut separate = false;
+    let mut column = indent;
+    let mut found = false;
+    let mut keyword = false;
+    for part in group.children().skip(1) {
+        let (kind, range, node) = match part {
+            Element::Token(Kind::Whitespace, _) => continue,
+            Element::Token(Kind::Punct(b'$'), _) => return None,
+            Element::Token(kind, range) => (Some(kind), range, None),
+            Element::Node(n) => (None, n.range(), Some(n)),
+        };
+        let start = range.start - base;
+        let word = &text[start..range.end - base];
+        let gap = end..start;
+        if word == b"}" {
+            out.push((gap, Line(0)));
+            // A final predicate without an arrow is opaque input to a caller-defined macro.
+            return (found && (branch || value && !after_arrow)).then_some(out);
+        }
+        let comment = matches!(kind, Some(Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None)));
+        let arrow = word == b"=" && text[start..].starts_with(b"=>");
+        let brace = node.is_some() && word.starts_with(b"{");
+        let parsed = if value && brace {
+            Some(node?.parse_expression()?)
+        } else {
+            None
+        };
+        let attribute = word == b"#" || parsed.as_ref().is_some_and(|tree| {
+            let body = word[1..].trim_ascii_start();
+            body.starts_with(b"#!") || body.starts_with(b"#[") && crate::chains::tail_statement(tree.root()).is_some_and(|statement| {
+                statement.children().any(|part| matches!(part, Element::Node(n)
+                    if matches!(n.kind(), NodeKind::Block | NodeKind::Path | NodeKind::Literal) || crate::chains::is_closure(n)))
+            })
+        });
+        if !value && matches!(kind, Some(Kind::LineComment(_))) && !branch {
+            return None;
+        }
+        let trailing = comment && end != 1 && !text[gap.clone()].contains(&b'\n');
+        let split = branch && word != b"," && !trailing
+            || after_arrow && (comment || attribute || column + 2 > 100)
+            || separate && !comment
+            || comment && !value && column + word.len() + 1 > 100;
+        if split && (end == 1 || !gap.is_empty()) {
+            out.push((gap, Line(1)));
+            column = indent;
+        } else if !gap.is_empty() {
+            if text[gap.clone()].contains(&b'\n') && !arrow && !after_arrow {
+                column = indent;
+            } else {
+                if arrow || after_arrow {
+                    out.push((gap, Space));
+                }
+                column += 1;
+            }
+        }
+        end = range.end - base;
+        if comment {
+            separate |= after_arrow;
+            after_arrow = false;
+            column += word.len();
+            continue;
+        }
+        let comma = text.get(end) == Some(&b',');
+        if let Some(n) = node {
+            if !value && word.starts_with(b"(") && column + word.len() > 100 {
+                if n.children()
+                    .any(|e| matches!(e, Element::Node(n) if n.text().contains(&b'\n')))
+                {
+                    let last = word.rsplit(|&b| b == b'\n').next()?;
+                    column = last.len();
+                } else {
+                    predicate(n, base, &mut out)?;
+                    column = indent + 1;
+                }
+                continue;
+            } else if let Some(block) = parsed {
+                let width = column + usize::from(comma);
+                let force = separate
+                    || text[..start].trim_ascii_end().ends_with(b":")
+                    || attribute
+                    || keyword
+                        && style == StyleEdition::E2021
+                        && block_tail(block.root()).is_some_and(|tail| tail.kind() == NodeKind::Block);
+                block_gaps(&mut out, block.root(), start, 1, style, force, width)?;
+            }
+        }
+        keyword = after_arrow && matches!(word, b"unsafe" | b"const" | b"gen" | b"async" | b"try");
+        branch = word == b"," || value && brace;
+        separate = word.starts_with(b"[") && value;
+        after_arrow = word == b">" && text[..end].ends_with(b"=>");
+        found |= after_arrow;
+        value = !branch && (value || after_arrow);
+        column += word.len();
+    }
+    None
+}
+
+/// Split a flat cfg predicate at its existing separators. Parentheses enclose the list.
+fn predicate(node: SyntaxNode<'_>, base: usize, out: &mut Vec<Gap>) -> Option<()> {
+    let mut from = Some(node.range().start + 1);
+    for part in node.children().skip(1) {
+        let r = match part {
+            Element::Token(Kind::Whitespace, _) => continue,
+            Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _) => return None,
+            Element::Token(Kind::Punct(b','), r) => {
+                from = Some(r.end);
+                continue;
+            }
+            Element::Token(Kind::Punct(b')'), _) => break,
+            Element::Token(_, r) => r,
+            Element::Node(n) => n.range(),
+        };
+        if let Some(start) = from.take() {
+            if start == r.start && start != node.range().start + 1 {
+                return None;
+            }
+            out.push((start - base..r.start - base, Line(2)));
+        }
+    }
+    let end = node.range().end - base - 1;
+    let body = &node.text()[1..node.text().len() - 1];
+    out.push((end - (body.len() - body.trim_ascii_end().len())..end, Line(1)));
+    Some(())
+}
+
+/// A second pair of adjacent braces shares the branch indentation. A separate block has its own level.
+fn block_gaps(
+    out: &mut Vec<Gap>,
+    block: SyntaxNode<'_>,
+    offset: usize,
+    level: usize,
+    style: StyleEdition,
+    force: bool,
+    width: usize,
+) -> Option<()> {
+    let text = block.text();
+    let begin = block.range().start;
+    let tail = block_tail(block).or_else(|| {
+        let statement = crate::chains::tail_statement(block)?;
+        matches!(statement.children().next(), Some(Element::Token(Kind::Lifetime, _))).then_some(statement)
+    });
+    let nested = tail.filter(|n| n.kind() == NodeKind::Block && n.text().starts_with(b"{"));
+    let adjacent = nested.is_some() && text.starts_with(b"{{") && text.ends_with(b"}}");
+    let flat = !force
+        && tail.is_some_and(|n| !n.text().contains(&b'\n') && width + n.range().len() + 4 <= 100)
+        && !nested.is_some_and(|n| block_tail(n).is_none() && n.text() != b"{}");
+    let mut end = begin + 1;
+    let mut trailing = false;
+    let mut empty_tail = false;
+    for part in block.children().skip(1) {
+        let (r, node, comment) = match part {
+            Element::Token(Kind::Whitespace, _) => continue,
+            Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), r) => (r, None, true),
+            Element::Token(Kind::Punct(b'}'), r) => (r, None, false),
+            Element::Node(n) => (n.range(), Some(n), false),
+            _ => return None,
+        };
+        let closing = r.end == block.range().end;
+        let gap = offset + end..offset + r.start;
+        if !gap.is_empty() || comment || trailing || closing && empty_tail {
+            let same_line = comment && end > begin + 1 && !text[end - begin..r.start - begin].contains(&b'\n');
+            let indent = if closing { level } else { level + 1 };
+            out.push((gap, if flat || same_line { Space } else { Line(indent) }));
+        }
+        if let Some(statement) = node.filter(|n| n.kind() == NodeKind::Statement) {
+            let attrs = statement.text().starts_with(b"#[");
+            let mut after_attribute = false;
+            for item in statement.children() {
+                let split = core::mem::take(&mut after_attribute);
+                match item {
+                    Element::Node(n) if n.kind() == NodeKind::Attribute => after_attribute = true,
+                    Element::Token(Kind::Whitespace, gap) if split => {
+                        out.push((offset + gap.start..offset + gap.end, Line(level + 1)));
+                    }
+                    Element::Node(n) if attrs && crate::chains::is_closure(n) => {
+                        if let Some(Element::Node(body)) = n.children().last()
+                            && body.kind() == NodeKind::Block
+                            && body.text().starts_with(b"{")
+                            && body.text()[1..body.text().len() - 1].trim_ascii().is_empty()
+                        {
+                            let r = body.range();
+                            out.push((offset + r.start + 1..offset + r.end - 1, Tight));
+                            empty_tail = true;
+                        }
+                    }
+                    Element::Node(n) if n.kind() == NodeKind::Block && n.text().starts_with(b"{") => {
+                        // Each nested block increases the indentation or consumes an adjacent opening brace.
+                        const MAX_NESTING: usize = 8;
+                        if level >= MAX_NESTING || adjacent && begin >= MAX_NESTING {
+                            return None;
+                        }
+                        let expand = attrs || !adjacent && !flat && style == StyleEdition::E2021;
+                        let nested_width = if adjacent { width + 2 } else { 0 };
+                        block_gaps(
+                            out,
+                            n,
+                            offset,
+                            level + usize::from(!adjacent),
+                            style,
+                            expand,
+                            nested_width,
+                        )?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        trailing = comment;
+        end = r.end;
+    }
+    Some(())
+}

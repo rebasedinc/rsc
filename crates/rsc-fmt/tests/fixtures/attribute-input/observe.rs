@@ -77,3 +77,24 @@ pub fn public_alias(_: TokenStream, item: TokenStream) -> TokenStream {
         "compile_error!(\"the associated type lost public visibility\");".parse().expect("fixed diagnostic")
     }
 }
+
+/// The expansion contains a field comma and a statement terminator. The last rule has no separator.
+#[proc_macro_attribute]
+pub fn punctuation(_: TokenStream, item: TokenStream) -> TokenStream {
+    fn collect(tokens: TokenStream, output: &mut String) {
+        for token in tokens {
+            match token {
+                TokenTree::Group(g) => collect(g.stream(), output),
+                TokenTree::Punct(p) if matches!(p.as_char(), ',' | ';') => output.push(p.as_char()),
+                _ => {}
+            }
+        }
+    }
+    let mut punctuation = String::new();
+    collect(item, &mut punctuation);
+    if punctuation == ",;" {
+        TokenStream::new()
+    } else {
+        "compile_error!(\"macro punctuation changed\");".parse().expect("fixed diagnostic")
+    }
+}

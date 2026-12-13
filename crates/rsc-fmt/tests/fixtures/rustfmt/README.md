@@ -33,7 +33,7 @@ Report these six profiles separately from corrections with compiler evidence.
 
 ## Compiler evidence for preserved targets
 
-Compare all 859 profiles byte for byte. The pinned targets stay in `expected`.
+Compare all 859 profiles byte for byte. The original targets stay in `expected`, `style-2021` and `style-2024`.
 A corrected target changes only the construct for which a compiler example demonstrates a different result.
 The [compiler test](../../attribute_macros.rs) formats [these inputs](../attribute-input/source.rs) in both styles.
 The [formatter guide](../../../../../docs/content/formatter.md#when-rustfmt-changes-program-behavior) describes the reproductions.
@@ -47,6 +47,16 @@ The [formatter guide](../../../../../docs/content/formatter.md#when-rustfmt-chan
 | [Issue 2256](source/issue-2256.rs) | Removing four empty imports breaks a crate that expects the `unused_imports` lint. | [Restore the four imports and keep the reference comments.](preserved/issue-2256.rs) |
 | [Issue 5027](source/issue_5027.rs) | An attribute on the implementation sees a private associated type after formatting. | [Restore only `pub` and the following space.](preserved/issue_5027.rs) |
 | [Issue 6558](source/issue_6558.rs) | Removing `use self;` removes one compiler error. In isolation, the file then compiles. | Use the source. Only that line differs from the [reference](expected/issue_6558.rs). |
+| [Conditional branches](source/cfg_select/cfg_select_edge_cases.rs) | A local macro reads different braces, commas and gaps in 20 calls per style. | Keep each branch input in [2021](preserved/style-2021/cfg_select/cfg_select_edge_cases.rs) and [2024](preserved/style-2024/cfg_select/cfg_select_edge_cases.rs). |
+| [Branch braces](source/cfg_select/control_brace_style_always_same_line.rs) | Formatting changes the string for five calls, including `_ => { x }`. | [Keep the braces, commas and visible gaps.](preserved/cfg_select/control_brace_style_always_same_line.rs) |
+| [Issue 7045](source/cfg_select/issue_7045.rs) | The macro sees a new import order, different gaps and extra commas. | [Keep both platform branches in source order.](preserved/cfg_select/issue_7045.rs) |
+| [Block expression](source/expr-block.rs) | A local `vec!` receives one more comma. | [Omit only the added comma.](preserved/expr-block.rs) |
+| [Tuple](source/tuple.rs) | The last argument inside `vec!` gains a comma. | Keep the original separators in [2021](preserved/style-2021/tuple.rs) and [2024](preserved/style-2024/tuple.rs). |
+| [Issue 3987](source/issue-3987/format_macro_bodies_true.rs) | An attribute counts zero field commas in the second definition. | [Restore the field comma.](preserved/issue-3987/format_macro_bodies_true.rs) |
+| [Issue 7056](source/issue-7056.rs) | An attribute sees a new separator in `old_macro`. | [Omit only that separator.](preserved/issue-7056.rs) |
+| [Issue 7136](source/issue_7136.rs) | Seven rules gain a separator. The `<` in `Foo< >` becomes joint with `>`. | [Keep the seven endings and the gap.](preserved/issue_7136.rs) |
+| [Generic constant](source/gca.rs) | A caller-defined macro measures 13 bytes in each path instead of 15. | [Keep one space on each side of both path separators.](preserved/gca.rs) |
+| [Field projection](source/raw_handle.rs) | A caller-defined macro reads `"(*s).a"` instead of `"(* s).a"`. | [Keep the gap after the star.](preserved/raw_handle.rs) |
 | [Issue 7088](source/cfg_select/issue_7088_unstable.rs) | A local `cfg_select!` forwards its input to `stringify!`. Three new spaces change two strings. | [Keep the three pairs of tokens adjacent.](preserved/cfg_select/issue_7088_unstable.rs) |
 | [Issue 2445](source/issue-2445.rs) | A macro forwards a record to `stringify!`. A space before `{` changes the returned string. | [Keep the adjacent brace in `Test{`. Format all field comments.](preserved/issue-2445.rs) |
 | [Issue 2479](source/issue-2479.rs) | A custom `Debug` derive records the spelling of the last variant. | [Keep `TOGGLE` without a trailing comma.](preserved/issue-2479.rs) |

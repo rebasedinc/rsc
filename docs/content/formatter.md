@@ -379,6 +379,30 @@ Both pinned styles [delete the first import](../../crates/rsc-fmt/tests/fixtures
 The compiler then reports two errors. With `use self;` as the only item, the deletion turns a failed build into a successful one.
 The native formatter keeps all three imports. An explicitly named import such as `use self as this;` still compiles.
 
+### A caller can inspect a macro argument before expansion
+
+The formatter cannot infer a macro's definition from its name. A caller can forward the arguments to `stringify!`.
+The [compiler test](../../crates/rsc-fmt/tests/fixtures/attribute-input/source.rs) checks the resulting strings and matches branch tokens directly.
+
+| Input | Original and native | Pinned rustfmt |
+| --- | --- | --- |
+| [Conditional branch](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/cfg_select/control_brace_style_always_same_line.rs) | `_ => { x }` | `_ => x,` |
+| [Import inside a branch](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/cfg_select/issue_7045.rs) | `IntoRawFd, FromRawFd` | `FromRawFd, IntoRawFd` |
+| [Path](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/gca.rs) | `"T :: TYPE_CONST"` | `"T::TYPE_CONST"` |
+| [Dereference](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/raw_handle.rs) | `"(* s).a"` | `"(*s).a"` |
+
+The last two examples use a `#![no_std]` caller that names itself `std` and exports macros at the original import paths.
+The path length determines a constant generic argument in both expression and type position.
+The field control `s . a` gives `"s.a"` in all three versions.
+These results apply to caller-defined macros. The built-in `raw_handle!` already rejects the original dereference.
+
+An attribute can also read a definition before expansion.
+In [issue 3987](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-3987/format_macro_bodies_true.rs), rustfmt removes the second record's field comma.
+In [issue 7056](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-7056.rs), it adds a rule separator.
+The [attribute](../../crates/rsc-fmt/tests/fixtures/attribute-input/observe.rs) checks both punctuation marks in one definition.
+In [issue 7136](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue_7136.rs), seven definitions gain a separator.
+An attribute on a caller also reads `Spacing::Joint` for `<` in `Foo<>` where `Foo< >` gave `Spacing::Alone`.
+
 ### A comma selects a different macro arm
 
 ```rust
@@ -443,7 +467,7 @@ The native formatter keeps the brace adjacent and aligns the field comments.
 The [corrected target](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2445.rs) differs from the pinned target by one byte.
 
 A project can define its own `cfg_select!`. The [compiler example](../../crates/rsc-fmt/tests/fixtures/attribute-input/source.rs) forwards each branch to `stringify!`.
-The first rule reads the tokens after `fn`. The second reads the whole block.
+One rule reads the tokens after `fn`. Another reads the whole block.
 In [issue 7088](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/cfg_select/issue_7088_unstable.rs), both pinned styles change the strings that this macro returns.
 
 | Macro input | Original and native | Pinned rustfmt |

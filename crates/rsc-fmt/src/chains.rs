@@ -1637,6 +1637,24 @@ pub(super) fn block_tail(block: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     items.next().is_none().then_some(expression)
 }
 
+/// Only a lone attributed expression can move the opening brace below the arrow.
+pub(super) fn attributed_tail(block: SyntaxNode<'_>) -> bool {
+    if block.kind() != NodeKind::Block
+        || !block
+            .text()
+            .strip_prefix(b"{")
+            .is_some_and(|body| body.trim_ascii_start().starts_with(b"#["))
+    {
+        return false;
+    }
+    tail_statement(block).is_some_and(|statement| {
+        statement.children().all(|part| match part {
+            Element::Node(n) => n.kind() != NodeKind::Block && crate::macro_args::call_group(n).is_none(),
+            Element::Token(kind, _) => kind == Kind::Whitespace,
+        })
+    })
+}
+
 /// A block can keep its braces around a short comparison or tuple.
 /// A closure that drops its braces needs a separate measurement at the call site.
 pub(super) fn inline_block_width(block: SyntaxNode<'_>) -> Option<u8> {
@@ -2103,6 +2121,7 @@ pub(super) fn multiline_tuple(mut node: SyntaxNode<'_>) -> bool {
         match child {
             Element::Token(Kind::LineComment(_), _) => return true,
             Element::Node(n) if n.kind() == NodeKind::Attribute || n.text().starts_with(b"#") => return true,
+            Element::Node(n) if is_if(n) && crate::layout::short_if_width(n).is_none() => return true,
             Element::Node(_) => entries += 1,
             _ => {}
         }

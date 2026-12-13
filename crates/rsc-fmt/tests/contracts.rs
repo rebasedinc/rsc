@@ -37,14 +37,20 @@ macro_rules! check_default_styles {
 fn preserve_macro_input_and_format_its_caller() {
     let rules = b"macro_rules! p { ((($x:ident))) => {1}; (($x:ident)) => {2}; }\n";
     let source = [rules.as_slice(), b"const V:u8=p!(((x)));const _:()=assert!(V == 1);"].concat();
-    let expected = [
-        rules.as_slice(),
-        b"const V: u8 = p!(((x)));\nconst _: () = assert!(V == 1);\n",
-    ]
-    .concat();
+    let expected = b"macro_rules! p {
+    ((($x:ident))) => {
+        1
+    };
+    (($x:ident)) => {
+        2
+    };
+}
+const V: u8 = p!(((x)));
+const _: () = assert!(V == 1);
+";
     for edition in EDITIONS {
         for style in STYLES {
-            check(&source, &expected, edition, style);
+            check(&source, expected, edition, style);
             check(
                 b"const V:bool=joint!(a+-b);",
                 b"const V: bool = joint!(a+-b);\n",
@@ -112,6 +118,27 @@ fn cfg_select_keeps_a_lone_expression_compact() {
     }
 }
 
+/// A local cfg_select can read nested delimiters and commas. A comment used to prevent indentation of every branch.
+#[test]
+fn cfg_select_keeps_branch_tokens_and_indents_comments() {
+    let source = b"fn f(){cfg_select! { unix => /* branch */ {{ one(); two() }}, _ => { fallback } }}";
+    let expected = b"fn f() {
+    cfg_select! {
+        unix =>
+        /* branch */
+        {{
+            one();
+            two()
+        }},
+        _ => { fallback }
+    }
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// A closure inside a macro uses the caller's indentation. An opaque group left its nested condition over the margin.
 #[test]
 fn macro_closure_wraps_the_condition_at_its_own_depth() {
@@ -155,6 +182,19 @@ fn macro_closure_keeps_the_gap_after_a_dereference() {
 ";
     for style in STYLES {
         check(source, source, Edition::E2021, style);
+    }
+}
+
+/// Forwarding the input to stringify exposes a missing gap after a star or on either side of a path separator.
+#[test]
+fn macro_arguments_keep_spaces_that_change_strings() {
+    for style in STYLES {
+        check(
+            b"fn f(){read!( ( * x ) . name, T  ::  VALUE, U::OTHER );}",
+            b"fn f() {\n    read!((* x).name, T :: VALUE, U::OTHER);\n}\n",
+            Edition::E2021,
+            style,
+        );
     }
 }
 
@@ -2109,6 +2149,22 @@ fn rule_calls_keep_matchers_and_punctuation() {
     };
 }
 "##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// An attribute can read the last separator. Omitting it in the source used to disable layout for every rule.
+#[test]
+fn rule_layout_keeps_the_final_separator_optional() {
+    let source = b"macro_rules! id { () => {}; ($v:expr) => {$v} }";
+    let expected = b"macro_rules! id {
+    () => {};
+    ($v:expr) => {
+        $v
+    }
+}
+";
     for style in STYLES {
         check(source, expected, Edition::E2021, style);
     }

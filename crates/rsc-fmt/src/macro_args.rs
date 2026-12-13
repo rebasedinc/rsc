@@ -196,64 +196,6 @@ pub(super) fn items<'s>(node: SyntaxNode<'s>, mut emit: impl FnMut(&'s [u8])) ->
     (start > 1 && matches!(text[start..].trim_ascii(), b")" | b"}")).then_some(())
 }
 
-/// A local cfg_select can forward its input to stringify. Only the outer delimiters lie outside that input.
-/// Between items, statements and branches, break at existing whitespace.
-pub(super) fn cfg_select_breaks(group: SyntaxNode<'_>) -> Option<Vec<(core::ops::Range<usize>, usize)>> {
-    let text = group.text();
-    let base = group.range().start;
-    let mut breaks = Vec::new();
-    let mut from = 1;
-    for child in group.children() {
-        let body = match child {
-            Element::Node(n) if n.text().starts_with(b"{") => n,
-            Element::Token(Kind::Punct(b','), r) if r.start == base + from && text[from - 1] == b'}' => {
-                from += 1;
-                continue;
-            }
-            Element::Token(Kind::Punct(b',' | b'$' | b'#') | Kind::LineComment(_) | Kind::BlockComment(_), _) => {
-                return None;
-            }
-            _ => continue,
-        };
-        let start = body.range().start - base;
-        let prefix = &text[from..start];
-        let header = prefix.trim_ascii_start();
-        if !header.trim_ascii_end().ends_with(b"=>") || header.contains(&b'\n') {
-            return None;
-        }
-        if from == 1 || prefix.len() != header.len() {
-            breaks.push((from..start - header.len(), 1));
-        }
-        from = body.range().end - base;
-        let block = body.parse_expression()?;
-        // Keep the braces a macro can observe around a single expression.
-        if !body.text().contains(&b'\n') && crate::chains::block_tail(block.root()).is_some() {
-            continue;
-        }
-        for part in block.root().children() {
-            match part {
-                Element::Token(Kind::Whitespace, gap) => {
-                    let closing = gap.end == body.text().len() - 1;
-                    if closing && gap.start == 1 {
-                        continue;
-                    }
-                    breaks.push((start + gap.start..start + gap.end, if closing { 1 } else { 2 }));
-                }
-                Element::Token(Kind::Punct(b'{' | b'}'), _) => {}
-                Element::Node(n)
-                    if matches!(n.kind(), NodeKind::Item | NodeKind::Statement) && !n.text().contains(&b'\n') => {}
-                _ => return None,
-            }
-        }
-    }
-    let end = text.len() - 1;
-    if from == 1 || !text[from..end].trim_ascii().is_empty() {
-        return None;
-    }
-    breaks.push((from..end, 0));
-    Some(breaks)
-}
-
 /// A pattern guard or a fat arrow prevents rustfmt from treating this input as a list of expressions.
 pub(super) fn guarded_input(group: SyntaxNode<'_>) -> bool {
     let text = group.text();
@@ -330,6 +272,36 @@ pub(super) struct Argument<'s> {
     multiline: bool,
 }
 
+/// Keep the gap between tokens. Rust ignores padding at the inside edges of parentheses.
+pub(super) fn flatten(group: SyntaxNode<'_>, out: &mut Vec<u8>) -> Option<()> {
+    let text = group.text();
+    let base = group.range().start;
+    for (kind, r) in group.tokens() {
+        let from = r.start - base;
+        let to = r.end - base;
+        match kind {
+            Kind::LineComment(_) | Kind::BlockComment(_) => return None,
+            Kind::Punct(b'!' | b'$' | b'#') => return None,
+            Kind::Punct(b'{') if from != 0 => return None,
+            Kind::Whitespace => {
+                // Keep a broken call or array. Only a gap between two arguments can contract.
+                if text[0] == b'('
+                    && text[from..to].contains(&b'\n')
+                    && (text[from - 1] != b',' || matches!(text[to], b')' | b']'))
+                {
+                    return None;
+                }
+                if text[from - 1] != b'(' && text[to] != b')' {
+                    out.push(b' ');
+                }
+            }
+            _ if text[from..to].contains(&b'\n') => return None,
+            _ => out.extend_from_slice(&text[from..to]),
+        }
+    }
+    Some(())
+}
+
 /// Visit each value with its original comma. Only named field and method dots can lose surrounding spaces.
 pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)) -> Option<()> {
     let text = node.text();
@@ -343,6 +315,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
     let close = if open == b'(' { b')' } else { b']' };
     let mut first = None;
     let mut previous_comma = None;
+    let mut argument_name = None;
     let mut leading = None;
     let mut prefix = None;
     let mut trailing = None;
@@ -400,7 +373,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                     }
                     // The literal owns its internal newlines. Move only its delimiters and separators.
                     let multiline = text[begin - start..end - start].contains(&b'\n');
-                    if multiline && literal != Some((begin, end)) {
+                    if multiline && literal != Some((begin, end)) && (compact.is_empty() || copied != end) {
                         return None;
                     }
                     let value = if compact.is_empty() {
@@ -416,7 +389,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                         comma: p == b',',
                         separated: previous_comma.is_some_and(|end| end < begin),
                         simple,
-                        multiline,
+                        multiline: multiline && compact.is_empty(),
                     });
                     compact.clear();
                 } else if p == b',' || leading.is_some() {
@@ -432,6 +405,9 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
             Element::Token(kind @ (Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_)), r)
                 if need_operand =>
             {
+                if first.is_none() && matches!(kind, Kind::Ident | Kind::RawIdent) {
+                    argument_name = Some(r.end);
+                }
                 if matches!(kind, Kind::Literal(_)) {
                     literal = Some((r.start, r.end));
                 }
@@ -463,6 +439,22 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                 need_operand = true;
                 simple = false;
             }
+            Element::Token(Kind::Punct(b'='), r)
+                if !need_operand
+                    && argument_name == Some(end)
+                    && r.start > end
+                    && !text[..text.len() - 1].trim_ascii_end().ends_with(b",")
+                    && let Some(Element::Token(Kind::Literal(_) | Kind::Ident | Kind::RawIdent, name)) =
+                        children.clone().next()
+                    && name.start > r.end =>
+            {
+                let from = if compact.is_empty() { first? } else { copied };
+                compact.extend_from_slice(&text[from - start..end - start]);
+                compact.extend_from_slice(b" = ");
+                copied = name.start;
+                need_operand = true;
+                simple = false;
+            }
             Element::Token(Kind::Punct(p @ (b'&' | b'|' | b'=' | b'!')), r) if !need_operand => {
                 let next = children.next()?;
                 // A nested invocation stays one operand when its arguments fit the call limit. Count both delimiters.
@@ -484,8 +476,49 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                 simple = false;
             }
             Element::Node(group)
+                if need_operand
+                    && group.text().starts_with(b"(")
+                    && group.text().is_ascii()
+                    && group.range().len() <= 62
+                    && !group.text().contains(&b'\n')
+                    && (group.text()[1..].trim_ascii_start().starts_with(b"*")
+                        || group.text().contains(&b',')
+                            && group.children().all(|e| {
+                                matches!(
+                                    e,
+                                    Element::Token(
+                                        Kind::Punct(b'(' | b')' | b',')
+                                            | Kind::Ident
+                                            | Kind::Literal(_)
+                                            | Kind::Whitespace,
+                                        _
+                                    )
+                                )
+                            })) =>
+            {
+                let range = group.range();
+                let begin = *first.get_or_insert(range.start);
+                let from = if compact.is_empty() { begin } else { copied };
+                compact.extend_from_slice(&text[from - start..range.start - start]);
+                flatten(group, &mut compact)?;
+                end = range.end;
+                copied = end;
+                simple = false;
+                need_operand = false;
+            }
+            Element::Node(group)
                 if !need_operand && matches!(group.text().first(), Some(b'(' | b'[')) && group.text().is_ascii() =>
             {
+                if group.text().contains(&b'\n') {
+                    let from = if compact.is_empty() { first? } else { copied };
+                    compact.extend_from_slice(&text[from - start..group.range().start - start]);
+                    let start_args = compact.len();
+                    flatten(group, &mut compact)?;
+                    if compact.len() - start_args > 62 {
+                        return None;
+                    }
+                    copied = group.range().end;
+                }
                 end = group.range().end;
                 simple &= group.text().starts_with(b"[") && {
                     let mut index = group
@@ -504,6 +537,21 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
             Element::Token(Kind::Punct(b':'), r) if !need_operand => {
                 if !matches!(children.next(), Some(Element::Token(Kind::Punct(b':'), s)) if r.end == s.start) {
                     return None;
+                }
+                if let Some(Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, name)) =
+                    children.clone().next()
+                    && (r.start > end + 1 || name.start > r.end + 2)
+                {
+                    let from = if compact.is_empty() { first? } else { copied };
+                    compact.extend_from_slice(&text[from - start..end - start]);
+                    if end < r.start {
+                        compact.push(b' ');
+                    }
+                    compact.extend_from_slice(b"::");
+                    if r.end + 1 < name.start {
+                        compact.push(b' ');
+                    }
+                    copied = name.start;
                 }
                 simple = false;
                 need_operand = true;
