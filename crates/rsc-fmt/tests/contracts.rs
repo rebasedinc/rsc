@@ -1882,7 +1882,7 @@ fn assertion_measures_the_final_predicate() {
     formatter_check::input(source);
 }
 
-/// A rule can wrap between calls. A break after the operator, inside an argument, or inside a matcher changes the expected layout.
+/// A rule can wrap between calls. A break inside a matcher or between joint punctuation changes the macro input.
 #[test]
 fn rule_calls_keep_matchers_and_punctuation() {
     let source = br##"macro_rules! enabled {
@@ -1895,6 +1895,7 @@ fn rule_calls_keep_matchers_and_punctuation() {
         cfg!(feature = "alternative") || $crate::runtime::supports(
             $crate::features::Feature::Alternative)
     };
+    ($m:ident) => { setup!();$m!(); finish!(); };
     ($other:tt) => { compile_error!(concat!("unknown flag: ", $other)) };
 }
 "##;
@@ -1906,6 +1907,10 @@ fn rule_calls_keep_matchers_and_punctuation() {
     ("alternative") => {
         cfg!(feature = "alternative")
             || $crate::runtime::supports($crate::features::Feature::Alternative)
+    };
+    ($m:ident) => {
+        setup!();$m!();
+        finish!();
     };
     ($other:tt) => {
         compile_error!(concat!("unknown flag: ", $other))

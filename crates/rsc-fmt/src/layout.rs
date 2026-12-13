@@ -2291,15 +2291,28 @@ impl<'s> Lines<'s> {
         if call.group.range().len() > 62
             && let Some(path) = call.head.strip_suffix(b"!(")
             && !macro_args::is_stringify(path)
-            && macro_args::Shape::read(call.group).is_some_and(|shape| shape.wraps_arguments)
         {
-            self.write(&call.head[..call.head.len() - 1]);
-            write_arguments(self, call.group, macro_args::Layout::Separate, true).ok()?;
-        } else {
-            self.write(call.head);
-            self.write(call.args());
-            self.write(b")");
+            // The array owns both brackets and its final comma. The call contributes only its parentheses.
+            if let Some(Element::Node(array)) = call.group.children().nth(1)
+                && array.text().starts_with(b"[")
+                && array.range().len() == call.group.range().len() - 2
+                && let Some(shape) = macro_args::Shape::read(array)
+                && (self.style == crate::StyleEdition::E2024 && shape.wraps_arguments
+                    || self.column() + call.head.len() + shape.width + 2 > 100)
+            {
+                self.write(call.head);
+                write_macro_arguments(self, array, macro_args::Layout::Array, shape, true).ok()?;
+                self.write(b")");
+                return Some(());
+            }
+            if macro_args::Shape::read(call.group).is_some_and(|shape| shape.wraps_arguments) {
+                self.write(&call.head[..call.head.len() - 1]);
+                return write_arguments(self, call.group, macro_args::Layout::Separate, true).ok();
+            }
         }
+        self.write(call.head);
+        self.write(call.args());
+        self.write(b")");
         Some(())
     }
 
@@ -2415,12 +2428,7 @@ impl<'s> Lines<'s> {
                 width += 4 + right.width();
                 rest.push(right);
             }
-            let semicolon = parts
-                .next_if(|e| matches!(e, Element::Token(Kind::Punct(b';'), _)))
-                .is_some();
-            if !matches!(parts.next(), Some(Element::Token(Kind::Punct(b'}'), _))) {
-                return None;
-            }
+            let semicolon = matches!(parts.peek(), Some(Element::Token(Kind::Punct(b';'), _)));
             for right in rest.iter() {
                 if width + usize::from(semicolon) > 100 {
                     self.line();
@@ -2432,8 +2440,21 @@ impl<'s> Lines<'s> {
                 self.space();
                 self.rule_call(right)?;
             }
-            if semicolon {
+            while let Some(Element::Token(Kind::Punct(b';'), separator)) =
+                parts.next_if(|e| matches!(e, Element::Token(Kind::Punct(b';'), _)))
+            {
                 self.write(b";");
+                if matches!(parts.peek(), Some(Element::Token(Kind::Punct(b'}'), _))) {
+                    break;
+                }
+                // A line break must not split joint punctuation such as `;$`.
+                if !matches!(parts.peek(), Some(Element::Token(Kind::Punct(_), r)) if r.start == separator.end) {
+                    self.line();
+                }
+                self.rule_call(&macro_args::RuleCall::read(&mut parts, source)?)?;
+            }
+            if !matches!(parts.next(), Some(Element::Token(Kind::Punct(b'}'), _))) {
+                return None;
             }
             self.line();
             self.depth -= 1;
