@@ -4450,6 +4450,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
         } else {
             0
         };
+        // Lookahead leaves the type. Only type arguments and function pointers own these field commas.
+        let field_type_end = matches!(part.role, Role::ParametersClose)
+            && scope.is_some()
+            && bodies.last() == Some(&Body::Fields)
+            && parts
+                .stack
+                .last()
+                .is_some_and(|frame| matches!(frame.body, Body::TypeArguments(_) | Body::FunctionPointer));
         let mut next = parts.read()?;
         let mut split_empty = false;
         let mut control_open = false;
@@ -5776,8 +5784,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             }
             Role::CallClose | Role::TupleClose | Role::RecordClose | Role::ParametersClose | Role::ArrayClose => {
                 let mut list = lists.pop().ok_or_else(|| part.range.clone())?;
-                if scope.is_some() && bodies.last() == Some(&Body::Fields) && matches!(list.kind, ListKind::Types(_)) {
-                    // A derive can see the last separator in a field type.
+                if field_type_end {
                     list.omit_comma = !previous.as_ref().is_some_and(|p| p.text == b",");
                 }
                 let split_return = list.split_return && next.as_ref().is_some_and(|p| p.text == b"-");

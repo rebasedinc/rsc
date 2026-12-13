@@ -179,6 +179,25 @@ fn absolute_import_order_keeps_the_root() {
     }
 }
 
+/// A derived field can hold a callable trait. Treating its inputs as a function pointer splits the wrong list.
+#[test]
+fn callable_trait_keeps_its_bounds_on_continuation_lines() {
+    let source = b"#[derive(Default)]
+struct Callbacks {
+    pub(super) make_alias_region: Option<
+        Box<
+            dyn Fn(&mut ir::AliasRegionSet, ir::Type, ir::StackSlot, u32) -> Option<ir::AliasRegion>
+                + Send
+                + Sync,
+        >,
+    >,
+}
+";
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}
+
 /// A single-element tuple retains its comma. An argument list permits removal of its trailing comma.
 #[test]
 fn comma_belongs_to_its_list() {
