@@ -167,7 +167,7 @@ fn spellings(channel: &str) -> Result<(), String> {
         return Err(format!("{label}: unexpected diagnostic or summary\n{diagnostics}"));
     }
     eprintln!(
-        "{label}: {} rules, {} findings, one driver invocation",
+        "{label}: {} rules, {} driver findings, one driver invocation",
         rules.len(),
         expected.len()
     );

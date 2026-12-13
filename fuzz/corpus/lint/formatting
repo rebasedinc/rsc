@@ -1,0 +1,10 @@
+fn f(a: i32, b: i32) {
+    let mut x = a;
+    x =-x;
+    if a > b {} if x < b {} else
+    { let _ = b +- a; }
+    let _ = [
+        x
+        -b,
+    ];
+}

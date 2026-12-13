@@ -375,26 +375,46 @@ fn stock_controls() {
 #[path = "fixtures/spelling.rs"]
 mod spelling;
 
-/// Preserve exact spellings and ordered alternatives. Never erase a visibility comment or suggest an item edit on a field.
+/// Preserve exact gaps, spelling ranges and ordered edits. Never erase a visibility comment or close a raw literal early.
 /// A group suppression must preserve the other finding on the same literal. A denial must respect the warning cap.
 #[test]
 fn source_spellings() {
-    use rsc_lint::clippy::{Decision, RulePolicy, SourcePolicy, numeric_literal};
+    use rsc_lint::clippy::{Decision, NEEDLESS_RAW_STRINGS, RulePolicy, SourcePolicy, numeric_literal};
     let tree = rsc_syntax::parse(spelling::SOURCE.as_bytes(), rsc_syntax::Edition::E2024);
     assert_eq!(tree.diagnostics(), &[]);
     let policy = SourcePolicy::read(&tree, 4096, |_| false).unwrap();
+    let level = |name, site| {
+        let entry = rsc_lint::catalog::clippy(name).unwrap();
+        let rule = RulePolicy::new(entry.name, entry.groups, Warn, Warn).with_limits(Warn, false);
+        rule.at(&policy, 0, site).unwrap().decision().1
+    };
     let mut got = Vec::new();
     let mut record = |hit: spelling::Finding| {
-        let entry = rsc_lint::catalog::clippy(hit.rule).unwrap();
-        let rule = RulePolicy::new(hit.rule, entry.groups, Warn, Warn).with_limits(Warn, false);
-        let (_, decision) = rule.at(&policy, 0, hit.range.start).unwrap().decision();
+        let decision = level(hit.rule, hit.range.start);
         if decision != Decision::Level(Allow) {
             assert_eq!(decision, Decision::Level(Warn), "{}", hit.rule);
             got.push(hit);
         }
     };
     for node in tree.root().descendants() {
+        rsc_lint::clippy::formatting(node, |m| {
+            record(spelling::Finding {
+                range: m.range,
+                rule: m.rule,
+                message: m.message.into_owned(),
+                edits: Vec::new(),
+            });
+        });
         if let Some(lit) = rsc_syntax::LiteralExpr::cast(node) {
+            let plain = level(NEEDLESS_RAW_STRINGS, lit.range().start) != Decision::Level(Allow);
+            if let Some(m) = rsc_lint::clippy::raw_string(lit, plain, false) {
+                record(spelling::Finding {
+                    range: lit.range(),
+                    rule: m.rule,
+                    message: m.message.to_owned(),
+                    edits: m.removals().map(|r| (r, "MachineApplicable", String::new())).collect(),
+                });
+            }
             numeric_literal(lit, 16_384, |m| {
                 record(spelling::Finding {
                     range: lit.range(),
@@ -419,6 +439,49 @@ fn source_spellings() {
         }
     }
     assert_eq!(got, spelling::expected(true));
+}
+
+/// An allowed plain-string rule leaves the hash rule active. The one-hash option cannot remove a required delimiter.
+#[test]
+fn raw_string_preferences() {
+    use rsc_lint::clippy::raw_string;
+    let src = br####"pub fn run() {
+    let _ = (r#"\d+"#, r###"wea ther"###, r###"a"##b"###);
+}
+"####;
+    let tree = rsc_syntax::parse(src, rsc_syntax::Edition::E2024);
+    assert_eq!(tree.diagnostics(), &[]);
+    let edits = |plain| {
+        tree.root()
+            .literals()
+            .filter_map(|lit| {
+                let hit = raw_string(lit, plain, true)?;
+                Some((hit.rule, lit.range(), hit.removals().collect::<Vec<_>>()))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        edits(false),
+        [("clippy::needless_raw_string_hashes", 38..55, vec![40..42, 52..54])]
+    );
+    assert_eq!(
+        edits(true),
+        [("clippy::needless_raw_strings", 38..55, vec![38..42, 52..55])]
+    );
+}
+
+/// A multibyte name before an array must not shift the column test. Insertion points still use physical bytes.
+#[test]
+fn continuation_columns() {
+    let source = "fn f() {\r\n    let é = [8\r\n              -2];\r\n    let ü = [7\r\n             -3];\r\n}";
+    let tree = rsc_syntax::parse(source.as_bytes(), rsc_syntax::Edition::E2024);
+    assert_eq!(tree.diagnostics(), &[]);
+    let mut sites = Vec::new();
+    for node in tree.root().descendants() {
+        rsc_lint::clippy::formatting(node, |m| sites.push((m.rule, m.range)));
+    }
+    let at = source.find("7\r\n").unwrap() + 1;
+    assert_eq!(sites, [("clippy::possible_missing_comma", at..at)]);
 }
 
 /// The configured threshold includes its lower endpoint. Only a mask or aligned value warrants hexadecimal notation.

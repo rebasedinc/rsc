@@ -14,6 +14,7 @@ pub(super) struct Finding {
 
 pub(super) fn expected(native: bool) -> Vec<Finding> {
     let mut findings = numbers();
+    findings.push(raw("r##\"hash fallback\"##", HASHES, &[1..3, 18..20]));
     let short = ("clippy::pub_with_shorthand", "usage of `pub` without `in`");
     let long = ("clippy::pub_without_shorthand", "usage of `pub` with `in`");
     let needless = "clippy::needless_pub_self";
@@ -43,6 +44,8 @@ pub(super) fn expected(native: bool) -> Vec<Finding> {
             range,
         });
     }
+    layout(&mut findings);
+    strings(&mut findings, native);
     findings
 }
 
@@ -131,4 +134,132 @@ fn numbers() -> Vec<Finding> {
         }
     })
     .collect()
+}
+
+fn anchor(context: &str) -> usize {
+    let mut sites = SOURCE.match_indices(context);
+    let start = sites.next().expect("fixture contains this expression").0;
+    assert!(sites.next().is_none(), "ambiguous source anchor {context}");
+    start
+}
+
+fn layout(findings: &mut Vec<Finding>) {
+    let assign = "clippy::suspicious_assignment_formatting";
+    let unary = "clippy::suspicious_unary_op_formatting";
+    let missing = "clippy::possible_missing_else";
+    let branch = "clippy::suspicious_else_formatting";
+    let comma = "clippy::possible_missing_comma";
+    let gap = "possibly missing a comma here";
+    for (before, text, after, rule, message) in [
+        (
+            "x",
+            " =-",
+            "x",
+            assign,
+            "this looks like you are trying to use `.. -= ..`, but you really are doing `.. = (- ..)`",
+        ),
+        (
+            "x",
+            " =*",
+            "p",
+            assign,
+            "this looks like you are trying to use `.. *= ..`, but you really are doing `.. = (* ..)`",
+        ),
+        (
+            "x",
+            " =!",
+            "x",
+            assign,
+            "this looks like you are trying to use `.. != ..`, but you really are doing `.. = (! ..)`",
+        ),
+        (
+            "a",
+            " +- ",
+            "b",
+            unary,
+            "by not having a space between `+` and `-` it looks like `+-` is a single operator",
+        ),
+        (
+            "a",
+            " -- ",
+            "b",
+            unary,
+            "by not having a space between `-` and `-` it looks like `--` is a single operator",
+        ),
+        (
+            "visit(1) }",
+            " ",
+            "if b",
+            missing,
+            "this looks like an `else if` but the `else` is missing",
+        ),
+        (
+            "visit(3) }",
+            " ",
+            "{ visit",
+            missing,
+            "this looks like an `else {..}` but the `else` is missing",
+        ),
+        (
+            "visit(5) }",
+            " else\n    ",
+            "if b",
+            branch,
+            "this is an `else if` but the formatting might hide it",
+        ),
+        (
+            "visit(7) }",
+            " else\n    ",
+            "{ visit",
+            branch,
+            "this is an `else {..}` but the formatting might hide it",
+        ),
+        ("x", "", "\n        -y,", comma, gap),
+        ("y", "", "\n        *x,", comma, gap),
+        ("x > y", "", "\n          &&", comma, gap),
+        ("x.is_positive()", "", "\n        &&", comma, gap),
+    ] {
+        let start = anchor(&format!("{before}{text}{after}")) + before.len();
+        findings.push(Finding {
+            range: start..start + text.len(),
+            rule,
+            message: message.to_owned(),
+            edits: vec![],
+        });
+    }
+}
+
+const HASHES: (&str, &str) = (
+    "clippy::needless_raw_string_hashes",
+    "unnecessary hashes around raw string literal",
+);
+
+fn raw(text: &str, (rule, message): (&'static str, &str), parts: &[Range<usize>]) -> Finding {
+    let start = anchor(text);
+    Finding {
+        range: start..start + text.len(),
+        rule,
+        message: message.to_owned(),
+        edits: parts
+            .iter()
+            .map(|p| (start + p.start..start + p.end, "MachineApplicable", String::new()))
+            .collect(),
+    }
+}
+
+fn strings(findings: &mut Vec<Finding>, native: bool) {
+    let plain = ("clippy::needless_raw_strings", "unnecessary raw string literal");
+    let mut add = |text, rule, parts: &[Range<usize>]| findings.push(raw(text, rule, parts));
+    add("r\"plain\"", plain, std::slice::from_ref(&(0..1)));
+    add("br#\"bytes\"#", plain, &[1..3, 10..11]);
+    add("cr##\"hé\"##", plain, &[1..4, 9..11]);
+    add("r#\"\\d+\"#", HASHES, &[1..2, 7..8]);
+    add("br###\"a\"b\"###", HASHES, &[3..5, 10..12]);
+    // The pin closes these strings at an inner quote. See rust-clippy issues 11737 and 17914.
+    if !native {
+        add("r##\"r#\"\"#\"##", HASHES, &[2..3, 10..11]);
+        add("r###\"r##\"ok\"#\"##\"###", HASHES, &[3..4, 17..18]);
+    }
+    let edits = if native { [4..5, 18..19] } else { [3..5, 18..20] };
+    add("r####\"r##\"ok\"#\"##\"####", HASHES, &edits);
 }

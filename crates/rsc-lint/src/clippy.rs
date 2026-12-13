@@ -3,12 +3,16 @@
 //! The caller supplies the effective levels after configuration and source suppressions.
 //! A candidate is evidence for a comparison. It never authorizes an edit or replaces a driver result.
 
+mod formatting;
 mod numeric;
 mod policy;
+mod raw;
 mod visibility;
 
+pub use formatting::{FormattingMatch, formatting};
 pub use numeric::{NumericMatch, numeric_literal, numeric_token};
 pub use policy::{AttributeMatch, CrateLevel, Decision, RulePolicy, SourcePolicy, attribute_argument};
+pub use raw::{NEEDLESS_RAW_STRINGS, RawStringMatch, raw_string};
 pub use visibility::{VisibilityMatch, item_visibility};
 
 use std::{collections::BTreeSet, fmt};

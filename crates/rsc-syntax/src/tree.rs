@@ -198,6 +198,11 @@ impl<'a> SyntaxNode<'a> {
         self.tree.offset(r.first)..self.tree.offset(r.end)
     }
 
+    /// Borrows the original file for positions outside this node, such as the start of its line.
+    pub fn source(self) -> &'a [u8] {
+        self.tree.source
+    }
+
     /// Borrows the node's exact spelling.
     pub fn text(self) -> &'a [u8] {
         &self.tree.source[self.range()]

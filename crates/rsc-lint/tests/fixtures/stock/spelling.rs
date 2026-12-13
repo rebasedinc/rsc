@@ -42,6 +42,7 @@ pub fn keep_suffix() {
 #[allow(clippy::restriction)]
 pub fn keep_grouping() {
     let _ = (2_34567u32, 65536);
+    let _ = r##"hash fallback"##;
 }
 
 pub mod scopes {
@@ -57,4 +58,79 @@ pub mod scopes {
         pub(self) value: u32,
     }
     pub fn read(item: Fields) -> u32 { item.value }
+}
+
+pub fn operators(a: i32, b: i32, p: &i32) -> (i32, i32, i32) {
+    let mut x = a;
+    x =-x;
+    let first = x;
+    x =*p;
+    let second = x;
+    x =!x;
+    let _ = a +- b;
+    let _ = a -- b;
+    let _ = a *-b;
+    let mut z = b;
+    z = -z;
+    let _ = z;
+    let _ = a + - b;
+    let _ = a +/* gap */- b;
+    (first, second, x)
+}
+
+pub fn alternatives(a: bool, b: bool, visit: fn(u8)) {
+    if a { visit(1) } if b { visit(2) }
+    if b { visit(3) } { visit(4); visit(5); }
+    if a { visit(5) } else
+    if b { visit(6) }
+    if b { visit(7) } else
+    { visit(8) }
+    if a { visit(9) }
+    else
+    { visit(10) }
+    if b { visit(11) }
+    /* else if a {} */
+    else { visit(12) }
+    if a { visit(13) } /* gap */ if b { visit(14) }
+    if a { visit(15) };
+    if b { visit(16) }
+}
+
+pub fn arrays(x: i32, y: i32) {
+    let _ = [
+        x
+        -y,
+        y
+        *x,
+        x
+        &y,
+        128
+          - 2 * x,
+        y
+        + x,
+    ];
+    let _ = [x
+        -y; 2];
+    let _ = [x > y
+          && y != x];
+    let _ = [
+        x.is_positive()
+        && y.is_negative(),
+    ];
+}
+
+pub fn quotes() {
+    let _ = (
+        r"plain",
+        br#"bytes"#,
+        cr##"hé"##,
+        r#"\d+"#,
+        br###"a"b"###,
+        r##"r#""#"##,
+        r###"r##"ok"#"##"###,
+        r####"r##"ok"#"##"####,
+        r#"a"b"#,
+        r"\path",
+        "plain",
+    );
 }

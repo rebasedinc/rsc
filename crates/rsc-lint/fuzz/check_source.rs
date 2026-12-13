@@ -39,6 +39,13 @@ pub(super) fn input(bytes: &[u8]) {
     let tree = parse(bytes, Edition::E2024);
     if tree.diagnostics().is_empty() {
         for node in tree.root().descendants() {
+            rsc_lint::clippy::formatting(node, |hit| {
+                let gap = &bytes[hit.range.clone()];
+                assert!(node.range().start <= hit.range.start && hit.range.end <= node.range().end);
+                if hit.rule == "clippy::possible_missing_comma" {
+                    assert!(gap.is_empty());
+                }
+            });
             if node.kind() == rsc_syntax::NodeKind::Item {
                 rsc_lint::clippy::item_visibility(node, |hit| {
                     let source = &bytes[hit.range];
@@ -50,6 +57,21 @@ pub(super) fn input(bytes: &[u8]) {
             let Some(literal) = rsc_syntax::LiteralExpr::cast(node) else {
                 continue;
             };
+            if let Some(hit) = rsc_lint::clippy::raw_string(literal, true, false) {
+                let mut edited = Vec::new();
+                let mut start = literal.range().start;
+                for span in hit.removals() {
+                    assert!(start <= span.start && span.start < span.end && span.end <= literal.range().end);
+                    edited.extend_from_slice(&bytes[start..span.start]);
+                    start = span.end;
+                }
+                edited.extend_from_slice(&bytes[start..literal.range().end]);
+                let mut tokens = rsc_syntax::lex(&edited, Edition::E2024);
+                let token = tokens.next().expect("edited literal");
+                assert_eq!(token.error, None);
+                assert_eq!(token.range, 0..edited.len());
+                assert_eq!(quoted_body(literal.text()), quoted_body(&edited));
+            }
             rsc_lint::clippy::numeric_literal(literal, 16_384, |hit| {
                 assert!(rsc_lint::catalog::clippy(hit.rule).is_some());
                 for (mode, replacement) in hit.suggestions() {
@@ -197,4 +219,14 @@ fn check_scope(rows: &ModuleFindings<'_>, clean: &[Finding<'_>]) {
             (UNFULFILLED_EXPECTATION, Some(RULE), 0..73)
         );
     }
+}
+
+// Preserve the value and the byte or C string prefix. Neither edit can introduce an escape.
+fn quoted_body(source: &[u8]) -> (Option<u8>, &[u8]) {
+    let first = source.iter().position(|&b| b == b'"').expect("opening quote");
+    let last = source.iter().rposition(|&b| b == b'"').expect("closing quote");
+    (
+        source.first().copied().filter(|b| matches!(b, b'b' | b'c')),
+        &source[first + 1..last],
+    )
 }

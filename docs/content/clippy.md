@@ -96,6 +96,29 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `separated_literal_suffix` | `1_u8` gives `1u8`. | `1u8` has no separator. |
 | `unseparated_literal_suffix` | `1u8` gives `1_u8`. | `1_u8` has a separator. |
 | `decimal_literal_representation` | `65535` gives `0xFFFF`. | `255` falls below the default threshold. |
+| `suspicious_assignment_formatting` | `x =-y` puts the minus next to the assignment. | `x = -y` separates the operators. |
+| `suspicious_unary_op_formatting` | `x +- y` puts the space after the minus. | `x + -y` attaches the minus to its operand. |
+| `possible_missing_else` | `if a {} if b {}` leaves a gap on one line. | A line break separates the statements. |
+| `suspicious_else_formatting` | A line break between `else` and `if` can hide the branch. | A comment between branches excludes the gap. |
+| `possible_missing_comma` | An array element continues with `-` at the same column on the next line. | A deeper indentation indicates a continuation. |
+| `needless_raw_strings` | `br#"bytes"#` gives `b"bytes"`. | `r"\n"` needs the backslash. |
+| `needless_raw_string_hashes` | `r#"\d+"#` gives `r"\d+"` under the default setting. | `r#"a"b"#` needs its hashes. |
+
+## Formatting and raw strings
+
+1. Call `formatting` on each active authored node during the shared syntax walk.
+   Compare the original gaps. An insertion point for a comma has zero width.
+   Columns count source characters. A byte range still refers to the original file.
+2. Resolve `needless_raw_strings` at each raw literal. Pass its selection and `allow-one-hash-in-raw-strings` to `raw_string`.
+   The option defaults to false. An active plain string preference takes precedence when the contents need no escaping.
+   A project can allow raw strings and still reject extra hashes. Resolve the reported rule separately.
+3. Treat `RawStringMatch::removals` as one edit. Each range uses the original source coordinates.
+   Keep the byte or C string prefix and every content byte. Apply the checked edit from the last range to the first.
+
+A quote followed by two hashes in the body requires at least three outer hashes.
+Each quote can start a terminator, even after another quote or its hashes.
+The [nested string](https://github.com/rust-lang/rust-clippy/issues/17914) and [empty string](https://github.com/rust-lang/rust-clippy/issues/11737) cases require this distinction.
+The candidate checks literal expressions. Macro arguments still require the expansion and source identity.
 
 ## Item visibility
 
