@@ -46,6 +46,7 @@ pub(super) enum Placement {
 impl ClosureCall {
     fn read(
         node: SyntaxNode<'_>,
+        argument: SyntaxNode<'_>,
         body: SyntaxNode<'_>,
         receiver: usize,
         open: usize,
@@ -68,11 +69,11 @@ impl ClosureCall {
         };
         Some(Self {
             open: line_width(open),
-            // The argument must fit through the opening brace. Reserve the closing brace and parenthesis too.
+            // Budget the parameter list, opening brace and method delimiter before moving the closure.
             header: if prefix >= open + 60 {
                 101
             } else {
-                line_width(prefix + 3 + 3 * tries)
+                line_width(prefix + 2 + closure_reserve(argument) + 3 * tries)
             },
             full: line_width(full),
             method: line_width(full.saturating_sub(receiver) + tries),
@@ -94,7 +95,12 @@ impl ClosureCall {
     pub(super) fn placement(self, used: usize, indent: usize, suffix: usize, short: bool) -> Placement {
         let split = used + self.together() > 100;
         if split && !self.fits_method(indent, suffix) {
-            return Placement::Block;
+            // A vertical closure still leaves the method name beside the receiver.
+            return if used + usize::from(self.open) + usize::from(self.tries) <= 100 {
+                Placement::Block
+            } else {
+                Placement::Argument
+            };
         }
         if indent + self.together() < 100 {
             // A short call can replace a two-line argument with its flat form before adding the closing parenthesis.
@@ -642,10 +648,11 @@ impl<'s> Shape<'s> {
             )
         });
         let flat_closure = if receiver > 4
-            && let Some(body) = single_body
+            && let Some((arg, body)) = argument.zip(single_body)
             && let Some((_, open)) = call
         {
-            ClosureCall::read(node, body, receiver, open, (end == open).then_some(width), tries).map(ClosureWidth::Call)
+            ClosureCall::read(node, arg, body, receiver, open, (end == open).then_some(width), tries)
+                .map(ClosureWidth::Call)
         } else if links > 1 && width <= 60 && end == span.end && macro_tail.is_none() {
             argument.filter(|&arg| is_closure(arg)).and_then(|arg| {
                 if let Some((_, head)) = record_head {
@@ -1309,7 +1316,9 @@ impl ClosureHead {
     }
 
     pub(super) fn split_call(self, call: SyntaxNode<'_>, after_open: usize, suffix: usize) -> bool {
-        after_open + usize::from(self.width) + 3 + suffix > 100
+        let used = after_open + usize::from(self.width) + 2 + suffix;
+        used + 2 > 100
+            && sole_argument(call).is_some_and(|arg| used + closure_reserve(arg) > 100)
             && Shape::measure(call, false).is_some_and(|shape| shape.closure_call().is_some())
     }
 
@@ -3179,11 +3188,12 @@ pub(super) fn move_value(
                 let used = |start| start + prefix + 2 + suffix;
                 let below = call.placement(used(indent), indent + 4, suffix + 1, short);
                 let here = call.placement(used(column), indent, suffix + 1, short);
-                // Moving a binding must recover the entire line, including the closing parenthesis.
+                // Moving a braced closure can save a line even when its body cannot fit beside the binding.
                 return match below {
                     Placement::Inline => fits_below(prefix + 2 + usize::from(call.full)),
                     Placement::Argument => false,
-                    Placement::Method | Placement::Block => here == Placement::Argument,
+                    Placement::Method => here == Placement::Argument,
+                    Placement::Block => here == Placement::Argument || used(column) + usize::from(call.header) > 100,
                 };
             }
             if arg.text().contains(&b'{')

@@ -168,6 +168,7 @@ The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-c
 A [nested method](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-method-default.rs) can keep a closure on one line after a break before the dot.
 The formatter compares the printed call beside the binding and below it. It also checks the argument on its own line.
 A vertical argument reserves its comma. A horizontal argument shares its line with the closing parentheses.
+When the closure needs braces, the formatter fits its parameters and opening brace at each position.
 
 The [conditions](../../crates/rsc-fmt/tests/fixtures/chain-width/conditions.rs) include an awaited call and a name that cannot fit after a keyword.
 The formatter measures the last condition line before moving the opening brace.
