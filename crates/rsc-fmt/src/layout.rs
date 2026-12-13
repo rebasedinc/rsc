@@ -1117,6 +1117,10 @@ impl<'s> Parts<'s> {
                     {
                         self.binary_groups.push(node);
                     }
+                    let omit_pipe = body == Body::ArmPattern
+                        && frame.body == Body::Match
+                        && node.text().starts_with(b"|")
+                        && self.observed.is_none_or(|n| range.start >= n.range().end);
                     // Style 2024 keeps a loop on its own line inside a callback argument.
                     if matches!(body, Body::InlineTail { .. })
                         && frame.saw_pipe
@@ -1131,7 +1135,11 @@ impl<'s> Parts<'s> {
                     {
                         body = Body::Block;
                     }
-                    self.stack.push(Frame::new(node, body, wrapped));
+                    let mut child = Frame::new(node, body, wrapped);
+                    if omit_pipe {
+                        child.children.next();
+                    }
+                    self.stack.push(child);
                     if wrapped {
                         let start = node.range().start;
                         return Ok(Some(Part {

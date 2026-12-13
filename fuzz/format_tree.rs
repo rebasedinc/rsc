@@ -38,6 +38,11 @@ fn grouping(node: SyntaxNode<'_>) -> bool {
         && children.next().is_none()
 }
 
+fn match_expression(node: SyntaxNode<'_>, source: &[u8]) -> bool {
+    node.kind() == NodeKind::Expression
+        && matches!(significant(node).next(), Some(Element::Token(Kind::Keyword, r)) if &source[r.clone()] == b"match")
+}
+
 fn jump(expr: SyntaxNode<'_>) -> bool {
     expr.kind() == NodeKind::Expression
         && matches!(significant(expr).next(), Some(Element::Token(Kind::Keyword, word))
@@ -177,13 +182,11 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                     // The macro comparator checks delimiters, leaves, literal spellings, and joint punctuation.
                     events.push(Event::Leave);
                 } else {
-                    stack.push((
-                        inner,
-                        significant(inner).peekable(),
-                        transparent,
-                        false,
-                        Previous::Other,
-                    ));
+                    let mut children = significant(inner).peekable();
+                    if inner.kind() == NodeKind::Pattern && match_expression(*node, tree.source()) {
+                        children.next_if(|c| matches!(c, Element::Token(Kind::Punct(b'|'), _)));
+                    }
+                    stack.push((inner, children, transparent, false, Previous::Other));
                 }
             }
             Some(Element::Token(kind, range)) => {
@@ -235,10 +238,7 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                 events.push(Event::Token(kind, text));
                 *prior = if text == b"extern" {
                     Previous::Extern
-                } else if text == b">"
-                    && node.kind() == NodeKind::Expression
-                    && matches!(significant(*node).next(), Some(Element::Token(Kind::Keyword, r)) if &tree.source()[r.clone()] == b"match")
-                {
+                } else if text == b">" && match_expression(*node, tree.source()) {
                     Previous::ArmArrow
                 } else {
                     Previous::Other

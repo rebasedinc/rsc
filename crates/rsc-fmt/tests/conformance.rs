@@ -144,6 +144,28 @@ fn closure_comparison_checks_nested_tail_values() {
     ));
 }
 
+/// Only the first pipe of a match arm is optional. Dropping an alternative or its guard changes which arm runs.
+#[test]
+fn match_arm_comparison_keeps_alternatives_and_guards() {
+    let tree = |s: &'static [u8]| parse(s, Edition::E2021);
+    let arm = tree(b"fn f(){match n{| 1 | 2 if ok=>a(),_=>b()}}");
+    assert!(format_tree::equivalent(
+        &arm,
+        &tree(b"fn f(){match n{1 | 2 if ok=>a(),_=>b()}}")
+    ));
+    for changed in [
+        b"fn f(){match n{2 if ok=>a(),_=>b()}}".as_slice(),
+        b"fn f(){match n{1 | 2=>a(),_=>b()}}",
+    ] {
+        assert!(!format_tree::equivalent(&arm, &tree(changed)));
+    }
+    assert!(!macro_tokens::preserved(
+        &tree(b"#[observe] fn f(){match n{| 1=>a(),_=>b()}}"),
+        &tree(b"#[observe] fn f(){match n{1=>a(),_=>b()}}"),
+        Edition::E2021,
+    ));
+}
+
 /// Removing a match-arm block must keep its value and leave each pattern with its original body.
 #[test]
 fn match_arm_comparison_keeps_values_and_order() {
