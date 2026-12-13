@@ -284,6 +284,14 @@ pub(super) fn single_where(node: SyntaxNode<'_>) -> Option<u8> {
     flat_until(node, range.start, end).filter(|&width| width <= 60 || !breaks_tuple(node))
 }
 
+fn trait_arguments(path: SyntaxNode<'_>) -> Option<usize> {
+    path.children().find_map(|child| match child {
+        Element::Token(Kind::Punct(b'('), r) => Some(r.start),
+        Element::Node(args) if args.kind() == NodeKind::Generics => Some(args.range().start),
+        _ => None,
+    })
+}
+
 pub(super) struct WhereBounds {
     pub(super) first: u8,
     pub(super) width: u8,
@@ -318,11 +326,7 @@ pub(super) fn where_bounds(children: Children<'_>, source: &[u8]) -> Option<Wher
                 // A trait can split its arguments while its name stays beside the colon.
                 if first.is_none()
                     && n.kind() == NodeKind::Path
-                    && let Some(open) = n.children().find_map(|c| match c {
-                        Element::Token(Kind::Punct(b'('), r) => Some(r.start),
-                        Element::Node(args) if args.kind() == NodeKind::Generics => Some(args.range().start),
-                        _ => None,
-                    })
+                    && let Some(open) = trait_arguments(n)
                 {
                     inputs = Some((open, width.saturating_add(flat_until(n, last_trait, open + 1)?)));
                 }
