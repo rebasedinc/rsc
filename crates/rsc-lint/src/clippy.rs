@@ -310,7 +310,8 @@ pub fn eq_op<'a, K: Eq>(
 }
 
 /// Compare both arguments of a direct standard equality assertion outside test functions.
-/// Use the resolved macro name and the same stable keys as [`eq_op`]. Include evaluated constants.
+/// Use the resolved macro name and the same stable keys as [`eq_op`].
+/// Preserve the identity of named user constants. A standard numeric constant can use its evaluated value.
 /// The primary range starts at the first argument and ends after the second. Exclude any message.
 pub fn eq_assertion<'a, K: Eq>(
     name: &'a str,

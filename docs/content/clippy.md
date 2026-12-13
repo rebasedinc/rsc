@@ -120,6 +120,8 @@ For `eq_op`, use stable identities for resolved bindings or typed constants. Ski
 Use `eq_assertion` for direct standard `assert_eq!`, `assert_ne!` and their debug variants outside test functions.
 Resolve the macro identity before the comparison. The range covers both arguments, including their separator.
 For example, `assert_eq!(f64::RADIX, 2, "radix")` selects `f64::RADIX, 2`.
+Use the definition identity for a named user constant. With `const CAP: usize = 8;`, `assert_eq!(CAP, 8)` gives no finding.
+Two uses of `CAP` have the same identity.
 For `integer_checks`, keep literal, negation, reference and other constant forms separate.
 For example, `0 / x` can trigger both `erasing_op` and `integer_division`. Apply their levels independently.
 Clippy supplies the final diagnostics, suggestions and edits.
