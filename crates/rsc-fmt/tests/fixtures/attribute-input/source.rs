@@ -131,3 +131,15 @@ macro_rules! text {
 const _: [(); 25] = [(); text! {r#"
         x \
            y"#}.len()];
+
+// A local cfg_select can read the gaps between tokens in each branch.
+macro_rules! cfg_select {
+    (_ => {fn $($rest:tt)*}) => {
+        const _: () = core::assert!(matches!(stringify!($($rest)*).as_bytes(), b"foo(){} {}"));
+    };
+    (_ => $body:tt) => {
+        const _: () = core::assert!(matches!(stringify!($body).as_bytes(), b"{{} {}}"));
+    };
+}
+cfg_select! { _ => { fn foo(){} {} } }
+cfg_select! { _ => {{} {}}}

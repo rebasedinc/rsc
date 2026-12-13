@@ -77,6 +77,41 @@ fn preserve_macro_input_and_format_its_caller() {
     }
 }
 
+/// Each cfg_select branch uses the enclosing module's indentation. Copying the group kept both functions on one line.
+#[test]
+fn cfg_select_indents_each_branch_and_item() {
+    let source = b"mod m { cfg_select! { any(test, unix) => { fn one() {} fn two() {} } _ => { use core::mem; } } }";
+    let expected = b"mod m {
+    cfg_select! {
+        any(test, unix) => {
+            fn one() {}
+            fn two() {}
+        }
+        _ => {
+            use core::mem;
+        }
+    }
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// An expression branch can stay on one line. Expanding it added line breaks to every platform constant.
+#[test]
+fn cfg_select_keeps_a_lone_expression_compact() {
+    let source = b"const N: usize = cfg_select! { unix => { 1 } _ => { 2 } };";
+    let expected = b"const N: usize = cfg_select! {
+    unix => { 1 }
+    _ => { 2 }
+};
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// A closure inside a macro uses the caller's indentation. An opaque group left its nested condition over the margin.
 #[test]
 fn macro_closure_wraps_the_condition_at_its_own_depth() {

@@ -417,6 +417,19 @@ The result becomes `"Test { field: i32, }"`.
 The native formatter keeps the brace adjacent and aligns the field comments.
 The [corrected target](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2445.rs) differs from the pinned target by one byte.
 
+A project can define its own `cfg_select!`. The [compiler example](../../crates/rsc-fmt/tests/fixtures/attribute-input/source.rs) forwards each branch to `stringify!`.
+The first rule reads the tokens after `fn`. The second reads the whole block.
+In [issue 7088](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/cfg_select/issue_7088_unstable.rs), both pinned styles change the strings that this macro returns.
+
+| Macro input | Original and native | Pinned rustfmt |
+| --- | --- | --- |
+| Tokens after `fn` | `"foo(){} {}"` | `"foo() {} {}"` |
+| Whole block | `"{{} {}}"` | `"{ {} {} }"` |
+
+The [native result](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/cfg_select/issue_7088_unstable.rs) puts separate statements on separate lines at existing spaces.
+The invocation's outer braces enclose the input. The branch braces form part of it.
+The example shows what the local macro reads. The built-in macro rejects these calls in item position.
+
 A macro can match the `where` keyword even when the clause has no predicates.
 In the [style 2024 example](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/where-clause/empty-where-ret-ty-style-edition-2024.rs), rustfmt removes the keyword from the first `i1!` call.
 The call can then select a different macro arm.

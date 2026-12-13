@@ -5879,7 +5879,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         lines.write(b")");
                     }
                 } else if part.text.starts_with(b"{") {
-                    if !lines.indented_macro(node)
+                    if matches!(layout, macro_args::Layout::CfgSelect)
+                        && let Some(breaks) = macro_args::cfg_select_breaks(node)
+                    {
+                        let mut from = 0;
+                        for (gap, indent) in breaks {
+                            lines.write(&part.text[from..gap.start]);
+                            lines.line();
+                            lines.bytes.spaces((lines.depth + indent) * 4);
+                            from = gap.end;
+                        }
+                        lines.write(&part.text[from..]);
+                    } else if !lines.indented_macro(node)
                         && !item
                         && statements.method.is_some()
                         && let Some(statement) = statements.current.as_mut()

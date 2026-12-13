@@ -196,6 +196,64 @@ pub(super) fn items<'s>(node: SyntaxNode<'s>, mut emit: impl FnMut(&'s [u8])) ->
     (start > 1 && matches!(text[start..].trim_ascii(), b")" | b"}")).then_some(())
 }
 
+/// A local cfg_select can forward its input to stringify. Only the outer delimiters lie outside that input.
+/// Between items, statements and branches, break at existing whitespace.
+pub(super) fn cfg_select_breaks(group: SyntaxNode<'_>) -> Option<Vec<(core::ops::Range<usize>, usize)>> {
+    let text = group.text();
+    let base = group.range().start;
+    let mut breaks = Vec::new();
+    let mut from = 1;
+    for child in group.children() {
+        let body = match child {
+            Element::Node(n) if n.text().starts_with(b"{") => n,
+            Element::Token(Kind::Punct(b','), r) if r.start == base + from && text[from - 1] == b'}' => {
+                from += 1;
+                continue;
+            }
+            Element::Token(Kind::Punct(b',' | b'$' | b'#') | Kind::LineComment(_) | Kind::BlockComment(_), _) => {
+                return None;
+            }
+            _ => continue,
+        };
+        let start = body.range().start - base;
+        let prefix = &text[from..start];
+        let header = prefix.trim_ascii_start();
+        if !header.trim_ascii_end().ends_with(b"=>") || header.contains(&b'\n') {
+            return None;
+        }
+        if from == 1 || prefix.len() != header.len() {
+            breaks.push((from..start - header.len(), 1));
+        }
+        from = body.range().end - base;
+        let block = body.parse_expression()?;
+        // Keep the braces a macro can observe around a single expression.
+        if !body.text().contains(&b'\n') && crate::chains::block_tail(block.root()).is_some() {
+            continue;
+        }
+        for part in block.root().children() {
+            match part {
+                Element::Token(Kind::Whitespace, gap) => {
+                    let closing = gap.end == body.text().len() - 1;
+                    if closing && gap.start == 1 {
+                        continue;
+                    }
+                    breaks.push((start + gap.start..start + gap.end, if closing { 1 } else { 2 }));
+                }
+                Element::Token(Kind::Punct(b'{' | b'}'), _) => {}
+                Element::Node(n)
+                    if matches!(n.kind(), NodeKind::Item | NodeKind::Statement) && !n.text().contains(&b'\n') => {}
+                _ => return None,
+            }
+        }
+    }
+    let end = text.len() - 1;
+    if from == 1 || !text[from..end].trim_ascii().is_empty() {
+        return None;
+    }
+    breaks.push((from..end, 0));
+    Some(breaks)
+}
+
 /// A pattern guard or a fat arrow prevents rustfmt from treating this input as a list of expressions.
 pub(super) fn guarded_input(group: SyntaxNode<'_>) -> bool {
     let text = group.text();
@@ -459,6 +517,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
 #[derive(Clone, Copy)]
 pub(super) enum Layout {
     Separate,
+    CfgSelect,
     Verbatim,
     Skipped,
     Array,
@@ -478,6 +537,13 @@ pub(super) fn layout(owner: SyntaxNode<'_>, style: crate::StyleEdition) -> Layou
         Element::Node(n) if n.kind() == rsc_syntax::NodeKind::Path => Some(n.text()),
         _ => None,
     });
+    if path == Some(b"cfg_select")
+        && owner
+            .children()
+            .any(|e| matches!(e, Element::Node(n) if n.kind() == NodeKind::TokenTree && n.text().starts_with(b"{")))
+    {
+        return Layout::CfgSelect;
+    }
     path_layout(path.unwrap_or_default(), style)
 }
 
