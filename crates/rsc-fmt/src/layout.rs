@@ -1138,6 +1138,14 @@ impl<'s> Parts<'s> {
                     let mut child = Frame::new(node, body, wrapped);
                     if omit_pipe {
                         child.children.next();
+                    } else if parent == NodeKind::Visibility
+                        && node.kind() == NodeKind::Path
+                        && self.edition == Edition::E2015
+                        && node.text().starts_with(b"::")
+                        && matches!(node.tokens().nth(2), Some((Kind::Ident | Kind::RawIdent, _)))
+                        && self.observed.is_none_or(|n| range.start >= n.range().end)
+                    {
+                        child.children.nth(1);
                     }
                     self.stack.push(child);
                     if wrapped {
@@ -5938,7 +5946,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             Role::Import(..) => {
                 let mut single = None;
                 while let Role::Import(node, commented) = part.role {
-                    let import = Import::read(node, source, options.style_edition, commented)?;
+                    let import = Import::read(node, source, parts.edition, options.style_edition, commented)?;
                     part.role = Role::ProtectedItem;
                     let comment = if next.as_ref().is_some_and(|p| {
                         matches!(

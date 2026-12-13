@@ -1,7 +1,7 @@
 //! Compares the grammatical structure of a candidate with the original tree.
 //! The formatter guide lists the permitted spelling and list rewrites.
 
-use rsc_syntax::{Base, Doc, Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
+use rsc_syntax::{Base, Doc, Edition, Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
 
 #[derive(Eq, PartialEq)]
 enum Event<'a> {
@@ -15,7 +15,7 @@ pub(crate) fn equivalent(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>) -> boo
     events(before) == events(after)
 }
 
-fn significant(node: SyntaxNode<'_>) -> impl Iterator<Item = Element<'_>> {
+fn significant(node: SyntaxNode<'_>) -> impl Iterator<Item = Element<'_>> + Clone {
     node.children().filter(|e| {
         !matches!(
             e,
@@ -25,6 +25,23 @@ fn significant(node: SyntaxNode<'_>) -> impl Iterator<Item = Element<'_>> {
             )
         )
     })
+}
+
+/// Rust 2015 resolves a named import or restricted visibility from the crate root.
+fn omit_root<'a>(tokens: &mut (impl Iterator<Item = Element<'a>> + Clone), edition: Edition) {
+    if edition != Edition::E2015 {
+        return;
+    }
+    let mut path = tokens.clone();
+    if let (
+        Some(Element::Token(Kind::Punct(b':'), first)),
+        Some(Element::Token(Kind::Punct(b':'), second)),
+        Some(Element::Token(Kind::Ident | Kind::RawIdent, _)),
+    ) = (path.next(), path.next(), path.next())
+        && first.end == second.start
+    {
+        tokens.nth(1);
+    }
 }
 
 fn grouping(node: SyntaxNode<'_>) -> bool {
@@ -155,7 +172,7 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                     }
                 }
                 if inner.kind() == NodeKind::Item
-                    && let Some(paths) = import_paths(inner, tree.source())
+                    && let Some(paths) = import_paths(inner, tree)
                 {
                     if let Some(Event::Imports(group)) = events.last_mut() {
                         group.extend(paths);
@@ -185,6 +202,8 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                     let mut children = significant(inner).peekable();
                     if inner.kind() == NodeKind::Pattern && match_expression(*node, tree.source()) {
                         children.next_if(|c| matches!(c, Element::Token(Kind::Punct(b'|'), _)));
+                    } else if inner.kind() == NodeKind::Path && node.kind() == NodeKind::Visibility {
+                        omit_root(&mut children, tree.edition());
                     }
                     stack.push((inner, children, transparent, false, Previous::Other));
                 }
@@ -261,7 +280,8 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
 }
 
 /// Expand grouped imports to bindings. Each binding keeps its attributes, visibility, absolute path, and alias.
-fn import_paths<'a>(node: SyntaxNode<'a>, source: &'a [u8]) -> Option<Vec<Vec<&'a [u8]>>> {
+fn import_paths<'a>(node: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>) -> Option<Vec<Vec<&'a [u8]>>> {
+    let source = tree.source();
     let mut tokens = significant(node);
     let mut head = tokens.next()?;
     let mut path = Vec::new();
@@ -295,6 +315,7 @@ fn import_paths<'a>(node: SyntaxNode<'a>, source: &'a [u8]) -> Option<Vec<Vec<&'
     if !matches!(head, Element::Token(Kind::Keyword, span) if &source[span.clone()] == b"use") {
         return None;
     }
+    omit_root(&mut tokens, tree.edition());
     let mut groups = vec![(path.len(), 0)];
     let mut paths = Vec::new();
     let mut leaf = false;

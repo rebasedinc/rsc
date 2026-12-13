@@ -227,6 +227,32 @@ fn arm_blocks_keep_nested_control_flow() {
     }
 }
 
+/// A Rust 2015 import or visibility can omit the root. Later editions and ordinary expressions need that distinction.
+#[test]
+fn path_roots_depend_on_the_edition_and_role() {
+    for (absolute, plain) in [
+        (
+            b"use ::api::{A, B};".as_slice(),
+            b"use api::{A, B};".as_slice(),
+        ),
+        (b"pub(in ::outer::inner) fn f() {}", b"pub(in outer::inner) fn f() {}"),
+    ] {
+        for edition in [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024] {
+            let before = parse(absolute, edition);
+            let after = parse(plain, edition);
+            assert_eq!(format_tree::equivalent(&before, &after), edition == Edition::E2015);
+        }
+    }
+    let tree = |s: &'static [u8]| parse(s, Edition::E2015);
+    for (before, after) in [
+        (b"fn f(){::api::g()}".as_slice(), b"fn f(){api::g()}".as_slice()),
+        (b"use ::api::A as B;", b"use api::A as C;"),
+        (b"pub(in ::outer::inner) fn f() {}", b"pub(in outer) fn f() {}"),
+    ] {
+        assert!(!format_tree::equivalent(&tree(before), &tree(after)));
+    }
+}
+
 /// Reordering conditional imports must keep each attribute and its macro punctuation on the same binding.
 #[test]
 fn imports_keep_the_condition_and_macro_input_on_each_binding() {

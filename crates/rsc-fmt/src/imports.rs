@@ -2,7 +2,7 @@
 
 use alloc::{boxed::Box, vec::Vec};
 use core::{cmp::Ordering, iter::Peekable, ops::Range, str};
-use rsc_syntax::{Children, Doc, Element, Kind, NodeKind, SyntaxNode};
+use rsc_syntax::{Children, Doc, Edition, Element, Kind, NodeKind, SyntaxNode};
 
 use crate::StyleEdition;
 use crate::output::Output;
@@ -242,6 +242,7 @@ impl<'s> Import<'s> {
     pub(super) fn read(
         node: SyntaxNode<'s>,
         source: &'s [u8],
+        edition: Edition,
         style: StyleEdition,
         commented: bool,
     ) -> Result<Self, Range<usize>> {
@@ -276,6 +277,10 @@ impl<'s> Import<'s> {
             })
             .peekable();
         let mut path = Path::read(&mut tokens, style, 0, &node.range(), commented && !trailing)?;
+        // Rust 2015 resolves a named import from the crate root before sorting.
+        if edition == Edition::E2015 && path.names.first().is_some_and(|name| !matches!(*name, "*" | "self" | "super" | "crate")) {
+            path.absolute = false;
+        }
         if let Some(ref mut children) = notes {
             if trailing {
                 let Some(Element::Token(_, r)) =
