@@ -3249,6 +3249,15 @@ pub(super) fn move_value(
     if let Some(group) = crate::macro_args::call_group(value)
         && let Some((prefix, _)) = flat_width(value, value.range().start, group.range().start, None)
     {
+        if group.text().starts_with(b"[")
+            && matches!(
+                crate::macro_args::layout(value, style),
+                crate::macro_args::Layout::Array
+            )
+            && crate::macro_args::repeated_tuple(group, indent).is_some()
+        {
+            return fits_below(prefix + 1);
+        }
         if let Some((inner, _, _)) = crate::macro_args::nested_arguments(group, style)
             && matches!(
                 crate::macro_args::layout(value, style),

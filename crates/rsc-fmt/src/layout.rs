@@ -6324,7 +6324,8 @@ fn write_comment(
     let parameter_end = parameters && !flat_declaration && !argument_prefix && lines.bytes.last() == Some(&b',');
     let last_note = insert_comma
         && (matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
-            || body == Some(Body::Match) && matches!(part.role, Role::Comment(Kind::BlockComment(Doc::None)))
+            || body == Some(Body::Match)
+                && matches!(part.role, Role::Comment(Kind::BlockComment(Doc::None)))
                 && !part.text.contains(&b'\n'));
     let inline_comment = closing_body
         && matches!(body, Some(Body::InlineTail { .. }))
@@ -6931,6 +6932,21 @@ fn write_macro_group(
 ) -> LayoutResult<bool> {
     let text = node.text();
     let suffix = &source[node.range().end..];
+    if matches!(layout, macro_args::Layout::Array)
+        && let Some((tuple, count)) = macro_args::repeated_tuple(node, (lines.depth + 1) * 4)
+    {
+        lines.write(b"[");
+        lines.line();
+        lines.depth += 1;
+        write_arguments(lines, tuple, macro_args::Layout::Separate, true)?;
+        lines.write(b";");
+        lines.line();
+        lines.write(count);
+        lines.line();
+        lines.depth -= 1;
+        lines.write(b"]");
+        return Ok(false);
+    }
     if matches!(layout, macro_args::Layout::Separate)
         && let Some((inner, layout, shape)) = macro_args::nested_arguments(node, style)
     {

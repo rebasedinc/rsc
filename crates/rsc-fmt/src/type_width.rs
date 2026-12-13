@@ -99,7 +99,11 @@ impl ReturnBounds {
             let close = usize::from(grouped && (split_bounds || vertical));
             return Some(Self {
                 open,
-                flat_end: if vertical { 0 } else { plus.unwrap_or_else(|| ty.range().end) },
+                flat_end: if vertical {
+                    0
+                } else {
+                    plus.unwrap_or_else(|| ty.range().end)
+                },
                 group: vertical_group.then_some(result.range().start),
                 hanging,
                 end: result.range().end,

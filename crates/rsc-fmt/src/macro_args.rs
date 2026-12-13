@@ -713,6 +713,40 @@ impl<'s> MethodChain<'s> {
     }
 }
 
+/// A repeated tuple can split at its commas and semicolon. A macro can observe a newly inserted space.
+pub(super) fn repeated_tuple(node: SyntaxNode<'_>, indent: usize) -> Option<(SyntaxNode<'_>, &[u8])> {
+    let text = node.text();
+    if text.len() <= 62 || !text.starts_with(b"[") {
+        return None;
+    }
+    let mut parts = node
+        .children()
+        .skip(1)
+        .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
+    let (Some(Element::Node(tuple)), Some(Element::Token(Kind::Punct(b';'), semi))) = (parts.next(), parts.next())
+    else {
+        return None;
+    };
+    let tail = &text[semi.end - node.range().start..text.len() - 1];
+    let count = tail.trim_ascii();
+    if !tail.first()?.is_ascii_whitespace()
+        || count.is_empty()
+        || indent + crate::chains::token_width(count)? > 100
+        || !tuple.text().starts_with(b"(")
+        || !Shape::read(tuple)?.wraps_arguments
+    {
+        return None;
+    }
+    let mut fits = true;
+    let mut first = true;
+    arguments(tuple, |arg| {
+        // Measure the comma even when the last element omits it.
+        fits &= (first || arg.separated) && indent + 4 + arg.text.len() < 100;
+        first = false;
+    })?;
+    fits.then_some((tuple, count))
+}
+
 pub(super) fn rows_fit(node: SyntaxNode<'_>, format: usize, available: usize) -> bool {
     let mut index = 0;
     let mut before = 0;
