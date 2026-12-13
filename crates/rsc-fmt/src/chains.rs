@@ -1611,8 +1611,8 @@ pub(super) fn nested_argument(mut node: SyntaxNode<'_>) -> bool {
     }
 }
 
-/// Return the only tail expression in a block with no comments or other statements.
-pub(super) fn block_tail(block: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
+/// A single statement without a semicolon can supply a block value.
+pub(super) fn tail_statement(block: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     let mut children = block
         .children()
         .filter(|c| !matches!(c, Element::Token(Kind::Whitespace | Kind::Punct(b'{' | b'}'), _)));
@@ -1622,6 +1622,12 @@ pub(super) fn block_tail(block: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     if children.next().is_some() || statement.kind() != NodeKind::Statement || statement.text().ends_with(b";") {
         return None;
     }
+    Some(statement)
+}
+
+/// Return the only tail expression in a block with no comments or other statements.
+pub(super) fn block_tail(block: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
+    let statement = tail_statement(block)?;
     let mut items = statement
         .children()
         .filter(|c| !matches!(c, Element::Token(Kind::Whitespace, _)));

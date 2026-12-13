@@ -2444,6 +2444,82 @@ impl<'s> Lines<'s> {
         Some(())
     }
 
+    /// Write one expansion. The rule list owns the closing delimiter and separator.
+    fn rule_expansion(&mut self, body: SyntaxNode<'_>, source: &[u8]) -> Option<()> {
+        let mut parts = body
+            .children()
+            .skip(1)
+            .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)))
+            .peekable();
+        while let Some(Element::Token(Kind::LineComment(Doc::None), r)) =
+            parts.next_if(|e| matches!(e, Element::Token(Kind::LineComment(Doc::None), _)))
+        {
+            self.line();
+            self.write(&source[r]);
+        }
+        if matches!(parts.peek(), Some(Element::Token(Kind::Keyword, r))
+            if matches!(&source[r.clone()], b"type" | b"const" | b"static"))
+        {
+            macro_args::items(body, |item| {
+                self.line();
+                self.write(item);
+            })?;
+            self.line();
+            return Some(());
+        }
+        let left = macro_args::RuleCall::read(&mut parts, source)?;
+        self.line();
+        self.rule_call(&left)?;
+        let mut rest = Stack::<macro_args::RuleCall<'_>, 2>::new();
+        let mut width = self.column();
+        let mut operator = &[][..];
+        while let Some(Element::Token(Kind::Punct(b'|' | b'&'), first)) =
+            parts.next_if(|e| matches!(e, Element::Token(Kind::Punct(b'|' | b'&'), _)))
+        {
+            let Element::Token(Kind::Punct(_), last) = parts.next()? else {
+                return None;
+            };
+            let op = &source[first.start..last.end];
+            if !matches!(op, b"||" | b"&&") || !operator.is_empty() && operator != op {
+                return None;
+            }
+            operator = op;
+            let right = macro_args::RuleCall::read(&mut parts, source)?;
+            width += 4 + right.width();
+            rest.push(right);
+        }
+        let semicolon = matches!(parts.peek(), Some(Element::Token(Kind::Punct(b';'), _)));
+        for right in rest.iter() {
+            if width + usize::from(semicolon) > 100 {
+                self.line();
+                self.bytes.spaces((self.depth + 1) * 4);
+            } else {
+                self.space();
+            }
+            self.write(operator);
+            self.space();
+            self.rule_call(right)?;
+        }
+        while let Some(Element::Token(Kind::Punct(b';'), separator)) =
+            parts.next_if(|e| matches!(e, Element::Token(Kind::Punct(b';'), _)))
+        {
+            self.write(b";");
+            if matches!(parts.peek(), Some(Element::Token(Kind::Punct(b'}'), _))) {
+                break;
+            }
+            // A line break must not split joint punctuation such as `;$`.
+            if !matches!(parts.peek(), Some(Element::Token(Kind::Punct(_), r)) if r.start == separator.end) {
+                self.line();
+            }
+            self.rule_call(&macro_args::RuleCall::read(&mut parts, source)?)?;
+        }
+        if !matches!(parts.next(), Some(Element::Token(Kind::Punct(b'}'), _))) {
+            return None;
+        }
+        self.line();
+        Some(())
+    }
+
     /// Only rewrite a complete list of braced expansions. A matcher always keeps its source tokens.
     fn rules(&mut self, item: SyntaxNode<'_>, start: usize, source: &[u8]) -> Option<()> {
         let group = item.children().find_map(|child| match child {
@@ -2511,80 +2587,7 @@ impl<'s> Lines<'s> {
             self.write(matcher.text());
             self.write(b" => {");
             self.depth += 1;
-            let mut parts = body
-                .children()
-                .skip(1)
-                .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)))
-                .peekable();
-            while let Some(Element::Token(Kind::LineComment(Doc::None), r)) =
-                parts.next_if(|e| matches!(e, Element::Token(Kind::LineComment(Doc::None), _)))
-            {
-                self.line();
-                self.write(&source[r]);
-            }
-            if matches!(parts.peek(), Some(Element::Token(Kind::Keyword, r))
-                if matches!(&source[r.clone()], b"type" | b"const" | b"static"))
-            {
-                macro_args::items(body, |item| {
-                    self.line();
-                    self.write(item);
-                })?;
-                self.line();
-                self.depth -= 1;
-                self.write(b"};");
-                self.depth -= 1;
-                continue;
-            }
-            let left = macro_args::RuleCall::read(&mut parts, source)?;
-            self.line();
-            self.rule_call(&left)?;
-            let mut rest = Stack::<macro_args::RuleCall<'_>, 2>::new();
-            let mut width = self.column();
-            let mut operator = &[][..];
-            while let Some(Element::Token(Kind::Punct(b'|' | b'&'), first)) =
-                parts.next_if(|e| matches!(e, Element::Token(Kind::Punct(b'|' | b'&'), _)))
-            {
-                let Element::Token(Kind::Punct(_), last) = parts.next()? else {
-                    return None;
-                };
-                let op = &source[first.start..last.end];
-                if !matches!(op, b"||" | b"&&") || !operator.is_empty() && operator != op {
-                    return None;
-                }
-                operator = op;
-                let right = macro_args::RuleCall::read(&mut parts, source)?;
-                width += 4 + right.width();
-                rest.push(right);
-            }
-            let semicolon = matches!(parts.peek(), Some(Element::Token(Kind::Punct(b';'), _)));
-            for right in rest.iter() {
-                if width + usize::from(semicolon) > 100 {
-                    self.line();
-                    self.bytes.spaces((self.depth + 1) * 4);
-                } else {
-                    self.space();
-                }
-                self.write(operator);
-                self.space();
-                self.rule_call(right)?;
-            }
-            while let Some(Element::Token(Kind::Punct(b';'), separator)) =
-                parts.next_if(|e| matches!(e, Element::Token(Kind::Punct(b';'), _)))
-            {
-                self.write(b";");
-                if matches!(parts.peek(), Some(Element::Token(Kind::Punct(b'}'), _))) {
-                    break;
-                }
-                // A line break must not split joint punctuation such as `;$`.
-                if !matches!(parts.peek(), Some(Element::Token(Kind::Punct(_), r)) if r.start == separator.end) {
-                    self.line();
-                }
-                self.rule_call(&macro_args::RuleCall::read(&mut parts, source)?)?;
-            }
-            if !matches!(parts.next(), Some(Element::Token(Kind::Punct(b'}'), _))) {
-                return None;
-            }
-            self.line();
+            self.rule_expansion(body, source)?;
             self.depth -= 1;
             self.write(b"};");
             self.depth -= 1;
