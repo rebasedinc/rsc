@@ -154,6 +154,7 @@ pub(super) struct Group {
     pub(super) width: u8,
     pub(super) inner_prefix: Option<u8>,
     pub(super) arm_suffix: Option<u8>,
+    pub(super) tuple_arm: bool,
     pub(super) singleton: bool,
     pub(super) multiline: bool,
     pub(super) trailing_comma: bool,
@@ -187,6 +188,7 @@ impl Group {
         Self {
             close,
             arm_suffix: None,
+            tuple_arm: false,
             width,
             multiline: last.is_some()
                 && (close == b')' && node.kind() == NodeKind::Type && width > 62
@@ -242,6 +244,7 @@ impl Group {
             close: b')',
             width: width.unwrap_or(0).saturating_add(u8::from(singleton)),
             arm_suffix: arm.then_some(4),
+            tuple_arm: arm && !named && count > 1,
             multiline: count > 1 && multiline,
             inner_prefix: match count {
                 1 if !named && !comma => Some(1),
@@ -281,6 +284,7 @@ impl Group {
         Self {
             close: b')',
             arm_suffix: None,
+            tuple_arm: false,
             width,
             inner_prefix: None,
             singleton: false,

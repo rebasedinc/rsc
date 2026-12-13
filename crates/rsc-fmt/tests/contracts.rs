@@ -5230,6 +5230,36 @@ fn nested_calls_share_the_outer_argument_width() {
     check_default_styles!("chain-width/nested-call-heads");
 }
 
+/// A long pattern can leave too little space for the inner callee. Breaking its arguments left the first line too wide.
+#[test]
+fn the_arm_pattern_limits_the_first_line_of_a_nested_call() {
+    check_default_styles!("chain-width/arm-calls");
+}
+
+/// A trailing try can leave no space for arguments. The old layout treated zero space as an unlimited line.
+#[test]
+fn a_try_can_use_the_last_column_of_a_nested_callee() {
+    check_default_styles!("chain-width/path-tries");
+}
+
+/// A try keeps the break before a method or an awaited call. The old layout split the inner arguments instead.
+#[test]
+fn a_try_keeps_the_break_before_a_method_or_await() {
+    check_default_styles!("chain-width/method-tries");
+}
+
+/// A short receiver can move with its method. Ignoring the closing punctuation put a long argument on the wrong line.
+#[test]
+fn a_short_receiver_accounts_for_the_return_suffix() {
+    check_default_styles!("chain-width/error-context");
+}
+
+/// An outer call on a previous line cannot move a tuple pattern. The old layout split a single variant instead.
+#[test]
+fn a_pattern_inside_a_closure_uses_its_own_line() {
+    check_default_styles!("chain-width/closure-pattern-list");
+}
+
 /// A block comment stays against its parenthesis. A line comment moves both parentheses and keeps the inner block aligned.
 #[test]
 fn comments_inside_grouping_parentheses() {

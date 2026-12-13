@@ -3699,7 +3699,7 @@ fn list_open<'s>(
                         } else if let Some(call) = shape.closure_call() {
                             fit = CallFit::ClosureCall(call);
                         } else if !chains::method_call(node)
-                            && let Some(method) = shape.plain_method(value)
+                            && let Some(method) = shape.plain_method(value, chains::short_callee(node))
                         {
                             fit = CallFit::PlainMethod(method);
                         }
@@ -4122,6 +4122,10 @@ impl ListStart {
         }
         let prefix_room = nested_room();
         if call_tries.is_some() {
+            if chains::nested_head_overflows(call, room) {
+                self.vertical = true;
+                return;
+            }
             self.argument_width = u8::try_from(prefix_room.unwrap_or(room).min(60)).expect("default call width");
         }
         if !*combine_chain || short_statement {
@@ -4209,7 +4213,17 @@ impl List {
         if start < line {
             return None;
         }
-        self.nested_width()?.checked_sub(open - start)
+        let width = self.nested_width()?;
+        let prefix = open - start;
+        // A trailing try can leave the callee exactly at the limit with no room for arguments.
+        if prefix == width + 1
+            && let ListKind::SingleArgument {
+                call_tries: Some(1..), ..
+            } = self.kind
+        {
+            return Some(0);
+        }
+        width.checked_sub(prefix)
     }
 
     /// The two launch styles omit part of the prefix when measuring a vertical block.
@@ -5825,9 +5839,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                     || g.inner_prefix
                                         .is_none_or(|prefix| column + usize::from(prefix) + 1 > limit)
                                         && column + usize::from(g.width) + 1 > limit
-                                        && !lists.last().is_some_and(|list| {
+                                        // A tuple pattern must fit all its elements, even inside a closure argument.
+                                        && (g.tuple_arm || !lists.last().is_some_and(|list| {
                                             !list.vertical() && !matches!(list.kind, ListKind::Types(_))
-                                        }))
+                                        })))
                         }
                         _ => false,
                     };

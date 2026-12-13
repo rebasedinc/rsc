@@ -53,11 +53,11 @@ pub(super) struct PlainMethod {
 impl PlainMethod {
     pub(super) fn placement(self, used: usize, indent: usize, suffix: usize, short: bool) -> Placement {
         let fits = used + usize::from(self.width) <= 100;
-        if indent + usize::from(self.width) < 100 {
-            return if fits { Placement::Inline } else { Placement::Argument };
-        }
         if indent + usize::from(self.method) + suffix > 100 {
             return Placement::Block;
+        }
+        if indent + usize::from(self.width) < 100 {
+            return if fits { Placement::Inline } else { Placement::Argument };
         }
         if short && !fits {
             Placement::Method
@@ -932,10 +932,10 @@ impl<'s> Shape<'s> {
     }
 
     /// A single method with an indivisible argument can move as a unit or break at the dot.
-    pub(super) fn plain_method(&self, value: SyntaxNode<'_>) -> Option<PlainMethod> {
+    pub(super) fn plain_method(&self, value: SyntaxNode<'_>, include_short_receiver: bool) -> Option<PlainMethod> {
         let call = self.final_call?;
-        // Short receivers can keep the dot. Wide receivers have their own break inside the call.
-        if !(5..=60).contains(&self.receiver) || !method_call(call) {
+        // A short caller can move the whole method even when its receiver keeps the dot.
+        if self.receiver > 60 || self.receiver <= 4 && !include_short_receiver || !method_call(call) {
             return None;
         }
         let arg = sole_argument(call)?;
@@ -2743,9 +2743,13 @@ pub(super) fn move_argument(
     if arg.kind() == NodeKind::Binary {
         return (!short || fits) && crate::binary::operator(arg).is_some_and(crate::binary::breakable);
     }
-    if method_call(arg) {
+    let Some((inner, tries)) = before_tries(arg) else {
+        return false;
+    };
+    // A try can follow a method call, a field access or `.await`.
+    if method_call(inner) || tries != 0 && method_suffix(inner).is_some() {
         // A method inside a sequence of single arguments can supply all the required breaks.
-        let mut last = arg;
+        let mut last = inner;
         while let Some(inner) = sole_argument(last).filter(|n| n.kind() == NodeKind::Postfix && method_call(*n)) {
             last = inner;
         }
@@ -2754,7 +2758,7 @@ pub(super) fn move_argument(
         }
         // A caller that keeps its argument beside the opening parenthesis cannot split an inner chain.
         if !short
-            && last.range() != arg.range()
+            && last.range() != inner.range()
             && last.range().len() > 30
             && Shape::measure(last, false).is_some_and(|s| s.links > 1 && s.wraps(0))
         {
@@ -2771,16 +2775,13 @@ pub(super) fn move_argument(
         }
         // The receiver can stay behind when the method fits the continuation with the parent's closing punctuation.
         let budget = (column + prefix_room.min(room) + shape.receiver).saturating_sub(indent);
-        if !short && width > budget && last.range() != arg.range() {
+        if !short && width > budget && last.range() != inner.range() {
             return sole_argument(arg)
                 .and_then(Shape::read)
                 .is_some_and(|s| s.split_at(indent, indent + 4, 1));
         }
         return !short && width <= budget && inline_chain(arg, width, budget, true);
     }
-    let Some((inner, tries)) = before_tries(arg) else {
-        return false;
-    };
     let mut children = inner.children();
     let Some(Element::Node(callee)) = children.next() else {
         return false;
@@ -2982,8 +2983,20 @@ fn path_break(path: SyntaxNode<'_>, limit: usize) -> Option<usize> {
     })
 }
 
+/// A nested path can split its type arguments within 60 columns. Its first row must fit beside the caller.
+pub(super) fn nested_head_overflows(call: SyntaxNode<'_>, room: usize) -> bool {
+    call.range().len() > room
+        && sole_argument(call).is_some_and(|arg| {
+            call_head(arg, room.min(60), true).is_some_and(|head| head > room) && operand_width(arg).is_some()
+        })
+}
+
 /// A path can break within type arguments. A plain name must fit with the opening parenthesis.
 pub(super) fn free_call_head(value: SyntaxNode<'_>, room: usize) -> Option<usize> {
+    call_head(value, room, false)
+}
+
+fn call_head(value: SyntaxNode<'_>, room: usize, nested: bool) -> Option<usize> {
     if value.kind() != NodeKind::Postfix || value.range().len() <= room {
         return None;
     }
@@ -2995,10 +3008,18 @@ pub(super) fn free_call_head(value: SyntaxNode<'_>, room: usize) -> Option<usize
         return None;
     }
     call_open(call)?;
-    // A final type argument list can use both columns reserved for the path separator.
-    if let Some(head) = path_break(path, room + 1 + usize::from(path.text().ends_with(b">"))) {
+    // A nested call reserves its tries before fitting type arguments. The final segment fits before inserting `::`.
+    let final_args = path.text().ends_with(b">");
+    let limit = room + 1 + usize::from(final_args);
+    if let Some(head) = path_break(path, if nested { limit.saturating_sub(tries) } else { limit }) {
         return Some(head);
     }
+    // The first try can share the closing line. A final type argument list already accounted for its tries.
+    let tries = match (nested, final_args) {
+        (false, _) => tries,
+        (true, true) => 0,
+        (true, false) => tries.saturating_sub(1),
+    };
     if path.text().contains(&b'(') {
         // A tuple in the last segment can split before the opening parenthesis.
         if !path.children().any(
@@ -3480,7 +3501,8 @@ pub(super) fn move_value(
         {
             let short = short_callee(value);
             let used = |start| start + prefix + 2 + suffix;
-            if let Some(method) = chain.plain_method(arg) {
+            // A short receiver keeps its dot when the binding moves below the equals sign.
+            if let Some(method) = chain.plain_method(arg, false) {
                 // Below the binding the continuation can trade the closing punctuation for an argument comma.
                 let here = method.placement(used(column), indent, suffix + 1, short);
                 let below = method.placement(used(indent), indent + 4, 1, short);

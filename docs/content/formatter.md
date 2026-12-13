@@ -141,6 +141,16 @@ The [nested calls](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-method
 An initializer can move below its binding if the extra indentation changes where the method breaks.
 The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-methods-default.rs) also shows how a second `?` can change the break.
 
+The [match arms](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-calls.rs) put the same call after two patterns.
+A break inside the argument list leaves the callee on the first line.
+If that line is too long, the [outer call](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-calls-default.rs) moves its argument below the opening parenthesis.
+A generic path can break inside its type arguments first.
+A [trailing try](../../crates/rsc-fmt/tests/fixtures/chain-width/path-tries-default.rs) can leave the inner call with no space for arguments on that line.
+
+The [method examples](../../crates/rsc-fmt/tests/fixtures/chain-width/method-tries-default.rs) keep `?` with the method or `.await` when the argument moves.
+A [short receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/error-context-default.rs) can move with its method if the closing punctuation fits.
+A [tuple pattern in a closure](../../crates/rsc-fmt/tests/fixtures/chain-width/closure-pattern-list-default.rs) uses the space on its own line.
+
 The [packed lists](../../crates/rsc-fmt/tests/fixtures/chain-width/packed-lists.rs) end with short arguments that share a line.
 Each preceding method contributes its name, receiver and opening parenthesis to the first line.
 The 100-column limit also reserves a closing parenthesis for each enclosing call.
