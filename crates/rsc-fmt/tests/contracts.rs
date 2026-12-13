@@ -705,6 +705,23 @@ fn match_arm_comments_follow_the_printed_block() {
     check_default_styles!("chain-width/arm-comments");
 }
 
+/// A comment between alternatives protects the match. The old layout moved the comment and joined the alternatives.
+#[test]
+fn a_comment_between_alternatives_preserves_the_match() {
+    let source = b"fn classify() {
+    match kind {
+        File => {},
+        Directory
+        // A link can also point to a directory.
+        | Link | Mount => return location
+    }
+}
+";
+    for style in STYLES {
+        check(source, source, Edition::E2021, style);
+    }
+}
+
 /// A standalone comment can contain another arm. Attaching it to the preceding brace changes what it appears to describe.
 /// Dropping the optional comma must keep both the comment position and the blank line on the next pass.
 #[test]

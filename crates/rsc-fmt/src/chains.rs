@@ -1807,7 +1807,14 @@ pub(super) fn arm_tail_width(tail: SyntaxNode<'_>) -> Option<ArmWidth> {
         return None;
     }
     let width = operand_width(tail)?;
-    let extra = if tries != 0 && method_call(call) { 2 * tries } else { 0 };
+    // A jump reserves a statement terminator in both styles, even when the older style omits it.
+    let extra = if tail.kind() == NodeKind::Expression {
+        1
+    } else if tries != 0 && method_call(call) {
+        2 * tries
+    } else {
+        0
+    };
     // At the left margin a short receiver keeps its first method. Only the printed tries take space.
     let keep_first = shape.is_some_and(|s| s.receiver <= 4 && s.links == 1);
     Some(ArmWidth {

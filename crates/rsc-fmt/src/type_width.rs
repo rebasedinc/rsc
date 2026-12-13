@@ -132,6 +132,7 @@ impl Group {
         let mut comma = false;
         let mut inner_prefix = None;
         let mut rest = false;
+        let mut multiline = false;
         let mut width = Some(2u8);
         for child in children {
             match child {
@@ -139,6 +140,7 @@ impl Group {
                 Element::Token(Kind::Punct(b','), _) => comma = true,
                 Element::Token(Kind::Whitespace, _) => {}
                 Element::Node(n) => {
+                    multiline = multiline || crate::layout::multiline_record_pattern(n);
                     width = width.and_then(|w| {
                         flat(n, n.range().start).map(|v| w.saturating_add(v).saturating_add(2 * u8::from(count > 0)))
                     });
@@ -168,7 +170,7 @@ impl Group {
             close: b')',
             width: width.unwrap_or(0).saturating_add(u8::from(singleton)),
             arm_suffix: arm.then_some(4),
-            multiline: false,
+            multiline: count > 1 && multiline,
             inner_prefix: match count {
                 1 if !named && !comma => Some(1),
                 1 => inner_prefix,

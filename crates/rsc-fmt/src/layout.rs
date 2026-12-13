@@ -78,6 +78,7 @@ enum Role<'s> {
     ValueAfter(SyntaxNode<'s>, bool),
     LetElse,
     Alternative {
+        arm: bool,
         remaining: Option<(usize, bool)>,
         next: Option<usize>,
         end: usize,
@@ -1464,6 +1465,7 @@ impl<'s> Parts<'s> {
                                 path_alternatives(frame.node, range.start)
                             };
                             Role::Alternative {
+                                arm: frame.arm_pattern,
                                 remaining,
                                 next: alternative_width(&mut frame.children.clone()),
                                 end: frame.node.range().end,
@@ -1758,7 +1760,7 @@ fn arm_comments(block: SyntaxNode<'_>) -> Option<bool> {
     Some(line)
 }
 
-/// Keep the match if the guard cannot fit before its arrow. Style 2021 also keeps arrows in leading arm comments.
+/// Keep the match if a guard cannot fit or rewriting alternatives would drop a comment.
 fn keep_commented_match(node: SyntaxNode<'_>, source: &[u8], style: crate::StyleEdition) -> bool {
     if !node.text().contains(&b'/') {
         return false;
@@ -1769,6 +1771,15 @@ fn keep_commented_match(node: SyntaxNode<'_>, source: &[u8], style: crate::Style
             Element::Token(Kind::Whitespace, _) => {}
             Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), range) if after_arrow => {
                 if source[range].windows(2).any(|w| w == b"=>") {
+                    return true;
+                }
+            }
+            Element::Node(n) if n.kind() == NodeKind::Pattern && n.text().contains(&b'|') => {
+                if n.children().any(|c| {
+                    matches!(c, Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), r)
+                        if source[n.range().start..r.start].trim_ascii_end().ends_with(b"|")
+                            || source[r.end..n.range().end].trim_ascii_start().starts_with(b"|"))
+                }) {
                     return true;
                 }
             }
@@ -2566,6 +2577,33 @@ impl<'s> Statements<'s> {
         )
     }
 
+    /// A flat arm needs a comma. A separate block gives the value a full continuation line.
+    fn split_arm(&mut self, tail: SyntaxNode<'_>, lines: &Lines<'_>, split_guard: bool, jump: bool) -> bool {
+        if chains::is_if(tail) {
+            return short_if_width(tail).is_some();
+        }
+        let used = lines.column() + 2;
+        if !jump && !matches!(tail.kind(), NodeKind::Postfix | NodeKind::Path | NodeKind::Literal)
+            || !split_guard && tail.range().len() <= 100usize.saturating_sub(used) / 3
+        {
+            return false;
+        }
+        let Some(width) = chains::arm_tail_width(tail) else {
+            return false;
+        };
+        if (lines.depth + 1) * 4 + width.block <= 100 {
+            return split_guard || used + usize::from(width.inline) > 100;
+        }
+        // An indivisible jump operand cannot move away from its keyword.
+        if jump
+            && matches!(tail.children().last(), Some(Element::Node(n)) if n.kind() == NodeKind::Path)
+            && let Some(statement) = self.current.as_mut()
+        {
+            statement.retain = true;
+        }
+        false
+    }
+
     fn method(&mut self, end: usize, lines: &Lines<'_>) {
         if self.current.is_some() {
             self.method.get_or_insert((end, lines.start));
@@ -2759,6 +2797,18 @@ pub(super) fn record_open(mut value: SyntaxNode<'_>) -> Option<usize> {
 
 /// These tokens alone can exceed the inline record limit.
 pub(super) fn wide_fields(node: SyntaxNode<'_>, start: usize) -> bool {
+    fields_overflow(node, start, true)
+}
+
+/// A record can pack its rest pattern beside the last field after its parent has split.
+pub(super) fn multiline_record_pattern(pattern: SyntaxNode<'_>) -> bool {
+    pattern.text().contains(&b'{')
+        && pattern
+            .tokens()
+            .any(|(k, r)| k == Kind::Punct(b'{') && fields_overflow(pattern, r.end, false))
+}
+
+fn fields_overflow(node: SyntaxNode<'_>, start: usize, pack_rest: bool) -> bool {
     let mut minimum = 0;
     let mut nested = 0;
     let mut comma = false;
@@ -2769,6 +2819,7 @@ pub(super) fn wide_fields(node: SyntaxNode<'_>, start: usize) -> bool {
             Kind::Punct(b'.')
                 if nested == 0
                     && comma
+                    && pack_rest
                     && node.kind() == NodeKind::Pattern
                     && node.text()[range.start - node.range().start..].starts_with(b"..") =>
             {
@@ -3270,12 +3321,12 @@ struct ListStart {
 impl ListStart {
     fn fit_call(
         &mut self,
-        call: SyntaxNode<'_>,
-        fit: CallFit,
+        (call, fit): (SyntaxNode<'_>, CallFit),
         lines: &Lines<'_>,
         lists: &Lists,
         statements: &mut Statements<'_>,
         source: &[u8],
+        arm_semicolon: bool,
     ) {
         let end = call.range().end;
         let method = chains::method_call(call);
@@ -3414,7 +3465,8 @@ impl ListStart {
         } else {
             &source[end..]
         };
-        let reserve = reserve(suffix);
+        let reserve = reserve(suffix)
+            + usize::from(arm_semicolon && suffix.iter().all(|b| b.is_ascii_whitespace() || *b == b'?'));
         let used = lines.column() + 2 + reserve;
         let indent = (lines.depth + 1) * 4;
         if let CallFit::ClosureCall(callback) = fit {
@@ -3847,6 +3899,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
     let mut current = parts.read()?;
     let mut kept_macro = false;
     while let Some(mut part) = current {
+        // Calls and chains must see a new match arm's semicolon on the first pass.
+        let arm_end = match inserted_blocks.last() {
+            Some((end, InsertedBlock::Arm { semicolon: true })) => Some(*end),
+            _ => None,
+        };
         let line_start = lines.start;
         let observed = parts.observed;
         let statement = parts.statement;
@@ -4098,7 +4155,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 matches!(p.role,
                 Role::ValueAfter(value, true) if value.range() == chain.span)
             });
-            let suffix = usize::from(arm_comma || binding || following == Some(b';')) + usize::from(jump);
+            let suffix =
+                usize::from(arm_comma || binding || following == Some(b';') || arm_end == Some(chain.span.end))
+                    + usize::from(jump);
             if let Some(statement) = statements.current.as_mut() {
                 let direct = statement.scope.node.range().start == chain.span.start;
                 statement.retain |= chain.retain_statement(
@@ -4566,10 +4625,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     lines.space();
                 }
             }
-            Role::Alternative { remaining, next, end } => {
-                // The pattern reserves five columns for the arm arrow and opening brace.
+            Role::Alternative {
+                arm,
+                remaining,
+                next,
+                end,
+            } => {
+                // A binding can move the value below its equals sign.
+                let suffix = if arm { b" => {".len() } else { b" =".len() };
                 if let Some((width, packed)) = remaining
-                    && (lines.column() + width + 5 > 100
+                    && (lines.column() + width + suffix > 100
                         || matches!(
                             lines.bytes[lines.start..].trim_ascii_start().first(),
                             Some(b')' | b']' | b'}')
@@ -4578,7 +4643,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     broken_pattern = Some((end, packed));
                 }
                 if broken_pattern.is_some_and(|(stop, packed)| {
-                    stop == end && (!packed || next.is_some_and(|width| lines.column() + 3 + width + 5 > 100))
+                    stop == end && (!packed || next.is_some_and(|width| lines.column() + 3 + width + suffix > 100))
                 }) {
                     lines.line();
                 } else {
@@ -4883,7 +4948,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         start.argument_width =
                             u8::try_from(100usize.saturating_sub(used).min(60)).expect("default call width");
                     }
-                    start.fit_call(call, fit, &lines, &lists, &mut statements, &source[..limit]);
+                    start.fit_call(
+                        (call, fit),
+                        &lines,
+                        &lists,
+                        &mut statements,
+                        &source[..limit],
+                        arm_end.is_some(),
+                    );
                     // The final method first tries to extend the receiver's closing row.
                     // If the method itself cannot fit there, it gets a full continuation line.
                     if !start.vertical
@@ -5136,7 +5208,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                 list.close(
                     &mut lines,
                     next.as_ref().map_or(&[], |p| {
-                        if list.kind.singleton() && matches!(p.text, b")" | b"]" | b",")
+                        if arm_end == Some(part.range.end) {
+                            b";"
+                        } else if list.kind.singleton() && matches!(p.text, b")" | b"]" | b",")
                             || list.kind == ListKind::Record && p.text == b"="
                         {
                             &source[p.range.start..]
@@ -5776,6 +5850,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                         let split_guard = split_guard.is_some()
                             || block_guard
                             || matches!(part.role, Role::ArmArrow(_)) && lines.column() + 2 > 100;
+                        let jump = matches!(part.role, Role::ArmArrow(Some(tail)) if is_jump(tail, source));
                         if let Role::ArmArrow(Some(tail)) = part.role
                             && scope.is_none()
                             && next.as_ref().is_some_and(|p| matches!(p.role, Role::Comment(_)))
@@ -5786,17 +5861,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                                 lines.depth += 1;
                                 continuations.push((tail.range(), false));
                             }
-                        // A flat arm reserves one column for its comma. A block needs no comma.
                         } else if let Role::ArmArrow(Some(tail)) = part.role
                             && scope.is_none()
-                            && (chains::is_if(tail) && short_if_width(tail).is_some()
-                                || matches!(tail.kind(), NodeKind::Postfix | NodeKind::Path | NodeKind::Literal)
-                                    && (split_guard
-                                        || tail.range().len() > 100usize.saturating_sub(lines.column() + 2) / 3)
-                                    && chains::arm_tail_width(tail).is_some_and(|width| {
-                                        (split_guard || lines.column() + 2 + usize::from(width.inline) > 100)
-                                            && (lines.depth + 1) * 4 + width.block <= 100
-                                    }))
+                            && statements.split_arm(tail, &lines, split_guard, jump)
                         {
                             if split_guard {
                                 lines.line();
@@ -5806,7 +5873,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                             lines.write(b"{");
                             lines.line();
                             lines.depth += 1;
-                            inserted_blocks.push((tail.range().end, InsertedBlock::Arm { semicolon: false }));
+                            let semicolon = jump && options.style_edition == crate::StyleEdition::E2024;
+                            inserted_blocks.push((tail.range().end, InsertedBlock::Arm { semicolon }));
                         } else if split_guard
                             && next.as_ref().is_some_and(|n| {
                                 matches!(n.role, Role::ArmComments { .. })

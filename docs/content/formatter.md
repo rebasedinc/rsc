@@ -72,6 +72,7 @@ An empty trait implementation can place a single `where` predicate on its header
 A const parameter includes its default expression when the formatter measures the list. [Const defaults](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-4816/lib.rs)
 
 Boolean expressions and let chains can break at their operators. A long assignment value can move to the next line. [Binding examples](../../crates/rsc-fmt/tests/fixtures/value-layout)
+A tuple pattern with several elements splits when one element contains a multiline record.
 A tuple pattern and its initializer use separate line widths. A multiline pattern puts its `else` on a new line. [Assignment and call examples](../../crates/rsc-fmt/tests/fixtures/assignment-calls)
 A long `if` or `match` header can move below a binding. The formatter also checks whether the body needs another line. [Binding examples](../../crates/rsc-fmt/tests/fixtures/control-layout/binding-default.rs)
 The formatter measures a long name with its borrow operators and grouping parentheses.
@@ -169,6 +170,10 @@ A [nested method](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-method-
 The formatter compares the printed call beside the binding and below it. It also checks the argument on its own line.
 A vertical argument reserves its comma. A horizontal argument shares its line with the closing parentheses.
 When the closure needs braces, the formatter fits its parameters and opening brace at each position.
+
+A binding pattern needs room for the equals sign. A match arm also needs room for the arrow and opening brace.
+The formatter keeps a match when a comment separates pattern alternatives.
+A long `return` can move into an arm block. The 2024 style adds a semicolon and counts it before splitting the call.
 
 The [conditions](../../crates/rsc-fmt/tests/fixtures/chain-width/conditions.rs) include an awaited call and a name that cannot fit after a keyword.
 The formatter measures the last condition line before moving the opening brace.
