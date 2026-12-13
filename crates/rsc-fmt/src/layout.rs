@@ -174,6 +174,10 @@ impl Part<'_> {
         !next.is_some_and(|p| p.text == b";") && !self.has_trailing_comment(next, source)
     }
 
+    fn binding_prefix(&self) -> bool {
+        matches!(self.text, b"ref" | b"mut" | b"@")
+    }
+
     fn leads_empty_arm(&self) -> bool {
         matches!(self.role, Role::ArmArrow(Some(tail)) if tail.kind() == NodeKind::Block
             && tail.text().strip_prefix(b"{").is_some_and(|rest| rest.trim_ascii_start() == b"}"))
@@ -5651,9 +5655,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options) -> Layo
                     &mut next,
                     block
                         || commented_arm.is_some()
-                        || previous
-                            .as_ref()
-                            .is_some_and(|p| p.text == b"=" && matches!(p.role, Role::ValueAfter(_, _))),
+                        || previous.as_ref().is_some_and(|p| {
+                            p.binding_prefix() || p.text == b"=" && matches!(p.role, Role::ValueAfter(_, _))
+                        }),
                     body == Some(Body::ArmComments),
                     call_end,
                 )?;
@@ -6280,7 +6284,7 @@ fn write_comment(
     {
         return Ok(());
     }
-    let binding = previous.is_some_and(|p| matches!(p.text, b"ref" | b"mut" | b"@"));
+    let binding = previous.is_some_and(Part::binding_prefix);
     if (inline || argument_prefix)
         && !parameter_end
         && !closes_list

@@ -2500,6 +2500,17 @@ let value=async move {{read({v71})}};
     }
 }
 
+/// A block can occupy the receiver line. The formatter rejected the following method when its name crossed column 100.
+#[test]
+fn a_plain_block_can_split_before_its_method() {
+    let value = "x".repeat(80);
+    let source = format!("fn f(){{{{S::new(\"{value}\",)}}.go();}}");
+    let expected = format!("fn f() {{\n    {{ S::new(\"{value}\") }}\n        .go();\n}}\n");
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
 /// A method can fit below its receiver. The formatter split the block before checking that line.
 #[test]
 fn a_short_block_can_move_with_its_method() {

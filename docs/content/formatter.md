@@ -171,6 +171,10 @@ The formatter compares the printed call beside the binding and below it. It also
 A vertical argument reserves its comma. A horizontal argument shares its line with the closing parentheses.
 When the closure needs braces, the formatter fits its parameters and opening brace at each position.
 
+A block receiver includes the space before its closing brace.
+Both launch styles measure a `const` block before adding the prefix.
+When the prefix alone makes the receiver too wide, the formatter keeps the original chain statement.
+
 A binding pattern needs room for the equals sign. A match arm also needs room for the arrow and opening brace.
 The formatter keeps a match when a comment separates pattern alternatives.
 A long `return` can move into an arm block. The 2024 style adds a semicolon and counts it before splitting the call.

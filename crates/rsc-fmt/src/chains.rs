@@ -1106,6 +1106,15 @@ impl<'s> Shape<'s> {
         if !self.wraps(column) {
             return false;
         }
+        // Both launch styles measure a const block without its prefix. If the prefix alone
+        // overflows the receiver line, rustfmt leaves the whole chain statement unchanged.
+        if direct
+            && self.root.kind() == NodeKind::Expression
+            && (101..=100 + b"const ".len()).contains(&(column + self.receiver + suffix))
+            && matches!(self.root.children().next(), Some(Element::Token(Kind::Keyword, r)) if &self.root.text()[..r.len()] == b"const")
+        {
+            return true;
+        }
         // An argument that consists of one token still needs its comma after the receiver call breaks.
         if self.root.kind() == NodeKind::Postfix
             && indent + self.root.range().len() > 100
@@ -3506,8 +3515,9 @@ fn measure_flat(
             }
         }
         let block_receiver = kind == Kind::Punct(b'{')
-            && matches!(previous, b"unsafe" | b"async")
-            && source[..range.start - start].trim_ascii_end() == previous;
+            && (range.start == start && node.kind() == NodeKind::Postfix
+                || matches!(previous, b"unsafe" | b"async")
+                    && source[..range.start - start].trim_ascii_end() == previous);
         if kind == Kind::Punct(b'{')
             && (last_dot.is_some_and(|at| range.start < at) || block_receiver)
             && let Some((_, close)) = tokens.next_if(|(k, _)| *k == Kind::Punct(b'}'))
@@ -3522,7 +3532,7 @@ fn measure_flat(
         }
         if block_receiver {
             let block = blocks.find(|n| n.range().start == range.start)?;
-            width += 5 + usize::from(single_tail_width(block, false)?);
+            width += b"{  }".len() + usize::from(word) + usize::from(single_tail_width(block, false)?);
             let close = block.range().end;
             while tokens.next_if(|(_, r)| r.start < close).is_some() {}
             if close <= mark {
@@ -3554,6 +3564,9 @@ fn measure_flat(
         if inline_blocks != 0 && kind == Kind::Punct(b'}') && record.is_none() && closure_blocks == 0 {
             inline_blocks -= 1;
             width += 2;
+            if range.end <= mark {
+                prefix = width;
+            }
             word = false;
             previous = b"}";
             continue;
