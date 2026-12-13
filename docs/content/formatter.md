@@ -108,6 +108,7 @@ When a method call cannot fit a literal, the formatter can retain the enclosing 
 | --- | --- |
 | Measure a receiver, its methods and the final argument | [`chains::Shape::measure`](../../crates/rsc-fmt/src/chains.rs) |
 | Measure the final method on its own line | [`chains::LastMethod::measure`](../../crates/rsc-fmt/src/chains.rs) |
+| Choose between moving a single argument and breaking before its method | [`chains::PlainMethod::placement`](../../crates/rsc-fmt/src/chains.rs) |
 | Check a nested method at the caller's indentation | [`chains::LastMethod::fits_argument`](../../crates/rsc-fmt/src/chains.rs) |
 | Fit method names before a long list of short arguments | [`chains::MethodHeaders`](../../crates/rsc-fmt/src/chains.rs) |
 | Decide whether a method break saves a line | [`chains::Shape::split_at`](../../crates/rsc-fmt/src/chains.rs) |
@@ -181,6 +182,14 @@ The formatter compares the printed call beside the binding and below it. It also
 A vertical argument reserves its comma. A horizontal argument shares its line with the closing parentheses.
 When the closure needs braces, the formatter fits its parameters and opening brace at each position.
 If the closure moves below the method name, the outer call counts only the text through the opening parenthesis.
+
+The caller counts each `?` after a nested method when it fits the closure header.
+A field name or borrow before a receiver does not remove the final comma from the line budget.
+A closure that returns a path can stay on the method line when the receiver moves.
+Check [both styles](../../crates/rsc-fmt/tests/contracts.rs) with a second pass to catch extra braces.
+
+A method after `(!call(...))` aligns with the receiver when the call spans several lines.
+A borrow keeps its own indentation. A repeated `&&` or `||` can save two breaks when the receiver moves below `=`.
 
 In a list with other arguments, a call around a multiline block needs its own line.
 A final `async` block can start beside the preceding argument.

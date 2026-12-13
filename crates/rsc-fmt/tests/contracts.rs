@@ -1560,11 +1560,28 @@ fn calls_fit_record_headers() {
 #[test]
 fn grouped_method_receivers() {
     let source = br#"fn choose(){
+let changed_word_diffs=(!hunk.deleted_base_word_diffs.is_empty() || hunk.buffer_word_diffs.is_empty()).then(|| { report(hunk); hunk });
+let selected_item=(*per_method_settings.settings.get::<Tonemapping>(&tonemapping).as_ref()).clone();
+let cluster_psk=(cluster.enabled && cluster.auth.enabled && !cluster.auth.shared_secret.is_empty()).then_some(cluster.auth.shared_secret.as_str());
 let selected_compression_codec=(self.compression_algorithm!=CompressionAlgorithm::default()).then_some(self.compression_algorithm);
 let configured_max_topic_size_limit=(self.create_topic.max_topic_size!=self.default_topic_size).then_some(self.create_topic.max_topic_size);
 let message_expiry=(match &self.topic_new_message_expiry{Some(value)=>value.join(" "),None=>IggyExpiry::ServerDefault.to_string(),}).to_string();
 }"#;
     let expected = br#"fn choose() {
+    let changed_word_diffs = (!hunk.deleted_base_word_diffs.is_empty()
+        || hunk.buffer_word_diffs.is_empty())
+    .then(|| {
+        report(hunk);
+        hunk
+    });
+    let selected_item = (*per_method_settings
+        .settings
+        .get::<Tonemapping>(&tonemapping)
+        .as_ref())
+    .clone();
+    let cluster_psk =
+        (cluster.enabled && cluster.auth.enabled && !cluster.auth.shared_secret.is_empty())
+            .then_some(cluster.auth.shared_secret.as_str());
     let selected_compression_codec = (self.compression_algorithm
         != CompressionAlgorithm::default())
     .then_some(self.compression_algorithm);
@@ -2490,6 +2507,127 @@ site_packages.child("easy-install.pth").write_str(&format!("something\n{}\nanoth
     ))?;
 }
 "##;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A trailing try hid the method from its caller. The formatter then missed both possible breaks around the closure.
+#[test]
+fn nested_method_counts_tries_before_placing_the_closure() {
+    let source = b"fn decode(){
+let _=Some(Option::Some(decoded_message_payload.map_err(|error| {report(error);error})?));
+let _=Some(Option::Some(decoded_message_payload.map_err(|error| {report(error);error})??));
+Ok(Payload::Json(simd_json::to_owned_value(&mut payload).map_err(|error|{report(error);error})?))
+}
+";
+    let expected = b"fn decode() {
+    let _ = Some(Option::Some(decoded_message_payload.map_err(|error| {
+        report(error);
+        error
+    })?));
+    let _ = Some(Option::Some(decoded_message_payload.map_err(
+        |error| {
+            report(error);
+            error
+        },
+    )??));
+    Ok(Payload::Json(
+        simd_json::to_owned_value(&mut payload).map_err(|error| {
+            report(error);
+            error
+        })?,
+    ))
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A path in a closure can fit when its method moves. A second pass used to put braces around the path.
+#[test]
+fn nested_error_path_stays_on_the_method_line() {
+    let source = b"fn decode() { Record { field: Handle::Index(encoded_payload_from_transport.map_err(|_| Error::InvalidJsonPayload)?) } }\n";
+    let expected = b"fn decode() {
+    Record {
+        field: Handle::Index(
+            encoded_payload_from_transport.map_err(|_| Error::InvalidJsonPayload)?,
+        ),
+    }
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A field name and a borrow used to hide the final comma. Both chains must split before the dot at column 101.
+#[test]
+fn prefixed_chains_reserve_the_list_comma() {
+    let source = br#"fn inspect() {
+let _ = Record { os_version: api::fetch_operating_system_version().unwrap_or_else(|| String::from("unknown")), os_name: api::name().unwrap_or_else(|| String::from("unknown")) };
+create_bind_group("ui_material_bind_group", &pipeline_cache.get_bind_group_layout(&clustering_allocation_pipeline_settings.image_layout), &BindGroupEntries::sequential(()));
+}
+"#;
+    let expected = br#"fn inspect() {
+    let _ = Record {
+        os_version: api::fetch_operating_system_version()
+            .unwrap_or_else(|| String::from("unknown")),
+        os_name: api::name().unwrap_or_else(|| String::from("unknown")),
+    };
+    create_bind_group(
+        "ui_material_bind_group",
+        &pipeline_cache
+            .get_bind_group_layout(&clustering_allocation_pipeline_settings.image_layout),
+        &BindGroupEntries::sequential(()),
+    );
+}
+"#;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A binding can move the same method that a return keeps below the caller. Recomputing the break split the argument instead.
+#[test]
+fn nested_method_uses_the_callers_break() {
+    let source = br#"fn validate() {
+let error = Ok(Request::invalid_params().data("the URL must use HTTPS and include a host and port number"));
+let error = Box::new(Request::invalid_params().data("the URL must use HTTPS and include a host and port number for the current tenant"));
+return Err(Request::invalid_params().data("the URL must use HTTPS and include a host and port number"));
+}
+"#;
+    let expected = br#"fn validate() {
+    let error =
+        Ok(Request::invalid_params()
+            .data("the URL must use HTTPS and include a host and port number"));
+    let error =
+        Box::new(Request::invalid_params().data(
+            "the URL must use HTTPS and include a host and port number for the current tenant",
+        ));
+    return Err(
+        Request::invalid_params().data("the URL must use HTTPS and include a host and port number")
+    );
+}
+"#;
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
+/// A negated multiline call keeps the next dot at its own indentation. The prefix used to hide the call.
+#[test]
+fn negated_multiline_receivers_align_the_next_method() {
+    let source = b"fn inspect(){ (!applicable_capabilities.any(|capabilities| { report(capabilities); capabilities.is_enabled() })).then_some(PrepareRenameResponse::OnlyUnpreparedRenameSupported) }\n";
+    let expected = b"fn inspect() {
+    (!applicable_capabilities.any(|capabilities| {
+        report(capabilities);
+        capabilities.is_enabled()
+    }))
+    .then_some(PrepareRenameResponse::OnlyUnpreparedRenameSupported)
+}
+";
     for style in STYLES {
         check(source, expected, Edition::E2021, style);
     }

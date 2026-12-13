@@ -25,7 +25,7 @@ pub(super) struct Shape<'s> {
     last_method: Option<LastMethod>,
 }
 
-/// A method with a closure that returns a call can split before the dot or inside the closure.
+/// A method whose closure returns a path or a call can split before the dot or inside the closure.
 #[derive(Clone, Copy)]
 pub(super) struct ClosureCall {
     open: u8,
@@ -43,6 +43,30 @@ pub(super) enum Placement {
     Block,
 }
 
+/// A method with a single flat argument can break before the dot or inside the parentheses.
+#[derive(Clone, Copy)]
+pub(super) struct PlainMethod {
+    width: u8,
+    method: u8,
+}
+
+impl PlainMethod {
+    pub(super) fn placement(self, used: usize, indent: usize, suffix: usize, short: bool) -> Placement {
+        let fits = used + usize::from(self.width) <= 100;
+        if indent + usize::from(self.width) < 100 {
+            return if fits { Placement::Inline } else { Placement::Argument };
+        }
+        if indent + usize::from(self.method) + suffix > 100 {
+            return Placement::Block;
+        }
+        if short && !fits {
+            Placement::Method
+        } else {
+            Placement::Argument
+        }
+    }
+}
+
 impl ClosureCall {
     fn read(
         node: SyntaxNode<'_>,
@@ -58,7 +82,7 @@ impl ClosureCall {
         } else {
             body
         };
-        if !inline_call_body(tail) {
+        if tail.kind() != NodeKind::Path && !inline_call_body(tail) {
             return None;
         }
         let (full, prefix) = measure_flat(node, body.range().start, node.range().end, None, true)?;
@@ -907,6 +931,26 @@ impl<'s> Shape<'s> {
         matches!(self.flat_closure, Some(ClosureWidth::Record { .. }))
     }
 
+    /// A single method with an indivisible argument can move as a unit or break at the dot.
+    pub(super) fn plain_method(&self, value: SyntaxNode<'_>) -> Option<PlainMethod> {
+        let call = self.final_call?;
+        // Short receivers can keep the dot. Wide receivers have their own break inside the call.
+        if !(5..=60).contains(&self.receiver) || !method_call(call) {
+            return None;
+        }
+        let arg = sole_argument(call)?;
+        if is_closure(arg) || !flat_method_argument(arg) {
+            return None;
+        }
+        let (width, receiver) = flat_width(value, self.first_dot, value.range().end, None)?;
+        // Ignore indentation in the source when applying the short argument cutoff from list_open.
+        let method = width.checked_sub(receiver)?;
+        (self.receiver + method > 30).then_some(PlainMethod {
+            width: line_width(width),
+            method: line_width(method),
+        })
+    }
+
     pub(super) fn argument_method(&self) -> Option<LastMethod> {
         self.last_method.filter(|m| m.macro_width == 0)
     }
@@ -1028,14 +1072,27 @@ impl<'s> Shape<'s> {
             return true;
         }
         if overflows(self.receiver)
-            && (index_width(self.root)
+            && index_width(self.root)
                 .is_some_and(|width| column + self.receiver.saturating_sub(width) <= 100 && indent + width <= 100)
-                || grouped_operand(self.root).is_some_and(|n| {
-                    crate::binary::operator(n).is_some_and(|op| !crate::binary::arithmetic_or_bitwise(op))
-                        && operand_width(value).is_some_and(|width| indent + width + suffix > 100)
-                }))
         {
             return false;
+        }
+        if let Some(group) = grouped_operand(self.root) {
+            // Moving a chain that still wraps saves no lines. A repeated condition can save two breaks.
+            let inner = chain_operand(group);
+            if inner.kind() == NodeKind::Postfix && Self::read(inner).is_some_and(|shape| shape.wraps(0)) {
+                return false;
+            }
+            if column + self.receiver + suffix > 100 && crate::binary::single_break(group) {
+                // A block has no flat width. Moving it can still save both breaks before the opening brace.
+                let width = operand_width(value).or_else(|| {
+                    let argument = sole_argument(self.final_call?)?;
+                    is_closure(argument).then_some(self.assignment_width? + 1 + closure_reserve(argument))
+                });
+                if width.is_none_or(|width| indent + width + suffix > 100) {
+                    return false;
+                }
+            }
         }
         // A call reserves the statement suffix in both positions. If its arguments still wrap,
         // move it only when the opening parenthesis cannot stay beside the binding.
@@ -1064,10 +1121,11 @@ impl<'s> Shape<'s> {
     }
 
     pub(super) fn block_root(&self) -> bool {
-        // A parenthesized comparison takes its alignment from the final operand.
+        // Parentheses and unary operators inherit their operand's alignment. A borrow has its own indentation.
         let mut root = self.root;
         while let Some(inner) = grouped_operand(root).or_else(|| match root.kind() {
             NodeKind::Binary => crate::binary::right_operand(root),
+            NodeKind::Prefix if matches!(root.text().first(), Some(b'!' | b'-' | b'*')) => closure_tail(root),
             _ => None,
         }) {
             root = inner;
@@ -1329,9 +1387,11 @@ impl ClosureHead {
     /// Only the part that stays on the first line counts toward the outer argument limit.
     pub(super) fn placement(self, open: u8, used: usize) -> Placement {
         let open = usize::from(open);
-        if open > 60 || used + open > 100 {
+        // A vertical call reserves the printed tries. An inline method also budgets them on the receiver and method.
+        let tries = usize::from(self.method_tries);
+        if open > 60 || used + open + tries > 100 {
             Placement::Argument
-        } else if self.block_wraps(used + open) {
+        } else if self.block_wraps(used + open + 3 * tries) {
             Placement::Block
         } else if open + usize::from(self.width) + 1 > 60 {
             Placement::Argument
@@ -1887,6 +1947,7 @@ fn sole_argument(call: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
 
 /// Measure a nested method through the opening parenthesis before a block closure.
 pub(super) fn method_closure(argument: SyntaxNode<'_>) -> Option<(u8, ClosureHead)> {
+    let (argument, tries) = before_tries(argument)?;
     if !argument.text().contains(&b'|') || !method_call(argument) {
         return None;
     }
@@ -1894,7 +1955,8 @@ pub(super) fn method_closure(argument: SyntaxNode<'_>) -> Option<(u8, ClosureHea
     while value.kind() == NodeKind::Postfix {
         value = sole_argument(value)?;
     }
-    let head = closure_head(value).filter(|h| h.block)?;
+    let mut head = closure_head(value).filter(|h| h.block)?;
+    head.method_tries = line_width(tries);
     let (open, _) = flat_width(argument, argument.range().start, value.range().start, None)?;
     Some((line_width(open), head))
 }
@@ -2577,6 +2639,7 @@ pub(super) fn single_argument_overflows(call: SyntaxNode<'_>, room: usize) -> bo
 
 /// A literal, path, or flat closure can fit after the method moves to its continuation line.
 fn flat_method_argument(arg: SyntaxNode<'_>) -> bool {
+    let arg = chain_operand(arg);
     if matches!(arg.kind(), NodeKind::Path | NodeKind::Literal) {
         return true;
     }
@@ -3413,12 +3476,19 @@ pub(super) fn move_value(
         if arg.kind() == NodeKind::Postfix
             && arg.range().len() > 30
             && let Some(chain) = Shape::read(arg)
-            && (chain.packed.is_some() || chain.argument_method().is_some() || arg.text().contains(&b'|'))
             && let Some(prefix) = operand_width(callee)
         {
+            let short = short_callee(value);
+            let used = |start| start + prefix + 2 + suffix;
+            if let Some(method) = chain.plain_method(arg) {
+                // Below the binding the continuation can trade the closing punctuation for an argument comma.
+                let here = method.placement(used(column), indent, suffix + 1, short);
+                let below = method.placement(used(indent), indent + 4, 1, short);
+                if here == Placement::Argument && matches!(below, Placement::Method | Placement::Block) {
+                    return true;
+                }
+            }
             if let Some(call) = chain.closure_call() {
-                let short = short_callee(value);
-                let used = |start| start + prefix + 2 + suffix;
                 let below = call.placement(used(indent), indent + 4, suffix + 1, short);
                 let here = call.placement(used(column), indent, suffix + 1, short);
                 // Moving a braced closure can save a line even when its body cannot fit beside the binding.

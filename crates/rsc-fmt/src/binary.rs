@@ -20,6 +20,13 @@ pub(super) fn operator(node: SyntaxNode<'_>) -> Option<&[u8]> {
     operands(node).map(|(_, op, _)| op.text())
 }
 
+/// A comparison or a single boolean operator can break once without moving the binding.
+pub(super) fn single_break(node: SyntaxNode<'_>) -> bool {
+    operands(node).is_some_and(|(left, op, _)| {
+        !arithmetic_or_bitwise(op.text()) && !(matches!(op.text(), b"&&" | b"||") && operator(left) == Some(op.text()))
+    })
+}
+
 pub(super) fn right_operand(node: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     operands(node).map(|(_, _, right)| right)
 }

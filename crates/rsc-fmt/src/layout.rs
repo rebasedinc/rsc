@@ -3217,6 +3217,7 @@ enum ListKind {
     SingleArgument {
         call_tries: Option<u8>,
         combine_chain: bool,
+        split_method: Option<bool>,
     },
     Tuple {
         elements: Elements,
@@ -3577,6 +3578,7 @@ enum CallFit {
     Receiver(u8),
     Method(chains::LastMethod),
     Packed(chains::MethodHeaders),
+    PlainMethod(chains::PlainMethod),
     Closure(u8, chains::ClosureHead),
 }
 
@@ -3675,14 +3677,13 @@ fn list_open<'s>(
             if operand.kind() == NodeKind::Postfix
                 && (operand.text().len() > 30 || operand.text().contains(&b'\n') || operand.text().contains(&b'/'))
             {
-                let value = operand;
                 if arguments == 1
                     && kind.call()
-                    && let Some((open, head)) = chains::method_closure(value)
+                    && let Some((open, head)) = chains::method_closure(operand)
                 {
                     fit = CallFit::Closure(open, head);
                 }
-                if let Some(shape) = chains::Shape::read(value) {
+                if let Some(shape) = chains::Shape::read(operand) {
                     let split = shape.receiver_wraps();
                     if arguments == 1 && shape.receiver > 60 && !split {
                         wide_receiver = true;
@@ -3697,6 +3698,10 @@ fn list_open<'s>(
                             fit = CallFit::Method(method);
                         } else if let Some(call) = shape.closure_call() {
                             fit = CallFit::ClosureCall(call);
+                        } else if !chains::method_call(node)
+                            && let Some(method) = shape.plain_method(value)
+                        {
+                            fit = CallFit::PlainMethod(method);
                         }
                     }
                     nested_chain |= split || shape.wraps(0) || shape.argument_chain;
@@ -3704,7 +3709,7 @@ fn list_open<'s>(
                         *first_argument = Some(shape);
                     }
                 }
-                nested_call |= chains::multiline_call(value);
+                nested_call |= chains::multiline_call(operand);
             } else if value.kind() == NodeKind::Expression
                 && (value.text().len() > 30 || value.text().contains(&b'\n'))
                 && let Some(group) = macro_args::call_group(value)
@@ -3780,6 +3785,7 @@ fn list_open<'s>(
     } else if kind.call() && arguments == 1 {
         ListKind::SingleArgument {
             call_tries,
+            split_method: None,
             // A short caller can share the receiver line only if the chain breaks before a dot.
             combine_chain: short_callee && !field && (nested_chain || !matches!(fit, CallFit::Closure(..))),
         }
@@ -3938,6 +3944,7 @@ impl ListStart {
         let ListKind::SingleArgument {
             combine_chain,
             call_tries,
+            split_method,
         } = &mut self.kind
         else {
             if !self.vertical
@@ -4024,6 +4031,20 @@ impl ListStart {
         let indent = (lines.depth + 1) * 4;
         if let CallFit::Control(width) = fit {
             self.vertical |= width > 60 || used + usize::from(width) > 100;
+            return;
+        }
+        if let CallFit::PlainMethod(method) = fit {
+            // The closing parenthesis of a short call sees only the first try.
+            let used = if *combine_chain && suffix.trim_ascii_start().starts_with(b"?") {
+                lines.column() + 3
+            } else {
+                used
+            };
+            let jump = lines.bytes[lines.start..].trim_ascii_start().starts_with(b"return ");
+            let placement = method.placement(used, indent, 1 + reserve + usize::from(jump), *combine_chain);
+            self.vertical |= placement == chains::Placement::Argument;
+            self.omit_comma = *combine_chain && used > indent && placement == chains::Placement::Argument;
+            *split_method = Some(placement == chains::Placement::Method);
             return;
         }
         if let CallFit::ClosureCall(callback) = fit {
@@ -4750,12 +4771,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             };
             let indent = (lines.depth + 1) * 4;
             let following = source[node.range().end..].trim_ascii_start().first().copied();
-            let argument_comma = lines.at_start()
-                && lists.last().is_some_and(|list| {
-                    list.vertical()
-                        && list.trailing_comma()
-                        && following.is_some_and(|b| b == b',' || b == list.kind.closer())
-                });
+            // A field name or a borrow can precede the receiver. The list still prints its comma on this line.
+            let argument_comma = lists.last().is_some_and(|list| {
+                matches!(list.layout, ListLayout::Vertical { parent_depth, .. } if parent_depth + 1 == lines.depth)
+                    && list.trailing_comma()
+                    && following.is_some_and(|b| b == b',' || b == list.kind.closer())
+            });
             let arm_comma = !lines.at_start() && previous.as_ref().is_some_and(|p| matches!(p.role, Role::ArmArrow(_)));
             let jump = previous.as_ref().is_some_and(|p| p.text == b"return");
             if jump {
@@ -4808,12 +4829,20 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             } else {
                 reserve
             };
-            // A break after the method's opening parenthesis keeps the receiver on this line.
-            let split_closure = lists.last().is_some_and(|list| {
-                list.split_closure
-                    && matches!(list.layout, ListLayout::Horizontal { start, .. } if start == lines.bytes.len())
-            });
-            let split_links = !split_closure && chain.split_at(column, (lines.depth + 1) * 4, reserve);
+            // A single argument must use the break chosen with its caller's indentation and closing punctuation.
+            let split_links = lists
+                .last()
+                .and_then(|list| {
+                    if !matches!(list.layout, ListLayout::Horizontal { start, .. } if start == lines.bytes.len()) {
+                        return None;
+                    }
+                    match list.kind {
+                        _ if list.split_closure => Some(false),
+                        ListKind::SingleArgument { split_method, .. } => split_method,
+                        _ => None,
+                    }
+                })
+                .unwrap_or_else(|| chain.split_at(column, (lines.depth + 1) * 4, reserve));
             if split_links || assignment || chain.follow_receiver {
                 let indent = if !split_links {
                     ChainIndent::Inline
