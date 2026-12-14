@@ -7,6 +7,10 @@ mod macro_tokens;
 
 #[path = "../tests/support/comparison.rs"]
 mod comparison;
+#[path = "../tests/support/pinned.rs"]
+mod pinned;
+#[path = "compare/snapshot.rs"]
+mod snapshot;
 
 use rsc_fmt::{Options, StyleEdition};
 use rsc_syntax::{Edition, parse};
@@ -43,7 +47,16 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<()> {
-    let manifest = env::args_os().nth(1).ok_or("expected a manifest path")?;
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let (manifest, options) = args.split_first().ok_or("expected a manifest path")?;
+    match options {
+        [flag] if flag == "--replay" => return snapshot::replay(Path::new(manifest)),
+        [flag, destination] if flag == "--capture" => {
+            return snapshot::capture(Path::new(manifest), Path::new(destination));
+        }
+        [] => {}
+        _ => return Err("expected --capture DIRECTORY or --replay".into()),
+    }
     let mut inputs = Vec::new();
     for line in fs::read_to_string(manifest)?.lines() {
         let (year, path) = line.split_once('\t').ok_or("expected an edition, tab, and path")?;
@@ -220,7 +233,7 @@ fn run_tool(command: &mut Command) -> Result<ExitStatus> {
         if start.elapsed() >= Duration::from_secs(30) {
             child.kill()?;
             child.wait()?;
-            return Err("rustfmt exceeded its 30-second batch budget".into());
+            return Err(format!("{:?} exceeded its 30-second budget", command.get_program()).into());
         }
         thread::sleep(Duration::from_millis(5));
     }

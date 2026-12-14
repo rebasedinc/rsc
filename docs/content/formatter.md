@@ -276,8 +276,50 @@ The upstream examples and licenses reside under the formatter's tests. [Fixture 
 2. Run `cargo xtask test -p rsc-fmt --test conformance` to compare the two default styles with all pinned fixture profiles.
 3. Build the fuzz target with `cargo xtask fuzz formatter --build`.
 
-The conformance test counts refusals, byte differences, second-pass changes, tree differences, and changes to macro input.
-Each difference keeps the task open.
+The conformance test reports refusals, byte differences, second-pass changes, tree differences and changes to macro input.
+Each unexplained difference keeps the task open.
+
+### Capture and replay the pinned suite
+
+The comparison uses the [same manifest](../../crates/rsc-fmt/tests/fixtures/rustfmt/cases.tsv) as the conformance test.
+Each row specifies a language edition, a style edition, a source and an approved target.
+The original reference comes from `style-2021` or `style-2024` when that style has a separate file.
+Otherwise, it comes from `expected`. Keep the original even when the approved target differs.
+
+1. Start in the rsc root with a clean fixture directory and the pinned toolchain.
+2. Select a new directory under `~/.local/state/subrosa/qualification/`. Keep the previous capture.
+3. Capture the suite and record the Git object IDs of the inputs.
+
+```sh
+suite=crates/rsc-fmt/tests/fixtures/rustfmt
+run="$HOME/.local/state/subrosa/qualification/fmt-$(git rev-parse --short HEAD)"
+mkdir "$run" &&
+    git diff --quiet HEAD -- "$suite" &&
+    git ls-tree -r "HEAD:$suite" > "$run/objects.txt" &&
+    cargo xtask compare-fmt --manifest "$suite/cases.tsv" --capture "$run/saved"
+```
+
+Capture runs rustfmt twice on isolated copies. It uses an empty configuration and `skip_children=true`.
+Both passes must match the original reference. The command saves the toolchain, host, tool versions, configuration, licenses and fixture files.
+An existing destination stops capture. The two-column project manifest still uses the live comparison.
+
+4. From a fresh checkout of the same revision, set `run` to the directory from step 3.
+5. Replay the capture offline. Compare a correction with its original reference.
+
+```sh
+CARGO_NET_OFFLINE=true cargo xtask compare-fmt --manifest "$run/saved/cases.tsv" --replay
+diff -u "$run/saved/expected/issue_5730.rs" "$run/saved/source/issue_5730.rs"
+```
+
+Replay starts no rustfmt process. It checks the recorded revisions and compares each input with the checkout before formatting.
+Expect 786 exact matches, 67 corrections with compiler evidence and six comment corrections.
+The example diff shows the empty statement that [fulfills a lint expectation](#removing-an-empty-statement-can-break-a-build).
+A changed file reports its first different byte. A missing file or changed manifest fails the comparison.
+
+6. Review every difference before you accept a new pin. Only the owner changes the pin.
+7. Keep the earlier capture and its revision for rollback. Replay it with the corresponding checkout.
+
+### Offline Subrosa checks
 
 Subrosa v0.1.0 can run the formatter contracts in this Cargo checkout. Use the installed workspace toolchain for an offline run.
 
@@ -532,12 +574,20 @@ Both rustfmt styles add a comma after `TOGGLE`.
 The [native output](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2479.rs) keeps the original ending.
 These observations depend on the imported derives.
 
+### Assignment spacing and lint policy
+
+The formatter follows the parsed operation. Both styles format `x =- y` as `x = -y` and keep `x -= y` unchanged.
+The [assignment test](../../crates/rsc-fmt/tests/contracts.rs) checks both language editions and both styles.
+The linter can report `clippy::suspicious_assignment_formatting`. The warning cannot determine which operation the author intended.
+Lint levels control diagnostics. Formatting options control layout. A caller must not infer a compound assignment from spacing.
+
 ### Removing an empty statement can break a build
 
 The [original macro](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue_5730.rs) expands to one empty statement.
 Both rustfmt styles [remove the semicolon](../../crates/rsc-fmt/tests/fixtures/rustfmt/expected/issue_5730.rs).
 The caller below expects the compiler to detect that statement.
 The source and the native output compile. Rust rejects the rustfmt output because the lint expectation no longer holds.
+The [compiler test](../../crates/rsc-fmt/tests/attribute_macros.rs) also verifies that the rustfmt output compiles without the expectation.
 
 ```rust
 #![deny(unfulfilled_lint_expectations)]

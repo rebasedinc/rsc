@@ -521,6 +521,24 @@ fn binding_comments_preserve_only_their_statement() {
     check_default_styles!("chain-width/let-contract");
 }
 
+/// Spacing cannot turn assignment of a negative value into subtraction from the previous value.
+#[test]
+fn assignment_keeps_the_unary_minus() {
+    let source = b"fn f() { x =- y; x = -y; x -= y; x= -y; }";
+    let expected = b"fn f() {
+    x = -y;
+    x = -y;
+    x -= y;
+    x = -y;
+}
+";
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
+    }
+}
+
 /// The operator comment protects its operands. An initializer comment must not move the next statement.
 #[test]
 fn operator_comments_keep_their_scope() {

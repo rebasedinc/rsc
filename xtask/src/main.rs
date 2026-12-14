@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const USAGE: &str = "Usage: cargo xtask fix [Cargo options]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare-lint [clippy::RULE...]\n       cargo xtask compare-lint --feature-corpus DIRECTORY [--targets DIRECTORY]\n       cargo xtask lint-catalog [--write | --compare PREVIOUS CANDIDATE [OLD_SOURCE NEW_SOURCE]]\n       cargo xtask compare PATH...\n       cargo xtask compare-fmt --manifest FILE\n       cargo xtask compare-parse EDITION PATH... | --manifest FILE\n       cargo xtask fuzz [lexer|parser|reparse|formatter|lint_rules|lint_catalog|lint] --build | --runs COUNT --seed SEED\n       cargo xtask unicode UCD_DIRECTORY";
+const USAGE: &str = "Usage: cargo xtask fix [Cargo options]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare-lint [clippy::RULE...]\n       cargo xtask compare-lint --feature-corpus DIRECTORY [--targets DIRECTORY]\n       cargo xtask lint-catalog [--write | --compare PREVIOUS CANDIDATE [OLD_SOURCE NEW_SOURCE]]\n       cargo xtask compare PATH...\n       cargo xtask compare-fmt --manifest FILE [--capture DIRECTORY | --replay]\n       cargo xtask compare-parse EDITION PATH... | --manifest FILE\n       cargo xtask fuzz [lexer|parser|reparse|formatter|lint_rules|lint_catalog|lint] --build | --runs COUNT --seed SEED\n       cargo xtask unicode UCD_DIRECTORY";
 const TOOLCHAIN: &str = include_str!("../../rust-toolchain.toml");
 const STEP_LIMIT: Duration = Duration::from_secs(600);
 
@@ -63,7 +63,7 @@ fn run(args: &[OsString]) -> Result<(), String> {
             }
             Ok(())
         }
-        Some("compare-fmt") if matches!(options, [flag, _] if flag == "--manifest") => cargo(
+        Some("compare-fmt") if matches!(options, [flag, _, ..] if flag == "--manifest") => cargo(
             &[
                 "run",
                 "--release",

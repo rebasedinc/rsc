@@ -1,8 +1,11 @@
 //! The upstream suite supplies independent bytes for both default formatting profiles.
 
-use rsc_fmt::{Options, StyleEdition};
 use rsc_syntax::{Edition, parse};
-use std::{fs, io, path::Path};
+use std::{
+    env, fs, io,
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 #[path = "support/comparison.rs"]
 mod comparison;
@@ -10,6 +13,8 @@ mod comparison;
 mod format_tree;
 #[path = "../../../fuzz/macro_tokens.rs"]
 mod macro_tokens;
+#[path = "support/pinned.rs"]
+mod pinned;
 
 /// Only an empty list or clause can disappear. Removing a predicate or a type argument changes the signature.
 #[test]
@@ -320,78 +325,40 @@ fn imports_keep_the_condition_and_macro_input_on_each_binding() {
 /// A style or grammar change must match the pinned bytes and leave its answer stable on a second pass.
 #[test]
 fn pinned_default_styles() -> io::Result<()> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rustfmt");
-    let mut cases = 0;
-    let mut declines = 0;
-    let mut differences = 0;
-    let mut syntax_errors = 0;
-    let mut unstable = 0;
-    let mut macro_changes = 0;
-    let mut tree_changes = 0;
-    for row in include_str!("fixtures/rustfmt/cases.tsv").lines() {
-        let mut columns = row.split('\t');
-        let edition = columns
-            .next()
-            .and_then(comparison::edition)
-            .ok_or_else(|| io::Error::other("missing or unknown language edition"))?;
-        let style_edition = match columns.next() {
-            Some("2021") => StyleEdition::E2021,
-            Some("2024") => StyleEdition::E2024,
-            _ => return Err(io::Error::other("missing or unknown style edition")),
-        };
-        let input = columns.next().ok_or_else(|| io::Error::other("missing source"))?;
-        let target = columns
-            .next()
-            .ok_or_else(|| io::Error::other("missing expected output"))?;
-        assert_eq!(columns.next(), None);
-        let source = fs::read(root.join(input))?;
-        let expected = fs::read(root.join(target))?;
-        let options = Options { style_edition };
-        let tree = parse(&source, edition);
-        match comparison::check(&tree, options, &expected) {
-            Ok(check) => {
-                if !check.bytes {
-                    differences += 1;
-                    if differences <= 5 {
-                        eprintln!("different bytes for {input} in {style_edition:?}");
-                    }
-                }
-                if !check.tree {
-                    tree_changes += 1;
-                    if tree_changes <= 5 {
-                        eprintln!("tree changed for {input} in {style_edition:?}");
-                    }
-                }
-                if !check.macros {
-                    macro_changes += 1;
-                    if macro_changes <= 5 {
-                        eprintln!("macro input changed for {input} in {style_edition:?}");
-                    }
-                }
-                if !check.stable {
-                    unstable += 1;
-                    if unstable <= 5 {
-                        eprintln!("second pass changed or declined {input} in {style_edition:?}");
-                    }
-                }
-            }
-            Err(rsc_fmt::FormatError::Syntax(_)) => syntax_errors += 1,
-            Err(rsc_fmt::FormatError::Unqualified(_)) => declines += 1,
-        }
-        cases += 1;
-    }
-    assert_eq!(cases, 859, "the pinned default profiles must all run");
+    let suite = pinned::Suite::load(&Path::new(pinned::ROOT).join("cases.tsv"))?;
     assert_eq!(
-        (
-            declines,
-            differences,
-            syntax_errors,
-            unstable,
-            macro_changes,
-            tree_changes
-        ),
-        (0, 0, 0, 0, 0, 0),
-        "{cases} profiles, {declines} unqualified, {differences} byte differences, {syntax_errors} rejected inputs, {unstable} unstable outputs, {macro_changes} macro token changes, {tree_changes} tree differences"
+        suite.check()?,
+        pinned::Totals {
+            exact: 786,
+            compiler: 67,
+            comments: 6
+        }
     );
     Ok(())
+}
+
+/// The approved target for issue 5730 uses the source. Checking only that target hides a changed reference.
+#[test]
+fn replay_rejects_a_changed_original_behind_a_correction() -> Result<(), Box<dyn std::error::Error>> {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let dir = env::temp_dir().join(format!("rsc-fmt-replay-{}-{stamp}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let result = changed_original(&dir);
+    fs::remove_dir_all(&dir)?;
+    let error = result.err().expect("replay accepted a changed original reference");
+    assert_eq!(
+        error.to_string(),
+        "source/issue_5730.rs (2015, 2021): expected/issue_5730.rs differs at byte 0"
+    );
+    Ok(())
+}
+
+fn changed_original(dir: &Path) -> io::Result<pinned::Suite> {
+    let suite = pinned::Suite::load(&Path::new(pinned::ROOT).join("cases.tsv"))?;
+    suite.save(dir)?;
+    let reference = dir.join("expected/issue_5730.rs");
+    let mut bytes = fs::read(&reference)?;
+    bytes[0] = b'M';
+    fs::write(reference, bytes)?;
+    pinned::Suite::load(&dir.join("cases.tsv"))
 }

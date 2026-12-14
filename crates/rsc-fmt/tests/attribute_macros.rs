@@ -70,3 +70,57 @@ fn compile_witness(dir: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// An expansion can fulfill a caller's lint expectation. Removing its empty statement breaks the build in issue 5730.
+#[test]
+fn empty_statement_fulfills_the_callers_expectation() -> Result<(), Box<dyn std::error::Error>> {
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let dir = env::temp_dir().join(format!("rsc-fmt-statement-{}-{stamp}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let result = check_statement(&dir);
+    fs::remove_dir_all(&dir)?;
+    Ok(result?)
+}
+
+fn check_statement(dir: &Path) -> io::Result<()> {
+    let definition = include_str!("fixtures/rustfmt/source/issue_5730.rs");
+    let reference = include_str!("fixtures/rustfmt/expected/issue_5730.rs");
+    let expectation = "#[expect(redundant_semicolons, reason = \"the rule emits an empty statement\")]\n";
+    let caller = "fn main() {\n    statement!();\n}\n";
+    let source = [definition, expectation, caller].concat();
+    let file = dir.join("statement.rs");
+    for (edition, year) in [(Edition::E2021, "2021"), (Edition::E2024, "2024")] {
+        let tree = parse(source.as_bytes(), edition);
+        for style_edition in [StyleEdition::E2021, StyleEdition::E2024] {
+            let output = format(&tree, Options { style_edition }).map_err(|e| io::Error::other(format!("{e:?}")))?;
+            assert_eq!(output.as_ref(), source.as_bytes());
+        }
+        // The native bytes equal the source. Compile that input once and isolate the effect of the expectation.
+        for (item, attribute, accepted) in [
+            (definition, expectation, true),
+            (reference, expectation, false),
+            (reference, "", true),
+        ] {
+            fs::write(&file, [item, attribute, caller].concat())?;
+            let (status, diagnostic) = support::run(
+                Command::new("rustc").current_dir(dir).args([
+                    "--emit=metadata",
+                    "--edition",
+                    year,
+                    "-Dunfulfilled_lint_expectations",
+                    "--error-format=short",
+                    "statement.rs",
+                ]),
+                &dir.join("stderr"),
+            )?;
+            assert_eq!(status.code(), Some(i32::from(!accepted)), "{diagnostic}");
+            if !accepted {
+                assert!(
+                    diagnostic.contains("error: this lint expectation is unfulfilled"),
+                    "{diagnostic}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

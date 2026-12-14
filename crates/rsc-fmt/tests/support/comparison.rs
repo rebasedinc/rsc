@@ -14,6 +14,7 @@ pub(crate) fn edition(year: &str) -> Option<Edition> {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct Check {
     pub(crate) bytes: bool,
     pub(crate) tree: bool,
