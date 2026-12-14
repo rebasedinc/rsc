@@ -139,8 +139,9 @@ For external modules, use `Analysis::linked` instead of steps 1 and 2.
 The analysis follows shared reference parameters, simple type aliases, local structures and concrete implementations in the current module.
 It covers slices, arrays, standard vectors and standard deques with primitive elements.
 It accepts the prelude `Vec`, the paths `std::vec::Vec` and `std::collections::VecDeque`, and direct imports of these types.
-A group can contain these same paths and rename each type. A direct child of the crate root can reexport them with `pub use` or `pub(crate) use`.
-For example, `use crate::api::{Queue as Vec, Buffer};` can select a deque and a vector respectively.
+A group can contain these same paths and rename each type. An inline or external module can reexport them with `pub use` or `pub(crate) use`.
+For example, `use crate::api::{left::Item as Vec, right::Item as Buffer};` can select a deque and a vector respectively.
+Use paths from `crate` with up to 32 components, including the root and the imported name.
 The import can precede the declaration of `api`. Each path can follow up to 31 reexports before the standard collection.
 An import can rename a deque to `Vec`. The module binding takes precedence over the prelude.
 An inherent method wins at the same receiver type. A trait on a closer receiver can win first.

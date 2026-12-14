@@ -73,23 +73,30 @@ fn generic(item: SyntaxNode<'_>) -> bool {
 pub(super) fn exports<'a>(files: &[File<'a>]) -> Option<Exports<'a>> {
     let mut exports = Exports::default();
     let root = files.first()?;
-    for module in children(root.input.tree.root(), N::Item) {
-        let mut names = words(module);
-        if names.next() != Some("mod") {
-            continue;
-        }
-        let name = names.next()?;
-        let body = match root.links.get(&module.range().start) {
-            Some(&index) => files.get(index)?.input.tree.root(),
-            None => module,
-        };
+    let mut modules = vec![(root, root.input.tree.root(), vec!["crate"])];
+    // A child file has exactly one earlier parent. A path needs one final slot for the imported name.
+    while let Some((file, body, path)) = modules.pop() {
         for item in children(body, N::Item) {
-            if words(item).next() == Some("use")
-                && children(item, N::Visibility).any(|visibility| {
-                    visibility.text() == b"pub" || tokens(visibility).eq([b"pub".as_slice(), b"(", b"crate", b")"])
-                })
-            {
-                exports.record(name, item)?;
+            let mut names = words(item);
+            match names.next() {
+                Some("mod") if path.len() + 1 < crate::types::PATH_LIMIT => {
+                    let mut child = path.clone();
+                    child.push(names.next()?);
+                    if let Some(&index) = file.links.get(&item.range().start) {
+                        let source = files.get(index)?;
+                        modules.push((source, source.input.tree.root(), child));
+                    } else {
+                        modules.push((file, item, child));
+                    }
+                }
+                Some("use")
+                    if children(item, N::Visibility).any(|visibility| {
+                        visibility.text() == b"pub" || tokens(visibility).eq([b"pub".as_slice(), b"(", b"crate", b")"])
+                    }) =>
+                {
+                    exports.record(&path, item)?
+                }
+                _ => {}
             }
         }
     }

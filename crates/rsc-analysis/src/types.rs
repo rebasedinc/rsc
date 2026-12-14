@@ -51,52 +51,55 @@ pub struct Receiver<'a> {
     pub references: u8,
 }
 
-#[derive(Clone, Copy)]
+/// Count the root and the leaf in each import path.
+pub(super) const PATH_LIMIT: usize = 32;
+
 enum Import<'a> {
-    Path([&'a str; 3]),
-    Conditional,
+    Collection(TypeName<'a>),
+    Path(Vec<&'a str>),
 }
 
-/// Public collection aliases of direct child modules, independent of declaration order.
+/// Full paths distinguish equal names in different modules, independent of declaration order.
 #[derive(Default)]
-pub(super) struct Exports<'a>(BTreeMap<(&'a str, &'a str), Import<'a>>);
+pub(super) struct Exports<'a>(BTreeMap<Vec<&'a str>, Import<'a>>);
 
 impl<'a> Exports<'a> {
-    pub(super) fn record(&mut self, module: &'a str, item: SyntaxNode<'a>) -> Option<()> {
+    pub(super) fn record(&mut self, module: &[&'a str], item: SyntaxNode<'a>) -> Option<()> {
         imports(item, |origin, alias| {
-            match (self.0.insert((module, alias), origin), origin) {
-                (None, _) | (Some(Import::Conditional), Import::Conditional) => Some(()),
+            let mut path = module.to_vec();
+            path.push(alias);
+            let conditional = matches!(origin, Import::Collection(TypeName::Conditional));
+            match self.0.insert(path, origin) {
+                None => Some(()),
+                Some(Import::Collection(TypeName::Conditional)) if conditional => Some(()),
                 _ => None,
             }
         })?;
         Some(())
     }
 
-    fn resolve(&self, mut origin: Import<'a>) -> Option<TypeName<'a>> {
+    fn resolve<'b>(&'b self, mut origin: &'b Import<'a>) -> Option<TypeName<'a>> {
         // Use the same expansion bound as local type aliases. A cycle never supplies a collection.
         for _ in 0..32 {
             match origin {
-                Import::Conditional => return Some(TypeName::Conditional),
-                Import::Path(["std", module, ty]) => return TypeName::collection(module.as_bytes(), ty.as_bytes()),
-                Import::Path(["crate", module, ty]) => origin = *self.0.get(&(module, ty))?,
-                Import::Path(_) => return None,
+                Import::Collection(ty) => return Some(*ty),
+                Import::Path(path) => origin = self.0.get(path)?,
             }
         }
         None
     }
 }
 
-// The parser validates the use tree. Each supported leaf has exactly three path components.
-// A group shares its prefix with each child. Each descent consumes one of the three slots.
+// Each descent consumes a path slot. Siblings in a group share only the prefix before that slot.
 fn import_path<'a>(
     parts: &mut Peekable<impl Iterator<Item = &'a [u8]>>,
-    path: &mut [&'a str; 3],
+    path: &mut [&'a str; PATH_LIMIT],
     depth: usize,
-    bind: &mut impl FnMut([&'a str; 3], &'a str) -> Option<()>,
+    bind: &mut impl FnMut(&[&'a str], &'a str) -> Option<()>,
 ) -> Option<()> {
     let part = ident(parts.next()?)?;
-    path[depth] = part;
-    if depth + 1 == path.len() {
+    *path.get_mut(depth)? = part;
+    if parts.peek().copied() != Some(b":") {
         let name = if parts.next_if_eq(&b"as".as_slice()).is_some() {
             ident(parts.next()?)?
         } else {
@@ -105,7 +108,7 @@ fn import_path<'a>(
         if matches!(name, "std" | "_") {
             return None;
         }
-        return bind(*path, name);
+        return bind(&path[..=depth], name);
     }
     if !parts.by_ref().take(2).eq([b":".as_slice(), b":"]) {
         return None;
@@ -135,13 +138,18 @@ fn imports<'a>(item: SyntaxNode<'a>, mut bind: impl FnMut(Import<'a>, &'a str) -
         .count();
     let mut parts = tokens(item).peekable();
     parts.find(|&t| t == b"use")?;
-    import_path(&mut parts, &mut [""; 3], 0, &mut |path, alias| {
-        let origin = if conditions == 0 {
-            Import::Path(path)
-        } else {
-            let ["std", module, ty] = path else { return None };
-            TypeName::collection(module.as_bytes(), ty.as_bytes())?;
-            Import::Conditional
+    import_path(&mut parts, &mut [""; PATH_LIMIT], 0, &mut |path, alias| {
+        let origin = match path {
+            ["std", module, ty] => {
+                let collection = TypeName::collection(module.as_bytes(), ty.as_bytes())?;
+                Import::Collection(if conditions == 0 {
+                    collection
+                } else {
+                    TypeName::Conditional
+                })
+            }
+            ["crate", _, ..] if conditions == 0 => Import::Path(path.to_vec()),
+            _ => return None,
         };
         bind(origin, alias)
     })?;
@@ -151,7 +159,7 @@ fn imports<'a>(item: SyntaxNode<'a>, mut bind: impl FnMut(Import<'a>, &'a str) -
 impl<'a> Scope<'a> {
     pub(super) fn import(&mut self, item: SyntaxNode<'a>, exports: &Exports<'a>) -> Option<usize> {
         imports(item, |origin, name| {
-            self.types.push((name, exports.resolve(origin)?));
+            self.types.push((name, exports.resolve(&origin)?));
             Some(())
         })
     }

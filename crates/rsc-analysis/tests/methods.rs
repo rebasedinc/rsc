@@ -472,3 +472,45 @@ fn independent(s: &[i32]) { s.get(0); }
     assert_eq!(methods.resolve(independent).unwrap().owner, Owner::Slice);
     assert_eq!(methods.replacement(independent, "first").unwrap().owner, Owner::Slice);
 }
+
+/// A grouped import can name equal leaves in different files. Losing a parent path would
+/// select the deque method for a vector, or the slice method for a deque.
+#[test]
+fn nested_collection_paths() {
+    let root = parse(
+        b"mod storage; mod facade { pub mod v1 {
+            pub(crate) use crate::storage::{left::Item as Queue, right::Item as Array};
+        }}
+        use crate::facade::v1::{Queue as Vec, Array};
+        fn read(a: &Vec<i32>, b: &Array<i32>) { a.get(0); b.get(0); }",
+        Edition::E2024,
+    );
+    let storage = parse(
+        b"pub mod left; pub mod right { pub use std::vec::Vec as Item; }",
+        Edition::E2024,
+    );
+    let left = parse(b"pub use std::collections::VecDeque as Item;", Edition::E2024);
+    let modules = [(&storage, 0), (&left, 1)].map(|(tree, parent)| Module {
+        parent,
+        declaration: 0,
+        tree,
+    });
+    let mut answers = Vec::new();
+    Analysis::linked(input(&root), &modules, |index, node, methods| {
+        for call in node.descendants().filter(|n| n.method_receiver().is_some()) {
+            let method = methods.resolve(call).unwrap();
+            let name = if method.owner == Owner::VecDeque {
+                "front"
+            } else {
+                "first"
+            };
+            assert_eq!(methods.replacement(call, name), Ok(method));
+            answers.push((index, method.owner, method.adjustments.overloaded));
+        }
+    })
+    .unwrap();
+    assert_eq!(
+        answers,
+        [(0, Owner::VecDeque, None), (0, Owner::Slice, Some(Deref::Vec))]
+    );
+}
