@@ -443,15 +443,16 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                 if !need_operand
                     && argument_name == Some(end)
                     && r.start > end
-                    && !text[..text.len() - 1].trim_ascii_end().ends_with(b",")
                     && let Some(Element::Token(Kind::Literal(_) | Kind::Ident | Kind::RawIdent, name)) =
                         children.clone().next()
-                    && name.start > r.end =>
+                    && name.start > r.end
+                    && !text[name.start - start..name.end - start].contains(&b'\n') =>
             {
                 let from = if compact.is_empty() { first? } else { copied };
                 compact.extend_from_slice(&text[from - start..end - start]);
                 compact.extend_from_slice(b" = ");
-                copied = name.start;
+                compact.extend_from_slice(&text[name.start - start..name.end - start]);
+                copied = name.end;
                 need_operand = true;
                 simple = false;
             }
@@ -735,8 +736,19 @@ impl<'s> MethodChain<'s> {
             return false;
         }
         let mut call = false;
+        let mut method = false;
         while let Some(part) = parts.next() {
             match part {
+                Element::Token(Kind::Punct(b':'), first) if !method && !call => {
+                    if !matches!(parts.next(), Some(Element::Token(Kind::Punct(b':'), second)) if first.end == second.start)
+                        || !matches!(
+                            parts.next(),
+                            Some(Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, _))
+                        )
+                    {
+                        return false;
+                    }
+                }
                 Element::Token(Kind::Punct(b'.'), _) => {
                     if !matches!(
                         parts.next(),
@@ -745,10 +757,12 @@ impl<'s> MethodChain<'s> {
                         return false;
                     }
                     call = false;
+                    method = true;
                 }
-                Element::Node(group) if !call && group.text().starts_with(b"(") && !group.text().contains(&b'\n') => {
+                Element::Node(group) if !call && group.text().starts_with(b"(") => {
                     call = true;
                 }
+                Element::Node(group) if group.text().starts_with(b"[") && !group.text().contains(&b'\n') => {}
                 Element::Token(Kind::Punct(b')'), _) => return call,
                 _ => return false,
             }
@@ -769,11 +783,17 @@ impl<'s> MethodChain<'s> {
             return None;
         }
         let start = node.range().start;
+        let body = text[1..].trim_ascii_start();
+        let first_break = body
+            .iter()
+            .position(|&b| b == b'\n')
+            .map(|n| start + text.len() - body.len() + n);
         let mut receiver = 1;
         let mut angles = 0usize;
         let mut dotted = false;
         let mut prior = None;
         let mut multiline = false;
+        let mut multiline_link = false;
         let mut predicate = None;
         for child in node.children() {
             match &child {
@@ -792,6 +812,13 @@ impl<'s> MethodChain<'s> {
                     if multiline || n.text().contains(&b'\n') {
                         return None;
                     }
+                    receiver = n.range().end - start;
+                    dotted = false;
+                }
+                // An index ends the preceding chain. The next field starts a new one.
+                Element::Node(n)
+                    if n.text().starts_with(b"[") && first_break.is_some_and(|end| n.range().end <= end) =>
+                {
                     receiver = n.range().end - start;
                     dotted = false;
                 }
@@ -821,9 +848,11 @@ impl<'s> MethodChain<'s> {
                     }
                 }
                 Element::Node(n) if n.text().contains(&b'\n') => {
-                    // Reindent only a receiver call. No line inside a token may move.
-                    if dotted
-                        || !n.text().starts_with(b"(")
+                    // A nested macro can keep its line breaks when the whole method changes indentation.
+                    if !n.text().starts_with(b"(")
+                        || dotted
+                            && (first_break.is_none_or(|end| n.range().start <= end)
+                                || !n.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'!'), _))))
                         || n.tokens().any(|(kind, r)| {
                             kind != Kind::Whitespace && text[r.start - start..r.end - start].contains(&b'\n')
                         })
@@ -831,6 +860,7 @@ impl<'s> MethodChain<'s> {
                         return None;
                     }
                     multiline = true;
+                    multiline_link |= dotted;
                 }
                 _ => {}
             }
@@ -856,7 +886,7 @@ impl<'s> MethodChain<'s> {
             if let Some(tail) = predicate.as_ref().filter(|_| parts.peek().is_none()) {
                 last =
                     link.len().checked_sub(tail.suffix)? + tail.header.len() + tail.first.len() + tail.second.len() + 3;
-            } else if link.is_empty() || link.contains(&b'\n') {
+            } else if link.is_empty() || link.contains(&b'\n') && !multiline_link {
                 return None;
             } else {
                 last = link.len();

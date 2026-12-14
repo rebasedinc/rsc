@@ -4839,6 +4839,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
     let mut keep_closure_block = None;
     let mut inserted_blocks = Stack::<(usize, InsertedBlock), 2>::new();
     let mut associated_bounds = (0, false);
+    let mut aligned_bound_end = 0;
     let mut flat_bound_end = 0;
     let mut supertraits: Option<(usize, bool)> = None;
     let mut inline_if_end = 0;
@@ -5298,7 +5299,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     } else {
                         100
                     };
-                    let split = lines.at_start() || lines.column() + width + usize::from(comma) > limit;
+                    // A split callable does not force a break inside its return type.
+                    let split = end == aligned_bound_end
+                        || part.range.start >= flat_bound_end
+                            && (lines.at_start() || lines.column() + width + usize::from(comma) > limit);
                     associated_bounds = (end, split);
                     if split && !(opaque_parameter(item, source) && options.style_edition == crate::StyleEdition::E2024)
                     {
@@ -6287,7 +6291,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             if !split {
                                 flat_bound_end = path.range().end;
                             } else if aligned_bound && path.range().end < owner.range().end {
-                                associated_bounds = (owner.range().end, true);
+                                aligned_bound_end = owner.range().end;
                             }
                             split
                         }

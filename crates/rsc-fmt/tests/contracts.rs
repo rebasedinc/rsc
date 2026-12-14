@@ -5988,6 +5988,135 @@ fn an_indivisible_condition_path_preserves_only_its_statement() {
     );
 }
 
+/// A method can move below the binding when its closure needs a block. The formatter measured only the opening parenthesis.
+#[test]
+fn a_callback_reserves_its_first_line_before_the_binding_breaks() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/binding-callback.rs"),
+        include_bytes!("fixtures/chain-width/binding-callback-default.rs"),
+    );
+}
+
+/// A receiver that already splits its argument can stay beside the binding. The formatter counted the entire argument twice.
+#[test]
+fn a_vertical_receiver_keeps_its_binding() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/vertical-binding.rs"),
+        include_bytes!("fixtures/chain-width/vertical-binding-default.rs"),
+    );
+}
+
+/// An array can share the opening line in a single argument call. The formatter moved even short bindings below the equals sign.
+#[test]
+fn an_array_reserves_only_its_opening_bracket_in_a_single_argument_call() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/array-binding.rs"),
+        include_bytes!("fixtures/chain-width/array-binding-default.rs"),
+    );
+}
+
+/// The last block needs space for its brace and the closing parenthesis. The formatter broke the list before the block.
+#[test]
+fn the_last_argument_reserves_the_block_delimiter() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/block-binding.rs"),
+        include_bytes!("fixtures/chain-width/block-binding-default.rs"),
+    );
+}
+
+/// The callback header includes the async block prefix. The formatter left its opening brace beyond the margin.
+#[test]
+fn an_async_callback_reserves_both_keywords() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/binding-async.rs"),
+        include_bytes!("fixtures/chain-width/binding-async-default.rs"),
+    );
+}
+
+/// A borrowed callback shares its first line with preceding arguments. The formatter missed the borrow and the closure parameters.
+#[test]
+fn a_borrowed_callback_counts_its_prefix_and_parameters() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/borrowed-callback.rs"),
+        include_bytes!("fixtures/chain-width/borrowed-callback-default.rs"),
+    );
+}
+
+/// A borrowed chain can split at the dot inside the argument list. The formatter split the conversion inside the method instead.
+#[test]
+fn a_borrowed_method_can_move_its_receiver() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/method-borrow.rs"),
+        include_bytes!("fixtures/chain-width/method-borrow-default.rs"),
+    );
+}
+
+/// A copied macro group has a measurable width. Rejecting its width moved only the await or the last argument.
+#[test]
+fn a_short_opaque_group_moves_with_the_enclosing_call() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/opaque-binding.rs"),
+        include_bytes!("fixtures/chain-width/opaque-binding-default.rs"),
+    );
+}
+
+/// A named argument can break around the equals sign. A trailing comma made the formatter copy the broken line.
+#[test]
+fn named_macro_arguments_keep_their_original_comma() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/macro-labels.rs"),
+        include_bytes!("fixtures/chain-width/macro-labels-default.rs"),
+    );
+}
+
+/// A path can start a method chain in a macro. The formatter rejected path separators and skipped the style decision.
+#[test]
+fn a_qualified_macro_receiver_follows_the_style_edition() {
+    check_launch_styles(
+        include_bytes!("fixtures/chain-width/macro-receiver.rs"),
+        include_bytes!("fixtures/chain-width/macro-receiver-2021.rs"),
+        include_bytes!("fixtures/chain-width/macro-receiver-2024.rs"),
+    );
+}
+
+/// An index ends the preceding chain. The formatter separated the indexed field from its receiver.
+#[test]
+fn an_index_starts_a_new_macro_receiver() {
+    check_launch_styles(
+        include_bytes!("fixtures/chain-width/macro-index.rs"),
+        include_bytes!("fixtures/chain-width/macro-index-2021.rs"),
+        include_bytes!("fixtures/chain-width/macro-index-2024.rs"),
+    );
+}
+
+/// A callback can split its bounds while its return type stays flat. The formatter applied the outer split to the inner bound.
+#[test]
+fn a_callback_and_its_return_type_measure_separate_bounds() {
+    check_launch_styles(
+        include_bytes!("fixtures/chain-width/nested-bounds.rs"),
+        include_bytes!("fixtures/chain-width/nested-bounds-2021.rs"),
+        include_bytes!("fixtures/chain-width/nested-bounds-2024.rs"),
+    );
+}
+
+/// A comment can interrupt the receiver measurement. The formatter then skipped the tuple in the next method.
+#[test]
+fn tuple_arguments_keep_their_width_after_a_chain_comment() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/comment-tuple.rs"),
+        include_bytes!("fixtures/chain-width/comment-tuple-default.rs"),
+    );
+}
+
+/// A short conditional can fit on one line. The formatter did not count its flat width when moving the enclosing function.
+#[test]
+fn a_short_conditional_argument_can_move_with_its_function() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/conditional-binding.rs"),
+        include_bytes!("fixtures/chain-width/conditional-binding-default.rs"),
+    );
+}
+
 /// A block comment stays against its parenthesis. A line comment moves both parentheses and keeps the inner block aligned.
 #[test]
 fn comments_inside_grouping_parentheses() {
