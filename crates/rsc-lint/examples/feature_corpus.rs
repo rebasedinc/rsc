@@ -5,8 +5,8 @@ use rsc_lint::{
     Level::{self, Allow, Deny, Forbid, Warn},
     Limits,
     clippy::{
-        Decision, NEGATIVE_FEATURE_NAMES as NEGATIVE, REDUNDANT_FEATURE_NAMES as REDUNDANT, RulePolicy, SourcePolicy,
-        workspace_features,
+        Decision, FeatureName, NEGATIVE_FEATURE_NAMES as NEGATIVE, REDUNDANT_FEATURE_NAMES as REDUNDANT, RulePolicy,
+        SourcePolicy, workspace_features,
     },
 };
 use rsc_syntax::{Edition, SyntaxTree, parse};
@@ -38,6 +38,48 @@ fn fields<const N: usize>(line: &str) -> Result<[&str; N], String> {
         return Err(format!("expected {N} fields in the qualification table"));
     }
     Ok(fields.map(|s| s.expect("checked field count")))
+}
+
+fn edition(text: &str) -> Result<Edition, String> {
+    match text {
+        "2015" => Ok(Edition::E2015),
+        "2018" => Ok(Edition::E2018),
+        "2021" => Ok(Edition::E2021),
+        "2024" => Ok(Edition::E2024),
+        other => Err(format!("unsupported edition {other}")),
+    }
+}
+
+fn features(text: &str) -> Result<Vec<&str>, String> {
+    let names: Vec<_> = text.split_terminator(',').collect();
+    if names.contains(&"") || text.ends_with(',') || !names.windows(2).all(|w| w[0] < w[1]) {
+        return Err("invalid or unordered feature keys".into());
+    }
+    Ok(names)
+}
+
+fn compare<'a>(
+    tag: &str,
+    names: &[&'a str],
+    negative: Level,
+    redundant: Level,
+) -> Result<Vec<FeatureName<'a>>, String> {
+    let check = |a, b| workspace_features(names.iter().copied(), a, b);
+    let grouped: Vec<_> = check(negative, redundant).collect();
+    for (rule, a, b) in [(NEGATIVE, negative, Allow), (REDUNDANT, Allow, redundant)] {
+        if !grouped.iter().copied().filter(|m| m.rule == rule).eq(check(a, b)) {
+            return Err(format!("{tag}: isolated {rule} disagrees with its group"));
+        }
+    }
+    Ok(grouped)
+}
+
+fn severity(level: Level) -> Result<&'static str, String> {
+    match level {
+        Deny | Forbid => Ok("error"),
+        Warn => Ok("warning"),
+        Allow => Err("disabled rule emitted a finding".into()),
+    }
 }
 
 // The host cannot silently assume the same inactive conditions as the projected driver input.
@@ -109,22 +151,13 @@ fn main() -> Result<(), String> {
         {
             return Err(format!("unpaired or repeated package {id}"));
         }
-        let edition = match normal[2] {
-            "2015" => Edition::E2015,
-            "2018" => Edition::E2018,
-            "2021" => Edition::E2021,
-            "2024" => Edition::E2024,
-            other => return Err(format!("package {id} has unsupported edition {other}")),
-        };
+        let edition = edition(normal[2]).map_err(|e| format!("package {id}: {e}"))?;
         let source = read(Path::new(normal[1]))?;
         bytes += source.len();
         let tree = parse(source.as_bytes(), edition);
         // The reference project contains only unconditional inner directives, with conditional selectors inactive.
         let policy = SourcePolicy::read(&tree, 4_000_000, |_| false).map_err(|e| format!("package {id}: {e:?}"))?;
-        let names: Vec<_> = normal[15].split_terminator(',').collect();
-        if names.contains(&"") || normal[15].ends_with(',') || !names.windows(2).all(|w| w[0] < w[1]) {
-            return Err(format!("invalid or unordered feature keys for package {id}"));
-        }
+        let names = features(normal[15]).map_err(|e| format!("package {id}: {e}"))?;
         keys += names.len();
         let mut complete = true;
         for case in [normal, warn] {
@@ -134,19 +167,8 @@ fn main() -> Result<(), String> {
             let (redundant, second) = resolve(4, REDUNDANT)?;
             let available = first && second;
             complete &= available;
-            let check = |a, b| workspace_features(names.iter().copied(), a, b);
-            let grouped: Vec<_> = check(negative, redundant).collect();
-            for (rule, a, b) in [(NEGATIVE, negative, Allow), (REDUNDANT, Allow, redundant)] {
-                if !grouped.iter().copied().filter(|m| m.rule == rule).eq(check(a, b)) {
-                    return Err(format!("{tag}: isolated {rule} disagrees with its group"));
-                }
-            }
-            for hit in grouped {
-                let severity = match hit.level {
-                    Deny | Forbid => "error",
-                    Warn => "warning",
-                    Allow => return Err(format!("{tag}: disabled rule emitted a finding")),
-                };
+            for hit in compare(tag, &names, negative, redundant)? {
+                let severity = severity(hit.level).map_err(|e| format!("{tag}: {e}"))?;
                 let actual = (tag, hit.rule, severity, hit.to_string());
                 let wanted = expected.next();
                 if wanted != Some((tag, hit.rule, severity, actual.3.as_str())) {
