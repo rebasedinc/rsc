@@ -1745,30 +1745,31 @@ fn tall_arguments(call: SyntaxNode<'_>) -> bool {
 }
 
 /// A function or macro call keeps its argument budget through borrows, casts, and try operators.
-pub(super) fn nested_argument(mut node: SyntaxNode<'_>) -> bool {
+pub(super) fn nested_argument(node: SyntaxNode<'_>) -> bool {
+    let value = argument_value(node);
+    match value.kind() {
+        NodeKind::Expression => value
+            .children()
+            .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::TokenTree)),
+        NodeKind::Postfix => call_open(value).is_some() && !method_call(value),
+        _ => false,
+    }
+}
+
+/// Follow the operand of each prefix, cast and try operator to the expression that controls layout.
+fn argument_value(mut node: SyntaxNode<'_>) -> SyntaxNode<'_> {
     loop {
-        let mut children = node.children();
         match node.kind() {
-            NodeKind::Expression => {
-                return children.any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::TokenTree));
-            }
             NodeKind::Prefix => {}
             NodeKind::Binary if crate::binary::operator(node) == Some(b"as") => {}
-            NodeKind::Postfix => {
-                if children.any(|c| matches!(c, Element::Token(Kind::Punct(b'('), _))) {
-                    return !method_call(node);
-                }
-                if !node.text().ends_with(b"?") {
-                    return false;
-                }
-            }
-            _ => return false,
+            NodeKind::Postfix if node.text().ends_with(b"?") => {}
+            _ => return node,
         }
         let Some(inner) = node.children().find_map(|c| match c {
             Element::Node(n) if n.kind() != NodeKind::Operator => Some(n),
             _ => None,
         }) else {
-            return false;
+            return node;
         };
         node = inner;
     }
