@@ -665,6 +665,32 @@ The [assignment test](../../crates/rsc-fmt/tests/contracts.rs) checks both langu
 The linter can report `clippy::suspicious_assignment_formatting`. The warning cannot determine which operation the author intended.
 Lint levels control diagnostics. Formatting options control layout. A caller must not infer a compound assignment from spacing.
 
+### Joining an `else if` can break a Clippy expectation
+
+This case blocks shared edits. Both the native formatter and pinned rustfmt join the two keywords in both styles.
+Clippy accepts the original file under Rust 2021 and 2024.
+
+```rust
+#![deny(unfulfilled_lint_expectations)]
+#[expect(clippy::suspicious_else_formatting, reason = "check existing layout")]
+pub fn choose(a: bool, b: bool, left: fn(), right: fn()) {
+    if a {
+        left();
+    } else
+    if b {
+        right();
+    }
+}
+```
+
+1. Run the pinned Clippy driver on the example as a library.
+2. Replace the newline and indentation between `else` and `if` with one space. Run the driver again.
+3. Restore the original example. Add `#[rustfmt::skip]` above the function. Format the file and repeat the check.
+
+Step 2 removes the finding that fulfilled the expectation. Clippy reports `unfulfilled_lint_expectations` at bytes 49 through 82.
+The skipped function retains its bytes and fulfills the expectation.
+The shared policy must account for the expectation before offering the edit. A warning alone cannot authorize it.
+
 ### Removing an empty statement can break a build
 
 The [original macro](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue_5730.rs) expands to one empty statement.
