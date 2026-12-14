@@ -5066,7 +5066,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                 || options.style_edition == crate::StyleEdition::E2024
                                     && lists.last().is_some_and(|list| list.kind.call() && !list.vertical())
                         })
-                        || lists.is_empty()
+                        || lists
+                            .last()
+                            .is_none_or(|l| matches!(l.kind, ListKind::ClosureArgument(_)))
                             && body.kind() == NodeKind::Postfix
                             && (body.range().len() > 20 || body.text().contains(&b'/'))
                             && chains::Shape::read(body).is_some_and(|s| s.wraps(0))

@@ -247,6 +247,9 @@ The formatter preserves a [typed declaration](../../crates/rsc-fmt/tests/fixture
 For a [final block](../../crates/rsc-fmt/tests/fixtures/chain-width/final-blocks-default.rs), count the earlier arguments, separators and text through the opening brace.
 The first `schedule` call uses exactly 60 columns for this part. One more column moves both arguments to separate lines.
 A [wrapped closure](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-callbacks-default.rs) can force the enclosing list to split.
+Follow each borrow, cast and try operator to the call. Stop at a sibling argument.
+A long method chain inside the callback can force a block, even when the input omits the braces.
+The enclosing list then puts each argument on its own line. A direct closure can share the line with earlier arguments.
 A comment inside its only expression keeps the braces. An empty closure can stay on one line.
 
 For a final closure, `ClosureList::first` gives the printed width through the opening brace when the block must stay.

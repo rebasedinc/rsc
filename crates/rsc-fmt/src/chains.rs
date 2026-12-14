@@ -2466,8 +2466,13 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
                 // Only a closure that keeps its braces has a fixed first line.
                 let flat = tail.and_then(flat_closure_body);
                 let fixed = tail.is_none_or(|n| {
-                    flat.or_else(|| closure_call_width(n))
-                        .is_some_and(|w| width + head + w > 60)
+                    // A nested call with one callback must also account for a long method chain in its body.
+                    let size = if width == 0 && n.kind() == NodeKind::Postfix && method_call(n) {
+                        guard_width(n)
+                    } else {
+                        flat.or_else(|| closure_call_width(n))
+                    };
+                    size.is_some_and(|w| width + head + w > 60)
                 });
                 if !fixed && let Some(w) = flat {
                     return Some(ClosureList {
@@ -2550,16 +2555,23 @@ pub(super) fn multiline_call(node: SyntaxNode<'_>) -> bool {
 pub(super) fn contains_block_closure(list: SyntaxNode<'_>, start: usize) -> bool {
     list.text()[start - list.range().start..].contains(&b'|')
         && list.children().any(|c| {
-            let Element::Node(mut call) = c else { return false };
-            if call.range().start < start || !matches!(call.kind(), NodeKind::Postfix | NodeKind::Aggregate) {
+            let Element::Node(arg) = c else { return false };
+            if arg.range().start < start {
+                return false;
+            }
+            let mut call = argument_value(arg);
+            if !matches!(call.kind(), NodeKind::Postfix | NodeKind::Aggregate) {
                 return false;
             }
             // Each wrapper contributes one argument. A sibling argument ends the descent.
-            while let Some(inner) = sole_argument(call).filter(|n| n.kind() == NodeKind::Postfix) {
+            while let Some(inner) = sole_argument(call)
+                .map(argument_value)
+                .filter(|n| n.kind() == NodeKind::Postfix)
+            {
                 call = inner;
             }
-            before_tries(call)
-                .and_then(|(inner, _)| closure_arguments(inner, call_open(inner)?))
+            call_open(call)
+                .and_then(|open| closure_arguments(call, open))
                 .is_some_and(|args| args.first.is_some())
         })
 }

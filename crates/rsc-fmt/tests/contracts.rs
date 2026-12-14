@@ -4960,6 +4960,90 @@ fn final_block_reserves_the_opening_brace() {
     check_default_styles!("chain-width/final-blocks");
 }
 
+/// A borrowed call with a multiline callback needs its own argument line. A direct closure can share the line.
+#[test]
+fn operators_keep_the_callback_inside_its_call() {
+    let source = b"fn show() {
+f.field(key,&make(|x|{use_it(x);done()}));
+f.field(key,wrap(&make(|x|{use_it(x);done()})));
+f.field(key,make(|x|{use_it(x);done()}) as Callback);
+f.field(key,&make(|x|read(x)));
+f.field(key,&|x|{use_it(x);done()});
+}";
+    let expected = b"fn show() {
+    f.field(
+        key,
+        &make(|x| {
+            use_it(x);
+            done()
+        }),
+    );
+    f.field(
+        key,
+        wrap(&make(|x| {
+            use_it(x);
+            done()
+        })),
+    );
+    f.field(
+        key,
+        make(|x| {
+            use_it(x);
+            done()
+        }) as Callback,
+    );
+    f.field(key, &make(|x| read(x)));
+    f.field(key, &|x| {
+        use_it(x);
+        done()
+    });
+}
+";
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
+    }
+}
+
+/// A long chain splits a callback and its outer list. Applying its full width to a binding also moved the assignment.
+#[test]
+fn nested_callback_chains_use_the_outer_argument_limit() {
+    let expected = b"fn show() {
+    f.field(
+        key,
+        &make(|x| {
+            x.begin()
+                .apply(some_very_long_value.that_makes_the_call_wrap())
+                .end()
+        }),
+    );
+    let repo = cx.update(|cx| {
+        project
+            .read(cx)
+            .repositories(cx)
+            .values()
+            .next()
+            .unwrap()
+            .clone()
+    });
+}
+";
+    for source in [
+        "x.begin().apply(some_very_long_value.that_makes_the_call_wrap()).end()",
+        "{x.begin().apply(some_very_long_value.that_makes_the_call_wrap()).end()}",
+    ] {
+        let input = format!(
+            "fn show() {{ f.field(key,&make(|x|{source})); let repo = cx.update(|cx| {{ project.read(cx).repositories(cx).values().next().unwrap().clone() }}); }}"
+        );
+        for edition in EDITIONS {
+            for style in STYLES {
+                check(input.as_bytes(), expected, edition, style);
+            }
+        }
+    }
+}
+
 /// A wrapped callback can force a vertical list. Looking only at the first wrapper also lost a comment's enclosing braces.
 #[test]
 fn wrapped_callbacks_preserve_commented_blocks() {
