@@ -185,9 +185,13 @@ fn macro_closure_keeps_the_gap_after_a_dereference() {
     }
 }
 
-/// Forwarding the input to stringify exposes a missing gap after a star or on either side of a path separator.
+/// Forwarding a macro argument to `stringify!` exposes gaps after a borrow or a dereference and around path separators.
 #[test]
 fn macro_arguments_keep_spaces_that_change_strings() {
+    check_launch_pairs(
+        b"fn f(){events!(Level::TRACE, result = core::debug(& value), \"return\");}",
+        b"fn f() {\n    events!(Level::TRACE, result = core::debug(& value), \"return\");\n}\n",
+    );
     for style in STYLES {
         check(
             b"fn f(){read!( ( * x ) . name, T  ::  VALUE, U::OTHER );}",
@@ -6114,6 +6118,186 @@ fn a_short_conditional_argument_can_move_with_its_function() {
     check_launch_pairs(
         include_bytes!("fixtures/chain-width/conditional-binding.rs"),
         include_bytes!("fixtures/chain-width/conditional-binding-default.rs"),
+    );
+}
+
+/// Only the last method can share a line with a multiline argument. The formatter ignored the earlier macro when its width was unknown.
+#[test]
+fn a_multiline_macro_prevents_an_inline_intermediate_method() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/intermediate-macro.rs"),
+        include_bytes!("fixtures/chain-width/intermediate-macro-default.rs"),
+    );
+}
+
+/// A callback can keep a short chain on one line. The formatter broke the final method inside the callback.
+#[test]
+fn a_flat_callback_chain_can_move_with_its_receiver() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/callback-chain.rs"),
+        include_bytes!("fixtures/chain-width/callback-chain-default.rs"),
+    );
+}
+
+/// A flat tuple fits beside the callback parameters. The formatter left the receiver on the wrapper line and split the callback.
+#[test]
+fn a_tuple_callback_can_move_below_a_wrapper() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/callback-tuple.rs"),
+        include_bytes!("fixtures/chain-width/callback-tuple-default.rs"),
+    );
+}
+
+/// A multiline argument must fit its first row within 60 columns. The formatter ignored the block after the listener call.
+#[test]
+fn a_method_counts_the_opening_brace_of_a_nested_block() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/wrapper-block.rs"),
+        include_bytes!("fixtures/chain-width/wrapper-block-default.rs"),
+    );
+}
+
+/// A record can extend the first row of a method call. The formatter let that row exceed the wrapper limit.
+#[test]
+fn a_short_wrapper_checks_the_first_row_of_a_record() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/wrapper-record.rs"),
+        include_bytes!("fixtures/chain-width/wrapper-record-default.rs"),
+    );
+}
+
+/// A long predicate requires a closure block. The formatter skipped the enclosing list limit for a short caller.
+#[test]
+fn a_predicate_callback_reserves_its_opening_brace() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/wrapper-predicate.rs"),
+        include_bytes!("fixtures/chain-width/wrapper-predicate-default.rs"),
+    );
+}
+
+/// A callback can keep its braces on a separate method line. The formatter split both arguments at the original column.
+#[test]
+fn a_method_can_keep_the_callback_block_below_the_caller() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/method-callback-list.rs"),
+        include_bytes!("fixtures/chain-width/method-callback-list-default.rs"),
+    );
+}
+
+/// The last method can move its argument to a separate line. The formatter split every preceding method on the receiver.
+#[test]
+fn a_nested_method_can_move_below_the_last_opening() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/method-opening.rs"),
+        include_bytes!("fixtures/chain-width/method-opening-default.rs"),
+    );
+}
+
+/// A record inside a method needs room for the inner method name. The formatter split the outer chain first.
+#[test]
+fn a_nested_record_can_force_a_break_after_the_method_name() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/method-record.rs"),
+        include_bytes!("fixtures/chain-width/method-record-default.rs"),
+    );
+}
+
+/// An empty loop can stay inside a short async block. The formatter expanded the block even when the loop fit.
+#[test]
+fn an_empty_loop_can_share_an_async_block_line() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/empty-loop.rs"),
+        include_bytes!("fixtures/chain-width/empty-loop-default.rs"),
+    );
+}
+
+/// A typed callback keeps its braces on a short line. The formatter counted only the opening parenthesis.
+#[test]
+fn a_typed_callback_counts_its_return_type_and_body() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/result-callback.rs"),
+        include_bytes!("fixtures/chain-width/result-callback-default.rs"),
+    );
+}
+
+/// The chain limit includes both keywords and the opening brace. The formatter omitted the async block from that calculation.
+#[test]
+fn a_chain_counts_the_async_callback_header() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/chain-async.rs"),
+        include_bytes!("fixtures/chain-width/chain-async-default.rs"),
+    );
+}
+
+/// A method can share the first row of a conditional argument. The formatter ignored the condition when checking the chain width.
+#[test]
+fn the_first_row_of_a_condition_belongs_to_the_method() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/control-opening.rs"),
+        include_bytes!("fixtures/chain-width/control-opening-default.rs"),
+    );
+}
+
+/// A cast must fit after the last method at the original expression width. The formatter used the full page width.
+#[test]
+fn a_cast_uses_the_starting_column_of_a_split_chain() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/cast-after-chain.rs"),
+        include_bytes!("fixtures/chain-width/cast-after-chain-default.rs"),
+    );
+}
+
+/// The prefix uses one column on the receiver line. The formatter lost the cast boundary after the final method.
+#[test]
+fn a_cast_budget_starts_before_a_dereference() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/cast-after-prefix.rs"),
+        include_bytes!("fixtures/chain-width/cast-after-prefix-default.rs"),
+    );
+}
+
+/// A method can move its trailing callback to a new line. The formatter split the preceding chain instead.
+#[test]
+fn a_multiline_call_inside_a_callback_can_split_the_argument_list() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/callback-argument.rs"),
+        include_bytes!("fixtures/chain-width/callback-argument-default.rs"),
+    );
+}
+
+/// The argument can stay under the method when only the method name exceeds the margin. The formatter always moved the receiver.
+#[test]
+fn the_last_inner_method_must_fit_its_continuation() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/nested-continuation.rs"),
+        include_bytes!("fixtures/chain-width/nested-continuation-default.rs"),
+    );
+}
+
+/// The receiver of a nested method can use several argument lines. The formatter split the outer chain before checking the receiver.
+#[test]
+fn a_multiline_function_can_start_a_nested_receiver() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/receiver-list.rs"),
+        include_bytes!("fixtures/chain-width/receiver-list-default.rs"),
+    );
+}
+
+/// An inline block uses space inside its call. The formatter omitted the call from the chain width.
+#[test]
+fn a_flat_call_in_a_callback_includes_its_block_argument() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/callback-block.rs"),
+        include_bytes!("fixtures/chain-width/callback-block-default.rs"),
+    );
+}
+
+/// A method with a long callback body can retain its opening brace. The formatter ignored the callback header inside a wrapper.
+#[test]
+fn a_wrapper_measures_a_closure_after_nested_method_names() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/wrapper-closure.rs"),
+        include_bytes!("fixtures/chain-width/wrapper-closure-default.rs"),
     );
 }
 

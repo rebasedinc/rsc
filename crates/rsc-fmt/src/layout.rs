@@ -4447,6 +4447,10 @@ impl ListStart {
             }
             self.argument_width = u8::try_from(prefix_room.unwrap_or(room).min(60)).expect("default call width");
         }
+        if chains::wide_argument_head(call, room, indent, *combine_chain) {
+            self.vertical = true;
+            return;
+        }
         if !*combine_chain || short_statement {
             self.vertical = chains::move_argument(call, room, indent, prefix_room, lines.column() + 1, short_statement);
             self.omit_comma = self.vertical && short_statement;
@@ -4455,6 +4459,8 @@ impl ListStart {
 }
 
 struct BrokenChain {
+    column: usize,
+    split_last: bool,
     span: Range<usize>,
     first_dot: usize,
     indent: ChainIndent,
@@ -4833,6 +4839,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
     let mut type_break = None;
     let mut last_binary_break = 0;
     let mut last_line_break = 0;
+    let mut cast_column = 0;
     let mut guard_end = None;
     let mut commented_arm: Option<SyntaxNode<'_>> = None;
     let mut closure_headers = Stack::<(usize, usize), 2>::new();
@@ -5223,7 +5230,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     chain.split_at(column, indent, reserve)
                         || chain.move_conditional(column + reserve, indent + reserve, options.style_edition)
                 });
-            if split_links || assignment || chain.follow_receiver {
+            let split_last = !split_links && !assignment && chain.split_last_list(column + reserve, indent + reserve);
+            if split_links || assignment || chain.follow_receiver || split_last {
                 let indent = if !split_links {
                     ChainIndent::Inline
                 } else if lines.at_start()
@@ -5239,6 +5247,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     ChainIndent::Pending
                 };
                 chains.push(BrokenChain {
+                    column: lines.column().saturating_sub(usize::from(
+                        previous.as_ref().is_some_and(|p| matches!(p.role, Role::Prefix)),
+                    )),
+                    split_last,
                     root_line: chain.block_root().then_some(lines.start),
                     span: chain.span,
                     first_dot: chain.first_dot,
@@ -5951,7 +5963,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             && !matches!(inserted_blocks.last(), Some((end, InsertedBlock::Closure)) if *end == span.end),
                     )
                 };
-                let available = 100usize.saturating_sub(lines.bytes.len() - lines.start + reserve);
+                // A cast after a split chain budgets the entire last row against the original expression width.
+                let offset = if part.text == b"as" {
+                    let start = core::mem::take(&mut cast_column);
+                    if span.start < last_line_break { start } else { 0 }
+                } else {
+                    0
+                };
+                let available = 100usize.saturating_sub(lines.bytes.len() - lines.start + reserve + offset);
                 // A short prefix can keep the next operand. A final word still needs its full line budget.
                 let past_indent = lines.column() > (lines.depth + 1) * 4;
                 if active
@@ -6187,6 +6206,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         &source[..limit],
                         arm_end.is_some(),
                     );
+                    // The chain used only the last opening parenthesis when it measured this line.
+                    if chains.last().is_some_and(|c| c.split_last && c.span == call.range()) {
+                        start.vertical = true;
+                        start.split_closure = false;
+                    }
                     // The final method first tries to extend the receiver's closing row.
                     // If the method itself cannot fit there, it gets a full continuation line.
                     if !start.vertical
@@ -7331,6 +7355,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             lines.bytes.spaces(column);
         }
         while let Some(chain) = chains.pop_if(|c| next.as_ref().is_none_or(|n| n.range.start >= c.span.end)) {
+            if next.as_ref().is_some_and(|part| part.text == b"as") {
+                cast_column = chain.column;
+            }
             let extra = usize::from(chain.indent == ChainIndent::Continuation) + usize::from(chain.assignment);
             lines.depth = lines.depth.checked_sub(extra).ok_or_else(|| part.range.clone())?;
         }
