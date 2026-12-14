@@ -1952,6 +1952,106 @@ fn a_signature_without_a_valid_break_keeps_the_statement() {
     );
 }
 
+/// A record pattern aligns under the first closure parameter.
+/// The formatter kept the pipe beside the call and aligned fields with the call body.
+#[test]
+fn record_patterns_align_after_the_opening_pipe() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/record-parameters.rs"),
+        include_bytes!("fixtures/chain-width/record-parameters-default.rs"),
+    );
+}
+
+/// A short conditional uses its full width until it needs a block.
+/// The formatter ignored the branch or counted the block on the first line of the chain.
+#[test]
+fn conditional_arguments_fit_the_last_method() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/conditional-width.rs"),
+        include_bytes!("fixtures/chain-width/conditional-width-default.rs"),
+    );
+}
+
+/// A method can stay beside its receiver when its binary argument still needs another line.
+/// The formatter split the chain even when moving the method saved no lines.
+#[test]
+fn binary_arguments_allow_the_method_to_share_the_receiver_line() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/binary-methods.rs"),
+        include_bytes!("fixtures/chain-width/binary-methods-default.rs"),
+    );
+}
+
+/// A constructor can start beside the method and split its arguments below it.
+/// The formatter moved the method before checking the opening line of the constructor.
+#[test]
+fn nested_constructors_use_their_opening_line() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/nested-constructors.rs"),
+        include_bytes!("fixtures/chain-width/nested-constructors-default.rs"),
+    );
+}
+
+/// A receiver that already splits its argument can start beside the binding.
+/// The formatter moved the receiver even when its arguments still needed separate lines.
+#[test]
+fn vertical_receivers_can_start_beside_the_binding() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/vertical-receivers.rs"),
+        include_bytes!("fixtures/chain-width/vertical-receivers-default.rs"),
+    );
+}
+
+/// A method on a vertical array starts below its closing bracket.
+/// The formatter split the outer chain and kept the bracket beside the method name.
+#[test]
+fn an_array_iterator_breaks_inside_the_argument() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/iterator-arrays.rs"),
+        include_bytes!("fixtures/chain-width/iterator-arrays-default.rs"),
+    );
+}
+
+/// An assigned chain can move below the binding with its last opening parenthesis.
+/// The formatter split each method when the callback list needed separate lines.
+#[test]
+fn assigned_chains_measure_the_opening_of_a_vertical_list() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/assigned-vertical.rs"),
+        include_bytes!("fixtures/chain-width/assigned-vertical-default.rs"),
+    );
+}
+
+/// Outer calls reserve room for their arguments, closing punctuation and try operators.
+/// A nested call consumed the last columns before the outer list could split.
+#[test]
+fn an_outer_list_breaks_before_its_nested_arguments() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/outer-arguments.rs"),
+        include_bytes!("fixtures/chain-width/outer-arguments-default.rs"),
+    );
+}
+
+/// A nested method can force the outer argument below its opening parenthesis.
+/// The formatter ignored the width of a single method on a call receiver.
+#[test]
+fn a_nested_method_reserves_room_for_its_receiver() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/child-chains.rs"),
+        include_bytes!("fixtures/chain-width/child-chains-default.rs"),
+    );
+}
+
+/// An array of callbacks keeps its breaks when the formatter adds closure braces.
+/// The formatter missed callbacks inside constructors and moved the array on the second pass.
+#[test]
+fn arrays_of_callbacks_keep_their_enclosing_list_breaks() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/callback-arrays.rs"),
+        include_bytes!("fixtures/chain-width/callback-arrays-default.rs"),
+    );
+}
+
 fn check_launch_styles(source: &[u8], older: &[u8], newer: &[u8]) {
     for edition in EDITIONS {
         check(source, older, edition, StyleEdition::E2021);

@@ -1890,6 +1890,18 @@ fn parameters(node: SyntaxNode<'_>) -> ListKind {
     }
 }
 
+/// A record pattern that spans lines forces a separate closure argument and parameter list.
+fn split_record_parameter(closure: SyntaxNode<'_>) -> bool {
+    closure.children().any(|child| {
+        let Element::Node(param) = child else { return false };
+        param.kind() == NodeKind::Parameter
+            && param.children().any(|part| {
+                matches!(part, Element::Node(pattern) if pattern.kind() == NodeKind::Pattern
+                    && multiline_record_pattern(pattern))
+            })
+    })
+}
+
 /// A split return arrow aligns one column after the closure modifiers at block indentation.
 fn closure_offset(node: SyntaxNode<'_>) -> usize {
     let start = node.range().start;
@@ -3710,6 +3722,7 @@ fn packed_literals(array: SyntaxNode<'_>) -> bool {
 #[derive(Clone, Copy)]
 enum CallFit {
     Default,
+    Arguments(u8),
     ClosureList(u8),
     ClosureCall(chains::ClosureCall),
     Conditional(chains::ConditionalClosure),
@@ -3964,8 +3977,15 @@ fn list_open<'s>(
     };
     // Check long, simple calls before writing the first argument. Short lists can defer to the closing delimiter.
     let list_bytes = node.range().end - start;
+    let measure_list = arguments > 1
+        && !short_elements
+        && nested_list
+        && list_bytes > 20
+        && closure_list.as_ref().is_none_or(|list| list.first.is_none());
+    let nested_width = measure_list.then(|| chains::arguments_width(node, start)).flatten();
     // Only the first row of a multiline argument can share the opening delimiter.
     let vertical = line_comment
+        || kind.call() && closure.is_some_and(split_record_parameter)
         || literal_row.is_some_and(|width| {
             width > 60 || arguments > 1 || !(short_callee || matches!(kind, ListKind::Array { .. }))
         })
@@ -3988,9 +4008,8 @@ fn list_open<'s>(
             && (nested_call
                 || if nested_list {
                     chains::contains_block_closure(node, start)
-                        || list_bytes > 20
-                            && closure_list.as_ref().is_none_or(|list| list.first.is_none())
-                            && (chains::wide_arguments(node, start) || chains::long_argument_list(node))
+                        || measure_list
+                            && (nested_width.is_some_and(|width| width > 60) || chains::long_argument_list(node))
                 } else {
                     kind.call() && list_bytes > 60 && chains::long_argument_list(node)
                 });
@@ -4017,6 +4036,11 @@ fn list_open<'s>(
             && let Some(block) = last.and_then(|arg| chains::BlockArgument::read(node, start, arg, arguments == 1))
         {
             fit = CallFit::Block(block);
+        } else if !vertical
+            && closure.is_none()
+            && let Some(width) = nested_width
+        {
+            fit = CallFit::Arguments(chains::line_width(width));
         }
         Role::CallOpen(kind, vertical, node, fit)
     } else {
@@ -4060,6 +4084,13 @@ impl ListStart {
                 0
             }
         };
+        // Split the outer list before an inner call can consume the last columns of the line.
+        // A method can still need more room for its try operators.
+        if let CallFit::Arguments(width) = fit
+            && !lists.last().is_some_and(|parent| parent.inline_arguments(lines))
+        {
+            self.vertical |= lines.column() + 2 + reserve(&source[end..]) + usize::from(width) > 100;
+        }
         if let CallFit::Block(block) = fit
             && !source[end..].trim_ascii_start().starts_with(b".")
         {
@@ -4440,6 +4471,7 @@ enum ListLayout {
     },
     Vertical {
         parent_depth: usize,
+        pattern_column: Option<usize>,
         comment_column: Option<usize>,
         element_column: usize,
         alignment: usize,
@@ -4544,12 +4576,19 @@ impl List {
         let record = matches!(self.kind, ListKind::Record | ListKind::Variant);
         let (start, first_dot) = match self.layout {
             ListLayout::Horizontal { start, first_dot } => (start, first_dot),
-            ListLayout::Vertical { parent_depth, .. } => {
+            ListLayout::Vertical {
+                parent_depth,
+                pattern_column,
+                ..
+            } => {
                 if !lines.at_start() && self.trailing_comma() {
                     lines.write(b",");
                 }
                 lines.line();
                 lines.depth -= 1;
+                if let Some(column) = pattern_column {
+                    lines.bytes.spaces(column);
+                }
                 lines.write(&[self.kind.closer()]);
                 lines.depth = parent_depth;
                 return;
@@ -5263,10 +5302,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         .last()
                         .is_some_and(|l| l.split_closure && matches!(l.kind, ListKind::Arguments { .. }))
                         || lists.last().is_none_or(List::vertical)
-                            && lines.column()
-                                + usize::from(flat)
-                                + result.map_or(5, |w| 8 + usize::from(w) + usize::from(!lists.is_empty()))
-                                > 100)
+                            && (split_record_parameter(node)
+                                || lines.column()
+                                    + usize::from(flat)
+                                    + result.map_or(5, |w| 8 + usize::from(w) + usize::from(!lists.is_empty()))
+                                    > 100))
                 {
                     closure_headers.push((node.range().start, lines.column()));
                 }
@@ -6288,8 +6328,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             }
                             _ => {}
                         }
+                        // A record in a closure parameter aligns with the first column after the pipe.
+                        let pattern_column = if kind == ListKind::Record {
+                            closure_headers.last().map(|&(_, column)| column)
+                        } else {
+                            None
+                        };
                         ListLayout::Vertical {
                             parent_depth,
+                            pattern_column,
                             comment_column: None,
                             element_column: (lines.depth + 1) * 4,
                             alignment: 0,
@@ -7185,6 +7232,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     _ => write_part(&mut lines, &part, previous.as_ref(), next.as_ref(), &bodies, source)?,
                 }
             }
+        }
+        if lines.at_start()
+            && let Some(List {
+                layout:
+                    ListLayout::Vertical {
+                        pattern_column: Some(column),
+                        ..
+                    },
+                ..
+            }) = lists.last()
+            && !next.as_ref().is_some_and(|p| matches!(p.role, Role::RecordClose))
+        {
+            lines.bytes.spaces(column + 4);
         }
         if matches!(part.role, Role::Attribute { .. })
             && lines.at_start()

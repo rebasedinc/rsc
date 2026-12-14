@@ -300,6 +300,27 @@ impl LastMethod {
         tries: usize,
     ) -> Option<Self> {
         let header = || flat_width(node, dot, open, Some(dot));
+        if let Some(width) = chain_width
+            && let Some(arg) = argument.filter(|arg| arg.text().contains(&b'{'))
+            && let Some(branch) = if arg.kind() == NodeKind::Postfix {
+                sole_argument(arg)
+            } else {
+                Some(arg)
+            }
+            && is_if(branch)
+            && crate::layout::short_if_width(branch).is_some()
+        {
+            // Beyond the margin a short conditional expands to five lines. Keep its opening brace with the method.
+            let (head, _) = flat_width(node, dot, branch.range().start, Some(dot))?;
+            let brace = control_header_width(branch)?;
+            return Some(Self {
+                width: 0,
+                through_open: line_width(head + brace),
+                macro_width: 0,
+                tall_width: line_width(width + tries),
+                inner_width,
+            });
+        }
         let braced = chain_width.is_some_and(|w| w > 60)
             && method.text().contains(&b'{')
             && method
@@ -320,6 +341,7 @@ impl LastMethod {
                     .is_some()
                 || argument.is_none_or(|arg| {
                     matches!(arg.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix)
+                        || arg.kind() == NodeKind::Binary && !short_callee(method)
                         || range_argument(arg)
                         || arg.kind() == NodeKind::Aggregate
                             && arg.text().ends_with(b"}")
@@ -328,7 +350,7 @@ impl LastMethod {
         {
             let (through_open, before_method) = header()?;
             let argument_width = width.checked_sub(through_open + 1 + tries)?;
-            // A single literal, path or method can use the full line. Nested functions share the list width.
+            // A short method can keep the start of a binary expression on its own line.
             if through_open + tries > 60
                 || !braced
                     && argument_width > 60
@@ -654,8 +676,9 @@ impl<'s> Shape<'s> {
         } else if links > 1
             && let Some(array) = argument.map(chain_operand).filter(|n| multiline_array(*n))
         {
-            // Only the opening bracket of a vertical array shares the last method's line.
-            flat_width(node, dot, array.range().start + 1, last_dot)
+            // An array can share its opening bracket. A method on that array needs a separate argument line.
+            let bracket = usize::from(array.kind() == NodeKind::Aggregate);
+            flat_width(node, dot, array.range().start + bracket, last_dot)
         } else if links == 1
             && let Some(arg) = argument
             && let Some(block) = single_block
@@ -784,8 +807,16 @@ impl<'s> Shape<'s> {
             .map(chain_operand)
             .filter(|arg| arg.kind() == NodeKind::Postfix)
             .and_then(|arg| Self::measure(arg, false))
-            .filter(|s| s.links > 1)
-            .map_or((false, 0), |s| (s.wraps(0), line_width(s.width)));
+            .map_or((false, 0), |s| {
+                if s.links > 1 {
+                    (s.wraps(0), line_width(s.width))
+                } else if s.receiver_call() {
+                    // The outer call can share a line only if the nested method stays with its receiver.
+                    (s.receiver_wraps(), line_width(s.assignment_width.unwrap_or(s.width)))
+                } else {
+                    (false, 0)
+                }
+            });
         let mut closure = None;
         if measured.is_some()
             && links > 1
@@ -856,6 +887,9 @@ impl<'s> Shape<'s> {
                 width += tries;
                 Some(header)
             }
+        } else if links > 1 && vertical_call {
+            // A vertical list leaves the chain through its opening parenthesis on the assignment line.
+            (width + tries <= 60).then_some(width + tries)
         } else if let Some(arg) = argument.filter(|&a| is_closure(a))
             && let Some(head) =
                 closure_head(arg).filter(|h| h.block || matches!(flat_closure, Some(ClosureWidth::Record { .. })))
@@ -943,7 +977,8 @@ impl<'s> Shape<'s> {
 
     /// A short outer call can share the first line of a receiver that breaks inside its own arguments.
     pub(super) fn receiver_wraps(&self) -> bool {
-        self.receiver > 60 && (multiline_call(self.root) || crate::layout::block_argument(self.root))
+        multiline_array(self.root)
+            || self.receiver > 60 && (multiline_call(self.root) || crate::layout::block_argument(self.root))
     }
 
     /// A method on a multiline literal starts below its first row.
@@ -1182,6 +1217,14 @@ impl<'s> Shape<'s> {
             return false;
         };
         let argument = sole_argument(method);
+        // A nested function with three separate arguments already occupies at least five lines.
+        if let Some(arg) = argument
+            && let Some(open) = function_open(arg)
+            && tall_arguments(arg)
+            && flat_width(call, open, open, None).is_some_and(|(width, _)| column + width + suffix <= 100)
+        {
+            return false;
+        }
         if let Some(arg) = argument
             && let Some((width, _)) = block_call_width(method, arg, tries)
         {
@@ -1281,7 +1324,14 @@ impl<'s> Shape<'s> {
         // A call reserves the statement suffix in both positions. If its arguments still wrap,
         // move it only when the opening parenthesis cannot stay beside the binding.
         let move_receiver = if self.root.kind() == NodeKind::Postfix && self.root.text().ends_with(b")") {
-            overflows(self.receiver + suffix) && flat_call(self.root)
+            overflows(self.receiver + suffix)
+                && flat_call(self.root)
+                && !sole_argument(self.root).is_some_and(|arg| {
+                    // A receiver that already splits its argument cannot move as a single line.
+                    nested_argument(arg) && operand_width(arg).is_some_and(|w| w > 60)
+                        || crate::layout::record_open(arg).is_some()
+                        || multiline_array(chain_operand(arg))
+                })
                 || overflows(self.receiver)
                     && call_open(self.root)
                         .and_then(|open| flat_width(self.root, open, open, None))
@@ -2489,6 +2539,15 @@ fn aggregate_fits(mut value: SyntaxNode<'_>, mut indent: usize, comma_overflow: 
 
 /// A single array can enclose another array. The first list with several elements sets the break.
 fn multiline_array(mut node: SyntaxNode<'_>) -> bool {
+    if !node.text().starts_with(b"[") {
+        return false;
+    }
+    while node.kind() == NodeKind::Postfix {
+        let Some(Element::Node(receiver)) = node.children().next() else {
+            return false;
+        };
+        node = receiver;
+    }
     while node.kind() == NodeKind::Aggregate && node.text().starts_with(b"[") {
         let mut first = None;
         for child in node.children() {
@@ -2534,7 +2593,12 @@ pub(super) fn multiline_tuple(mut node: SyntaxNode<'_>) -> bool {
     if entries < 2 || node.text().len() < 20 {
         return false;
     }
-    if contains_block_closure(node, node.range().start) {
+    if contains_block_closure(node, node.range().start)
+        || node.text().contains(&b'{')
+            && node
+                .children()
+                .any(|c| matches!(c, Element::Node(n) if crate::layout::record_open(n).is_some()))
+    {
         return true;
     }
     if let Some(width) = guard_width(node) {
@@ -2856,7 +2920,7 @@ pub(super) fn multiline_call(node: SyntaxNode<'_>) -> bool {
     }
     arguments > 1
         && start.is_some_and(|at| {
-            wide_arguments(node, at)
+            arguments_width(node, at).is_some_and(|width| width > 60)
                 || node.children().any(|c| {
                     matches!(c, Element::Node(arg) if arg.range().start >= at
                 && (multiline_tuple(arg) || crate::layout::block_argument(arg)))
@@ -2876,6 +2940,19 @@ pub(super) fn contains_block_closure(list: SyntaxNode<'_>, start: usize) -> bool
             if !matches!(call.kind(), NodeKind::Postfix | NodeKind::Aggregate) {
                 return false;
             }
+            // A long callback can acquire braces on the first pass. Measure its array without optional braces.
+            let array = list.text().starts_with(b"[") || call.text().starts_with(b"[");
+            if call.descendants().any(|n| {
+                is_closure(n)
+                    && (array && guard_width(n).is_some_and(|width| width > 60)
+                        || closure_tail(n).is_some_and(|body| {
+                            body.kind() == NodeKind::Block
+                                && body.text()[1..].trim_ascii_start() != b"}"
+                                && block_tail(body).is_none()
+                        }))
+            }) {
+                return true;
+            }
             // Each wrapper contributes one argument. A sibling argument ends the descent.
             while let Some(inner) = sole_argument(call)
                 .map(argument_value)
@@ -2889,8 +2966,8 @@ pub(super) fn contains_block_closure(list: SyntaxNode<'_>, start: usize) -> bool
         })
 }
 
-pub(super) fn wide_arguments(node: SyntaxNode<'_>, start: usize) -> bool {
-    flat_width(node, start, node.range().end, None).is_some_and(|(width, prefix)| width.saturating_sub(prefix + 1) > 60)
+pub(super) fn arguments_width(node: SyntaxNode<'_>, start: usize) -> Option<usize> {
+    flat_width(node, start, node.range().end, None).map(|(width, prefix)| width.saturating_sub(prefix + 1))
 }
 
 /// Simple arguments alone can require a vertical call even when another argument contains a block.
@@ -3129,6 +3206,13 @@ fn flat_method_argument(arg: SyntaxNode<'_>) -> bool {
 
 /// The opening brace ends the first line of a control-flow argument.
 pub(super) fn control_argument_width(value: SyntaxNode<'_>) -> Option<usize> {
+    if is_if(value) && crate::layout::short_if_width(value).is_some() {
+        return None;
+    }
+    control_header_width(value)
+}
+
+fn control_header_width(value: SyntaxNode<'_>) -> Option<usize> {
     if value.kind() != NodeKind::Expression {
         return None;
     }
@@ -3137,8 +3221,7 @@ pub(super) fn control_argument_width(value: SyntaxNode<'_>) -> Option<usize> {
         return None;
     };
     match &value.text()[..keyword.len()] {
-        b"if" if crate::layout::short_if_width(value).is_none() => {}
-        b"match" | b"while" | b"for" => {}
+        b"if" | b"match" | b"while" | b"for" => {}
         _ => return None,
     }
     let brace = children.find_map(|child| match child {
@@ -4473,19 +4556,19 @@ fn measure_flat(
             continue;
         }
         let columns = token_width(text)?;
-        if text == b"if"
-            && (last_dot.is_some_and(|dot| range.start < dot) || closure && (closed_pipe || closure_blocks != 0))
-        {
+        if text == b"if" && (last_dot.is_some() || comma || closure && (closed_pipe || closure_blocks != 0)) {
             let branch = token_owner(node, range.start);
             if !is_if(branch) {
                 return None;
             }
+            let final_argument = last_dot.is_some_and(|dot| range.start > dot);
             let Some(tail) = crate::layout::short_if_width(branch) else {
-                // A multiline condition before a dot splits the chain. Inside a closure it has no flat width.
+                // A multiline branch before a dot splits the chain. A final list can still break at its opening.
                 return last_dot.filter(|&dot| range.start < dot).map(|_| (101, prefix));
             };
             // A call can move the entire argument list. Only a tuple includes the preceding comma here.
-            if comma && token_owner(node, range.start - previous.len()).kind() != NodeKind::Aggregate {
+            if comma && !final_argument && token_owner(node, range.start - previous.len()).kind() != NodeKind::Aggregate
+            {
                 return None;
             }
             width += usize::from(tail) + 2 * usize::from(comma);
