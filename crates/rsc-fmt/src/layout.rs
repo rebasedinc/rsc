@@ -1269,6 +1269,12 @@ impl<'s> Parts<'s> {
                         _ if frame.body == Body::CommentedVisibility && range.end == frame.node.range().end => {
                             Role::VisibilityEnd
                         }
+                        Kind::Punct(b':') if frame.body == Body::Record && parent == NodeKind::Pattern => frame
+                            .following_node(&mut self.next_child)
+                            .filter(|n| {
+                                n.kind() == NodeKind::Pattern && (n.text().contains(&b'|') || n.text().contains(&b'{'))
+                            })
+                            .map_or(Role::Punct(b':'), Role::RecordValue),
                         Kind::Punct(b':') if frame.body == Body::Record && parent == NodeKind::Aggregate => frame
                             .following_node(&mut self.next_child)
                             .filter(|n| matches!(n.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix))
@@ -3326,6 +3332,42 @@ pub(super) fn multiline_record_pattern(pattern: SyntaxNode<'_>) -> bool {
             .any(|(k, r)| k == Kind::Punct(b'{') && fields_overflow(pattern, r.end, false))
 }
 
+// A field pattern includes the indentation of each field and the closing brace.
+// A newline replaces a space. The final field takes a comma unless it is the rest pattern.
+fn record_pattern_width(pattern: SyntaxNode<'_>, indent: usize) -> usize {
+    let width = usize::from(type_width::flat(pattern, pattern.range().start).unwrap_or(101));
+    let mut fields = 0;
+    let mut previous = None;
+    let mut rest = false;
+    let mut nested = 0;
+    for (kind, range) in pattern.tokens().filter(|(k, _)| *k != Kind::Whitespace) {
+        match kind {
+            Kind::Punct(b'{') if fields == 0 => {
+                if !fields_overflow(pattern, range.end, false) {
+                    return width;
+                }
+                // Short fields and the rest pattern can share one row.
+                if !wide_fields(pattern, range.end) {
+                    return width + indent * 2 + 4;
+                }
+                fields = 1;
+            }
+            _ if fields == 0 => continue,
+            Kind::Punct(b'{' | b'(' | b'[') => nested += 1,
+            Kind::Punct(b'}') if nested == 0 => {
+                fields -= usize::from(previous == Some(Kind::Punct(b',')));
+                return width + fields * (indent + 4) + indent + usize::from(!rest);
+            }
+            Kind::Punct(b'}' | b')' | b']') => nested -= 1,
+            Kind::Punct(b',') if nested == 0 => fields += 1,
+            Kind::Punct(b'.') if nested == 0 && previous == Some(Kind::Punct(b'.')) => rest = true,
+            _ => {}
+        }
+        previous = Some(kind);
+    }
+    width
+}
+
 fn fields_overflow(node: SyntaxNode<'_>, start: usize, pack_rest: bool) -> bool {
     let mut minimum = 0;
     let mut nested = 0;
@@ -3655,8 +3697,9 @@ fn list_open<'s>(
                 wide_record = chains::record_start(value).is_some_and(|head| head > 60);
             }
             short_elements = short_elements && chains::short_argument(value);
-            if chains::is_closure(value) {
-                closure = Some(value);
+            let callback = chains::chain_operand(value);
+            if chains::is_closure(callback) {
+                closure = Some(callback);
             }
             if arguments == 1 && kind.call() {
                 field = value.kind() == NodeKind::Postfix
@@ -3992,6 +4035,13 @@ impl ListStart {
             split_method,
         } = &mut self.kind
         else {
+            if matches!(fit, CallFit::ClosureList(width) if width > 60)
+                && chains::split_borrowed_parameters(call, lines.column() + 1) == Some(true)
+            {
+                self.vertical = false;
+                self.split_closure = true;
+                return;
+            }
             if !self.vertical
                 && let CallFit::ClosureList(width) = fit
             {
@@ -4408,6 +4458,12 @@ impl List {
             });
         let suffix = match self.kind {
             ListKind::Record if following.starts_with(b"=>") => 5,
+            ListKind::Record
+                if let Some(ListKind::Types(group)) = parent.map(|list| list.kind)
+                    && let Some(suffix) = group.arm_suffix =>
+            {
+                usize::from(suffix) + 1
+            }
             ListKind::Record
                 if parent.is_some_and(|outer| matches!(outer.kind, ListKind::SingleArgument { .. }))
                     && !parents
@@ -4953,8 +5009,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             }
             let callback = chain.closure_call().is_some();
             let reserve =
-                if column == 0 && (callback || chain.argument_method().is_some() || chain.packed.is_some()) {
-                    if chain.packed.is_some() || lists.last().is_some_and(|list| {
+                if column == 0
+                    && (callback || chain.argument_method().is_some() || chain.packed.is_some() || chain.method_body())
+                {
+                    if chain.packed.is_some() || chain.method_body() || lists.last().is_some_and(|list| {
                         // A short wrapper permits a method break. A packed argument needs the opposite layout.
                         matches!(list.kind, ListKind::SingleArgument { combine_chain, .. } if combine_chain == callback)
                     }) {
@@ -5087,9 +5145,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 }
                 lines.write(b"|");
                 if !next.as_ref().is_some_and(|p| p.text == b"|")
-                    && lists.last().is_none_or(List::vertical)
                     && let ListKind::Parameters { flat, result, .. } = parameters(node)
-                    && lines.column() + usize::from(flat) + result.map_or(4, |w| 8 + usize::from(w)) > 100
+                    && (lists
+                        .last()
+                        .is_some_and(|l| l.split_closure && matches!(l.kind, ListKind::Arguments { .. }))
+                        || lists.last().is_none_or(List::vertical)
+                            && lines.column()
+                                + usize::from(flat)
+                                + result.map_or(4, |w| 8 + usize::from(w))
+                                + usize::from(lists.last().is_some_and(List::vertical))
+                                > 100)
                 {
                     closure_headers.push((node.range().start, lines.column()));
                 }
@@ -5185,6 +5250,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                             if h.call || list.vertical() && chains::method_call(body))
                                         .then(|| chains::operand_width(body))?
                                     })
+                                    .or_else(|| {
+                                        matches!(list.kind, ListKind::ClosureArgument(_))
+                                            .then(|| chains::method_tail_width(body))?
+                                    })
                                     .is_some_and(|width| {
                                         let end = closing_punctuation(suffix, true, lists.iter().rev()).0;
                                         width + usize::from(end) > inline_room(&lines, &lists, end)
@@ -5223,6 +5292,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     lines.line();
                     lines.depth += 1;
                     inserted_blocks.push((body.range().end, InsertedBlock::Closure));
+                }
+            }
+            Role::RecordValue(value) if value.kind() == NodeKind::Pattern => {
+                lines.write(b":");
+                if lines.column() + 1 + record_pattern_width(value, lines.depth * 4) > 100 {
+                    lines.line();
+                    lines.depth += 1;
+                    continuations.push((value.range(), false));
+                } else {
+                    lines.space();
                 }
             }
             Role::RecordValue(value) => {
@@ -5856,7 +5935,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     kind,
                     split_closure: false,
                     vertical,
-                    argument_width: 60,
+                    argument_width: if options.style_edition == crate::StyleEdition::E2021
+                        && matches!(kind, ListKind::Array { .. })
+                        && parts.stack.last().is_some_and(|f| f.node.kind() == NodeKind::Pattern)
+                    {
+                        100
+                    } else {
+                        60
+                    },
                     omit_comma: matches!(kind, ListKind::Parameters { variadic: true, .. }),
                 };
                 if let Role::CallOpen(_, _, call, fit) = part.role {
@@ -6018,9 +6104,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                         .is_none_or(|prefix| column + usize::from(prefix) + 1 > limit)
                                         && column + usize::from(g.width) + 1 > limit
                                         // A tuple pattern must fit all its elements, even inside a closure argument.
-                                        && (g.tuple_arm || !lists.last().is_some_and(|list| {
-                                            !list.vertical() && !matches!(list.kind, ListKind::Types(_))
-                                        })))
+                                        && !lists.last().is_some_and(|list| {
+                                            matches!(list.layout, ListLayout::Horizontal { start, .. }
+                                                if !matches!(list.kind, ListKind::Types(_))
+                                                && (!g.tuple_pattern || g.arm_suffix.is_none() && start >= lines.start))
+                                        }))
                         }
                         _ => false,
                     };

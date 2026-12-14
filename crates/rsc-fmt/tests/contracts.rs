@@ -1893,6 +1893,67 @@ fn check_launch_pairs(source: &[u8], expected: &[u8]) {
     formatter_check::input(source);
 }
 
+/// A vertical callback list contributes its opening parenthesis to the outer chain.
+/// Measuring the full list split the receiver. A long method body could also make the formatter decline the file.
+#[test]
+fn callback_arguments_fit_their_enclosing_calls() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/callback-width.rs"),
+        include_bytes!("fixtures/chain-width/callback-width-default.rs"),
+    );
+}
+
+/// Optional braces must leave the chain break unchanged.
+/// Adding braces on the first pass moved the receiver or the last method on the second pass.
+#[test]
+fn closure_blocks_keep_the_same_chain_break_on_both_passes() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/callback-blocks.rs"),
+        include_bytes!("fixtures/chain-width/callback-blocks-default.rs"),
+    );
+}
+
+/// A borrowed closure can align its parameters under the first one.
+/// The formatter moved every argument or omitted the comma from the available width.
+#[test]
+fn closure_parameters_fit_the_argument_line() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/callback-parameters.rs"),
+        include_bytes!("fixtures/chain-width/callback-parameters-default.rs"),
+    );
+}
+
+/// A nested record can break inside the constructor. The old layout broke before the record.
+/// An enclosing call also hid the width of a tuple binding in its callback.
+#[test]
+fn binding_patterns_use_their_own_line_and_inner_breaks() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/binding-patterns.rs"),
+        include_bytes!("fixtures/chain-width/binding-patterns-default.rs"),
+    );
+}
+
+/// Style 2021 lets a slice pattern use the full line. The formatter applied the array limit in both styles.
+#[test]
+fn slice_pattern_width_depends_on_the_style() {
+    let source = include_bytes!("fixtures/chain-width/slice-pattern.rs");
+    for edition in EDITIONS {
+        check(
+            source,
+            include_bytes!("fixtures/chain-width/slice-pattern-2021.rs"),
+            edition,
+            StyleEdition::E2021,
+        );
+        check(
+            source,
+            include_bytes!("fixtures/chain-width/slice-pattern-2024.rs"),
+            edition,
+            StyleEdition::E2024,
+        );
+    }
+    formatter_check::input(source);
+}
+
 /// A binding inside a callback has its own column. The outer list hid the width of the binding.
 /// The final closure also needs room for its opening brace, closing punctuation and try operators.
 #[test]

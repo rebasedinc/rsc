@@ -154,7 +154,7 @@ pub(super) struct Group {
     pub(super) width: u8,
     pub(super) inner_prefix: Option<u8>,
     pub(super) arm_suffix: Option<u8>,
-    pub(super) tuple_arm: bool,
+    pub(super) tuple_pattern: bool,
     pub(super) singleton: bool,
     pub(super) multiline: bool,
     pub(super) trailing_comma: bool,
@@ -188,7 +188,7 @@ impl Group {
         Self {
             close,
             arm_suffix: None,
-            tuple_arm: false,
+            tuple_pattern: false,
             width,
             multiline: last.is_some()
                 && (close == b')' && node.kind() == NodeKind::Type && width > 62
@@ -221,7 +221,21 @@ impl Group {
                     if count == 0 {
                         inner_prefix = if n.text().starts_with(b"(") {
                             Some(3)
-                        } else if arm && named && n.text().ends_with(b")") && !n.text().contains(&b'|') {
+                        } else if named && n.text().ends_with(b"}") && !n.text().contains(&b'|') {
+                            // A record pattern can move its fields below the constructor.
+                            n.children().find_map(|c| match c {
+                                Element::Token(Kind::Punct(b'{'), r) => {
+                                    flat_until(n, n.range().start, r.start).map(|prefix| prefix.saturating_add(4))
+                                }
+                                _ => None,
+                            })
+                        } else if named
+                            && n.text().ends_with(b")")
+                            && !n.text().contains(&b'|')
+                            && (arm
+                                || n.text().contains(&b'{')
+                                || n.children().any(|c| matches!(c, Element::Token(Kind::Punct(b','), _))))
+                        {
                             // Count the outer parentheses and the opening one of the nested pattern.
                             n.children().find_map(|c| match c {
                                 Element::Token(Kind::Punct(b'('), r) => {
@@ -244,7 +258,7 @@ impl Group {
             close: b')',
             width: width.unwrap_or(0).saturating_add(u8::from(singleton)),
             arm_suffix: arm.then_some(4),
-            tuple_arm: arm && !named && count > 1,
+            tuple_pattern: !named && count > 1,
             multiline: count > 1 && multiline,
             inner_prefix: match count {
                 1 if !named && !comma => Some(1),
@@ -284,7 +298,7 @@ impl Group {
         Self {
             close: b')',
             arm_suffix: None,
-            tuple_arm: false,
+            tuple_pattern: false,
             width,
             inner_prefix: None,
             singleton: false,

@@ -82,6 +82,11 @@ An empty trait implementation can place a single `where` predicate on its header
 A const parameter includes its default expression when the formatter measures the list. [Const defaults](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-4816/lib.rs)
 
 Boolean expressions and let chains can break at their operators. A long assignment value can move to the next line. [Binding examples](../../crates/rsc-fmt/tests/fixtures/value-layout)
+A callback can split its parameters after the first one. The formatter includes the borrow and closing punctuation in the available width.
+[Callback arguments](../../crates/rsc-fmt/tests/fixtures/chain-width/callback-width-default.rs) · [Parameter alignment](../../crates/rsc-fmt/tests/fixtures/chain-width/callback-parameters-default.rs)
+A constructor can keep a record pattern on its first line and put the fields below it. [Nested patterns](../../crates/rsc-fmt/tests/fixtures/chain-width/binding-patterns-default.rs)
+Slice patterns use the line width in [style 2021](../../crates/rsc-fmt/tests/fixtures/chain-width/slice-pattern-2021.rs).
+They use the array width in [style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/slice-pattern-2024.rs).
 A tuple pattern with several elements splits when one element contains a multiline record.
 A tuple pattern and its initializer use separate line widths. A multiline pattern puts its `else` on a new line. [Assignment and call examples](../../crates/rsc-fmt/tests/fixtures/assignment-calls)
 A long `if` or `match` header can move below a binding. The formatter also checks whether the body needs another line. [Binding examples](../../crates/rsc-fmt/tests/fixtures/control-layout/binding-default.rs)

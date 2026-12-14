@@ -83,7 +83,7 @@ impl ClosureCall {
         } else {
             body
         };
-        if tail.kind() != NodeKind::Path && !inline_call_body(tail) {
+        if tail.kind() != NodeKind::Path && !inline_call_body(tail) && method_tail_width(tail).is_none() {
             return None;
         }
         let (full, prefix) = measure_flat(node, body.range().start, node.range().end, None, true)?;
@@ -566,6 +566,22 @@ impl<'s> Shape<'s> {
         let closure_list = call
             .filter(|(method, _)| argument.is_none() && method.text().contains(&b'|'))
             .and_then(|(method, open)| closure_arguments(method, open));
+        // A vertical callback list shares only its opening parenthesis with the enclosing chain.
+        let nested_open = argument
+            .filter(|arg| links > 1 && arg.kind() == NodeKind::Postfix && arg.text().contains(&b'|'))
+            .and_then(|arg| {
+                let open = call_open(arg)?;
+                let list = closure_arguments(arg, open)?;
+                if list.required > 60 {
+                    return Some(open);
+                }
+                // The outer call can also move a nested method intact to the next line.
+                let first = list
+                    .first
+                    .filter(|_| list.call_tail && method_call(arg) && sole_argument(arg).is_none())?;
+                let prefix = flat_width(arg, arg.range().start, open, None)?.0;
+                (prefix + usize::from(first) > 60).then_some(arg.range().start)
+            });
         let vertical_call = closure_list
             .as_ref()
             .is_some_and(|args| args.required > 60 || args.first.is_some())
@@ -581,6 +597,7 @@ impl<'s> Shape<'s> {
                         })
             })
             .map_or(span.end, |(_, open)| open);
+        let end = nested_open.map_or(end, |open| open.min(end));
         let end = generic_break.map_or(end, |open| open.min(end));
         let closure_body = argument
             .filter(|&arg| (links == 1 || end == span.end) && is_closure(arg))
@@ -592,7 +609,22 @@ impl<'s> Shape<'s> {
             } else {
                 body
             };
-            predicate_width(tail).or_else(|| flat_closure_body(tail))
+            predicate_width(tail)
+                .or_else(|| flat_closure_body(tail))
+                .or_else(|| method_tail_width(tail))
+                .or_else(|| {
+                    if tail.kind() != NodeKind::Postfix || !inline_call_body(tail) {
+                        return None;
+                    }
+                    // A call within the chain limit still needs the full width when the caller adds a comma.
+                    let size = operand_width(tail)?;
+                    // A nested call can move its own arguments below the closure header.
+                    if size > 60 && sole_argument(tail).is_some_and(|arg| arg.kind() == NodeKind::Postfix) {
+                        return None;
+                    }
+                    let (prefix, _) = flat_width(node, dot, body.range().start, last_dot)?;
+                    (prefix + size + 1 > 60).then_some(size)
+                })
         });
         let conditional = closure_body.filter(|&body| is_if(body)).and_then(|body| {
             let tail = crate::layout::short_if_width(body)?;
@@ -840,10 +872,7 @@ impl<'s> Shape<'s> {
         } else if links == 1
             && closure_body.is_none()
             && argument.is_some_and(|arg| {
-                is_closure(arg)
-                    || matches!(arg.kind(), NodeKind::Literal | NodeKind::Path)
-                        && !multiline_tuple(root)
-                        && !multiline_call(root)
+                is_closure(arg) || flat_method_argument(arg) && !multiline_tuple(root) && !multiline_call(root)
             })
         {
             // Rustfmt reserves each try when it fits the receiver and again when it fits the method.
@@ -948,6 +977,10 @@ impl<'s> Shape<'s> {
                 }
                 Some(ClosureWidth::Call(_)) | None => false,
             }
+    }
+
+    pub(super) fn method_body(&self) -> bool {
+        matches!(self.flat_closure, Some(ClosureWidth::Method { .. }))
     }
 
     pub(super) fn closure_call(&self) -> Option<ClosureCall> {
@@ -1697,7 +1730,9 @@ pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
     // A macro with braces keeps the surrounding closure block.
     let block = body.kind() == NodeKind::Block
         && body.range().len() > 2
-        && tail.is_none_or(|expr| crate::macro_args::call_group(expr).is_some_and(|g| g.text().starts_with(b"{")));
+        && tail.is_none_or(|expr| {
+            multiline_tuple(expr) || crate::macro_args::call_group(expr).is_some_and(|g| g.text().starts_with(b"{"))
+        });
     Some(ClosureHead {
         width: line_width(width),
         reserve: line_width(closure_reserve(value)),
@@ -2516,6 +2551,20 @@ fn inline_call_body(tail: SyntaxNode<'_>) -> bool {
         }
 }
 
+/// A closure can move a simple method body below its parameters before the method breaks its own list.
+pub(super) fn method_tail_width(body: SyntaxNode<'_>) -> Option<usize> {
+    if body.kind() != NodeKind::Postfix || !method_call(body) || sole_argument(body).is_none() {
+        return None;
+    }
+    let Element::Node(callee) = body.children().next()? else {
+        return None;
+    };
+    if !matches!(callee.children().next(), Some(Element::Node(receiver)) if receiver.kind() == NodeKind::Path) {
+        return None;
+    }
+    operand_width(body)
+}
+
 /// The final argument uses the same width before and after the formatter adds closure braces.
 fn closure_call_width(body: SyntaxNode<'_>) -> Option<usize> {
     match body.kind() {
@@ -2576,6 +2625,42 @@ fn closure_prefix_width(arg: SyntaxNode<'_>, block: SyntaxNode<'_>) -> Option<(u
     }
 }
 
+fn closure_borrow_width(argument: SyntaxNode<'_>, closure: SyntaxNode<'_>) -> Option<usize> {
+    let end = closure.range().start;
+    let prefix = &argument.text()[..end - argument.range().start];
+    Some(flat_width(argument, end, end, None)?.0 + usize::from(prefix.trim_ascii_end().ends_with(b"mut")))
+}
+
+/// A borrowed callback can split its parameters and keep the preceding arguments on the first line.
+pub(super) fn split_borrowed_parameters(call: SyntaxNode<'_>, column: usize) -> Option<bool> {
+    let argument = call
+        .children()
+        .filter_map(|c| match c {
+            Element::Node(arg) => Some(arg),
+            _ => None,
+        })
+        .last()?;
+    let closure = chain_operand(argument);
+    if !argument.text().starts_with(b"&") || !is_closure(closure) {
+        return None;
+    }
+    let open = call_open(call)?;
+    // The flat measurement defers the comma and space until the next token.
+    let (prefix, callee) = flat_width(call, open, argument.range().start, None)?;
+    let before = prefix.checked_sub(callee)? + b", ".len();
+    let align = before + closure_borrow_width(argument, closure)? + 1;
+    let mut params = closure.children().filter_map(|child| match child {
+        Element::Node(n) if n.kind() == NodeKind::Parameter => Some(n),
+        _ => None,
+    });
+    let first = crate::type_width::field(params.next()?)?;
+    let mut rest = 0;
+    for parameter in params {
+        rest = rest.max(usize::from(crate::type_width::field(parameter)?) + 1);
+    }
+    Some(rest != 0 && align + usize::from(first) < 60 && column + align + rest + before <= 60)
+}
+
 /// Measure the arguments through the opening brace of a final closure.
 pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<ClosureList> {
     let mut width = 0;
@@ -2588,7 +2673,14 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
         })
         .peekable();
     while let Some(arg) = args.next() {
-        let closure = is_closure(arg);
+        let inner = chain_operand(arg);
+        let closure = is_closure(inner);
+        let arg = if closure && inner.range() != arg.range() {
+            width += closure_borrow_width(arg, inner)?;
+            inner
+        } else {
+            arg
+        };
         // Only one final closure can extend the line. Measure earlier closures in full.
         let extend = closure && !previous_closure && args.peek().is_none();
         previous_closure |= closure;
@@ -3071,6 +3163,9 @@ pub(super) fn move_argument(
     }
     if !matches!(arg.kind(), NodeKind::Binary | NodeKind::Postfix) {
         return false;
+    }
+    if !short && arg.kind() == NodeKind::Binary && crate::binary::operator(arg) == Some(b"as") {
+        return Shape::read(argument_value(arg)).is_some_and(|shape| shape.wraps(0));
     }
     if !short
         && arg.kind() == NodeKind::Binary
