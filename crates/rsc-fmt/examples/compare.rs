@@ -9,6 +9,8 @@ mod macro_tokens;
 mod comparison;
 #[path = "../tests/support/pinned.rs"]
 mod pinned;
+#[path = "compare/review.rs"]
+mod review;
 #[path = "compare/snapshot.rs"]
 mod snapshot;
 
@@ -55,11 +57,21 @@ fn run() -> Result<()> {
         [flag, destination] if flag == "--capture" => {
             return snapshot::capture(Path::new(manifest), Path::new(destination));
         }
+        [flag, channel, destination] if flag == "--review" => {
+            return review::capture(
+                Path::new(manifest),
+                channel.to_str().ok_or("invalid channel")?,
+                Path::new(destination),
+            );
+        }
+        [flag, candidate] if flag == "--against" => {
+            return review::changes(Path::new(manifest), Path::new(candidate), &mut std::io::stdout().lock());
+        }
         [] => {}
-        _ => return Err("expected --capture DIRECTORY or --replay".into()),
+        _ => return Err("expected --capture DIRECTORY, --replay, --review CHANNEL DIRECTORY or --against FILE".into()),
     }
     let rows = snapshot::manifest(Path::new(manifest))?;
-    let inputs = projects(&rows)?;
+    let inputs = projects(&rows, false)?;
     with_workspace(|work| {
         fs::write(work.join("rustfmt.toml"), [])?;
         compare(&mut Run::Live(work), &inputs)
@@ -72,15 +84,27 @@ struct Project<'a> {
     year: &'a str,
     edition: Edition,
     path: &'a Path,
+    style: Option<&'a str>,
 }
 
-fn projects(rows: &str) -> Result<Vec<Project<'_>>> {
+fn projects(rows: &str, fixtures: bool) -> Result<Vec<Project<'_>>> {
     let mut inputs = Vec::new();
     for (i, line) in rows.lines().enumerate() {
         if i >= 32_768 {
             return Err("the project manifest exceeds 32768 rows".into());
         }
-        let (year, path) = line.split_once('\t').ok_or("expected an edition, tab, and path")?;
+        let (year, rest) = line.split_once('\t').ok_or("expected an edition, tab, and path")?;
+        let (style, path) = if fixtures {
+            let mut fields = rest.split('\t');
+            match (fields.next(), fields.next(), fields.next(), fields.next()) {
+                (Some(style @ ("2021" | "2024")), Some(input), Some(target), None) if !target.is_empty() => {
+                    (Some(style), input)
+                }
+                _ => return Err(format!("invalid fixture on line {}", i + 1).into()),
+            }
+        } else {
+            (None, rest)
+        };
         if path.is_empty() || path.contains(['\t', '\r', '\0']) {
             return Err(format!("invalid project path on line {}", i + 1).into());
         }
@@ -90,12 +114,13 @@ fn projects(rows: &str) -> Result<Vec<Project<'_>>> {
             year,
             edition,
             path: Path::new(path),
+            style,
         });
     }
     if inputs.is_empty() {
         return Err("the formatting manifest is empty".into());
     }
-    inputs.sort_by_key(|p| p.year);
+    inputs.sort_by_key(|p| (p.year, p.style));
     Ok(inputs)
 }
 
@@ -122,20 +147,25 @@ struct Reference<'a> {
 fn references(
     run: &mut Run<'_>,
     inputs: &[Project<'_>],
+    channel: Option<&str>,
     mut visit: impl FnMut(&mut Run<'_>, Reference<'_>, &SyntaxTree<'_>) -> Result<()>,
 ) -> Result<()> {
     let limit = Instant::now();
-    for language in inputs.chunk_by(|a, b| a.year == b.year) {
+    for language in inputs.chunk_by(|a, b| a.year == b.year && a.style == b.style) {
         let Project { year, edition, .. } = language[0];
         for batch in language.chunks(32) {
             let mut names = Vec::new();
             let mut sources = Vec::new();
             for project in batch {
                 names.push(run.directory().join(format!("case{}.rs", names.len())));
-                sources.push(run.file(project, "source", project.path)?);
+                let fixture = project.style.map(|_| Path::new(pinned::ROOT).join(project.path));
+                sources.push(run.file(project, "source", fixture.as_deref().unwrap_or(project.path))?);
             }
             let trees: Vec<_> = sources.iter().map(|s| parse(s, edition)).collect();
             for (style, style_edition) in [("2021", StyleEdition::E2021), ("2024", StyleEdition::E2024)] {
+                if language[0].style.is_some_and(|only| only != style) {
+                    continue;
+                }
                 if limit.elapsed() > Duration::from_secs(570) {
                     return Err("the corpus comparison exceeded 570 seconds".into());
                 }
@@ -143,7 +173,7 @@ fn references(
                     for (name, source) in names.iter().zip(&sources) {
                         fs::write(name, source)?;
                     }
-                    reference(work, year, style, &names)?;
+                    reference(work, channel, year, style, &names)?;
                 }
                 let first = batch
                     .iter()
@@ -151,7 +181,7 @@ fn references(
                     .map(|(project, name)| run.file(project, &format!("{style}-first"), name))
                     .collect::<Result<Vec<_>>>()?;
                 if let Some(work) = run.work() {
-                    reference(work, year, style, &names)?;
+                    reference(work, channel, year, style, &names)?;
                 }
                 for ((((name, tree), project), once), source) in
                     names.iter().zip(&trees).zip(batch).zip(&first).zip(&sources)
@@ -179,7 +209,7 @@ fn references(
 
 fn compare(run: &mut Run<'_>, inputs: &[Project<'_>]) -> Result<Counts> {
     let mut counts = Counts::default();
-    references(run, inputs, |run, case, tree| {
+    references(run, inputs, None, |run, case, tree| {
         let Reference {
             project,
             style,
@@ -195,7 +225,7 @@ fn compare(run: &mut Run<'_>, inputs: &[Project<'_>]) -> Result<Counts> {
             once
         } else if project.approved(style, source, once, twice) {
             if let Some(work) = run.work() {
-                reference(work, year, style, &[name])?;
+                reference(work, None, year, style, &[name])?;
             }
             if run.file(project, &format!("{style}-third"), name)? != twice {
                 return Err("the approved layout changed on its third reference pass".into());
@@ -300,8 +330,14 @@ fn known_decoder_change(source: &[u8], first: &[u8], second: &[u8]) -> bool {
         && snapshot::digest(second) == "e488cc7ceb644b3907f5828ab43e81a73c3dd5ddf85e9ed03cc0cd8f934cd159"
 }
 
-fn reference(work: &Path, year: &str, style: &str, names: &[impl AsRef<std::ffi::OsStr>]) -> Result<()> {
-    let mut command = Command::new("rustfmt");
+fn reference(
+    work: &Path,
+    channel: Option<&str>,
+    year: &str,
+    style: &str,
+    names: &[impl AsRef<std::ffi::OsStr>],
+) -> Result<()> {
+    let mut command = snapshot::tool("rustfmt", channel);
     command
         .current_dir(work)
         .args([

@@ -358,6 +358,45 @@ A failed reference command or an incomplete write stops capture. A new run requi
 Each input file, reference file and manifest can contain up to 8 MiB. A manifest can contain up to 32,768 rows.
 The checksum list has a 32 MiB limit. Capture and replay use the same 570-second comparison budget.
 
+### Compare two installed rustfmt versions
+
+Use `--review` to save the behavior of an installed toolchain. Only the owner can change the workspace pin.
+Use `--capture` and `--replay` for native qualification with the pin.
+
+1. Choose two installed channels. Keep the last complete review and its revision.
+2. Capture the same inputs in two new directories. This example keeps each pinned case in its specified style.
+
+```sh
+run="$HOME/.local/state/subrosa/qualification/review-$(git rev-parse --short HEAD)"
+suite=crates/rsc-fmt/tests/fixtures/rustfmt/cases.tsv
+old="$run/previous"
+new="$run/candidate"
+mkdir "$run" &&
+    git rev-parse HEAD > "$run/revision.txt" &&
+    cargo xtask compare-fmt --manifest "$suite" --review nightly-2026-11-25 "$old" &&
+    cargo xtask compare-fmt --manifest "$suite" --review nightly-2026-12-05 "$new"
+```
+
+Each review saves the host, tool identities and printed defaults for all four language and style pairs across 2021 and 2024.
+The two formatting passes use an empty configuration and `skip_children=true`.
+For [project files](#capture-and-replay-project-files), supply a two-column manifest. Each source then gets both styles.
+
+3. Compare the saved files offline. For projects, use `projects.tsv` in both paths.
+
+```sh
+CARGO_NET_OFFLINE=true cargo xtask compare-fmt --manifest "$old/cases.tsv" --against "$new/cases.tsv"
+```
+
+The command verifies both checksum lists before it reports changes. It needs neither original project paths nor the two rustfmt installations.
+It pairs repeated paths in manifest order within each language and style.
+It reports a rename only when one unmatched source on each side has the same digest and editions.
+The report includes changes to identities, printed defaults, cases, sources and each pass.
+
+4. Use the printed `diff` commands with `old` and `new` from step 2. Review each change before updating expectations.
+5. If a capture or comparison fails, keep the last complete review. Retry the failed capture in a new directory.
+
+A successful comparison can contain differences. It does not establish grammar coverage, accepted option values, interactions or diagnostics.
+
 ### Offline Subrosa checks
 
 Subrosa v0.1.0 can run the formatter contracts in this Cargo checkout. Use the installed workspace toolchain for an offline run.

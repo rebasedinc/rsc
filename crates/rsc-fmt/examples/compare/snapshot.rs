@@ -12,8 +12,8 @@ use std::{
 
 const TOOLCHAIN: &[u8] = include_bytes!("../../../../rust-toolchain.toml");
 
-const PROJECTS: &str = "projects.tsv";
-const SUMS: &str = "SHA256SUMS";
+pub(super) const PROJECTS: &str = "projects.tsv";
+pub(super) const SUMS: &str = "SHA256SUMS";
 
 pub(super) fn manifest(path: &Path) -> Result<String> {
     Ok(String::from_utf8(read_limited(path, 8192)?)?)
@@ -26,6 +26,20 @@ pub(super) fn digest(bytes: &[u8]) -> String {
         write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
     }
     hex
+}
+
+pub(super) struct Header {
+    pub selection: String,
+    pub tools: [(&'static str, String); 3],
+}
+
+pub(super) fn revision(info: &str) -> Result<(&str, &str)> {
+    let field = |prefix| info.lines().find_map(|line| line.strip_prefix(prefix));
+    let host = field("host: ").filter(|s| !s.is_empty()).ok_or("missing tool host")?;
+    let hash = field("commit-hash: ")
+        .filter(|v| v.len() == 40 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("invalid tool revision")?;
+    Ok((host, hash))
 }
 
 /// Use the manifest row for storage. Original paths serve only as labels during replay.
@@ -74,24 +88,29 @@ impl Run<'_> {
     }
 
     fn compare_projects(&mut self, root: &Path, rows: &str) -> Result<Counts> {
-        self.header(root, rows)?;
-        let counts = compare(self, &projects(rows)?)?;
+        self.header(root, PROJECTS, rows)?;
+        let counts = compare(self, &projects(rows, false)?)?;
         self.finish(root)?;
         Ok(counts)
     }
 
-    pub(super) fn header(&mut self, root: &Path, rows: &str) -> Result<()> {
-        self.checksum(PROJECTS, rows.as_bytes())?;
-        for name in [
-            "rust-toolchain.toml",
-            "rustfmt.toml",
-            "rustc.txt",
-            "cargo.txt",
-            "rustfmt.txt",
-        ] {
-            self.checksum(name, &read(&root.join(name))?)?;
-        }
-        Ok(())
+    pub(super) fn header(&mut self, root: &Path, name: &str, rows: &str) -> Result<Header> {
+        self.checksum(name, rows.as_bytes())?;
+        let mut file = |name: &str| -> Result<String> {
+            let bytes = read(&root.join(name))?;
+            self.checksum(name, &bytes)?;
+            Ok(String::from_utf8(bytes)?)
+        };
+        let selection = file("rust-toolchain.toml")?;
+        identical("rustfmt.toml", file("rustfmt.toml")?.as_bytes(), b"")?;
+        Ok(Header {
+            selection,
+            tools: [
+                ("rustc", file("rustc.txt")?),
+                ("cargo", file("cargo.txt")?),
+                ("rustfmt", file("rustfmt.txt")?),
+            ],
+        })
     }
 
     pub(super) fn finish(&mut self, root: &Path) -> Result<()> {
@@ -140,10 +159,8 @@ impl Run<'_> {
 pub(super) fn capture(path: &Path, destination: &Path) -> Result<()> {
     let rows = manifest(path)?;
     if rows.lines().next().is_some_and(|line| line.split('\t').count() == 2) {
-        let counts = capture_into(destination, |work| {
-            let file = destination.join(PROJECTS);
-            fs::File::create_new(&file)?.write_all(rows.as_bytes())?;
-            identical(PROJECTS, manifest(&file)?.as_bytes(), rows.as_bytes())?;
+        let counts = capture_into(destination, None, |work| {
+            save_manifest(destination, PROJECTS, &rows)?;
             Run::Capture {
                 work,
                 root: destination,
@@ -155,27 +172,55 @@ pub(super) fn capture(path: &Path, destination: &Path) -> Result<()> {
         return counts.report();
     }
     let mut suite = Suite::load(path)?;
-    capture_into(destination, |work| {
+    capture_into(destination, None, |work| {
         verify_reference(work, &mut suite)?;
         suite.save(destination)?;
         replay(&destination.join("cases.tsv"))
     })
 }
 
-pub(super) fn capture_into<T>(destination: &Path, save: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+pub(super) fn save_manifest(root: &Path, name: &str, rows: &str) -> Result<()> {
+    let file = root.join(name);
+    fs::File::create_new(&file)?.write_all(rows.as_bytes())?;
+    identical(name, manifest(&file)?.as_bytes(), rows.as_bytes())?;
+    Ok(())
+}
+
+/// Run only an installed toolchain. Keep the selected workspace channel for qualification.
+pub(super) fn tool(name: &str, channel: Option<&str>) -> Command {
+    if let Some(channel) = channel {
+        let mut cmd = Command::new("rustup");
+        cmd.env("RUSTUP_AUTO_INSTALL", "0").args(["run", channel, name]);
+        cmd
+    } else {
+        Command::new(name)
+    }
+}
+
+pub(super) fn capture_into<T>(
+    destination: &Path,
+    channel: Option<&str>,
+    save: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
     fs::create_dir(destination).map_err(|e| format!("cannot create {}: {e}", destination.display()))?;
     let result = with_workspace(|work| {
         fs::write(work.join("rustfmt.toml"), [])?;
-        fs::write(destination.join("rust-toolchain.toml"), TOOLCHAIN)?;
+        let selection = channel.map(|c| format!("[toolchain]\nchannel = \"{c}\"\n"));
+        fs::write(
+            destination.join("rust-toolchain.toml"),
+            selection.as_deref().map_or(TOOLCHAIN, str::as_bytes),
+        )?;
         fs::write(destination.join("rustfmt.toml"), [])?;
-        for (tool, flag) in [("rustc", "-Vv"), ("cargo", "-Vv"), ("rustfmt", "--version")] {
-            let output = fs::File::create(destination.join(format!("{tool}.txt")))?;
-            let status = run_tool(Command::new(tool).arg(flag).stdout(output))?;
+        for (name, flag) in [("rustc", "-Vv"), ("cargo", "-Vv"), ("rustfmt", "--version")] {
+            let output = fs::File::create(destination.join(format!("{name}.txt")))?;
+            let status = run_tool(tool(name, channel).arg(flag).stdout(output))?;
             if !status.success() {
-                return Err(format!("{tool} {flag} failed ({status})").into());
+                return Err(format!("{name} {flag} failed ({status})").into());
             }
         }
-        identity(destination)?;
+        if channel.is_none() {
+            identity(destination)?;
+        }
         save(work)
     });
     if result.is_err() {
@@ -192,14 +237,13 @@ fn identity(root: &Path) -> Result<()> {
     )?;
     identical("rustfmt.toml", &read(&root.join("rustfmt.toml"))?, b"")?;
     let mut host = None;
-    for (tool, revision) in [
+    for (tool, expected) in [
         ("rustc", "61893d56367670287cae0462cb6618d050a27b2f"),
         ("cargo", "39eba940bf913a566c4763c836cbe24b9f975200"),
     ] {
         let info = String::from_utf8(read(&root.join(format!("{tool}.txt")))?)?;
-        let field = |prefix| info.lines().find_map(|line| line.strip_prefix(prefix));
-        let machine = field("host: ").filter(|s| !s.is_empty()).ok_or("missing tool host")?;
-        if field("commit-hash: ") != Some(revision) || host.as_deref().is_some_and(|h| h != machine) {
+        let (machine, hash) = revision(&info)?;
+        if hash != expected || host.as_deref().is_some_and(|h| h != machine) {
             return Err(format!("unexpected {tool} revision or host").into());
         }
         host = Some(machine.to_owned());
@@ -226,7 +270,7 @@ fn verify_reference(work: &Path, suite: &mut Suite) -> Result<()> {
                 if start.elapsed() > Duration::from_secs(570) {
                     return Err("the fixture comparison exceeded 570 seconds".into());
                 }
-                reference(work, batch[0].year, batch[0].style, &names)?;
+                reference(work, None, batch[0].year, batch[0].style, &names)?;
                 for (profile, name) in batch.iter().zip(&names) {
                     let label = format!(
                         "{} ({}, {}) rustfmt pass {pass}",
