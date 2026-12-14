@@ -176,11 +176,17 @@ impl Group {
             && node
                 .children()
                 .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)));
+        // Lifetime arguments are tokens. They still prevent a tuple from being the only argument.
+        let lone = last.is_none()
+            && !(close == b'>'
+                && node
+                    .children()
+                    .any(|c| matches!(c, Element::Token(Kind::Lifetime | Kind::RawLifetime, _))));
         let inner_prefix = last
             .or(first)
             .filter(|n| {
                 n.text().starts_with(b"(")
-                    && (last.is_none() && (close == b'>' || singleton)
+                    && (lone && (close == b'>' || singleton)
                         || method && flat(*n, n.range().start).is_none_or(|w| w > 62))
             })
             .and_then(|n| flat_until(node, start, n.range().start));
@@ -190,9 +196,8 @@ impl Group {
             arm_suffix: None,
             tuple_pattern: false,
             width,
-            multiline: last.is_some()
-                && (close == b')' && node.kind() == NodeKind::Type && width > 62
-                    || close == b'>' && !method && width > 60 && breaks_tuple(node)),
+            multiline: last.is_some() && close == b')' && node.kind() == NodeKind::Type && width > 62
+                || close == b'>' && inner_prefix.is_none() && !method && width > 60 && breaks_tuple(node),
             inner_prefix,
             singleton,
             trailing_comma: true,
@@ -715,7 +720,8 @@ fn measure(node: SyntaxNode<'_>, start: usize, end: usize, clause: Option<Syntax
             width += match kind {
                 Kind::Punct(b'}') if node.kind() == NodeKind::Pattern => 1 + usize::from(previous != b"{"),
                 Kind::Punct(b'|' | b'@') if node.kind() == NodeKind::Pattern => 3,
-                Kind::LineComment(_) if matches!(node.kind(), NodeKind::Generics | NodeKind::Path) => return Some(101),
+                Kind::LineComment(_) if matches!(node.kind(), NodeKind::Generics | NodeKind::Path)
+                    || node.kind() == NodeKind::Type && bytes.starts_with(b"(") => return Some(101),
                 Kind::BlockComment(_) if previous == b"("
                     && let Some((Kind::BlockComment(_), next)) = tokens.peek()
                     && bytes[r.end - base..next.start - base].contains(&b'\n') => return Some(101),
@@ -726,6 +732,8 @@ fn measure(node: SyntaxNode<'_>, start: usize, end: usize, clause: Option<Syntax
                     chains::token_width(text).unwrap_or(101)
                 }
                 Kind::BlockComment(_) if node.kind() == NodeKind::Generics => chains::token_width(text).unwrap_or(101) + 1,
+                Kind::BlockComment(_) if node.kind() == NodeKind::Type && bytes.starts_with(b"(") && previous == b"," =>
+                    chains::token_width(text)? + 1,
                 Kind::BlockComment(_) if bytes[start - base] == b'+' => {
                     // Standalone comments force a break. Ignore newlines between ordinary bounds.
                     let before = &bytes[..r.start - base];

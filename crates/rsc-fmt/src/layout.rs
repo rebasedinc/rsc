@@ -459,10 +459,10 @@ impl<'s> Parts<'s> {
         }
         if !matches!(owner.node.kind(), NodeKind::Type | NodeKind::Where)
             || matches!(owner.body, Body::ReturnType | Body::ReturnGroup)
-            || !self.source[path.node.range().end..owner.node.range().end]
-                .trim_ascii_start()
-                .starts_with(b"+")
-            || owner.body != Body::TypeAlias && item_head(owner.node, self.source) == b"impl"
+            || !opaque_parameter(owner.node, self.source)
+                && !self.source[path.node.range().end..owner.node.range().end]
+                    .trim_ascii_start()
+                    .starts_with(b"+")
         {
             return None;
         }
@@ -1545,10 +1545,18 @@ impl<'s> Parts<'s> {
                                     group.width = group.width.saturating_add(2);
                                 }
                                 group
+                            } else if parent == NodeKind::Path {
+                                type_width::Group::function(frame.node, range.start)
                             } else {
                                 type_width::Group::read(frame.node, range.start, b')', false)
                             };
                             Role::ListOpen(ListKind::Types(group), false)
+                        }
+                        Kind::Punct(b',')
+                            if frame.body == Body::TypeTuple
+                                && self.source[range.end..].trim_ascii_start().starts_with(b"//") =>
+                        {
+                            Role::ElementComma(frame.children.clone())
                         }
                         Kind::Punct(b',')
                             if matches!(
@@ -1711,8 +1719,7 @@ impl<'s> Parts<'s> {
                         }
                         Kind::Punct(b'+') if frame.body == Body::ReturnType => Role::ReturnBound,
                         Kind::Punct(b'+')
-                            if matches!(frame.body, Body::TypeAlias | Body::TraitAlias)
-                                || parent == NodeKind::Type && item_head(frame.node, self.source) != b"impl" =>
+                            if matches!(frame.body, Body::TypeAlias | Body::TraitAlias) || parent == NodeKind::Type =>
                         {
                             Role::AssociatedBound(frame.node)
                         }
@@ -2201,6 +2208,13 @@ fn item_head<'s>(node: SyntaxNode<'s>, source: &'s [u8]) -> &'s [u8] {
             _ => None,
         })
         .unwrap_or_default()
+}
+
+/// An opaque parameter uses a different bound indentation from a type alias or a return type.
+fn opaque_parameter(node: SyntaxNode<'_>, source: &[u8]) -> bool {
+    node.kind() == NodeKind::Type
+        && item_head(node, source) == b"impl"
+        && source[..node.range().start].trim_ascii_end().ends_with(b":")
 }
 
 /// Rustfmt keeps the source when both comment forms share the line with the equals sign.
@@ -4354,7 +4368,10 @@ impl ListStart {
             *split_method = (!self.vertical).then_some(placement == chains::Placement::Method);
             return;
         }
-        if let CallFit::ClosureCall(callback) = fit {
+        // A short receiver can stay beside its method. Compare both layouts within the outer argument budget below.
+        if let CallFit::ClosureCall(callback) = fit
+            && (!callback.short_receiver || method || nested_room().is_none())
+        {
             let placement = callback.placement(used, indent, reserve + 1, *combine_chain);
             self.vertical |= placement == chains::Placement::Argument;
             self.omit_comma =
@@ -4967,6 +4984,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
         } else {
             None
         };
+        // Style 2024 aligns the bounds of an opaque parameter with the parameter itself.
+        let aligned_bound = bound.is_some_and(|(owner, path)| {
+            opaque_parameter(owner, source)
+                && (options.style_edition == crate::StyleEdition::E2024 || path.range().end == owner.range().end)
+        });
         // Lookahead leaves the type. Only type arguments and function pointers own these field commas.
         let field_type_end = matches!(part.role, Role::ParametersClose)
             && scope.is_some()
@@ -5268,10 +5290,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     let comma = lists
                         .last()
                         .is_some_and(|list| list.vertical() && list.trailing_comma());
-                    let limit = if result_line == Some(lines.start) { 103 } else { 100 };
+                    // Both launch styles measure the trait list without the opaque type prefix.
+                    let limit = if opaque_parameter(item, source) {
+                        105
+                    } else if result_line == Some(lines.start) {
+                        103
+                    } else {
+                        100
+                    };
                     let split = lines.at_start() || lines.column() + width + usize::from(comma) > limit;
                     associated_bounds = (end, split);
-                    if split {
+                    if split && !(opaque_parameter(item, source) && options.style_edition == crate::StyleEdition::E2024)
+                    {
                         lines.depth += 1;
                         continuations.push((part.range.start..end, false));
                     }
@@ -5280,6 +5310,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     !lines.extendable()
                 } else {
                     associated_bounds.1
+                        && !(options.style_edition == crate::StyleEdition::E2024
+                            && opaque_parameter(item, source)
+                            && !lines.at_start()
+                            && lines.extendable())
                 };
                 if split {
                     lines.line();
@@ -5955,6 +5989,20 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         continuations.push((span, true));
                         lines.depth += 1;
                     }
+                    // A qualified name is indivisible even when its final word follows a path separator.
+                    if let Some(right) = binary::right_operand(root)
+                        && right.kind() == NodeKind::Path
+                        && headers.last().is_some_and(|&(brace, _, _)| {
+                            source
+                                .get(right.range().end..brace)
+                                .is_some_and(|gap| gap.trim_ascii().is_empty())
+                        })
+                        && chains::operand_width(right)
+                            .is_some_and(|width| lines.depth * 4 + part.text.len() + 1 + width > 100)
+                        && let Some(statement) = statements.current.as_mut()
+                    {
+                        statement.retain = true;
+                    }
                     last_binary_break = part.range.start;
                     lines.line();
                 } else if !range || previous.as_ref().is_some_and(|p| p.text.ends_with(b".")) {
@@ -6138,7 +6186,6 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     // The final method first tries to extend the receiver's closing row.
                     // If the method itself cannot fit there, it gets a full continuation line.
                     if !start.vertical
-                        && let CallFit::Closure(open, head) = fit
                         && chains
                             .last()
                             .is_some_and(|chain| chain.indent == ChainIndent::Aligned && chain.span == call.range())
@@ -6148,9 +6195,23 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             closing_punctuation(&source[call.range().end..limit], false, lists.iter().rev()).0,
                         );
                         if after_open + reserve <= 100 {
-                            let inner = after_open + usize::from(open);
-                            start.vertical = inner + reserve + 1 > 100;
-                            start.split_closure = !start.vertical && head.wraps(inner);
+                            if let CallFit::Closure(open, head) = fit {
+                                let inner = after_open + usize::from(open);
+                                start.vertical = inner + reserve + 1 > 100;
+                                start.split_closure = !start.vertical && head.wraps(inner);
+                            } else if matches!(kind, ListKind::Arguments { packed: false, .. })
+                                && let Some(ending) = lines.bytes[..lines.start]
+                                    .strip_suffix(b"\n")
+                                    .and_then(|text| text.rsplit(|&b| b == b'\n').next())
+                                && ending.trim_ascii_start().len() >= 2
+                                && ending
+                                    .trim_ascii_start()
+                                    .iter()
+                                    .all(|b| matches!(b, b'}' | b')' | b']' | b'?'))
+                            {
+                                start.vertical = chains::closing_row_width(call, part.range.end)
+                                    .is_some_and(|width| lines.column() + 2 + ending.len() + width > 100);
+                            }
                         }
                     }
                 }
@@ -6211,15 +6272,22 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         }
                         // With multiple bounds the reference remeasures the trait at the continuation indentation.
                         ListKind::Types(g)
-                            if g.close == b'>'
-                                && let Some((owner, path)) = bound
+                            if let Some((owner, path)) = bound
                                 && owner.kind() == NodeKind::Type
+                                && !next.as_ref().is_some_and(|p| matches!(p.role, Role::ParametersClose))
                                 && type_width::trait_arguments(path) == Some(part.range.start)
                                 && let Some(width) = type_width::flat(path, path.range().start) =>
                         {
-                            let split = g.multiline || (lines.depth + 1) * 4 + usize::from(width) > 100;
+                            let split = g.multiline
+                                || if aligned_bound {
+                                    column + usize::from(g.width) + 1 > 105
+                                } else {
+                                    (lines.depth + 1) * 4 + usize::from(width) > 100
+                                };
                             if !split {
                                 flat_bound_end = path.range().end;
+                            } else if aligned_bound && path.range().end < owner.range().end {
+                                associated_bounds = (owner.range().end, true);
                             }
                             split
                         }
@@ -6287,14 +6355,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 let split_return = if let ListKind::Types(group) = kind
                     && let Some(width) = group.result
                 {
-                    let available = 100usize.saturating_sub(column + 1);
+                    let available = (if aligned_bound { 105usize } else { 100 }).saturating_sub(column + 1);
                     let result = 4 + usize::from(width);
-                    let closing_line = if vertical { lines.depth * 4 + 1 } else { 2 };
+                    let closing_line = if vertical {
+                        (lines.depth + usize::from(bound.is_some() && !aligned_bound)) * 4 + 1
+                    } else {
+                        2
+                    };
                     result <= available && result + closing_line > available
                 } else {
                     false
                 };
                 if vertical
+                    && !aligned_bound
                     && let Some((ty, _)) = bound
                     && ty.kind() == NodeKind::Type
                     && !continuations.last().is_some_and(|(span, _)| *span == ty.range())
@@ -6414,7 +6487,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             lines.write(b",");
                             if part.has_trailing_comment(next.as_ref(), source) {
                                 if *alignment == 0
-                                    && call.kind.packed()
+                                    && (call.kind.packed()
+                                        || matches!(call.kind, ListKind::Types(g) if g.close == b')'))
                                     && let Role::ElementComma(children) = &part.role
                                 {
                                     let width = lines.printed_width(*element_column).saturating_sub(1);
@@ -7469,9 +7543,11 @@ fn write_comment(
         && !flat_declaration
         && next.is_some_and(|p| {
             list.as_deref().is_some_and(|l| {
-                matches!(l.kind, ListKind::Record | ListKind::Array { packed: false, .. }) && l.vertical()
-            }) && !matches!(p.text, b"}" | b"]")
-                || parameters && p.text != b")"
+                (matches!(l.kind, ListKind::Record | ListKind::Array { packed: false, .. })
+                    && !matches!(p.text, b"}" | b"]")
+                    || matches!(l.kind, ListKind::Types(g) if g.close == b')') && p.text != b")")
+                    && l.vertical()
+            }) || parameters && p.text != b")"
                 || body == Some(Body::Fields) && list.is_none() && p.text != b"}" && !matches!(p.role, Role::Comment(_))
         })
     {
@@ -7639,7 +7715,7 @@ fn write_comment(
         ..
     }) = list
     {
-        if packed && inline && !grouped {
+        if inline && !grouped && *alignment != 0 {
             let width = lines.printed_width(*element_column).saturating_sub(2);
             let padding = alignment.saturating_sub(width);
             if column + padding + part.text.len() <= 100 {

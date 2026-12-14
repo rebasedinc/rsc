@@ -5843,6 +5843,151 @@ fn a_pattern_inside_a_closure_uses_its_own_line() {
     check_default_styles!("chain-width/closure-pattern-list");
 }
 
+/// An async callback keeps its block. The chain omitted the async prefix when it measured the last argument.
+#[test]
+fn async_callbacks_include_the_block_prefix() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/async-callbacks.rs"),
+        include_bytes!("fixtures/chain-width/async-callbacks-default.rs"),
+    );
+}
+
+/// A wide call or assignment can keep the callback braces. The formatter measured the whole body on one line.
+#[test]
+fn callback_statements_use_the_first_line_of_the_body() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/callback-statements.rs"),
+        include_bytes!("fixtures/chain-width/callback-statements-default.rs"),
+    );
+}
+
+/// A callback on a short receiver can move below its caller. The formatter ignored that choice before checking the body.
+#[test]
+fn short_receivers_keep_their_callback_budget() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/callback-receivers.rs"),
+        include_bytes!("fixtures/chain-width/callback-receivers-default.rs"),
+    );
+}
+
+/// A nested call shares its caller's argument width. The formatter moved the receiver before it tried a closure block.
+#[test]
+fn nested_calls_compare_a_closure_block_with_a_separate_argument() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/nested-construct.rs"),
+        include_bytes!("fixtures/chain-width/nested-construct-default.rs"),
+    );
+}
+
+/// Three separate array elements can keep both call headers together. The formatter moved the outer argument first.
+#[test]
+fn a_vertical_array_can_share_both_call_headers() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/array-receiver-call.rs"),
+        include_bytes!("fixtures/chain-width/array-receiver-call-default.rs"),
+    );
+}
+
+/// A record can split a receiver before its method. The outer call lost this break when the receiver had no flat width.
+#[test]
+fn a_record_can_split_the_receiver_of_a_method() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/record-receivers.rs"),
+        include_bytes!("fixtures/chain-width/record-receivers-default.rs"),
+    );
+}
+
+/// The last method must leave room for its own argument. Measuring only the opening parenthesis hid a second chain break.
+#[test]
+fn a_nested_method_must_fit_on_its_argument_line() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/inner-method-call.rs"),
+        include_bytes!("fixtures/chain-width/inner-method-call-default.rs"),
+    );
+}
+
+/// The preceding closing line affects a final method with several arguments. The formatter gave that method the entire line.
+#[test]
+fn last_arguments_account_for_the_receiver_closers() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/closing-row.rs"),
+        include_bytes!("fixtures/chain-width/closing-row-default.rs"),
+    );
+}
+
+/// A fallible callback can move with its receiver or break before the dot. The formatter miscounted the closing punctuation.
+#[test]
+fn a_fallible_callback_can_break_before_the_method() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/fallible-callbacks.rs"),
+        include_bytes!("fixtures/chain-width/fallible-callbacks-default.rs"),
+    );
+}
+
+/// A statement inside a callback already has extra indentation. Its width at the outer block prevented the condition from moving.
+#[test]
+fn nested_statements_do_not_set_the_outer_condition_width() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/nested-condition.rs"),
+        include_bytes!("fixtures/chain-width/nested-condition-default.rs"),
+    );
+}
+
+/// A pattern can break before its value. Moving the entire condition added indentation and split the nested call.
+#[test]
+fn a_pattern_break_can_keep_the_condition_beside_the_binding() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/condition-guard.rs"),
+        include_bytes!("fixtures/chain-width/condition-guard-default.rs"),
+    );
+}
+
+/// Opaque parameters use the selected style for subsequent bounds. The formatter kept the bounds together past the line limit.
+#[test]
+fn opaque_parameters_follow_the_style_for_bounds() {
+    check_launch_styles(
+        include_bytes!("fixtures/chain-width/parameter-bounds.rs"),
+        include_bytes!("fixtures/chain-width/parameter-bounds-2021.rs"),
+        include_bytes!("fixtures/chain-width/parameter-bounds-2024.rs"),
+    );
+}
+
+/// A callable trait shares its width with the result type. The formatter split the inputs too early or kept the arrow too late.
+#[test]
+fn callable_inputs_and_results_share_the_bound_width() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/callback-result.rs"),
+        include_bytes!("fixtures/chain-width/callback-result-default.rs"),
+    );
+}
+
+/// A tuple can share the opening angle bracket as the sole argument. The formatter overlooked lifetimes and enclosing type constructors.
+#[test]
+fn type_arguments_account_for_nested_tuples_and_lifetimes() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/tuple-arguments.rs"),
+        include_bytes!("fixtures/chain-width/tuple-arguments-default.rs"),
+    );
+}
+
+/// A line comment forces a vertical tuple. The formatter missed that break and kept a leading block comment after the preceding element.
+#[test]
+fn tuple_type_comments_stay_with_their_elements() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/tuple-notes.rs"),
+        include_bytes!("fixtures/chain-width/tuple-notes-default.rs"),
+    );
+}
+
+/// A long path can exceed the margin after the operator breaks. The formatter declined the file when it saw a path separator.
+#[test]
+fn an_indivisible_condition_path_preserves_only_its_statement() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/condition-path.rs"),
+        include_bytes!("fixtures/chain-width/condition-path-default.rs"),
+    );
+}
+
 /// A block comment stays against its parenthesis. A line comment moves both parentheses and keeps the inner block aligned.
 #[test]
 fn comments_inside_grouping_parentheses() {
