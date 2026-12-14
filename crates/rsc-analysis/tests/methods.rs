@@ -1,6 +1,6 @@
 //! Independent expectations for method selection and adjustment order.
 
-use rsc_analysis::{Adjustments, Analysis, Base, Input, Method, Missing, Owner, Receiver};
+use rsc_analysis::{Adjustments, Analysis, Base, Deref, Input, Method, Missing, Owner, Receiver};
 use rsc_syntax::{Edition, SyntaxNode, SyntaxTree, parse};
 
 fn input<'a>(tree: &'a SyntaxTree<'a>) -> Input<'a> {
@@ -121,12 +121,78 @@ fn nested(s: &&[i32]) { let _ = s.get(0); }";
     );
 }
 
+/// Vec borrows a slice for get and first, but has its own len. A renamed deque can hide the prelude Vec.
+/// Resolving by spelling would attach a slice adjustment to the deque and select the wrong replacement.
+#[test]
+fn collection_receivers() {
+    let source = b"
+type List = Vec<i32>;
+fn nested(s: &&List) { let _ = s.get(0); }
+mod queue {
+    use std::collections::VecDeque as Vec;
+    fn item(s: &Vec<i32>) { let _ = s.get(0); }
+}";
+    for edition in [Edition::E2021, Edition::E2024] {
+        let tree = parse(source, edition);
+        let facts = Analysis::new(input(&tree)).unwrap();
+        let methods = facts.methods(input(&tree)).unwrap();
+        let mut calls = calls(&tree);
+        let get = calls.next().unwrap();
+        let vector = Method {
+            receiver: Receiver {
+                base: Base::Vec("i32"),
+                references: 2,
+            },
+            owner: Owner::Slice,
+            adjustments: Adjustments {
+                dereferences: 2,
+                overloaded: Some(Deref::Vec),
+            },
+        };
+        assert_eq!(methods.resolve(get), Ok(vector));
+        assert_eq!(methods.replacement(get, "first"), Ok(vector));
+        let direct = Adjustments {
+            dereferences: 1,
+            overloaded: None,
+        };
+        assert_eq!(
+            methods.replacement(get, "len"),
+            Ok(Method {
+                owner: Owner::Vec,
+                adjustments: Adjustments {
+                    dereferences: 2,
+                    overloaded: None
+                },
+                ..vector
+            })
+        );
+        let get = calls.next().unwrap();
+        let deque = Method {
+            receiver: Receiver {
+                base: Base::VecDeque("i32"),
+                references: 1,
+            },
+            owner: Owner::VecDeque,
+            adjustments: direct,
+        };
+        assert_eq!(methods.resolve(get), Ok(deque));
+        assert_eq!(methods.replacement(get, "front"), Ok(deque));
+        assert_eq!(methods.replacement(get, "first"), Err(Missing::Method));
+    }
+}
+
 /// An imported trait, a hidden implementation or a conditional declaration can change method selection.
 /// Refuse the scope even when the unexpanded call looks like ordinary slice access.
 #[test]
 fn incomplete_scope() {
     for prefix in [
         "use crate::external::*;",
+        "use crate::collections::VecDeque;",
+        "use std::collections::*;",
+        "use std::collections::{VecDeque, HashSet};",
+        "use std::collections::VecDeque as V; use std::vec::Vec as V;",
+        "use std::vec::Vec as std;",
+        "use std::vec::Vec as _;",
         "mod external;",
         "struct Local; fn hidden() { impl Local { fn first(&self) {} } }",
         "#[cfg(any())] struct Shadow;",

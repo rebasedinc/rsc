@@ -439,6 +439,8 @@ fn element_access_matches_driver() {
         if hit.rule != GET_FIRST
             || hit.range == span(111, "s.get(/* retain */ 0)")
             || hit.range == span(126, "s.get(0)")
+            || hit.range == span(160, "s.get(/* keep */ 0)")
+            || hit.range == span(164, "s.get(0)")
         {
             hit.edits.clear();
         }

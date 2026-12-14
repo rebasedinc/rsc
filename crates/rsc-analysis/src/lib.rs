@@ -45,6 +45,8 @@ pub enum Missing {
 pub enum Owner {
     /// An inherent slice method.
     Slice,
+    /// An inherent method of the standard vector.
+    Vec,
     /// An inherent method of the standard double-ended queue.
     VecDeque,
     /// An inherent method declared in this crate.
@@ -63,6 +65,15 @@ pub enum Owner {
     },
 }
 
+/// The implementation that converts a shared receiver to a slice.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Deref {
+    /// The standard vector borrows its elements.
+    Vec,
+    /// A local implementation can execute arbitrary user code.
+    Local(usize),
+}
+
 /// Ordered receiver adjustments for a call ending in a shared reference.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Adjustments {
@@ -70,7 +81,7 @@ pub struct Adjustments {
     pub dereferences: u8,
     /// If present, borrow, call this Deref implementation, then dereference its result.
     /// Both paths end with a shared borrow. A slice method on an array also unsizes the reference.
-    pub overloaded: Option<usize>,
+    pub overloaded: Option<Deref>,
 }
 
 /// One selection for the requested method name.

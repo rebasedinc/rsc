@@ -1,0 +1,6 @@
+use std::collections::VecDeque as Queue;
+fn front(q: &Queue<u8>) { let _ = q.get(0); }
+fn head(v: &Vec<u8>) { let _ = v.get(0); }
+trait Head { fn first(&self) -> Option<&u8>; }
+impl Head for Vec<u8> { fn first(&self) -> Option<&u8> { self.last() } }
+fn other(v: &Vec<u16>) { let _ = v.get(0); }

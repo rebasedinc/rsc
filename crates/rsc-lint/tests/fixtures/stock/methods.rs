@@ -147,3 +147,38 @@ pub fn allowed(s: &[i32]) { let _ = s.get(0); }
 
 #[expect(clippy::get_first)]
 pub fn expected(s: &[i32]) { let _ = s.get(0); }
+
+pub mod collections {
+    use std::collections::VecDeque;
+    use std::vec::Vec as List;
+    type Queue = VecDeque<i32>;
+    pub fn deque(s: &VecDeque<i32>) -> Option<&i32> { s.get(0) }
+    pub fn vector(s: &Vec<i32>) -> Option<&i32> { s.get(0) }
+    pub fn named(s: &List<i32>) -> Option<&i32> { s.get(0) }
+    pub fn alias(s: &Queue) -> Option<&i32> { s.get(0) }
+    pub fn explicit(s: &std::vec::Vec<i32>) -> Option<&i32> { s.get(0) }
+    pub fn commented(s: &Vec<i32>) -> Option<&i32> { s.get(/* keep */ 0) }
+    pub mod closer {
+        pub trait Head { fn first(&self) -> Option<&i32>; }
+        impl Head for Vec<i32> { fn first(&self) -> Option<&i32> { self.last() } }
+        pub fn item(s: &Vec<i32>) -> Option<&i32> { s.get(0) }
+    }
+    pub mod other {
+        pub trait Read { fn get(&self, index: usize) -> Option<&i32>; }
+        impl Read for Vec<i32> { fn get(&self, _: usize) -> Option<&i32> { self.last() } }
+        pub fn item(s: &Vec<i32>) -> Option<&i32> { s.get(0) }
+    }
+    pub mod renamed {
+        use std::collections::VecDeque as Vec;
+        pub fn item(s: &Vec<i32>) -> Option<&i32> { s.get(0) }
+    }
+    pub mod local {
+        pub struct Vec;
+        impl Vec { pub fn get(&self, _: usize) -> i32 { 4 } }
+        pub fn item(s: &Vec) -> i32 { s.get(0) }
+    }
+    pub mod child {
+        pub fn item(s: &Vec<i32>) -> Option<&i32> { s.get(0) }
+    }
+    pub fn nested<'a>(s: &'a &Vec<i32>) -> Option<&'a i32> { s.get(0) }
+}

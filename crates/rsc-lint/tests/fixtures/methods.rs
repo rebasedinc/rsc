@@ -137,5 +137,15 @@ pub(super) fn expected() -> Vec<Finding> {
         replace(111, "s.get(/* retain */ 0)", FIRST, "s.first()"),
         replace(126, "s.get(0)", FIRST, "s.first()"),
         replace(142, "s.get(0)", FIRST, "s.first()"),
+        replace(155, "s.get(0)", FIRST, "s.front()"),
+        replace(156, "s.get(0)", FIRST, "s.first()"),
+        replace(157, "s.get(0)", FIRST, "s.first()"),
+        replace(158, "s.get(0)", FIRST, "s.front()"),
+        replace(159, "s.get(0)", FIRST, "s.first()"),
+        replace(160, "s.get(/* keep */ 0)", FIRST, "s.first()"),
+        replace(164, "s.get(0)", FIRST, "s.first()"),
+        replace(173, "s.get(0)", FIRST, "s.front()"),
+        replace(181, "s.get(0)", FIRST, "s.first()"),
+        replace(183, "s.get(0)", FIRST, "s.first()"),
     ]
 }

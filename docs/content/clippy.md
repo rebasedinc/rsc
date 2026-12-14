@@ -128,14 +128,17 @@ The host must verify these conditions before comparison. A successful parse alon
 5. Compare `ElementAccess::suggestion` with the complete driver proposal. Subrosa decides whether to write it.
 
 The analysis follows shared reference parameters, simple type aliases, local structures and concrete implementations in the current module.
-It covers primitive slices and standard deques with primitive elements. It follows one local `Deref` implementation to a slice.
+It covers slices, arrays, standard vectors and standard deques with primitive elements.
+It accepts the prelude `Vec`, the paths `std::vec::Vec` and `std::collections::VecDeque`, and direct imports of these types.
+An import can rename a deque to `Vec`. The module binding takes precedence over the prelude.
 An inherent method wins at the same receiver type. A trait on a closer receiver can win first.
-Imports, macros, conditional declarations, unsupported receivers and changed inputs can leave the check incomplete.
+Group imports, glob imports, other imports, macros, conditional declarations and unsupported receivers can leave the check incomplete.
 
 A literal zero includes `0x0_usize`. A named constant with value zero stays silent.
-For a slice, compare `s.get(0)` with `s.first()`. For a standard deque, compare it with `s.front()`.
-The rule checks the new name independently. A wrapper can reach slice access through `Deref` and declare its own `first`.
-Keep the warning when a comment, overloaded dereference, missing selection or different adjustment prevents an edit.
+For a slice or vector, compare `s.get(0)` with `s.first()`. For a standard deque, compare it with `s.front()`.
+The rule checks the new name independently. Both vector calls must use the standard vector's `Deref` and select slice methods.
+A local trait can supply `first` on the vector before the call reaches the slice.
+Keep the warning when a comment, local `Deref`, missing selection or different method owner or adjustment prevents an edit.
 
 ## Last element and slice iterator access
 

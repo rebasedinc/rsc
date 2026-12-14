@@ -3,7 +3,7 @@
 use rsc_lint::{
     CheckError, CheckedFile, Finding, Level, Limits, LinkProblem, ModuleError, ModuleFindings, Origin, PreparedModule,
     RuleFile, Rules, UNFULFILLED_EXPECTATION,
-    analysis::{Analysis, Input, Owner},
+    analysis::{Analysis, Base, Deref, Input, Owner},
     clippy::{GET_FIRST, element_access},
 };
 use rsc_syntax::{Edition, SyntaxTree, parse};
@@ -85,7 +85,10 @@ pub(super) fn input(bytes: &[u8]) {
                             let (receiver, name) = edit.rsplit_once('.').expect("method call");
                             let name = name.strip_suffix("()").expect("no arguments");
                             assert_eq!(methods.replacement(node, name), Ok(selected));
-                            assert_eq!(selected.adjustments.overloaded, None);
+                            match selected.receiver.base {
+                                Base::Vec(_) => assert_eq!(selected.adjustments.overloaded, Some(Deref::Vec)),
+                                _ => assert_eq!(selected.adjustments.overloaded, None),
+                            }
                             let suffix = node
                                 .text()
                                 .strip_prefix(receiver.as_bytes())

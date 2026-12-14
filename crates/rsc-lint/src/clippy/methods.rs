@@ -2,7 +2,7 @@
 
 use std::{fmt, ops::Range};
 
-use rsc_analysis::{Methods, Owner, method_name};
+use rsc_analysis::{Deref, Methods, Owner, method_name};
 use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 
 /// The rule for access to the first element of a slice or deque.
@@ -64,12 +64,12 @@ pub fn get_first<'a>(call: SyntaxNode<'a>, methods: Methods<'_>) -> Result<Optio
     let method = match original.owner {
         Owner::Slice => "first",
         Owner::VecDeque => "front",
-        Owner::Inherent { .. } | Owner::Trait { .. } => return Ok(None),
+        Owner::Vec | Owner::Inherent { .. } | Owner::Trait { .. } => return Ok(None),
     };
     let tail = &call.source()[receiver.range().end..call.range().end];
     let replacement = (!tail.contains(&b'/')
-        && methods.replacement(call, method) == Ok(original)
-        && original.adjustments.overloaded.is_none())
+        && matches!(original.adjustments.overloaded, None | Some(Deref::Vec))
+        && methods.replacement(call, method) == Ok(original))
     .then_some(method);
     Ok(Some(ElementAccess {
         rule: GET_FIRST,

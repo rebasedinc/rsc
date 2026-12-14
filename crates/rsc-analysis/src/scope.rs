@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 
-use crate::{Adjustments, Analysis, Base, Method, Owner, Receiver, Site, Slice, method_name, types::TypeName};
+use crate::{Adjustments, Analysis, Base, Deref, Method, Owner, Receiver, Site, Slice, method_name, types::TypeName};
 
 #[derive(Debug, Default)]
 pub(super) struct Scope<'a> {
@@ -38,10 +38,17 @@ pub(super) fn tokens(node: SyntaxNode<'_>) -> impl Iterator<Item = &[u8]> {
     })
 }
 
-// Accept only the complete standard path. Scope collection rejects imports and a local `std`.
-pub(super) fn standard_path<'a>(parts: &mut impl Iterator<Item = &'a [u8]>, module: &[u8], name: &[u8]) -> bool {
-    let expected = [b"std".as_slice(), b":", b":", module, b":", b":", name];
-    parts.take(expected.len()).eq(expected)
+// A local declaration or import named `std` invalidates the scope.
+pub(super) fn standard_path<'a>(parts: &mut impl Iterator<Item = &'a [u8]>) -> Option<(&'a [u8], &'a [u8])> {
+    let separator = [b":".as_slice(), b":"];
+    if !parts.take(3).eq([b"std".as_slice(), b":", b":"]) {
+        return None;
+    }
+    let module = parts.next()?;
+    if !parts.take(2).eq(separator) {
+        return None;
+    }
+    Some((module, parts.next()?))
 }
 
 fn words(item: SyntaxNode<'_>) -> impl Iterator<Item = &str> {
@@ -90,6 +97,10 @@ pub(super) fn collect<'a>(root: SyntaxNode<'a>, analysis: &mut Analysis<'a>) -> 
                 implementations.push(item);
                 continue;
             }
+            if kind == "use" {
+                scope.import(item)?;
+                continue;
+            }
             let name = words.next()?;
             if name == "std" {
                 return None;
@@ -113,6 +124,9 @@ pub(super) fn collect<'a>(root: SyntaxNode<'a>, analysis: &mut Analysis<'a>) -> 
         }
         // Each module binds all type names before any lookup. A valid module has one binding per name.
         scope.types.sort_unstable_by_key(|&(name, _)| name);
+        if scope.types.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return None;
+        }
         // At most one entry per supported name and receiver. Collect a trait's methods only once.
         for item in implementations {
             impls = impls.checked_sub(1)?;
@@ -158,12 +172,12 @@ impl<'a> Scope<'a> {
         };
         let owner = self.lower(target)?;
         let mut path = tokens(first);
-        if standard_path(&mut path, b"ops", b"Index") && path.next() == Some(b"<") {
+        let standard = standard_path(&mut path);
+        if standard == Some((b"ops", b"Index")) && path.next() == Some(b"<") {
             // Index adds no candidate for these names and does not participate in autoderef.
             return Some(());
         }
-        let mut path = tokens(first);
-        if standard_path(&mut path, b"ops", b"Deref") && path.next().is_none() {
+        if standard == Some((b"ops", b"Deref")) && path.next().is_none() {
             let output = children(item, N::Item).find(|c| words(*c).eq(["type", "Target"]))?;
             let output = self.lower(children(output, N::Type).next()?)?;
             if owner.references != 0 || output.references != 0 || !matches!(output.base, Base::Slice(_)) {
@@ -342,31 +356,21 @@ impl<'a> Scope<'a> {
                 });
             }
         }
-        // Rust tries an unsized slice only after checking the array candidates.
-        if let Base::Array(element, _) = receiver.base {
-            return Some(Method {
-                receiver,
-                owner: self.candidate(
-                    Receiver {
-                        base: Base::Slice(element),
-                        references: 1,
-                    },
-                    name,
-                )?,
-                adjustments: Adjustments {
-                    dereferences: n,
-                    overloaded: None,
-                },
-            });
-        }
-        // Only a single overloaded dereference to a slice is supported.
-        let &(base, implementation) = self.deref.get(&receiver.base)?;
+        // A trait on the original type can win before unsizing or dereferencing to a slice.
+        let (base, overloaded) = match receiver.base {
+            Base::Array(element, _) => (Base::Slice(element), None),
+            Base::Vec(element) => (Base::Slice(element), Some(Deref::Vec)),
+            _ => {
+                let &(base, implementation) = self.deref.get(&receiver.base)?;
+                (base, Some(Deref::Local(implementation)))
+            }
+        };
         Some(Method {
             receiver,
             owner: self.candidate(Receiver { base, references: 1 }, name)?,
             adjustments: Adjustments {
                 dereferences: n,
-                overloaded: Some(implementation),
+                overloaded,
             },
         })
     }
@@ -384,6 +388,7 @@ impl<'a> Scope<'a> {
     fn inherent(&self, base: Base<'a>, name: &str) -> Option<Owner> {
         match (base, name) {
             (Base::Slice(_), "get" | "first" | "last" | "len" | "is_empty" | "iter") => Some(Owner::Slice),
+            (Base::Vec(_), "len" | "is_empty") => Some(Owner::Vec),
             (Base::VecDeque(_), "get" | "front" | "back" | "len" | "is_empty" | "iter") => Some(Owner::VecDeque),
             (Base::Struct(_), _) => self.inherent.get(&base)?.get(name).copied(),
             _ => None,
