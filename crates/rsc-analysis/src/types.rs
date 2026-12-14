@@ -11,6 +11,8 @@ use crate::scope::{Scope, ident, standard_path, tokens};
 pub(super) enum TypeName<'a> {
     Alias(SyntaxNode<'a>),
     Struct(usize),
+    // The host has no active configuration for this binding. It can still hide a prelude name.
+    Conditional,
     Vec,
     VecDeque,
 }
@@ -49,25 +51,35 @@ pub struct Receiver<'a> {
     pub references: u8,
 }
 
+#[derive(Clone, Copy)]
+enum Import<'a> {
+    Path([&'a str; 3]),
+    Conditional,
+}
+
 /// Public collection aliases of direct child modules, independent of declaration order.
 #[derive(Default)]
-pub(super) struct Exports<'a>(BTreeMap<(&'a str, &'a str), [&'a str; 3]>);
+pub(super) struct Exports<'a>(BTreeMap<(&'a str, &'a str), Import<'a>>);
 
 impl<'a> Exports<'a> {
     pub(super) fn record(&mut self, module: &'a str, item: SyntaxNode<'a>) -> Option<()> {
-        imports(item, |path, alias| {
-            self.0.insert((module, alias), path).is_none().then_some(())
-        })
+        imports(item, |origin, alias| {
+            match (self.0.insert((module, alias), origin), origin) {
+                (None, _) | (Some(Import::Conditional), Import::Conditional) => Some(()),
+                _ => None,
+            }
+        })?;
+        Some(())
     }
 
-    fn resolve(&self, mut path: [&'a str; 3]) -> Option<TypeName<'a>> {
+    fn resolve(&self, mut origin: Import<'a>) -> Option<TypeName<'a>> {
         // Use the same expansion bound as local type aliases. A cycle never supplies a collection.
         for _ in 0..32 {
-            let [root, module, ty] = path;
-            match root {
-                "std" => return TypeName::collection(module.as_bytes(), ty.as_bytes()),
-                "crate" => path = *self.0.get(&(module, ty))?,
-                _ => return None,
+            match origin {
+                Import::Conditional => return Some(TypeName::Conditional),
+                Import::Path(["std", module, ty]) => return TypeName::collection(module.as_bytes(), ty.as_bytes()),
+                Import::Path(["crate", module, ty]) => origin = *self.0.get(&(module, ty))?,
+                Import::Path(_) => return None,
             }
         }
         None
@@ -110,17 +122,36 @@ fn import_path<'a>(
     Some(())
 }
 
-fn imports<'a>(item: SyntaxNode<'a>, mut bind: impl FnMut([&'a str; 3], &'a str) -> Option<()>) -> Option<()> {
+// Only direct imports of known collections can vary without introducing a trait.
+// Return the number of cfg attributes accounted for on this item.
+fn imports<'a>(item: SyntaxNode<'a>, mut bind: impl FnMut(Import<'a>, &'a str) -> Option<()>) -> Option<usize> {
+    let conditions = item
+        .child_nodes()
+        .filter(|node| node.kind() == N::Attribute)
+        .filter(|attr| {
+            attr.child_nodes()
+                .any(|child| child.kind() == N::Path && child.text() == b"cfg")
+        })
+        .count();
     let mut parts = tokens(item).peekable();
     parts.find(|&t| t == b"use")?;
-    import_path(&mut parts, &mut [""; 3], 0, &mut bind)?;
-    parts.eq([b";".as_slice()]).then_some(())
+    import_path(&mut parts, &mut [""; 3], 0, &mut |path, alias| {
+        let origin = if conditions == 0 {
+            Import::Path(path)
+        } else {
+            let ["std", module, ty] = path else { return None };
+            TypeName::collection(module.as_bytes(), ty.as_bytes())?;
+            Import::Conditional
+        };
+        bind(origin, alias)
+    })?;
+    parts.eq([b";".as_slice()]).then_some(conditions)
 }
 
 impl<'a> Scope<'a> {
-    pub(super) fn import(&mut self, item: SyntaxNode<'a>, exports: &Exports<'a>) -> Option<()> {
-        imports(item, |path, name| {
-            self.types.push((name, exports.resolve(path)?));
+    pub(super) fn import(&mut self, item: SyntaxNode<'a>, exports: &Exports<'a>) -> Option<usize> {
+        imports(item, |origin, name| {
+            self.types.push((name, exports.resolve(origin)?));
             Some(())
         })
     }

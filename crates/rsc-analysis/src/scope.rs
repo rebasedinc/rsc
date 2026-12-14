@@ -100,9 +100,11 @@ pub(super) fn collect<'a>(
 ) -> Option<()> {
     // An impl inside a function or a constant still affects calls elsewhere in the crate.
     let mut impls = 0usize;
+    let mut conditions = 0usize;
     for node in root.descendants() {
         match node.kind() {
             N::Attribute => match children(node, N::Path).next()?.text() {
+                b"cfg" => conditions += 1,
                 b"allow" | b"warn" | b"deny" | b"forbid" | b"expect" | b"path" => {}
                 _ => return None,
             },
@@ -129,7 +131,7 @@ pub(super) fn collect<'a>(
                 continue;
             }
             if kind == "use" {
-                scope.import(item, exports)?;
+                conditions = conditions.checked_sub(scope.import(item, exports)?)?;
                 continue;
             }
             let name = words.next()?;
@@ -156,9 +158,11 @@ pub(super) fn collect<'a>(
                 _ => return None,
             }
         }
-        // Each module binds all type names before any lookup. A valid module has one binding per name.
+        // Different conditional branches can bind the same name. Every branch must leave it unresolved.
         scope.types.sort_unstable_by_key(|&(name, _)| name);
-        if scope.types.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        if scope.types.windows(2).any(|pair| {
+            pair[0].0 == pair[1].0 && !matches!((pair[0].1, pair[1].1), (TypeName::Conditional, TypeName::Conditional))
+        }) {
             return None;
         }
         // At most one entry per supported name and receiver. Collect a trait's methods only once.
@@ -171,7 +175,7 @@ pub(super) fn collect<'a>(
         }
         analysis.scopes.push(scope);
     }
-    (impls == 0 && linked.is_empty()).then_some(())
+    (impls == 0 && conditions == 0 && linked.is_empty()).then_some(())
 }
 
 #[derive(Clone, Copy)]

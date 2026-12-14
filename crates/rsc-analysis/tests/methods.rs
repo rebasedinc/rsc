@@ -201,6 +201,9 @@ fn incomplete_scope() {
         "mod a { pub use crate::b::V; } mod b { pub use crate::a::V; }",
         "struct Local; fn hidden() { impl Local { fn first(&self) {} } }",
         "#[cfg(any())] struct Shadow;",
+        "#[cfg(test)] use crate::hidden::Candidate;",
+        "#[cfg(test)] use std::ops::Deref;",
+        "#[cfg_attr(test, cfg(any()))] use std::vec::Vec;",
         "macro_rules! add { () => {} } add!();",
         "mod std {}",
     ] {
@@ -442,4 +445,30 @@ fn incomplete_module_set() {
     })
     .unwrap();
     assert!(files.next().is_none());
+}
+
+/// A conditional collection can hide a prelude name through a chain of reexports.
+/// Leave that receiver unresolved in both configurations. A separate slice must retain its own methods.
+#[test]
+fn conditional_collection_import() {
+    let source = br#"
+use crate::api::Buffer as Vec;
+mod api { pub use crate::data::Items as Buffer; }
+mod data {
+    #[cfg(feature = "queue")] pub use std::collections::VecDeque as Items;
+    #[cfg(not(feature = "queue"))] pub use std::vec::Vec as Items;
+}
+fn first(s: &Vec<i32>) { s.get(0); }
+fn independent(s: &[i32]) { s.get(0); }
+"#;
+    let tree = parse(source, Edition::E2024);
+    let facts = Analysis::new(input(&tree)).unwrap();
+    let methods = facts.methods(input(&tree)).unwrap();
+    let mut sites = calls(&tree);
+    let unknown = sites.next().unwrap();
+    assert_eq!(methods.resolve(unknown), Err(Missing::Receiver));
+    assert_eq!(methods.replacement(unknown, "first"), Err(Missing::Receiver));
+    let independent = sites.next().unwrap();
+    assert_eq!(methods.resolve(independent).unwrap().owner, Owner::Slice);
+    assert_eq!(methods.replacement(independent, "first").unwrap().owner, Owner::Slice);
 }

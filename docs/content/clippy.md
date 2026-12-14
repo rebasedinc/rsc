@@ -144,7 +144,9 @@ For example, `use crate::api::{Queue as Vec, Buffer};` can select a deque and a 
 The import can precede the declaration of `api`. Each path can follow up to 31 reexports before the standard collection.
 An import can rename a deque to `Vec`. The module binding takes precedence over the prelude.
 An inherent method wins at the same receiver type. A trait on a closer receiver can win first.
-A glob, an unknown group member, a cycle, a macro or a conditional declaration can leave the check incomplete.
+For direct `#[cfg]` imports of standard vectors and deques, the imported name and its reexports stay unresolved.
+The host supplies no active branch for these imports. Independent receivers can still qualify.
+A glob, an unknown group member, a cycle, a macro or another conditional declaration can leave the check incomplete.
 
 A literal zero includes `0x0_usize`. A named constant with value zero stays silent.
 For a slice or vector, compare `s.get(0)` with `s.first()`. For a standard deque, compare it with `s.front()`.
