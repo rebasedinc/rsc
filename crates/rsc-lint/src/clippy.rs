@@ -25,6 +25,21 @@ use rsc_syntax::{NodeKind as N, SyntaxNode};
 
 use crate::Level;
 
+// The parser wraps a member access in a second postfix node for the argument list.
+fn method_receiver(node: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
+    if node.kind() != N::Postfix || !node.text().ends_with(b")") {
+        return None;
+    }
+    let member = node.child_nodes().next()?;
+    if member.kind() != N::Postfix {
+        return None;
+    }
+    let mut children = member.child_nodes();
+    let receiver = children.next()?;
+    let op = children.next()?;
+    (op.kind() == N::Operator && op.text() == b".").then_some(receiver)
+}
+
 fn binary(node: SyntaxNode<'_>) -> Option<[SyntaxNode<'_>; 3]> {
     let mut children = node.child_nodes().filter(|n| n.kind() != N::Attribute);
     let left = children.next()?;

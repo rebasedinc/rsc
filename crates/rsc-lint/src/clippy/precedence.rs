@@ -78,28 +78,18 @@ fn replacement(
 
 /// Check an active authored expression. Skip expanded expressions and unresolved syntax.
 pub fn precedence(node: SyntaxNode<'_>) -> Option<PrecedenceMatch<'_>> {
-    if node.kind() == N::Postfix && node.text().ends_with(b")") {
-        let member = node.child_nodes().next()?;
-        if member.kind() != N::Postfix {
-            return None;
-        }
-        let mut children = member.child_nodes();
-        let receiver = children.next()?;
-        let op = children.next()?;
-        // A call inside an untyped closure belongs to the body, not to the receiver.
-        if op.kind() == N::Operator
-            && op.text() == b"."
-            && receiver.kind() == N::Expression
-            && receiver
-                .children()
-                .any(|e| matches!(e, Element::Token(Kind::Punct(b'|'), _)))
-        {
-            return Some(PrecedenceMatch {
-                rule: PRECEDENCE,
-                message: "precedence might not be obvious",
-                change: Change::Closure(receiver.range()),
-            });
-        }
+    // A call inside an untyped closure belongs to the body, not to the receiver.
+    if let Some(receiver) = super::method_receiver(node)
+        && receiver.kind() == N::Expression
+        && receiver
+            .children()
+            .any(|e| matches!(e, Element::Token(Kind::Punct(b'|'), _)))
+    {
+        return Some(PrecedenceMatch {
+            rule: PRECEDENCE,
+            message: "precedence might not be obvious",
+            change: Change::Closure(receiver.range()),
+        });
     }
     if node.kind() != N::Binary {
         return None;

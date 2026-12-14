@@ -126,16 +126,27 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
     }
     eprintln!("{label} matched all three primary ranges");
     if channel == crate::pinned_channel()? {
-        spellings(channel)?;
+        source_findings(
+            channel,
+            "source spellings",
+            "crates/rsc-lint/tests/fixtures/stock/spelling.rs",
+            spelling::SOURCE,
+            &spelling::expected(false),
+        )?;
     }
     Ok(())
 }
 
-/// Compare all spelling rules in one invocation. The native test reads the same literal expectations.
-fn spellings(channel: &str) -> Result<(), String> {
-    let expected = spelling::expected(false);
+/// Check all rules for one source in one driver invocation.
+fn source_findings(
+    channel: &str,
+    name: &str,
+    path: &str,
+    source: &str,
+    expected: &[spelling::Finding],
+) -> Result<(), String> {
     let rules: std::collections::BTreeSet<_> = expected.iter().map(|hit| hit.rule).collect();
-    let label = format!("{channel} source spellings");
+    let label = format!("{channel} {name}");
     let mut child = crate::catalog::driver(channel)
         .args([
             "--edition=2024",
@@ -145,7 +156,7 @@ fn spellings(channel: &str) -> Result<(), String> {
             "--cap-lints=warn",
         ])
         .args(rules.iter().map(|name| format!("-W{name}")))
-        .arg("crates/rsc-lint/tests/fixtures/stock/spelling.rs")
+        .arg(path)
         .stderr(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
@@ -156,9 +167,9 @@ fn spellings(channel: &str) -> Result<(), String> {
         return Err(format!("{label}: {status}\n{diagnostics}"));
     }
     let mut lines = diagnostics.lines();
-    for hit in &expected {
+    for hit in expected {
         let line = lines.next().ok_or_else(|| format!("{label}: missing {hit:?}"))?;
-        if !matches_finding(line, hit) {
+        if !matches_finding(line, source, hit) {
             return Err(format!("{label}: expected {hit:?}\nreceived {line}"));
         }
     }
@@ -176,7 +187,7 @@ fn spellings(channel: &str) -> Result<(), String> {
 
 // Match the pinned driver's compact output for controlled ASCII fixtures. Reject a changed shape.
 // Check the primary and every suggested replacement at their own source coordinates.
-fn matches_finding(line: &str, hit: &spelling::Finding) -> bool {
+fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
     let header = format!(
         r#""message":"{}","code":{{"code":"{}","explanation":null}},"level":"warning","spans":["#,
         hit.message, hit.rule
@@ -205,7 +216,7 @@ fn matches_finding(line: &str, hit: &spelling::Finding) -> bool {
     }
     // A source denial can add a note before the suggestions. It must select this rule.
     if primary.contains(r#""message":"the lint level is defined here""#) {
-        let Some(start) = spelling::SOURCE.find(hit.rule) else {
+        let Some(start) = source.find(hit.rule) else {
             return false;
         };
         let Some(note) = spans.next() else { return false };
