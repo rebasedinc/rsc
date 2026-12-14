@@ -6766,3 +6766,120 @@ fn macro_docs_keep_their_spelling_and_argument() {
         check(source, expected, Edition::E2021, style);
     }
 }
+
+/// A wide tuple can split inside a method's type arguments.
+/// The last type hid an earlier tuple and moved the break outside its parentheses.
+#[test]
+fn a_method_can_split_the_first_tuple_in_its_type_arguments() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/method-types.rs"),
+        include_bytes!("fixtures/chain-width/method-types-default.rs"),
+    );
+}
+
+/// Grouped conditions must count their closing parentheses. A call on a previous row hid those columns.
+#[test]
+fn callback_conditions_reserve_their_closing_parentheses() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/guard-rows.rs"),
+        include_bytes!("fixtures/chain-width/guard-rows-default.rs"),
+    );
+}
+
+/// A nested literal can prevent an assertion from wrapping. The writer checked only direct macro arguments.
+#[test]
+fn a_literal_inside_a_method_must_fit_its_argument_row() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/long-assert.rs"),
+        include_bytes!("fixtures/chain-width/long-assert-default.rs"),
+    );
+}
+
+/// A method can keep its argument rows when a chain moves inside an assertion.
+/// An intermediate call blocked the 2021 layout. An extra indent moved the next dot in 2024.
+#[test]
+fn assertion_links_follow_the_method_closing_row() {
+    check_launch_styles(
+        include_bytes!("fixtures/chain-width/linked-assert.rs"),
+        include_bytes!("fixtures/chain-width/linked-assert-2021.rs"),
+        include_bytes!("fixtures/chain-width/linked-assert-2024.rs"),
+    );
+}
+
+/// A short field can keep the next method on the receiver row.
+/// The old width missed that saving and moved a callback even when its header fit.
+#[test]
+fn assignment_accounts_for_links_that_share_a_row() {
+    check_launch_styles(
+        include_bytes!("fixtures/chain-width/receiver-ties.rs"),
+        include_bytes!("fixtures/chain-width/receiver-ties-2021.rs"),
+        include_bytes!("fixtures/chain-width/receiver-ties-2024.rs"),
+    );
+}
+
+/// A record header needs a new row when the method cannot open beside the binding.
+/// Moving the whole call separated a receiver that still fit.
+#[test]
+fn a_method_break_can_make_room_for_a_record() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/record-limit.rs"),
+        include_bytes!("fixtures/chain-width/record-limit-default.rs"),
+    );
+}
+
+/// A field index can share a row with a second operand. Treating it as a call forced an extra break.
+#[test]
+fn field_indexes_can_share_a_format_argument_row() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/index-fields.rs"),
+        include_bytes!("fixtures/chain-width/index-fields-default.rs"),
+    );
+}
+
+/// A split tuple result needs a separate line for `where`. The writer mistook it for a parameter list.
+#[test]
+fn a_tuple_result_ends_before_the_where_clause() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/return-where.rs"),
+        include_bytes!("fixtures/chain-width/return-where-default.rs"),
+    );
+}
+
+/// A macro keeps its trailing comma. Counting it before the literal chose its row caused an early break.
+#[test]
+fn a_macro_restores_the_final_comma_after_measuring_its_literal() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/macro-comma.rs"),
+        include_bytes!("fixtures/chain-width/macro-comma-default.rs"),
+    );
+}
+
+/// A single macro can fit in an async block. Its opaque argument caused the writer to expand both braces.
+#[test]
+fn an_async_macro_operand_keeps_its_token_width() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/await-block.rs"),
+        include_bytes!("fixtures/chain-width/await-block-default.rs"),
+    );
+}
+
+/// A call after split type arguments needs the original column and the last path row.
+/// Using only the last row left the argument beside the callee.
+#[test]
+fn a_multiline_path_reserves_its_original_column() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/path-call.rs"),
+        include_bytes!("fixtures/chain-width/path-call-default.rs"),
+    );
+}
+
+/// An array in a comparison uses the operand indentation and the selected style.
+/// The writer kept the input rows or let a separator use the last column.
+#[test]
+fn comparison_arrays_use_the_style_and_the_operand_indent() {
+    check_launch_styles(
+        include_bytes!("fixtures/chain-width/nested-lists.rs"),
+        include_bytes!("fixtures/chain-width/nested-lists-2021.rs"),
+        include_bytes!("fixtures/chain-width/nested-lists-2024.rs"),
+    );
+}

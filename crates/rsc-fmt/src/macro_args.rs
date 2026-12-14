@@ -106,11 +106,30 @@ pub(super) struct Shape {
     multiline: bool,
 }
 
+/// A nested method needs room for the literal on its own row, even in style 2024.
+pub(super) fn literals_fit(node: SyntaxNode<'_>, indent: usize, style: crate::StyleEdition) -> bool {
+    let start = node.range().start;
+    let text = node.text();
+    node.children().all(|e| match e {
+        Element::Token(Kind::Literal(_), r) => literal_fits(
+            &text[r.start - start..r.end - start],
+            indent,
+            style == crate::StyleEdition::E2024,
+        ),
+        Element::Node(group) if group.text().starts_with(b"(") => group.children().all(|item| match item {
+            Element::Token(Kind::Literal(_), r) => {
+                literal_fits(&text[r.start - start..r.end - start], indent + 4, false)
+            }
+            _ => true,
+        }),
+        _ => true,
+    })
+}
+
 /// The first row reserves indentation and a comma. Only the last row needs the comma after a newline.
-pub(super) fn literal_fits(text: &[u8], indent: usize, style: crate::StyleEdition) -> bool {
+fn literal_fits(text: &[u8], indent: usize, mut continued: bool) -> bool {
     let mut rows = text.split(|&b| b == b'\n').peekable();
     let mut fits = true;
-    let mut continued = style == crate::StyleEdition::E2024;
     let mut prefix = indent;
     while let Some(row) = rows.next() {
         let last = rows.peek().is_none();
@@ -301,6 +320,24 @@ pub(super) fn flatten(group: SyntaxNode<'_>, out: &mut Vec<u8>) -> Option<()> {
         }
     }
     Some(())
+}
+
+/// An index can select a named or tuple field. A call or an operator needs its own argument row.
+fn simple_index(group: SyntaxNode<'_>) -> bool {
+    let mut parts = group
+        .children()
+        .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
+    if !matches!(parts.next(), Some(Element::Token(Kind::Punct(b'['), _))) {
+        return false;
+    }
+    while let Some(Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_), _)) = parts.next() {
+        match parts.next() {
+            Some(Element::Token(Kind::Punct(b']'), _)) => return true,
+            Some(Element::Token(Kind::Punct(b'.'), _)) => {}
+            _ => break,
+        }
+    }
+    false
 }
 
 /// Visit each value with its original comma. Only named field and method dots can lose surrounding spaces.
@@ -522,19 +559,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                     copied = group.range().end;
                 }
                 end = group.range().end;
-                simple &= group.text().starts_with(b"[") && {
-                    let mut index = group
-                        .children()
-                        .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)))
-                        .skip(1);
-                    matches!(
-                        index.next(),
-                        Some(Element::Token(
-                            Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_),
-                            _
-                        ))
-                    ) && matches!(index.next(), Some(Element::Token(Kind::Punct(b']'), _)))
-                };
+                simple &= simple_index(group);
             }
             Element::Token(Kind::Punct(b':'), r) if !need_operand => {
                 if !matches!(children.next(), Some(Element::Token(Kind::Punct(b':'), s)) if r.end == s.start) {
@@ -827,6 +852,8 @@ impl<'s> MethodChain<'s> {
                     angles += 1;
                 }
                 Element::Token(Kind::Punct(b'>'), _) if angles != 0 => angles -= 1,
+                // A comparison has two receivers with independent continuation depths.
+                Element::Token(Kind::Punct(b'=' | b'<' | b'>'), _) if angles == 0 => return None,
                 Element::Token(Kind::Punct(b','), r)
                     if angles == 0 && text[r.end - start..].trim_ascii_start() != b")" =>
                 {
@@ -849,9 +876,12 @@ impl<'s> MethodChain<'s> {
                     }
                 }
                 Element::Node(n) if n.text().contains(&b'\n') => {
-                    // A nested macro can keep its line breaks when the whole method changes indentation.
+                    // An intermediate method can keep its argument rows when the chain changes indentation.
+                    let followed =
+                        block_group(*n) && text[n.range().end - start..].trim_ascii_start().starts_with(b".");
                     if !n.text().starts_with(b"(")
                         || dotted
+                            && !followed
                             && (first_break.is_none_or(|end| n.range().start <= end)
                                 || !n.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'!'), _))))
                         || n.tokens().any(|(kind, r)| {
@@ -883,6 +913,7 @@ impl<'s> MethodChain<'s> {
         let mut count = 0;
         let mut last = 0;
         let mut parts = parts.peekable();
+        let first_multiline = parts.peek().is_some_and(|link| link.contains(&b'\n'));
         while let Some(link) = parts.next() {
             if let Some(tail) = predicate.as_ref().filter(|_| parts.peek().is_none()) {
                 last =
@@ -926,7 +957,8 @@ impl<'s> MethodChain<'s> {
             } else {
                 usize::from(!share && root <= 4 && !head.ends_with(b"?"))
             },
-            indent: !head.contains(&b'\n'),
+            // After a multiline method on a short receiver, the next dot aligns with the receiver.
+            indent: !head.contains(&b'\n') && (share || root > 4 || !first_multiline || head.ends_with(b"?")),
         })
     }
 
@@ -1046,6 +1078,50 @@ impl<'s> RuleCall<'s> {
     pub(super) fn width(&self) -> usize {
         self.head.len() + self.args().len() + 1
     }
+}
+
+pub(super) struct ComparisonArray<'s> {
+    pub(super) first: &'s [u8],
+    pub(super) prefix: &'s [u8],
+    pub(super) array: SyntaxNode<'s>,
+    pub(super) shape: Shape,
+    pub(super) comma: bool,
+}
+
+/// A comparison can put its second operand on a separate row and still pack the array inside it.
+pub(super) fn comparison_array(node: SyntaxNode<'_>) -> Option<ComparisonArray<'_>> {
+    let text = node.text();
+    if text.len() <= 62 || !text.starts_with(b"(") || !text.contains(&b'[') {
+        return None;
+    }
+    let start = node.range().start;
+    let mut parts = node.children();
+    let Element::Token(_, comma) = parts.find(|c| matches!(c, Element::Token(Kind::Punct(b','), _)))? else {
+        return None;
+    };
+    let Element::Node(array) = parts.find(|c| matches!(c, Element::Node(_)))? else {
+        return None;
+    };
+    let first = text[1..comma.end - start].trim_ascii_start();
+    let before = &text[comma.end - start..array.range().start - start];
+    let prefix = before.trim_ascii_start();
+    let tail = text[array.range().end - start..].strip_suffix(b")")?.trim_ascii();
+    if first.contains(&b'\n')
+        || !before.contains(&b'\n')
+        || !matches!(prefix, b"" | b"&" | b"vec!")
+        || !array.text().starts_with(b"[")
+        || !matches!(tail, b"" | b",")
+    {
+        return None;
+    }
+    let shape = Shape::read(array)?;
+    (shape.wraps_arguments && shape.short_values).then_some(ComparisonArray {
+        first,
+        prefix,
+        array,
+        shape,
+        comma: !tail.is_empty(),
+    })
 }
 
 /// A single nested call shares the outer argument limit. Only existing gaps can become line breaks.

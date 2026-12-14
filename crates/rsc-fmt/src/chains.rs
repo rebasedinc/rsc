@@ -404,7 +404,23 @@ impl LastMethod {
                 macro_width: 0,
                 split_list: false,
                 tall_width: if nested.is_some() || argument.is_none() && tall_arguments(method) {
-                    line_width(width + 2 * tries)
+                    // A final callback can replace its expression with an opening brace.
+                    // Only the first row decides whether the whole argument list must split.
+                    let header = if argument.is_none()
+                        && argument_width <= 60
+                        && let Some(arg) = last_argument(method).filter(|&arg| is_closure(arg))
+                        && arguments_width(method, open) == Some(argument_width)
+                        && !method.children().skip(1).any(|e| {
+                            matches!(e, Element::Node(n)
+                            if n.range().start < arg.range().start && is_closure(n))
+                        })
+                        && let Some(body) = closure_tail(arg).and_then(closure_call_width)
+                    {
+                        width.saturating_sub(body) + 1
+                    } else {
+                        width
+                    };
+                    line_width(header + 2 * tries)
                 } else {
                     0
                 },
@@ -1586,6 +1602,24 @@ impl<'s> Shape<'s> {
         expand_conditional: bool,
     ) -> bool {
         let overflows = |width| column + width > 100 && indent + width <= 100;
+        // Starting a row with a short field can save two breaks before the next method.
+        if self.receiver <= 2 && self.links >= 3 && !self.follow_receiver && self.wraps(0) && !commented(value) {
+            let mut tail = value
+                .tokens()
+                .filter(|(kind, r)| r.start > self.first_dot && *kind != Kind::Whitespace);
+            // A literal can contain both tuple indexes. The first dot still ends the first field.
+            if let Some((Kind::Ident | Kind::Literal(_), field)) = tail.next() {
+                let start = value.range().start;
+                let dot = value.text()[field.start - start..field.end - start]
+                    .iter()
+                    .position(|&b| b == b'.');
+                if self.receiver + 1 + dot.unwrap_or_else(|| field.len()) <= 4
+                    && (dot.is_some() || matches!(tail.next(), Some((Kind::Punct(b'.'), _))))
+                {
+                    return true;
+                }
+            }
+        }
         // A closure that needs a block can still move with the receiver and its opening brace.
         if let Some(call) = self.closure_call()
             && !call.fits_method(indent, suffix)
@@ -2691,6 +2725,14 @@ pub(super) fn inline_block_width(block: SyntaxNode<'_>) -> Option<u8> {
             let width = head + shape.width;
             return (width <= 100).then(|| line_width(width));
         }
+        // An async block inside a macro stays opaque. Count its original tokens as one row.
+        if let Some(group) = crate::macro_args::call_group(tail)
+            && group.text().starts_with(b"(async ")
+            && group.text().ends_with(b"})")
+            && !tail.text().contains(&b'\n')
+        {
+            return token_width(tail.text()).filter(|&width| width <= 100).map(line_width);
+        }
         if crate::binary::flat_value(tail)
             || crate::binary::operator(tail).is_some_and(crate::binary::assignment)
             || tail.kind() == NodeKind::Aggregate
@@ -2919,7 +2961,7 @@ fn last_argument(call: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
         .last()
 }
 
-fn sole_argument(call: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
+pub(super) fn sole_argument(call: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     let (call, _) = before_tries(call)?;
     let mut children = call.children();
     children.find(|c| matches!(c, Element::Token(Kind::Punct(b'('), _)))?;
@@ -5187,6 +5229,13 @@ pub(super) fn move_value(
                 let header = head + 2 + closers;
                 let width = header + 1 + suffix + tries * if method_call(call) { 3 } else { 1 };
                 if header.saturating_sub(prefix) > 60 || column + width <= 100 {
+                    return false;
+                }
+                // A break before the method already gives the record its own line.
+                if column + prefix + suffix + tries > 100
+                    && method_call(call)
+                    && Shape::read(call).is_some_and(|s| s.links == 1 && column + s.receiver + suffix <= 100)
+                {
                     return false;
                 }
                 if is_closure(arg)

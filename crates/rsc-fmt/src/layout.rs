@@ -4327,6 +4327,27 @@ impl ListStart {
             }
             return;
         };
+        // A split path still charges the original call column against its final row.
+        // The argument stays horizontal inside the delimiters, so it does not gain a comma.
+        if !method && !self.vertical && lines.bytes[lines.start..].trim_ascii_start().starts_with(b">::") {
+            let column = match lists.last().map(|list| &list.layout) {
+                Some(ListLayout::Horizontal { start, .. }) if *start < lines.start => lines.bytes[..*start]
+                    .iter()
+                    .rev()
+                    .position(|&b| b == b'\n')
+                    .unwrap_or(*start),
+                _ => lines.depth * 4,
+            };
+            let room = 100usize.saturating_sub(column + lines.column() + 1 + reserve(&source[end..]));
+            if chains::sole_argument(call)
+                .and_then(chains::operand_width)
+                .is_some_and(|w| w > room)
+            {
+                self.vertical = true;
+                self.omit_comma = true;
+                return;
+            }
+        }
         if let CallFit::LiteralReceiver(width) = fit {
             let width = usize::from(width);
             self.vertical |= width > 60 || lines.column() + 2 + width + reserve(&source[end..]) > 100;
@@ -5754,6 +5775,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     || previous.as_ref().is_some_and(|p| {
                         matches!(p.role, Role::TypeEquals { .. })
                             || matches!(p.role, Role::ParametersClose) && row == b")"
+                                && !parts.stack.iter().rev().find(|f| f.body == Body::Function).is_some_and(|f| {
+                                    f.node.children().any(|c| matches!(c, Element::Node(ty) if ty.kind() == NodeKind::Type && ty.range().end == p.range.end))
+                                })
                     })
                 {
                     lines.space();
@@ -6071,7 +6095,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 } else if suffix.starts_with(b",") && lists.last().is_some_and(List::vertical) {
                     1
                 } else if suffix.starts_with(b")")
-                    && (range || lists.last().is_none_or(List::vertical))
+                    // An enclosing call that opened on another row does not reserve these parentheses.
+                    && (range || lists.last().is_none_or(|list| !matches!(list.layout,
+                        ListLayout::Horizontal { start, .. } if start >= lines.start)))
                     && !matches!(inserted_blocks.last(), Some((end, InsertedBlock::Closure)) if *end == span.end)
                 {
                     // Each enclosing binary expression still needs its closing parenthesis.
@@ -8464,6 +8490,25 @@ fn write_macro_group(
         lines.write(&source[inner.range().end..node.range().end]);
         return Ok(false);
     }
+    if matches!(layout, macro_args::Layout::Format(2))
+        && let Some(args) = macro_args::comparison_array(node)
+    {
+        lines.write(b"(");
+        lines.depth += 1;
+        lines.line();
+        lines.write(args.first);
+        lines.line();
+        lines.write(args.prefix);
+        let vertical = lines.column() + args.shape.width > 100 || style == crate::StyleEdition::E2024;
+        write_macro_arguments(lines, args.array, macro_args::Layout::Array, args.shape, vertical)?;
+        if args.comma {
+            lines.write(b",");
+        }
+        lines.line();
+        lines.depth -= 1;
+        lines.write(b")");
+        return Ok(false);
+    }
     let shape = macro_args::Shape::measure(node);
     let chain = match layout {
         macro_args::Layout::Assertion => shape.is_none() || text.contains(&b'|') && text.contains(&b'!'),
@@ -8496,7 +8541,11 @@ fn write_macro_group(
                 for row in rows {
                     lines.line();
                     let spaces = row.len() - row.trim_ascii_start().len();
-                    lines.write(&row[spaces.min(indent)..]);
+                    if spaces == row.len() {
+                        lines.raw(b"\n");
+                    } else {
+                        lines.write(&row[spaces.min(indent)..]);
+                    }
                 }
             }
             if let Some(tail) = predicate {
@@ -8620,13 +8669,12 @@ fn write_macro_group(
         let jump = usize::from(row.trim_ascii_start().starts_with(b"return "));
         limit = limit.min(100usize.saturating_sub(row.len() + usize::from(closing) + usize::from(reserve) + jump));
     }
-    let vertical = shape.count != 0 && (shape.width > limit || shape.wraps_arguments);
-    if vertical
-        && node.children().any(|e| {
-            matches!(e, Element::Token(Kind::Literal(_), r)
-            if !macro_args::literal_fits(&source[r.start..r.end], (lines.depth + 1) * 4, style))
-        })
-    {
+    // The macro restores the final comma after the argument chooses its row.
+    let comma = shape.count == 1
+        && !suffix.trim_ascii_start().starts_with(b".")
+        && text[..text.len() - 1].trim_ascii_end().ends_with(b",");
+    let vertical = shape.count != 0 && (shape.width - usize::from(comma) > limit || shape.wraps_arguments);
+    if vertical && !macro_args::literals_fit(node, (lines.depth + 1) * 4, style) {
         lines.write(text);
         return Ok(true);
     }
@@ -8653,7 +8701,7 @@ fn write_macro_arguments(
         macro_args::Layout::Format(index)
             if vertical
                 && shape.count > usize::from(index)
-                && macro_args::rows_fit(node, usize::from(index), 100usize.saturating_sub((lines.depth + 1) * 4)) =>
+                && macro_args::rows_fit(node, usize::from(index), 99usize.saturating_sub((lines.depth + 1) * 4)) =>
         {
             layout
         }
@@ -8697,7 +8745,8 @@ fn write_arguments(
             let split = match layout {
                 macro_args::Layout::Format(fmt) => index == usize::from(fmt) || index == usize::from(fmt) + 1,
                 macro_args::Layout::Array => {
-                    lines.bytes.len() - lines.start + 1 + arg.text.len() + usize::from(arg.comma) > 100
+                    // The nested list reserves one column for its separator.
+                    lines.bytes.len() - lines.start + 1 + arg.text.len() + usize::from(arg.comma) > 99
                 }
                 _ => vertical,
             };

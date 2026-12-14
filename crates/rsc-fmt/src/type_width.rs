@@ -168,7 +168,7 @@ impl Group {
             _ => None,
         });
         let first = children.next();
-        let last = children.last();
+        let last = children.clone().last();
         let singleton = close == b')'
             && node.kind() == NodeKind::Type
             && first.is_some()
@@ -182,9 +182,11 @@ impl Group {
                 && node
                     .children()
                     .any(|c| matches!(c, Element::Token(Kind::Lifetime | Kind::RawLifetime, _))));
-        let inner_prefix = last
-            .or(first)
-            .filter(|n| {
+        // A method can break inside the first wide tuple, even when another type follows it.
+        let inner_prefix = first
+            .into_iter()
+            .chain(children)
+            .find(|n| {
                 n.text().starts_with(b"(")
                     && (lone && (close == b'>' || singleton)
                         || method && flat(*n, n.range().start).is_none_or(|w| w > 62))

@@ -45,6 +45,11 @@ Custom attribute arguments keep their punctuation, including a trailing comma. [
 Long types can break inside their argument lists. A method chain can break before a method or inside its final call.
 A separate comment before a field or method uses the indentation of that link. [Chain comments](../../crates/rsc-fmt/tests/fixtures/chain-width/comments-default.rs)
 An outer call can break before its nested arguments. An index stays with its receiver when the next method wraps. [Nested calls](../../crates/rsc-fmt/tests/fixtures/nested-layout) · [Indexed receivers](../../crates/rsc-fmt/tests/fixtures/chain-receivers)
+A short receiver can keep a field and a method together below an assignment.
+The formatter counts the [callback header](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-ties-2024.rs) before it moves the chain.
+A [method break](../../crates/rsc-fmt/tests/fixtures/chain-width/record-limit-default.rs) can leave the receiver beside the binding and give a record more room.
+A [split path](../../crates/rsc-fmt/tests/fixtures/chain-width/path-call-default.rs) still counts the original call column.
+A [wide tuple](../../crates/rsc-fmt/tests/fixtures/chain-width/method-types-default.rs) can split before the last type argument.
 Nested calls reserve the closing parentheses that share their line. An argument on its own line reserves space for its comma.
 Short array and tuple elements can share a line up to a trailing comment. Each row reserves a column for a comma.
 A constant or static item reserves space for the equals sign when it fits the type beside the name.
@@ -79,6 +84,8 @@ It counts the spelling that the formatter emits. Counting a removed `for<>` chan
 A function with no parameters can keep `()` together when its return type must break inside its type arguments.
 The formatter keeps an [enum declaration](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/crash-on-enum-generics/issue_6137.rs) unchanged if the default type cannot start beside its bounds.
 An empty trait implementation can place a single `where` predicate on its header line. [Where clauses](../../crates/rsc-fmt/tests/fixtures/where-layout)
+A split [tuple result](../../crates/rsc-fmt/tests/fixtures/chain-width/return-where-default.rs) puts `where` on the next row.
+A parameter list can keep `where` beside its closing parenthesis.
 A const parameter includes its default expression when the formatter measures the list. [Const defaults](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-4816/lib.rs)
 
 Boolean expressions and let chains can break at their operators. A long assignment value can move to the next line. [Binding examples](../../crates/rsc-fmt/tests/fixtures/value-layout)
@@ -100,6 +107,13 @@ A match guard can move below its pattern. A `for` loop can move its iterator bel
 A record field can break after its colon. Both styles keep raw strings beside the field name.
 Style 2024 also keeps ordinary string literals there.
 When a method call cannot fit a literal, the formatter can retain the enclosing statement. [Examples for both styles](../../crates/rsc-fmt/tests/fixtures/method-literal)
+A grouped condition counts its closing parentheses even inside a [callback](../../crates/rsc-fmt/tests/fixtures/chain-width/guard-rows-default.rs).
+
+An assertion can move a [method and its arguments](../../crates/rsc-fmt/tests/fixtures/chain-width/linked-assert-2021.rs) together.
+An [overlong literal](../../crates/rsc-fmt/tests/fixtures/chain-width/long-assert-default.rs) inside that method can prevent a break.
+The formatter keeps each [macro comma](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-comma-default.rs).
+When an array occupies a separate comparison row, [style 2021](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-lists-2021.rs) can use the remaining line width.
+[Style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-lists-2024.rs) also applies the argument limit.
 
 ## Extend a layout rule
 
