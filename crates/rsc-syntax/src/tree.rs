@@ -212,6 +212,11 @@ impl<'a> SyntaxNode<'a> {
         &self.tree.source[self.range()]
     }
 
+    /// Does this node belong to this exact tree revision?
+    pub fn belongs_to(self, tree: &SyntaxTree<'_>) -> bool {
+        core::ptr::eq(self.tree, tree)
+    }
+
     /// Returns the original receiver of a call through a dotted member. This gives no method identity.
     // The parser wraps a member access in a second postfix node for the argument list.
     pub fn method_receiver(self) -> Option<Self> {

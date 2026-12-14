@@ -1,29 +1,18 @@
-//! Method comparisons on active, compiler-validated calls. The caller supplies resolution for this exact revision.
+//! Compare authored calls in a compiler-validated crate. Neither a finding nor a suggestion authorizes a write.
 
 use std::{fmt, ops::Range};
 
+use rsc_analysis::{Methods, Owner, method_name};
 use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 
 /// The rule for access to the first element of a slice or deque.
 pub const GET_FIRST: &str = "clippy::get_first";
 
-/// The implementation that declares the selected method, after receiver adjustments.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MethodOwner {
-    /// An inherent method on `[T]`.
-    Slice,
-    /// An inherent method on the standard `VecDeque<T>`.
-    VecDeque,
-    /// A different resolved method, including a trait method.
-    Other,
-}
-
 /// One diagnostic on the complete call. A replacement needs its own method lookup.
 #[derive(Debug)]
 pub struct FirstElement<'a> {
     receiver: &'a str,
-    owner: MethodOwner,
-    comment: bool,
+    replacement: Option<&'static str>,
 }
 
 impl fmt::Display for FirstElement<'_> {
@@ -33,51 +22,42 @@ impl fmt::Display for FirstElement<'_> {
 }
 
 impl FirstElement<'_> {
-    /// Name to resolve on the original receiver.
-    pub fn method(&self) -> &'static str {
-        if self.owner == MethodOwner::Slice {
-            "first"
-        } else {
-            "front"
-        }
-    }
-
-    /// Supply the replacement's owner only after verifying equivalent receiver adjustments and effects.
-    /// A wrapper can inherit slice access through `Deref` and declare its own `first`.
-    pub fn suggestion(&self, replacement: Option<MethodOwner>) -> Option<String> {
-        (!self.comment && replacement == Some(self.owner)).then(|| format!("{}.{}()", self.receiver, self.method()))
+    /// Withhold edits that could change receiver behavior, change the method owner or delete a comment.
+    pub fn suggestion(&self) -> Option<String> {
+        self.replacement.map(|method| format!("{}.{method}()", self.receiver))
     }
 }
 
-/// Compare a direct, authored call. Exclude expansions and inactive arguments before this check.
-/// A named constant with value zero does not qualify. Apply source policy at the call.
+/// Compare a direct, authored call. A named constant with value zero does not qualify.
+/// Apply source policy at the call. Use the shared analysis for this exact project revision.
 ///
 /// # Errors
-/// Return the original call range when the comparison needs a method identity.
-pub fn get_first(call: SyntaxNode<'_>, method: Option<MethodOwner>) -> Result<Option<FirstElement<'_>>, Range<usize>> {
+/// Return the call range when the required language facts are missing or stale.
+pub fn get_first<'a>(call: SyntaxNode<'a>, methods: Methods<'_>) -> Result<Option<FirstElement<'a>>, Range<usize>> {
     let Some(receiver) = call.method_receiver() else {
         return Ok(None);
     };
     let mut parts = call.child_nodes();
-    let (Some(member), Some(index), None) = (parts.next(), parts.next(), parts.next()) else {
+    let (Some(_), Some(index), None) = (parts.next(), parts.next(), parts.next()) else {
         return Ok(None);
     };
-    let get = member.children().any(|element| match element {
-        Element::Token(Kind::Ident | Kind::RawIdent, span) => matches!(&call.source()[span], b"get" | b"r#get"),
-        _ => false,
-    });
-    if !get || !literal_zero(index) {
+    if method_name(call) != Some("get") || !literal_zero(index) {
         return Ok(None);
     }
-    let owner = method.ok_or_else(|| call.range())?;
-    if owner == MethodOwner::Other {
-        return Ok(None);
-    }
+    let original = methods.resolve(call).map_err(|_| call.range())?;
+    let method = match original.owner {
+        Owner::Slice => "first",
+        Owner::VecDeque => "front",
+        Owner::Inherent { .. } | Owner::Trait { .. } => return Ok(None),
+    };
     let tail = &call.source()[receiver.range().end..call.range().end];
+    let replacement = (!tail.contains(&b'/')
+        && methods.replacement(call, method) == Ok(original)
+        && original.adjustments.overloaded.is_none())
+    .then_some(method);
     Ok(Some(FirstElement {
         receiver: str::from_utf8(receiver.text()).map_err(|_| call.range())?,
-        owner,
-        comment: tail.contains(&b'/'),
+        replacement,
     }))
 }
 

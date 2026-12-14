@@ -3,7 +3,8 @@
 use rsc_lint::{
     CheckError, CheckedFile, Finding, Level, Limits, LinkProblem, ModuleError, ModuleFindings, Origin, PreparedModule,
     RuleFile, Rules, UNFULFILLED_EXPECTATION,
-    clippy::{MethodOwner, get_first},
+    analysis::{Analysis, Input, Owner},
+    clippy::get_first,
 };
 use rsc_syntax::{Edition, SyntaxTree, parse};
 
@@ -39,6 +40,15 @@ pub(super) fn input(bytes: &[u8]) {
     }
     let tree = parse(bytes, Edition::E2024);
     if tree.diagnostics().is_empty() {
+        let input = Input {
+            unit: b"root",
+            context: b"replay",
+            tree: &tree,
+        };
+        let analysis = Analysis::new(input);
+        let selected = analysis
+            .as_ref()
+            .map(|facts| facts.methods(input).expect("same revision"));
         let mut patterns = rsc_lint::clippy::PatternChecks::default();
         for node in tree.root().descendants() {
             patterns.visit(
@@ -58,26 +68,25 @@ pub(super) fn input(bytes: &[u8]) {
                     }
                 },
             );
-            // Vary the supplied method identity. Unknown dispatch must never give a clean result or an edit.
-            if let Err(range) = get_first(node, None) {
-                assert_eq!(range, node.range());
-                assert!(
-                    get_first(node, Some(MethodOwner::Other))
-                        .expect("known method")
-                        .is_none()
-                );
-                let hit = get_first(node, Some(MethodOwner::Slice))
-                    .expect("known method")
-                    .expect("slice");
-                assert_eq!(hit.suggestion(None), None);
-                assert_eq!(hit.suggestion(Some(MethodOwner::Other)), None);
-                if let Some(edit) = hit.suggestion(Some(MethodOwner::Slice)) {
-                    let receiver = edit.strip_suffix(".first()").expect("slice method");
-                    let suffix = node
-                        .text()
-                        .strip_prefix(receiver.as_bytes())
-                        .expect("unchanged receiver");
-                    assert!(!suffix.contains(&b'/'));
+            if let Ok(methods) = selected {
+                match get_first(node, methods) {
+                    Err(range) => assert_eq!(range, node.range()),
+                    Ok(None) => {}
+                    Ok(Some(hit)) => {
+                        let selected = methods.resolve(node).expect("known method");
+                        assert!(matches!(selected.owner, Owner::Slice | Owner::VecDeque));
+                        if let Some(edit) = hit.suggestion() {
+                            let (receiver, name) = edit.rsplit_once('.').expect("method call");
+                            let name = name.strip_suffix("()").expect("no arguments");
+                            assert_eq!(methods.replacement(node, name), Ok(selected));
+                            assert_eq!(selected.adjustments.overloaded, None);
+                            let suffix = node
+                                .text()
+                                .strip_prefix(receiver.as_bytes())
+                                .expect("unchanged receiver");
+                            assert!(!suffix.contains(&b'/'));
+                        }
+                    }
                 }
             }
             if let Some(hit) = rsc_lint::clippy::precedence(node) {

@@ -53,7 +53,9 @@ Add related cases to that fixture. Use one driver invocation for rules with comp
 The pinned pair also checks [14 method rules](crates/rsc-lint/tests/fixtures/stock/methods.rs) together under a separate rule selection.
 The [expected results](crates/rsc-lint/tests/fixtures/methods.rs) keep both findings on each `skip(0).next()` and both iterator binding notes.
 Identical local calls must stay silent. Only [first element access](docs/content/clippy.md#first-element-access) has a native comparison in this set.
-Use verified method identities for both the original call and its proposed replacement.
+[The shared analysis](crates/rsc-analysis/src/lib.rs) resolves the original and replacement names in the same scope.
+Run `cargo xtask test -p rsc-analysis` for alias changes, reference order, shadowing and stale revisions.
+Keep expected decisions independent of the resolver. Record the selected compiler definitions and adjustments before adding a comparison.
 
 ## Check the Clippy catalog
 

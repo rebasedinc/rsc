@@ -383,47 +383,26 @@ mod methods;
 #[test]
 fn first_element() {
     use methods::span;
-    use rsc_lint::clippy::{
-        Decision, GET_FIRST,
-        MethodOwner::{Other, Slice, VecDeque},
-        SourcePolicy, get_first,
-    };
+    use rsc_analysis::{Analysis, Input};
+    use rsc_lint::clippy::{Decision, GET_FIRST, SourcePolicy, get_first};
 
     let tree = rsc_syntax::parse(methods::SOURCE.as_bytes(), rsc_syntax::Edition::E2024);
-    assert_eq!(tree.diagnostics(), &[]);
+    let input = Input {
+        unit: b"access",
+        context: b"pinned",
+        tree: &tree,
+    };
+    let analysis = Analysis::new(input).unwrap();
+    let resolved = analysis.methods(input).unwrap();
     let source = SourcePolicy::read(&tree, 4096, |_| false).unwrap();
     let entry = rsc_lint::catalog::clippy(GET_FIRST).unwrap();
-    // The original and replacement identities come from the fixture's declarations and stock compiler checks.
-    // Both calls through &&[i32] have identical syntax. Only line 138 has Lookup in scope.
-    let mut facts = [
-        (span(9, "s.get(0)"), Slice, Slice),
-        (span(66, "s.get(0)"), Other, Other),
-        (span(103, "s.get(0x0_usize)"), Slice, Slice),
-        (span(107, "s.get(0)"), VecDeque, VecDeque),
-        (span(111, "s.get(/* retain */ 0)"), Slice, Slice),
-        (span(126, "s.get(0)"), Slice, Other),
-        (span(138, "s.get(0)"), Other, Other),
-        (span(142, "s.get(0)"), Slice, Slice),
-        (span(146, "s.get(0)"), Slice, Slice),
-        (span(149, "s.get(0)"), Slice, Slice),
-    ]
-    .into_iter();
     let mut got = Vec::new();
     let mut suppressed = Vec::new();
     for node in tree.root().descendants() {
-        let range = match get_first(node, None) {
-            Ok(None) => continue,
-            Ok(Some(hit)) => panic!("unresolved call produced {hit}"),
-            Err(range) => range,
-        };
-        let (site, owner, replacement) = facts.next().expect("unlisted lookup");
-        assert_eq!(range, site);
-        let Some(hit) = get_first(node, Some(owner)).unwrap() else {
-            assert_eq!(owner, Other);
+        let Some(hit) = get_first(node, resolved).unwrap() else {
             continue;
         };
-        assert_ne!(owner, Other);
-        assert_eq!(hit.suggestion(None), None);
+        let site = node.range();
         let level = source.at(site.start, entry.name, entry.groups, Warn).unwrap();
         if level != Decision::Level(Warn) {
             suppressed.push((site, level));
@@ -433,16 +412,15 @@ fn first_element() {
             rule: GET_FIRST,
             message: hit.to_string(),
             edits: hit
-                .suggestion(Some(replacement))
+                .suggestion()
                 .into_iter()
-                .map(|edit| (range.clone(), "MachineApplicable", edit))
+                .map(|edit| (site.clone(), "MachineApplicable", edit))
                 .collect(),
-            range,
+            range: site,
             pattern_help: None,
             related: None,
         });
     }
-    assert_eq!(facts.next(), None);
     assert_eq!(
         suppressed,
         [
@@ -463,6 +441,39 @@ fn first_element() {
         }
     }
     assert_eq!(got, expected);
+}
+
+/// A closer trait can redirect only the replacement. Keep the original warning and refuse the edit.
+/// A shadowed binding leaves the next call incomplete even when its bytes are identical.
+#[test]
+fn first_replacement() {
+    use rsc_analysis::{Analysis, Input};
+    use rsc_lint::clippy::get_first;
+    let tree = rsc_syntax::parse(
+        b"
+trait Head { fn first(self) -> usize; }
+impl Head for &&[i32] { fn first(self) -> usize { 4 } }
+fn read(s: &&[i32]) {
+    let _ = s.get(0);
+    let s = *s;
+    let _ = s.get(0);
+}
+",
+        rsc_syntax::Edition::E2024,
+    );
+    let input = Input {
+        unit: b"access",
+        context: b"pinned",
+        tree: &tree,
+    };
+    let analysis = Analysis::new(input).unwrap();
+    let methods = analysis.methods(input).unwrap();
+    let mut calls = tree.root().descendants().filter(|n| n.method_receiver().is_some());
+    let hit = get_first(calls.next().unwrap(), methods).unwrap().unwrap();
+    assert_eq!(hit.to_string(), "accessing first element with `s.get(0)`");
+    assert_eq!(hit.suggestion(), None);
+    let next = calls.next().unwrap();
+    assert_eq!(get_first(next, methods).unwrap_err(), next.range());
 }
 
 /// Preserve exact gaps, spelling ranges and ordered edits. Never erase comments, remove raw prefixes or close a literal early.

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/rsc-syntax", "crates/rsc-lint", "xtask"]
+members = ["crates/rsc-syntax", "crates/rsc-analysis", "crates/rsc-lint", "xtask"]
 resolver = "3"
 
 [workspace.package]

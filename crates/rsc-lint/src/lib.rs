@@ -32,6 +32,8 @@ pub use check::modules::{CheckedModules, LinkProblem, ModuleError, ModuleFinding
 pub use check::{CheckError, Limits, RuleLimit};
 pub use definition::{DefinitionError, DefinitionProblem, RuleFile};
 pub use revision::{CheckedFile, ExampleError, Work};
+/// Shared language facts for semantic comparisons.
+pub use rsc_analysis as analysis;
 
 /// The built-in finding for an expectation that matched nothing in its scope.
 pub const UNFULFILLED_EXPECTATION: &str = "sr::unfulfilled_expectation";

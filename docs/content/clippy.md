@@ -117,17 +117,25 @@ Compare `clippy::get_first` on active, authored method calls. The [fixture](../.
 The comparison uses the method that Rust selects after it adjusts the receiver. The written receiver type alone cannot identify that method.
 For example, an in-scope trait on `&&[i32]` can take precedence over a slice method.
 
-1. Call `get_first` on each syntax node with the selected method owner for this revision.
-2. Use `None` for unknown resolution. An error gives the call range that needs analysis.
-3. Use `MethodOwner::Other` only for a known different implementation. Include a trait method in this case.
-4. Apply the source policy at the start of the call. Keep the full call as the primary range.
-5. Resolve `FirstElement::method` separately. Supply the replacement owner only when receiver adjustments and effects stay equivalent.
+Subrosa selects the project unit, compiler context and source revision. The [shared analysis](../../crates/rsc-analysis/src/lib.rs) selects Rust methods.
+The private comparison accepts a compiler-validated, single-file Rust 2024 crate with the standard prelude.
+The host must verify these conditions before comparison. A successful parse alone cannot establish them.
+
+1. Pass the exact unit identity, compiler context identity and tree to `Analysis::new`.
+2. Call `Analysis::methods` with the current inputs. Reuse the analysis across changes to reporting levels.
+3. Pass each syntax node and the resulting `Methods` to `get_first`. An error identifies a call that needs more analysis.
+4. Apply source policy at the start of the call. Keep the full call as the primary range.
+5. Read `FirstElement::suggestion` only for comparison. The comparison cannot authorize a write.
+
+The analysis follows shared reference parameters, simple type aliases, local structures and concrete implementations in the current module.
+It covers primitive slices and standard deques with primitive elements. It follows one local `Deref` implementation to a slice.
+An inherent method wins at the same receiver type. A trait on a closer receiver can win first.
+Imports, macros, conditional declarations, unsupported receivers and changed inputs can leave the check incomplete.
 
 A literal zero includes `0x0_usize`. A named constant with value zero stays silent.
 For a slice, compare `s.get(0)` with `s.first()`. For a standard deque, compare it with `s.front()`.
-A wrapper can reach the slice through `Deref` and define its own `first` that returns the last element.
-Keep the warning and withhold the edit in that case. Also withhold an edit that would remove a comment.
-The test supplies compiler-checked identities for specific cases. General project resolution remains open.
+The rule checks the new name independently. A wrapper can reach slice access through `Deref` and declare its own `first`.
+Keep the warning when a comment, overloaded dereference, missing selection or different adjustment prevents an edit.
 
 ## Generic parameters and patterns
 
