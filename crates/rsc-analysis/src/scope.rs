@@ -6,7 +6,7 @@ use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 
 use crate::sequence::{self, Parameter};
 use crate::{
-    Adjustments, Analysis, Base, Deref, Method, Owner, Receiver, Site, Slice, method_name,
+    Adjustments, Analysis, Base, Deref, File, Method, Owner, Receiver, Site, Slice, method_name,
     types::{Exports, TypeName},
 };
 
@@ -70,15 +70,19 @@ fn generic(item: SyntaxNode<'_>) -> bool {
     item.child_nodes().any(|c| matches!(c.kind(), N::Generics | N::Where))
 }
 
-pub(super) fn exports<'a>(root: SyntaxNode<'a>, linked: &BTreeMap<usize, SyntaxNode<'a>>) -> Option<Exports<'a>> {
+pub(super) fn exports<'a>(files: &[File<'a>]) -> Option<Exports<'a>> {
     let mut exports = Exports::default();
-    for module in children(root, N::Item) {
+    let root = files.first()?;
+    for module in children(root.input.tree.root(), N::Item) {
         let mut names = words(module);
         if names.next() != Some("mod") {
             continue;
         }
         let name = names.next()?;
-        let body = linked.get(&module.range().start).copied().unwrap_or(module);
+        let body = match root.links.get(&module.range().start) {
+            Some(&index) => files.get(index)?.input.tree.root(),
+            None => module,
+        };
         for item in children(body, N::Item) {
             if words(item).next() == Some("use")
                 && children(item, N::Visibility).any(|visibility| {
@@ -96,7 +100,7 @@ pub(super) fn collect<'a>(
     root: SyntaxNode<'a>,
     analysis: &mut Analysis<'a>,
     exports: &Exports<'a>,
-    mut linked: BTreeMap<usize, SyntaxNode<'a>>,
+    mut linked: BTreeMap<usize, usize>,
 ) -> Option<()> {
     // An impl inside a function or a constant still affects calls elsewhere in the crate.
     let mut impls = 0usize;

@@ -42,6 +42,29 @@ pub struct Module<'a> {
     pub tree: &'a SyntaxTree<'a>,
 }
 
+/// File indices follow declaration links even when two files have the same byte ranges.
+struct File<'a> {
+    input: Input<'a>,
+    links: BTreeMap<usize, usize>,
+}
+
+impl<'a> File<'a> {
+    fn new(input: Input<'a>) -> Result<Self, Missing> {
+        let tree = input.tree;
+        if input.unit.is_empty()
+            || input.context.is_empty()
+            || !matches!(tree.edition(), Edition::E2021 | Edition::E2024)
+            || !tree.diagnostics().is_empty()
+        {
+            return Err(Missing::Input);
+        }
+        Ok(Self {
+            input,
+            links: BTreeMap::new(),
+        })
+    }
+}
+
 /// A missing proof. No variant establishes absence of a method.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Missing {
@@ -150,9 +173,9 @@ impl<'a> Analysis<'a> {
     /// # Errors
     /// Reject an unknown input or scope. Individual unsupported receivers remain unresolved.
     pub fn new(input: Input<'a>) -> Result<Self, Missing> {
-        Self::validate(input)?;
-        let exports = scope::exports(input.tree.root(), &BTreeMap::new()).ok_or(Missing::Scope)?;
-        Self::build(input, &exports, BTreeMap::new())
+        let file = File::new(input)?;
+        let exports = scope::exports(std::slice::from_ref(&file)).ok_or(Missing::Scope)?;
+        Self::build(file, &exports)
     }
 
     /// Check the complete module set before exposing any method. Each callback borrows one physical file.
@@ -165,30 +188,29 @@ impl<'a> Analysis<'a> {
         modules: &[Module<'a>],
         mut visit: impl FnMut(usize, SyntaxNode<'_>, Methods<'_>),
     ) -> Result<(), Missing> {
-        Self::validate(input)?;
+        let mut files = vec![File::new(input)?];
         let mut seen = BTreeSet::from([ptr::from_ref(input.tree)]);
-        let mut files = vec![(input, BTreeMap::new())];
         for &Module {
             parent,
             declaration,
             tree,
         } in modules
         {
-            let child = Input { tree, ..input };
-            Self::validate(child)?;
+            let child = File::new(Input { tree, ..input })?;
             if tree.edition() != input.tree.edition() || !seen.insert(ptr::from_ref(tree)) {
                 return Err(Missing::Input);
             }
-            let (_, links) = files.get_mut(parent).ok_or(Missing::Scope)?;
-            if links.insert(declaration, tree.root()).is_some() {
+            let index = files.len();
+            let file = files.get_mut(parent).ok_or(Missing::Scope)?;
+            if file.links.insert(declaration, index).is_some() {
                 return Err(Missing::Scope);
             }
-            files.push((child, BTreeMap::new()));
+            files.push(child);
         }
-        let exports = scope::exports(input.tree.root(), &files[0].1).ok_or(Missing::Scope)?;
+        let exports = scope::exports(&files).ok_or(Missing::Scope)?;
         let analyses = files
             .into_iter()
-            .map(|(file, links)| Self::build(file, &exports, links))
+            .map(|file| Self::build(file, &exports))
             .collect::<Result<Vec<_>, _>>()?;
         for (index, analysis) in analyses.iter().enumerate() {
             visit(index, analysis.input.tree.root(), Methods(analysis));
@@ -196,23 +218,8 @@ impl<'a> Analysis<'a> {
         Ok(())
     }
 
-    fn validate(input: Input<'_>) -> Result<(), Missing> {
-        let tree = input.tree;
-        if input.unit.is_empty()
-            || input.context.is_empty()
-            || !matches!(tree.edition(), Edition::E2021 | Edition::E2024)
-            || !tree.diagnostics().is_empty()
-        {
-            return Err(Missing::Input);
-        }
-        Ok(())
-    }
-
-    fn build(
-        input: Input<'a>,
-        exports: &types::Exports<'a>,
-        linked: BTreeMap<usize, SyntaxNode<'a>>,
-    ) -> Result<Self, Missing> {
+    fn build(file: File<'a>, exports: &types::Exports<'a>) -> Result<Self, Missing> {
+        let input = file.input;
         let mut result = Self {
             input,
             scopes: Vec::new(),
@@ -220,7 +227,7 @@ impl<'a> Analysis<'a> {
             sites: BTreeMap::new(),
             iterations: BTreeMap::new(),
         };
-        scope::collect(input.tree.root(), &mut result, exports, linked).ok_or(Missing::Scope)?;
+        scope::collect(input.tree.root(), &mut result, exports, file.links).ok_or(Missing::Scope)?;
         Ok(result)
     }
 
