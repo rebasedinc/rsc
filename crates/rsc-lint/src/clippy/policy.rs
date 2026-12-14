@@ -418,6 +418,17 @@ fn enclosing(entries: &[Scope], at: usize) -> Option<usize> {
     Some(index)
 }
 
+fn directive(item: Attribute<'_>) -> Option<Decision> {
+    Some(match item.name {
+        b"allow" => Decision::Level(Level::Allow),
+        b"warn" => Decision::Level(Level::Warn),
+        b"deny" => Decision::Level(Level::Deny),
+        b"forbid" => Decision::Level(Level::Forbid),
+        b"expect" => Decision::Expect(item.range()),
+        _ => return None,
+    })
+}
+
 impl<'a> SourcePolicy<'a> {
     /// Index compiler-validated attributes in a file. Pass the host's activation decision for each conditional payload.
     /// The decision covers all enclosing conditions. An inert native marker must stay inactive.
@@ -524,13 +535,8 @@ impl<'a> SourcePolicy<'a> {
     }
 
     fn record(&mut self, item: Attribute<'a>, source: &'a [u8], span: &Range<usize>, file: bool) -> bool {
-        let action = match item.name {
-            b"allow" => Decision::Level(Level::Allow),
-            b"warn" => Decision::Level(Level::Warn),
-            b"deny" => Decision::Level(Level::Deny),
-            b"forbid" => Decision::Level(Level::Forbid),
-            b"expect" => Decision::Expect(item.range()),
-            _ => return false,
+        let Some(action) = directive(item) else {
+            return false;
         };
         let mut used = false;
         let args = item.lint_arguments(source, |name, marker| {
