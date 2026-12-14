@@ -70,25 +70,7 @@ fn generic(item: SyntaxNode<'_>) -> bool {
     item.child_nodes().any(|c| matches!(c.kind(), N::Generics | N::Where))
 }
 
-pub(super) fn collect<'a>(root: SyntaxNode<'a>, analysis: &mut Analysis<'a>) -> Option<()> {
-    // An impl inside a function or a constant still affects calls elsewhere in the crate.
-    let mut impls = 0usize;
-    for node in root.descendants() {
-        match node.kind() {
-            N::Attribute => match children(node, N::Path).next()?.text() {
-                b"allow" | b"warn" | b"deny" | b"forbid" | b"expect" => {}
-                _ => return None,
-            },
-            N::Item if words(node).next() == Some("impl") => impls += 1,
-            _ => {}
-        }
-    }
-    if root
-        .descendants_pruned(|k| k == N::Attribute)
-        .any(|n| n.kind() == N::TokenTree)
-    {
-        return None;
-    }
+pub(super) fn exports(root: SyntaxNode<'_>) -> Option<Exports<'_>> {
     // Resolve a direct public reexport even when the importing module occurs first.
     // An empty map in this pass excludes chains of reexports and cycles.
     let mut exports = Exports::new();
@@ -108,6 +90,29 @@ pub(super) fn collect<'a>(root: SyntaxNode<'a>, analysis: &mut Analysis<'a>) -> 
             exports.insert((name, alias), ty);
         }
     }
+    Some(exports)
+}
+
+pub(super) fn collect<'a>(root: SyntaxNode<'a>, analysis: &mut Analysis<'a>) -> Option<()> {
+    // An impl inside a function or a constant still affects calls elsewhere in the crate.
+    let mut impls = 0usize;
+    for node in root.descendants() {
+        match node.kind() {
+            N::Attribute => match children(node, N::Path).next()?.text() {
+                b"allow" | b"warn" | b"deny" | b"forbid" | b"expect" => {}
+                _ => return None,
+            },
+            N::Item if words(node).next() == Some("impl") => impls += 1,
+            _ => {}
+        }
+    }
+    if root
+        .descendants_pruned(|k| k == N::Attribute)
+        .any(|n| n.kind() == N::TokenTree)
+    {
+        return None;
+    }
+    let exports = exports(root)?;
     let mut modules = vec![root];
     while let Some(module) = modules.pop() {
         let mut scope = Scope::default();

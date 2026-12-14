@@ -88,11 +88,16 @@ fn import_path<'a>(
     Some(())
 }
 
+fn imports<'a>(item: SyntaxNode<'a>, mut bind: impl FnMut([&'a str; 3], &'a str) -> Option<()>) -> Option<()> {
+    let mut parts = tokens(item).peekable();
+    parts.find(|&t| t == b"use")?;
+    import_path(&mut parts, &mut [""; 3], 0, &mut bind)?;
+    parts.eq([b";".as_slice()]).then_some(())
+}
+
 impl<'a> Scope<'a> {
     pub(super) fn import(&mut self, item: SyntaxNode<'a>, exports: &Exports<'a>) -> Option<()> {
-        let mut parts = tokens(item).peekable();
-        parts.find(|&t| t == b"use")?;
-        import_path(&mut parts, &mut [""; 3], 0, &mut |[root, module, ty], name| {
+        imports(item, |[root, module, ty], name| {
             let binding = match root {
                 "std" => TypeName::collection(module.as_bytes(), ty.as_bytes())?,
                 "crate" => *exports.get(&(module, ty))?,
@@ -100,8 +105,7 @@ impl<'a> Scope<'a> {
             };
             self.types.push((name, binding));
             Some(())
-        })?;
-        parts.eq([b";".as_slice()]).then_some(())
+        })
     }
 
     pub(super) fn binding(&self, name: &str) -> Option<&TypeName<'a>> {
