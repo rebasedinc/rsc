@@ -203,6 +203,12 @@ The [callback examples](../../crates/rsc-fmt/tests/fixtures/chain-width/callback
 The first break moves from `from_fn` to `chain` and then to `normalize_package_requirements` as the function name gets longer.
 Each opening parenthesis uses the space that remains after the previous call.
 
+The [nested match examples](../../crates/rsc-fmt/tests/fixtures/closure-chains/nested-match.rs) show how a closure affects the call around it.
+In `collect`, the first chain uses 60 columns through the opening brace of the match.
+The second needs 61 columns. The formatter moves the argument below `extend` and checks the chain again at its new indentation.
+In `render`, the call inside the match can split its arguments.
+The [expected output](../../crates/rsc-fmt/tests/fixtures/closure-chains/nested-match-default.rs) also shows when the closure keeps its braces.
+
 The [conditional examples](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-methods.rs) place an `if` expression after the closure parameters.
 In `normalize`, [style 2021](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-methods-2021.rs) keeps the parameters beside the receiver and expands the condition inside braces.
 [Style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-methods-2024.rs) splits the chain and keeps the condition on the method line.
@@ -690,6 +696,8 @@ pub fn choose(a: bool, b: bool, left: fn(), right: fn()) {
 Step 2 removes the finding that fulfilled the expectation. Clippy reports `unfulfilled_lint_expectations` at bytes 49 through 82.
 The skipped function retains its bytes and fulfills the expectation.
 The shared policy must account for the expectation before offering the edit. A warning alone cannot authorize it.
+The example also fails with `#[expect(clippy::suspicious)]` or `#[expect(clippy::all)]` in place of the direct expectation.
+Check the rule's groups and aliases when identifying the expectation. An expectation for `unused_variables` can still hold after this edit.
 
 ### Removing an empty statement can break a build
 

@@ -1842,6 +1842,20 @@ fn closure_tails_fit_the_binding_or_keep_a_block() {
     formatter_check::input(source);
 }
 
+/// A chain in an argument must fit through the match header or the first break inside it.
+/// Ignoring the subject kept a 61-column chain together. Moving the outer call first also split short callers.
+#[test]
+fn nested_match_closures_fit_the_enclosing_argument() {
+    let source = include_bytes!("fixtures/closure-chains/nested-match.rs");
+    let expected = include_bytes!("fixtures/closure-chains/nested-match-default.rs");
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
+    }
+    formatter_check::input(source);
+}
+
 /// The match subject can force a separate argument. A long binding can also split the chain before that call.
 #[test]
 fn match_closures_fit_the_call_and_its_binding() {

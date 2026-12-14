@@ -936,6 +936,20 @@ impl<'s> Shape<'s> {
         }
     }
 
+    /// A match can stay beside the parameters or move inside a block.
+    /// Keep the method prefix separate until the outer call supplies its column.
+    pub(super) fn match_closure(&self, value: SyntaxNode<'_>) -> Option<(u8, ClosureHead)> {
+        if self.links < 2 || !value.text().contains(&b'|') {
+            return None;
+        }
+        let (method, tries) = before_tries(value)?;
+        let closure = sole_argument(method).filter(|&a| is_closure(a))?;
+        let mut head = closure_head(closure).filter(|h| h.match_width != 0)?;
+        head.method_tries = line_width(tries);
+        let open = flat_width(value, self.first_dot, closure.range().start, None)?.0;
+        Some((line_width(open), head))
+    }
+
     pub(super) fn record_closure(&self) -> bool {
         matches!(self.flat_closure, Some(ClosureWidth::Record { .. }))
     }
@@ -1040,7 +1054,7 @@ impl<'s> Shape<'s> {
             // Even a braced closure cannot keep an overlong chain prefix on the binding line.
             return column + self.width + suffix > 100
                 || full > 60
-                    && head.match_layout(after_open, suffix + 3 * usize::from(tries), usize::from(tries))
+                    && head.match_layout(after_open, suffix + 3 * usize::from(tries), usize::from(tries), false)
                         == MatchLayout::Inline;
         }
         if let Some(call) = self.closure_call() {
@@ -1480,6 +1494,7 @@ pub(super) struct ClosureHead {
     wide_method: bool,
     pub(super) match_width: u8,
     subject: Option<NodeKind>,
+    match_call: bool,
 }
 
 impl ClosureHead {
@@ -1505,12 +1520,13 @@ impl ClosureHead {
     }
 
     /// A tuple or a chain can break inside the subject. Keep the block when that would split the condition.
-    fn match_layout(self, column: usize, suffix: usize, tries: usize) -> MatchLayout {
+    fn match_layout(self, column: usize, suffix: usize, tries: usize, nested: bool) -> MatchLayout {
         let argument = usize::from(self.match_width);
         let end = column + argument;
-        if end + tries > 102
-            || matches!(self.subject, Some(NodeKind::Aggregate | NodeKind::Postfix)) && end + suffix >= 100
-        {
+        // A nested method can move the closure before splitting a field access.
+        let split_subject = self.subject == Some(NodeKind::Aggregate)
+            || self.subject == Some(NodeKind::Postfix) && (!nested || self.match_call);
+        if end + tries > 102 || split_subject && end + suffix >= 100 {
             return MatchLayout::Block;
         }
         // A simple name can keep its own line and move the opening brace to the next one.
@@ -1519,6 +1535,24 @@ impl ClosureHead {
             MatchLayout::Vertical
         } else {
             MatchLayout::Inline
+        }
+    }
+
+    /// Fit the first line that the inner method will actually print.
+    pub(super) fn match_placement(self, open: u8, column: usize, suffix: usize) -> Placement {
+        let tries = usize::from(self.method_tries);
+        let after_open = column + usize::from(open);
+        let width = match self.match_layout(after_open, suffix + 3 * tries, tries, true) {
+            MatchLayout::Inline => self.match_width,
+            MatchLayout::Block if !self.block_wraps(after_open + suffix + 3 * tries) => self.width + 1,
+            MatchLayout::Block | MatchLayout::Vertical => 0,
+        };
+        if open.saturating_add(width) > 60 || after_open + suffix + tries > 100 {
+            Placement::Argument
+        } else if width == 0 {
+            Placement::Block
+        } else {
+            Placement::Inline
         }
     }
 
@@ -1539,7 +1573,7 @@ impl ClosureHead {
 
     /// Save the decision while the caller still knows the closing punctuation.
     pub(super) fn move_match(&mut self, column: usize, suffix: usize, tries: usize) -> bool {
-        let layout = self.match_layout(column, suffix, tries);
+        let layout = self.match_layout(column, suffix, tries, false);
         self.block = layout == MatchLayout::Block;
         layout == MatchLayout::Vertical
     }
@@ -1608,12 +1642,33 @@ pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
         macro_width: macro_tail_width(body).map_or(0, |tail| line_width(width + tail)),
         match_width,
         subject: subject.map(|node| node.kind()),
+        match_call: subject.and_then(match_call_open).is_some(),
     })
 }
 
 /// A comment inside a match keeps the source block around it.
-pub(super) fn match_width(body: SyntaxNode<'_>) -> Option<usize> {
+fn match_width(body: SyntaxNode<'_>) -> Option<usize> {
     match_header_width(match_subject(body)?)
+}
+
+/// A call in the match subject can put its arguments below the closure parameters.
+pub(super) fn match_first_line(body: SyntaxNode<'_>) -> Option<usize> {
+    let subject = match_subject(body)?;
+    // Preserve the original block when the arguments contain an unmeasured expression.
+    let full = match_header_width(subject)?;
+    if let Some(open) = match_call_open(subject) {
+        return Some(b"match ".len() + flat_width(subject, open, open, None)?.0);
+    }
+    Some(full)
+}
+
+fn match_call_open(subject: SyntaxNode<'_>) -> Option<usize> {
+    if subject.kind() != NodeKind::Postfix
+        || !matches!(subject.children().next(), Some(Element::Node(path)) if path.kind() == NodeKind::Path)
+    {
+        return None;
+    }
+    call_open(subject)
 }
 
 fn match_header_width(subject: SyntaxNode<'_>) -> Option<usize> {

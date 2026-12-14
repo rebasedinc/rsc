@@ -929,7 +929,7 @@ impl<'s> Parts<'s> {
                             });
                             if let Some(width) = tail {
                                 body = Body::ClosureTail { width, header: false };
-                            } else if let Some(width) = chains::match_width(node) {
+                            } else if let Some(width) = chains::match_first_line(node) {
                                 // The punctuation after the last arm does not use space on the match line.
                                 body = Body::ClosureTail { width: chains::line_width(width), header: true };
                             }
@@ -3581,6 +3581,7 @@ enum CallFit {
     Packed(chains::MethodHeaders),
     PlainMethod(chains::PlainMethod),
     Closure(u8, chains::ClosureHead),
+    Match(u8, chains::ClosureHead),
 }
 
 fn list_open<'s>(
@@ -3696,6 +3697,8 @@ fn list_open<'s>(
                     if arguments == 1 && kind.call() && !split {
                         if let Some(condition) = shape.conditional_closure(operand, style) {
                             fit = CallFit::Conditional(condition);
+                        } else if let Some((open, head)) = shape.match_closure(operand) {
+                            fit = CallFit::Match(open, head);
                         } else if let Some(headers) = shape.packed {
                             fit = CallFit::Packed(headers);
                         } else if let Some(method) = shape.argument_method() {
@@ -3823,7 +3826,7 @@ fn list_open<'s>(
             && last.is_some_and(|arg| {
                 arg.text().contains(&b'{') && chains::method_call(arg) && chains::record_chain_breaks(arg)
             })
-        || nested_chain && !short_callee && !(arguments == 1 && matches!(fit, CallFit::Closure(..)))
+        || nested_chain && !short_callee && !(arguments == 1 && matches!(fit, CallFit::Closure(..) | CallFit::Match(..)))
         || arguments > 1
             && !short_elements
             && (nested_call
@@ -3951,7 +3954,12 @@ impl ListStart {
             && head.match_width != 0
         {
             let tries = method_tries();
-            self.vertical |= head.move_match(lines.column() + 1, reserve(&source[end..]) + tries * 2, tries);
+            if lists.last().is_some_and(|list| list.split_closure) {
+                self.vertical = true;
+                head.move_match((lines.depth + 1) * 4, 1, 0);
+            } else {
+                self.vertical |= head.move_match(lines.column() + 1, reserve(&source[end..]) + tries * 2, tries);
+            }
         }
         let ListKind::SingleArgument {
             combine_chain,
@@ -4054,6 +4062,18 @@ impl ListStart {
         let indent = (lines.depth + 1) * 4;
         if let CallFit::Control(width) = fit {
             self.vertical |= width > 60 || used + usize::from(width) > 100;
+            return;
+        }
+        if let CallFit::Match(open, head) = fit {
+            let placement = head.match_placement(open, lines.column() + 1, reserve + 1);
+            self.vertical |= !*combine_chain && placement == chains::Placement::Argument;
+            let inner = if self.vertical {
+                head.match_placement(open, indent, 1)
+            } else {
+                placement
+            };
+            self.split_closure = inner == chains::Placement::Block;
+            *split_method = Some(inner == chains::Placement::Argument);
             return;
         }
         if let CallFit::Conditional(condition) = fit {
@@ -5082,7 +5102,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                     > 100
                             })
                         || lists.last().is_none_or(List::vertical)
-                            && chains::match_width(body)
+                            && chains::is_match(body)
+                            && chains::match_first_line(body)
                                 .is_some_and(|w| lines.column() + w > if lists.is_empty() { 102 } else { 100 })
                         || lists.last().is_some_and(|list| {
                             let suffix = source[node.range().end..].trim_ascii_start();
