@@ -1,7 +1,7 @@
 //! Shared method selection for a compiler-validated Rust crate root.
 //!
 //! The host supplies one complete, active, single-file crate with the standard prelude.
-//! This comparison covers direct calls on shared reference parameters. Unsupported inputs stay incomplete.
+//! This comparison covers direct shared calls and range indexing on reference parameters. Other inputs stay incomplete.
 //! Results borrow the exact tree. Callers must keep the project inputs separate from lint levels.
 
 mod scope;
@@ -69,7 +69,7 @@ pub struct Adjustments {
     /// Apply this many built-in dereferences first.
     pub dereferences: u8,
     /// If present, borrow, call this Deref implementation, then dereference its result.
-    /// Both paths end with a shared borrow.
+    /// Both paths end with a shared borrow. A slice method on an array also unsizes the reference.
     pub overloaded: Option<usize>,
 }
 
@@ -88,6 +88,7 @@ pub struct Method<'a> {
 struct Site<'a> {
     scope: usize,
     selected: Method<'a>,
+    minimum: usize,
 }
 
 /// Method facts for one project revision. A policy edit can reuse the complete analysis.
@@ -95,7 +96,19 @@ struct Site<'a> {
 pub struct Analysis<'a> {
     input: Input<'a>,
     scopes: Vec<Scope<'a>>,
+    slices: BTreeMap<(usize, usize), Slice<'a>>,
     sites: BTreeMap<(usize, usize), Site<'a>>,
+}
+
+/// A built-in slice or array parameter indexed by a range. The lower bound applies before indexing.
+#[derive(Clone, Copy, Debug)]
+pub struct Slice<'a> {
+    scope: usize,
+    receiver: Receiver<'a>,
+    /// Minimum number of elements on every path to this expression.
+    pub minimum: usize,
+    /// Whether the receiver is an exclusive reference.
+    pub mutable: bool,
 }
 
 /// Access to the method facts after checking the requested project and revision.
@@ -111,7 +124,7 @@ impl<'a> Analysis<'a> {
         let tree = input.tree;
         if input.unit.is_empty()
             || input.context.is_empty()
-            || tree.edition() != Edition::E2024
+            || !matches!(tree.edition(), Edition::E2021 | Edition::E2024)
             || !tree.diagnostics().is_empty()
         {
             return Err(Missing::Input);
@@ -119,6 +132,7 @@ impl<'a> Analysis<'a> {
         let mut result = Self {
             input,
             scopes: Vec::new(),
+            slices: BTreeMap::new(),
             sites: BTreeMap::new(),
         };
         scope::collect(tree.root(), &mut result).ok_or(Missing::Scope)?;
@@ -150,8 +164,45 @@ impl<'a> Methods<'a> {
         self.0.sites.get(&(range.start, range.end)).ok_or(Missing::Receiver)
     }
 
+    /// Lower bound on the length of a standard sequence at a direct method call.
+    ///
+    /// # Errors
+    /// Reject an unsupported call or a receiver that can execute user code.
+    pub fn minimum_len(self, call: SyntaxNode<'_>) -> Result<usize, Missing> {
+        let site = self.site(call)?;
+        if !matches!(site.selected.owner, Owner::Slice | Owner::VecDeque)
+            || site.selected.adjustments.overloaded.is_some()
+        {
+            return Err(Missing::Receiver);
+        }
+        Ok(site.minimum)
+    }
+
+    /// Resolve a range index on a parameter. Only built-in slice and array indexing qualifies.
+    ///
+    /// # Errors
+    /// Reject a stale node, a different expression or a missing receiver.
+    pub fn indexed(self, index: SyntaxNode<'_>) -> Result<Slice<'a>, Missing> {
+        if !index.belongs_to(self.0.input.tree) {
+            return Err(Missing::Stale);
+        }
+        let r = index.range();
+        self.0.slices.get(&(r.start, r.end)).copied().ok_or(Missing::Receiver)
+    }
+
+    /// Select a shared method on the receiver before indexing.
+    ///
+    /// # Errors
+    /// Refuse a missing receiver or an unknown method.
+    pub fn before_index(self, index: SyntaxNode<'_>, name: &str) -> Result<Method<'a>, Missing> {
+        let slice = self.indexed(index)?;
+        self.0.scopes[slice.scope]
+            .lookup(slice.receiver, name)
+            .ok_or(Missing::Method)
+    }
+
     /// Read the selected method of the original call.
-    /// The supported names are `get`, `first`, `front`, `last`, `back`, `len` and `iter`.
+    /// The supported names are `get`, `first`, `front`, `last`, `back`, `len`, `is_empty` and `iter`.
     ///
     /// # Errors
     /// A stale node or an unsupported receiver cannot supply a selection.

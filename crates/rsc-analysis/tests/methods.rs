@@ -179,9 +179,9 @@ fn generic<T>(s: &[T]) { let _ = s.get(0); }
 fn unsupported_method() {
     let tree = parse(
         b"
-trait Other { fn is_empty(self) -> bool; }
-impl Other for &[i32] { fn is_empty(self) -> bool { false } }
-fn empty(s: &[i32]) -> bool { s.is_empty() }
+trait Other { fn split_first(self) -> bool; }
+impl Other for &[i32] { fn split_first(self) -> bool { false } }
+fn split(s: &[i32]) { let _ = s.split_first(); }
 fn read(s: & [ /* element */ i32 ]) -> Option<&i32> { s.get(0) }
 ",
         Edition::E2024,
@@ -192,7 +192,7 @@ fn read(s: & [ /* element */ i32 ]) -> Option<&i32> { s.get(0) }
     assert_eq!(methods.resolve(calls.next().unwrap()), Err(Missing::Method));
     let get = calls.next().unwrap();
     assert_eq!(methods.resolve(get).unwrap().owner, Owner::Slice);
-    assert_eq!(methods.replacement(get, "is_empty"), Err(Missing::Method));
+    assert_eq!(methods.replacement(get, "split_first"), Err(Missing::Method));
     let statement = tree
         .root()
         .descendants()

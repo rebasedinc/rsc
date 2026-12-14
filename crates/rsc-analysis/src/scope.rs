@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 
-use crate::{Adjustments, Analysis, Base, Method, Owner, Receiver, Site, method_name};
+use crate::{Adjustments, Analysis, Base, Method, Owner, Receiver, Site, Slice, method_name};
 
 #[derive(Debug, Default)]
 pub(super) struct Scope<'a> {
@@ -26,7 +26,10 @@ pub(super) fn ident(text: &[u8]) -> Option<&str> {
 
 // Outside the reviewed set, a missing inherent entry cannot rule out a higher-priority method.
 pub(super) fn supported(name: &str) -> bool {
-    matches!(name, "get" | "first" | "front" | "last" | "back" | "len" | "iter")
+    matches!(
+        name,
+        "get" | "first" | "front" | "last" | "back" | "len" | "is_empty" | "iter"
+    )
 }
 
 pub(super) fn tokens(node: SyntaxNode<'_>) -> impl Iterator<Item = &[u8]> {
@@ -212,31 +215,99 @@ impl<'a> Scope<'a> {
             return;
         }
         let mut params = BTreeMap::new();
+        let mut exclusive = BTreeMap::new();
         for parameter in children(item, N::Parameter) {
             let Some(pattern) = children(parameter, N::Pattern).next() else {
                 return;
             };
-            if let Some(name) = ident(pattern.text())
-                && let Some(ty) = children(parameter, N::Type).next().and_then(|t| self.lower(t))
-                && ty.references > 0
+            let (Some(name), Some(ty)) = (ident(pattern.text()), children(parameter, N::Type).next()) else {
+                continue;
+            };
+            if let Some(receiver) = self.lower(ty).filter(|r| r.references > 0) {
+                params.insert(name, receiver);
+            } else if tokens(ty).take(2).eq([b"&".as_slice(), b"mut"])
+                && let Some(inner) = children(ty, N::Type).next().and_then(|t| self.lower(t))
+                && inner.references == 0
+                && self.traits.is_empty()
             {
-                params.insert(name, ty);
+                // Shared methods on a range reborrow the slice. A visible extension can change this lookup.
+                exclusive.insert(
+                    name,
+                    Receiver {
+                        base: inner.base,
+                        references: 1,
+                    },
+                );
             }
         }
+        let mut nonempty = std::collections::BTreeSet::new();
+        let scope = analysis.scopes.len();
         for statement in children(body, N::Statement) {
+            // A direct return on the empty path dominates subsequent statements. Only immutable bindings qualify.
+            let mut guard = tokens(statement);
+            if guard.next() == Some(b"if")
+                && let Some(name) = guard.next().and_then(ident)
+                && let Some(&ty) = params.get(name)
+                && guard.eq([
+                    b".".as_slice(),
+                    b"is_empty",
+                    b"(",
+                    b")",
+                    b"{",
+                    b"return",
+                    b"None",
+                    b";",
+                    b"}",
+                ])
+                && self.lookup(ty, "is_empty").is_some_and(|m| {
+                    matches!(m.owner, Owner::Slice | Owner::VecDeque) && m.adjustments.overloaded.is_none()
+                })
+            {
+                nonempty.insert(name);
+            }
+            let minimum = |name: &str, ty: Receiver<'_>| match ty.base {
+                Base::Array(_, length) => length,
+                _ => usize::from(nonempty.contains(name)),
+            };
             for call in children(statement, N::Postfix) {
-                if let Some(receiver) = call.method_receiver()
-                    && receiver.kind() == N::Path
-                    && let Some(ty) = ident(receiver.text()).and_then(|name| params.get(name))
+                let Some(receiver) = call.method_receiver() else {
+                    continue;
+                };
+                if receiver.kind() == N::Path
+                    && let Some(binding) = ident(receiver.text())
+                    && let Some(&ty) = params.get(binding)
                     && let Some(name) = method_name(call)
-                    && let Some(selected) = self.lookup(*ty, name)
+                    && let Some(selected) = self.lookup(ty, name)
                 {
                     let r = call.range();
                     analysis.sites.insert(
                         (r.start, r.end),
                         Site {
-                            scope: analysis.scopes.len(),
+                            scope,
                             selected,
+                            minimum: minimum(binding, ty),
+                        },
+                    );
+                }
+                // A range followed by two method calls, such as a slice iterator and its first step.
+                if let Some(index) = receiver.method_receiver()
+                    && index.kind() == N::Postfix
+                    && index.text().ends_with(b"]")
+                    && let Some(path) = index.child_nodes().next().filter(|p| p.kind() == N::Path)
+                    && let Some(binding) = ident(path.text())
+                    && let Some(&ty) = params.get(binding).or_else(|| exclusive.get(binding))
+                    && ty.references == 1
+                    && matches!(ty.base, Base::Slice(_) | Base::Array(..))
+                    && children(index, N::Range).next().is_some()
+                {
+                    let r = index.range();
+                    analysis.slices.insert(
+                        (r.start, r.end),
+                        Slice {
+                            scope,
+                            receiver: ty,
+                            minimum: minimum(binding, ty),
+                            mutable: exclusive.contains_key(binding),
                         },
                     );
                 }
@@ -268,6 +339,23 @@ impl<'a> Scope<'a> {
                 });
             }
         }
+        // Rust tries an unsized slice only after checking the array candidates.
+        if let Base::Array(element, _) = receiver.base {
+            return Some(Method {
+                receiver,
+                owner: self.candidate(
+                    Receiver {
+                        base: Base::Slice(element),
+                        references: 1,
+                    },
+                    name,
+                )?,
+                adjustments: Adjustments {
+                    dereferences: n,
+                    overloaded: None,
+                },
+            });
+        }
         // Only a single overloaded dereference to a slice is supported.
         let &(base, implementation) = self.deref.get(&receiver.base)?;
         Some(Method {
@@ -292,8 +380,8 @@ impl<'a> Scope<'a> {
 
     fn inherent(&self, base: Base<'a>, name: &str) -> Option<Owner> {
         match (base, name) {
-            (Base::Slice(_), "get" | "first" | "last" | "len" | "iter") => Some(Owner::Slice),
-            (Base::VecDeque(_), "get" | "front" | "back" | "len" | "iter") => Some(Owner::VecDeque),
+            (Base::Slice(_), "get" | "first" | "last" | "len" | "is_empty" | "iter") => Some(Owner::Slice),
+            (Base::VecDeque(_), "get" | "front" | "back" | "len" | "is_empty" | "iter") => Some(Owner::VecDeque),
             (Base::Struct(_), _) => self.inherent.get(&base)?.get(name).copied(),
             _ => None,
         }

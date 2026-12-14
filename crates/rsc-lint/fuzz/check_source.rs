@@ -4,7 +4,7 @@ use rsc_lint::{
     CheckError, CheckedFile, Finding, Level, Limits, LinkProblem, ModuleError, ModuleFindings, Origin, PreparedModule,
     RuleFile, Rules, UNFULFILLED_EXPECTATION,
     analysis::{Analysis, Input, Owner},
-    clippy::get_first,
+    clippy::{GET_FIRST, element_access},
 };
 use rsc_syntax::{Edition, SyntaxTree, parse};
 
@@ -69,9 +69,15 @@ pub(super) fn input(bytes: &[u8]) {
                 },
             );
             if let Ok(methods) = selected {
-                match get_first(node, methods) {
+                match element_access(node, methods) {
                     Err(range) => assert_eq!(range, node.range()),
                     Ok(None) => {}
+                    Ok(Some(hit)) if hit.rule != GET_FIRST => {
+                        if let Some(edit) = hit.suggestion() {
+                            assert!(!node.text().contains(&b'/'));
+                            assert!(edit.ends_with(')'));
+                        }
+                    }
                     Ok(Some(hit)) => {
                         let selected = methods.resolve(node).expect("known method");
                         assert!(matches!(selected.owner, Owner::Slice | Owner::VecDeque));

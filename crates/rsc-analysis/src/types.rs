@@ -9,6 +9,8 @@ use crate::scope::{Scope, ident, standard_path, tokens};
 pub enum Base<'a> {
     /// A slice of this primitive element type.
     Slice(&'a str),
+    /// An array with a literal length. Slice methods require an additional unsizing adjustment.
+    Array(&'a str, usize),
     /// A standard deque of this primitive element type with the default allocator.
     VecDeque(&'a str),
     /// Physical start of the local structure declaration.
@@ -44,10 +46,19 @@ impl<'a> Scope<'a> {
             let mut parts = tokens(ty);
             let base = if text.starts_with(b"[") {
                 let elem = parts.nth(1)?;
-                if !parts.eq([b"]".as_slice()]) {
-                    return None;
+                let elem = self.primitive(elem)?;
+                match parts.next()? {
+                    b"]" if parts.next().is_none() => Base::Slice(elem),
+                    b";" => {
+                        // Accept only values representable on every supported target, including 16-bit usize.
+                        let length = str::from_utf8(parts.next()?).ok()?.parse::<u16>().ok()?;
+                        if !parts.eq([b"]".as_slice()]) {
+                            return None;
+                        }
+                        Base::Array(elem, usize::from(length))
+                    }
+                    _ => return None,
                 }
-                Base::Slice(self.primitive(elem)?)
             } else if standard_path(&mut parts, b"collections", b"VecDeque") && parts.next() == Some(b"<") {
                 let elem = parts.next()?;
                 if !parts.eq([b">".as_slice()]) {

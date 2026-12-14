@@ -381,10 +381,10 @@ mod methods;
 /// A method name and a receiver type cannot identify the implementation. A trait can win before slice adjustment.
 /// Compare each proved call with the driver cases. Keep the warning when a comment or a different method blocks the edit.
 #[test]
-fn first_element() {
+fn element_access_matches_driver() {
     use methods::span;
     use rsc_analysis::{Analysis, Input};
-    use rsc_lint::clippy::{Decision, GET_FIRST, SourcePolicy, get_first};
+    use rsc_lint::clippy::{Decision, GET_FIRST, GET_LAST_WITH_LEN, ITER_NEXT_SLICE, SourcePolicy, element_access};
 
     let tree = rsc_syntax::parse(methods::SOURCE.as_bytes(), rsc_syntax::Edition::E2024);
     let input = Input {
@@ -395,13 +395,13 @@ fn first_element() {
     let analysis = Analysis::new(input).unwrap();
     let resolved = analysis.methods(input).unwrap();
     let source = SourcePolicy::read(&tree, 4096, |_| false).unwrap();
-    let entry = rsc_lint::catalog::clippy(GET_FIRST).unwrap();
     let mut got = Vec::new();
     let mut suppressed = Vec::new();
     for node in tree.root().descendants() {
-        let Some(hit) = get_first(node, resolved).unwrap() else {
+        let Some(hit) = element_access(node, resolved).unwrap() else {
             continue;
         };
+        let entry = rsc_lint::catalog::clippy(hit.rule).unwrap();
         let site = node.range();
         let level = source.at(site.start, entry.name, entry.groups, Warn).unwrap();
         if level != Decision::Level(Warn) {
@@ -409,7 +409,7 @@ fn first_element() {
             continue;
         }
         got.push(spelling::Finding {
-            rule: GET_FIRST,
+            rule: hit.rule,
             message: hit.to_string(),
             edits: hit
                 .suggestion()
@@ -433,10 +433,13 @@ fn first_element() {
     );
     let mut expected: Vec<_> = methods::expected()
         .into_iter()
-        .filter(|h| h.rule == GET_FIRST)
+        .filter(|h| matches!(h.rule, GET_FIRST | GET_LAST_WITH_LEN | ITER_NEXT_SLICE))
         .collect();
     for hit in &mut expected {
-        if hit.range == span(111, "s.get(/* retain */ 0)") || hit.range == span(126, "s.get(0)") {
+        if hit.rule != GET_FIRST
+            || hit.range == span(111, "s.get(/* retain */ 0)")
+            || hit.range == span(126, "s.get(0)")
+        {
             hit.edits.clear();
         }
     }
@@ -1057,4 +1060,81 @@ fn package_directives_without_build() {
         decide(b"#![forbid(clippy::negative_feature_names)] #![allow(clippy::cargo)]"),
         None
     );
+}
+
+/// Bounds and dispatch change the safety of the same spelling. Do not remove a panic, change a binding,
+/// drop a comment or redirect an array method to a trait. Preserve the neighboring safe edits.
+#[test]
+fn checked_element_changes() {
+    use rsc_analysis::{Analysis, Input};
+    use rsc_lint::clippy::{GET_FIRST, GET_LAST_WITH_LEN as LAST, ITER_NEXT_SLICE as NEXT, element_access};
+    let source = br"
+type Pair=[i32;2];
+fn values(s:&[i32], t:&[i32], p:&Pair) {
+    let _=s.get(s.len()-1);
+    let _=s.get(t.len()-1);
+    let _=s[1..].iter().next();
+    let _=s[0..].iter().next();
+    let _=p.get(0);
+    let _=p.get(p.len()-1);
+    let _=p.get(p.len() /* length */ -1);
+    let _=p[1..].iter().next();
+    let _=p[2..].iter().next();
+    let _=p[3..].iter().next();
+}
+fn last(s:&[i32])->Option<&i32> { if s.is_empty() {return None;} s.get(s.len()-1) }
+fn second(s:&[i32])->Option<&i32> { if s.is_empty() {return None;} s[1..].iter().next() }
+fn hidden(s:&[i32])->Option<&i32> { if !s.is_empty() {return None;} s.get(s.len()-1) }
+trait Lookup {fn last(&self)->Option<&i32>;}
+impl Lookup for [u8;2] {fn last(&self)->Option<&i32>{None}}
+fn local(s:&[u8;2])->Option<&u8> {s.get(s.len()-1)}
+mod exclusive {
+    pub fn first(s:&mut [i32])->Option<&mut i32> {s[0..].iter_mut().next()}
+    pub fn pair(s:&mut [i32;2])->Option<&mut i32> {s[1..].iter_mut().next()}
+    pub fn unknown(s:&mut [i32])->Option<&mut i32> {s[1..].iter_mut().next()}
+}
+";
+    for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {
+        let tree = rsc_syntax::parse(source, edition);
+        let input = Input {
+            tree: &tree,
+            unit: b"values",
+            context: b"stock",
+        };
+        let facts = Analysis::new(input).unwrap();
+        let methods = facts.methods(input).unwrap();
+        let hits = tree
+            .root()
+            .descendants()
+            .filter_map(|node| element_access(node, methods).unwrap())
+            .collect::<Vec<_>>();
+        let edits = hits.iter().map(|hit| hit.suggestion()).collect::<Vec<_>>();
+        let observed = hits
+            .iter()
+            .zip(&edits)
+            .map(|(h, s)| (h.rule, s.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            observed,
+            [
+                (LAST, None),
+                (NEXT, None),
+                (NEXT, Some("s.first()")),
+                (GET_FIRST, Some("p.first()")),
+                (LAST, Some("p.last()")),
+                (LAST, None),
+                (NEXT, Some("p.get(1)")),
+                (NEXT, Some("p.get(2)")),
+                (NEXT, None),
+                (LAST, Some("s.last()")),
+                (NEXT, Some("s.get(1)")),
+                (LAST, None),
+                (LAST, None),
+                (NEXT, Some("s.first_mut()")),
+                (NEXT, Some("s.get_mut(1)")),
+                (NEXT, None),
+            ],
+            "{edition:?}"
+        );
+    }
 }

@@ -1,0 +1,9 @@
+fn guard(s: &[i32]) -> Option<&i32> {
+    if s.is_empty() {return None;}
+    s.get(s.len() - 1)
+}
+fn slices(s: &mut [u8;2]) {
+    let _ = s[2..].iter_mut().next();
+    let _ = s[3..].iter().next();
+    let _ = s[/* keep */0..].iter().next();
+}

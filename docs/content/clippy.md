@@ -118,14 +118,14 @@ The comparison uses the method that Rust selects after it adjusts the receiver. 
 For example, an in-scope trait on `&&[i32]` can take precedence over a slice method.
 
 Subrosa selects the project unit, compiler context and source revision. The [shared analysis](../../crates/rsc-analysis/src/lib.rs) selects Rust methods.
-The private comparison accepts a compiler-validated, single-file Rust 2024 crate with the standard prelude.
+The private comparison accepts a compiler-validated, single-file Rust 2021 or 2024 crate with the standard prelude.
 The host must verify these conditions before comparison. A successful parse alone cannot establish them.
 
 1. Pass the exact unit identity, compiler context identity and tree to `Analysis::new`.
 2. Call `Analysis::methods` with the current inputs. Reuse the analysis across changes to reporting levels.
-3. Pass each syntax node and the resulting `Methods` to `get_first`. An error identifies a call that needs more analysis.
+3. Pass each syntax node and the resulting `Methods` to `element_access`. An error identifies a call that needs more analysis.
 4. Apply source policy at the start of the call. Keep the full call as the primary range.
-5. Read `FirstElement::suggestion` only for comparison. The comparison cannot authorize a write.
+5. Compare `ElementAccess::suggestion` with the complete driver proposal. Subrosa decides whether to write it.
 
 The analysis follows shared reference parameters, simple type aliases, local structures and concrete implementations in the current module.
 It covers primitive slices and standard deques with primitive elements. It follows one local `Deref` implementation to a slice.
@@ -136,6 +136,22 @@ A literal zero includes `0x0_usize`. A named constant with value zero stays sile
 For a slice, compare `s.get(0)` with `s.first()`. For a standard deque, compare it with `s.front()`.
 The rule checks the new name independently. A wrapper can reach slice access through `Deref` and declare its own `first`.
 Keep the warning when a comment, overloaded dereference, missing selection or different adjustment prevents an edit.
+
+## Last element and slice iterator access
+
+`clippy::get_last_with_len` reports `s.get(s.len() - 1)`. A different binding in `len()` stays silent.
+On empty input, subtraction can panic before the call. A custom `Deref` can return different results for the two reads.
+Require a nonempty sequence, equivalent receiver evaluations and the standard `last` or `back` method.
+
+`clippy::iter_next_slice` reports `s[n..].iter().next()` for a literal start and no upper bound.
+An index equal to the length produces an empty iterator. A larger index panics before iteration.
+Require a lower bound of at least `n` before replacing the call with `s.get(n)`.
+For a zero start, use `first`. A mutable iterator needs `get_mut` or `first_mut`.
+
+The [controls](../../crates/rsc-lint/tests/clippy.rs) use literal array lengths and a return on the empty path.
+Literal lengths fit a 16-bit `usize`. Longer lengths require target facts.
+A different guard, a shadowed parameter or an unsupported scope supplies no proof.
+Preserve every comment. A warning can survive without a replacement.
 
 ## Generic parameters and patterns
 
