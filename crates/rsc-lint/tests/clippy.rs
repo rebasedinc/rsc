@@ -501,105 +501,38 @@ fn read(s: &&[i32]) {
 /// A group suppression must preserve the other finding on the same literal. A denial must respect the warning cap.
 #[test]
 fn source_spellings() {
-    use rsc_lint::clippy::{
-        Decision, NEEDLESS_RAW_STRINGS, PatternChecks, REST_PATTERN_ACCESSIBLE_FIELD, RulePolicy, SourcePolicy,
-        numeric_literal,
-    };
+    use rsc_lint::clippy::{Decision, REST_PATTERN_ACCESSIBLE_FIELD, RulePolicy, SourceChecks, SourcePolicy};
     let tree = rsc_syntax::parse(spelling::SOURCE.as_bytes(), rsc_syntax::Edition::E2024);
     assert_eq!(tree.diagnostics(), &[]);
     let policy = SourcePolicy::read(&tree, 4096, |_| false).unwrap();
     let level = |name, site| {
         let entry = rsc_lint::catalog::clippy(name).unwrap();
-        let rule = RulePolicy::new(entry.name, entry.groups, Warn, Warn).with_limits(Warn, false);
+        let initial = if name == REST_PATTERN_ACCESSIBLE_FIELD {
+            entry.default
+        } else {
+            Warn
+        };
+        let rule = RulePolicy::new(entry.name, entry.groups, initial, Warn).with_limits(Warn, false);
         rule.at(&policy, 0, site).unwrap().decision().1
     };
     let mut got = Vec::new();
-    let mut record = |hit: spelling::Finding| {
-        let decision = level(hit.rule, hit.range.start);
-        if decision != Decision::Level(Allow) {
-            assert_eq!(decision, Decision::Level(Warn), "{}", hit.rule);
-            got.push(hit);
-        }
-    };
-    let mut patterns = PatternChecks::default();
-    let rest = rsc_lint::catalog::clippy(REST_PATTERN_ACCESSIBLE_FIELD).unwrap();
-    let allowed = |at| policy.at(at, rest.name, rest.groups, rest.default) == Some(Decision::Level(Allow));
+    let mut checks = SourceChecks::default();
+    let enabled = |name, at| level(name, at) != Decision::Level(Allow);
     for node in tree.root().descendants() {
-        patterns.visit(node, allowed, |m| {
-            record(spelling::Finding {
-                range: m.range.clone(),
-                rule: m.rule,
-                message: m.message.into_owned(),
-                pattern_help: m.help,
-                related: None,
-                edits: m
-                    .replacement
-                    .into_iter()
-                    .map(|text| (m.range.clone(), "MachineApplicable", text.to_owned()))
-                    .collect(),
-            });
-        });
-        if let Some(m) = rsc_lint::clippy::precedence(node) {
-            record(spelling::Finding {
-                pattern_help: None,
-                related: None,
-                range: node.range(),
-                rule: m.rule,
-                message: m.message.to_owned(),
-                edits: m
-                    .edits()
-                    .map(|(range, text)| (range, "MachineApplicable", text))
-                    .collect(),
-            });
-        }
-        rsc_lint::clippy::formatting(node, |m| {
-            record(spelling::Finding {
-                pattern_help: None,
-                related: None,
-                range: m.range,
-                rule: m.rule,
-                message: m.message.into_owned(),
-                edits: Vec::new(),
-            });
-        });
-        if let Some(lit) = rsc_syntax::LiteralExpr::cast(node) {
-            let plain = level(NEEDLESS_RAW_STRINGS, lit.range().start) != Decision::Level(Allow);
-            if let Some(m) = rsc_lint::clippy::raw_string(lit, plain, false) {
-                record(spelling::Finding {
-                    pattern_help: None,
-                    related: None,
-                    range: lit.range(),
-                    rule: m.rule,
-                    message: m.message.to_owned(),
-                    edits: m.removals().map(|r| (r, "MachineApplicable", String::new())).collect(),
-                });
-            }
-            numeric_literal(lit, NumericOptions::default(), |m| {
-                record(spelling::Finding {
-                    pattern_help: None,
-                    related: None,
-                    range: lit.range(),
-                    rule: m.rule,
-                    message: m.message.to_owned(),
-                    edits: m.suggestions().map(|(mode, s)| (lit.range(), mode, s)).collect(),
-                });
-            });
-        } else if node.kind() == rsc_syntax::NodeKind::Item {
-            rsc_lint::clippy::item_visibility(node, |m| {
-                record(spelling::Finding {
-                    pattern_help: None,
-                    related: None,
+        checks.visit(node, enabled, |m| {
+            let decision = level(m.rule, m.range.start);
+            if decision != Decision::Level(Allow) {
+                assert_eq!(decision, Decision::Level(Warn), "{}", m.rule);
+                got.push(spelling::Finding {
                     range: m.range.clone(),
                     rule: m.rule,
-                    message: m.message.to_owned(),
-                    edits: m
-                        .suggestion
-                        .into_iter()
-                        .map(|(mode, s)| (m.range.clone(), mode, s.to_owned()))
-                        .collect(),
+                    message: m.message.to_string(),
+                    pattern_help: m.help.clone(),
+                    related: None,
+                    edits: m.edits(),
                 });
-            });
-        }
+            }
+        });
     }
     assert_eq!(got, spelling::expected(true));
 }

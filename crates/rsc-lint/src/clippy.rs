@@ -11,6 +11,7 @@ mod patterns;
 mod policy;
 mod precedence;
 mod raw;
+mod source;
 mod visibility;
 
 pub use formatting::{FormattingMatch, formatting};
@@ -23,6 +24,7 @@ pub use patterns::{PatternChecks, PatternMatch, REST_PATTERN_ACCESSIBLE_FIELD};
 pub use policy::{AttributeMatch, CrateLevel, Decision, RulePolicy, SourcePolicy, attribute_argument};
 pub use precedence::{PrecedenceMatch, precedence};
 pub use raw::{NEEDLESS_RAW_STRINGS, RawStringMatch, raw_string};
+pub use source::{SourceChecks, SourceMatch};
 pub use visibility::{VisibilityMatch, item_visibility};
 
 use std::{collections::BTreeSet, fmt};
