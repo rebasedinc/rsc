@@ -89,7 +89,7 @@ pub struct SourceChecks {
 }
 
 // Decide once per file. Some predicates return several selectors for the same syntax.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Passes {
     type_names: bool,
     patterns: bool,
@@ -138,6 +138,13 @@ impl Passes {
             ]
             .into_iter()
             .any(&include),
+            precedence: include("clippy::precedence") || include("clippy::precedence_bits"),
+            ..Self::items(include)
+        }
+    }
+
+    fn items(include: impl Fn(&'static str) -> bool) -> Self {
+        Self {
             visibility: include("clippy::pub_with_shorthand")
                 || include("clippy::pub_without_shorthand")
                 || include("clippy::needless_pub_self"),
@@ -145,7 +152,6 @@ impl Passes {
             modules: include("clippy::inline_modules"),
             exports: include("clippy::pub_use"),
             lifetimes: include("clippy::single_char_lifetime_names"),
-            precedence: include("clippy::precedence") || include("clippy::precedence_bits"),
             operators: include("clippy::suspicious_assignment_formatting")
                 || include("clippy::suspicious_unary_op_formatting"),
             adjacent: include("clippy::possible_missing_else"),
@@ -155,6 +161,7 @@ impl Passes {
             assignments: include("clippy::multi_assignments"),
             parentheses: include("clippy::double_parens"),
             alternatives: include("clippy::needless_else") || include("clippy::else_if_without_else"),
+            ..Self::default()
         }
     }
 }
@@ -169,8 +176,12 @@ impl SourceChecks {
     /// Start a file with the package's literal settings and the directory for its child modules.
     /// Use the same path spelling as the driver. An empty directory names the current directory.
     pub fn new(numbers: NumericOptions, allow_one_hash: bool, directory: &str) -> Self {
+        Self::with_passes(Passes::new(|_| true), numbers, allow_one_hash, directory)
+    }
+
+    fn with_passes(run: Passes, numbers: NumericOptions, allow_one_hash: bool, directory: &str) -> Self {
         Self {
-            run: Passes::new(|_| true),
+            run,
             numbers,
             allow_one_hash,
             patterns: PatternChecks::default(),
