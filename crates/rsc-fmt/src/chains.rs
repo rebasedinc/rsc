@@ -335,6 +335,15 @@ impl LastMethod {
             {
                 return None;
             }
+            // A function inside the last method can put its arguments on separate lines.
+            // In that case the first line must also fit the function name and its opening parenthesis.
+            let nested = argument
+                .filter(|arg| arg.kind() == NodeKind::Postfix && !method_call(*arg) && tall_arguments(*arg))
+                .and_then(call_open);
+            let through_open = match nested {
+                Some(end) => flat_width(node, dot, end, None)?.0,
+                None => through_open,
+            };
             return Some(Self {
                 // A final block can break inside its braces to keep the method beside its receiver.
                 width: if braced && argument.is_none_or(nested_argument) && argument_width > 60 {
@@ -344,7 +353,7 @@ impl LastMethod {
                 },
                 through_open: line_width(through_open),
                 macro_width: 0,
-                tall_width: if argument.is_none() && tall_arguments(method) {
+                tall_width: if nested.is_some() || argument.is_none() && tall_arguments(method) {
                     line_width(width + 2 * tries)
                 } else {
                     0

@@ -187,6 +187,12 @@ The [receiver examples](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver
 The final method can move below the receiver when the complete argument needs more space than its continuation line.
 The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-calls-default.rs) also covers a macro inside the receiver.
 
+A function inside the final method can put its arguments on separate lines.
+The chain must fit through the function's opening parenthesis.
+The [nested function test](../../crates/rsc-fmt/tests/contracts.rs) shows the change between 100 and 101 columns.
+At 100 columns the outer list splits because the chain exceeds 60 columns.
+At 101 columns the inner list splits. This lets the chain stay beside the caller.
+
 A [nested method](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-method-default.rs) can keep a closure on one line after a break before the dot.
 The formatter compares the printed call beside the binding and below it. It also checks the argument on its own line.
 A vertical argument reserves its comma. A horizontal argument shares its line with the closing parentheses.

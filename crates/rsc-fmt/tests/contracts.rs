@@ -5006,6 +5006,54 @@ f.field(key,&|x|{use_it(x);done()});
     }
 }
 
+/// A nested function can split its list when the outer call crosses column 100.
+/// Counting only the method's own arguments split the chain even when three inner arguments needed separate lines.
+#[test]
+fn nested_function_arguments_can_keep_a_chain_together() {
+    let source = b"fn show(){
+row.place(mesh().x(step(2)).y(step(3)).by(blend_colours(paint::blue(),width / 4,height / 4)));
+list.place(mesh().x(step(2)).y(step(3)).by(blend_colours(paint::blue(),width / 4,height / 4)));
+list.place(mesh().x(step(2)).y(step(3)).by(blend_colours(start_coordinate, end_coordinate)));
+list.place(mesh().x(step(2)).y(step(3)).by(blend_colours_in_linear_space(paint::blue(), width / 4, height / 4)));
+}
+";
+    let expected = b"fn show() {
+    row.place(
+        mesh()
+            .x(step(2))
+            .y(step(3))
+            .by(blend_colours(paint::blue(), width / 4, height / 4)),
+    );
+    list.place(mesh().x(step(2)).y(step(3)).by(blend_colours(
+        paint::blue(),
+        width / 4,
+        height / 4,
+    )));
+    list.place(
+        mesh()
+            .x(step(2))
+            .y(step(3))
+            .by(blend_colours(start_coordinate, end_coordinate)),
+    );
+    list.place(
+        mesh()
+            .x(step(2))
+            .y(step(3))
+            .by(blend_colours_in_linear_space(
+                paint::blue(),
+                width / 4,
+                height / 4,
+            )),
+    );
+}
+";
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
+    }
+}
+
 /// A long chain splits a callback and its outer list. Applying its full width to a binding also moved the assignment.
 #[test]
 fn nested_callback_chains_use_the_outer_argument_limit() {
