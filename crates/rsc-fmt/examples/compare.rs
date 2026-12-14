@@ -13,7 +13,7 @@ mod pinned;
 mod snapshot;
 
 use rsc_fmt::{Options, StyleEdition};
-use rsc_syntax::{Edition, parse};
+use rsc_syntax::{Edition, SyntaxTree, parse};
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
@@ -57,20 +57,36 @@ fn run() -> Result<()> {
         [] => {}
         _ => return Err("expected --capture DIRECTORY or --replay".into()),
     }
+    let rows = fs::read_to_string(manifest)?;
+    let inputs = projects(&rows)?;
+    with_workspace(|work| compare(work, &inputs))?.report()
+}
+
+struct Project<'a> {
+    year: &'a str,
+    edition: Edition,
+    path: &'a Path,
+}
+
+fn projects(rows: &str) -> Result<Vec<Project<'_>>> {
     let mut inputs = Vec::new();
-    for line in fs::read_to_string(manifest)?.lines() {
+    for line in rows.lines() {
         let (year, path) = line.split_once('\t').ok_or("expected an edition, tab, and path")?;
         let edition = comparison::edition(year).ok_or_else(|| format!("unknown Rust edition {year}"))?;
-        inputs.push((year.to_owned(), edition, PathBuf::from(path)));
+        inputs.push(Project {
+            year,
+            edition,
+            path: Path::new(path),
+        });
     }
     if inputs.is_empty() {
         return Err("the formatting manifest is empty".into());
     }
-    inputs.sort_by(|a, b| a.0.cmp(&b.0));
-    with_workspace(|work| compare(work, &inputs))
+    inputs.sort_by_key(|p| p.year);
+    Ok(inputs)
 }
 
-fn with_workspace(compare: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+fn with_workspace<T>(compare: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let work = env::temp_dir().join(format!("rsc-format-{}-{stamp}", std::process::id()));
     fs::create_dir(&work)?;
@@ -79,20 +95,20 @@ fn with_workspace(compare: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     result
 }
 
-fn compare(work: &Path, inputs: &[(String, Edition, PathBuf)]) -> Result<()> {
+fn compare(work: &Path, inputs: &[Project<'_>]) -> Result<Counts> {
     fs::write(work.join("rustfmt.toml"), [])?;
     let mut counts = Counts::default();
     let limit = Instant::now();
-    for language in inputs.chunk_by(|a, b| a.0 == b.0) {
-        let (year, edition, _) = &language[0];
+    for language in inputs.chunk_by(|a, b| a.year == b.year) {
+        let Project { year, edition, .. } = language[0];
         for batch in language.chunks(32) {
             let mut names = Vec::new();
             let mut sources = Vec::new();
-            for (_, _, path) in batch {
+            for project in batch {
                 names.push(work.join(format!("case{}.rs", names.len())));
-                sources.push(fs::read(path)?);
+                sources.push(fs::read(project.path)?);
             }
-            let trees: Vec<_> = sources.iter().map(|s| parse(s, *edition)).collect();
+            let trees: Vec<_> = sources.iter().map(|s| parse(s, edition)).collect();
             for (style, style_edition) in [("2021", StyleEdition::E2021), ("2024", StyleEdition::E2024)] {
                 if limit.elapsed() > Duration::from_secs(570) {
                     return Err("the corpus comparison exceeded 570 seconds".into());
@@ -103,21 +119,14 @@ fn compare(work: &Path, inputs: &[(String, Edition, PathBuf)]) -> Result<()> {
                 reference(work, year, style, &names)?;
                 let first: Vec<_> = names.iter().map(fs::read).collect::<io::Result<_>>()?;
                 reference(work, year, style, &names)?;
-                for ((((name, tree), (_, _, path)), once), source) in
+                for ((((name, tree), project), once), source) in
                     names.iter().zip(&trees).zip(batch).zip(&first).zip(&sources)
                 {
                     let twice = fs::read(name)?;
                     counts.files += 1;
                     let expected = if once == &twice {
                         once
-                    } else if (year == "2021"
-                        && style == "2024"
-                        && path.ends_with("src/codecs/pnm/decoder.rs")
-                        && known_decoder_change(once, &twice))
-                        || (matches!(year.as_str(), "2021" | "2024")
-                            && (known_receiver_change(source, once, &twice)
-                                || known_callback_change(source, once, &twice)))
-                    {
+                    } else if project.approved(style, source, once, &twice) {
                         reference(work, year, style, std::slice::from_ref(name))?;
                         if fs::read(name)? != twice {
                             return Err("the approved layout changed on its third reference pass".into());
@@ -128,38 +137,17 @@ fn compare(work: &Path, inputs: &[(String, Edition, PathBuf)]) -> Result<()> {
                         counts.oracle_conflicts += 1;
                         eprintln!(
                             "new rustfmt second-pass difference: {} ({year}, {style})",
-                            path.display()
+                            project.path.display()
                         );
                         continue;
                     };
-                    let options = Options { style_edition };
-                    let failure = match comparison::check(tree, options, expected) {
-                        Err(_) => {
-                            counts.declined += 1;
-                            Some("declined")
-                        }
-                        Ok(check) => {
-                            if !check.stable {
-                                counts.unstable += 1;
-                                Some("unstable")
-                            } else if !check.tree || !check.macros {
-                                counts.structure += 1;
-                                Some("structure")
-                            } else if !check.bytes {
-                                counts.different += 1;
-                                Some("different")
-                            } else {
-                                counts.matches += 1;
-                                None
-                            }
-                        }
-                    };
+                    let failure = counts.check(tree, Options { style_edition }, expected);
                     if let Some(reason) = failure
                         && counts.files - counts.matches <= 10
                     {
                         eprintln!(
                             "{reason}: {} ({year}, {style}, {} source bytes)",
-                            path.display(),
+                            project.path.display(),
                             source.len()
                         );
                     }
@@ -167,11 +155,53 @@ fn compare(work: &Path, inputs: &[(String, Edition, PathBuf)]) -> Result<()> {
             }
         }
     }
-    println!("{counts:?}");
-    if counts.files != counts.matches {
-        return Err("formatter qualification failed".into());
+    Ok(counts)
+}
+
+impl Project<'_> {
+    fn approved(&self, style: &str, source: &[u8], once: &[u8], twice: &[u8]) -> bool {
+        let year = self.year;
+        (year == "2021"
+            && style == "2024"
+            && self.path.ends_with("src/codecs/pnm/decoder.rs")
+            && known_decoder_change(once, twice))
+            || (matches!(year, "2021" | "2024")
+                && (known_receiver_change(source, once, twice) || known_callback_change(source, once, twice)))
     }
-    Ok(())
+}
+
+impl Counts {
+    fn check(&mut self, tree: &SyntaxTree<'_>, options: Options, expected: &[u8]) -> Option<&'static str> {
+        match comparison::check(tree, options, expected) {
+            Err(_) => {
+                self.declined += 1;
+                Some("declined")
+            }
+            Ok(check) => {
+                if !check.stable {
+                    self.unstable += 1;
+                    Some("unstable")
+                } else if !check.tree || !check.macros {
+                    self.structure += 1;
+                    Some("structure")
+                } else if !check.bytes {
+                    self.different += 1;
+                    Some("different")
+                } else {
+                    self.matches += 1;
+                    None
+                }
+            }
+        }
+    }
+
+    fn report(self) -> Result<()> {
+        println!("{self:?}");
+        if self.files != self.matches {
+            return Err("formatter qualification failed".into());
+        }
+        Ok(())
+    }
 }
 
 /// A different source or output must still report a new reference conflict.

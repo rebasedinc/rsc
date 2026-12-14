@@ -35,14 +35,19 @@ pub(crate) struct Suite {
 
 /// The largest pinned file is the manifest. Limit each read to 128 KiB and one overflow byte.
 pub(crate) fn read(path: &Path) -> io::Result<Vec<u8>> {
+    read_limited(path, 128)
+}
+
+pub(crate) fn read_limited(path: &Path, kib: u16) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let file = fs::File::open(path).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::other(format!("expected a file at {}", path.display())));
     }
-    file.take(131_073).read_to_end(&mut bytes)?;
-    if bytes.len() > 131_072 {
-        return Err(io::Error::other(format!("{} exceeds 128 KiB", path.display())));
+    let limit = usize::from(kib) * 1024;
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::other(format!("{} exceeds {kib} KiB", path.display())));
     }
     Ok(bytes)
 }

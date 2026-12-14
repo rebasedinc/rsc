@@ -13,6 +13,14 @@ const TOOLCHAIN: &[u8] = include_bytes!("../../../../rust-toolchain.toml");
 
 pub(super) fn capture(manifest: &Path, destination: &Path) -> Result<()> {
     let mut suite = Suite::load(manifest)?;
+    capture_into(destination, |work| {
+        verify_reference(work, &mut suite)?;
+        suite.save(destination)?;
+        replay(&destination.join("cases.tsv"))
+    })
+}
+
+fn capture_into<T>(destination: &Path, save: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     fs::create_dir(destination).map_err(|e| format!("cannot create {}: {e}", destination.display()))?;
     let result = with_workspace(|work| {
         fs::write(work.join("rustfmt.toml"), [])?;
@@ -26,9 +34,7 @@ pub(super) fn capture(manifest: &Path, destination: &Path) -> Result<()> {
             }
         }
         identity(destination)?;
-        verify_reference(work, &mut suite)?;
-        suite.save(destination)?;
-        replay(&destination.join("cases.tsv"))
+        save(work)
     });
     if result.is_err() {
         fs::remove_dir_all(destination)?;
