@@ -140,6 +140,12 @@ pub(super) fn collect<'a>(root: SyntaxNode<'a>, analysis: &mut Analysis<'a>) -> 
     (impls == 0).then_some(())
 }
 
+#[derive(Clone, Copy)]
+struct Reference<'a> {
+    ty: Receiver<'a>,
+    exclusive: bool,
+}
+
 impl<'a> Scope<'a> {
     fn implementation(&mut self, item: SyntaxNode<'a>) -> Option<()> {
         if generic(item) {
@@ -215,6 +221,24 @@ impl<'a> Scope<'a> {
         Some(())
     }
 
+    fn reference(&self, ty: SyntaxNode<'a>) -> Option<Reference<'a>> {
+        if let Some(ty) = self.lower(ty).filter(|r| r.references > 0) {
+            return Some(Reference { ty, exclusive: false });
+        }
+        // Exclude extensions before proving an exclusive reborrow, including a reference with a lifetime.
+        if !self.traits.is_empty() || !ty.text().starts_with(b"&") || words(ty).next() != Some("mut") {
+            return None;
+        }
+        let inner = self.lower(children(ty, N::Type).next()?)?;
+        (inner.references == 0).then_some(Reference {
+            ty: Receiver {
+                base: inner.base,
+                references: 1,
+            },
+            exclusive: true,
+        })
+    }
+
     fn function(&self, item: SyntaxNode<'a>, analysis: &mut Analysis<'a>) {
         // Only lifetime parameters can leave all type names and trait candidates unchanged.
         if children(item, N::Where).next().is_some()
@@ -232,30 +256,15 @@ impl<'a> Scope<'a> {
             return;
         }
         let mut params = BTreeMap::new();
-        let mut exclusive = BTreeMap::new();
         for parameter in children(item, N::Parameter) {
             let Some(pattern) = children(parameter, N::Pattern).next() else {
                 return;
             };
-            let (Some(name), Some(ty)) = (ident(pattern.text()), children(parameter, N::Type).next()) else {
-                continue;
-            };
-            if let Some(receiver) = self.lower(ty).filter(|r| r.references > 0) {
-                params.insert(name, receiver);
-            } else if ty.text().starts_with(b"&")
-                && words(ty).next() == Some("mut")
-                && let Some(inner) = children(ty, N::Type).next().and_then(|t| self.lower(t))
-                && inner.references == 0
-                && self.traits.is_empty()
+            if let Some(name) = ident(pattern.text())
+                && let Some(ty) = children(parameter, N::Type).next()
+                && let Some(reference) = self.reference(ty)
             {
-                // Exclude extensions before proving an exclusive reborrow, including a reference with a lifetime.
-                exclusive.insert(
-                    name,
-                    Receiver {
-                        base: inner.base,
-                        references: 1,
-                    },
-                );
+                params.insert(name, reference);
             }
         }
         let mut nonempty = std::collections::BTreeSet::new();
@@ -266,7 +275,7 @@ impl<'a> Scope<'a> {
             let mut guard = tokens(statement);
             if guard.next() == Some(b"if")
                 && let Some(name) = guard.next().and_then(ident)
-                && let Some(&ty) = params.get(name).or_else(|| exclusive.get(name))
+                && let Some(&Reference { ty, .. }) = params.get(name)
                 && guard.eq([
                     b".".as_slice(),
                     b"is_empty",
@@ -294,7 +303,7 @@ impl<'a> Scope<'a> {
                 };
                 if receiver.kind() == N::Path
                     && let Some(binding) = ident(receiver.text())
-                    && let Some(&ty) = params.get(binding)
+                    && let Some(&Reference { ty, exclusive: false }) = params.get(binding)
                     && let Some(name) = method_name(call)
                     && let Some(selected) = self.lookup(ty, name)
                 {
@@ -314,7 +323,7 @@ impl<'a> Scope<'a> {
                     && index.text().ends_with(b"]")
                     && let Some(path) = index.child_nodes().next().filter(|p| p.kind() == N::Path)
                     && let Some(binding) = ident(path.text())
-                    && let Some(&ty) = params.get(binding).or_else(|| exclusive.get(binding))
+                    && let Some(&Reference { ty, exclusive }) = params.get(binding)
                     && ty.references == 1
                     && matches!(ty.base, Base::Slice(_) | Base::Array(..))
                     && children(index, N::Range).next().is_some()
@@ -326,7 +335,7 @@ impl<'a> Scope<'a> {
                             scope,
                             receiver: ty,
                             minimum: minimum(binding, ty),
-                            mutable: exclusive.contains_key(binding),
+                            mutable: exclusive,
                         },
                     );
                 }
