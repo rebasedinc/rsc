@@ -129,12 +129,13 @@ For a single file, use this procedure.
 4. Apply source policy at the start of the call. Keep the full call as the primary range.
 5. Compare `ElementAccess::suggestion` with the complete driver proposal. Subrosa decides whether to write it.
 
-For external modules, use `Analysis::linked` instead of steps 1 and 2.
+For external modules or a known compiler configuration, use `Analysis::linked` instead of steps 1 and 2.
 
 1. Select each file from the same project revision. Reject missing, repeated and ambiguous sources.
 2. Give each `Module` its parent file index, declaration offset and complete tree. Put parents first. The root index is zero.
-3. Use the callback for steps 3 to 5. Match the file index before you compare byte ranges.
-4. Check all source digests against the compiler action before a write. Include files that supply only imports.
+3. Supply a stable answer for each `cfg` attribute on an import. Return `None` for an unknown condition.
+4. Use the file callback for steps 3 to 5. Match the file index before you compare byte ranges.
+5. Check all source digests against the compiler action before a write. Include files that supply only imports.
 
 The analysis follows shared reference parameters, simple type aliases, local structures and concrete implementations in the current module.
 It covers slices, arrays, standard vectors and standard deques with primitive elements.
@@ -145,8 +146,9 @@ Use paths from `crate` with up to 32 components, including the root and the impo
 The import can precede the declaration of `api`. Each path can follow up to 31 reexports before the standard collection.
 An import can rename a deque to `Vec`. The module binding takes precedence over the prelude.
 An inherent method wins at the same receiver type. A trait on a closer receiver can win first.
-For direct `#[cfg]` imports of standard vectors and deques, the imported name and its reexports stay unresolved.
-The host supplies no active branch for these imports. Independent receivers can still qualify.
+An inactive import binds no name. An active import binds all names in its group.
+An unknown condition on a direct collection import leaves that name and its reexports unresolved. Independent receivers can still qualify.
+`Analysis::new` treats all import conditions as unknown.
 A glob, an unknown group member, a cycle, a macro or another conditional declaration can leave the check incomplete.
 
 A literal zero includes `0x0_usize`. A named constant with value zero stays silent.

@@ -378,18 +378,23 @@ pub mod facade { pub(crate) use crate::api::{Items as List}; }";
                     tree,
                 });
             let mut owners = Vec::new();
-            Analysis::linked(input(&root), &modules, |index, node, methods| {
-                for call in node.descendants().filter(|n| n.method_receiver().is_some()) {
-                    let found = methods.resolve(call).unwrap();
-                    owners.push((index, found.owner));
-                    let name = if index == 1 { replacement } else { "first" };
-                    assert_eq!(methods.replacement(call, name), Ok(found));
-                    assert_eq!(
-                        methods.resolve(if index == 1 { same } else { get }),
-                        Err(Missing::Stale)
-                    );
-                }
-            })
+            Analysis::linked(
+                input(&root),
+                &modules,
+                |_| None,
+                |index, node, methods| {
+                    for call in node.descendants().filter(|n| n.method_receiver().is_some()) {
+                        let found = methods.resolve(call).unwrap();
+                        owners.push((index, found.owner));
+                        let name = if index == 1 { replacement } else { "first" };
+                        assert_eq!(methods.replacement(call, name), Ok(found));
+                        assert_eq!(
+                            methods.resolve(if index == 1 { same } else { get }),
+                            Err(Missing::Stale)
+                        );
+                    }
+                },
+            )
             .unwrap();
             assert_eq!(owners, [(1, expected), (2, Owner::Slice)]);
         }
@@ -434,15 +439,20 @@ fn incomplete_module_set() {
         (vec![a, Module { tree: &other, ..b }], Missing::Input),
         (vec![a, Module { tree: &root, ..b }], Missing::Input),
     ] {
-        let result = Analysis::linked(input(&root), &bad, |_, _, _| panic!("incomplete module set"));
+        let result = Analysis::linked(input(&root), &bad, |_| None, |_, _, _| panic!("incomplete module set"));
         assert_eq!(result, Err(reason));
     }
     let mut files = [&root, &child, &leaf].into_iter().enumerate();
-    Analysis::linked(input(&root), &[a, b], |id, node, _| {
-        let (expected, tree) = files.next().unwrap();
-        assert_eq!(id, expected);
-        assert!(node.belongs_to(tree));
-    })
+    Analysis::linked(
+        input(&root),
+        &[a, b],
+        |_| None,
+        |id, node, _| {
+            let (expected, tree) = files.next().unwrap();
+            assert_eq!(id, expected);
+            assert!(node.belongs_to(tree));
+        },
+    )
     .unwrap();
     assert!(files.next().is_none());
 }
@@ -496,21 +506,59 @@ fn nested_collection_paths() {
         tree,
     });
     let mut answers = Vec::new();
-    Analysis::linked(input(&root), &modules, |index, node, methods| {
-        for call in node.descendants().filter(|n| n.method_receiver().is_some()) {
-            let method = methods.resolve(call).unwrap();
-            let name = if method.owner == Owner::VecDeque {
-                "front"
-            } else {
-                "first"
-            };
-            assert_eq!(methods.replacement(call, name), Ok(method));
-            answers.push((index, method.owner, method.adjustments.overloaded));
-        }
-    })
+    Analysis::linked(
+        input(&root),
+        &modules,
+        |_| None,
+        |index, node, methods| {
+            for call in node.descendants().filter(|n| n.method_receiver().is_some()) {
+                let method = methods.resolve(call).unwrap();
+                let name = if method.owner == Owner::VecDeque {
+                    "front"
+                } else {
+                    "first"
+                };
+                assert_eq!(methods.replacement(call, name), Ok(method));
+                answers.push((index, method.owner, method.adjustments.overloaded));
+            }
+        },
+    )
     .unwrap();
     assert_eq!(
         answers,
         [(0, Owner::VecDeque, None), (0, Owner::Slice, Some(Deref::Vec))]
     );
+}
+
+/// Only an inactive import can expose the prelude again. A missing fact must keep
+/// the whole group unresolved, even when another condition on the same import holds.
+#[test]
+fn configured_imports() {
+    let tree = parse(
+        br#"
+#[cfg(feature = "queue")] #[cfg(test)]
+use std::collections::{VecDeque as Vec, VecDeque as Queue};
+fn read(s: &Vec<i32>) { s.get(0); }
+"#,
+        Edition::E2024,
+    );
+    for (queue, test, expected) in [
+        (Some(true), Some(true), Ok(Owner::VecDeque)),
+        (Some(false), Some(true), Ok(Owner::Slice)),
+        (Some(true), None, Err(Missing::Receiver)),
+        (None, Some(false), Ok(Owner::Slice)),
+    ] {
+        let active = |attr: SyntaxNode<'_>| match attr.text() {
+            b"#[cfg(feature = \"queue\")]" => queue,
+            b"#[cfg(test)]" => test,
+            other => panic!("unexpected attribute {other:?}"),
+        };
+        let mut actual = Vec::new();
+        Analysis::linked(input(&tree), &[], active, |_, _, methods| {
+            let call = calls(&tree).next().unwrap();
+            actual.push(methods.resolve(call).map(|m| m.owner));
+        })
+        .unwrap();
+        assert_eq!(actual, [expected]);
+    }
 }

@@ -60,16 +60,25 @@ enum Import<'a> {
 }
 
 /// Full paths distinguish equal names in different modules, independent of declaration order.
-#[derive(Default)]
-pub(super) struct Exports<'a>(BTreeMap<Vec<&'a str>, Import<'a>>);
+pub(super) struct Exports<'a, 'cfg> {
+    paths: BTreeMap<Vec<&'a str>, Import<'a>>,
+    active: &'cfg dyn Fn(SyntaxNode<'a>) -> Option<bool>,
+}
 
-impl<'a> Exports<'a> {
+impl<'a, 'cfg> Exports<'a, 'cfg> {
+    pub(super) fn new(active: &'cfg dyn Fn(SyntaxNode<'a>) -> Option<bool>) -> Self {
+        Self {
+            paths: BTreeMap::new(),
+            active,
+        }
+    }
+
     pub(super) fn record(&mut self, module: &[&'a str], item: SyntaxNode<'a>) -> Option<()> {
-        imports(item, |origin, alias| {
+        imports(item, self.active, |origin, alias| {
             let mut path = module.to_vec();
             path.push(alias);
             let conditional = matches!(origin, Import::Collection(TypeName::Conditional));
-            match self.0.insert(path, origin) {
+            match self.paths.insert(path, origin) {
                 None => Some(()),
                 Some(Import::Collection(TypeName::Conditional)) if conditional => Some(()),
                 _ => None,
@@ -83,7 +92,7 @@ impl<'a> Exports<'a> {
         for _ in 0..32 {
             match origin {
                 Import::Collection(ty) => return Some(*ty),
-                Import::Path(path) => origin = self.0.get(path)?,
+                Import::Path(path) => origin = self.paths.get(path)?,
             }
         }
         None
@@ -125,30 +134,41 @@ fn import_path<'a>(
     Some(())
 }
 
-// Only direct imports of known collections can vary without introducing a trait.
-// Return the number of cfg attributes accounted for on this item.
-fn imports<'a>(item: SyntaxNode<'a>, mut bind: impl FnMut(Import<'a>, &'a str) -> Option<()>) -> Option<usize> {
-    let conditions = item
-        .child_nodes()
-        .filter(|node| node.kind() == N::Attribute)
-        .filter(|attr| {
-            attr.child_nodes()
-                .any(|child| child.kind() == N::Path && child.text() == b"cfg")
-        })
-        .count();
+// Count every condition on this import. A false condition removes the whole group.
+// Only known collections can stay unresolved without introducing an unknown trait.
+fn imports<'a>(
+    item: SyntaxNode<'a>,
+    active: &dyn Fn(SyntaxNode<'a>) -> Option<bool>,
+    mut bind: impl FnMut(Import<'a>, &'a str) -> Option<()>,
+) -> Option<usize> {
+    let mut conditions = 0;
+    let mut disabled = false;
+    let mut unknown = false;
+    for attr in item.child_nodes().filter(|node| node.kind() == N::Attribute) {
+        if attr
+            .child_nodes()
+            .any(|child| child.kind() == N::Path && child.text() == b"cfg")
+        {
+            conditions += 1;
+            match active(attr) {
+                Some(false) => disabled = true,
+                None => unknown = true,
+                Some(true) => {}
+            }
+        }
+    }
+    if disabled {
+        return Some(conditions);
+    }
     let mut parts = tokens(item).peekable();
     parts.find(|&t| t == b"use")?;
     import_path(&mut parts, &mut [""; PATH_LIMIT], 0, &mut |path, alias| {
         let origin = match path {
             ["std", module, ty] => {
                 let collection = TypeName::collection(module.as_bytes(), ty.as_bytes())?;
-                Import::Collection(if conditions == 0 {
-                    collection
-                } else {
-                    TypeName::Conditional
-                })
+                Import::Collection(if unknown { TypeName::Conditional } else { collection })
             }
-            ["crate", _, ..] if conditions == 0 => Import::Path(path.to_vec()),
+            ["crate", _, ..] if !unknown => Import::Path(path.to_vec()),
             _ => return None,
         };
         bind(origin, alias)
@@ -157,8 +177,8 @@ fn imports<'a>(item: SyntaxNode<'a>, mut bind: impl FnMut(Import<'a>, &'a str) -
 }
 
 impl<'a> Scope<'a> {
-    pub(super) fn import(&mut self, item: SyntaxNode<'a>, exports: &Exports<'a>) -> Option<usize> {
-        imports(item, |origin, name| {
+    pub(super) fn import(&mut self, item: SyntaxNode<'a>, exports: &Exports<'a, '_>) -> Option<usize> {
+        imports(item, exports.active, |origin, name| {
             self.types.push((name, exports.resolve(&origin)?));
             Some(())
         })

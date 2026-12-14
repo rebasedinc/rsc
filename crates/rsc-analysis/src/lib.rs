@@ -174,18 +174,21 @@ impl<'a> Analysis<'a> {
     /// Reject an unknown input or scope. Individual unsupported receivers remain unresolved.
     pub fn new(input: Input<'a>) -> Result<Self, Missing> {
         let file = File::new(input)?;
-        let exports = scope::exports(std::slice::from_ref(&file)).ok_or(Missing::Scope)?;
+        let exports = scope::exports(std::slice::from_ref(&file), &|_| None).ok_or(Missing::Scope)?;
         Self::build(file, &exports)
     }
 
     /// Check the complete module set before exposing any method. Each callback borrows one physical file.
     /// The host supplies parents before children. Never combine selections from different revisions.
+    /// For each `cfg` on an import, `active` must give the same answer for the whole action.
+    /// Return `None` for an unknown condition. A missing answer must never select a fallback binding.
     ///
     /// # Errors
     /// Reject a repeated tree, a missing or extra link, or a scope that can change selection.
     pub fn linked(
         input: Input<'a>,
         modules: &[Module<'a>],
+        active: impl Fn(SyntaxNode<'a>) -> Option<bool>,
         mut visit: impl FnMut(usize, SyntaxNode<'_>, Methods<'_>),
     ) -> Result<(), Missing> {
         let mut files = vec![File::new(input)?];
@@ -207,7 +210,7 @@ impl<'a> Analysis<'a> {
             }
             files.push(child);
         }
-        let exports = scope::exports(&files).ok_or(Missing::Scope)?;
+        let exports = scope::exports(&files, &active).ok_or(Missing::Scope)?;
         let analyses = files
             .into_iter()
             .map(|file| Self::build(file, &exports))
@@ -218,7 +221,7 @@ impl<'a> Analysis<'a> {
         Ok(())
     }
 
-    fn build(file: File<'a>, exports: &types::Exports<'a>) -> Result<Self, Missing> {
+    fn build(file: File<'a>, exports: &types::Exports<'a, '_>) -> Result<Self, Missing> {
         let input = file.input;
         let mut result = Self {
             input,

@@ -70,8 +70,11 @@ fn generic(item: SyntaxNode<'_>) -> bool {
     item.child_nodes().any(|c| matches!(c.kind(), N::Generics | N::Where))
 }
 
-pub(super) fn exports<'a>(files: &[File<'a>]) -> Option<Exports<'a>> {
-    let mut exports = Exports::default();
+pub(super) fn exports<'a, 'cfg>(
+    files: &[File<'a>],
+    active: &'cfg dyn Fn(SyntaxNode<'a>) -> Option<bool>,
+) -> Option<Exports<'a, 'cfg>> {
+    let mut exports = Exports::new(active);
     let root = files.first()?;
     let mut modules = vec![(root, root.input.tree.root(), vec!["crate"])];
     // A child file has exactly one earlier parent. A path needs one final slot for the imported name.
@@ -106,7 +109,7 @@ pub(super) fn exports<'a>(files: &[File<'a>]) -> Option<Exports<'a>> {
 pub(super) fn collect<'a>(
     root: SyntaxNode<'a>,
     analysis: &mut Analysis<'a>,
-    exports: &Exports<'a>,
+    exports: &Exports<'a, '_>,
     mut linked: BTreeMap<usize, usize>,
 ) -> Option<()> {
     // An impl inside a function or a constant still affects calls elsewhere in the crate.
