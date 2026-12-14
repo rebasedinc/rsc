@@ -53,6 +53,8 @@ The pinned driver checks [37 source rules](crates/rsc-lint/tests/fixtures/stock/
 The native tests use Rust 2021 and 2024. They check each rule alone and in the group under the same policy.
 Both implementations use independent expectations for [spelling](crates/rsc-lint/tests/fixtures/spelling.rs) and [structure](crates/rsc-lint/tests/fixtures/structure.rs).
 The comparison includes each formatting note, module path and visibility alternative.
+The same invocation checks a forwarded item and a generated module. Check both expansion spans on each generated suggestion.
+The [item tests](crates/rsc-lint/tests/clippy/expansion.rs) also check repeated input, directive offsets and incomplete evidence.
 The native pass withholds two suggestions that would erase comments in parentheses and type annotations.
 The native comparison rejects a visibility edit that erases a comment.
 It also rejects two false positives and corrects a raw string edit that would close the literal early.

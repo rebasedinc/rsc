@@ -79,6 +79,10 @@ pub(super) fn expected(native: bool) -> Vec<Finding> {
     strings(&mut findings, native);
     operators(&mut findings, native);
     patterns(&mut findings, native);
+    if !native {
+        // Only the compiler expands the macro during a file walk. The item tests supply its two origins separately.
+        findings.extend(super::structure::expanded());
+    }
     findings
 }
 

@@ -286,3 +286,25 @@ pub fn reborrow(values: &mut [i32]) {
     borrowed[0] += 1;
     values[0] += 1;
 }
+
+macro_rules! emit_items {
+    ($caller:item) => {
+        $caller
+        pub mod generated {
+            pub fn compute(a: bool, b: bool, p: i32, q: i32) {
+                let mut n = 0;
+                n =-p;
+                let _ = p +- q;
+                if a { n = 5; } if b { n = 6; }
+                if a { n = 7; } else
+                if b { n = 8; } else { }
+                let _ = core::hint::black_box((q - p));
+            }
+        }
+    }
+}
+emit_items! {
+    pub fn forwarded(x: i32, y: i32) {
+        let result: _ = core::hint::black_box((x + y));
+    }
+}

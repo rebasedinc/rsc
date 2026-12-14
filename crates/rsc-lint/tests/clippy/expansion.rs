@@ -1,0 +1,178 @@
+//! A physical range can contribute zero, one or several diagnostics after macro expansion.
+
+use super::{source_finding, spelling, structure};
+use rsc_lint::{
+    Level::{Allow, Deny, Warn},
+    clippy::{
+        Decision, ItemError,
+        ItemOrigin::{Caller, LocalExpansion, Unverified},
+        RulePolicy, SourceItem, SourcePolicy,
+    },
+};
+use rsc_syntax::{Edition, parse};
+use std::collections::BTreeSet;
+
+/// A forwarded item retains its caller's edits. A generated item suppresses six warnings and needs review for parentheses.
+/// Keep the edit on the type annotation at its physical byte position, even when expansion reverses the source order.
+#[test]
+fn macro_contexts() {
+    let source = spelling::SOURCE;
+    let range = |start: &str, end: &str| {
+        let a = source.find(start).expect("item start");
+        a..a + source.get(a..).expect("item").find(end).expect("item end") + end.len()
+    };
+    let caller = range("pub fn forwarded(", "\n    }");
+    let generated = range("pub mod generated {", "\n        }");
+    let names: BTreeSet<_> = structure::expected(true).into_iter().map(|m| m.rule).collect();
+    for edition in [Edition::E2021, Edition::E2024] {
+        let tree = parse(source.as_bytes(), edition);
+        let mut results = Vec::new();
+        for (span, origin) in [(caller.clone(), Caller("src")), (generated.clone(), LocalExpansion)] {
+            let item = SourceItem::parse(7, &tree, span).expect("complete item");
+            let check = |only: Option<&str>| {
+                let include = |name| only.map_or_else(|| names.contains(name), |selector| selector == name);
+                item.check(&[origin], 4096, include, |_, _, _| Some(Warn))
+                    .expect("verified occurrence")
+                    .into_iter()
+                    .map(|hit| source_finding(hit.finding))
+                    .collect::<Vec<_>>()
+            };
+            let group = check(None);
+            for &name in &names {
+                assert!(
+                    check(Some(name)).iter().eq(group.iter().filter(|m| m.rule == name)),
+                    "{name}"
+                );
+            }
+            results.extend(group);
+        }
+        assert_eq!(results, structure::expanded());
+    }
+}
+
+/// Preserve field policy, directive offsets and both comment guards when a nested macro forwards the complete input.
+#[test]
+fn nested_forwarding() {
+    let source = spelling::SOURCE;
+    let start = source.find("pub mod items").expect("module");
+    let end = source.find("\n\npub fn numbers").expect("end");
+    let prefix = "macro_rules! inner { ($($i:item)*) => {$($i)*} }\nmacro_rules! outer { ($($i:item)*) => {inner!{$($i)*}} }\nouter!{\n";
+    let text = format!("{prefix}{}\n}}", source.get(start..end).expect("both items"));
+    let tree = parse(text.as_bytes(), Edition::E2024);
+    let offset = prefix.len() - start;
+    let split = source.find("\n\npub fn expressions").expect("function");
+    let mut actual = Vec::new();
+    for r in [start..split, split + 2..end] {
+        let item = SourceItem::parse(42, &tree, offset + r.start..offset + r.end).expect("forwarded item");
+        let policy = SourcePolicy::read(item.tree(), 4096, |_| false).expect("local policy");
+        let hits = item
+            .check(
+                &[Caller("crates/rsc-lint/tests/fixtures/stock")],
+                4096,
+                |_| true,
+                |_, name, site| {
+                    let entry = rsc_lint::catalog::clippy(name)?;
+                    let rule = RulePolicy::new(entry.name, entry.groups, Warn, Warn);
+                    match rule.at(&policy, 42, site)?.decision().1 {
+                        Decision::Level(level) => Some(level),
+                        Decision::Expect(_) => None,
+                    }
+                },
+            )
+            .expect("all occurrences");
+        actual.extend(hits.into_iter().map(|hit| source_finding(hit.finding)));
+    }
+    let mut expected = structure::expected(true);
+    for hit in &mut expected {
+        hit.range = offset + hit.range.start..offset + hit.range.end;
+        for (edit, _, _) in &mut hit.edits {
+            *edit = offset + edit.start..offset + edit.end;
+        }
+    }
+    assert_eq!(actual, expected);
+}
+
+/// Deduplicate only after policy. A repeated module needs both paths, even when it has only one export warning.
+/// Suppressing the first copy must leave the second one at the correct file and level.
+#[test]
+fn repeated_input() {
+    let src = b"forward!{pub mod child { pub use core::fmt; }}";
+    let tree = parse(src, Edition::E2021);
+    let paths = [Caller("src/a"), Caller("src/b")];
+    for file in [11, 12] {
+        let item = SourceItem::parse(file, &tree, 9..src.len() - 1).expect("macro input");
+        let run = |levels: [_; 2]| {
+            item.check(&paths, 4096, |_| true, |i, _, _| Some(levels[i]))
+                .expect("both copies")
+        };
+        let hits = run([Warn, Warn]);
+        let [a, export, b] = hits.as_slice() else {
+            panic!("{hits:?}")
+        };
+        assert_eq!(
+            (export.file, export.occurrence, export.finding.rule),
+            (file, 0, "clippy::pub_use")
+        );
+        for (hit, name) in [(a, "a"), (b, "b")] {
+            let help = format!(
+                "move the contents of the module to `src/{name}/child.rs` or `src/{name}/child/mod.rs`, and replace this with `pub mod child;`"
+            );
+            assert_eq!(
+                hit.finding.advice.as_ref().map(|(_, s)| s.as_ref()),
+                Some(help.as_str())
+            );
+        }
+        let second = run([Allow, Deny]);
+        let rows: Vec<_> = second
+            .iter()
+            .map(|m| (m.file, m.occurrence, m.level, m.finding.rule))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (file, 1, Deny, "clippy::inline_modules"),
+                (file, 1, Deny, "clippy::pub_use")
+            ]
+        );
+        assert_eq!(second[0].finding.advice, b.finding.advice);
+    }
+}
+
+/// An uncertain occurrence or missing level must invalidate earlier findings. Discarded inputs need no work.
+/// Never compare an apparent item inside a comment, a partial token or a span that crosses two items.
+#[test]
+fn incomplete_facts() {
+    let text = "/*pub use a;*/ xpub use b; pub use c; pub use d;";
+    let tree = parse(text.as_bytes(), Edition::E2024);
+    for r in [2..12, 16..26, 27..text.len(), 27..usize::MAX] {
+        assert_eq!(
+            SourceItem::parse(2, &tree, r.clone()).unwrap_err(),
+            ItemError::InvalidItem(r)
+        );
+    }
+    let item = SourceItem::parse(2, &tree, 27..37).expect("complete export");
+    let paths = [Caller("src"), Caller("other")];
+    let work = item.tree().root().descendants().count();
+    let all = |_| true;
+    let warn = |_, _, _| Some(Warn);
+    assert_eq!(
+        item.check(&[paths[0], Unverified], work, all, warn).unwrap_err(),
+        ItemError::Origin(1)
+    );
+    assert_eq!(item.check(&paths, work, all, warn).unwrap_err(), ItemError::Work);
+    assert_eq!(
+        item.check(&paths, work * 2, all, |i, _, _| (i == 0).then_some(Warn))
+            .unwrap_err(),
+        ItemError::Policy {
+            occurrence: 1,
+            rule: "clippy::pub_use",
+            site: 27
+        }
+    );
+    assert!(item.check(&[], 0, all, warn).expect("discarded input").is_empty());
+    assert!(
+        item.check(&[LocalExpansion], 0, |n| n == "clippy::inline_modules", warn)
+            .expect("skipped rule")
+            .is_empty()
+    );
+}

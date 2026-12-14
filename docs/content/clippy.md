@@ -139,6 +139,21 @@ Write the expected results independently in the [case table](../../crates/rsc-li
 Run `cargo xtask compare-lint`. Each source fixture uses one pinned driver invocation.
 The native test compares each selected rule separately with its findings in the group. Both runs use the same source policy.
 
+## Compare verified item occurrences
+
+The [item comparison](../../crates/rsc-lint/src/clippy/source/expansion.rs) covers 18 statement and item rules.
+It needs compiler evidence. Macro input alone cannot establish which items the compiler kept.
+
+1. Verify the file revision and one complete free item, including its attributes.
+   Require active syntax and one syntax context throughout the item. Exclude external, procedural and mixed expansions.
+2. Call `SourceItem::parse` once with the file identity and original byte range. Read local policy from `tree()`.
+3. Supply all occurrences in compiler order to `check`. Use `Caller` for forwarded input and `LocalExpansion` for generated syntax.
+   Supply the child directory for each caller. An empty list requires proof that the compiler discarded the input.
+4. Resolve policy separately for each occurrence. Local sites start at the item. Results use original file positions.
+   Keep expectation decisions with the host. Discard the comparison if any required fact is missing.
+5. Keep differing module paths and the first copy of each identical warning. Review generated parentheses suggestions.
+   A comparison authorizes no edit. The private project command still selects only the two feature rules.
+
 ## First element access
 
 Compare `clippy::get_first` on active, authored method calls. The [fixture](../../crates/rsc-lint/tests/fixtures/stock/methods.rs) includes identical calls to different methods.

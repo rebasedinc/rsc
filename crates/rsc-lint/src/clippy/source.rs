@@ -1,10 +1,12 @@
 //! Compare source rules in one preorder walk. The caller supplies active syntax and effective policy.
 
 mod attributes;
+mod expansion;
 mod expressions;
 mod items;
 
 pub use attributes::AttributeChecks;
+pub use expansion::{ItemError, ItemMatch, ItemOrigin, SourceItem};
 
 use std::{borrow::Cow, ops::Range};
 
@@ -89,7 +91,7 @@ pub struct SourceChecks {
 }
 
 // Decide once per file. Some predicates return several selectors for the same syntax.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Passes {
     type_names: bool,
     patterns: bool,

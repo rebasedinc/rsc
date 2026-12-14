@@ -237,3 +237,34 @@ pub(super) fn expected(native: bool) -> Vec<Finding> {
     );
     findings
 }
+
+// The caller's item comes first in the expansion, even though the definition precedes it in the file.
+pub(super) fn expanded() -> Vec<Finding> {
+    let span = |s: &str| {
+        let start = SOURCE.find(s).expect("macro fixture");
+        start..start + s.len()
+    };
+    let colon = span(": _ = core::hint").start;
+    let mut hits = vec![Finding {
+        range: span("let result: _ = core::hint::black_box((x + y));"),
+        rule: "clippy::let_with_type_underscore",
+        message: "variable declared with type underscore".into(),
+        advice: Some(("help", "remove the explicit type `_` declaration".into())),
+        related: None,
+        edits: vec![(colon..colon + 3, "MachineApplicable", String::new())],
+    }];
+    for (text, replacement, mode) in [
+        ("(x + y)", "x + y", "MachineApplicable"),
+        ("(q - p)", "q - p", "MaybeIncorrect"),
+    ] {
+        hits.push(Finding {
+            range: span(text),
+            rule: "clippy::double_parens",
+            message: "unnecessary parentheses".into(),
+            advice: Some(("help", "remove them".into())),
+            related: None,
+            edits: vec![(span(text), mode, replacement.into())],
+        });
+    }
+    hits
+}

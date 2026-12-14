@@ -336,8 +336,29 @@ fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
             return false;
         }
     }
+    // The generated warning and its edit each carry a call span and a definition span.
+    let expansion = |spans: &mut std::str::Split<'_, &str>| {
+        if hit.rule != "clippy::double_parens" || source.get(hit.range.clone()) != Some("(q - p)") {
+            return true;
+        }
+        let definition = "macro_rules! emit_items";
+        let (Some(start), Some(call)) = (source.find(definition), source.find("emit_items! {")) else {
+            return false;
+        };
+        let matches = |span: &str, a: usize, b: usize| {
+            span.starts_with(&format!(r#"{a},"byte_end":{b},"#))
+                && span.contains(r#""is_primary":false"#)
+                && span.contains(no_edit)
+                && span.contains(r#""expansion":null"#)
+        };
+        spans.next().is_some_and(|s| {
+            matches(s, call, source.trim_end().len()) && s.contains(r#""macro_decl_name":"emit_items!""#)
+        }) && spans
+            .next()
+            .is_some_and(|s| matches(s, start, start + definition.len()))
+    };
     let Some(primary) = spans.next() else { return false };
-    if !exact_span(primary, &hit.range) || !primary.contains(no_edit) {
+    if !exact_span(primary, &hit.range) || !primary.contains(no_edit) || !expansion(&mut spans) {
         return false;
     }
     // A source denial can add a note before the suggestions. It must select this rule.
@@ -368,7 +389,7 @@ fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
     for (range, mode, text) in &hit.edits {
         let Some(span) = spans.next() else { return false };
         let edit = format!(r#""suggested_replacement":{text:?},"suggestion_applicability":"{mode}""#);
-        if !exact_span(span, range) || !span.contains(&edit) {
+        if !exact_span(span, range) || !span.contains(&edit) || !expansion(&mut spans) {
             return false;
         }
     }
