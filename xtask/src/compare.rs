@@ -134,45 +134,92 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
     }
     eprintln!("{label} matched all three primary ranges");
     if channel == crate::pinned_channel()? {
-        cargo_findings(channel)?;
-        source_findings(
-            channel,
-            "attributes",
-            "crates/rsc-lint/tests/fixtures/stock/attributes.rs",
-            attributes::SOURCE,
-            &attributes::expected(false),
-            &["-Aclippy::all", "--test"],
-        )?;
-        source_findings(
-            channel,
-            "source spellings",
-            "crates/rsc-lint/tests/fixtures/stock/spelling.rs",
-            spelling::SOURCE,
-            &spelling::expected(false),
-            &["-Aclippy::all"],
-        )?;
-        source_findings(
-            channel,
-            "methods",
-            "crates/rsc-lint/tests/fixtures/stock/methods.rs",
-            methods::SOURCE,
-            &methods::expected(),
-            &["-Aclippy::all"],
-        )?;
+        for fixture in fixtures() {
+            fixture.compare(channel)?;
+        }
     }
     Ok(())
 }
 
+// Keep each independent expectation with the driver input and settings that produce it.
+struct Fixture {
+    name: &'static str,
+    expected: Vec<spelling::Finding>,
+    input: Input,
+}
+
+enum Input {
+    Cargo,
+    Source {
+        path: &'static str,
+        source: &'static str,
+        flags: &'static [&'static str],
+    },
+}
+
+fn fixtures() -> [Fixture; 4] {
+    [
+        Fixture {
+            name: "Cargo",
+            expected: packages::expected(),
+            input: Input::Cargo,
+        },
+        Fixture {
+            name: "attributes",
+            expected: attributes::expected(false),
+            input: Input::Source {
+                path: "crates/rsc-lint/tests/fixtures/stock/attributes.rs",
+                source: attributes::SOURCE,
+                flags: &["-Aclippy::all", "--test"],
+            },
+        },
+        Fixture {
+            name: "source spellings",
+            expected: spelling::expected(false),
+            input: Input::Source {
+                path: "crates/rsc-lint/tests/fixtures/stock/spelling.rs",
+                source: spelling::SOURCE,
+                flags: &["-Aclippy::all"],
+            },
+        },
+        Fixture {
+            name: "methods",
+            expected: methods::expected(),
+            input: Input::Source {
+                path: "crates/rsc-lint/tests/fixtures/stock/methods.rs",
+                source: methods::SOURCE,
+                flags: &["-Aclippy::all"],
+            },
+        },
+    ]
+}
+
+impl Fixture {
+    fn compare(&self, channel: &str) -> Result<(), String> {
+        match self.input {
+            Input::Cargo => cargo_findings(channel, &self.expected),
+            Input::Source { path, source, flags } => {
+                let label = format!("{channel} {}", self.name);
+                let mut driver = crate::catalog::driver(channel);
+                driver.args(flags);
+                compare_findings(&label, driver, path, &self.expected, |line, hit| {
+                    matches_finding(line, source, hit)
+                })
+            }
+        }
+    }
+}
+
 // Cargo metadata must work without a registry cache or access to the network.
-fn cargo_findings(channel: &str) -> Result<(), String> {
+fn cargo_findings(channel: &str, expected: &[spelling::Finding]) -> Result<(), String> {
     let scratch = std::env::temp_dir().join(format!("rsc-cargo-{}", std::process::id()));
     fs::create_dir(&scratch).map_err(|e| format!("create {}: {e}", scratch.display()))?;
-    let result = compare_packages(channel, &scratch);
+    let result = compare_packages(channel, &scratch, expected);
     fs::remove_dir_all(&scratch).map_err(|e| format!("remove {}: {e}", scratch.display()))?;
     result
 }
 
-fn compare_packages(channel: &str, scratch: &Path) -> Result<(), String> {
+fn compare_packages(channel: &str, scratch: &Path, expected: &[spelling::Finding]) -> Result<(), String> {
     let package = |dir: &str, manifest: &str| {
         let path = scratch.join(dir);
         fs::create_dir_all(path.join("src"))
@@ -206,7 +253,7 @@ fn compare_packages(channel: &str, scratch: &Path) -> Result<(), String> {
         &format!("{channel} Cargo"),
         driver,
         "src/lib.rs",
-        &packages::expected(),
+        expected,
         |line, hit| {
             let (path, count) = if hit.rule == "clippy::lint_groups_priority" {
                 ("Cargo.toml", 4)
@@ -217,23 +264,6 @@ fn compare_packages(channel: &str, scratch: &Path) -> Result<(), String> {
                 && matches_finding(line, packages::MANIFEST, hit)
         },
     )
-}
-
-/// Check all rules for one source in one driver invocation.
-fn source_findings(
-    channel: &str,
-    name: &str,
-    path: &str,
-    source: &str,
-    expected: &[spelling::Finding],
-    flags: &[&str],
-) -> Result<(), String> {
-    let label = format!("{channel} {name}");
-    let mut driver = crate::catalog::driver(channel);
-    driver.args(flags);
-    compare_findings(&label, driver, path, expected, |line, hit| {
-        matches_finding(line, source, hit)
-    })
 }
 
 fn compare_findings(
