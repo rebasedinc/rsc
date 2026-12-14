@@ -79,7 +79,7 @@ fn replacement(
 /// Check an active authored expression. Skip expanded expressions and unresolved syntax.
 pub fn precedence(node: SyntaxNode<'_>) -> Option<PrecedenceMatch<'_>> {
     // A call inside an untyped closure belongs to the body, not to the receiver.
-    if let Some(receiver) = super::method_receiver(node)
+    if let Some(receiver) = node.method_receiver()
         && receiver.kind() == N::Expression
         && receiver
             .children()

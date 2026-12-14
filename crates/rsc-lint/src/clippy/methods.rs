@@ -4,8 +4,6 @@ use std::{fmt, ops::Range};
 
 use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 
-use super::method_receiver;
-
 /// The rule for access to the first element of a slice or deque.
 pub const GET_FIRST: &str = "clippy::get_first";
 
@@ -57,7 +55,7 @@ impl FirstElement<'_> {
 /// # Errors
 /// Return the original call range when the comparison needs a method identity.
 pub fn get_first(call: SyntaxNode<'_>, method: Option<MethodOwner>) -> Result<Option<FirstElement<'_>>, Range<usize>> {
-    let Some(receiver) = method_receiver(call) else {
+    let Some(receiver) = call.method_receiver() else {
         return Ok(None);
     };
     let mut parts = call.child_nodes();

@@ -212,6 +212,22 @@ impl<'a> SyntaxNode<'a> {
         &self.tree.source[self.range()]
     }
 
+    /// Returns the original receiver of a call through a dotted member. This gives no method identity.
+    // The parser wraps a member access in a second postfix node for the argument list.
+    pub fn method_receiver(self) -> Option<Self> {
+        if self.kind() != NodeKind::Postfix || !self.text().ends_with(b")") {
+            return None;
+        }
+        let member = self.child_nodes().next()?;
+        if member.kind() != NodeKind::Postfix {
+            return None;
+        }
+        let mut children = member.child_nodes();
+        let receiver = children.next()?;
+        let op = children.next()?;
+        (op.kind() == NodeKind::Operator && op.text() == b".").then_some(receiver)
+    }
+
     /// Visits the physical tokens of this subtree in source order. Each range uses file byte coordinates.
     pub fn tokens(self) -> impl Iterator<Item = (Kind, Range<usize>)> + 'a {
         let record = self.record();
