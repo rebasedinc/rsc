@@ -6301,6 +6301,141 @@ fn a_wrapper_measures_a_closure_after_nested_method_names() {
     );
 }
 
+/// A wrapped callback can break the argument list. The formatter split the receiver before it checked the inner closure.
+#[test]
+fn a_wrapped_callback_keeps_its_method_beside_the_receiver() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/boxed-callback.rs"),
+        include_bytes!("fixtures/chain-width/boxed-callback-default.rs"),
+    );
+}
+
+/// A record with one field can need separate lines. The formatter required a second field before it kept the method beside its receiver.
+#[test]
+fn a_single_field_can_force_a_record_onto_separate_lines() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/single-field-chain.rs"),
+        include_bytes!("fixtures/chain-width/single-field-chain-default.rs"),
+    );
+}
+
+/// A wrapper must count both function names when the inner arguments break. The formatter stopped at the first opening.
+#[test]
+fn nested_functions_include_the_last_opening_that_fits() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/nested-headers.rs"),
+        include_bytes!("fixtures/chain-width/nested-headers-default.rs"),
+    );
+}
+
+/// A borrow shares the first line with its operand. The formatter missed a break inside the borrowed call.
+#[test]
+fn a_borrow_keeps_the_nested_call_budget() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/borrowed-callee.rs"),
+        include_bytes!("fixtures/chain-width/borrowed-callee-default.rs"),
+    );
+}
+
+/// The final method can fit below a wide receiver. The formatter counted the receiver against the method budget twice.
+#[test]
+fn a_grouped_receiver_leaves_the_method_a_full_line() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/wide-receiver.rs"),
+        include_bytes!("fixtures/chain-width/wide-receiver-default.rs"),
+    );
+}
+
+/// A callback header and its body have separate limits. The formatter split the chain when the body also needed a break.
+#[test]
+fn a_callback_body_can_force_the_list_to_break() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/callback-budget.rs"),
+        include_bytes!("fixtures/chain-width/callback-budget-default.rs"),
+    );
+}
+
+/// A short method can keep an inner receiver before four links. The formatter measured the inner chain from column zero.
+#[test]
+fn a_short_method_keeps_the_inner_receiver() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/short-color-call.rs"),
+        include_bytes!("fixtures/chain-width/short-color-call-default.rs"),
+    );
+}
+
+/// The returned function has its own arguments. The formatter kept the previous indentation and changed callback layout on the second pass.
+#[test]
+fn a_call_on_a_method_result_resets_indentation() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/result-invocation.rs"),
+        include_bytes!("fixtures/chain-width/result-invocation-default.rs"),
+    );
+}
+
+/// A literal must fit after the return keyword. The formatter counted only indentation and rejected Unicode when it checked the width.
+#[test]
+fn an_overlong_literal_preserves_its_statement() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/indivisible-string.rs"),
+        include_bytes!("fixtures/chain-width/indivisible-string-default.rs"),
+    );
+}
+
+/// A literal inside a macro must fit on its own row. The formatter still split methods after an overlong literal.
+#[test]
+fn an_opaque_macro_can_prevent_a_chain_rewrite() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/opaque-receiver.rs"),
+        include_bytes!("fixtures/chain-width/opaque-receiver-default.rs"),
+    );
+}
+
+/// Only the first link can use a short receiver. The formatter kept the next link beside a closing quote.
+#[test]
+fn a_short_closing_row_does_not_reset_the_chain() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/closing-literal.rs"),
+        include_bytes!("fixtures/chain-width/closing-literal-default.rs"),
+    );
+}
+
+/// A tuple can fit after a method moves below its receiver. The formatter counted both tuple delimiters against the element limit.
+#[test]
+fn a_tuple_counts_only_its_elements_against_the_list_limit() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/tuple-method.rs"),
+        include_bytes!("fixtures/chain-width/tuple-method-default.rs"),
+    );
+}
+
+/// A function name can exceed the argument width. The formatter moved the argument when the whole method fit on the next line.
+#[test]
+fn a_long_function_path_can_move_with_its_method() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/long-function-path.rs"),
+        include_bytes!("fixtures/chain-width/long-function-path-default.rs"),
+    );
+}
+
+/// A method can put three arguments on separate lines. The formatter considered only free functions for this layout.
+#[test]
+fn a_nested_method_can_share_its_opening_with_the_receiver() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/tall-inner-method.rs"),
+        include_bytes!("fixtures/chain-width/tall-inner-method-default.rs"),
+    );
+}
+
+/// A callback can retain an inline unsafe block on the next line. The formatter ignored the block when it measured the method.
+#[test]
+fn an_unsafe_callback_can_fit_after_a_method_break() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/unsafe-tail.rs"),
+        include_bytes!("fixtures/chain-width/unsafe-tail-default.rs"),
+    );
+}
+
 /// A block comment stays against its parenthesis. A line comment moves both parentheses and keeps the inner block aligned.
 #[test]
 fn comments_inside_grouping_parentheses() {
