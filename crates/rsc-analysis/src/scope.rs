@@ -8,7 +8,7 @@ use crate::{Adjustments, Analysis, Base, Method, Owner, Receiver, Site, Slice, m
 
 #[derive(Debug, Default)]
 pub(super) struct Scope<'a> {
-    pub(super) types: BTreeMap<&'a str, TypeName<'a>>,
+    pub(super) types: Vec<(&'a str, TypeName<'a>)>,
     pub(super) traits: BTreeMap<&'a str, Vec<Declaration<'a>>>,
     inherent: BTreeMap<Base<'a>, BTreeMap<&'a str, Owner>>,
     extensions: BTreeMap<Receiver<'a>, BTreeMap<&'a str, Owner>>,
@@ -98,10 +98,12 @@ pub(super) fn collect<'a>(root: SyntaxNode<'a>, analysis: &mut Analysis<'a>) -> 
                 "fn" => functions.push(item),
                 "mod" if item.text().ends_with(b"}") => modules.push(item),
                 "type" if !generic(item) => {
-                    scope.types.insert(name, TypeName::Alias(children(item, N::Type).next()?));
+                    scope
+                        .types
+                        .push((name, TypeName::Alias(children(item, N::Type).next()?)));
                 }
                 "struct" if !generic(item) => {
-                    scope.types.insert(name, TypeName::Struct(item.range().start));
+                    scope.types.push((name, TypeName::Struct(item.range().start)));
                 }
                 "trait" if !generic(item) => {
                     scope.traits.insert(name, declarations(item)?);
@@ -109,6 +111,8 @@ pub(super) fn collect<'a>(root: SyntaxNode<'a>, analysis: &mut Analysis<'a>) -> 
                 _ => return None,
             }
         }
+        // Each module binds all type names before any lookup. A valid module has one binding per name.
+        scope.types.sort_unstable_by_key(|&(name, _)| name);
         // At most one entry per supported name and receiver. Collect a trait's methods only once.
         for item in implementations {
             impls = impls.checked_sub(1)?;

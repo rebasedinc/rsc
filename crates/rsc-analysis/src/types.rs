@@ -34,6 +34,11 @@ pub struct Receiver<'a> {
 }
 
 impl<'a> Scope<'a> {
+    fn binding(&self, name: &str) -> Option<&TypeName<'a>> {
+        let i = self.types.binary_search_by(|(key, _)| (*key).cmp(name)).ok()?;
+        Some(&self.types[i].1)
+    }
+
     pub(super) fn lower(&self, mut ty: SyntaxNode<'a>) -> Option<Receiver<'a>> {
         let mut references = 0;
         // Bound expansion even for a cycle or a long chain of flat aliases.
@@ -73,7 +78,7 @@ impl<'a> Scope<'a> {
                 }
                 Base::VecDeque(self.primitive(elem)?)
             } else {
-                match *self.types.get(ident(text)?)? {
+                match *self.binding(ident(text)?)? {
                     TypeName::Alias(alias) => {
                         ty = alias;
                         continue;
@@ -88,7 +93,7 @@ impl<'a> Scope<'a> {
 
     fn primitive(&self, bytes: &'a [u8]) -> Option<&'a str> {
         let name = ident(bytes)?;
-        if self.types.contains_key(name) || self.traits.contains_key(name) {
+        if self.binding(name).is_some() || self.traits.contains_key(name) {
             return None;
         }
         match name {
