@@ -21,6 +21,7 @@ use std::{
     env, fs,
     path::Path,
     process::{Command, ExitCode, ExitStatus, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -125,8 +126,11 @@ fn projects(rows: &str, fixtures: bool) -> Result<Vec<Project<'_>>> {
 }
 
 fn with_workspace<T>(compare: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    // Parallel comparisons and nested captures can read the same timestamp.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let work = env::temp_dir().join(format!("rsc-format-{}-{stamp}", std::process::id()));
+    let work = env::temp_dir().join(format!("rsc-format-{}-{stamp}-{id}", std::process::id()));
     fs::create_dir(&work)?;
     let result = compare(&work);
     fs::remove_dir_all(&work)?;
