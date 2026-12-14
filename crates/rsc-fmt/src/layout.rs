@@ -1271,7 +1271,7 @@ impl<'s> Parts<'s> {
                         }
                         Kind::Punct(b':') if frame.body == Body::Record && parent == NodeKind::Aggregate => frame
                             .following_node(&mut self.next_child)
-                            .filter(|n| matches!(n.kind(), NodeKind::Path | NodeKind::Literal))
+                            .filter(|n| matches!(n.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix))
                             .map_or(Role::Punct(b':'), Role::RecordValue),
                         Kind::Punct(b':')
                             if parent == NodeKind::Field
@@ -3575,7 +3575,8 @@ enum CallFit {
     Conditional(chains::ConditionalClosure),
     Block(chains::BlockArgument),
     Control(u8),
-    Slice(u8),
+    Record(u8, u8),
+    Range(u8),
     OpaqueGroup,
     Receiver(u8),
     Method(chains::LastMethod),
@@ -3855,11 +3856,15 @@ fn list_open<'s>(
         {
             fit = CallFit::Control(chains::line_width(width));
         } else if arguments == 1
+            && let Some((head, flat)) = last.and_then(chains::record_argument)
+        {
+            fit = CallFit::Record(head, flat);
+        } else if arguments == 1
             && let Some(width) = last
-                .filter(|&n| chains::is_bounded_slice(n))
+                .filter(|&n| (!short_callee || n.kind() != NodeKind::Range) && chains::range_argument(n))
                 .and_then(chains::operand_width)
         {
-            fit = CallFit::Slice(chains::line_width(width));
+            fit = CallFit::Range(chains::line_width(width));
         } else if matches!(fit, CallFit::Default)
             && let Some(block) = last.and_then(|arg| chains::BlockArgument::read(node, start, arg, arguments == 1))
         {
@@ -4077,8 +4082,23 @@ impl ListStart {
             self.vertical |= width > 60 || used + usize::from(width) > 100;
             return;
         }
-        if let CallFit::Slice(width) = fit {
-            self.vertical |= used + usize::from(width) > 100;
+        if let CallFit::Record(width, flat) = fit {
+            if used + usize::from(flat) <= 100 {
+                return;
+            }
+            let width = usize::from(width);
+            self.vertical |= width > 60 || used + width > 100 || nested_room().is_some_and(|room| width > room);
+            if self.vertical
+                && indent + width >= 100
+                && let Some(statement) = statements.current.as_mut()
+            {
+                statement.retain = true;
+            }
+            return;
+        }
+        let outer_list = lists.last().is_some_and(|list| list.inline_arguments(lines));
+        if let CallFit::Range(width) = fit {
+            self.vertical |= !outer_list && used + usize::from(width) > 100;
             return;
         }
         if let CallFit::NestedFunction(prefix, full) = fit {
@@ -4169,12 +4189,7 @@ impl ListStart {
                 *combine_chain = true;
             }
         }
-        if self.vertical
-            || lists.last().is_some_and(|outer| {
-                matches!(outer.kind, ListKind::Arguments { .. })
-                    && matches!(outer.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
-            })
-        {
+        if self.vertical || outer_list {
             return;
         }
 
@@ -4270,6 +4285,12 @@ impl List {
 
     fn vertical(&self) -> bool {
         matches!(self.layout, ListLayout::Vertical { .. })
+    }
+
+    /// An enclosing argument list can move this call intact to a new line.
+    fn inline_arguments(&self, lines: &Lines<'_>) -> bool {
+        matches!(self.kind, ListKind::Arguments { .. })
+            && matches!(self.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
     }
 
     fn nested_width(&self) -> Option<usize> {
@@ -4377,6 +4398,16 @@ impl List {
             });
         let suffix = match self.kind {
             ListKind::Record if following.starts_with(b"=>") => 5,
+            ListKind::Record
+                if parent.is_some_and(|outer| matches!(outer.kind, ListKind::SingleArgument { .. }))
+                    && !parents
+                        .iter()
+                        .rev()
+                        .nth(1)
+                        .is_some_and(|list| list.inline_arguments(lines)) =>
+            {
+                usize::from(closing_punctuation(following, false, parents.iter().rev()).0)
+            }
             ListKind::SingleArgument { .. } if self.omit_comma && following.starts_with(b";") => 0,
             _ if self.kind.call()
                 && parent.is_none()
@@ -5188,10 +5219,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             Role::RecordValue(value) => {
                 lines.write(b":");
                 let column = lines.column() + 1;
+                // A call can split after its opening parenthesis. A path or literal must also fit the comma.
+                let call = value.kind() == NodeKind::Postfix;
+                let width = || {
+                    if call {
+                        chains::free_call_head(value, 100usize.saturating_sub(column))
+                    } else {
+                        chains::operand_width(value)
+                    }
+                };
                 if column + value.range().len() + 1 > 100
                     && lists.last().is_some_and(List::vertical)
-                    && let Some(width) = chains::operand_width(value)
-                    && column + width + 1 > 100
+                    && let Some(width) = width()
+                    && column + width + usize::from(!call) > 100
                 {
                     let receiver = chains.last().is_some_and(|chain| part.range.start < chain.first_dot);
                     // Raw strings stay beside the field name. Style 2024 also keeps quoted strings there.
@@ -5201,9 +5241,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         _ => false,
                     };
                     let indent = (lines.depth + 1) * 4;
-                    if !keep_literal && indent + width + usize::from(receiver) <= 100 {
+                    if !keep_literal && indent + width + usize::from(receiver) <= 100 + usize::from(call) {
                         lines.line();
-                        lines.bytes.spaces(indent);
+                        if call {
+                            lines.depth += 1;
+                            continuations.push((value.range(), false));
+                        } else {
+                            lines.bytes.spaces(indent);
+                        }
                     } else {
                         if (receiver || !keep_literal)
                             && let Some(statement) = statements.current.as_mut()
@@ -5562,7 +5607,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     .last()
                     .is_some_and(|(group, binary)| *binary && *group == span);
                 let value_operator = binary::arithmetic_or_bitwise(part.text);
-                let outer_list = (value_operator || part.text == b"as")
+                let outer_list = (value_operator
+                    || part.text == b"as"
+                    || range
+                        && lists
+                            .iter()
+                            .rev()
+                            .nth(1)
+                            .is_some_and(|list| list.inline_arguments(&lines)))
                     && next.as_ref().is_none_or(|p| p.text != b"match")
                     && lists.last().is_some_and(|list| {
                         matches!(list.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
@@ -5588,7 +5640,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 } else if suffix.starts_with(b",") && lists.last().is_some_and(List::vertical) {
                     1
                 } else if suffix.starts_with(b")")
-                    && lists.last().is_none_or(List::vertical)
+                    && (range || lists.last().is_none_or(List::vertical))
                     && !matches!(inserted_blocks.last(), Some((end, InsertedBlock::Closure)) if *end == span.end)
                 {
                     // Each enclosing binary expression still needs its closing parenthesis.
@@ -5741,10 +5793,20 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 } else {
                     false
                 };
+                let field = lists
+                    .last()
+                    .is_some_and(|list| list.kind == ListKind::Record && list.vertical())
+                    && next
+                        .as_ref()
+                        .is_some_and(|p| matches!(p.role, Role::RecordClose | Role::RecordComma));
+                // A value already below the field name gets the full continuation line.
+                let comma = field && !continuations.last().is_some_and(|(span, _)| span.end == part.range.end);
                 let call = signature.is_none()
                     && after >= 100
-                    && lines.printed_width(0) + 2 + usize::from(next.as_ref().is_some_and(|p| p.text == b";")) > 100
+                    && lines.printed_width(0) + 2 + usize::from(comma || next.as_ref().is_some_and(|p| p.text == b";"))
+                        > 100
                     && (lists.is_empty()
+                        || field
                         || headers
                             .last()
                             .is_some_and(|&(brace, _, _)| next.as_ref().is_some_and(|p| p.range.start == brace)));
@@ -6138,7 +6200,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             b";"
                         } else if inserted_blocks.last().is_some_and(|&(end, _)| end == part.range.end) {
                             b""
-                        } else if list.kind.singleton() && matches!(p.text, b")" | b"]" | b",")
+                        } else if (list.kind.singleton() || list.kind == ListKind::Record)
+                            && matches!(p.text, b")" | b"]" | b",")
                             || list.kind == ListKind::Record && p.text == b"="
                         {
                             &source[p.range.start..]

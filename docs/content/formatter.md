@@ -219,6 +219,19 @@ If the slice needs its own line, the formatter reserves the comma before it deci
 The [packet examples](../../crates/rsc-fmt/tests/fixtures/chain-width/argument-indices-default.rs) show the 100-column boundary.
 When the final name cannot fit even after a break at the range operator, the formatter keeps the original statement.
 
+The [range examples](../../crates/rsc-fmt/tests/fixtures/chain-width/range-arguments.rs) pass a range directly to a call.
+The formatter checks whether the range fits below the method before it splits the bounds.
+A short function can keep the first bound on its line.
+The [result](../../crates/rsc-fmt/tests/fixtures/chain-width/range-arguments-default.rs) shows how the closing parenthesis and semicolon affect that choice.
+
+In the [record examples](../../crates/rsc-fmt/tests/fixtures/chain-width/record-calls.rs), a field value can move below its name.
+The function path and opening parenthesis must fit together. The arguments use the indentation of the call.
+In `convert`, the first record header occupies 60 columns. The second occupies 61.
+The [result](../../crates/rsc-fmt/tests/fixtures/chain-width/record-calls-default.rs) shows when the record moves below `Ok`.
+
+The [borrowed condition](../../crates/rsc-fmt/tests/fixtures/chain-width/borrowed-condition-default.rs) fits below the binding.
+The formatter counts the borrow when it measures the header. It checks the field separately for line breaks.
+
 The [conditional examples](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-methods.rs) place an `if` expression after the closure parameters.
 In `normalize`, [style 2021](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-methods-2021.rs) keeps the parameters beside the receiver and expands the condition inside braces.
 [Style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-methods-2024.rs) splits the chain and keeps the condition on the method line.

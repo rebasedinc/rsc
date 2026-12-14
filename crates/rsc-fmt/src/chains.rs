@@ -319,7 +319,10 @@ impl LastMethod {
                     .is_some()
                 || argument.is_none_or(|arg| {
                     matches!(arg.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix)
-                        || is_bounded_slice(arg)
+                        || range_argument(arg)
+                        || arg.kind() == NodeKind::Aggregate
+                            && arg.text().ends_with(b"}")
+                            && operand_width(arg).is_some()
                 }))
         {
             let (through_open, before_method) = header()?;
@@ -329,7 +332,7 @@ impl LastMethod {
                 || !braced
                     && argument_width > 60
                     && argument.is_none_or(|arg| {
-                        !is_closure(arg) && !is_bounded_slice(arg) && {
+                        !is_closure(arg) && !range_argument(arg) && {
                             arg.kind() == NodeKind::Postfix && (!method_call(arg) || sole_argument(arg).is_none())
                                 || operand_width(arg) != Some(argument_width)
                         }
@@ -2096,7 +2099,7 @@ pub(super) struct ArmWidth {
     pub(super) block: usize,
 }
 
-/// A nested match shares only its header with the pattern. Other tails must fit in full.
+/// A nested match or a call with a multiline record shares only its header with the pattern.
 pub(super) fn arm_tail_width(tail: SyntaxNode<'_>) -> Option<ArmWidth> {
     if is_match(tail) {
         // A call in the subject can break independently when the match moves beside the pattern.
@@ -2111,6 +2114,18 @@ pub(super) fn arm_tail_width(tail: SyntaxNode<'_>) -> Option<ArmWidth> {
         });
     }
     let (call, tries) = before_tries(tail)?;
+    if tries == 0
+        && let Some(arg) = sole_argument(call)
+        && let Some(header) = record_start(arg).filter(|&width| width <= 60)
+    {
+        // The arm already reserves its comma. Both layouts reserve the call's closing parenthesis.
+        let prefix = flat_width(call, call.range().start, arg.range().start, None)?.0;
+        let block = prefix + header + 1;
+        return Some(ArmWidth {
+            inline: line_width(block),
+            block,
+        });
+    }
     if multiline_tuple(tail)
         || !flat_call(call)
         || sole_argument(call).is_some_and(|arg| multiline_array(arg) || argument_break(arg, true).is_some())
@@ -2768,8 +2783,11 @@ pub(super) fn index_width(node: SyntaxNode<'_>) -> Option<usize> {
     })
 }
 
-/// Only a range with two bounds can break before the operator inside an index.
-pub(super) fn is_bounded_slice(value: SyntaxNode<'_>) -> bool {
+/// A range with two bounds can break before the operator, directly or inside an index.
+pub(super) fn range_argument(value: SyntaxNode<'_>) -> bool {
+    if value.kind() == NodeKind::Range {
+        return crate::binary::operator(value).is_some();
+    }
     let index = chain_operand(value);
     index.kind() == NodeKind::Postfix && index.text().ends_with(b"]")
         && index.children().any(|child| matches!(child, Element::Node(n) if n.kind() == NodeKind::Range && crate::binary::operator(n).is_some()))
@@ -2888,7 +2906,7 @@ pub(super) fn single_argument_overflows(call: SyntaxNode<'_>, room: usize) -> bo
 /// A literal, path, or flat closure can fit after the method moves to its continuation line.
 fn flat_method_argument(arg: SyntaxNode<'_>) -> bool {
     let arg = chain_operand(arg);
-    if matches!(arg.kind(), NodeKind::Path | NodeKind::Literal) || is_bounded_slice(arg) {
+    if matches!(arg.kind(), NodeKind::Path | NodeKind::Literal) || range_argument(arg) {
         return true;
     }
     if arg.kind() == NodeKind::Postfix
@@ -3099,6 +3117,9 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize, style: crat
     } else {
         operand
     };
+    // The header width already includes the borrow. Check the borrowed value for internal breaks.
+    let borrowed = operand.kind() == NodeKind::Let && test.kind() == NodeKind::Prefix && test.text().starts_with(b"&");
+    let test = if borrowed { chain_operand(test) } else { test };
     // A subject that still needs several lines can keep the keyword beside the binding.
     if prefix == 6 && width <= 60 && !matches!(test.kind(), NodeKind::Binary) {
         return Some(true);
@@ -3125,6 +3146,8 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize, style: crat
             NodeKind::TokenTree => n.children().any(|child| matches!(child,
                 Element::Token(Kind::Literal(_), r) if indent + 8 + r.len() + usize::from(style == crate::StyleEdition::E2021) > 100)),
             NodeKind::Postfix if n.text().ends_with(b")") => literal_call_overflows(n, indent, style),
+            // A nested return can split its operand when the borrowed condition moves the body.
+            NodeKind::Expression if borrowed && n.text().starts_with(b"return ") => true,
             NodeKind::Statement => {
                 let tail = usize::from(n.text().ends_with(b";"));
                 flat_width(n, span.start, span.end - tail, None)
@@ -3181,6 +3204,22 @@ fn callback_overflows(mut parent: SyntaxNode<'_>, at: usize, mut used: usize) ->
 pub(super) fn record_start(value: SyntaxNode<'_>) -> Option<usize> {
     let brace = crate::layout::record_open(value)? - 1;
     flat_width(value, value.range().start, brace, None).map(|(path, _)| path + 2)
+}
+
+/// Measure a record argument before either the call or the fields choose their first break.
+pub(super) fn record_argument(value: SyntaxNode<'_>) -> Option<(u8, u8)> {
+    if let Some(head) = record_start(value) {
+        return Some((line_width(head), 101));
+    }
+    if value.kind() != NodeKind::Aggregate || !value.text().ends_with(b"}") {
+        return None;
+    }
+    let brace = value.children().find_map(|c| match c {
+        Element::Token(Kind::Punct(b'{'), r) => Some(r.start),
+        _ => None,
+    })?;
+    let (flat, path) = flat_width(value, brace, value.range().end, None)?;
+    Some((line_width(path + 2), line_width(flat)))
 }
 
 /// Count the first line and the closing delimiters that the binding must reserve.

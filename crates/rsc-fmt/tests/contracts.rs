@@ -1884,6 +1884,43 @@ fn slice_arguments_fit_the_method_before_the_range_breaks() {
     formatter_check::input(source);
 }
 
+fn check_launch_pairs(source: &[u8], expected: &[u8]) {
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
+    }
+    formatter_check::input(source);
+}
+
+/// A range can move intact below the method. Splitting at the operator first stranded the left bound.
+#[test]
+fn range_arguments_reserve_the_call_suffix() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/range-arguments.rs"),
+        include_bytes!("fixtures/chain-width/range-arguments-default.rs"),
+    );
+}
+
+/// The call and the record share the first line. A missing delimiter budget split the wrong list.
+/// A field value that moved below its name also lost the indentation of its arguments.
+#[test]
+fn record_calls_fit_the_header_and_indent_the_fields() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/record-calls.rs"),
+        include_bytes!("fixtures/chain-width/record-calls-default.rs"),
+    );
+}
+
+/// A borrowed field can fit below a long binding. The borrow used to hide the field and split the condition.
+#[test]
+fn borrowed_condition_moves_with_the_if_keyword() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/borrowed-condition.rs"),
+        include_bytes!("fixtures/chain-width/borrowed-condition-default.rs"),
+    );
+}
+
 /// The match subject can force a separate argument. A long binding can also split the chain before that call.
 #[test]
 fn match_closures_fit_the_call_and_its_binding() {
