@@ -237,7 +237,8 @@ impl Shape {
         let mut trailing_comma = false;
         let mut multiline = false;
         arguments(node, |arg| {
-            width += usize::from(arg.separated) + arg.text.len() + usize::from(arg.comma);
+            let columns = crate::chains::token_width(arg.text).unwrap_or(arg.text.len());
+            width += usize::from(arg.separated) + columns + usize::from(arg.comma);
             if let Some(Leading::Inline(comment)) = arg.leading {
                 width += comment.len() + 1;
             }

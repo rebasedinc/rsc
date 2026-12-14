@@ -6436,6 +6436,205 @@ fn an_unsafe_callback_can_fit_after_a_method_break() {
     );
 }
 
+/// A binding can keep a nested callback header on its line. The formatter moved the entire call when the body needed braces.
+#[test]
+fn a_callback_header_can_stay_beside_its_outer_call() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/binding-nested-callback.rs"),
+        include_bytes!("fixtures/chain-width/binding-nested-callback-default.rs"),
+    );
+}
+
+/// A long left operand can fit below a binding. The formatter split its arguments before it tried that position.
+#[test]
+fn a_split_operator_can_leave_its_left_call_below_the_binding() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/binding-math.rs"),
+        include_bytes!("fixtures/chain-width/binding-math-default.rs"),
+    );
+}
+
+/// A repeated operator can end a line before the next operation. The formatter split the repeated terms first.
+#[test]
+fn a_change_of_operator_can_keep_repeated_terms_together() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/binding-terms.rs"),
+        include_bytes!("fixtures/chain-width/binding-terms-default.rs"),
+    );
+}
+
+/// The width of a call includes its inline block. The formatter split the block when the whole call fit below the binding.
+#[test]
+fn a_small_block_can_fit_below_its_binding() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/binding-blocks.rs"),
+        include_bytes!("fixtures/chain-width/binding-blocks-default.rs"),
+    );
+}
+
+/// A method reserves space for the inner opening and the try. The formatter checked only the outer opening.
+#[test]
+fn a_nested_call_must_fit_both_openings_and_the_try() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/nested-delimiters.rs"),
+        include_bytes!("fixtures/chain-width/nested-delimiters-default.rs"),
+    );
+}
+
+/// An awaited call can keep the callback header beside its binding. The formatter moved the receiver when only the body needed more lines.
+#[test]
+fn an_awaited_call_must_fit_through_its_callback() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/binding-future.rs"),
+        include_bytes!("fixtures/chain-width/binding-future-default.rs"),
+    );
+}
+
+/// An awaited argument can fit intact on a new line. The formatter split the inner call first.
+#[test]
+fn an_awaited_argument_can_fit_on_the_next_line() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/argument-await.rs"),
+        include_bytes!("fixtures/chain-width/argument-await-default.rs"),
+    );
+}
+
+/// An array of calls must fit its first row. The formatter split the first element before it measured the whole array.
+#[test]
+fn a_nested_array_can_break_before_its_first_call() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/argument-array.rs"),
+        include_bytes!("fixtures/chain-width/argument-array-default.rs"),
+    );
+}
+
+/// A borrow counts toward the argument limit. The formatter moved the binding even when the inner call still had to split.
+#[test]
+fn a_borrowed_argument_keeps_its_inner_call_budget() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/argument-borrow.rs"),
+        include_bytes!("fixtures/chain-width/argument-borrow-default.rs"),
+    );
+}
+
+/// The callback header can fit when the body needs braces. The formatter kept the header on a line that was already full.
+#[test]
+fn a_short_callback_body_can_break_after_its_header() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/argument-body.rs"),
+        include_bytes!("fixtures/chain-width/argument-body-default.rs"),
+    );
+}
+
+/// The final method gets its own line budget. The formatter kept a nested range beside the outer call.
+#[test]
+fn a_range_in_a_callback_uses_the_last_method_width() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/argument-range.rs"),
+        include_bytes!("fixtures/chain-width/argument-range-default.rs"),
+    );
+}
+
+/// A receiver must leave space for the statement terminator. The formatter used the last column for the closing parenthesis.
+#[test]
+fn the_receiver_reserves_the_final_semicolon() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/argument-semicolon.rs"),
+        include_bytes!("fixtures/chain-width/argument-semicolon-default.rs"),
+    );
+}
+
+/// Use display columns for argument lists and packed literal rows. The formatter charged one column for each UTF-8 byte.
+#[test]
+fn argument_rows_count_display_columns() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/argument-cells.rs"),
+        include_bytes!("fixtures/chain-width/argument-cells-default.rs"),
+    );
+}
+
+/// A try before a second call belongs to the receiver. The formatter split the first method away from that receiver.
+#[test]
+fn a_call_on_a_method_result_starts_a_new_chain() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/returned-try.rs"),
+        include_bytes!("fixtures/chain-width/returned-try-default.rs"),
+    );
+}
+
+/// A match can share its opening with earlier arguments. The formatter split the chain when moving the binding saved more lines.
+#[test]
+fn a_match_callback_can_change_the_binding_position() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/argument-match.rs"),
+        include_bytes!("fixtures/chain-width/argument-match-default.rs"),
+    );
+}
+
+/// A labelled break needs a space before its value. The formatter treated the label as a callee.
+#[test]
+fn a_label_is_separate_from_a_tuple_value() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/argument-label.rs"),
+        include_bytes!("fixtures/chain-width/argument-label-default.rs"),
+    );
+}
+
+/// A short conditional uses the space after the opening parenthesis. The formatter ignored this space when it split the binding.
+#[test]
+fn a_conditional_callback_checks_the_tail_before_the_header() {
+    check_launch_styles(
+        include_bytes!("fixtures/chain-width/conditional-map.rs"),
+        include_bytes!("fixtures/chain-width/conditional-map-2021.rs"),
+        include_bytes!("fixtures/chain-width/conditional-map-2024.rs"),
+    );
+}
+
+/// An array must reserve space for a range or a tuple before formatting its contents. The formatter split the inner expression first.
+#[test]
+fn one_array_element_can_require_a_vertical_row() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/array-element.rs"),
+        include_bytes!("fixtures/chain-width/array-element-default.rs"),
+    );
+}
+
+/// A callback can put an empty call at the margin. The formatter kept the closing parenthesis beyond column 100.
+#[test]
+fn an_empty_call_must_fit_its_closing_parenthesis() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/argument-empty.rs"),
+        include_bytes!("fixtures/chain-width/argument-empty-default.rs"),
+    );
+}
+
+/// A nested callback has space up to the end of the new block. The formatter counted outer delimiters and removed the extra braces on a second pass.
+#[test]
+fn a_new_callback_block_owns_its_closing_line() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/nested-callback-suffix.rs"),
+        include_bytes!("fixtures/chain-width/nested-callback-suffix-default.rs"),
+    );
+}
+
+/// A generic path reserves space for a try after the call. The formatter split the arguments but kept the type list too wide.
+#[test]
+fn a_generic_callee_reserves_the_try_after_its_arguments() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/generic-call-try.rs"),
+        include_bytes!("fixtures/chain-width/generic-call-try-default.rs"),
+    );
+}
+
+/// A receiver must leave space for the argument comma. The formatter split the outer call when the last macro argument reached the margin.
+#[test]
+fn a_macro_in_a_receiver_accounts_for_the_argument_comma() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/receiver-macro.rs"),
+        include_bytes!("fixtures/chain-width/receiver-macro-default.rs"),
+    );
+}
+
 /// A block comment stays against its parenthesis. A line comment moves both parentheses and keeps the inner block aligned.
 #[test]
 fn comments_inside_grouping_parentheses() {
