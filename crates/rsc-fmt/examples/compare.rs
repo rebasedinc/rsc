@@ -5,12 +5,15 @@ mod format_tree;
 #[path = "../../../fuzz/macro_tokens.rs"]
 mod macro_tokens;
 
-use rsc_fmt::{Options, StyleEdition, format};
+#[path = "../tests/support/comparison.rs"]
+mod comparison;
+
+use rsc_fmt::{Options, StyleEdition};
 use rsc_syntax::{Edition, parse};
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
-    process::{Command, ExitCode, Stdio},
+    process::{Command, ExitCode, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -44,23 +47,21 @@ fn run() -> Result<()> {
     let mut inputs = Vec::new();
     for line in fs::read_to_string(manifest)?.lines() {
         let (year, path) = line.split_once('\t').ok_or("expected an edition, tab, and path")?;
-        let edition = match year {
-            "2015" => Edition::E2015,
-            "2018" => Edition::E2018,
-            "2021" => Edition::E2021,
-            "2024" => Edition::E2024,
-            _ => return Err(format!("unknown Rust edition {year}").into()),
-        };
+        let edition = comparison::edition(year).ok_or_else(|| format!("unknown Rust edition {year}"))?;
         inputs.push((year.to_owned(), edition, PathBuf::from(path)));
     }
     if inputs.is_empty() {
         return Err("the formatting manifest is empty".into());
     }
     inputs.sort_by(|a, b| a.0.cmp(&b.0));
+    with_workspace(|work| compare(work, &inputs))
+}
+
+fn with_workspace(compare: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let work = env::temp_dir().join(format!("rsc-format-{}-{stamp}", std::process::id()));
     fs::create_dir(&work)?;
-    let result = compare(&work, &inputs);
+    let result = compare(&work);
     fs::remove_dir_all(&work)?;
     result
 }
@@ -119,22 +120,19 @@ fn compare(work: &Path, inputs: &[(String, Edition, PathBuf)]) -> Result<()> {
                         continue;
                     };
                     let options = Options { style_edition };
-                    let failure = match format(tree, options) {
+                    let failure = match comparison::check(tree, options, expected) {
                         Err(_) => {
                             counts.declined += 1;
                             Some("declined")
                         }
-                        Ok(output) => {
-                            let candidate = parse(&output, *edition);
-                            if !matches!(format(&candidate,options), Ok(second) if second == output) {
+                        Ok(check) => {
+                            if !check.stable {
                                 counts.unstable += 1;
                                 Some("unstable")
-                            } else if !format_tree::equivalent(tree, &candidate)
-                                || !macro_tokens::preserved(tree, &candidate, *edition)
-                            {
+                            } else if !check.tree || !check.macros {
                                 counts.structure += 1;
                                 Some("structure")
-                            } else if &*output != expected {
+                            } else if !check.bytes {
                                 counts.different += 1;
                                 Some("different")
                             } else {
@@ -191,7 +189,8 @@ fn known_decoder_change(first: &[u8], second: &[u8]) -> bool {
 }
 
 fn reference(work: &Path, year: &str, style: &str, names: &[PathBuf]) -> Result<()> {
-    let mut child = Command::new("rustfmt")
+    let mut command = Command::new("rustfmt");
+    command
         .current_dir(work)
         .args([
             "--config-path",
@@ -203,16 +202,20 @@ fn reference(work: &Path, year: &str, style: &str, names: &[PathBuf]) -> Result<
             "--config",
             "skip_children=true",
         ])
-        .args(names)
-        .stdin(Stdio::null())
-        .spawn()?;
+        .args(names);
+    let status = run_tool(&mut command)?;
+    if !status.success() {
+        return Err(format!("rustfmt rejected a reference batch ({year}, {style}, {status})").into());
+    }
+    Ok(())
+}
+
+fn run_tool(command: &mut Command) -> Result<ExitStatus> {
+    let mut child = command.stdin(Stdio::null()).spawn()?;
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
-            if !status.success() {
-                return Err(format!("rustfmt rejected a reference batch ({year}, {style}, {status})").into());
-            }
-            return Ok(());
+            return Ok(status);
         }
         if start.elapsed() >= Duration::from_secs(30) {
             child.kill()?;

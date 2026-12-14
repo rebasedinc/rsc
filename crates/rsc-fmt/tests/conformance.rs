@@ -1,9 +1,11 @@
 //! The upstream suite supplies independent bytes for both default formatting profiles.
 
-use rsc_fmt::{Options, StyleEdition, format};
+use rsc_fmt::{Options, StyleEdition};
 use rsc_syntax::{Edition, parse};
 use std::{fs, io, path::Path};
 
+#[path = "support/comparison.rs"]
+mod comparison;
 #[path = "../../../fuzz/format_tree.rs"]
 mod format_tree;
 #[path = "../../../fuzz/macro_tokens.rs"]
@@ -328,13 +330,10 @@ fn pinned_default_styles() -> io::Result<()> {
     let mut tree_changes = 0;
     for row in include_str!("fixtures/rustfmt/cases.tsv").lines() {
         let mut columns = row.split('\t');
-        let edition = match columns.next() {
-            Some("2015") => Edition::E2015,
-            Some("2018") => Edition::E2018,
-            Some("2021") => Edition::E2021,
-            Some("2024") => Edition::E2024,
-            _ => return Err(io::Error::other("missing or unknown language edition")),
-        };
+        let edition = columns
+            .next()
+            .and_then(comparison::edition)
+            .ok_or_else(|| io::Error::other("missing or unknown language edition"))?;
         let style_edition = match columns.next() {
             Some("2021") => StyleEdition::E2021,
             Some("2024") => StyleEdition::E2024,
@@ -349,28 +348,27 @@ fn pinned_default_styles() -> io::Result<()> {
         let expected = fs::read(root.join(target))?;
         let options = Options { style_edition };
         let tree = parse(&source, edition);
-        match format(&tree, options) {
-            Ok(actual) => {
-                if actual.as_ref() != expected {
+        match comparison::check(&tree, options, &expected) {
+            Ok(check) => {
+                if !check.bytes {
                     differences += 1;
                     if differences <= 5 {
                         eprintln!("different bytes for {input} in {style_edition:?}");
                     }
                 }
-                let again = parse(&actual, edition);
-                if !format_tree::equivalent(&tree, &again) {
+                if !check.tree {
                     tree_changes += 1;
                     if tree_changes <= 5 {
                         eprintln!("tree changed for {input} in {style_edition:?}");
                     }
                 }
-                if !macro_tokens::preserved(&tree, &again, edition) {
+                if !check.macros {
                     macro_changes += 1;
                     if macro_changes <= 5 {
                         eprintln!("macro input changed for {input} in {style_edition:?}");
                     }
                 }
-                if !matches!(format(&again, options), Ok(second) if second.as_ref() == actual.as_ref()) {
+                if !check.stable {
                     unstable += 1;
                     if unstable <= 5 {
                         eprintln!("second pass changed or declined {input} in {style_edition:?}");

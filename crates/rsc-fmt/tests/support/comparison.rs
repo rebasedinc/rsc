@@ -1,0 +1,33 @@
+//! Check the same source, target and second pass in both formatter comparisons.
+
+use crate::{format_tree, macro_tokens};
+use rsc_fmt::{FormatError, Options, format};
+use rsc_syntax::{Edition, SyntaxTree, parse};
+
+pub(crate) fn edition(year: &str) -> Option<Edition> {
+    match year {
+        "2015" => Some(Edition::E2015),
+        "2018" => Some(Edition::E2018),
+        "2021" => Some(Edition::E2021),
+        "2024" => Some(Edition::E2024),
+        _ => None,
+    }
+}
+
+pub(crate) struct Check {
+    pub(crate) bytes: bool,
+    pub(crate) tree: bool,
+    pub(crate) macros: bool,
+    pub(crate) stable: bool,
+}
+
+pub(crate) fn check<'a>(tree: &'a SyntaxTree<'_>, options: Options, expected: &[u8]) -> Result<Check, FormatError<'a>> {
+    let output = format(tree, options)?;
+    let candidate = parse(&output, tree.edition());
+    Ok(Check {
+        bytes: output.as_ref() == expected,
+        tree: format_tree::equivalent(tree, &candidate),
+        macros: macro_tokens::preserved(tree, &candidate, tree.edition()),
+        stable: matches!(format(&candidate, options), Ok(second) if second == output),
+    })
+}
