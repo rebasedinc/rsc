@@ -36,7 +36,7 @@ fn finding(line: usize, text: &str, (rule, message): Rule, edit: Option<(&str, &
         range: span(line, text),
         rule,
         message: message.to_owned(),
-        pattern_help: None,
+        advice: None,
         related: None,
         edits: edit
             .into_iter()

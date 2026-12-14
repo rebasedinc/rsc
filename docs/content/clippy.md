@@ -78,6 +78,11 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `needless_pub_self` | `pub(self) mod m {}` needs no visibility. | A field has a different scope. |
 | `pub_with_shorthand` | `pub(crate)` gives `pub(in crate)`. | `pub` has no restriction. |
 | `pub_without_shorthand` | `pub(in super)` gives `pub(super)`. | `pub(in crate::parent)` has no shorthand. |
+| `pub_use` | `pub use std::fmt;` exports the module. | `pub(crate) use std::fmt;` restricts access. |
+| `inline_modules` | `mod detail {}` defines an inline module. | `mod detail;` names an external module. |
+| `partial_pub_fields` | `struct S(u8, pub u16);` mixes two field policies. | Two private fields agree. |
+| `field_scoped_visibility_modifiers` | `pub(super)` on a struct field restricts access. | `pub(self)` keeps the field private. |
+| `single_char_lifetime_names` | `fn f<'x>() {}` declares a short lifetime name. | A reference to `'x` declares no lifetime. |
 | `disallowed_names` | The local binding in `let foo = 1;` uses a default name. | `let r#foo = 1;` preserves its raw spelling. |
 | `identity_op` | `u8_value & 255` keeps every bit. | `u16_value & 255` removes the high byte. |
 | `double_comparisons` | For integers, `a < b || a > b` gives `a != b`. | A NaN makes both comparisons false and the replacement true. |
@@ -108,8 +113,31 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `possible_missing_else` | `if a {} if b {}` leaves a gap on one line. | A line break separates the statements. |
 | `suspicious_else_formatting` | A line break between `else` and `if` can hide the branch. | A comment between branches excludes the gap. |
 | `possible_missing_comma` | An array element continues with `-` at the same column on the next line. | A deeper indentation indicates a continuation. |
+| `multi_assignments` | `u = n = 1` assigns twice. | `u = n += 1` uses a compound operation. |
+| `else_if_without_else` | The last `else if` has no final alternative. | A final `else {}` supplies that alternative. |
+| `needless_else` | The branch `else { }` is empty. | A comment can explain the empty branch. |
+| `let_with_type_underscore` | `let x: _ = 1;` specifies an inferred type. | `let x: i32 = 1;` specifies the type. |
+| `double_parens` | `f((x))` encloses one argument twice. | `f((x,))` passes a tuple. |
 | `needless_raw_strings` | `br#"bytes"#` gives `b"bytes"`. | `r"\n"` needs the backslash. |
 | `needless_raw_string_hashes` | `r#"\d+"#` gives `r"\d+"` under the default setting. | `r#"a"b"#` needs its hashes. |
+
+## Compare a group of source rules
+
+1. Parse each validated file once. Index its source directives with `SourcePolicy`.
+2. Start one `SourceChecks` per file. Supply its numeric options, raw string preference and directory for child modules.
+   Use the driver's path spelling. For `src/util.rs` and `src/util/mod.rs`, the directory is `src/util`.
+3. Call `select` with the rules that can contribute. Include local overrides of a package setting.
+4. Visit active authored nodes in preorder. Exclude expansions and unresolved conditions.
+   The caller must verify the entire item, including its fields. A single active item can contain inactive children.
+5. Resolve each selected match at `site`. A field can have a zero-width range and use the enclosing struct's policy.
+   Shared predicates can return other rules. The raw string and rest pattern checks also need the competing policy.
+6. Request `edits` only for a retained match. Keep overlapping alternatives separate.
+   A comment inside a removed type annotation or a removed pair of parentheses can block the edit.
+
+Add a positive case and a near miss to a shared [fixture](../../crates/rsc-lint/tests/fixtures/stock/structure.rs).
+Write the expected results independently in the [case table](../../crates/rsc-lint/tests/fixtures/structure.rs).
+Run `cargo xtask compare-lint`. Each source fixture uses one pinned driver invocation.
+The native test compares each selected rule separately with its findings in the group. Both runs use the same source policy.
 
 ## First element access
 

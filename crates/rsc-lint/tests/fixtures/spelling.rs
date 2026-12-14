@@ -9,7 +9,7 @@ pub(super) struct Finding {
     pub range: Range<usize>,
     pub rule: &'static str,
     pub message: String,
-    pub pattern_help: Option<String>,
+    pub advice: Option<(&'static str, String)>,
     pub related: Option<(Range<usize>, String)>,
     pub edits: Vec<(Range<usize>, &'static str, String)>,
 }
@@ -37,7 +37,7 @@ pub(super) fn expected(native: bool) -> Vec<Finding> {
             .expect("fixture contains the module");
         let range = start..start + text.len();
         findings.push(Finding {
-            pattern_help: None,
+            advice: edit.map(|_| ("help", if rule == short.0 { "add it" } else { "remove it" }.to_owned())),
             related: None,
             rule,
             message: message.to_owned(),
@@ -130,7 +130,7 @@ fn numbers() -> Vec<Finding> {
         };
         let range = start..start + literal.len();
         Finding {
-            pattern_help: None,
+            advice: None,
             related: None,
             rule,
             message: message.to_owned(),
@@ -149,6 +149,41 @@ fn anchor(context: &str) -> usize {
     let start = sites.next().expect("fixture contains this expression").0;
     assert!(sites.next().is_none(), "ambiguous source anchor {context}");
     start
+}
+
+// Keep the driver's wording literal. The source pass constructs advice from the actual operators.
+pub(super) fn layout_advice(text: &str, after: &str) -> (&'static str, String) {
+    let (level, advice) = match text {
+        " =-" => ("note", "to remove this lint, use either `-=` or `= -`"),
+        " =*" => ("note", "to remove this lint, use either `*=` or `= *`"),
+        " =!" => ("note", "to remove this lint, use either `!=` or `= !`"),
+        " +- " => ("help", "put a space between `+` and `-` and remove the space after `-`"),
+        " -- " => ("help", "put a space between `-` and `-` and remove the space after `-`"),
+        " " if after.starts_with("if") => (
+            "note",
+            "to remove this lint, add the missing `else` or add a new line before the second `if`",
+        ),
+        " " => (
+            "note",
+            "to remove this lint, add the missing `else` or add a new line before the next block",
+        ),
+        " else\n    " if after.starts_with("if") => (
+            "note",
+            "to remove this lint, remove the `else` or remove the new line between `else` and `if`",
+        ),
+        " else\n    " => (
+            "note",
+            "to remove this lint, remove the `else` or remove the new line between `else` and `{..}`",
+        ),
+        _ => {
+            assert!(text.is_empty());
+            (
+                "note",
+                "to remove this lint, add a comma or write the expr in a single line",
+            )
+        }
+    };
+    (level, advice.to_owned())
 }
 
 fn layout(findings: &mut Vec<Finding>) {
@@ -229,7 +264,7 @@ fn layout(findings: &mut Vec<Finding>) {
     ] {
         let start = anchor(&format!("{before}{text}{after}")) + before.len();
         findings.push(Finding {
-            pattern_help: None,
+            advice: Some(layout_advice(text, after)),
             related: None,
             range: start..start + text.len(),
             rule,
@@ -247,7 +282,7 @@ const HASHES: (&str, &str) = (
 fn raw(text: &str, (rule, message): (&'static str, &str), parts: &[Range<usize>]) -> Finding {
     let start = anchor(text);
     Finding {
-        pattern_help: None,
+        advice: None,
         related: None,
         range: start..start + text.len(),
         rule,
@@ -296,7 +331,7 @@ fn operators(findings: &mut Vec<Finding>, native: bool) {
         let start = anchor(expr);
         let range = start..start + expr.len();
         findings.push(Finding {
-            pattern_help: None,
+            advice: None,
             related: None,
             rule,
             message: "operator precedence might not be obvious".into(),
@@ -308,7 +343,7 @@ fn operators(findings: &mut Vec<Finding>, native: bool) {
     let start = anchor(receiver);
     let end = start + receiver.len();
     findings.push(Finding {
-        pattern_help: None,
+        advice: None,
         related: None,
         rule: general,
         range: start..end + ".clone()".len(),
@@ -360,7 +395,7 @@ fn patterns(findings: &mut Vec<Finding>, native: bool) {
             findings.push(Finding {
                 rule,
                 message: message.to_owned(),
-                pattern_help: help.map(str::to_owned),
+                advice: help.map(|s| ("help", s.to_owned())),
                 related: None,
                 edits: edit
                     .into_iter()

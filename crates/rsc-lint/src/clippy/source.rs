@@ -1,12 +1,15 @@
 //! Compare source rules in one preorder walk. The caller supplies active syntax and effective policy.
 
+mod expressions;
+mod items;
+
 use std::{borrow::Cow, ops::Range};
 
 use rsc_syntax::{LiteralExpr, NodeKind as N, SyntaxNode};
 
 use super::{
     NEEDLESS_RAW_STRINGS, NumericMatch, NumericOptions, PatternChecks, PrecedenceMatch, REST_PATTERN_ACCESSIBLE_FIELD,
-    RawStringMatch, formatting, item_visibility, numeric_literal, precedence, raw_string,
+    RawStringMatch, formatting, numeric_literal, precedence, raw_string,
 };
 
 /// One candidate in the original source. Resolve its own policy before requesting replacements.
@@ -16,10 +19,12 @@ pub struct SourceMatch<'a> {
     pub rule: &'static str,
     /// Primary range in original file bytes.
     pub range: Range<usize>,
+    /// Resolve policy at this position. A struct can report a problem on a field.
+    pub site: usize,
     /// The primary message.
     pub message: Cow<'static, str>,
-    /// Additional advice when the check supplies it.
-    pub help: Option<String>,
+    /// The driver level and text of a note or help message.
+    pub advice: Option<(&'static str, Cow<'static, str>)>,
     change: Change<'a>,
 }
 
@@ -27,6 +32,7 @@ pub struct SourceMatch<'a> {
 enum Change<'a> {
     None,
     Replace(&'a str),
+    Remove(Range<usize>),
     Number(NumericMatch<'a>),
     Raw(RawStringMatch),
     Precedence(PrecedenceMatch<'a>),
@@ -36,11 +42,17 @@ impl<'a> SourceMatch<'a> {
     fn new(rule: &'static str, range: Range<usize>, message: impl Into<Cow<'static, str>>) -> Self {
         Self {
             rule,
+            site: range.start,
             range,
             message: message.into(),
-            help: None,
+            advice: None,
             change: Change::None,
         }
+    }
+
+    fn advice(mut self, text: impl Into<Cow<'static, str>>) -> Self {
+        self.advice = Some(("help", text.into()));
+        self
     }
 
     /// Return the ordered ranges, driver applicability and replacement text for comparison only.
@@ -50,6 +62,7 @@ impl<'a> SourceMatch<'a> {
         match self.change {
             Change::None => Vec::new(),
             Change::Replace(text) => vec![(self.range, automatic, text.to_owned())],
+            Change::Remove(range) => vec![(range, automatic, String::new())],
             Change::Number(m) => m.suggestions().map(|(mode, s)| (self.range.clone(), mode, s)).collect(),
             Change::Raw(m) => m.removals().map(|r| (r, automatic, String::new())).collect(),
             Change::Precedence(m) => m.edits().map(|(r, text)| (r, automatic, text)).collect(),
@@ -58,21 +71,110 @@ impl<'a> SourceMatch<'a> {
 }
 
 /// State for one authored file. Each family sees only its own syntax kinds.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SourceChecks {
+    run: Passes,
+    items: items::Items,
     patterns: PatternChecks,
     numbers: NumericOptions,
     allow_one_hash: bool,
 }
 
-impl SourceChecks {
-    /// Start a new file with the invoking package's literal settings.
-    pub fn new(numbers: NumericOptions, allow_one_hash: bool) -> Self {
+// Decide once per file. Some predicates return several selectors for the same syntax.
+#[derive(Debug)]
+struct Passes {
+    patterns: bool,
+    raw: bool,
+    numbers: bool,
+    visibility: bool,
+    fields: bool,
+    modules: bool,
+    exports: bool,
+    lifetimes: bool,
+    precedence: bool,
+    operators: bool,
+    adjacent: bool,
+    arrays: bool,
+    branches: bool,
+    placeholder: bool,
+    assignments: bool,
+    parentheses: bool,
+    alternatives: bool,
+}
+
+impl Passes {
+    fn new(include: impl Fn(&'static str) -> bool) -> Self {
         Self {
+            patterns: [
+                "clippy::builtin_type_shadow",
+                "clippy::redundant_at_rest_pattern",
+                "clippy::redundant_pattern",
+                "clippy::unneeded_field_pattern",
+                "clippy::unneeded_wildcard_pattern",
+            ]
+            .into_iter()
+            .any(&include),
+            raw: include(NEEDLESS_RAW_STRINGS) || include("clippy::needless_raw_string_hashes"),
+            numbers: [
+                "clippy::decimal_literal_representation",
+                "clippy::inconsistent_digit_grouping",
+                "clippy::large_digit_groups",
+                "clippy::mistyped_literal_suffixes",
+                "clippy::mixed_case_hex_literals",
+                "clippy::separated_literal_suffix",
+                "clippy::unreadable_literal",
+                "clippy::unseparated_literal_suffix",
+                "clippy::unusual_byte_groupings",
+                "clippy::zero_prefixed_literal",
+            ]
+            .into_iter()
+            .any(&include),
+            visibility: include("clippy::pub_with_shorthand")
+                || include("clippy::pub_without_shorthand")
+                || include("clippy::needless_pub_self"),
+            fields: include("clippy::field_scoped_visibility_modifiers") || include("clippy::partial_pub_fields"),
+            modules: include("clippy::inline_modules"),
+            exports: include("clippy::pub_use"),
+            lifetimes: include("clippy::single_char_lifetime_names"),
+            precedence: include("clippy::precedence") || include("clippy::precedence_bits"),
+            operators: include("clippy::suspicious_assignment_formatting")
+                || include("clippy::suspicious_unary_op_formatting"),
+            adjacent: include("clippy::possible_missing_else"),
+            arrays: include("clippy::possible_missing_comma"),
+            branches: include("clippy::suspicious_else_formatting"),
+            placeholder: include("clippy::let_with_type_underscore"),
+            assignments: include("clippy::multi_assignments"),
+            parentheses: include("clippy::double_parens"),
+            alternatives: include("clippy::needless_else") || include("clippy::else_if_without_else"),
+        }
+    }
+}
+
+impl Default for SourceChecks {
+    fn default() -> Self {
+        Self::new(NumericOptions::default(), false, "")
+    }
+}
+
+impl SourceChecks {
+    /// Start a file with the package's literal settings and the directory for its child modules.
+    /// Use the same path spelling as the driver. An empty directory names the current directory.
+    pub fn new(numbers: NumericOptions, allow_one_hash: bool, directory: &str) -> Self {
+        Self {
+            run: Passes::new(|_| true),
             numbers,
             allow_one_hash,
-            ..Self::default()
+            patterns: PatternChecks::default(),
+            items: items::Items::new(directory),
         }
+    }
+
+    /// Skip predicates that cannot contribute to this comparison. Call before the first visit.
+    /// Include possible source overrides. A shared predicate can still emit a companion rule.
+    #[must_use]
+    pub fn select(mut self, include: impl Fn(&'static str) -> bool) -> Self {
+        self.run = Passes::new(include);
+        self
     }
 
     /// Visit each active node once in preorder. Exclude expansions and unsupported source contexts.
@@ -83,14 +185,15 @@ impl SourceChecks {
         enabled: impl Fn(&'static str, usize) -> bool,
         mut emit: impl FnMut(SourceMatch<'a>),
     ) {
+        let run = &self.run;
         match node.kind() {
-            N::Parameter | N::TypeParameter | N::Pattern => {
+            N::Parameter | N::TypeParameter | N::Pattern if run.patterns => {
                 self.patterns.visit(
                     node,
                     |at| !enabled(REST_PATTERN_ACCESSIBLE_FIELD, at),
                     |m| {
                         let mut hit = SourceMatch::new(m.rule, m.range, m.message);
-                        hit.help = m.help;
+                        hit.advice = m.help.map(|text| ("help", text.into()));
                         if let Some(text) = m.replacement {
                             hit.change = Change::Replace(text);
                         }
@@ -98,34 +201,65 @@ impl SourceChecks {
                     },
                 );
             }
-            N::Literal => {
+            N::Literal if run.raw || run.numbers => {
                 let lit = LiteralExpr::cast(node).expect("literal node");
-                let plain = enabled(NEEDLESS_RAW_STRINGS, lit.range().start);
-                if let Some(m) = raw_string(lit, plain, self.allow_one_hash) {
+                if run.raw
+                    && matches!(lit.text(), [b'r', ..] | [b'b' | b'c', b'r', ..])
+                    && let Some(m) = raw_string(
+                        lit,
+                        enabled(NEEDLESS_RAW_STRINGS, lit.range().start),
+                        self.allow_one_hash,
+                    )
+                {
                     let mut hit = SourceMatch::new(m.rule, lit.range(), m.message);
                     hit.change = Change::Raw(m);
                     emit(hit);
+                    return;
                 }
-                numeric_literal(lit, self.numbers, |m| {
-                    let mut hit = SourceMatch::new(m.rule, lit.range(), m.message);
-                    hit.change = Change::Number(m);
-                    emit(hit);
-                });
+                if run.numbers {
+                    numeric_literal(lit, self.numbers, |m| {
+                        let mut hit = SourceMatch::new(m.rule, lit.range(), m.message);
+                        hit.change = Change::Number(m);
+                        emit(hit);
+                    });
+                }
             }
-            N::Item => item_visibility(node, |m| {
-                let mut hit = SourceMatch::new(m.rule, m.range, m.message);
-                if let Some((_, text)) = m.suggestion {
-                    hit.change = Change::Replace(text);
-                }
-                emit(hit);
-            }),
-            N::Binary | N::Postfix | N::Block | N::Expression | N::Aggregate => {
-                if let Some(m) = precedence(node) {
+            N::Item if run.visibility || run.fields || run.modules || run.exports => {
+                self.items.visit(node, run, &mut emit)
+            }
+            N::LifetimeParameter if run.lifetimes && node.text().len() == 2 => emit(
+                SourceMatch::new(
+                    "clippy::single_char_lifetime_names",
+                    node.range(),
+                    "single-character lifetime names are likely uninformative",
+                )
+                .advice("use a more informative name"),
+            ),
+            N::Binary | N::Postfix | N::Block | N::Expression | N::Aggregate | N::Statement => {
+                if run.precedence
+                    && matches!(node.kind(), N::Binary | N::Postfix)
+                    && let Some(m) = precedence(node)
+                {
                     let mut hit = SourceMatch::new(m.rule, node.range(), m.message);
                     hit.change = Change::Precedence(m);
                     emit(hit);
                 }
-                formatting(node, |m| emit(SourceMatch::new(m.rule, m.range, m.message)));
+                if match node.kind() {
+                    N::Binary => run.operators,
+                    N::Block => run.adjacent,
+                    N::Expression => run.branches,
+                    N::Aggregate => run.arrays,
+                    _ => false,
+                } {
+                    formatting(node, |m| {
+                        let mut hit = SourceMatch::new(m.rule, m.range, m.message);
+                        hit.advice = Some(m.advice);
+                        emit(hit);
+                    });
+                }
+                if let Some(hit) = expressions::check(node, run) {
+                    emit(hit);
+                }
             }
             _ => {}
         }

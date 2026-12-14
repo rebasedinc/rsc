@@ -213,7 +213,9 @@ impl Parser<'_> {
                     } else {
                         let lifetime = p.lifetime();
                         if lifetime {
+                            let name = p.mark();
                             p.take_lifetime();
+                            p.finish(name, N::LifetimeParameter);
                         } else {
                             if p.word().eq_ignore_ascii_case(b"const") && p.after_next() == b":" {
                                 p.recover("const");

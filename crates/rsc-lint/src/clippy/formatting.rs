@@ -15,6 +15,8 @@ pub struct FormattingMatch {
     pub range: Range<usize>,
     /// Primary diagnostic text.
     pub message: Cow<'static, str>,
+    /// The driver level and its advice. The advice requires a choice by the author.
+    pub advice: (&'static str, Cow<'static, str>),
 }
 
 /// Visit each active node once. Use only authored expressions with their original tokens and syntax context.
@@ -47,11 +49,15 @@ fn operators(node: SyntaxNode<'_>) -> Option<FormattingMatch> {
     };
     let range = left.range().end..operand.range().start;
     let binary = str::from_utf8(op.text()).ok()?;
-    let (rule, message) = if binary == "=" {
+    let (rule, message, advice) = if binary == "=" {
         (
             "clippy::suspicious_assignment_formatting",
             format!(
                 "this looks like you are trying to use `.. {unary}= ..`, but you really are doing `.. = ({unary} ..)`"
+            ),
+            (
+                "note",
+                format!("to remove this lint, use either `{unary}=` or `= {unary}`").into(),
             ),
         )
     } else {
@@ -65,10 +71,15 @@ fn operators(node: SyntaxNode<'_>) -> Option<FormattingMatch> {
             format!(
                 "by not having a space between `{binary}` and `{unary}` it looks like `{binary}{unary}` is a single operator"
             ),
+            (
+                "help",
+                format!("put a space between `{binary}` and `{unary}` and remove the space after `{unary}`").into(),
+            ),
         )
     };
     Some(FormattingMatch {
         rule,
+        advice,
         range,
         message: message.into(),
     })
@@ -88,17 +99,24 @@ fn branch(node: SyntaxNode<'_>) -> Option<FormattingMatch> {
     if !after.contains('\n') || gap.contains('/') {
         return None;
     }
-    let message = if is_if(next) {
-        "this is an `else if` but the formatting might hide it"
+    let (message, note) = if is_if(next) {
+        (
+            "this is an `else if` but the formatting might hide it",
+            "to remove this lint, remove the `else` or remove the new line between `else` and `if`",
+        )
     } else {
         // Allow a line break on each side of else when both branches use separate brace lines.
         if next.kind() != N::Block || before.matches('\n').count() == 1 && after.matches('\n').count() == 1 {
             return None;
         }
-        "this is an `else {..}` but the formatting might hide it"
+        (
+            "this is an `else {..}` but the formatting might hide it",
+            "to remove this lint, remove the `else` or remove the new line between `else` and `{..}`",
+        )
     };
     Some(FormattingMatch {
         rule: "clippy::suspicious_else_formatting",
+        advice: ("note", note.into()),
         range,
         message: message.into(),
     })
@@ -122,13 +140,20 @@ fn adjacent(block: SyntaxNode<'_>, emit: &mut impl FnMut(FormattingMatch)) {
             let range = start..expr.range().start;
             let gap = &block.source()[range.clone()];
             if !gap.contains(&b'\n') && str::from_utf8(gap).is_ok_and(|s| s.chars().all(char::is_whitespace)) {
-                let message = if conditional {
-                    "this looks like an `else if` but the `else` is missing"
+                let (message, note) = if conditional {
+                    (
+                        "this looks like an `else if` but the `else` is missing",
+                        "to remove this lint, add the missing `else` or add a new line before the second `if`",
+                    )
                 } else {
-                    "this looks like an `else {..}` but the `else` is missing"
+                    (
+                        "this looks like an `else {..}` but the `else` is missing",
+                        "to remove this lint, add the missing `else` or add a new line before the next block",
+                    )
                 };
                 emit(FormattingMatch {
                     rule: "clippy::possible_missing_else",
+                    advice: ("note", note.into()),
                     range,
                     message: message.into(),
                 });
@@ -163,6 +188,10 @@ fn array(node: SyntaxNode<'_>, emit: &mut impl FnMut(FormattingMatch)) {
             let at = left.range().end;
             emit(FormattingMatch {
                 rule: "clippy::possible_missing_comma",
+                advice: (
+                    "note",
+                    "to remove this lint, add a comma or write the expr in a single line".into(),
+                ),
                 range: at..at,
                 message: "possibly missing a comma here".into(),
             });

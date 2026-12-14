@@ -1,0 +1,10 @@
+pub mod m {
+    pub struct Mixed<'a>(pub &'a str, pub(super) usize);
+    impl Mixed<'_> { pub(self) fn f() { pub(super) fn inner() {} } }
+}
+fn f(value: bool) {
+    let a: /* retain */ _ = value;
+    let b: _ = ((a,));
+    if a {} else if value {} else { }
+    core::hint::black_box((/* keep */ b));
+}

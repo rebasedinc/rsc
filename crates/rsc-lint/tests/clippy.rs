@@ -375,6 +375,9 @@ fn stock_controls() {
 #[path = "fixtures/spelling.rs"]
 mod spelling;
 
+#[path = "fixtures/structure.rs"]
+mod structure;
+
 #[path = "fixtures/methods.rs"]
 mod methods;
 
@@ -414,7 +417,7 @@ fn compare_methods(edition: rsc_syntax::Edition) {
                     .map(|edit| (node.range(), "MachineApplicable", edit))
                     .collect(),
                 range: node.range(),
-                pattern_help: None,
+                advice: None,
                 related: None,
             }
         } else if let Some(hit) = iterator_call(node, resolved).expect("sequence operation facts") {
@@ -423,7 +426,7 @@ fn compare_methods(edition: rsc_syntax::Edition) {
                 message: hit.message.to_owned(),
                 edits: hit.suggestion.into_iter().collect(),
                 range: hit.range,
-                pattern_help: None,
+                advice: None,
                 related: hit.related,
             }
         } else {
@@ -501,40 +504,69 @@ fn read(s: &&[i32]) {
 /// A group suppression must preserve the other finding on the same literal. A denial must respect the warning cap.
 #[test]
 fn source_spellings() {
-    use rsc_lint::clippy::{Decision, REST_PATTERN_ACCESSIBLE_FIELD, RulePolicy, SourceChecks, SourcePolicy};
-    let tree = rsc_syntax::parse(spelling::SOURCE.as_bytes(), rsc_syntax::Edition::E2024);
-    assert_eq!(tree.diagnostics(), &[]);
-    let policy = SourcePolicy::read(&tree, 4096, |_| false).unwrap();
-    let level = |name, site| {
-        let entry = rsc_lint::catalog::clippy(name).unwrap();
-        let initial = if name == REST_PATTERN_ACCESSIBLE_FIELD {
-            entry.default
-        } else {
-            Warn
-        };
-        let rule = RulePolicy::new(entry.name, entry.groups, initial, Warn).with_limits(Warn, false);
-        rule.at(&policy, 0, site).unwrap().decision().1
-    };
-    let mut got = Vec::new();
-    let mut checks = SourceChecks::default();
-    let enabled = |name, at| level(name, at) != Decision::Level(Allow);
-    for node in tree.root().descendants() {
-        checks.visit(node, enabled, |m| {
-            let decision = level(m.rule, m.range.start);
-            if decision != Decision::Level(Allow) {
-                assert_eq!(decision, Decision::Level(Warn), "{}", m.rule);
-                got.push(spelling::Finding {
-                    range: m.range.clone(),
-                    rule: m.rule,
-                    message: m.message.to_string(),
-                    pattern_help: m.help.clone(),
-                    related: None,
-                    edits: m.edits(),
-                });
-            }
-        });
+    compare_source(spelling::SOURCE, &spelling::expected(true), rsc_syntax::Edition::E2024);
+}
+
+/// Keep both field warnings at the same bytes. A method visibility must not hide a free item in its body.
+/// Keep each nested assignment. Withhold deletions that discard comments or a tuple separator.
+#[test]
+fn source_structure() {
+    for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {
+        compare_source(structure::SOURCE, &structure::expected(true), edition);
     }
-    assert_eq!(got, spelling::expected(true));
+}
+
+fn compare_source(source: &str, expected: &[spelling::Finding], edition: rsc_syntax::Edition) {
+    use rsc_lint::clippy::{Decision, RulePolicy, SourceChecks, SourcePolicy};
+    let tree = rsc_syntax::parse(source.as_bytes(), edition);
+    assert_eq!(tree.diagnostics(), &[]);
+    let policy = SourcePolicy::read(&tree, 4096, |_| false).expect("fixture policy");
+    let selected: std::collections::BTreeSet<_> = expected.iter().map(|m| m.rule).collect();
+    let level = |name, site| {
+        let entry = rsc_lint::catalog::clippy(name).expect("pinned source rule");
+        let initial = if selected.contains(name) { Warn } else { entry.default };
+        let rule = RulePolicy::new(entry.name, entry.groups, initial, Warn).with_limits(Warn, false);
+        rule.at(&policy, 0, site)
+            .expect("source policy at the rule site")
+            .decision()
+            .1
+    };
+    let collect = |only: Option<&str>| {
+        let mut got = Vec::new();
+        let include = |name| only.map_or_else(|| selected.contains(name), |rule| rule == name);
+        let mut checks =
+            SourceChecks::new(NumericOptions::default(), false, "crates/rsc-lint/tests/fixtures/stock").select(include);
+        let enabled = |name, at| level(name, at) != Decision::Level(Allow);
+        for node in tree.root().descendants() {
+            checks.visit(node, enabled, |m| {
+                if !include(m.rule) {
+                    return;
+                }
+                let decision = level(m.rule, m.site);
+                if decision != Decision::Level(Allow) {
+                    assert_eq!(decision, Decision::Level(Warn), "{}", m.rule);
+                    got.push(spelling::Finding {
+                        range: m.range.clone(),
+                        rule: m.rule,
+                        message: m.message.to_string(),
+                        advice: m.advice.as_ref().map(|(level, text)| (*level, text.to_string())),
+                        related: None,
+                        edits: m.edits(),
+                    });
+                }
+            });
+        }
+        got
+    };
+    let grouped = collect(None);
+    assert_eq!(grouped, expected);
+    for &name in &selected {
+        let individual = collect(Some(name));
+        assert!(
+            individual.iter().eq(grouped.iter().filter(|m| m.rule == name)),
+            "{name}"
+        );
+    }
 }
 
 /// An allowed plain-string rule leaves the hash rule active. The one-hash option cannot remove a required delimiter.

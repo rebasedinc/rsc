@@ -8,6 +8,8 @@ use crate::{command, step, wait};
 mod methods;
 #[path = "../../crates/rsc-lint/tests/fixtures/spelling.rs"]
 mod spelling;
+#[path = "../../crates/rsc-lint/tests/fixtures/structure.rs"]
+mod structure;
 
 pub(super) fn run(paths: &[OsString]) -> Result<(), String> {
     let mut query = command("rustc")?
@@ -138,6 +140,14 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
         )?;
         source_findings(
             channel,
+            "source structure",
+            "crates/rsc-lint/tests/fixtures/stock/structure.rs",
+            structure::SOURCE,
+            &structure::expected(false),
+            &["-Aclippy::all"],
+        )?;
+        source_findings(
+            channel,
             "methods",
             "crates/rsc-lint/tests/fixtures/stock/methods.rs",
             methods::SOURCE,
@@ -205,12 +215,17 @@ fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
         r#""message":"{}","code":{{"code":"{}","explanation":null}},"level":"warning","spans":["#,
         hit.message, hit.rule
     );
+    if let Some((level, text)) = &hit.advice
+        && !line.contains(&format!(r#""message":"{text}","code":null,"level":"{level}""#))
+    {
+        return false;
+    }
     if hit.rule == "clippy::unneeded_field_pattern" {
         let advice = line
             .split(r#""message":""#)
             .filter(|part| part.starts_with("try with "))
             .filter_map(|part| part.split_once('"').map(|(text, _)| text));
-        if !advice.eq(hit.pattern_help.as_deref()) {
+        if !advice.eq(hit.advice.as_ref().map(|(_, text)| text.as_str())) {
             return false;
         }
     }

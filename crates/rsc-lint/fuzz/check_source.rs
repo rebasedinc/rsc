@@ -4,7 +4,7 @@ use rsc_lint::{
     CheckError, CheckedFile, Finding, Level, Limits, LinkProblem, ModuleError, ModuleFindings, Origin, PreparedModule,
     RuleFile, Rules, UNFULFILLED_EXPECTATION,
     analysis::{Analysis, Base, Deref, Input, Owner},
-    clippy::{GET_FIRST, element_access, iterator_call, method_edit},
+    clippy::{GET_FIRST, SourceChecks, element_access, iterator_call, method_edit},
 };
 use rsc_syntax::{Edition, SyntaxTree, parse};
 
@@ -50,7 +50,35 @@ pub(super) fn input(bytes: &[u8]) {
             .as_ref()
             .map(|facts| facts.methods(input).expect("same revision"));
         let mut patterns = rsc_lint::clippy::PatternChecks::default();
+        let mut source = SourceChecks::default();
         for node in tree.root().descendants() {
+            source.visit(
+                node,
+                |_, _| true,
+                |hit| {
+                    assert!(rsc_lint::catalog::clippy(hit.rule).is_some());
+                    assert!(node.range().contains(&hit.site));
+                    let range = hit.range.clone();
+                    assert!(
+                        node.range().start <= range.start && range.start <= range.end && range.end <= node.range().end
+                    );
+                    let rule = hit.rule;
+                    for (edit, _, replacement) in hit.edits() {
+                        assert!(range.start <= edit.start && edit.end <= range.end);
+                        let original = &bytes[edit];
+                        match rule {
+                            "clippy::let_with_type_underscore" | "clippy::needless_else" => {
+                                assert!(replacement.is_empty() && !original.contains(&b'/'));
+                            }
+                            "clippy::double_parens" => {
+                                let inner = original.strip_prefix(b"(").and_then(|s| s.strip_suffix(b")"));
+                                assert_eq!(inner.map(<[u8]>::trim_ascii), Some(replacement.as_bytes()));
+                            }
+                            _ => {}
+                        }
+                    }
+                },
+            );
             patterns.visit(
                 node,
                 |_| true,

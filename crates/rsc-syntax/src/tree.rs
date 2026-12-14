@@ -20,6 +20,8 @@ pub enum NodeKind {
     Generics,
     /// The declared name of a type parameter. Excludes lifetimes, const parameters and type arguments.
     TypeParameter,
+    /// A declared lifetime. Excludes lifetime arguments and references in bounds.
+    LifetimeParameter,
     /// A where clause.
     Where,
     /// A function parameter or closure parameter.
