@@ -193,6 +193,15 @@ A vertical argument reserves its comma. A horizontal argument shares its line wi
 When the closure needs braces, the formatter fits its parameters and opening brace at each position.
 If the closure moves below the method name, the outer call counts only the text through the opening parenthesis.
 
+The [callback examples](../../crates/rsc-fmt/tests/fixtures/chain-width/callback-positions-default.rs) use the same iterator with three enclosing functions.
+The first break moves from `from_fn` to `chain` and then to `normalize_package_requirements` as the function name gets longer.
+Each opening parenthesis uses the space that remains after the previous call.
+
+The [conditional examples](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-methods.rs) place an `if` expression after the closure parameters.
+In `normalize`, [style 2021](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-methods-2021.rs) keeps the parameters beside the receiver and expands the condition inside braces.
+[Style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-methods-2024.rs) splits the chain and keeps the condition on the method line.
+In `letters`, moving the caller before its dot can keep the whole argument on one line.
+
 The caller counts each `?` after a nested method when it fits the closure header.
 A field name or borrow before a receiver does not remove the final comma from the line budget.
 A closure that returns a path can stay on the method line when the receiver moves.
@@ -234,6 +243,11 @@ A long assignment can move below `=` when the path and its opening delimiter can
 The [assignment examples](../../crates/rsc-fmt/tests/fixtures/assignment-calls/heads-default.rs) cover calls, records and arrays with one record.
 A binding can break after `mut` or `ref`. An indivisible name can exceed the line limit.
 The formatter preserves a [typed declaration](../../crates/rsc-fmt/tests/fixtures/assignment-calls/bindings-default.rs) when its annotation cannot fit.
+
+For a [final block](../../crates/rsc-fmt/tests/fixtures/chain-width/final-blocks-default.rs), count the earlier arguments, separators and text through the opening brace.
+The first `schedule` call uses exactly 60 columns for this part. One more column moves both arguments to separate lines.
+A [wrapped closure](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-callbacks-default.rs) can force the enclosing list to split.
+A comment inside its only expression keeps the braces. An empty closure can stay on one line.
 
 For a final closure, `ClosureList::first` gives the printed width through the opening brace when the block must stay.
 `ClosureList::required` includes the space that the parameter list needs during layout.

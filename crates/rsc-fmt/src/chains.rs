@@ -951,6 +951,63 @@ impl<'s> Shape<'s> {
         })
     }
 
+    /// A chain that ends in a conditional closure can break before the closure or inside it.
+    pub(super) fn conditional_closure(
+        &self,
+        value: SyntaxNode<'_>,
+        style: crate::StyleEdition,
+    ) -> Option<ConditionalClosure> {
+        if !value.text().contains(&b'|') || !method_call(value) {
+            return None;
+        }
+        let closure = sole_argument(value).filter(|&n| is_closure(n))?;
+        let body = closure_tail(closure)?;
+        let value_expr = if body.kind() == NodeKind::Block {
+            block_tail(body)?
+        } else {
+            body
+        };
+        if !is_if(value_expr) || commented(body) {
+            return None;
+        }
+        let tail = crate::layout::short_if_width(value_expr)?;
+        let (head, typed) = closure_prefix_width(closure, body)?;
+        if typed {
+            return None;
+        }
+        let open = flat_width(value, value.range().start, closure.range().start, None)?.0;
+        Some(ConditionalClosure {
+            open: line_width(open),
+            head: line_width(head),
+            tail,
+            braced: body.kind() == NodeKind::Block,
+            single: self.links == 1,
+            expand: style == crate::StyleEdition::E2021,
+        })
+    }
+
+    /// Moving the caller before its dot can keep a short conditional argument on one line.
+    pub(super) fn move_conditional(&self, used: usize, next: usize, style: crate::StyleEdition) -> bool {
+        let Some(call) = self
+            .final_call
+            .filter(|n| used + self.receiver > next && n.text().contains(&b'|'))
+        else {
+            return false;
+        };
+        let Some(argument) = sole_argument(call).filter(|n| n.kind() == NodeKind::Postfix && n.text().contains(&b'|'))
+        else {
+            return false;
+        };
+        let Some(inner) = Self::measure(argument, false).and_then(|s| s.conditional_closure(argument, style)) else {
+            return false;
+        };
+        let Some((open, _)) = flat_width(call, self.first_dot, argument.range().start, None) else {
+            return false;
+        };
+        inner.placement(used + open + 1) == Placement::Method
+            && inner.placement(next + open.saturating_sub(self.receiver) + 1) == Placement::Inline
+    }
+
     pub(super) fn argument_method(&self) -> Option<LastMethod> {
         self.last_method.filter(|m| m.macro_width == 0)
     }
@@ -1248,6 +1305,43 @@ pub(super) fn closure_tail(value: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     Some(body)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ConditionalClosure {
+    open: u8,
+    head: u8,
+    tail: u8,
+    braced: bool,
+    single: bool,
+    expand: bool,
+}
+
+impl ConditionalClosure {
+    pub(super) fn placement(self, used: usize) -> Placement {
+        let open = usize::from(self.open);
+        let head = usize::from(self.head);
+        let tail = usize::from(self.tail);
+        if open > 60 || used + open > 100 {
+            return Placement::Argument;
+        }
+        // Reserve the method's closing parenthesis. The condition first gets the whole argument line.
+        let room = 100usize.saturating_sub(used + open + 1);
+        if self.braced && (head + 1 > room || tail <= room && head + tail > room) {
+            return Placement::Block;
+        }
+        if self.expand && tail > room && head < room && open + head < 60 {
+            return Placement::Inline;
+        }
+        if !self.single && open + head + tail >= 60 {
+            return Placement::Argument;
+        }
+        if head + tail > room {
+            Placement::Method
+        } else {
+            Placement::Inline
+        }
+    }
+}
+
 /// A loop with an empty body can stay on the line with its closure parameters.
 pub(super) fn multiline_loop(body: SyntaxNode<'_>) -> Option<&[u8]> {
     if body.kind() != NodeKind::Expression {
@@ -1374,6 +1468,7 @@ pub(super) struct ClosureHead {
     pub(super) macro_width: u8,
     pub(super) method_tries: u8,
     pub(super) call: bool,
+    wide_method: bool,
     pub(super) match_width: u8,
     subject: Option<NodeKind>,
 }
@@ -1416,6 +1511,12 @@ impl ClosureHead {
         } else {
             MatchLayout::Inline
         }
+    }
+
+    /// A method body can lose its braces when the closure moves to a line of its own.
+    pub(super) fn move_nested(&mut self, room: usize) -> bool {
+        self.call |= self.wide_method;
+        (self.block || self.wide_method) && self.header_overflows(100usize.saturating_sub(room))
     }
 
     fn header_overflows(self, used: usize) -> bool {
@@ -1493,6 +1594,8 @@ pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
         block,
         method_tries: 0,
         call: tail.is_some_and(inline_call_body),
+        wide_method: tail
+            .is_some_and(|n| n.kind() == NodeKind::Postfix && method_call(n) && closure_call_overflows(n, width)),
         macro_width: macro_tail_width(body).map_or(0, |tail| line_width(width + tail)),
         match_width,
         subject: subject.map(|node| node.kind()),
@@ -1758,15 +1861,20 @@ pub(super) fn inline_block_width(block: SyntaxNode<'_>) -> Option<u8> {
     })
 }
 
+fn commented(block: SyntaxNode<'_>) -> bool {
+    block.text().contains(&b'/')
+        && block
+            .tokens()
+            .any(|(kind, _)| matches!(kind, Kind::LineComment(_) | Kind::BlockComment(_)))
+}
+
 /// Only a block that contains another block as its entire tail can lose this outer pair of braces.
 pub(super) fn closure_block(mut block: SyntaxNode<'_>) -> SyntaxNode<'_> {
     if !block
         .text()
         .get(1..)
         .is_some_and(|s| s.trim_ascii_start().starts_with(b"{"))
-        || block
-            .tokens()
-            .any(|(kind, _)| matches!(kind, Kind::LineComment(_) | Kind::BlockComment(_)))
+        || commented(block)
     {
         return block;
     }
@@ -1811,6 +1919,9 @@ pub(super) fn single_tail_width(block: SyntaxNode<'_>, closure: bool) -> Option<
             .is_some_and(|s| s.trim_ascii_start() == b"}")
     {
         return Some(2);
+    }
+    if closure && commented(block) {
+        return None;
     }
     let expression = block_tail(block)?;
     if closure && let Some(width) = macro_tail_width(expression) {
@@ -1943,6 +2054,18 @@ fn sole_argument(call: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
         return None;
     };
     values.next().is_none().then_some(value)
+}
+
+/// A method that takes a callback constructor can break at either opening parenthesis.
+pub(super) fn callback_method_open(call: SyntaxNode<'_>) -> Option<usize> {
+    let method = sole_argument(call).filter(|n| n.kind() == NodeKind::Postfix && method_call(*n))?;
+    let wrapper = sole_argument(method).filter(|n| n.kind() == NodeKind::Postfix && !method_call(*n))?;
+    let closure = sole_argument(wrapper).filter(|&n| is_closure(n))?;
+    let head = closure_head(closure)?;
+    if !head.block && !head.wide_method {
+        return None;
+    }
+    Some(flat_width(method, method.range().start, wrapper.range().start, None)?.0)
 }
 
 /// Measure a nested method through the opening parenthesis before a block closure.
@@ -2323,9 +2446,19 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
                         || flat_closure_body(block).is_some()))
         {
             let (head, _) = closure_prefix_width(arg, block)?;
+            if block.kind() == NodeKind::Block
+                && block
+                    .text()
+                    .strip_prefix(b"{")
+                    .is_some_and(|s| s.trim_ascii_start() == b"}")
+            {
+                width += head + b"{}, ".len();
+                continue;
+            }
             if extend {
                 let tail = if block.kind() == NodeKind::Block {
                     block_tail(block)
+                        .filter(|&value| !commented(block) && !(is_if(value) && multiline_closure_body(value)))
                 } else {
                     Some(block)
                 };
@@ -2351,11 +2484,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
                     call_tail: fixed && tail.is_some(),
                 });
             }
-            let size = if block.text()[1..block.text().len() - 1].trim_ascii().is_empty() {
-                2
-            } else if let Some(size) = block_tail(block).and_then(operand_width) {
-                size
-            } else {
+            let Some(size) = block_tail(block).and_then(operand_width) else {
                 return Some(ClosureList {
                     first: None,
                     required: 101,
@@ -2420,10 +2549,17 @@ pub(super) fn multiline_call(node: SyntaxNode<'_>) -> bool {
 pub(super) fn contains_block_closure(list: SyntaxNode<'_>, start: usize) -> bool {
     list.text()[start - list.range().start..].contains(&b'|')
         && list.children().any(|c| {
-            matches!(c, Element::Node(call) if matches!(call.kind(), NodeKind::Postfix | NodeKind::Aggregate)
-            && call.range().start >= start
-            && before_tries(call).and_then(|(inner, _)| closure_arguments(inner, call_open(inner)?))
-                .is_some_and(|args| args.first.is_some()))
+            let Element::Node(mut call) = c else { return false };
+            if call.range().start < start || !matches!(call.kind(), NodeKind::Postfix | NodeKind::Aggregate) {
+                return false;
+            }
+            // Each wrapper contributes one argument. A sibling argument ends the descent.
+            while let Some(inner) = sole_argument(call).filter(|n| n.kind() == NodeKind::Postfix) {
+                call = inner;
+            }
+            before_tries(call)
+                .and_then(|(inner, _)| closure_arguments(inner, call_open(inner)?))
+                .is_some_and(|args| args.first.is_some())
         })
 }
 
@@ -3191,7 +3327,8 @@ pub(super) fn multiline_block(value: SyntaxNode<'_>, style: crate::StyleEdition)
 
 #[derive(Clone, Copy)]
 pub(super) struct BlockArgument {
-    width: u8,
+    width: Option<u8>,
+    header: u8,
     prefix: BlockPrefix,
     preceding: u8,
     extend: bool,
@@ -3200,10 +3337,17 @@ pub(super) struct BlockArgument {
 impl BlockArgument {
     pub(super) fn read(call: SyntaxNode<'_>, start: usize, arg: SyntaxNode<'_>, single: bool) -> Option<Self> {
         let prefix = BlockPrefix::read(arg)?;
-        if prefix == BlockPrefix::Other && !(single && short_callee(call)) {
+        if prefix == BlockPrefix::Other && single && !short_callee(call) {
             return None;
         }
-        let width = block_value_width(arg)?;
+        let header = if single || prefix == BlockPrefix::Const {
+            0
+        } else if arg.kind() == NodeKind::Block {
+            1
+        } else {
+            let block = closure_tail(arg)?;
+            flat_width(arg, arg.range().start, block.range().start, None)?.0 + 2
+        };
         let mut preceding = 0;
         if !single {
             for child in call.children() {
@@ -3217,8 +3361,13 @@ impl BlockArgument {
                 }
             }
         }
+        let width = block_value_width(arg).map(line_width);
+        if header == 0 && width.is_none() {
+            return None;
+        }
         Some(Self {
-            width: line_width(width),
+            width,
+            header: line_width(header),
             prefix,
             preceding: line_width(preceding),
             extend: prefix != BlockPrefix::Const || single && short_callee(call),
@@ -3227,18 +3376,26 @@ impl BlockArgument {
 
     pub(super) fn vertical(self, room: usize, indent: usize) -> bool {
         let room = if self.preceding == 0 { room } else { room.min(60) };
-        let needed = usize::from(self.preceding) + usize::from(self.width);
+        if usize::from(self.preceding) + usize::from(self.header) > room {
+            return true;
+        }
+        let Some(width) = self.width else {
+            return false;
+        };
+        let needed = usize::from(self.preceding) + usize::from(width);
         // The block can stay on one line, but the complete argument cannot share the caller's line.
         if needed <= room {
-            return indent + usize::from(self.width) >= 100 + self.prefix.omitted();
+            return indent + usize::from(width) >= 100 + self.prefix.omitted();
         }
         !self.extend || needed <= room + self.prefix.omitted()
     }
 
     /// A method must keep its source when a flat block and its comma exceed the line.
     pub(super) fn retain(self, indent: usize) -> bool {
-        let end = indent + usize::from(self.width);
-        end >= 100 && end < 100 + self.prefix.omitted()
+        self.width.is_some_and(|width| {
+            let end = indent + usize::from(width);
+            end >= 100 && end < 100 + self.prefix.omitted()
+        })
     }
 }
 
@@ -3915,13 +4072,16 @@ fn measure_flat(
             continue;
         }
         let columns = token_width(text)?;
-        if text == b"if" && last_dot.is_some_and(|dot| range.start < dot) {
+        if text == b"if"
+            && (last_dot.is_some_and(|dot| range.start < dot) || closure && (closed_pipe || closure_blocks != 0))
+        {
             let branch = token_owner(node, range.start);
             if !is_if(branch) {
                 return None;
             }
             let Some(tail) = crate::layout::short_if_width(branch) else {
-                return Some((101, prefix));
+                // A multiline condition before a dot splits the chain. Inside a closure it has no flat width.
+                return last_dot.filter(|&dot| range.start < dot).map(|_| (101, prefix));
             };
             // A call can move the entire argument list. Only a tuple includes the preceding comma here.
             if comma && token_owner(node, range.start - previous.len()).kind() != NodeKind::Aggregate {

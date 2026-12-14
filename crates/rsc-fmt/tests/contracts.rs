@@ -4936,6 +4936,42 @@ fn method_array_wraps_below_the_receiver() {
     check_default_styles!("chain-width/array-tail");
 }
 
+/// The last block shares its header with earlier arguments. Counting its body split a call that fit exactly.
+#[test]
+fn final_block_reserves_the_opening_brace() {
+    check_default_styles!("chain-width/final-blocks");
+}
+
+/// A wrapped callback can force a vertical list. Looking only at the first wrapper also lost a comment's enclosing braces.
+#[test]
+fn wrapped_callbacks_preserve_commented_blocks() {
+    check_default_styles!("chain-width/nested-callbacks");
+}
+
+/// A method can pass its remaining width to a nested function. Counting both names together split the wrong call.
+#[test]
+fn nested_callback_uses_each_opening_parenthesis() {
+    check_default_styles!("chain-width/callback-positions");
+}
+
+/// A conditional closure can move with its method. Splitting the argument first lost the block in style 2021.
+#[test]
+fn conditional_closure_uses_the_callers_line() {
+    let source = include_bytes!("fixtures/chain-width/conditional-methods.rs");
+    check(
+        source,
+        include_bytes!("fixtures/chain-width/conditional-methods-2021.rs"),
+        Edition::E2021,
+        StyleEdition::E2021,
+    );
+    check(
+        source,
+        include_bytes!("fixtures/chain-width/conditional-methods-2024.rs"),
+        Edition::E2021,
+        StyleEdition::E2024,
+    );
+}
+
 /// A compact conditional needs its full width. Ignoring its branches broke the closure before moving the binding.
 #[test]
 fn conditional_closure_fits_after_moving_the_binding() {

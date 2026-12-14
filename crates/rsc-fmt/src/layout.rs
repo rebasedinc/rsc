@@ -3572,6 +3572,7 @@ enum CallFit {
     Default,
     ClosureList(u8),
     ClosureCall(chains::ClosureCall),
+    Conditional(chains::ConditionalClosure),
     Block(chains::BlockArgument),
     Control(u8),
     OpaqueGroup,
@@ -3657,7 +3658,8 @@ fn list_open<'s>(
             }
             nested_call |= prior_block.is_some() || chains::multiline_tuple(value);
             prior_block = chains::multiline_block(value, style);
-            nested_call = nested_call || block_argument(value);
+            // A final block shares only its header with the preceding arguments.
+            nested_call = nested_call || prior_block.is_none() && block_argument(value);
             nested_list |= matches!(
                 value.kind(),
                 NodeKind::Aggregate
@@ -3692,7 +3694,9 @@ fn list_open<'s>(
                         }
                     }
                     if arguments == 1 && kind.call() && !split {
-                        if let Some(headers) = shape.packed {
+                        if let Some(condition) = shape.conditional_closure(operand, style) {
+                            fit = CallFit::Conditional(condition);
+                        } else if let Some(headers) = shape.packed {
                             fit = CallFit::Packed(headers);
                         } else if let Some(method) = shape.argument_method() {
                             fit = CallFit::Method(method);
@@ -3915,6 +3919,14 @@ impl ListStart {
                     .count(),
             );
         }
+        if let ListKind::ClosureArgument(Some(head)) = &mut self.kind
+            && !method
+            && let Some(room) = lists
+                .last()
+                .and_then(|outer| outer.nested_room(lines.bytes.len() + 1, lines.start))
+        {
+            self.vertical |= head.move_nested(room);
+        }
         if let ListKind::ClosureArgument(Some(head)) = self.kind
             && head.call
             && method
@@ -4000,6 +4012,17 @@ impl ListStart {
                 .and_then(|outer| outer.nested_room(lines.bytes.len() + 1, lines.start))
                 .map(|w| w.saturating_sub(1))
         };
+        if !method
+            && call_tries.is_none()
+            && call.text().contains(&b'|')
+            && let Some(room) = nested_room()
+            && let Some(open) = chains::callback_method_open(call)
+        {
+            self.vertical = open > room;
+            *call_tries = Some(0);
+            self.argument_width = chains::line_width(room);
+            return;
+        }
         if self.vertical && matches!(fit, CallFit::Default) {
             if let Some(room) = nested_room()
                 && call.text().contains(&b'|')
@@ -4033,6 +4056,19 @@ impl ListStart {
             self.vertical |= width > 60 || used + usize::from(width) > 100;
             return;
         }
+        if let CallFit::Conditional(condition) = fit {
+            let placement = condition.placement(used);
+            self.vertical = matches!(placement, chains::Placement::Argument | chains::Placement::Method);
+            // On its own line the argument ends with a comma.
+            let inner = if self.vertical {
+                condition.placement(indent + 1)
+            } else {
+                placement
+            };
+            self.split_closure = inner == chains::Placement::Block;
+            *split_method = Some(inner == chains::Placement::Argument);
+            return;
+        }
         if let CallFit::PlainMethod(method) = fit {
             // The closing parenthesis of a short call sees only the first try.
             let used = if *combine_chain && suffix.trim_ascii_start().starts_with(b"?") {
@@ -4044,7 +4080,7 @@ impl ListStart {
             let placement = method.placement(used, indent, 1 + reserve + usize::from(jump), *combine_chain);
             self.vertical |= placement == chains::Placement::Argument;
             self.omit_comma = *combine_chain && used > indent && placement == chains::Placement::Argument;
-            *split_method = Some(placement == chains::Placement::Method);
+            *split_method = (!self.vertical).then_some(placement == chains::Placement::Method);
             return;
         }
         if let CallFit::ClosureCall(callback) = fit {
@@ -4847,7 +4883,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             let split_links = lists
                 .last()
                 .and_then(|list| {
-                    if !matches!(list.layout, ListLayout::Horizontal { start, .. } if start == lines.bytes.len()) {
+                    if !(matches!(list.layout, ListLayout::Horizontal { start, .. } if start == lines.bytes.len())
+                        || matches!(list.layout, ListLayout::Vertical { parent_depth, .. }
+                            if parent_depth + 1 == lines.depth && lines.at_start()))
+                    {
                         return None;
                     }
                     match list.kind {
@@ -4856,7 +4895,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         _ => None,
                     }
                 })
-                .unwrap_or_else(|| chain.split_at(column, (lines.depth + 1) * 4, reserve));
+                .unwrap_or_else(|| {
+                    let indent = (lines.depth + 1) * 4;
+                    chain.split_at(column, indent, reserve)
+                        || chain.move_conditional(column + reserve, indent + reserve, options.style_edition)
+                });
             if split_links || assignment || chain.follow_receiver {
                 let indent = if !split_links {
                     ChainIndent::Inline
@@ -5008,6 +5051,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 if scope.is_none()
                     && let Some(body) = chains::closure_tail(node)
                     && (chains::multiline_closure_body(body)
+                        || options.style_edition == crate::StyleEdition::E2021
+                            && chains::is_if(body)
+                            && lists
+                                .last()
+                                .is_some_and(|l| matches!(l.kind, ListKind::ClosureArgument(_)))
+                            && short_if_width(body).is_some_and(|width| {
+                                let suffix =
+                                    closing_punctuation(&source[node.range().end..], true, lists.iter().rev()).0;
+                                lines.column() + usize::from(width) + usize::from(suffix) > 100
+                            })
                         || chains::multiline_loop(body).is_some_and(|keyword| {
                             keyword != b"loop"
                                 || options.style_edition == crate::StyleEdition::E2024
@@ -5419,10 +5472,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 let arm_body =
                     bodies.last() == Some(&Body::MatchArm) && previous.as_ref().is_some_and(|p| p.text == b"{");
                 let kept_closure = options.style_edition == crate::StyleEdition::E2021
-                    && previous
-                        .as_ref()
-                        .is_some_and(|p| matches!(p.role, Role::Brace(Body::ClosureTail { .. })))
-                    && !matches!(bodies.last(), Some(Body::ClosureTail { .. }));
+                    && (matches!(inserted_blocks.last(), Some((stop, InsertedBlock::Closure)) if *stop == end)
+                        || previous
+                            .as_ref()
+                            .is_some_and(|p| matches!(p.role, Role::Brace(Body::ClosureTail { .. })))
+                            && !matches!(bodies.last(), Some(Body::ClosureTail { .. })));
                 if !arm_body && !kept_closure && lines.column() + width <= 100 {
                     inline_if_end = end;
                 }
@@ -6312,9 +6366,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     && !next.as_ref().is_some_and(|p| {
                         p.text == b"}"
                             || p.text == b"if"
-                                && !lists
-                                    .last()
-                                    .is_some_and(|l| matches!(l.kind, ListKind::ClosureArgument(_)))
+                                && !lists.last().is_some_and(|l| {
+                                    matches!(l.kind, ListKind::ClosureArgument(_))
+                                        || !l.vertical()
+                                            && matches!(l.kind, ListKind::Arguments { .. } | ListKind::Tuple { .. })
+                                })
                     })
                     && !(keep_closure_block == Some(part.range.start)
                         && next.as_ref().is_some_and(|p| p.text == b"match"))
