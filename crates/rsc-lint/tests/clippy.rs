@@ -372,6 +372,12 @@ fn stock_controls() {
     );
 }
 
+#[path = "clippy/cargo.rs"]
+mod cargo;
+
+#[path = "fixtures/packages.rs"]
+mod packages;
+
 #[path = "fixtures/spelling.rs"]
 mod spelling;
 

@@ -3,7 +3,7 @@
 //! The caller supplies the effective levels after configuration and source suppressions.
 //! A candidate is evidence for a comparison. It never authorizes an edit or replaces a driver result.
 
-mod cargo;
+pub mod cargo;
 mod formatting;
 mod iteration;
 mod methods;

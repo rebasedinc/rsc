@@ -1,7 +1,16 @@
-//! Compare package fields and feature names in Cargo order. The host supplies resolved workspace inputs.
+//! Compare one invoking crate with the Cargo lints. The host supplies validated manifest and resolver inputs.
+//! A missing required input invalidates the comparison. Disabled rules need no corresponding input.
+
+mod priority;
+
+pub use priority::{LintSetting, Manifest};
 
 use crate::Level;
-use std::{collections::BTreeSet, fmt};
+use std::{
+    collections::BTreeSet,
+    fmt::{self, Write as _},
+    ops::Range,
+};
 
 /// Clippy's check for features that turn functionality off.
 pub const NEGATIVE_FEATURE_NAMES: &str = "clippy::negative_feature_names";
@@ -196,9 +205,232 @@ impl CargoPolicy {
         if self.negative == Level::Allow && self.redundant == Level::Allow {
             return;
         }
-        let keys = members.iter().flat_map(|(_, keys)| keys.iter().copied());
-        for issue in workspace_features(keys, self.negative, self.redundant) {
+        let emit = |issue: FeatureName<'_>| {
             report(issue.rule, issue.level, &issue, Some(issue));
+        };
+        if let [(_, keys)] = members {
+            // Equal keys are adjacent in one sorted member. Only a workspace needs a set across members.
+            keys.chunk_by(|a, b| a == b)
+                .flat_map(|run| feature_names(run[0], self.negative, self.redundant))
+                .for_each(emit);
+        } else {
+            let keys = members.iter().flat_map(|(_, keys)| keys.iter().copied());
+            workspace_features(keys, self.negative, self.redundant).for_each(emit);
         }
+    }
+}
+
+/// Identical priorities can let Cargo apply a group after an individual setting.
+pub const LINT_GROUPS_PRIORITY: &str = "clippy::lint_groups_priority";
+/// An unrestricted registry requirement can select an incompatible release.
+pub const WILDCARD_DEPENDENCIES: &str = "clippy::wildcard_dependencies";
+/// Several versions of one dependency can increase the build cost and expose distinct types.
+pub const MULTIPLE_CRATE_VERSIONS: &str = "clippy::multiple_crate_versions";
+
+/// One declared dependency of the invoking package, including optional, build and development dependencies.
+#[derive(Clone, Copy, Debug)]
+pub struct Dependency<'a> {
+    /// Original package name, even for a renamed dependency.
+    pub name: &'a str,
+    /// Cargo's normalized version requirement. An unconstrained requirement renders as `*`.
+    pub requirement: &'a str,
+    /// Cargo source identifier. A path has no identifier.
+    pub source: Option<&'a str>,
+}
+
+/// A resolved package identity. Use the host's ordered semantic version type for `V`.
+#[derive(Debug)]
+pub struct Package<'a, V> {
+    /// Package name from the resolver.
+    pub name: &'a str,
+    /// Resolved version in semantic order.
+    pub version: V,
+    /// Indices of the resolved dependencies with at least one normal edge from this package.
+    pub normal: &'a [usize],
+}
+
+/// The resolution for the current compilation. Keep Cargo's target and feature selection.
+#[derive(Debug)]
+pub struct Resolution<'a, V> {
+    /// Invoking package index.
+    pub root: usize,
+    /// Each distinct package identity has one slot.
+    pub packages: &'a [Package<'a, V>],
+    /// Package names from `allowed-duplicate-crates`.
+    pub allowed: &'a BTreeSet<&'a str>,
+}
+
+/// A shared set of facts for the enabled Cargo rules. An empty slice records a known empty input.
+#[derive(Debug)]
+pub struct Inputs<'a, V> {
+    /// Original declarations in one manifest.
+    pub manifest: Option<Manifest<'a>>,
+    /// Workspace members in Cargo order with sorted feature keys.
+    pub members: Option<&'a [(PackageMetadata<'a>, &'a [&'a str])]>,
+    /// Direct declarations of the invoking package in Cargo metadata order, before graph pruning.
+    /// Select this package by identity. The first workspace member can have different dependencies.
+    pub dependencies: Option<&'a [Dependency<'a>]>,
+    /// Resolved graph for the version check only.
+    pub resolution: Option<Resolution<'a, V>>,
+}
+
+/// A missing fact or an invalid reference prevents a complete comparison.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum InputError {
+    /// No validated manifest settings.
+    Manifest,
+    /// A key or value range does not select a complete nonempty string in this manifest.
+    Range(Range<usize>),
+    /// No workspace member metadata.
+    Members,
+    /// No direct dependency declarations.
+    Dependencies,
+    /// No dependency resolution.
+    Resolution,
+    /// No such package in this graph.
+    Package(usize),
+    /// The host could not format a resolved version.
+    Version,
+}
+
+/// A comparison result. Only the priority rule uses manifest coordinates.
+#[derive(Debug, Eq, PartialEq)]
+pub struct CargoMatch {
+    /// Canonical selector.
+    pub rule: &'static str,
+    /// Effective level at the invoking crate.
+    pub level: Level,
+    /// Primary manifest key or byte zero of the driver's configuration file or crate root.
+    pub range: Range<usize>,
+    /// Primary diagnostic text.
+    pub message: String,
+    /// Ordered secondary labels on this manifest.
+    pub related: Vec<(Range<usize>, &'static str)>,
+    /// Explanatory note, independent of the suggestion.
+    pub note: Option<&'static str>,
+    /// Manual advice.
+    pub help: Option<String>,
+    /// Proposed value range, applicability and replacement. Never authorizes a write.
+    pub suggestion: Option<(Range<usize>, &'static str, String)>,
+}
+
+impl CargoMatch {
+    fn new(rule: &'static str, level: Level, message: String) -> Self {
+        Self {
+            rule,
+            level,
+            message,
+            range: 0..0,
+            related: Vec::new(),
+            note: None,
+            help: None,
+            suggestion: None,
+        }
+    }
+}
+
+/// The six effective levels and the package publication setting for one driver invocation.
+#[derive(Clone, Copy, Debug)]
+pub struct CargoChecks {
+    /// Package metadata and the two feature-name rules.
+    pub packages: CargoPolicy,
+    /// Effective level of [`LINT_GROUPS_PRIORITY`].
+    pub priority: Level,
+    /// Effective level of [`WILDCARD_DEPENDENCIES`].
+    pub wildcard: Level,
+    /// Effective level of [`MULTIPLE_CRATE_VERSIONS`].
+    pub versions: Level,
+}
+
+impl CargoChecks {
+    /// Compare the selected rules in driver order. Share each input across all enabled checks.
+    ///
+    /// # Errors
+    /// Reject missing inputs, invalid ranges, broken graph references or a version that the host cannot format.
+    pub fn check<V: Ord + fmt::Display>(self, inputs: &Inputs<'_, V>) -> Result<Vec<CargoMatch>, InputError> {
+        let mut hits = Vec::new();
+        if self.priority != Level::Allow {
+            inputs
+                .manifest
+                .ok_or(InputError::Manifest)?
+                .check(self.priority, &mut hits)?;
+        }
+        let p = self.packages;
+        if [p.metadata, p.negative, p.redundant].iter().any(|&l| l != Level::Allow) {
+            p.visit(
+                inputs.members.ok_or(InputError::Members)?,
+                |name, level, message, feature| {
+                    let mut hit = CargoMatch::new(name, level, message.to_string());
+                    hit.help = feature.map(FeatureName::help);
+                    hits.push(hit);
+                },
+            );
+        }
+        if self.wildcard != Level::Allow {
+            let mut seen = BTreeSet::new();
+            for dep in inputs.dependencies.ok_or(InputError::Dependencies)? {
+                if dep.requirement == "*"
+                    && dep.source.is_some_and(|source| !source.starts_with("git+"))
+                    && seen.insert(dep.name)
+                {
+                    hits.push(CargoMatch::new(
+                        WILDCARD_DEPENDENCIES,
+                        self.wildcard,
+                        format!("wildcard dependency for `{}`", dep.name),
+                    ));
+                }
+            }
+        }
+        if self.versions != Level::Allow {
+            inputs
+                .resolution
+                .as_ref()
+                .ok_or(InputError::Resolution)?
+                .check(self.versions, &mut hits)?;
+        }
+        Ok(hits)
+    }
+}
+
+impl<V: Ord + fmt::Display> Resolution<'_, V> {
+    fn check(&self, level: Level, hits: &mut Vec<CargoMatch>) -> Result<(), InputError> {
+        // Mark on insertion. At most one entry per package can enter the stack, even with shared paths.
+        let root = self.packages.get(self.root).ok_or(InputError::Package(self.root))?;
+        if root.normal.is_empty() {
+            return Ok(());
+        }
+        let mut seen = vec![false; self.packages.len()];
+        seen[self.root] = true;
+        let mut pending = vec![self.root];
+        let mut reachable = Vec::new();
+        while let Some(index) = pending.pop() {
+            let package = &self.packages[index];
+            if index != self.root && !self.allowed.contains(package.name) {
+                reachable.push((package.name, &package.version));
+            }
+            for &id in package.normal {
+                let visited = seen.get_mut(id).ok_or(InputError::Package(id))?;
+                if !*visited {
+                    *visited = true;
+                    pending.push(id);
+                }
+            }
+        }
+        reachable.sort_unstable();
+        reachable.dedup();
+        for versions in reachable.chunk_by(|a, b| a.0 == b.0) {
+            if versions.len() > 1 {
+                let name = versions[0].0;
+                let mut message = format!("multiple versions for dependency `{name}`: ");
+                for (index, (_, version)) in versions.iter().enumerate() {
+                    if index != 0 {
+                        message.push_str(", ");
+                    }
+                    write!(message, "{version}").map_err(|_| InputError::Version)?;
+                }
+                hits.push(CargoMatch::new(MULTIPLE_CRATE_VERSIONS, level, message));
+            }
+        }
+        Ok(())
     }
 }

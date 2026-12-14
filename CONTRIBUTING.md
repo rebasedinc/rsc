@@ -41,6 +41,11 @@ A control also checks that the native marker preserves Clippy findings and the f
 2. Run `cargo xtask compare-lint` to check all four pairs. A missing compiler or driver fails the command.
 
 The command installs nothing. All four compilers support the edition 2021 marker fixture.
+The pinned driver checks [six Cargo rules](crates/rsc-lint/tests/fixtures/packages.rs) in one offline project.
+The project uses two local versions of one package and a local patch. It needs no registry cache.
+The [native tests](crates/rsc-lint/tests/clippy/cargo.rs) check the same eleven findings and each rule in isolation.
+Keep the ranges of both manifest labels separate from the primary key and the suggested value.
+
 The pinned driver checks [17 attribute rules](crates/rsc-lint/tests/fixtures/stock/attributes.rs) in one test compilation.
 The [expected results](crates/rsc-lint/tests/fixtures/attributes.rs) include related spans, labels and placeholders.
 Keep the warning when a conditional attribute rewrite would delete a comment. Check the neighboring automatic edit separately.

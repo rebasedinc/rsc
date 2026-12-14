@@ -331,7 +331,30 @@ The two suffix rules express opposite preferences. An underscore before an expon
 A mixed-case hexadecimal literal has no suggested replacement. A leading zero can produce both decimal and octal alternatives.
 Preserve the applicability of each suggestion. Only the host can submit an edit to `sr fix`.
 
-## Package and attribute inputs
+## Cargo inputs
+
+Use [`CargoChecks::check`](../../crates/rsc-lint/src/clippy/cargo.rs) for the six Cargo comparisons.
+The host supplies the selected inputs for one invoking package. A missing required input stops the comparison.
+An empty slice means that the host verified an empty list. A disabled rule needs no input.
+
+1. Supply the original manifest and the validated Rust and Clippy settings in declaration order.
+   Identify groups with the compiler registry for each table. Keep key and value ranges in bytes.
+2. Supply the workspace members in Cargo order for the metadata and feature checks.
+3. Supply the invoking package's direct dependencies in Cargo order for `wildcard_dependencies`.
+   Use the original package name, normalized requirement and source. Include build, development and optional declarations.
+4. Supply the resolved graph only for `multiple_crate_versions`. Select the root by package identity.
+   Pass normal edges and versions in a type with semantic version ordering. Keep the resolver's target selection.
+
+The priority check reports a group and the last individual setting at the same priority with a different level.
+It compares the Rust and Clippy tables separately. The special `warnings` setting does not participate.
+The suggestion needs review. The check withholds it at priority `-128` and for headers, reasons and comments.
+Each warning remains active in the comparison.
+
+The wildcard check ignores paths and Git sources. The pinned driver can select a sibling's dependencies when workspace order changes.
+The version check visits each reachable package once. An allowed duplicate can still lead to a different duplicate.
+The pinned driver can miss normal versions when a development dependency adds another version.
+The [independent cases](../../crates/rsc-lint/tests/clippy/cargo.rs) retain the invoking package and its reachable normal versions.
+Clippy still decides every Cargo rule.
 
 Use resolved Cargo metadata, including inherited fields and implicit features. The two feature rules and the metadata rule default to allow.
 Call `CargoPolicy::check` once per driver invocation with every member from `cargo metadata --no-deps`, in Cargo order.
@@ -347,6 +370,8 @@ Clippy anchors the package reports at byte zero of the configuration file or cra
 
 The metadata rule checks the description, license or license file, repository, keywords and categories.
 Each list requires a nonempty entry. Set `cargo-ignore-publish = true` to include private packages in that check.
+
+## Attribute inputs
 
 Use `AttributeChecks::new` to select from the [17 attribute comparisons](../../crates/rsc-lint/tests/fixtures/stock/attributes.rs).
 Include each rule that a local directive can enable. Reuse the selection for files with the same policy.
