@@ -3560,7 +3560,7 @@ pub(super) fn block_argument(mut value: SyntaxNode<'_>) -> bool {
     if chains::is_if(value) && short_if_width(value).is_none() {
         return true;
     }
-    value = chains::chain_operand(value);
+    value = chains::argument_value(value);
     // A call that contains a multiline tuple needs its own line in the enclosing list.
     if value.kind() == NodeKind::Postfix
         && value.children().any(|c| {
@@ -3775,7 +3775,7 @@ enum CallFit {
     Closure(u8, chains::ClosureHead),
     Match(u8, chains::ClosureHead),
     NestedMatch(u8, u8, chains::ClosureHead),
-    NestedFunction(u8, u8),
+    NestedFunction(u8, u8, u8),
 }
 
 fn list_open<'s>(
@@ -3830,6 +3830,15 @@ fn list_open<'s>(
                 })
             {
                 nested_call = true;
+                // A slice of a multiline literal follows the same first-row limit as the literal.
+                if value.kind() == NodeKind::Prefix
+                    && let slice = chains::chain_operand(value)
+                    && slice.kind() == NodeKind::Postfix
+                    && slice.text().ends_with(b"]")
+                    && matches!(slice.children().next(), Some(Element::Node(n)) if n.kind() == NodeKind::Literal)
+                {
+                    literal_row = value.text().iter().position(|&b| b == b'\n');
+                }
             }
             if value.kind() == NodeKind::Literal && literal_row.is_none() {
                 literal_row = value.text().iter().position(|&b| b == b'\n');
@@ -3852,7 +3861,14 @@ fn list_open<'s>(
                         .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Operator && n.text() == b"."));
                 call_tries = chains::element_call(value);
             }
-            nested_call |= prior_block.is_some() || chains::multiline_tuple(value);
+            nested_call |= prior_block.is_some()
+                || chains::multiline_tuple(value)
+                || value.kind() == NodeKind::Aggregate
+                    && value.text().starts_with(b"[")
+                    && value.text().contains(&b'/')
+                    && value
+                        .children()
+                        .any(|c| matches!(c, Element::Token(Kind::LineComment(_), _)));
             prior_block = chains::multiline_block(value, style);
             // A final block shares only its header with the preceding arguments.
             nested_call = nested_call || prior_block.is_none() && block_argument(value);
@@ -3899,8 +3915,8 @@ fn list_open<'s>(
                             fit = CallFit::Match(open, head);
                         } else if let Some((prefix, open, head)) = shape.nested_match(operand) {
                             fit = CallFit::NestedMatch(prefix, open, head);
-                        } else if let Some((prefix, full)) = shape.nested_function(operand) {
-                            fit = CallFit::NestedFunction(prefix, full);
+                        } else if let Some((prefix, full, closers)) = shape.nested_function(operand) {
+                            fit = CallFit::NestedFunction(prefix, full, closers);
                         } else if let Some(headers) = shape.packed {
                             fit = CallFit::Packed(headers);
                         } else if let Some(method) = shape.argument_method() {
@@ -3953,7 +3969,24 @@ fn list_open<'s>(
                 Kind::BlockComment(Doc::None) if kind.call() => {
                     let before = &node.text()[..range.start - node.range().start];
                     let code = before.trim_ascii_end();
-                    line_comment |= code.ends_with(b",") && before[code.len()..].contains(&b'\n');
+                    if code.ends_with(b",") {
+                        line_comment |= before[code.len()..].contains(&b'\n');
+                        // The final note shares the packed row. Count the same padding as for parameters.
+                        if short_elements
+                            && arguments > 1
+                            && node.text()[range.end - node.range().start..].trim_ascii() == b")"
+                        {
+                            let mut width = range.len() + 6 + 2 * (arguments - 1);
+                            for part in node.children() {
+                                if let Element::Node(arg) = part
+                                    && arg.range().start >= start
+                                {
+                                    width += chains::operand_width(arg).unwrap_or(0);
+                                }
+                            }
+                            line_comment |= width > 60;
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -4056,7 +4089,7 @@ fn list_open<'s>(
             && !short_callee
             && kind.call()
             && last.is_some_and(|arg| {
-                arg.text().contains(&b'{') && chains::method_call(arg) && chains::record_chain_breaks(arg)
+                arg.text().contains(&b'{') && chains::method_call(arg) && chains::aggregate_chain_breaks(arg)
             })
         || nested_chain && !short_callee && !(arguments == 1 && matches!(fit, CallFit::Closure(..) | CallFit::Match(..)))
         || arguments > 1
@@ -4373,9 +4406,13 @@ impl ListStart {
             self.vertical |= !outer_list && used + usize::from(width) > 100;
             return;
         }
-        if let CallFit::NestedFunction(prefix, full) = fit {
+        if let CallFit::NestedFunction(prefix, full, closers) = fit {
             // A break before the inner function leaves only the method prefix on this line.
-            let width = if used + usize::from(full) < 100 { full } else { prefix };
+            let width = if used + usize::from(full) + usize::from(closers) <= 100 {
+                full
+            } else {
+                prefix
+            };
             self.vertical = width > 60 || used + usize::from(width) > 100;
             *split_method = Some(false);
             return;
@@ -4504,7 +4541,7 @@ impl ListStart {
             }
             self.argument_width = u8::try_from(prefix_room.unwrap_or(room).min(60)).expect("default call width");
         }
-        if chains::wide_argument_head(call, room, indent, *combine_chain) {
+        if chains::wide_argument_head(call, room, indent, *combine_chain, prefix_room) {
             self.vertical = true;
             return;
         }
@@ -5952,7 +5989,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 if previous.as_ref().is_some_and(|p| matches!(p.role, Role::Word)) {
                     lines.space();
                 }
-                let width = usize::from(width) + usize::from(closing_width(&source[end..]));
+                // A vertical parent ends the row at the argument comma.
+                let suffix = closing_punctuation(&source[end..], false, lists.iter().rev()).0;
+                let width = usize::from(width) + usize::from(suffix);
                 if lines.column() + width > 100
                     && previous
                         .as_ref()
@@ -6293,11 +6332,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     ListKind::Tuple {
                         elements: Elements::Calls(width),
                         ..
-                    } if lists
-                        .last()
-                        .is_some_and(|p| matches!(p.kind, ListKind::Array { .. }) && p.kind.singleton()) =>
+                    } if let Some(parent) = lists.last()
+                        && (matches!(parent.kind, ListKind::Array { .. }) && parent.kind.singleton()
+                            || matches!(parent.kind, ListKind::SingleArgument { .. })) =>
                     {
-                        start.vertical |= lines.column() + usize::from(width) + 2 > 100;
+                        let width = usize::from(width) + 2;
+                        start.vertical |= lines.column() + width > 100
+                            || !parent.vertical()
+                                && lists
+                                    .iter()
+                                    .rev()
+                                    .nth(1)
+                                    .and_then(|outer| outer.nested_room(lines.bytes.len(), lines.start))
+                                    .is_some_and(|room| width + 1 > room);
                     }
                     _ => {}
                 }
@@ -6652,7 +6699,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     )
                 }) {
                     let call = lists.last_mut().ok_or_else(|| part.range.clone())?;
+                    let final_note = call.kind.call()
+                        && call.kind.packed()
+                        && next.as_ref().is_some_and(|note| {
+                            matches!(note.role, Role::Comment(Kind::BlockComment(Doc::None)))
+                                && source[note.range.end..].trim_ascii_start().starts_with(b")")
+                        });
+                    call.omit_comma |= final_note;
                     match &mut call.layout {
+                        ListLayout::Horizontal { .. } if final_note => lines.space(),
                         ListLayout::Vertical {
                             comment_column,
                             element_column,

@@ -6580,6 +6580,105 @@ fn a_label_is_separate_from_a_tuple_value() {
     );
 }
 
+/// A final comment counts toward the call width. The formatter kept a long note on the opening line.
+#[test]
+fn a_final_comment_shares_the_last_packed_row() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/packed-note.rs"),
+        include_bytes!("fixtures/chain-width/packed-note-default.rs"),
+    );
+}
+
+/// A slice must keep the literal intact. The formatter removed a required line break before the borrow.
+#[test]
+fn a_slice_keeps_the_literal_first_line() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/indexed-literal.rs"),
+        include_bytes!("fixtures/chain-width/indexed-literal-default.rs"),
+    );
+}
+
+/// A binding must fit the first row of a macro argument. The formatter counted only the enclosing call.
+#[test]
+fn a_binding_reserves_the_first_row_of_a_bracket_macro() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/macro-opening.rs"),
+        include_bytes!("fixtures/chain-width/macro-opening-default.rs"),
+    );
+}
+
+/// A cast can contain a multiline record. The formatter missed that record and conditional branches inside a nested call.
+#[test]
+fn outer_calls_measure_casts_and_conditionals() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/nested-values.rs"),
+        include_bytes!("fixtures/chain-width/nested-values-default.rs"),
+    );
+}
+
+/// A tuple must include the target type of a cast. The formatter broke the type instead of the tuple.
+#[test]
+fn a_cast_counts_toward_the_tuple_width() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/tuple-cast.rs"),
+        include_bytes!("fixtures/chain-width/tuple-cast-default.rs"),
+    );
+}
+
+/// A tuple must fit the closing parenthesis of its wrapper. The formatter split the last call inside the tuple.
+#[test]
+fn a_tuple_reserves_the_enclosing_parenthesis() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/tuple-room.rs"),
+        include_bytes!("fixtures/chain-width/tuple-room-default.rs"),
+    );
+}
+
+/// The first row must fit the method and nested function names. The formatter split the deepest list too late.
+#[test]
+fn a_method_and_its_nested_callee_share_the_first_row() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/method-first-row.rs"),
+        include_bytes!("fixtures/chain-width/method-first-row-default.rs"),
+    );
+}
+
+/// A line comment forces an array onto multiple rows. The formatter left the preceding arguments on the opening line.
+#[test]
+fn an_array_comment_breaks_the_enclosing_list() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/array-row.rs"),
+        include_bytes!("fixtures/chain-width/array-row-default.rs"),
+    );
+}
+
+/// A chain can split before a method with a conditional argument. The formatter left the array beside the outer caller.
+#[test]
+fn a_chain_in_an_array_can_move_the_outer_argument() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/array-links.rs"),
+        include_bytes!("fixtures/chain-width/array-links-default.rs"),
+    );
+}
+
+/// A vertical call ends the row with a comma. The formatter also counted the closing parenthesis and split a short conditional.
+#[test]
+fn a_short_conditional_counts_only_closers_on_its_row() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/conditional-closers.rs"),
+        include_bytes!("fixtures/chain-width/conditional-closers-default.rs"),
+    );
+}
+
+/// A wrapper needs space for its name and closing parenthesis. The formatter measured only the enclosing method.
+#[test]
+fn a_chain_reserves_space_for_the_wrapper_of_a_multiline_call() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/chain-wrapper.rs"),
+        include_bytes!("fixtures/chain-width/chain-wrapper-default.rs"),
+    );
+}
+
 /// A short conditional uses the space after the opening parenthesis. The formatter ignored this space when it split the binding.
 #[test]
 fn a_conditional_callback_checks_the_tail_before_the_header() {

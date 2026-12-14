@@ -115,6 +115,7 @@ When a method call cannot fit a literal, the formatter can retain the enclosing 
 | Measure the final method on its own line | [`chains::LastMethod::measure`](../../crates/rsc-fmt/src/chains.rs) |
 | Choose between moving a single argument and breaking before its method | [`chains::PlainMethod::placement`](../../crates/rsc-fmt/src/chains.rs) |
 | Check a nested method at the caller's indentation | [`chains::LastMethod::fits_argument`](../../crates/rsc-fmt/src/chains.rs) |
+| Check the first row of a method argument | [`chains::wide_argument_head`](../../crates/rsc-fmt/src/chains.rs) |
 | Fit method names before a long list of short arguments | [`chains::MethodHeaders`](../../crates/rsc-fmt/src/chains.rs) |
 | Decide whether a method break saves a line | [`chains::Shape::split_at`](../../crates/rsc-fmt/src/chains.rs) |
 | Decide whether to move the entire argument or break an inner call | [`chains::move_argument`](../../crates/rsc-fmt/src/chains.rs) |
@@ -140,6 +141,17 @@ The [multiple argument test](../../crates/rsc-fmt/tests/fixtures/chain-width/arg
 The formatter measures the chain through the opening parenthesis. It also measures the method on a separate line.
 Each measurement includes the closing punctuation. A trailing comma moves with the argument.
 The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/arguments-default.rs) shows when a break before the method saves space.
+
+A [nested call](../../crates/rsc-fmt/tests/fixtures/chain-width/method-first-row-default.rs) can keep two function names beside the method.
+The formatter checks the opening parentheses against the 60-column argument limit and the 100-column line limit.
+It counts a [cast](../../crates/rsc-fmt/tests/fixtures/chain-width/tuple-cast-default.rs) with its target type.
+A [tuple](../../crates/rsc-fmt/tests/fixtures/chain-width/tuple-room-default.rs) also needs space for the closing parenthesis of its caller.
+
+A [conditional](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-closers-default.rs) can end its row with a comma when the enclosing call spans several lines.
+The formatter counts only the punctuation on that row.
+A [trailing block comment](../../crates/rsc-fmt/tests/fixtures/chain-width/packed-note-default.rs) can move the short arguments to a separate row.
+The [macro example](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-opening-default.rs) shows how a binding makes room for the first row of a record.
+The formatter keeps the macro tokens intact.
 
 The [nested calls](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-methods.rs) test the same method at two indentation levels.
 `list_open` records the widths in `CallFit`. Only `ListStart::fit_call` knows the column where the argument starts.

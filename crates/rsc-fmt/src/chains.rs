@@ -812,6 +812,18 @@ impl<'s> Shape<'s> {
             measure_flat(node, dot, end, last_dot, nested_closure).or_else(|| {
                 // A multiline final argument can still leave a receiver and method names that exceed the chain width.
                 let (_, open) = call?;
+                // A wrapper around a vertical method still contributes both names to the chain.
+                // The argument check below can move the method below the wrapper.
+                if links > 1
+                    && let Some(wrapper) = argument.filter(|&a| function_open(a).is_some())
+                    && let Some(inner) = sole_argument(wrapper)
+                    && method_call(inner)
+                    && multiline_call(inner)
+                    && let Some(first) = call_open(inner)
+                    && let Some(header) = flat_width(node, dot, first, last_dot)
+                {
+                    return Some(header);
+                }
                 (open < end).then(|| flat_width(node, dot, open, last_dot))?
             })
         };
@@ -1305,7 +1317,7 @@ impl<'s> Shape<'s> {
     }
 
     /// A function with a vertical list still shares its name with the preceding method.
-    pub(super) fn nested_function(&self, value: SyntaxNode<'_>) -> Option<(u8, u8)> {
+    pub(super) fn nested_function(&self, value: SyntaxNode<'_>) -> Option<(u8, u8, u8)> {
         if self.links != 1 || !method_call(value) || !value.text().contains(&b',') {
             return None;
         }
@@ -1315,11 +1327,24 @@ impl<'s> Shape<'s> {
         } else {
             function_open(function)?
         };
+        let mut end = open;
         if !tall_arguments(function) && !multiline_call(function) {
-            return None;
+            // A wrapper can keep a second function name on the first line when its arguments wrap.
+            let inner = sole_argument(function)?;
+            end = function_open(inner)?;
+            let (width, first) = flat_width(function, end, function.range().end, None)?;
+            if width <= 60
+                || first > 60
+                || !inner
+                    .children()
+                    .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)))
+            {
+                return None;
+            }
         }
-        let (full, prefix) = flat_width(value, function.range().start, open, None)?;
-        Some((line_width(prefix), line_width(full)))
+        let (full, prefix) = flat_width(value, function.range().start, end, None)?;
+        // Reserve a closing parenthesis for each function that remains on this row.
+        Some((line_width(prefix), line_width(full), 1 + u8::from(end != open)))
     }
 
     /// A method can take a second method chain that ends in a match closure.
@@ -2365,7 +2390,13 @@ pub(super) fn align_callback_method(call: SyntaxNode<'_>, column: usize) -> bool
 }
 
 /// Even a short caller must fit the first row of a multiline argument in its list.
-pub(super) fn wide_argument_head(outer: SyntaxNode<'_>, room: usize, indent: usize, short: bool) -> bool {
+pub(super) fn wide_argument_head(
+    outer: SyntaxNode<'_>,
+    room: usize,
+    indent: usize,
+    short: bool,
+    nested: Option<usize>,
+) -> bool {
     let Some(call) = sole_argument(outer).filter(|n| n.kind() == NodeKind::Postfix && n.range().len() > 30) else {
         return false;
     };
@@ -2375,6 +2406,24 @@ pub(super) fn wide_argument_head(outer: SyntaxNode<'_>, room: usize, indent: usi
             && function_open(call)
                 .and_then(|open| flat_width(call, open, open, None))
                 .is_some_and(|(prefix, _)| prefix > 60);
+    }
+    // A short caller can keep the receiver beside it and break before a dot.
+    // Otherwise a method with wrapping arguments must fit through its opening parenthesis.
+    if !short
+        && let Some(open) = call_open(call)
+        && let Some((head, _)) = flat_width(call, open, open, None)
+        && (head > room || nested.is_some_and(|left| head > left))
+    {
+        if multiline_call(call)
+            && !call
+                .children()
+                .any(|c| matches!(c, Element::Node(arg) if is_closure(arg)))
+        {
+            return true;
+        }
+        if head > room && sole_argument(call).is_some_and(|arg| range_argument(arg) || function_open(arg).is_some()) {
+            return true;
+        }
     }
     if let Some(inner) = sole_argument(call) {
         if let Some(array) =
@@ -2439,14 +2488,22 @@ pub(super) fn wide_argument_head(outer: SyntaxNode<'_>, room: usize, indent: usi
     flat_width(call, call.range().start, end, None).is_some_and(|(head, _)| head + extra > 60 && head + extra < room)
 }
 
-/// A method beside an outer callee cannot split a chain inside its record argument.
-pub(super) fn record_chain_breaks(method: SyntaxNode<'_>) -> bool {
-    let Some(record) = sole_argument(method).filter(|arg| crate::layout::record_open(*arg).is_some()) else {
+/// A method beside an outer callee cannot split a chain inside a record or array.
+pub(super) fn aggregate_chain_breaks(method: SyntaxNode<'_>) -> bool {
+    let Some(value) = sole_argument(method).filter(|arg| {
+        crate::layout::record_open(*arg).is_some() || arg.kind() == NodeKind::Aggregate && arg.text().starts_with(b"[")
+    }) else {
         return false;
     };
+    let array = value.text().starts_with(b"[");
     let mut start = None;
-    record.descendants().any(|n| {
+    value.descendants().any(|n| {
         if n.kind() != NodeKind::Postfix || start == Some(n.range().start) {
+            return false;
+        }
+        // An array element can break inside the final method instead of before a dot.
+        // Look for a method with a multiline conditional before measuring its chain.
+        if array && !sole_argument(n).is_some_and(|a| is_if(a) && crate::layout::short_if_width(a).is_none()) {
             return false;
         }
         start = Some(n.range().start);
@@ -2543,7 +2600,7 @@ pub(super) fn nested_argument(node: SyntaxNode<'_>) -> bool {
 }
 
 /// Follow the operand of each prefix, cast and try operator to the expression that controls layout.
-fn argument_value(mut node: SyntaxNode<'_>) -> SyntaxNode<'_> {
+pub(super) fn argument_value(mut node: SyntaxNode<'_>) -> SyntaxNode<'_> {
     loop {
         match node.kind() {
             NodeKind::Prefix => {}
@@ -3162,7 +3219,7 @@ pub(super) fn multiline_tuple(mut node: SyntaxNode<'_>) -> bool {
         return width > 62;
     }
     // A closure can extend its last argument onto another line. Its body does not set the tuple width.
-    if node.children().any(|c| matches!(c, Element::Node(n) if !matches!(n.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix))) {
+    if node.children().any(|c| matches!(c, Element::Node(n) if !matches!(argument_value(n).kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix))) {
         return false;
     }
     let mut width = 0;
@@ -3737,9 +3794,23 @@ pub(super) fn long_argument_list(node: SyntaxNode<'_>) -> bool {
     }
     let mut width = 0;
     let mut count = 0;
+    let mut multiline = false;
     for child in parts {
         if let Element::Node(arg) = child {
             count += 1;
+            // A nested conditional must fit in full when another argument shares the list.
+            if arg.kind() == NodeKind::Postfix
+                && let Some(branch) = sole_argument(arg).filter(|&inner| is_if(inner))
+            {
+                let Some(size) = crate::layout::short_if_width(branch) else {
+                    multiline = true;
+                    continue;
+                };
+                if let Some((head, _)) = flat_width(arg, branch.range().start, branch.range().start, None) {
+                    width += head + usize::from(size) + 1;
+                    continue;
+                }
+            }
             // A preceding chain comment can prevent measurement from the receiver.
             // Count tuple arguments from their own delimiters in that case.
             if matches!(
@@ -3757,7 +3828,7 @@ pub(super) fn long_argument_list(node: SyntaxNode<'_>) -> bool {
             }
         }
     }
-    count > 1 && width + 2 * (count - 1) > 60
+    count > 1 && (multiline || width + 2 * (count - 1) > 60)
 }
 
 /// A guard counts the tail expression before it decides whether a closure needs its braces.
@@ -4808,6 +4879,16 @@ fn argument_opening_width(call: SyntaxNode<'_>, room: usize) -> Option<usize> {
                 return None;
             }
             width
+        }
+        // A bracket macro can keep a record header on the first line. Leave its tokens untouched.
+        NodeKind::Expression
+            if before == prefix
+                && let Some(group) = crate::macro_args::call_group(value)
+                && group.text().starts_with(b"[")
+                && let Some(row) = crate::macro_args::rows(group).next()
+                && row.text.ends_with(b"{") =>
+        {
+            token_width(&value.text()[..group.range().start - value.range().start])? + token_width(row.text)?
         }
         NodeKind::Aggregate if sole_argument(call).is_some() && multiline_array(value) => 1,
         NodeKind::Block if inline_block_width(value).is_none() => 1,
