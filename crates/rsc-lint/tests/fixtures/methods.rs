@@ -153,5 +153,17 @@ pub(super) fn expected() -> Vec<Finding> {
         replace(192, "s.bytes().nth(0)", nth_byte, "s.as_bytes().get(0).copied()"),
         finding(197, "s.iter().nth(0)", nth, Some(("iter().nth", MACHINE, "get"))),
         replace(198, "s.iter().count()", count, "s.len()"),
+        replace(201, "s.chars().nth(0)", nth_zero, "s.chars().next()"),
+        replace(205, filter, FILTER, "s.find(|&n| n != 0)"),
+        replace(209, ".skip(t.bytes().count()).next()", SKIP, ".nth(t.bytes().count())"),
+        replace(209, "t.bytes().count()", bytes, "t.len()"),
+        replace(214, "s.get(0)", FIRST, "s.front()"),
+        replace(215, "s.get(0)", FIRST, "s.first()"),
+        finding(
+            216,
+            "s.iter_mut().nth(i)",
+            nth_mut,
+            Some(("iter_mut().nth", MACHINE, "get_mut")),
+        ),
     ]
 }

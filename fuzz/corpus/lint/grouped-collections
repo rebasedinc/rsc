@@ -1,0 +1,11 @@
+use crate::api::{Queue as Vec, Buffer};
+pub fn queued(s: &Vec<i32>) -> Option<&i32> { s.get(0) }
+pub fn vector(s: &Buffer<i32>) -> Option<&i32> { s.get(0) }
+pub fn later(s: &mut Buffer<u8>, n: usize) -> Option<&mut u8> { s.iter_mut().nth(n) }
+pub mod api {
+    pub use std::{collections::{VecDeque as Queue}, vec::Vec as Buffer};
+}
+pub mod local {
+    use std::collections::{VecDeque as Buffer};
+    pub fn first(s: &Buffer<i32>) -> Option<&i32> { s.get(0) }
+}

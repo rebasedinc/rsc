@@ -190,6 +190,10 @@ fn incomplete_scope() {
         "use crate::collections::VecDeque;",
         "use std::collections::*;",
         "use std::collections::{VecDeque, HashSet};",
+        "use std::{vec::Vec, collections::*};",
+        "use std::{vec::Vec as V, collections::VecDeque as V};",
+        "mod api { pub struct Vec; } use crate::api::{Vec};",
+        "mod api { pub use std::vec::Vec; } use crate::api::{Vec, Hidden};",
         "use std::collections::VecDeque as V; use std::vec::Vec as V;",
         "use std::vec::Vec as std;",
         "use std::vec::Vec as _;",
@@ -298,4 +302,46 @@ fn read(s:impl Iterator) { s.skip(0); }",
         facts.methods(input(&shadow)).unwrap().iteration(call).unwrap_err(),
         Missing::Receiver
     );
+}
+
+/// A grouped reexport can give a deque the name Vec after its use. Bind each name in its own module.
+/// The two receivers must still select front and first respectively.
+#[test]
+fn grouped_collection_imports() {
+    let source = b"
+use crate::api::{Queue as Vec, Buffer};
+fn queue(s: &Vec<i32>) { let _ = s.get(0); }
+fn list(s: &Buffer<i32>) { let _ = s.get(0); }
+pub mod api {
+    pub use std::{collections::{VecDeque as Queue}, vec::Vec as Buffer,};
+}
+mod local {
+    use std::collections::{VecDeque as Buffer};
+    fn read(s: &Buffer<i32>) { let _ = s.get(0); }
+}";
+    for edition in [Edition::E2021, Edition::E2024] {
+        let tree = parse(source, edition);
+        let facts = Analysis::new(input(&tree)).unwrap();
+        let methods = facts.methods(input(&tree)).unwrap();
+        let selected = calls(&tree)
+            .map(|call| {
+                let method = methods.resolve(call).unwrap();
+                let name = if method.owner == Owner::VecDeque {
+                    "front"
+                } else {
+                    "first"
+                };
+                assert_eq!(methods.replacement(call, name), Ok(method));
+                (method.owner, method.adjustments.overloaded)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            selected,
+            [
+                (Owner::VecDeque, None),
+                (Owner::Slice, Some(Deref::Vec)),
+                (Owner::VecDeque, None)
+            ]
+        );
+    }
 }

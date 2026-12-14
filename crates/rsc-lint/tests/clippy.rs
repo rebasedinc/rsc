@@ -1260,3 +1260,93 @@ fn other(s: &[i32]) { let s = s.iter(); let _ = s.skip(0); }
         ]
     );
 }
+
+/// A custom nth can do observable work. A borrow can postpone the destructor of a consumed iterator.
+/// Reject those edits even when the driver marks them automatic. Keep the exact inner range of a slice edit.
+#[test]
+fn checked_iterator_changes() {
+    use rsc_analysis::{Analysis, Input};
+    use rsc_lint::clippy::method_edit;
+    let src = br"
+fn opaque(mut s: impl Iterator<Item = u8> + Clone) {
+    let _ = s.nth(0);
+    let _ = s.clone().nth(0);
+    let _ = s.clone().filter(|&x| x > 0).next();
+    let _ = s.skip(1).next();
+}
+fn text(s: &str, n: usize) {
+    let _ = s.chars().nth(0);
+    let _ = s.bytes().count();
+    let _ = s.bytes().nth(n);
+    let _ = s.as_bytes().len();
+    let _ = s[..n].as_bytes();
+    let _ = s.bytes(/* keep */).count();
+}
+fn items(a: &mut [i32], n: usize, t: &str) {
+    let _ = a.iter_mut().count();
+    let _ = a.iter_mut().nth(/* keep */n);
+    let _ = a.iter() /* keep */ .nth(n);
+    let _ = a.iter().skip(0).next();
+    let _ = a.iter().filter(|&&x| x > 0).next();
+    let _ = a.iter().filter(move |&&x| x > 0).next();
+    let _ = a.iter().step_by(0);
+    let _ = a.iter().skip(t.bytes().count()).next();
+}
+";
+    for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {
+        let tree = rsc_syntax::parse(src, edition);
+        let input = Input {
+            unit: b"lib",
+            context: b"effects",
+            tree: &tree,
+        };
+        let analysis = Analysis::new(input).unwrap();
+        let methods = analysis.methods(input).unwrap();
+        let edits = tree
+            .root()
+            .descendants()
+            .filter_map(|node| method_edit(node, methods).expect("resolved method"))
+            .collect::<Vec<_>>();
+        let got = edits
+            .iter()
+            .map(|edit| {
+                let at = |range| str::from_utf8(&src[range]).unwrap();
+                (
+                    edit.rule,
+                    at(edit.primary.clone()),
+                    at(edit.range.clone()),
+                    edit.replacement.as_str(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let whole = |rule, text, edit| (rule, text, text, edit);
+        assert_eq!(
+            got,
+            [
+                whole("clippy::iter_nth_zero", "s.chars().nth(0)", "s.chars().next()"),
+                whole("clippy::bytes_count_to_len", "s.bytes().count()", "s.len()"),
+                whole("clippy::bytes_nth", "s.bytes().nth(n)", "s.as_bytes().get(n).copied()"),
+                whole("clippy::needless_as_bytes", "s.as_bytes().len()", "s.len()"),
+                whole("clippy::iter_count", "a.iter_mut().count()", "a.len()"),
+                (
+                    "clippy::iter_nth",
+                    "a.iter_mut().nth(/* keep */n)",
+                    "iter_mut().nth",
+                    "get_mut"
+                ),
+                whole("clippy::iter_skip_next", ".skip(0).next()", ".nth(0)"),
+                whole(
+                    "clippy::filter_next",
+                    "a.iter().filter(|&&x| x > 0).next()",
+                    "a.iter().find(|&&x| x > 0)"
+                ),
+                whole(
+                    "clippy::iter_skip_next",
+                    ".skip(t.bytes().count()).next()",
+                    ".nth(t.bytes().count())"
+                ),
+                whole("clippy::bytes_count_to_len", "t.bytes().count()", "t.len()"),
+            ]
+        );
+    }
+}

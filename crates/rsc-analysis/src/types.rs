@@ -1,5 +1,7 @@
 //! Lower simple parameter types through local aliases. A type spelling alone cannot select a method.
 
+use std::{collections::BTreeMap, iter::Peekable};
+
 use rsc_syntax::{Element, NodeKind as N, SyntaxNode};
 
 use crate::scope::{Scope, ident, standard_path, tokens};
@@ -47,29 +49,59 @@ pub struct Receiver<'a> {
     pub references: u8,
 }
 
-impl<'a> Scope<'a> {
-    // Bind only a single known type. A group or a glob can also introduce competing traits.
-    pub(super) fn import(&mut self, item: SyntaxNode<'a>) -> Option<()> {
-        let mut parts = tokens(item);
-        parts.find(|&t| t == b"use")?;
-        let (module, name) = standard_path(&mut parts)?;
-        let binding = TypeName::collection(module, name)?;
-        let name = match parts.next()? {
-            b";" => ident(name)?,
-            b"as" => {
-                let alias = ident(parts.next()?)?;
-                if parts.next()? != b";" {
-                    return None;
-                }
-                alias
-            }
-            _ => return None,
+/// Direct public collection imports in inline modules at the crate root.
+pub(super) type Exports<'a> = BTreeMap<(&'a str, &'a str), TypeName<'a>>;
+
+// The parser validates the use tree. Each supported leaf has exactly three path components.
+// A group shares its prefix with each child. Each descent consumes one of the three slots.
+fn import_path<'a>(
+    parts: &mut Peekable<impl Iterator<Item = &'a [u8]>>,
+    path: &mut [&'a str; 3],
+    depth: usize,
+    bind: &mut impl FnMut([&'a str; 3], &'a str) -> Option<()>,
+) -> Option<()> {
+    let part = ident(parts.next()?)?;
+    path[depth] = part;
+    if depth + 1 == path.len() {
+        let name = if parts.next_if_eq(&b"as".as_slice()).is_some() {
+            ident(parts.next()?)?
+        } else {
+            part
         };
-        if matches!(name, "std" | "_") || parts.next().is_some() {
+        if matches!(name, "std" | "_") {
             return None;
         }
-        self.types.push((name, binding));
-        Some(())
+        return bind(*path, name);
+    }
+    if !parts.by_ref().take(2).eq([b":".as_slice(), b":"]) {
+        return None;
+    }
+    if parts.next_if_eq(&b"{".as_slice()).is_none() {
+        return import_path(parts, path, depth + 1, bind);
+    }
+    while parts.next_if_eq(&b"}".as_slice()).is_none() {
+        import_path(parts, path, depth + 1, bind)?;
+        if parts.next_if_eq(&b",".as_slice()).is_none() {
+            return (parts.next()? == b"}").then_some(());
+        }
+    }
+    Some(())
+}
+
+impl<'a> Scope<'a> {
+    pub(super) fn import(&mut self, item: SyntaxNode<'a>, exports: &Exports<'a>) -> Option<()> {
+        let mut parts = tokens(item).peekable();
+        parts.find(|&t| t == b"use")?;
+        import_path(&mut parts, &mut [""; 3], 0, &mut |[root, module, ty], name| {
+            let binding = match root {
+                "std" => TypeName::collection(module.as_bytes(), ty.as_bytes())?,
+                "crate" => *exports.get(&(module, ty))?,
+                _ => return None,
+            };
+            self.types.push((name, binding));
+            Some(())
+        })?;
+        parts.eq([b";".as_slice()]).then_some(())
     }
 
     pub(super) fn binding(&self, name: &str) -> Option<&TypeName<'a>> {

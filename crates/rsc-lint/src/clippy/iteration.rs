@@ -10,6 +10,7 @@ use super::methods::literal_zero;
 /// One finding. The proposed edit can cover less than the primary diagnostic.
 #[derive(Debug)]
 pub struct IteratorMatch {
+    pub(super) preserves_effects: bool,
     /// Canonical identity for policy selection.
     pub rule: &'static str,
     /// Primary source range in bytes.
@@ -28,6 +29,7 @@ const REVIEW: &str = "MaybeIncorrect";
 impl IteratorMatch {
     fn new(rule: &'static str, message: &'static str, range: Range<usize>) -> Self {
         Self {
+            preserves_effects: false,
             rule,
             message,
             range,
@@ -134,7 +136,7 @@ pub fn iterator_call(call: SyntaxNode<'_>, methods: Methods<'_>) -> Result<Optio
                 if *mutable { "get_mut" } else { "get" }.to_owned(),
             )
         }
-        ("nth", Sequence::Iterator { .. }, Some(index)) if literal_zero(index) => IteratorMatch::new(
+        ("nth", Sequence::Iterator { .. } | Sequence::Chars, Some(index)) if literal_zero(index) => IteratorMatch::new(
             "clippy::iter_nth_zero",
             "called `.nth(0)` on a `std::iter::Iterator`, when `.next()` is equivalent",
             range.clone(),
@@ -163,6 +165,13 @@ pub fn iterator_call(call: SyntaxNode<'_>, methods: Methods<'_>) -> Result<Optio
     {
         hit.suggestion = None;
     }
+    // The standard iterators below borrow their inputs and own no value with a destructor.
+    // A generic iterator or its clone can override nth. Borrowing it can also postpone Drop.
+    // A named or move predicate needs separate evidence about the lifetime of its captures.
+    hit.preserves_effects = matches!(
+        origin,
+        Sequence::Bytes | Sequence::Chars | Sequence::Elements { .. } | Sequence::ByteSlice
+    ) && (inner != Some("filter") || argument.is_some_and(|arg| arg.text().starts_with(b"|")));
     Ok(Some(hit))
 }
 

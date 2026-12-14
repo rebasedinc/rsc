@@ -130,9 +130,12 @@ The host must verify these conditions before comparison. A successful parse alon
 The analysis follows shared reference parameters, simple type aliases, local structures and concrete implementations in the current module.
 It covers slices, arrays, standard vectors and standard deques with primitive elements.
 It accepts the prelude `Vec`, the paths `std::vec::Vec` and `std::collections::VecDeque`, and direct imports of these types.
+A group can contain these same paths and rename each type. A direct inline module can reexport them with `pub use`.
+For example, `use crate::api::{Queue as Vec, Buffer};` can select a deque and a vector respectively.
+The import can precede the declaration of `api`.
 An import can rename a deque to `Vec`. The module binding takes precedence over the prelude.
 An inherent method wins at the same receiver type. A trait on a closer receiver can win first.
-Group imports, glob imports, other imports, macros, conditional declarations and unsupported receivers can leave the check incomplete.
+A glob, an unknown group member, a chain of reexports, a macro or a conditional declaration can leave the check incomplete.
 
 A literal zero includes `0x0_usize`. A named constant with value zero stays silent.
 For a slice or vector, compare `s.get(0)` with `s.first()`. For a standard deque, compare it with `s.front()`.
@@ -167,7 +170,8 @@ A matching `get_mut` from a future driver needs no correction. Keep other differ
 1. Pass each authored call to `iterator_call` in preorder on the same revision as `element_access`.
 2. Apply policy to each primary range. Visit inner calls even after a match or a suppression.
 3. Compare the message, binding note, replacement range, text and applicability separately.
-4. Keep these proposals in the comparison. They give no permission to edit.
+4. Call `method_edit` for a source check. Match its selector, primary range, edit range and text independently.
+5. Require the host to confirm the complete group on the same source in every required context.
 
 The [method suite](../../crates/rsc-lint/tests/fixtures/stock/methods.rs) includes the same calls on local methods.
 The [shared analysis](../../crates/rsc-analysis/src/sequence.rs) checks direct parameters in a scope without competing traits.
@@ -187,6 +191,12 @@ The element type must be a supported primitive. A shadowed binding, unsupported 
 | `iter_skip_zero` | Report the zero in `.skip(0)`. | A named zero stays silent. The proposal to skip one element needs review. |
 | `iterator_step_by_zero` | Report `step_by(0)` and a direct local `const N: usize = 0;` used as the step. | A positive step stays silent. No fix applies. |
 | `filter_next` | `items.filter(p).next()` gives `items.find(p)`. | Show the immutable binding when `find` needs a mutable borrow. |
+
+An opaque iterator can override `nth`, even after `clone`. A call to `next` can bypass the override.
+Both `skip` and `filter` take ownership. Calling `nth` or `find` on the original binding can postpone its destructor.
+Keep these proposals for review. The same applies to a named or moving predicate without capture lifetime facts.
+A direct standard slice, byte or character iterator owns no value with a destructor.
+Check the iterator origin before offering a change. For example, `s.chars().nth(0)` on `&str` can use `s.chars().next()`.
 
 Both skip rules report on `skip(0).next()`. Their replacements overlap. Never apply them together.
 A comment inside a replacement withholds that proposal. An independent warning keeps its own level and range.

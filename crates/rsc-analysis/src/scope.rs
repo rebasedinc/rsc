@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 
 use crate::sequence::{self, Parameter};
-use crate::{Adjustments, Analysis, Base, Deref, Method, Owner, Receiver, Site, Slice, method_name, types::TypeName};
+use crate::{
+    Adjustments, Analysis, Base, Deref, Method, Owner, Receiver, Site, Slice, method_name,
+    types::{Exports, TypeName},
+};
 
 #[derive(Debug, Default)]
 pub(super) struct Scope<'a> {
@@ -86,6 +89,25 @@ pub(super) fn collect<'a>(root: SyntaxNode<'a>, analysis: &mut Analysis<'a>) -> 
     {
         return None;
     }
+    // Resolve a direct public reexport even when the importing module occurs first.
+    // An empty map in this pass excludes chains of reexports and cycles.
+    let mut exports = Exports::new();
+    for module in children(root, N::Item) {
+        let mut names = words(module);
+        if names.next() != Some("mod") {
+            continue;
+        }
+        let name = names.next()?;
+        let mut public = Scope::default();
+        for item in children(module, N::Item) {
+            if tokens(item).take(2).eq([b"pub".as_slice(), b"use"]) {
+                public.import(item, &Exports::new())?;
+            }
+        }
+        for (alias, ty) in public.types {
+            exports.insert((name, alias), ty);
+        }
+    }
     let mut modules = vec![root];
     while let Some(module) = modules.pop() {
         let mut scope = Scope::default();
@@ -99,7 +121,7 @@ pub(super) fn collect<'a>(root: SyntaxNode<'a>, analysis: &mut Analysis<'a>) -> 
                 continue;
             }
             if kind == "use" {
-                scope.import(item)?;
+                scope.import(item, &exports)?;
                 continue;
             }
             let name = words.next()?;
@@ -311,11 +333,15 @@ impl<'a> Scope<'a> {
                 } else {
                     call
                 };
-                if self.traits.is_empty()
-                    && let Some(iteration) = sequence::resolve(operation, &params, &constants)
-                {
-                    let r = operation.range();
-                    analysis.iterations.insert((r.start, r.end), iteration);
+                if self.traits.is_empty() {
+                    // A direct argument can carry an independent proposal inside the outer edit.
+                    // Never cross into a block or closure that can hide the parameter.
+                    for site in std::iter::once(operation).chain(operation.child_nodes().skip(1)) {
+                        if let Some(iteration) = sequence::resolve(site, &params, &constants) {
+                            let r = site.range();
+                            analysis.iterations.insert((r.start, r.end), iteration);
+                        }
+                    }
                 }
                 if receiver.kind() == N::Path
                     && let Some(binding) = ident(receiver.text())

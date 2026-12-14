@@ -18,6 +18,8 @@ pub enum Sequence {
     ByteSlice,
     /// The iterator returned by str::bytes.
     Bytes,
+    /// The iterator returned by str::chars. Its first character can span several bytes.
+    Chars,
     /// A slice iterator. A vector reaches the slice through its standard dereference.
     Elements {
         /// Whether the call starts on a vector.
@@ -172,6 +174,7 @@ pub(super) fn resolve(
         (Parameter::Reference(r), _) if matches!(r.ty.base, Base::Struct(_)) => Sequence::Local,
         _ if matches!(op, "as_bytes" | "len") => return None,
         (Parameter::Text, Some("bytes")) => Sequence::Bytes,
+        (Parameter::Text, Some("chars")) => Sequence::Chars,
         (Parameter::Iterator { immutable, .. }, None) => Sequence::Iterator {
             immutable: immutable.clone(),
         },

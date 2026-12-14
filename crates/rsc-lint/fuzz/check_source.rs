@@ -4,7 +4,7 @@ use rsc_lint::{
     CheckError, CheckedFile, Finding, Level, Limits, LinkProblem, ModuleError, ModuleFindings, Origin, PreparedModule,
     RuleFile, Rules, UNFULFILLED_EXPECTATION,
     analysis::{Analysis, Base, Deref, Input, Owner},
-    clippy::{GET_FIRST, element_access, iterator_call},
+    clippy::{GET_FIRST, element_access, iterator_call, method_edit},
 };
 use rsc_syntax::{Edition, SyntaxTree, parse};
 
@@ -69,6 +69,12 @@ pub(super) fn input(bytes: &[u8]) {
                 },
             );
             if let Ok(methods) = selected {
+                if let Ok(Some(edit)) = method_edit(node, methods) {
+                    let primary = edit.primary;
+                    assert!(node.range().start <= primary.start && primary.end <= node.range().end);
+                    assert!(primary.start <= edit.range.start && edit.range.end <= primary.end);
+                    assert!(!edit.range.is_empty() && !edit.replacement.is_empty());
+                }
                 match iterator_call(node, methods) {
                     Ok(Some(hit)) => {
                         assert!(node.range().start <= hit.range.start && hit.range.end <= node.range().end);

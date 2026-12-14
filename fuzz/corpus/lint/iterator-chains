@@ -16,3 +16,9 @@ fn stream(items: impl Iterator<Item = i32> + Clone) {
     let _ = items.clone().nth(0);
     let _ = items.skip(0).next();
 }
+fn opaque(mut s: impl Iterator<Item = u8> + Clone) {
+    let _ = s.nth(0);
+    let _ = s.clone().filter(|&n| n > 0).next();
+    let _ = s.skip(1).next();
+}
+fn head(s: &str) { let _ = s.chars().nth(0); }

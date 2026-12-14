@@ -15,7 +15,9 @@ mod visibility;
 
 pub use formatting::{FormattingMatch, formatting};
 pub use iteration::{IteratorMatch, iterator_call};
-pub use methods::{ElementAccess, GET_FIRST, GET_LAST_WITH_LEN, ITER_NEXT_SLICE, element_access, get_first};
+pub use methods::{
+    ElementAccess, GET_FIRST, GET_LAST_WITH_LEN, ITER_NEXT_SLICE, MethodEdit, element_access, get_first, method_edit,
+};
 pub use numeric::{NumericMatch, NumericOptions, numeric_literal, numeric_token};
 pub use patterns::{PatternChecks, PatternMatch, REST_PATTERN_ACCESSIBLE_FIELD};
 pub use policy::{AttributeMatch, CrateLevel, Decision, RulePolicy, SourcePolicy, attribute_argument};

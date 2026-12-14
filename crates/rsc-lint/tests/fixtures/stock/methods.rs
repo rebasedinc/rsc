@@ -197,3 +197,25 @@ pub fn arrays(s: &[u16; 3]) {
     let _ = s.iter().nth(0);
     let _ = s.iter().count();
 }
+
+pub fn first_char(s: &str) -> Option<char> { s.chars().nth(0) }
+
+pub fn search(mut s: impl Iterator<Item = i32>) {
+    let _ = s.next();
+    let _ = s.filter(|&n| n != 0).next();
+}
+
+pub fn nested(s: &[i32], t: &str) {
+    let _ = s.iter().skip(t.bytes().count()).next();
+}
+
+pub mod imported {
+    use crate::api::{Queue as Vec, Buffer};
+    pub fn queue(s: &Vec<i32>) -> Option<&i32> { s.get(0) }
+    pub fn list(s: &Buffer<i32>) -> Option<&i32> { s.get(0) }
+    pub fn write(s: &mut Buffer<i32>, i: usize) -> Option<&mut i32> { s.iter_mut().nth(i) }
+}
+
+pub mod api {
+    pub use std::{collections::{VecDeque as Queue}, vec::Vec as Buffer};
+}

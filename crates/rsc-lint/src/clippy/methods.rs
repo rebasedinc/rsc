@@ -13,6 +13,51 @@ pub const GET_LAST_WITH_LEN: &str = "clippy::get_last_with_len";
 /// The first element of an iterator over a range with no upper bound.
 pub const ITER_NEXT_SLICE: &str = "clippy::iter_next_slice";
 
+/// A source-checked method proposal. The host must still verify the driver result and every required context.
+#[derive(Debug)]
+pub struct MethodEdit {
+    /// The selector whose diagnostic must match.
+    pub rule: &'static str,
+    /// Source range of the diagnostic in bytes.
+    pub primary: Range<usize>,
+    /// Bytes to replace. A method name change can cover only part of the diagnostic.
+    pub range: Range<usize>,
+    /// Expected text for this exact range.
+    pub replacement: String,
+    /// The one incorrect shared access that can require a mutable correction.
+    pub rejected_shared_borrow: Option<String>,
+}
+
+/// Check an authored method replacement independently of the driver's applicability label.
+/// Keep the comparison proposal visible even when the method can have different effects.
+///
+/// # Errors
+/// Return the call range when its binding or method selection is missing.
+pub fn method_edit(call: SyntaxNode<'_>, methods: Methods<'_>) -> Result<Option<MethodEdit>, Range<usize>> {
+    if let Some(hit) = element_access(call, methods)? {
+        return Ok(hit.suggestion().map(|replacement| MethodEdit {
+            rule: hit.rule,
+            primary: call.range(),
+            range: call.range(),
+            replacement,
+            rejected_shared_borrow: hit.rejected_shared_borrow(),
+        }));
+    }
+    let Some(hit) = super::iterator_call(call, methods)? else {
+        return Ok(None);
+    };
+    let Some((range, "MachineApplicable", replacement)) = hit.suggestion else {
+        return Ok(None);
+    };
+    Ok(hit.preserves_effects.then_some(MethodEdit {
+        rule: hit.rule,
+        primary: hit.range,
+        range,
+        replacement,
+        rejected_shared_borrow: None,
+    }))
+}
+
 /// One diagnostic on the complete call. A replacement needs its own method lookup.
 #[derive(Debug)]
 pub struct ElementAccess<'a> {
