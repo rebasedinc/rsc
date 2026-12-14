@@ -21,6 +21,7 @@ pub(super) struct Shape<'s> {
     pub(super) packed: Option<MethodHeaders>,
     links: usize,
     assignment_width: Option<usize>,
+    closure_tries: Option<u8>,
     final_call: Option<SyntaxNode<'s>>,
     last_method: Option<LastMethod>,
 }
@@ -554,6 +555,7 @@ impl<'s> Shape<'s> {
                 argument_chain: false,
                 packed: None,
                 assignment_width: None,
+                closure_tries: None,
                 final_call: None,
                 last_method: None,
             });
@@ -797,21 +799,42 @@ impl<'s> Shape<'s> {
         } else {
             0
         };
+        let mut closure_tries = None;
         let assignment_width = if let Some(ClosureWidth::Call(call)) = flat_closure {
             Some(call.together())
         } else if let Some((full, _)) = conditional {
             Some(full + tries)
-        } else if links == 1
-            && let Some(list) = closure_list.as_ref().filter(|l| l.first.is_some())
+        } else if let Some(list) = &closure_list
+            && let Some(first) = list.first
         {
-            // A separate method line saves space only when its vertical list can flatten the closure body.
-            let header = width + usize::from(list.required) + 1 + 2 * tries;
-            if list.call_tail && receiver > 4 && call.is_some_and(|(method, _)| !tall_arguments(method)) {
+            // A chain already counts the first argument line. The method and receiver also reserve each try.
+            let open = if links == 1 {
+                width
+            } else {
+                width.saturating_sub(usize::from(first))
+            };
+            let header = open + usize::from(list.required) + 1 + 3 * tries;
+            if links > 1 {
+                (width + tries <= 60).then_some(header)
+            } else if list.call_tail && receiver > 4 && call.is_some_and(|(method, _)| !tall_arguments(method)) {
                 width = header;
                 None
             } else {
+                closure_tries = Some(line_width(tries));
+                width += tries;
                 Some(header)
             }
+        } else if let Some(arg) = argument.filter(|&a| is_closure(a))
+            && let Some(head) = closure_head(arg).filter(|h| h.block)
+            && let Some((open, _)) = flat_width(node, dot, arg.range().start, last_dot)
+        {
+            let first = open + usize::from(head.width) + 1;
+            if links == 1 {
+                closure_tries = Some(line_width(tries));
+                width = open + tries;
+            }
+            (head.width < 60 && (links == 1 || first + tries <= 60))
+                .then_some(first + usize::from(head.reserve) + 1 + 3 * tries)
         } else if links == 1 && call.is_none() && (empty_call || tries != 0) && !multiline_call(root) {
             Some(width + try_width)
         } else if links == 1
@@ -873,6 +896,7 @@ impl<'s> Shape<'s> {
             receiver: if array_break { 1 } else { receiver },
             links,
             assignment_width,
+            closure_tries,
             last_method,
             final_call: call
                 .filter(|(method, _)| {
@@ -1189,6 +1213,12 @@ impl<'s> Shape<'s> {
             return false;
         }
         if let Some(group) = grouped_operand(self.root) {
+            // A record can put its fields below the opening brace without moving the receiver.
+            if let Some((head, flat)) = record_argument(group)
+                && column + usize::from(flat) + 2 > 100
+            {
+                return overflows(usize::from(head) + 1);
+            }
             // Moving a chain that still wraps saves no lines. A repeated condition can save two breaks.
             let inner = chain_operand(group);
             if inner.kind() == NodeKind::Postfix && Self::read(inner).is_some_and(|shape| shape.wraps(0)) {
@@ -1198,7 +1228,7 @@ impl<'s> Shape<'s> {
                 // A block has no flat width. Moving it can still save both breaks before the opening brace.
                 let width = operand_width(value).or_else(|| {
                     let argument = sole_argument(self.final_call?)?;
-                    is_closure(argument).then_some(self.assignment_width? + 1 + closure_reserve(argument))
+                    is_closure(argument).then_some(self.assignment_width?)
                 });
                 if width.is_none_or(|width| indent + width + suffix > 100) {
                     return false;
@@ -1219,10 +1249,16 @@ impl<'s> Shape<'s> {
         } else {
             overflows(self.receiver)
         };
+        // Moving a single method below its receiver saves the same line as moving the binding.
+        // The receiver still needs space for the tries. A vertical list reserves only the printed tries.
+        let split_method = self.closure_tries.is_some_and(|tries| {
+            column + self.receiver + suffix + 3 * usize::from(tries) <= 100 && column + self.width + suffix > 100
+        });
         !self.follow_receiver
             && (move_receiver
                 || self.assignment_width.is_some_and(|width| {
                     column + width + suffix > 100
+                        && !split_method
                         && (indent + width + suffix <= 100
                             || self.receiver <= 4
                                 && value.text().ends_with(b"?")
@@ -1680,6 +1716,22 @@ pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
 /// A comment inside a match keeps the source block around it.
 fn match_width(body: SyntaxNode<'_>) -> Option<usize> {
     match_header_width(match_subject(body)?)
+}
+
+/// A match subject can break after its receiver or function name. Include any prefix on that name.
+fn match_base_width(body: SyntaxNode<'_>) -> Option<usize> {
+    let subject = match_subject(body)?;
+    let mut base = chain_operand(subject);
+    if base.kind() != NodeKind::Postfix {
+        return None;
+    }
+    while base.kind() == NodeKind::Postfix && (method_suffix(base).is_some() || call_open(base).is_some()) {
+        let Element::Node(receiver) = base.children().next()? else {
+            return None;
+        };
+        base = receiver;
+    }
+    flat_width(subject, subject.range().start, base.range().end, None).map(|(width, _)| width)
 }
 
 /// A call in the match subject can put its arguments below the closure parameters.
@@ -2448,6 +2500,7 @@ pub(super) fn multiline_tuple(mut node: SyntaxNode<'_>) -> bool {
 pub(super) struct ClosureList {
     pub(super) first: Option<u8>,
     pub(super) required: u8,
+    pub(super) match_block: bool,
     call_tail: bool,
 }
 
@@ -2539,10 +2592,33 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
         // Only one final closure can extend the line. Measure earlier closures in full.
         let extend = closure && !previous_closure && args.peek().is_none();
         previous_closure |= closure;
+        // A match can move inside a block if its function name or method receiver fits the list.
+        // Measure the same first line before and after removing optional braces.
+        if extend
+            && width != 0
+            && let Some(head) = closure_head(arg).filter(|h| h.match_width != 0)
+        {
+            let full = width + usize::from(head.match_width);
+            let match_block = full > 60
+                && match_base_width(closure_tail(arg)?)
+                    .is_some_and(|base| width + usize::from(head.width) + b"match  {".len() + base <= 60);
+            let first = if match_block {
+                line_width(width + usize::from(head.width) + 1)
+            } else {
+                line_width(full)
+            };
+            return Some(ClosureList {
+                first: Some(first),
+                required: first,
+                match_block,
+                call_tail: false,
+            });
+        }
         if closure && !extend && closure_tail(arg).and_then(multiline_loop).is_some() {
             return Some(ClosureList {
                 first: None,
                 required: 101,
+                match_block: false,
                 call_tail: false,
             });
         }
@@ -2574,7 +2650,9 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
                 let flat = tail.and_then(flat_closure_body);
                 let fixed = tail.is_none_or(|n| {
                     // A nested call with one callback must also account for a long method chain in its body.
-                    let size = if width == 0 && n.kind() == NodeKind::Postfix && method_call(n) {
+                    let size = if n.kind() == NodeKind::Aggregate && n.text().starts_with(b"(") {
+                        operand_width(n)
+                    } else if width == 0 && n.kind() == NodeKind::Postfix && method_call(n) {
                         guard_width(n)
                     } else {
                         flat.or_else(|| closure_call_width(n))
@@ -2585,6 +2663,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
                     return Some(ClosureList {
                         first: None,
                         required: line_width(width + head + w),
+                        match_block: false,
                         call_tail: true,
                     });
                 }
@@ -2594,13 +2673,15 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
                 return Some(ClosureList {
                     first: fixed.then_some(line_width(width + head + 1)),
                     required: line_width(width + head + 1 + closure_reserve(arg)),
-                    call_tail: fixed && tail.is_some(),
+                    match_block: false,
+                    call_tail: fixed && tail.is_some_and(|n| n.kind() != NodeKind::Aggregate),
                 });
             }
             let Some(size) = block_tail(block).and_then(operand_width) else {
                 return Some(ClosureList {
                     first: None,
                     required: 101,
+                    match_block: false,
                     call_tail: false,
                 });
             };
@@ -2613,6 +2694,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
     Some(ClosureList {
         first: None,
         required: line_width(width.saturating_sub(2)),
+        match_block: false,
         call_tail: false,
     })
 }
@@ -3734,6 +3816,17 @@ pub(super) fn move_value(
         let argument = sole_argument(call);
         if move_vertical_block(call, argument, indent) {
             return true;
+        }
+        if !method_call(call)
+            && call.text().contains(&b'|')
+            && argument.is_none_or(|arg| is_closure(arg) && closure_head(arg).is_some_and(|h| h.block))
+            && let Some(open) = call_open(call)
+            && let Some(list) = closure_arguments(call, open)
+            && list.first.is_some()
+            && list.required <= 60
+            && let Some((prefix, _)) = flat_width(call, open, open, None)
+        {
+            return fits_below(prefix + usize::from(list.required) + 1 + tries);
         }
         if let Some(arg) = argument {
             if let Some(width) = control_argument_width(arg)

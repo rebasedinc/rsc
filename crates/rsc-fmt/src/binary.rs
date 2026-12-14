@@ -136,8 +136,10 @@ pub(super) fn wraps(mut group: SyntaxNode<'_>, first: usize, mut room: usize) ->
                 || chains::operand_width(left).is_none_or(|w| w + 2 + op.text().len() > 4);
         }
         let Some(width) = shape.and_then(|chain| chain.closure_width()).or_else(|| {
-            // Negation wraps the call, so the chain cannot supply its closure width here.
-            if right.kind() == NodeKind::Prefix && right.text().starts_with(b"!") && right.text().contains(&b'|') {
+            // A binding or negation hides the call. Count the closure without optional braces on both passes.
+            if (right.kind() == NodeKind::Let || right.kind() == NodeKind::Prefix && right.text().starts_with(b"!"))
+                && right.text().contains(&b'|')
+            {
                 chains::guard_width(right)
             } else if chains::is_if(right) {
                 crate::layout::short_if_width(right).map(usize::from)

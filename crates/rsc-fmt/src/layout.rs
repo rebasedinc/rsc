@@ -1646,7 +1646,10 @@ impl<'s> Parts<'s> {
                         Kind::Punct(b'}') if frame.body == Body::Record => Role::RecordClose,
                         Kind::Punct(b',') if frame.body == Body::Record => Role::RecordComma,
                         Kind::Punct(b'(') if parent == NodeKind::Postfix => list_open(
-                            ListKind::Arguments { packed: false },
+                            ListKind::Arguments {
+                                packed: false,
+                                match_block: false,
+                            },
                             frame.node,
                             range.end,
                             self.style,
@@ -3213,6 +3216,7 @@ enum Elements {
 enum ListKind {
     Arguments {
         packed: bool,
+        match_block: bool,
     },
     SingleArgument {
         call_tries: Option<u8>,
@@ -3272,7 +3276,7 @@ impl ListKind {
     fn packed(self) -> bool {
         matches!(
             self,
-            Self::Array { packed: true, .. } | Self::Tuple { packed: true, .. } | Self::Arguments { packed: true }
+            Self::Array { packed: true, .. } | Self::Tuple { packed: true, .. } | Self::Arguments { packed: true, .. }
         )
     }
 
@@ -3770,6 +3774,11 @@ fn list_open<'s>(
         fit = CallFit::Default;
     }
     let short_callee = short_callee && !wide_receiver;
+    let closure_list = if arguments > 1 && closure.is_some() {
+        chains::closure_arguments(node, start)
+    } else {
+        None
+    };
     let kind = if matches!(kind, ListKind::Array { .. } | ListKind::Tuple { .. }) {
         let elements = match last {
             Some(value) if arguments == 1 => {
@@ -3805,17 +3814,15 @@ fn list_open<'s>(
             combine_chain: short_callee && !field && (nested_chain || !matches!(fit, CallFit::Closure(..))),
         }
     } else if kind.call() {
-        ListKind::Arguments { packed: short_elements }
+        ListKind::Arguments {
+            packed: short_elements,
+            match_block: closure_list.as_ref().is_some_and(|list| list.match_block),
+        }
     } else {
         kind
     };
     // Check long, simple calls before writing the first argument. Short lists can defer to the closing delimiter.
     let list_bytes = node.range().end - start;
-    let closure_list = if arguments > 1 && closure.is_some() {
-        chains::closure_arguments(node, start)
-    } else {
-        None
-    };
     // Only the first row of a multiline argument can share the opening delimiter.
     let vertical = line_comment
         || literal_row.is_some_and(|width| {
@@ -3997,7 +4004,7 @@ impl ListStart {
                 return;
             }
             // A nested method shares its last line with the closing punctuation of its callers.
-            if method && !self.vertical && matches!(self.kind, ListKind::Arguments { packed: false }) {
+            if method && !self.vertical && matches!(self.kind, ListKind::Arguments { packed: false, .. }) {
                 let suffix = source[end..].trim_ascii_start();
                 let nested = lists
                     .last()
@@ -4278,9 +4285,12 @@ enum ListLayout {
 
 impl List {
     fn match_block(&self, lines: &Lines<'_>) -> bool {
-        matches!((self.kind, &self.layout), (ListKind::ClosureArgument(Some(head)), ListLayout::Horizontal { start, .. })
-            if *start >= lines.start
-                && head.match_block())
+        matches!(self.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
+            && match self.kind {
+                ListKind::ClosureArgument(Some(head)) => head.match_block(),
+                ListKind::Arguments { match_block, .. } => match_block,
+                _ => false,
+            }
     }
 
     fn vertical(&self) -> bool {
@@ -4892,10 +4902,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             // A call in a block has its own column even while the outer list stays open.
             // A horizontal argument list can still split at its commas and reset the receiver column.
             let mut column = if !chain.record_closure()
-                && lists.last().is_some_and(|list| {
-                    matches!(list.layout, ListLayout::Horizontal { start, .. }
-                    if start >= lines.start || !lines.at_start() && !chain.receiver_call())
-                }) {
+                && lists.last().is_some_and(
+                    |list| matches!(list.layout, ListLayout::Horizontal { start, .. } if start >= lines.start),
+                ) {
                 0
             } else {
                 lines.column()
@@ -6491,12 +6500,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     && !(keep_closure_block == Some(part.range.start)
                         && next.as_ref().is_some_and(|p| p.text == b"match"))
                     && match lists.last() {
+                        Some(list) if list.match_block(&lines) && next.as_ref().is_some_and(|p| p.text == b"match") => {
+                            false
+                        }
                         Some(list)
                             if !list.vertical()
                                 && matches!(list.kind, ListKind::ClosureArgument(_))
                                 && next.as_ref().is_some_and(|p| p.text == b"match") =>
                         {
-                            !list.match_block(&lines)
+                            true
                         }
                         Some(list)
                             if list.vertical()
@@ -7316,7 +7328,7 @@ fn write_comment(
                 {
                     lines.bytes.spaces(prior_column.saturating_sub(column));
                     prior_column
-                } else if matches!(list.kind, ListKind::Arguments { packed: false }) {
+                } else if matches!(list.kind, ListKind::Arguments { packed: false, .. }) {
                     column
                 } else {
                     let offset = match list.layout {

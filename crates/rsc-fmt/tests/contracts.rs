@@ -1893,6 +1893,37 @@ fn check_launch_pairs(source: &[u8], expected: &[u8]) {
     formatter_check::input(source);
 }
 
+/// A binding inside a callback has its own column. The outer list hid the width of the binding.
+/// The final closure also needs room for its opening brace, closing punctuation and try operators.
+#[test]
+fn assigned_calls_fit_the_closure_header_at_the_binding() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/assigned-closures.rs"),
+        include_bytes!("fixtures/chain-width/assigned-closures-default.rs"),
+    );
+}
+
+/// A final match needs room after earlier arguments. The chain used to split before the method.
+/// Removing braces from a 61-column argument list also moved the method on the second pass.
+#[test]
+fn fold_splits_the_arguments_before_a_long_match() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/fold-match.rs"),
+        include_bytes!("fixtures/chain-width/fold-match-default.rs"),
+    );
+}
+
+/// A let chain must count the closure body. Removing optional braces used to move the operator on the second pass.
+#[test]
+fn let_chain_counts_the_closure_without_its_braces() {
+    let source = include_bytes!("fixtures/chain-width/let-chain-closure.rs");
+    let expected = include_bytes!("fixtures/chain-width/let-chain-closure-default.rs");
+    for style in STYLES {
+        check(source, expected, Edition::E2024, style);
+    }
+    formatter_check::input(source);
+}
+
 /// A range can move intact below the method. Splitting at the operator first stranded the left bound.
 #[test]
 fn range_arguments_reserve_the_call_suffix() {

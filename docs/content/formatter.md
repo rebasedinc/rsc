@@ -187,6 +187,14 @@ The [receiver examples](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver
 The final method can move below the receiver when the complete argument needs more space than its continuation line.
 The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-calls-default.rs) also covers a macro inside the receiver.
 
+A binding inside a callback uses the column after its own equals sign.
+The [closure examples](../../crates/rsc-fmt/tests/fixtures/chain-width/assigned-closures-default.rs) show how two trailing `?` operators can move a method below the binding.
+If the opening parenthesis cannot fit beside the receiver, the method can move to its own line.
+In the [fold examples](../../crates/rsc-fmt/tests/fixtures/chain-width/fold-match-default.rs), the earlier arguments and closure parameters leave too little room for `match`.
+Both forms of the `merge` closure put each argument on its own line.
+The `needs_block` and `borrowed` examples keep braces when only the function name or receiver fits.
+The [Rust 2024 let chain](../../crates/rsc-fmt/tests/fixtures/chain-width/let-chain-closure-default.rs) counts the closure body without optional braces on both passes.
+
 A function inside the final method can put its arguments on separate lines.
 The chain must fit through the function's opening parenthesis.
 The [nested function test](../../crates/rsc-fmt/tests/contracts.rs) shows the change between 100 and 101 columns.
