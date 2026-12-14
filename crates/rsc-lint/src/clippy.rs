@@ -4,6 +4,7 @@
 //! A candidate is evidence for a comparison. It never authorizes an edit or replaces a driver result.
 
 mod formatting;
+mod methods;
 mod numeric;
 mod patterns;
 mod policy;
@@ -12,6 +13,7 @@ mod raw;
 mod visibility;
 
 pub use formatting::{FormattingMatch, formatting};
+pub use methods::{FirstElement, GET_FIRST, MethodOwner, get_first};
 pub use numeric::{NumericMatch, NumericOptions, numeric_literal, numeric_token};
 pub use patterns::{PatternChecks, PatternMatch, REST_PATTERN_ACCESSIBLE_FIELD};
 pub use policy::{AttributeMatch, CrateLevel, Decision, RulePolicy, SourcePolicy, attribute_argument};

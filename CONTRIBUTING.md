@@ -50,6 +50,11 @@ Keep the reference results until a reviewed pin change. Check each deletion of a
 Each check covers the complete list, including group suppressions, warning caps, ranges, replacements and applicability.
 Add related cases to that fixture. Use one driver invocation for rules with compatible inputs and settings.
 
+The pinned pair also checks [14 method rules](crates/rsc-lint/tests/fixtures/stock/methods.rs) together under a separate rule selection.
+The [expected results](crates/rsc-lint/tests/fixtures/methods.rs) keep both findings on each `skip(0).next()` and both iterator binding notes.
+Identical local calls must stay silent. Only [first element access](docs/content/clippy.md#first-element-access) has a native comparison in this set.
+Use verified method identities for both the original call and its proposed replacement.
+
 ## Check the Clippy catalog
 
 1. Run `cargo xtask lint-catalog --compare stable nightly-2026-12-05` with two installed toolchains.

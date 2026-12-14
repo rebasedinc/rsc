@@ -1,0 +1,7 @@
+pub fn cases(s: &[&[u8]]) {
+    let _ = s.r#get::<usize>((0b0_usize));
+    let _ = s.get(0 /* retain */);
+    let _ = s.get(0).unwrap().get(0);
+    let _ = s[0].get(0);
+    let _ = s.get(1 - 1);
+}

@@ -1,0 +1,149 @@
+pub fn text(s: &str, i: usize) {
+    let _ = s.bytes().count();
+    let _ = s.bytes().nth(i);
+    let _ = s.as_bytes().len();
+    let _ = s[..i].as_bytes();
+}
+
+pub fn items(s: &[i32], i: usize) {
+    let _ = s.get(0);
+    let _ = s.get(s.len() - 1);
+    let _ = s.iter().count();
+    let _ = s.iter().next();
+    let _ = s.iter().nth(i);
+    let _ = s.iter().nth(0);
+    let _ = s.iter().skip(i).next();
+    let _ = s.iter().skip(0);
+    let _ = s.iter().step_by(0);
+    let _ = s.iter().filter(|&&n| n != 0).next();
+}
+
+pub fn stream(s: impl Iterator<Item = i32> + Clone, i: usize) {
+    let _ = s.clone().nth(0);
+    let _ = s.clone().skip(i).next();
+    let _ = s.clone().skip(0).next();
+    let _ = s.clone().step_by(0);
+    let _ = s.filter(|&n| n != 0).next();
+}
+
+pub fn more(s: &mut Vec<i32>, i: usize) {
+    let _ = s.iter_mut().nth(i);
+    let _ = s.iter_mut().next();
+    let _ = s.iter_mut().count();
+    let _ = s.iter().skip(0).next();
+    let _ = s.get(1);
+    let _ = s.iter().step_by(1);
+    let _ = s.iter().skip(1);
+    let _ = s.iter().map(|x| x + 1).count();
+}
+
+pub struct Local;
+
+impl Local {
+    pub fn bytes(&self) -> &Self { self }
+    pub fn as_bytes(&self) -> &Self { self }
+    pub fn len(&self) -> usize { 1 }
+    pub fn get(&self, _: usize) -> &Self { self }
+    pub fn count(&self) -> usize { 1 }
+    pub fn iter(&self) -> &Self { self }
+    pub fn next(&self) -> &Self { self }
+    pub fn nth(&self, _: usize) -> &Self { self }
+    pub fn skip(&self, _: usize) -> &Self { self }
+    pub fn step_by(&self, _: usize) -> &Self { self }
+    pub fn filter(&self, _: impl Fn(&&i32) -> bool) -> &Self { self }
+}
+
+impl std::ops::Index<std::ops::RangeTo<usize>> for Local {
+    type Output = Local;
+    fn index(&self, _: std::ops::RangeTo<usize>) -> &Local { self }
+}
+
+pub fn same_calls(s: &Local, i: usize) {
+    let _ = s.bytes().count();
+    let _ = s.bytes().nth(i);
+    let _ = s.as_bytes().len();
+    let _ = s[..i].as_bytes();
+    let _ = s.get(0);
+    let _ = s.get(s.len() - 1);
+    let _ = s.iter().count();
+    let _ = s.iter().next();
+    let _ = s.iter().nth(i);
+    let _ = s.iter().nth(0);
+    let _ = s.iter().skip(i).next();
+    let _ = s.iter().skip(0);
+    let _ = s.iter().step_by(0);
+    let _ = s.iter().filter(|&&n| n != 0).next();
+}
+
+pub fn sliced(s: &mut [i32], i: usize) {
+    let _ = s[i..].iter().next();
+    let _ = s[..].iter_mut().next();
+    let _ = s[..i].iter().next();
+    let _ = s[1..].iter().next();
+}
+
+pub fn consumed(s: impl Iterator<Item = i32>, i: usize) {
+    let _ = s.skip(i).next();
+}
+
+pub fn zero(s: &[u32]) {
+    const ZERO: usize = 0;
+    let _ = s.iter().step_by(ZERO);
+    let _ = s.iter().skip(ZERO);
+    let _ = s.get(ZERO);
+}
+
+pub fn last(s: &[i32]) -> Option<&i32> {
+    s.get(s.len() - 1)
+}
+
+pub type Slice = [i32];
+
+pub fn alias(s: &Slice) -> Option<&i32> {
+    s.get(0x0_usize)
+}
+
+pub fn deque(s: &std::collections::VecDeque<i32>) -> Option<&i32> {
+    s.get(0)
+}
+
+pub fn commented(s: &[i32]) -> Option<&i32> {
+    s.get(/* retain */ 0)
+}
+
+pub struct Wrapped(pub [i32; 2]);
+
+impl std::ops::Deref for Wrapped {
+    type Target = [i32];
+    fn deref(&self) -> &[i32] { &self.0 }
+}
+
+impl Wrapped {
+    pub fn first(&self) -> Option<&i32> { self.0.last() }
+}
+
+pub fn wrapped(s: &Wrapped) -> Option<&i32> {
+    s.get(0)
+}
+
+pub mod competing {
+    pub trait Lookup {
+        fn get(self, i: usize) -> i32;
+    }
+
+    impl Lookup for &&[i32] {
+        fn get(self, _: usize) -> i32 { 41 }
+    }
+
+    pub fn inner(s: &&[i32]) -> i32 { s.get(0) }
+}
+
+pub fn outer<'a>(s: &&'a [i32]) -> Option<&'a i32> {
+    s.get(0)
+}
+
+#[allow(clippy::get_first)]
+pub fn allowed(s: &[i32]) { let _ = s.get(0); }
+
+#[expect(clippy::get_first)]
+pub fn expected(s: &[i32]) { let _ = s.get(0); }

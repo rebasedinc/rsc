@@ -10,6 +10,7 @@ pub(super) struct Finding {
     pub rule: &'static str,
     pub message: String,
     pub pattern_help: Option<String>,
+    pub related: Option<(Range<usize>, &'static str)>,
     pub edits: Vec<(Range<usize>, &'static str, String)>,
 }
 
@@ -37,6 +38,7 @@ pub(super) fn expected(native: bool) -> Vec<Finding> {
         let range = start..start + text.len();
         findings.push(Finding {
             pattern_help: None,
+            related: None,
             rule,
             message: message.to_owned(),
             edits: edit
@@ -129,6 +131,7 @@ fn numbers() -> Vec<Finding> {
         let range = start..start + literal.len();
         Finding {
             pattern_help: None,
+            related: None,
             rule,
             message: message.to_owned(),
             edits: replacements
@@ -227,6 +230,7 @@ fn layout(findings: &mut Vec<Finding>) {
         let start = anchor(&format!("{before}{text}{after}")) + before.len();
         findings.push(Finding {
             pattern_help: None,
+            related: None,
             range: start..start + text.len(),
             rule,
             message: message.to_owned(),
@@ -244,6 +248,7 @@ fn raw(text: &str, (rule, message): (&'static str, &str), parts: &[Range<usize>]
     let start = anchor(text);
     Finding {
         pattern_help: None,
+        related: None,
         range: start..start + text.len(),
         rule,
         message: message.to_owned(),
@@ -292,6 +297,7 @@ fn operators(findings: &mut Vec<Finding>, native: bool) {
         let range = start..start + expr.len();
         findings.push(Finding {
             pattern_help: None,
+            related: None,
             rule,
             message: "operator precedence might not be obvious".into(),
             edits: vec![(range.clone(), "MachineApplicable", edit.to_owned())],
@@ -303,6 +309,7 @@ fn operators(findings: &mut Vec<Finding>, native: bool) {
     let end = start + receiver.len();
     findings.push(Finding {
         pattern_help: None,
+        related: None,
         rule: general,
         range: start..end + ".clone()".len(),
         message: "precedence might not be obvious".into(),
@@ -354,6 +361,7 @@ fn patterns(findings: &mut Vec<Finding>, native: bool) {
                 rule,
                 message: message.to_owned(),
                 pattern_help: help.map(str::to_owned),
+                related: None,
                 edits: edit
                     .into_iter()
                     .map(|s| (range.clone(), "MachineApplicable", s.to_owned()))

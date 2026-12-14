@@ -375,6 +375,96 @@ fn stock_controls() {
 #[path = "fixtures/spelling.rs"]
 mod spelling;
 
+#[path = "fixtures/methods.rs"]
+mod methods;
+
+/// A method name and a receiver type cannot identify the implementation. A trait can win before slice adjustment.
+/// Compare each proved call with the driver cases. Keep the warning when a comment or a different method blocks the edit.
+#[test]
+fn first_element() {
+    use methods::span;
+    use rsc_lint::clippy::{
+        Decision, GET_FIRST,
+        MethodOwner::{Other, Slice, VecDeque},
+        SourcePolicy, get_first,
+    };
+
+    let tree = rsc_syntax::parse(methods::SOURCE.as_bytes(), rsc_syntax::Edition::E2024);
+    assert_eq!(tree.diagnostics(), &[]);
+    let source = SourcePolicy::read(&tree, 4096, |_| false).unwrap();
+    let entry = rsc_lint::catalog::clippy(GET_FIRST).unwrap();
+    // The original and replacement identities come from the fixture's declarations and stock compiler checks.
+    // Both calls through &&[i32] have identical syntax. Only line 138 has Lookup in scope.
+    let mut facts = [
+        (span(9, "s.get(0)"), Slice, Slice),
+        (span(66, "s.get(0)"), Other, Other),
+        (span(103, "s.get(0x0_usize)"), Slice, Slice),
+        (span(107, "s.get(0)"), VecDeque, VecDeque),
+        (span(111, "s.get(/* retain */ 0)"), Slice, Slice),
+        (span(126, "s.get(0)"), Slice, Other),
+        (span(138, "s.get(0)"), Other, Other),
+        (span(142, "s.get(0)"), Slice, Slice),
+        (span(146, "s.get(0)"), Slice, Slice),
+        (span(149, "s.get(0)"), Slice, Slice),
+    ]
+    .into_iter();
+    let mut got = Vec::new();
+    let mut suppressed = Vec::new();
+    for node in tree.root().descendants() {
+        let range = match get_first(node, None) {
+            Ok(None) => continue,
+            Ok(Some(hit)) => panic!("unresolved call produced {hit}"),
+            Err(range) => range,
+        };
+        let (site, owner, replacement) = facts.next().expect("unlisted lookup");
+        assert_eq!(range, site);
+        let Some(hit) = get_first(node, Some(owner)).unwrap() else {
+            assert_eq!(owner, Other);
+            continue;
+        };
+        assert_ne!(owner, Other);
+        assert_eq!(hit.suggestion(None), None);
+        let level = source.at(site.start, entry.name, entry.groups, Warn).unwrap();
+        if level != Decision::Level(Warn) {
+            suppressed.push((site, level));
+            continue;
+        }
+        got.push(spelling::Finding {
+            rule: GET_FIRST,
+            message: hit.to_string(),
+            edits: hit
+                .suggestion(Some(replacement))
+                .into_iter()
+                .map(|edit| (range.clone(), "MachineApplicable", edit))
+                .collect(),
+            range,
+            pattern_help: None,
+            related: None,
+        });
+    }
+    assert_eq!(facts.next(), None);
+    assert_eq!(
+        suppressed,
+        [
+            (span(146, "s.get(0)"), Decision::Level(Allow)),
+            (
+                span(149, "s.get(0)"),
+                Decision::Expect(span(148, "#[expect(clippy::get_first)]"))
+            ),
+        ]
+    );
+    let mut expected: Vec<_> = methods::expected()
+        .into_iter()
+        .filter(|h| h.rule == GET_FIRST)
+        .collect();
+    for hit in &mut expected {
+        if hit.range == span(111, "s.get(/* retain */ 0)") || hit.range == span(126, "s.get(0)") {
+            hit.edits.clear();
+        }
+    }
+    assert_eq!(got, expected);
+}
+
 /// Preserve exact gaps, spelling ranges and ordered edits. Never erase comments, remove raw prefixes or close a literal early.
 /// Parameter edits need a borrow check. A competing field policy must leave tuple edits active.
 /// A group suppression must preserve the other finding on the same literal. A denial must respect the warning cap.
@@ -410,6 +500,7 @@ fn source_spellings() {
                 rule: m.rule,
                 message: m.message.into_owned(),
                 pattern_help: m.help,
+                related: None,
                 edits: m
                     .replacement
                     .into_iter()
@@ -420,6 +511,7 @@ fn source_spellings() {
         if let Some(m) = rsc_lint::clippy::precedence(node) {
             record(spelling::Finding {
                 pattern_help: None,
+                related: None,
                 range: node.range(),
                 rule: m.rule,
                 message: m.message.to_owned(),
@@ -432,6 +524,7 @@ fn source_spellings() {
         rsc_lint::clippy::formatting(node, |m| {
             record(spelling::Finding {
                 pattern_help: None,
+                related: None,
                 range: m.range,
                 rule: m.rule,
                 message: m.message.into_owned(),
@@ -443,6 +536,7 @@ fn source_spellings() {
             if let Some(m) = rsc_lint::clippy::raw_string(lit, plain, false) {
                 record(spelling::Finding {
                     pattern_help: None,
+                    related: None,
                     range: lit.range(),
                     rule: m.rule,
                     message: m.message.to_owned(),
@@ -452,6 +546,7 @@ fn source_spellings() {
             numeric_literal(lit, NumericOptions::default(), |m| {
                 record(spelling::Finding {
                     pattern_help: None,
+                    related: None,
                     range: lit.range(),
                     rule: m.rule,
                     message: m.message.to_owned(),
@@ -462,6 +557,7 @@ fn source_spellings() {
             rsc_lint::clippy::item_visibility(node, |m| {
                 record(spelling::Finding {
                     pattern_help: None,
+                    related: None,
                     range: m.range.clone(),
                     rule: m.rule,
                     message: m.message.to_owned(),

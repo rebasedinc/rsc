@@ -111,6 +111,24 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `needless_raw_strings` | `br#"bytes"#` gives `b"bytes"`. | `r"\n"` needs the backslash. |
 | `needless_raw_string_hashes` | `r#"\d+"#` gives `r"\d+"` under the default setting. | `r#"a"b"#` needs its hashes. |
 
+## First element access
+
+Compare `clippy::get_first` on active, authored method calls. The [fixture](../../crates/rsc-lint/tests/fixtures/stock/methods.rs) includes identical calls to different methods.
+The comparison uses the method that Rust selects after it adjusts the receiver. The written receiver type alone cannot identify that method.
+For example, an in-scope trait on `&&[i32]` can take precedence over a slice method.
+
+1. Call `get_first` on each syntax node with the selected method owner for this revision.
+2. Use `None` for unknown resolution. An error gives the call range that needs analysis.
+3. Use `MethodOwner::Other` only for a known different implementation. Include a trait method in this case.
+4. Apply the source policy at the start of the call. Keep the full call as the primary range.
+5. Resolve `FirstElement::method` separately. Supply the replacement owner only when receiver adjustments and effects stay equivalent.
+
+A literal zero includes `0x0_usize`. A named constant with value zero stays silent.
+For a slice, compare `s.get(0)` with `s.first()`. For a standard deque, compare it with `s.front()`.
+A wrapper can reach the slice through `Deref` and define its own `first` that returns the last element.
+Keep the warning and withhold the edit in that case. Also withhold an edit that would remove a comment.
+The test supplies compiler-checked identities for specific cases. General project resolution remains open.
+
 ## Generic parameters and patterns
 
 1. Start a fresh `PatternChecks` for each file revision.

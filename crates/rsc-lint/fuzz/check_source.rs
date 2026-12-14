@@ -3,6 +3,7 @@
 use rsc_lint::{
     CheckError, CheckedFile, Finding, Level, Limits, LinkProblem, ModuleError, ModuleFindings, Origin, PreparedModule,
     RuleFile, Rules, UNFULFILLED_EXPECTATION,
+    clippy::{MethodOwner, get_first},
 };
 use rsc_syntax::{Edition, SyntaxTree, parse};
 
@@ -57,6 +58,28 @@ pub(super) fn input(bytes: &[u8]) {
                     }
                 },
             );
+            // Vary the supplied method identity. Unknown dispatch must never give a clean result or an edit.
+            if let Err(range) = get_first(node, None) {
+                assert_eq!(range, node.range());
+                assert!(
+                    get_first(node, Some(MethodOwner::Other))
+                        .expect("known method")
+                        .is_none()
+                );
+                let hit = get_first(node, Some(MethodOwner::Slice))
+                    .expect("known method")
+                    .expect("slice");
+                assert_eq!(hit.suggestion(None), None);
+                assert_eq!(hit.suggestion(Some(MethodOwner::Other)), None);
+                if let Some(edit) = hit.suggestion(Some(MethodOwner::Slice)) {
+                    let receiver = edit.strip_suffix(".first()").expect("slice method");
+                    let suffix = node
+                        .text()
+                        .strip_prefix(receiver.as_bytes())
+                        .expect("unchanged receiver");
+                    assert!(!suffix.contains(&b'/'));
+                }
+            }
             if let Some(hit) = rsc_lint::clippy::precedence(node) {
                 let mut end = node.range().start;
                 for (range, edit) in hit.edits() {

@@ -1,0 +1,141 @@
+//! Literal expectations for the pinned method checks. Each line selects one occurrence of a repeated expression.
+
+use super::spelling::Finding;
+use std::ops::Range;
+
+pub(super) const SOURCE: &str = include_str!("stock/methods.rs");
+
+pub(super) fn span(line: usize, text: &str) -> Range<usize> {
+    let mut lines = SOURCE.split_inclusive('\n');
+    let base: usize = lines.by_ref().take(line - 1).map(str::len).sum();
+    let start = base + lines.next().expect("fixture line").find(text).expect("fixture text");
+    start..start + text.len()
+}
+
+const MACHINE: &str = "MachineApplicable";
+const MAYBE: &str = "MaybeIncorrect";
+const UNSPECIFIED: &str = "Unspecified";
+
+type Rule = (&'static str, &'static str);
+
+const FIRST: Rule = ("clippy::get_first", "accessing first element with `s.get(0)`");
+const LAST: Rule = (
+    "clippy::get_last_with_len",
+    "accessing last element with `s.get(s.len() - 1)`",
+);
+const SKIP: Rule = ("clippy::iter_skip_next", "called `skip(..).next()` on an iterator");
+const ZERO: Rule = ("clippy::iter_skip_zero", "usage of `.skip(0)`");
+const STEP: Rule = (
+    "clippy::iterator_step_by_zero",
+    "`Iterator::step_by(0)` will panic at runtime",
+);
+const FILTER: Rule = ("clippy::filter_next", "called `filter(..).next()` on an `Iterator`");
+
+fn finding(line: usize, text: &str, (rule, message): Rule, edit: Option<(&str, &'static str, &str)>) -> Finding {
+    Finding {
+        range: span(line, text),
+        rule,
+        message: message.to_owned(),
+        pattern_help: None,
+        related: None,
+        edits: edit
+            .into_iter()
+            .map(|(part, mode, value)| (span(line, part), mode, value.to_owned()))
+            .collect(),
+    }
+}
+
+fn replace(line: usize, text: &str, rule: Rule, value: &str) -> Finding {
+    finding(line, text, rule, Some((text, MACHINE, value)))
+}
+
+// The driver points to the binding when the replacement needs mutable access to the iterator.
+fn mutable(mut hit: Finding, line: usize, message: &'static str) -> Finding {
+    let start = span(line, "s: impl").start;
+    hit.related = Some((start..start + 1, message));
+    hit
+}
+
+pub(super) fn expected() -> Vec<Finding> {
+    // The negative controls must exercise the exact same calls on Local.
+    let lines: Vec<_> = SOURCE.lines().collect();
+    assert!(lines[1..5].iter().chain(&lines[8..18]).eq(&lines[61..75]));
+    let bytes = (
+        "clippy::bytes_count_to_len",
+        "using long and hard to read `.bytes().count()`",
+    );
+    let nth_byte = ("clippy::bytes_nth", "called `.bytes().nth()` on a `str`");
+    let needless = ("clippy::needless_as_bytes", "needless call to `as_bytes`");
+    let sliced = (
+        "clippy::sliced_string_as_bytes",
+        "calling `as_bytes` after slicing a string",
+    );
+    let count = ("clippy::iter_count", "called `.iter().count()` on a `slice`");
+    let count_mut = ("clippy::iter_count", "called `.iter_mut().count()` on a `slice`");
+    let nth = ("clippy::iter_nth", "called `.iter().nth()` on a slice");
+    let nth_mut = ("clippy::iter_nth", "called `.iter_mut().nth()` on a `Vec`");
+    let nth_zero = (
+        "clippy::iter_nth_zero",
+        "called `.nth(0)` on a `std::iter::Iterator`, when `.next()` is equivalent",
+    );
+    let next = (
+        "clippy::iter_next_slice",
+        "using `.iter.next()` on a Slice without end index",
+    );
+    let zero = |line| finding(line, "0", ZERO, Some(("0", MAYBE, "1")));
+    let slice = "s[..i].as_bytes()";
+    let filter = "s.filter(|&n| n != 0).next()";
+    let skip = ".skip(i).next()";
+    vec![
+        replace(2, "s.bytes().count()", bytes, "s.len()"),
+        replace(3, "s.bytes().nth(i)", nth_byte, "s.as_bytes().get(i).copied()"),
+        replace(4, "s.as_bytes().len()", needless, "s.len()"),
+        finding(5, slice, sliced, Some((slice, MAYBE, "&s.as_bytes()[..i]"))),
+        replace(9, "s.get(0)", FIRST, "s.first()"),
+        replace(10, "s.get(s.len() - 1)", LAST, "s.last()"),
+        replace(11, "s.iter().count()", count, "s.len()"),
+        finding(13, "s.iter().nth(i)", nth, Some(("iter().nth", MACHINE, "get"))),
+        finding(14, "s.iter().nth(0)", nth, Some(("iter().nth", MACHINE, "get"))),
+        replace(15, skip, SKIP, ".nth(i)"),
+        zero(16),
+        finding(17, "s.iter().step_by(0)", STEP, None),
+        replace(
+            18,
+            "s.iter().filter(|&&n| n != 0).next()",
+            FILTER,
+            "s.iter().find(|&&n| n != 0)",
+        ),
+        replace(22, "s.clone().nth(0)", nth_zero, "s.clone().next()"),
+        replace(23, skip, SKIP, ".nth(i)"),
+        replace(24, ".skip(0).next()", SKIP, ".nth(0)"),
+        zero(24),
+        finding(25, "s.clone().step_by(0)", STEP, None),
+        mutable(
+            finding(26, filter, FILTER, Some((filter, UNSPECIFIED, "s.find(|&n| n != 0)"))),
+            21,
+            "you will also need to make `s` mutable, because `find` takes `&mut self`",
+        ),
+        finding(
+            30,
+            "s.iter_mut().nth(i)",
+            nth_mut,
+            Some(("iter_mut().nth", MACHINE, "get_mut")),
+        ),
+        replace(32, "s.iter_mut().count()", count_mut, "s.len()"),
+        replace(33, ".skip(0).next()", SKIP, ".nth(0)"),
+        zero(33),
+        replace(82, "s[1..].iter().next()", next, "s.get(1)"),
+        mutable(
+            finding(86, skip, SKIP, Some((skip, UNSPECIFIED, ".nth(i)"))),
+            85,
+            "for this change `s` has to be mutable",
+        ),
+        finding(91, "s.iter().step_by(ZERO)", STEP, None),
+        replace(97, "s.get(s.len() - 1)", LAST, "s.last()"),
+        replace(103, "s.get(0x0_usize)", FIRST, "s.first()"),
+        replace(107, "s.get(0)", FIRST, "s.front()"),
+        replace(111, "s.get(/* retain */ 0)", FIRST, "s.first()"),
+        replace(126, "s.get(0)", FIRST, "s.first()"),
+        replace(142, "s.get(0)", FIRST, "s.first()"),
+    ]
+}

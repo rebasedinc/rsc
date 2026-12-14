@@ -4,6 +4,8 @@ use std::{ffi::OsString, fs, io::Read, path::Path, process::Stdio};
 
 use crate::{command, step, wait};
 
+#[path = "../../crates/rsc-lint/tests/fixtures/methods.rs"]
+mod methods;
 #[path = "../../crates/rsc-lint/tests/fixtures/spelling.rs"]
 mod spelling;
 
@@ -132,6 +134,15 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
             "crates/rsc-lint/tests/fixtures/stock/spelling.rs",
             spelling::SOURCE,
             &spelling::expected(false),
+            &[],
+        )?;
+        source_findings(
+            channel,
+            "methods",
+            "crates/rsc-lint/tests/fixtures/stock/methods.rs",
+            methods::SOURCE,
+            &methods::expected(),
+            &["-Aclippy::all"],
         )?;
     }
     Ok(())
@@ -144,6 +155,7 @@ fn source_findings(
     path: &str,
     source: &str,
     expected: &[spelling::Finding],
+    flags: &[&str],
 ) -> Result<(), String> {
     let rules: std::collections::BTreeSet<_> = expected.iter().map(|hit| hit.rule).collect();
     let label = format!("{channel} {name}");
@@ -155,13 +167,14 @@ fn source_findings(
             "--error-format=json",
             "--cap-lints=warn",
         ])
+        .args(flags)
         .args(rules.iter().map(|name| format!("-W{name}")))
         .arg(path)
         .stderr(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
         .map_err(|e| format!("{label}: {e}"))?;
-    let stderr = child.stderr.take().ok_or("missing spelling diagnostics")?;
+    let stderr = child.stderr.take().ok_or("missing source diagnostics")?;
     let (status, diagnostics) = capture(&label, &mut child, stderr, 256 * 1024)?;
     if !status.success() {
         return Err(format!("{label}: {status}\n{diagnostics}"));
@@ -221,6 +234,15 @@ fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
         };
         let Some(note) = spans.next() else { return false };
         if !exact_span(note, &(start..start + hit.rule.len())) || !note.contains(no_edit) {
+            return false;
+        }
+    }
+    if let Some((range, message)) = &hit.related {
+        let Some(note) = spans.next() else { return false };
+        if !primary.contains(&format!(r#""message":"{message}""#))
+            || !exact_span(note, range)
+            || !note.contains(no_edit)
+        {
             return false;
         }
     }
