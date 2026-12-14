@@ -83,6 +83,7 @@ pub struct SourceChecks {
 // Decide once per file. Some predicates return several selectors for the same syntax.
 #[derive(Debug)]
 struct Passes {
+    type_names: bool,
     patterns: bool,
     raw: bool,
     numbers: bool,
@@ -105,8 +106,8 @@ struct Passes {
 impl Passes {
     fn new(include: impl Fn(&'static str) -> bool) -> Self {
         Self {
+            type_names: include("clippy::builtin_type_shadow"),
             patterns: [
-                "clippy::builtin_type_shadow",
                 "clippy::redundant_at_rest_pattern",
                 "clippy::redundant_pattern",
                 "clippy::unneeded_field_pattern",
@@ -187,7 +188,14 @@ impl SourceChecks {
     ) {
         let run = &self.run;
         match node.kind() {
-            N::Parameter | N::TypeParameter | N::Pattern if run.patterns => {
+            // The compiler checks all declared type names before it visits the lifetime parameters.
+            N::Generics if run.type_names => {
+                for name in node.child_nodes().filter(|n| n.kind() == N::TypeParameter) {
+                    self.patterns
+                        .visit(name, |_| false, |m| emit(SourceMatch::new(m.rule, m.range, m.message)));
+                }
+            }
+            N::Parameter | N::Pattern if run.patterns => {
                 self.patterns.visit(
                     node,
                     |at| !enabled(REST_PATTERN_ACCESSIBLE_FIELD, at),

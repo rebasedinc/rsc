@@ -1,8 +1,6 @@
 //! The driver and the source pass use the same inputs. Only two comment deletions differ.
 
-use super::spelling::Finding;
-
-pub(super) const SOURCE: &str = include_str!("stock/structure.rs");
+use super::spelling::{Finding, SOURCE};
 
 pub(super) fn expected(native: bool) -> Vec<Finding> {
     let mut findings = Vec::new();

@@ -502,17 +502,12 @@ fn read(s: &&[i32]) {
 /// Preserve exact gaps, spelling ranges and ordered edits. Never erase comments, remove raw prefixes or close a literal early.
 /// Parameter edits need a borrow check. A competing field policy must leave tuple edits active.
 /// A group suppression must preserve the other finding on the same literal. A denial must respect the warning cap.
-#[test]
-fn source_spellings() {
-    compare_source(spelling::SOURCE, &spelling::expected(true), rsc_syntax::Edition::E2024);
-}
-
 /// Keep both field warnings at the same bytes. A method visibility must not hide a free item in its body.
 /// Keep each nested assignment. Withhold deletions that discard comments or a tuple separator.
 #[test]
-fn source_structure() {
+fn source_spellings() {
     for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {
-        compare_source(structure::SOURCE, &structure::expected(true), edition);
+        compare_source(spelling::SOURCE, &spelling::expected(true), edition);
     }
 }
 
@@ -559,7 +554,10 @@ fn compare_source(source: &str, expected: &[spelling::Finding], edition: rsc_syn
         got
     };
     let grouped = collect(None);
-    assert_eq!(grouped, expected);
+    assert_eq!(grouped.len(), expected.len());
+    for (actual, wanted) in grouped.iter().zip(expected) {
+        assert_eq!(actual, wanted);
+    }
     for &name in &selected {
         let individual = collect(Some(name));
         assert!(

@@ -15,44 +15,86 @@ pub(super) struct Finding {
 }
 
 pub(super) fn expected(native: bool) -> Vec<Finding> {
-    let mut findings = numbers();
+    let mut findings = super::structure::expected(native);
+    findings.extend(numbers());
     findings.push(raw("r##\"hash fallback\"##", HASHES, &[1..3, 18..20]));
+    let scopes = "pub mod scopes";
+    let start = anchor(scopes);
+    let end = anchor("\n}\n\npub fn operators") + 2;
+    findings.push(module(start..end, scopes, "scopes"));
     let short = ("clippy::pub_with_shorthand", "usage of `pub` without `in`");
     let long = ("clippy::pub_without_shorthand", "usage of `pub` with `in`");
     let needless = "clippy::needless_pub_self";
     let commented = if native { None } else { Some("pub(super)") };
-    for (text, (rule, message), edit) in [
-        ("pub(self)", (needless, "unnecessary `pub(self)`"), Some("")),
-        ("pub(self)", short, Some("pub(in self)")),
-        ("pub(in self)", (needless, "unnecessary `pub(in self)`"), Some("")),
-        ("pub(in self)", long, Some("pub(self)")),
-        ("pub(super)", short, Some("pub(in super)")),
-        ("pub(in super)", long, Some("pub(super)")),
-        ("pub(crate)", short, Some("pub(in crate)")),
-        ("pub(in crate)", long, Some("pub(crate)")),
-        ("pub ( /* reason */ in super )", long, commented),
-    ] {
-        let start = SOURCE
-            .find(&format!("{text} mod "))
-            .expect("fixture contains the module");
-        let range = start..start + text.len();
-        findings.push(Finding {
-            advice: edit.map(|_| ("help", if rule == short.0 { "add it" } else { "remove it" }.to_owned())),
-            related: None,
-            rule,
-            message: message.to_owned(),
-            edits: edit
-                .into_iter()
-                .map(|e| (range.clone(), "MachineApplicable", e.to_owned()))
-                .collect(),
-            range,
-        });
+    type Warning = ((&'static str, &'static str), Option<&'static str>);
+    let cases: &[(&str, &str, &[Warning])] = &[
+        (
+            "pub(self)",
+            "first",
+            &[
+                ((needless, "unnecessary `pub(self)`"), Some("")),
+                (short, Some("pub(in self)")),
+            ],
+        ),
+        (
+            "pub(in self)",
+            "second",
+            &[
+                ((needless, "unnecessary `pub(in self)`"), Some("")),
+                (long, Some("pub(self)")),
+            ],
+        ),
+        ("pub(super)", "third", &[(short, Some("pub(in super)"))]),
+        ("pub(in super)", "fourth", &[(long, Some("pub(super)"))]),
+        ("pub(crate)", "fifth", &[(short, Some("pub(in crate)"))]),
+        ("pub(in crate)", "sixth", &[(long, Some("pub(crate)"))]),
+        ("pub(in crate::scopes)", "nested", &[]),
+        ("pub ( /* reason */ in super )", "spaced", &[(long, commented)]),
+    ];
+    for &(text, name, warnings) in cases {
+        let declaration = format!("{text} mod {name}");
+        let line = format!("{declaration} {{}}");
+        let start = anchor(&line);
+        findings.push(module(
+            start..start + line.len(),
+            &declaration,
+            &format!("scopes/{name}"),
+        ));
+        for &((rule, message), edit) in warnings {
+            let range = start..start + text.len();
+            findings.push(Finding {
+                advice: edit.map(|_| ("help", if rule == short.0 { "add it" } else { "remove it" }.to_owned())),
+                related: None,
+                rule,
+                message: message.to_owned(),
+                edits: edit
+                    .into_iter()
+                    .map(|e| (range.clone(), "MachineApplicable", e.to_owned()))
+                    .collect(),
+                range,
+            });
+        }
     }
     layout(&mut findings);
     strings(&mut findings, native);
     operators(&mut findings, native);
     patterns(&mut findings, native);
     findings
+}
+
+fn module(range: Range<usize>, declaration: &str, path: &str) -> Finding {
+    let dir = "crates/rsc-lint/tests/fixtures/stock";
+    let text = format!(
+        "move the contents of the module to `{dir}/{path}.rs` or `{dir}/{path}/mod.rs`, and replace this with `{declaration};`"
+    );
+    Finding {
+        rule: "clippy::inline_modules",
+        range,
+        message: "inline module found".into(),
+        advice: Some(("help", text)),
+        related: None,
+        edits: Vec::new(),
+    }
 }
 
 fn numbers() -> Vec<Finding> {
@@ -263,6 +305,18 @@ fn layout(findings: &mut Vec<Finding>) {
         ("x.is_positive()", "", "\n        &&", comma, gap),
     ] {
         let start = anchor(&format!("{before}{text}{after}")) + before.len();
+        if before == "visit(5) }" {
+            let branch = "if b { visit(6) }";
+            let at = anchor(branch);
+            findings.push(Finding {
+                rule: "clippy::else_if_without_else",
+                range: at..at + branch.len(),
+                message: "`if` expression with an `else if`, but without a final `else`".into(),
+                advice: Some(("help", "add an `else` block here".into())),
+                related: None,
+                edits: Vec::new(),
+            });
+        }
         findings.push(Finding {
             advice: Some(layout_advice(text, after)),
             related: None,
@@ -413,6 +467,16 @@ fn patterns(findings: &mut Vec<Finding>, native: bool) {
         let message = format!("this generic shadows the built-in type `{name}`");
         report(context, text, (shadow, &message), None, None);
     }
+    report(
+        "declarations<'a",
+        "'a",
+        (
+            "clippy::single_char_lifetime_names",
+            "single-character lifetime names are likely uninformative",
+        ),
+        None,
+        Some("use a more informative name"),
+    );
     report("r#type @ _", "r#type @ _", (binding, &keyword), Some(raw), None);
     report(
         "ref value @ _",

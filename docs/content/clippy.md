@@ -134,7 +134,7 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 6. Request `edits` only for a retained match. Keep overlapping alternatives separate.
    A comment inside a removed type annotation or a removed pair of parentheses can block the edit.
 
-Add a positive case and a near miss to a shared [fixture](../../crates/rsc-lint/tests/fixtures/stock/structure.rs).
+Add a positive case and a near miss to the shared [fixture](../../crates/rsc-lint/tests/fixtures/stock/spelling.rs).
 Write the expected results independently in the [case table](../../crates/rsc-lint/tests/fixtures/structure.rs).
 Run `cargo xtask compare-lint`. Each source fixture uses one pinned driver invocation.
 The native test compares each selected rule separately with its findings in the group. Both runs use the same source policy.

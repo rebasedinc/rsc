@@ -42,15 +42,19 @@ pub(super) fn visit<'a>(node: SyntaxNode<'a>, run: &Passes, mut emit: impl FnMut
             let Some(parts) = formatting::alternatives(node) else {
                 return;
             };
+            // The missing final branch precedes a layout warning. An empty block follows it.
+            let mut alternative = if run.alternatives { branch(parts) } else { None };
+            if parts[1].kind() == N::Expression
+                && let Some(hit) = alternative.take()
+            {
+                emit(hit);
+            }
             if run.branches
                 && let Some(m) = formatting::branch(parts)
             {
                 emit(layout(m));
             }
-            if !run.alternatives {
-                return;
-            }
-            branch(parts)
+            alternative
         }
         N::Block if run.adjacent => return formatting(node, |m| emit(layout(m))),
         N::Aggregate if run.arrays && node.text().starts_with(b"[") => return formatting(node, |m| emit(layout(m))),

@@ -136,14 +136,6 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
             "crates/rsc-lint/tests/fixtures/stock/spelling.rs",
             spelling::SOURCE,
             &spelling::expected(false),
-            &[],
-        )?;
-        source_findings(
-            channel,
-            "source structure",
-            "crates/rsc-lint/tests/fixtures/stock/structure.rs",
-            structure::SOURCE,
-            &structure::expected(false),
             &["-Aclippy::all"],
         )?;
         source_findings(
