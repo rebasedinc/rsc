@@ -4,7 +4,7 @@ use rsc_lint::{
     CheckError, CheckedFile, Finding, Level, Limits, LinkProblem, ModuleError, ModuleFindings, Origin, PreparedModule,
     RuleFile, Rules, UNFULFILLED_EXPECTATION,
     analysis::{Analysis, Base, Deref, Input, Owner},
-    clippy::{GET_FIRST, element_access},
+    clippy::{GET_FIRST, element_access, iterator_call},
 };
 use rsc_syntax::{Edition, SyntaxTree, parse};
 
@@ -69,6 +69,24 @@ pub(super) fn input(bytes: &[u8]) {
                 },
             );
             if let Ok(methods) = selected {
+                match iterator_call(node, methods) {
+                    Ok(Some(hit)) => {
+                        assert!(node.range().start <= hit.range.start && hit.range.end <= node.range().end);
+                        assert!(rsc_lint::catalog::clippy(hit.rule).is_some());
+                        if let Some((range, _, _)) = hit.suggestion {
+                            assert!(hit.range.start <= range.start && range.end <= hit.range.end);
+                            assert!(!range.is_empty());
+                            assert!(!node.tokens().any(|(kind, r)| {
+                                matches!(
+                                    kind,
+                                    rsc_syntax::Kind::LineComment(_) | rsc_syntax::Kind::BlockComment(_)
+                                ) && range.contains(&r.start)
+                            }));
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(range) => assert!(node.range().start <= range.start && range.end <= node.range().end),
+                }
                 match element_access(node, methods) {
                     Err(range) => assert_eq!(range, node.range()),
                     Ok(None) => {}

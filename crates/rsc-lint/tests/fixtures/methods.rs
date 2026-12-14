@@ -52,7 +52,7 @@ fn replace(line: usize, text: &str, rule: Rule, value: &str) -> Finding {
 // The driver points to the binding when the replacement needs mutable access to the iterator.
 fn mutable(mut hit: Finding, line: usize, message: &'static str) -> Finding {
     let start = span(line, "s: impl").start;
-    hit.related = Some((start..start + 1, message));
+    hit.related = Some((start..start + 1, message.to_owned()));
     hit
 }
 
@@ -147,5 +147,11 @@ pub(super) fn expected() -> Vec<Finding> {
         replace(173, "s.get(0)", FIRST, "s.front()"),
         replace(181, "s.get(0)", FIRST, "s.first()"),
         replace(183, "s.get(0)", FIRST, "s.first()"),
+        replace(187, "items.nth(0)", nth_zero, "items.next()"),
+        replace(188, ".skip(0).next()", SKIP, ".nth(0)"),
+        zero(188),
+        replace(192, "s.bytes().nth(0)", nth_byte, "s.as_bytes().get(0).copied()"),
+        finding(197, "s.iter().nth(0)", nth, Some(("iter().nth", MACHINE, "get"))),
+        replace(198, "s.iter().count()", count, "s.len()"),
     ]
 }

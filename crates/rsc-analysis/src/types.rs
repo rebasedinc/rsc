@@ -72,7 +72,7 @@ impl<'a> Scope<'a> {
         Some(())
     }
 
-    fn binding(&self, name: &str) -> Option<&TypeName<'a>> {
+    pub(super) fn binding(&self, name: &str) -> Option<&TypeName<'a>> {
         let i = self.types.binary_search_by(|(key, _)| (*key).cmp(name)).ok()?;
         Some(&self.types[i].1)
     }
@@ -146,7 +146,7 @@ impl<'a> Scope<'a> {
         None
     }
 
-    fn primitive(&self, bytes: &'a [u8]) -> Option<&'a str> {
+    pub(super) fn primitive(&self, bytes: &'a [u8]) -> Option<&'a str> {
         let name = ident(bytes)?;
         if self.binding(name).is_some() || self.traits.contains_key(name) {
             return None;

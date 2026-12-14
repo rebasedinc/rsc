@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 
+use crate::sequence::{self, Parameter};
 use crate::{Adjustments, Analysis, Base, Deref, Method, Owner, Receiver, Site, Slice, method_name, types::TypeName};
 
 #[derive(Debug, Default)]
@@ -141,9 +142,9 @@ pub(super) fn collect<'a>(root: SyntaxNode<'a>, analysis: &mut Analysis<'a>) -> 
 }
 
 #[derive(Clone, Copy)]
-struct Reference<'a> {
-    ty: Receiver<'a>,
-    exclusive: bool,
+pub(super) struct Reference<'a> {
+    pub(super) ty: Receiver<'a>,
+    pub(super) exclusive: bool,
 }
 
 impl<'a> Scope<'a> {
@@ -221,7 +222,7 @@ impl<'a> Scope<'a> {
         Some(())
     }
 
-    fn reference(&self, ty: SyntaxNode<'a>) -> Option<Reference<'a>> {
+    pub(super) fn reference(&self, ty: SyntaxNode<'a>) -> Option<Reference<'a>> {
         if let Some(ty) = self.lower(ty).filter(|r| r.references > 0) {
             return Some(Reference { ty, exclusive: false });
         }
@@ -252,19 +253,22 @@ impl<'a> Scope<'a> {
         let Some(body) = children(item, N::Block).next() else {
             return;
         };
-        if children(body, N::Item).next().is_some() {
-            return;
+        let mut constants = BTreeMap::new();
+        for item in children(body, N::Item) {
+            let Some((name, zero)) = sequence::constant(item) else {
+                return;
+            };
+            constants.insert(name, zero);
         }
         let mut params = BTreeMap::new();
         for parameter in children(item, N::Parameter) {
             let Some(pattern) = children(parameter, N::Pattern).next() else {
                 return;
             };
-            if let Some(name) = ident(pattern.text())
-                && let Some(ty) = children(parameter, N::Type).next()
-                && let Some(reference) = self.reference(ty)
+            if let Some(ty) = children(parameter, N::Type).next()
+                && let Some((name, param)) = self.parameter(pattern, ty)
             {
-                params.insert(name, reference);
+                params.insert(name, param);
             }
         }
         let mut nonempty = std::collections::BTreeSet::new();
@@ -275,7 +279,7 @@ impl<'a> Scope<'a> {
             let mut guard = tokens(statement);
             if guard.next() == Some(b"if")
                 && let Some(name) = guard.next().and_then(ident)
-                && let Some(&Reference { ty, .. }) = params.get(name)
+                && let Some(Reference { ty, .. }) = params.get(name).and_then(Parameter::reference)
                 && guard.eq([
                     b".".as_slice(),
                     b"is_empty",
@@ -301,9 +305,21 @@ impl<'a> Scope<'a> {
                 let Some(receiver) = call.method_receiver() else {
                     continue;
                 };
+                // A following next() still leaves the inner iterator operation independently observable.
+                let operation = if method_name(call) == Some("next") {
+                    receiver
+                } else {
+                    call
+                };
+                if self.traits.is_empty()
+                    && let Some(iteration) = sequence::resolve(operation, &params, &constants)
+                {
+                    let r = operation.range();
+                    analysis.iterations.insert((r.start, r.end), iteration);
+                }
                 if receiver.kind() == N::Path
                     && let Some(binding) = ident(receiver.text())
-                    && let Some(&Reference { ty, exclusive: false }) = params.get(binding)
+                    && let Some(Reference { ty, exclusive: false }) = params.get(binding).and_then(Parameter::reference)
                     && let Some(name) = method_name(call)
                     && let Some(selected) = self.lookup(ty, name)
                 {
@@ -323,7 +339,7 @@ impl<'a> Scope<'a> {
                     && index.text().ends_with(b"]")
                     && let Some(path) = index.child_nodes().next().filter(|p| p.kind() == N::Path)
                     && let Some(binding) = ident(path.text())
-                    && let Some(&Reference { ty, exclusive }) = params.get(binding)
+                    && let Some(Reference { ty, exclusive }) = params.get(binding).and_then(Parameter::reference)
                     && ty.references == 1
                     && matches!(ty.base, Base::Slice(_) | Base::Array(..))
                     && children(index, N::Range).next().is_some()

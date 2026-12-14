@@ -158,6 +158,39 @@ Literal lengths fit a 16-bit `usize`. Longer lengths require target facts.
 A different guard, a shadowed parameter or an unsupported scope supplies no proof.
 Preserve every comment. A warning can survive without a replacement.
 
+For a proved nonzero mutable access, `rejected_shared_borrow` identifies the exact incorrect `get` proposal.
+Subrosa can substitute the verified `get_mut` edit only for this proposal on the same call.
+A matching `get_mut` from a future driver needs no correction. Keep other differences for review.
+
+## String and iterator calls
+
+1. Pass each authored call to `iterator_call` in preorder on the same revision as `element_access`.
+2. Apply policy to each primary range. Visit inner calls even after a match or a suppression.
+3. Compare the message, binding note, replacement range, text and applicability separately.
+4. Keep these proposals in the comparison. They give no permission to edit.
+
+The [method suite](../../crates/rsc-lint/tests/fixtures/stock/methods.rs) includes the same calls on local methods.
+The [shared analysis](../../crates/rsc-analysis/src/sequence.rs) checks direct parameters in a scope without competing traits.
+It recognizes `&str`, slice and array references, standard vectors and `impl Iterator<Item = T>` with an optional `Clone` bound.
+The element type must be a supported primitive. A shadowed binding, unsupported bound or unsupported chain can need additional analysis.
+
+| Rule under `clippy::` | Positive case | Control or limit |
+| --- | --- | --- |
+| `bytes_count_to_len` | `s.bytes().count()` gives `s.len()`. | A local `bytes` method stays silent. |
+| `bytes_nth` | `s.bytes().nth(i)` gives `s.as_bytes().get(i).copied()`. | Index zero keeps the byte rule. |
+| `needless_as_bytes` | `s.as_bytes().len()` gives `s.len()`. | A byte slice alone stays silent. |
+| `sliced_string_as_bytes` | `s[..i].as_bytes()` suggests `&s.as_bytes()[..i]` for review. | Byte indexing can remove a UTF-8 boundary check. A full range stays silent. |
+| `iter_count` | `s.iter_mut().count()` gives `s.len()`. | An intervening `map` can have effects. |
+| `iter_nth` | Replace only `iter().nth` or `iter_mut().nth` with `get` or `get_mut`. | Preserve the original index and its comments. |
+| `iter_nth_zero` | `items.nth(0)` gives `items.next()`. | The collection and byte rules take precedence. |
+| `iter_skip_next` | Replace `.skip(i).next()` with `.nth(i)`. | An immutable parameter needs a binding change. |
+| `iter_skip_zero` | Report the zero in `.skip(0)`. | A named zero stays silent. The proposal to skip one element needs review. |
+| `iterator_step_by_zero` | Report `step_by(0)` and a direct local `const N: usize = 0;` used as the step. | A positive step stays silent. No fix applies. |
+| `filter_next` | `items.filter(p).next()` gives `items.find(p)`. | Show the immutable binding when `find` needs a mutable borrow. |
+
+Both skip rules report on `skip(0).next()`. Their replacements overlap. Never apply them together.
+A comment inside a replacement withholds that proposal. An independent warning keeps its own level and range.
+
 ## Generic parameters and patterns
 
 1. Start a fresh `PatternChecks` for each file revision.

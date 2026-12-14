@@ -5,6 +5,7 @@
 //! Results borrow the exact tree. Callers must keep the project inputs separate from lint levels.
 
 mod scope;
+mod sequence;
 mod types;
 
 use std::{collections::BTreeMap, ptr};
@@ -12,6 +13,7 @@ use std::{collections::BTreeMap, ptr};
 use rsc_syntax::{Edition, Element, Kind, SyntaxNode, SyntaxTree};
 
 use scope::Scope;
+pub use sequence::{Iteration, Sequence};
 pub use types::{Base, Receiver};
 
 /// Inputs that identify a single analysis. The host owns the identities and their validation.
@@ -108,6 +110,7 @@ pub struct Analysis<'a> {
     input: Input<'a>,
     scopes: Vec<Scope<'a>>,
     slices: BTreeMap<(usize, usize), Slice<'a>>,
+    iterations: BTreeMap<(usize, usize), Iteration>,
     sites: BTreeMap<(usize, usize), Site<'a>>,
 }
 
@@ -145,6 +148,7 @@ impl<'a> Analysis<'a> {
             scopes: Vec::new(),
             slices: BTreeMap::new(),
             sites: BTreeMap::new(),
+            iterations: BTreeMap::new(),
         };
         scope::collect(tree.root(), &mut result).ok_or(Missing::Scope)?;
         Ok(result)

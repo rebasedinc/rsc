@@ -266,3 +266,36 @@ fn read(s: & [ /* element */ i32 ]) -> Option<&i32> { s.get(0) }
         .unwrap();
     assert_eq!(methods.resolve(statement), Err(Missing::Method));
 }
+
+/// The same byte range can name a byte iterator or a local method. A stale call or an in-scope
+/// extension cannot prove standard iterator dispatch.
+#[test]
+fn iterator_binding_revision() {
+    use rsc_analysis::Sequence;
+    let src = "struct Own; impl Own { fn bytes(&self) -> &Self {self} fn count(&self) {} }
+fn sample(s:&str) { s.bytes().count(); }";
+    let change = src.replace("&str", "&Own");
+    let original = parse(src.as_bytes(), Edition::E2024);
+    let changed = parse(change.as_bytes(), Edition::E2024);
+    let facts = Analysis::new(input(&original)).unwrap();
+    let methods = facts.methods(input(&original)).unwrap();
+    let old = calls(&original).next().unwrap();
+    let new = calls(&changed).next().unwrap();
+    assert_eq!(old.range(), new.range());
+    assert_eq!(methods.iteration(old).unwrap().sequence, Sequence::Bytes);
+    assert_eq!(methods.iteration(new).unwrap_err(), Missing::Stale);
+    let facts = Analysis::new(input(&changed)).unwrap();
+    let current = facts.methods(input(&changed)).unwrap();
+    assert_eq!(current.iteration(new).unwrap().sequence, Sequence::Local);
+    let shadow = parse(
+        b"trait Iterator { fn skip(self, n:usize); }
+fn read(s:impl Iterator) { s.skip(0); }",
+        Edition::E2024,
+    );
+    let facts = Analysis::new(input(&shadow)).unwrap();
+    let call = calls(&shadow).next().unwrap();
+    assert_eq!(
+        facts.methods(input(&shadow)).unwrap().iteration(call).unwrap_err(),
+        Missing::Receiver
+    );
+}

@@ -10,7 +10,7 @@ pub(super) struct Finding {
     pub rule: &'static str,
     pub message: String,
     pub pattern_help: Option<String>,
-    pub related: Option<(Range<usize>, &'static str)>,
+    pub related: Option<(Range<usize>, String)>,
     pub edits: Vec<(Range<usize>, &'static str, String)>,
 }
 

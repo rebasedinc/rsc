@@ -4,6 +4,7 @@
 //! A candidate is evidence for a comparison. It never authorizes an edit or replaces a driver result.
 
 mod formatting;
+mod iteration;
 mod methods;
 mod numeric;
 mod patterns;
@@ -13,6 +14,7 @@ mod raw;
 mod visibility;
 
 pub use formatting::{FormattingMatch, formatting};
+pub use iteration::{IteratorMatch, iterator_call};
 pub use methods::{ElementAccess, GET_FIRST, GET_LAST_WITH_LEN, ITER_NEXT_SLICE, element_access, get_first};
 pub use numeric::{NumericMatch, NumericOptions, numeric_literal, numeric_token};
 pub use patterns::{PatternChecks, PatternMatch, REST_PATTERN_ACCESSIBLE_FIELD};

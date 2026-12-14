@@ -37,6 +37,13 @@ impl fmt::Display for ElementAccess<'_> {
 }
 
 impl ElementAccess<'_> {
+    /// Identify the specific shared borrow that Clippy proposes for a proved mutable lookup.
+    /// A different index, receiver or method needs a separate review.
+    pub fn rejected_shared_borrow(&self) -> Option<String> {
+        (self.rule == ITER_NEXT_SLICE && self.replacement == Some("get_mut"))
+            .then(|| format!("{}.get({})", self.receiver, self.argument))
+    }
+
     /// Withhold edits that could change receiver behavior, change the method owner or delete a comment.
     pub fn suggestion(&self) -> Option<String> {
         self.replacement
@@ -80,7 +87,7 @@ pub fn get_first<'a>(call: SyntaxNode<'a>, methods: Methods<'_>) -> Result<Optio
     }))
 }
 
-fn literal_zero(mut index: SyntaxNode<'_>) -> bool {
+pub(super) fn literal_zero(mut index: SyntaxNode<'_>) -> bool {
     // Each pair of parentheses descends one level. A singleton tuple has a comma.
     while index.kind() == N::Aggregate && index.text().starts_with(b"(") {
         if index

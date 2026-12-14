@@ -182,3 +182,18 @@ pub mod collections {
     }
     pub fn nested<'a>(s: &'a &Vec<i32>) -> Option<&'a i32> { s.get(0) }
 }
+
+pub fn writable(mut items: impl Iterator<Item = u8>) {
+    let _ = items.nth(0);
+    let _ = items.skip(0).next();
+}
+
+pub fn byte_zero(s: &str) {
+    let _ = s.bytes().nth(0);
+    let _ = s[..].as_bytes();
+}
+
+pub fn arrays(s: &[u16; 3]) {
+    let _ = s.iter().nth(0);
+    let _ = s.iter().count();
+}

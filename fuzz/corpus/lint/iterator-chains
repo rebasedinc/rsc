@@ -1,0 +1,18 @@
+fn words(s: &str, i: usize) {
+    let _ = s.bytes().count();
+    let _ = s.bytes().nth(i);
+    let _ = s.as_bytes().len();
+    let _ = s[..i].as_bytes();
+}
+fn elements(s: &mut Vec<u16>) {
+    const STOP: usize = 0;
+    let _ = s.iter_mut().nth(0);
+    let _ = s.iter().skip(0).next();
+    let _ = s.iter().step_by(STOP);
+    let _ = s.iter() /* keep */.count();
+    let _ = s.iter().filter(|&&i| i != 0).next();
+}
+fn stream(items: impl Iterator<Item = i32> + Clone) {
+    let _ = items.clone().nth(0);
+    let _ = items.skip(0).next();
+}
