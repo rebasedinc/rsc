@@ -7,6 +7,80 @@ use rsc_lint::clippy::cargo::{
 };
 use std::{collections::BTreeSet, fmt};
 
+/// A final command-line allow cannot silence source warnings or forced warnings.
+/// A cap must lower a denial without losing either affix or changing the other rule.
+#[test]
+fn feature_driver_policy() {
+    use rsc_lint::{
+        Level::Forbid,
+        clippy::{
+            Decision, NEGATIVE_FEATURE_NAMES as N, REDUNDANT_FEATURE_NAMES as R, RulePolicy, SourcePolicy,
+            workspace_features,
+        },
+    };
+    use rsc_syntax::{Edition::E2021, parse};
+
+    let check = |text: &str, initial, cap, forced, active| {
+        let tree = parse(text.as_bytes(), E2021);
+        let source = SourcePolicy::read(&tree, 1024, |_| active).unwrap();
+        let rules = [N, R].map(|name| {
+            RulePolicy::new(name, &["clippy::cargo"], initial, Warn).with_limits(cap, forced == Some(name))
+        });
+        let [negative, redundant] = rules.each_ref().map(|rule| {
+            let Decision::Level(level) = rule.crate_level(&source, 0).1 else {
+                panic!("{text}")
+            };
+            level
+        });
+        let keys = ["_support", "no-", "no_é-support", "with-x-support", "without-std"];
+        let hits = workspace_features(keys.into_iter(), negative, redundant)
+            .map(|hit| (hit.rule, hit.level, hit.suggested))
+            .collect::<Vec<_>>();
+        (hits, rules.map(|rule| rule.blocks_suppression(&source)))
+    };
+    let warnings = vec![
+        (N, Warn, "é-support"),
+        (R, Warn, "no_é"),
+        (R, Warn, "x-support"),
+        (R, Warn, "with-x"),
+    ];
+    let deny = "#![deny(clippy::negative_feature_names)]";
+    let group = "#![allow(clippy::cargo)]";
+    let restore = "#![warn(clippy::negative_feature_names, clippy::redundant_feature_names)]";
+    assert_eq!(check("", Warn, Forbid, None, false).0, warnings);
+    assert_eq!(check(deny, Warn, Forbid, None, false).0[0], (N, Deny, "é-support"));
+    assert_eq!(check(deny, Warn, Warn, None, false).0, warnings);
+    assert_eq!(check(group, Warn, Forbid, None, false), (vec![], [false; 2]));
+    assert_eq!(
+        check(group, Warn, Forbid, Some(N), false),
+        (vec![(N, Warn, "é-support")], [true, false])
+    );
+    assert_eq!(
+        check(
+            "#![cfg_attr(any(), allow(clippy::redundant_feature_names))]",
+            Warn,
+            Forbid,
+            None,
+            false
+        )
+        .0,
+        warnings
+    );
+    assert_eq!(
+        check(
+            "#![cfg_attr(all(), allow(clippy::redundant_feature_names))]",
+            Warn,
+            Forbid,
+            None,
+            true
+        )
+        .0,
+        warnings[..1]
+    );
+    assert_eq!(check("", Allow, Forbid, None, false), (vec![], [false; 2]));
+    assert_eq!(check(restore, Allow, Forbid, None, false), (warnings, [true; 2]));
+}
+
 const OFF: CargoChecks = CargoChecks {
     packages: CargoPolicy {
         metadata: Allow,

@@ -1,6 +1,13 @@
 //! Check lexical and parser decisions with the pinned compiler and native markers with stock drivers.
 
-use std::{ffi::OsString, fs, io::Read, path::Path, process::Stdio};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::{OsStr, OsString},
+    fs,
+    io::Read,
+    path::Path,
+    process::Stdio,
+};
 
 use crate::{command, step, wait};
 
@@ -135,7 +142,7 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
     eprintln!("{label} matched all three primary ranges");
     if channel == crate::pinned_channel()? {
         for fixture in fixtures() {
-            fixture.compare(channel)?;
+            fixture.compare(channel, &(fixture.expected)(false))?;
         }
     }
     Ok(())
@@ -144,7 +151,8 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
 // Keep each independent expectation with the driver input and settings that produce it.
 struct Fixture {
     name: &'static str,
-    expected: Vec<spelling::Finding>,
+    tests: &'static [&'static str],
+    expected: fn(bool) -> Vec<spelling::Finding>,
     input: Input,
 }
 
@@ -161,12 +169,35 @@ fn fixtures() -> [Fixture; 4] {
     [
         Fixture {
             name: "Cargo",
-            expected: packages::expected(),
+            tests: &[
+                "cargo::six_selectors",
+                "cargo::feature_driver_policy",
+                "cargo::priorities",
+                "cargo::priority_proposals",
+                "cargo::registry_requirements",
+                "cargo::reachable_versions",
+                "cargo::required_inputs",
+                "cargo::workspace_roots",
+                "feature_affixes",
+                "feature_policy",
+                "crate_policy",
+                "member_policy",
+                "publication_policy",
+                "package_directives_without_build",
+            ],
+            expected: |_| packages::expected(),
             input: Input::Cargo,
         },
         Fixture {
             name: "attributes",
-            expected: attributes::expected(false),
+            tests: &[
+                "attribute_suite",
+                "attribute_arguments",
+                "attribute_ranges",
+                "attribute_versions",
+                "inherited_attribute_levels",
+            ],
+            expected: attributes::expected,
             input: Input::Source {
                 path: "crates/rsc-lint/tests/fixtures/stock/attributes.rs",
                 source: attributes::SOURCE,
@@ -175,7 +206,19 @@ fn fixtures() -> [Fixture; 4] {
         },
         Fixture {
             name: "source spellings",
-            expected: spelling::expected(false),
+            tests: &[
+                "source_spellings",
+                "raw_string_preferences",
+                "numeric_arguments",
+                "numeric_options",
+                "expansion::nested_forwarding",
+                "expansion::macro_contexts",
+                "expansion::repeated_input",
+                "expansion::incomplete_facts",
+                "expansion::generated_imports",
+                "expansion::checked_import_deletions",
+            ],
+            expected: spelling::expected,
             input: Input::Source {
                 path: "crates/rsc-lint/tests/fixtures/stock/spelling.rs",
                 source: spelling::SOURCE,
@@ -184,7 +227,14 @@ fn fixtures() -> [Fixture; 4] {
         },
         Fixture {
             name: "methods",
-            expected: methods::expected(false),
+            tests: &[
+                "method_calls_match_driver",
+                "first_replacement",
+                "checked_element_changes",
+                "checked_iterator_changes",
+                "iterator_edits_and_policy",
+            ],
+            expected: methods::expected,
             input: Input::Source {
                 path: "crates/rsc-lint/tests/fixtures/stock/methods.rs",
                 source: methods::SOURCE,
@@ -194,15 +244,147 @@ fn fixtures() -> [Fixture; 4] {
     ]
 }
 
+// The replay recipe and the saved diagnostics belong to the same pinned toolchain.
+pub(super) fn feature_corpus(directory: &OsStr) -> Result<(), String> {
+    if crate::pinned_channel()? != "nightly-2026-12-05" {
+        return Err("review the TC2 feature capture for the new compiler pin".to_owned());
+    }
+    let names = [
+        "clippy::negative_feature_names".into(),
+        "clippy::redundant_feature_names".into(),
+    ];
+    selected(&names, Some(directory))
+}
+
+fn replay(directory: &OsStr) -> Result<String, String> {
+    let mut child = command("cargo")?
+        .args([
+            "run",
+            "--locked",
+            "--offline",
+            "-p",
+            "rsc-lint",
+            "--example",
+            "feature_corpus",
+            "--",
+        ])
+        .arg(directory)
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let pipe = child.stdout.take().ok_or("missing corpus output")?;
+    let (status, output) = capture("feature replay", &mut child, pipe, 16_384)?;
+    if !status.success() {
+        return Err(format!("feature replay failed ({status})"));
+    }
+    Ok(output)
+}
+
+// Select a whole fixture for each affected rule. Filtering diagnostics instead would miss changes to
+// competing rules. Resolve the entire request before running a compiler or publishing any successes.
+pub(super) fn selected(options: &[OsString], corpus: Option<&OsStr>) -> Result<(), String> {
+    let requested = options
+        .iter()
+        .map(|arg| arg.to_str().ok_or("expected a UTF-8 lint selector"))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    let mut missing = requested.clone();
+    let mut plan = Vec::new();
+    for fixture in fixtures() {
+        let driver = (fixture.expected)(false);
+        let native = (fixture.expected)(true);
+        let mut affected = false;
+        for hit in driver.iter().chain(&native) {
+            if requested.contains(hit.rule) {
+                missing.remove(hit.rule);
+                affected = true;
+            }
+        }
+        if affected {
+            plan.push((fixture, driver, native));
+        }
+    }
+    if !missing.is_empty() {
+        return Err(format!("no comparison fixture for {missing:?}"));
+    }
+    let channel = crate::pinned_channel()?;
+    let tests = plan
+        .iter()
+        .flat_map(|(f, _, _)| f.tests.iter().copied())
+        .collect::<BTreeSet<_>>();
+    let replay = corpus.map(replay).transpose()?;
+    native_tests(&tests)?;
+    for (fixture, driver, _) in &plan {
+        fixture.compare(channel, driver)?;
+    }
+    println!("# Lint comparisons on {channel}\n");
+    println!(
+        "{} native checks passed. Each fixture used one driver invocation. Clippy retains the decisions.\n",
+        tests.len()
+    );
+    println!("Each check must meet its own expectations. Differences include changes to advice and edits.\n");
+    println!("| Fixture | Rule | Driver | Native | Comparison |");
+    println!("| --- | --- | ---: | ---: | --- |");
+    for (fixture, driver, native) in plan {
+        let mut rows = BTreeMap::<_, [Vec<_>; 2]>::new();
+        for (index, hits) in [driver, native].into_iter().enumerate() {
+            for hit in hits {
+                rows.entry(hit.rule).or_default()[index].push(hit);
+            }
+        }
+        for (name, [reference, candidate]) in rows {
+            let result = if reference == candidate {
+                "match"
+            } else {
+                "expected difference"
+            };
+            println!(
+                "| {} | {name} | {} | {} | {result} |",
+                fixture.name,
+                reference.len(),
+                candidate.len()
+            );
+        }
+    }
+    if let Some(report) = replay {
+        println!("\n{report}");
+    }
+    Ok(())
+}
+
+// A test filter can silently match nothing after a rename. Require each named native check to run.
+fn native_tests(tests: &BTreeSet<&str>) -> Result<(), String> {
+    let mut child = command("cargo")?
+        .args([
+            "test", "--locked", "-p", "rsc-lint", "--test", "clippy", "--", "--exact", "--color", "never", "--format",
+            "pretty",
+        ])
+        .args(tests)
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let pipe = child.stdout.take().ok_or("missing native comparison output")?;
+    let (status, output) = capture("native comparisons", &mut child, pipe, 256 * 1024)?;
+    if !status.success() {
+        return Err(format!("native comparisons failed ({status})\n{output}"));
+    }
+    for name in tests {
+        let success = format!("test {name} ... ok");
+        if !output.lines().any(|line| line == success) {
+            return Err(format!("missing native result for {name}\n{output}"));
+        }
+    }
+    Ok(())
+}
+
 impl Fixture {
-    fn compare(&self, channel: &str) -> Result<(), String> {
+    fn compare(&self, channel: &str, expected: &[spelling::Finding]) -> Result<(), String> {
         match self.input {
-            Input::Cargo => cargo_findings(channel, &self.expected),
+            Input::Cargo => cargo_findings(channel, expected),
             Input::Source { path, source, flags } => {
                 let label = format!("{channel} {}", self.name);
                 let mut driver = crate::catalog::driver(channel);
                 driver.args(flags);
-                compare_findings(&label, driver, path, &self.expected, |line, hit| {
+                compare_findings(&label, driver, path, expected, |line, hit| {
                     matches_finding(line, source, hit)
                 })
             }
@@ -273,7 +455,7 @@ fn compare_findings(
     expected: &[spelling::Finding],
     matches: impl Fn(&str, &spelling::Finding) -> bool,
 ) -> Result<(), String> {
-    let rules: std::collections::BTreeSet<_> = expected.iter().map(|hit| hit.rule).collect();
+    let rules: BTreeSet<_> = expected.iter().map(|hit| hit.rule).collect();
     let mut child = driver
         .args([
             "--edition=2024",

@@ -72,6 +72,32 @@ Check [iterator origins](docs/content/clippy.md#string-and-iterator-calls) befor
 Run `cargo xtask test -p rsc-analysis` for alias changes, reference order, shadowing and stale revisions.
 Keep expected decisions independent of the resolver. Record the selected compiler definitions and adjustments before adding a comparison.
 
+### Recheck selected rules
+
+1. Pass one or more canonical rule names to `cargo xtask compare-lint`.
+2. Save standard output with the qualification evidence. Use the exit status to detect failure.
+3. Compare the same project with the private Subrosa command and a separate `sr check` when host policy changes.
+
+```sh
+cargo xtask compare-lint clippy::negative_feature_names clippy::redundant_feature_names
+cargo xtask compare-lint --feature-corpus "$capture"
+```
+
+The first command selects each affected [fixture](xtask/src/compare.rs) once on the pinned toolchain.
+It runs the exact native tests and retains every competing rule in that fixture.
+An unknown name or missing test fails the command. The command writes its Markdown report only after all checks pass.
+The report compares ordered fixture expectations, including advice and edits. A fixture match leaves Clippy in charge.
+Keep the native test names beside each fixture. Add a control when a rule shares policy or input with another rule.
+
+The second command also runs the [feature replay](crates/rsc-lint/examples/feature_corpus.rs).
+Set `capture` to the trusted TC2 project policy directory from 2026-12-12.
+It must contain `packages.tsv` and `want.tsv`. The original local source paths must still exist.
+The replay reads each of 1,000 roots once. It checks both rules together and separately under two policies.
+It compares ordered rule names, levels and messages with the saved Clippy results.
+The capture projects unconditional directives into isolated roots.
+The replay also checks the original root with `RulePolicy::unconditional_crate_level`. It lists package IDs with unresolved policy.
+Full builds, target conditions and host decisions need separate evidence.
+
 ## Check the Clippy catalog
 
 1. Run `cargo xtask lint-catalog --compare stable nightly-2026-12-05` with two installed toolchains.
