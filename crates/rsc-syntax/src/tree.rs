@@ -204,6 +204,11 @@ impl<'a> SyntaxNode<'a> {
         self.tree.offset(r.first)..self.tree.offset(r.end)
     }
 
+    /// The edition of this node's source file.
+    pub fn edition(self) -> Edition {
+        self.tree.edition()
+    }
+
     /// Borrows the original file for positions outside this node, such as the start of its line.
     pub fn source(self) -> &'a [u8] {
         self.tree.source

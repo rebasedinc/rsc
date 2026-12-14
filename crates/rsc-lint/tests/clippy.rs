@@ -394,6 +394,10 @@ mod methods;
 mod attributes;
 
 fn source_finding(hit: rsc_lint::clippy::SourceMatch<'_>) -> spelling::Finding {
+    assert_eq!(
+        hit.note,
+        (hit.rule == "clippy::unnecessary_self_imports").then_some(spelling::IMPORT_NOTE)
+    );
     spelling::Finding {
         range: hit.range.clone(),
         rule: hit.rule,
@@ -610,6 +614,8 @@ fn read(s: &&[i32]) {
 /// A group suppression must preserve the other finding on the same literal. A denial must respect the warning cap.
 /// Keep both field warnings at the same bytes. A method visibility must not hide a free item in its body.
 /// Keep each nested assignment. Withhold deletions that discard comments or a tuple separator.
+/// Keep imports for later self paths. A public reexport can make the driver's deletion fail to compile.
+/// Keep the semantics note on a self import. Renaming a type must preserve any warning about its original name.
 #[test]
 fn source_spellings() {
     for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {

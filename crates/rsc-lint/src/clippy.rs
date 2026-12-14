@@ -29,7 +29,10 @@ pub use patterns::{PatternChecks, PatternMatch, REST_PATTERN_ACCESSIBLE_FIELD};
 pub use policy::{AttributeMatch, CrateLevel, Decision, RulePolicy, SourcePolicy, attribute_argument};
 pub use precedence::{PrecedenceMatch, precedence};
 pub use raw::{NEEDLESS_RAW_STRINGS, RawStringMatch, raw_string};
-pub use source::{AttributeChecks, ItemError, ItemMatch, ItemOrigin, SourceChecks, SourceItem, SourceMatch};
+pub use source::{
+    AttributeChecks, ItemError, ItemMatch, ItemOrigin, SINGLE_COMPONENT_PATH_IMPORTS, SourceChecks, SourceItem,
+    SourceMatch, import_deletions,
+};
 pub use visibility::{VisibilityMatch, item_visibility};
 
 use std::{collections::BTreeSet, fmt};

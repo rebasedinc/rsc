@@ -79,11 +79,79 @@ pub(super) fn expected(native: bool) -> Vec<Finding> {
     strings(&mut findings, native);
     operators(&mut findings, native);
     patterns(&mut findings, native);
+    imports(&mut findings, native);
     if !native {
         // Only the compiler expands the macro during a file walk. The item tests supply its two origins separately.
         findings.extend(super::structure::expanded());
     }
     findings
+}
+
+pub(super) const IMPORT_NOTE: &str =
+    "this will slightly change semantics; any non-module items at the same path will also be imported";
+
+fn imports(out: &mut Vec<Finding>, native: bool) {
+    let locate = |context: &str, text: &str| {
+        let start = anchor(context) + context.find(text).expect("import range");
+        start..start + text.len()
+    };
+    let redundant = |context: &str, text: &str, delete: bool| {
+        let range = locate(context, text);
+        let (advice, edits) = if delete {
+            (
+                Some(("help", "remove it entirely".into())),
+                vec![(range.clone(), "MachineApplicable", String::new())],
+            )
+        } else if text == "std" {
+            (Some(("help", "remove this import".into())), Vec::new())
+        } else {
+            (None, Vec::new())
+        };
+        Finding {
+            rule: "clippy::single_component_path_imports",
+            range,
+            advice,
+            edits,
+            related: None,
+            message: "this import is redundant".into(),
+        }
+    };
+    out.push(redundant("pub(crate) use core;", "pub(crate) use core;", true));
+    let alias = "use std::cell::UnsafeCell as Cell;";
+    out.push(Finding {
+        rule: "clippy::unsafe_removed_from_name",
+        range: locate(alias, alias),
+        message: "removed `unsafe` from the name of `UnsafeCell` in use as `Cell`".into(),
+        advice: None,
+        related: None,
+        edits: Vec::new(),
+    });
+    for (item, part, replacement) in [
+        ("use std::fmt::{self};", "::{self}", ""),
+        ("use std::io::{self as pipes};", "io::{self as pipes}", "io as pipes"),
+        ("use std::mem::{/* retain */ self};", "::{/* retain */ self}", ""),
+    ] {
+        let suggest = !native || !part.contains("/*");
+        out.push(Finding {
+            rule: "clippy::unnecessary_self_imports",
+            range: locate(item, item),
+            message: "import ending with `::{self}`".into(),
+            advice: suggest.then(|| ("help", "consider omitting `::{self}`".into())),
+            related: None,
+            edits: if suggest {
+                vec![(locate(item, part), "MaybeIncorrect", replacement.into())]
+            } else {
+                Vec::new()
+            },
+        });
+    }
+    out.push(redundant("use {core, std};", "std", false));
+    out.push(redundant("mod exported { use core;", "use core;", !native));
+    out.push(redundant(
+        "use /* keep this */ std;",
+        "use /* keep this */ std;",
+        !native,
+    ));
 }
 
 fn module(range: Range<usize>, declaration: &str, path: &str) -> Finding {

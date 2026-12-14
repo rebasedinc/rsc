@@ -79,6 +79,9 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `pub_with_shorthand` | `pub(crate)` gives `pub(in crate)`. | `pub` has no restriction. |
 | `pub_without_shorthand` | `pub(in super)` gives `pub(super)`. | `pub(in crate::parent)` has no shorthand. |
 | `pub_use` | `pub use std::fmt;` exports the module. | `pub(crate) use std::fmt;` restricts access. |
+| `single_component_path_imports` | `use core;` can be redundant from Rust 2018. | A later `use self::core::fmt;` uses the binding. |
+| `unnecessary_self_imports` | `use std::fmt::{self};` imports only the module. | `use std::fmt::{self, Debug};` also imports a trait. |
+| `unsafe_removed_from_name` | `use std::cell::UnsafeCell as Cell;` removes the warning in the name. | The alias `OtherUnsafeCell` retains it. |
 | `inline_modules` | `mod detail {}` defines an inline module. | `mod detail;` names an external module. |
 | `partial_pub_fields` | `struct S(u8, pub u16);` mixes two field policies. | Two private fields agree. |
 | `field_scoped_visibility_modifiers` | `pub(super)` on a struct field restricts access. | `pub(self)` keeps the field private. |
@@ -139,9 +142,27 @@ Write the expected results independently in the [case table](../../crates/rsc-li
 Run `cargo xtask compare-lint`. Each source fixture uses one pinned driver invocation.
 The native test compares each selected rule separately with its findings in the group. Both runs use the same source policy.
 
+## Check imports
+
+The [import checks](../../crates/rsc-lint/src/clippy/source/items/imports.rs) share the item walk.
+The single-component rule first indexes the complete file for later references. Start at the file node.
+Supply all active siblings and paths. Exclude incomplete modules and unresolved conditions.
+The other two rules can check an individual import. Resolve each name in a group separately.
+
+Keep the note about the possible change in meaning when removing `::{self}`.
+A deletion can break a public reexport, remove a comment or leave an attribute on the next item.
+Compare the warning even when the edit needs review.
+
+1. Use `import_deletions` only for a complete, validated crate in one file.
+2. Match the rule, action, file digest and primary range against the compiler proposal.
+3. Require one empty replacement over that exact range. Verify each required compilation before a write.
+
+The check withholds permission for expansions, external modules, unresolved attributes and ambiguous paths.
+Other valid deletions in those files can also require review.
+
 ## Compare verified item occurrences
 
-The [item comparison](../../crates/rsc-lint/src/clippy/source/expansion.rs) covers 18 statement and item rules.
+The [item comparison](../../crates/rsc-lint/src/clippy/source/expansion.rs) covers 18 statement and item rules and two import rules.
 It needs compiler evidence. Macro input alone cannot establish which items the compiler kept.
 
 1. Verify the file revision and one complete free item, including its attributes.

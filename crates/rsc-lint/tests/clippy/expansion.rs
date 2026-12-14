@@ -138,6 +138,62 @@ fn repeated_input() {
     }
 }
 
+/// A macro can rename two imports in one statement. Deduplication must keep both messages at the shared range.
+/// The self-import suggestion must name the original file bytes, even inside the macro definition.
+#[test]
+fn generated_imports() {
+    let text = "macro_rules! m { () => { use std::{fmt::{self}, cell::UnsafeCell as Cell, mem::MaybeUninit as Buffer, cell::UnsafeCell as Slot}; } }";
+    let tree = parse(text.as_bytes(), Edition::E2024);
+    let span = text.find("use std").unwrap()..text.find(';').unwrap() + 1;
+    let item = SourceItem::parse(4, &tree, span.clone()).unwrap();
+    let hits = item
+        .check(&[LocalExpansion; 2], 128, |_| true, |_, _, _| Some(Warn))
+        .unwrap();
+    let [first, second, third] = hits.as_slice() else {
+        panic!("{hits:?}")
+    };
+    assert_eq!(first.finding.note, Some(spelling::IMPORT_NOTE));
+    for (hit, alias) in [(second, "Cell"), (third, "Slot")] {
+        assert_eq!(hit.finding.range, span);
+        assert_eq!(
+            hit.finding.message,
+            format!("removed `unsafe` from the name of `UnsafeCell` in use as `{alias}`")
+        );
+    }
+    let start = text.find("::{self}").unwrap();
+    assert_eq!(
+        hits.into_iter().next().unwrap().finding.edits(),
+        [(start..start + 8, "MaybeIncorrect", String::new())]
+    );
+}
+
+/// Automatic deletion must preserve public paths, imports inside functions and comments. A neighboring deletion remains valid.
+/// Ambiguous expansion input and the 2015 edition must not reuse the permission for the same bytes.
+#[test]
+fn checked_import_deletions() {
+    use rsc_lint::clippy::import_deletions;
+    let text = "#![allow(unused_imports)]\nmod a { use core; pub use self::core::fmt; }\n\
+        mod b { use std; fn f() { use self::std::fmt; } }\n\
+        mod c { use /* reason */ std; }\nmod d { pub(crate) use core; }\n\
+        mod e { #[allow(unused_imports)] use core; fn next() {} }\n";
+    let start = text.find("pub(crate)").unwrap();
+    let span = (start, start + "pub(crate) use core;".len());
+    let removals = |src: &str, edition| import_deletions(&parse(src.as_bytes(), edition));
+    assert_eq!(removals(text, Edition::E2024), BTreeSet::from([span]));
+    assert_eq!(removals(text, Edition::E2015), BTreeSet::new());
+    for added in [
+        "mod other;",
+        "include!(\"more.rs\");",
+        "use crate::d::core as dependency;",
+    ] {
+        assert_eq!(
+            removals(&format!("{text}{added}"), Edition::E2021),
+            BTreeSet::new(),
+            "{added}"
+        );
+    }
+}
+
 /// An uncertain occurrence or missing level must invalidate earlier findings. Discarded inputs need no work.
 /// Never compare an apparent item inside a comment, a partial token or a span that crosses two items.
 #[test]

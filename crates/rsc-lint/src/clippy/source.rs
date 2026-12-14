@@ -7,6 +7,7 @@ mod items;
 
 pub use attributes::AttributeChecks;
 pub use expansion::{ItemError, ItemMatch, ItemOrigin, SourceItem};
+pub use items::{SINGLE_COMPONENT_PATH_IMPORTS, import_deletions};
 
 use std::{borrow::Cow, ops::Range};
 
@@ -28,6 +29,8 @@ pub struct SourceMatch<'a> {
     pub site: usize,
     /// The primary message.
     pub message: Cow<'static, str>,
+    /// A separate note before the suggested change.
+    pub note: Option<&'static str>,
     /// The driver level and text of a note or help message.
     pub advice: Option<(&'static str, Cow<'static, str>)>,
     /// An earlier occurrence or a labeled range that explains the primary warning.
@@ -40,6 +43,7 @@ enum Change<'a> {
     None,
     Replace(&'a str),
     Proposal(&'static str, Cow<'a, str>),
+    Review(Range<usize>, String),
     Remove(Range<usize>),
     Number(NumericMatch<'a>),
     Raw(RawStringMatch),
@@ -53,6 +57,7 @@ impl<'a> SourceMatch<'a> {
             site: range.start,
             range,
             message: message.into(),
+            note: None,
             advice: None,
             related: None,
             change: Change::None,
@@ -72,6 +77,7 @@ impl<'a> SourceMatch<'a> {
             Change::None => Vec::new(),
             Change::Replace(text) => vec![(self.range, automatic, text.to_owned())],
             Change::Proposal(mode, text) => vec![(self.range, mode, text.into_owned())],
+            Change::Review(range, text) => vec![(range, "MaybeIncorrect", text)],
             Change::Remove(range) => vec![(range, automatic, String::new())],
             Change::Number(m) => m.suggestions().map(|(mode, s)| (self.range.clone(), mode, s)).collect(),
             Change::Raw(m) => m.removals().map(|r| (r, automatic, String::new())).collect(),
@@ -101,6 +107,9 @@ struct Passes {
     fields: bool,
     modules: bool,
     exports: bool,
+    singles: bool,
+    self_imports: bool,
+    renames: bool,
     lifetimes: bool,
     precedence: bool,
     operators: bool,
@@ -117,6 +126,7 @@ impl Passes {
     fn new(include: impl Fn(&'static str) -> bool) -> Self {
         Self {
             type_names: include("clippy::builtin_type_shadow"),
+            singles: include(SINGLE_COMPONENT_PATH_IMPORTS),
             patterns: [
                 "clippy::redundant_at_rest_pattern",
                 "clippy::redundant_pattern",
@@ -153,6 +163,8 @@ impl Passes {
             fields: include("clippy::field_scoped_visibility_modifiers") || include("clippy::partial_pub_fields"),
             modules: include("clippy::inline_modules"),
             exports: include("clippy::pub_use"),
+            self_imports: include("clippy::unnecessary_self_imports"),
+            renames: include("clippy::unsafe_removed_from_name"),
             lifetimes: include("clippy::single_char_lifetime_names"),
             operators: include("clippy::suspicious_assignment_formatting")
                 || include("clippy::suspicious_unary_op_formatting"),
@@ -253,7 +265,16 @@ impl SourceChecks {
                     });
                 }
             }
-            N::Item if run.visibility || run.fields || run.modules || run.exports => {
+            N::File if run.singles => self.items.index_imports(node, false),
+            N::Item
+                if run.visibility
+                    || run.fields
+                    || run.modules
+                    || run.exports
+                    || run.singles
+                    || run.self_imports
+                    || run.renames =>
+            {
                 self.items.visit(node, run, &mut emit)
             }
             N::LifetimeParameter if run.lifetimes && node.text().len() == 2 => emit(

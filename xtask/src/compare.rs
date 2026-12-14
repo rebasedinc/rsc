@@ -285,6 +285,14 @@ fn compare_findings(
 // Match the pinned driver's compact output for controlled ASCII fixtures. Reject a changed shape.
 // Check the primary and every suggested replacement at their own source coordinates.
 fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
+    if hit.rule == "clippy::unnecessary_self_imports"
+        && !line.contains(&format!(
+            r#""message":"{}","code":null,"level":"note""#,
+            spelling::IMPORT_NOTE
+        ))
+    {
+        return false;
+    }
     let header = format!(
         r#""message":{:?},"code":{{"code":"{}","explanation":null}},"level":"warning","spans":["#,
         hit.message, hit.rule

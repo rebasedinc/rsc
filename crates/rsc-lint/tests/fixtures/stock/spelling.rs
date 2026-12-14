@@ -287,6 +287,23 @@ pub fn reborrow(values: &mut [i32]) {
     values[0] += 1;
 }
 
+#[allow(clippy::inline_modules, clippy::pub_with_shorthand, clippy::pub_use)]
+mod imports {
+    pub(crate) use core;
+    use std::cell::UnsafeCell as Cell;
+    use std::fmt::{self};
+    use std::io::{self as pipes};
+    use std::mem::{/* retain */ self};
+    use std::cell::UnsafeCell as OtherUnsafeCell;
+    #[allow(clippy::unsafe_removed_from_name)]
+    use std::cell::UnsafeCell as Quiet;
+    mod later { use std; use self::std::fmt; }
+    mod types { use std; type Text = self::std::string::String; }
+    mod grouped { use {core, std}; use self::core::fmt; }
+    mod exported { use core; pub use self::core::fmt; }
+    mod annotated { use /* keep this */ std; }
+}
+
 macro_rules! emit_items {
     ($caller:item) => {
         $caller

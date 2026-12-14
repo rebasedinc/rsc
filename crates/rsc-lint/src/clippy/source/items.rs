@@ -1,6 +1,10 @@
 //! Only a direct child of an implementation, trait or foreign block is an associated or foreign item.
 
-use std::ops::Range;
+mod imports;
+
+pub use imports::{SINGLE_COMPONENT_PATH_IMPORTS, import_deletions};
+
+use std::{collections::BTreeMap, ops::Range};
 
 use rsc_syntax::{Element, NodeKind as N, SyntaxNode};
 
@@ -12,6 +16,7 @@ pub(super) struct Items {
     directory: String,
     // An item's original end delimits the scope of its immediate children in the preorder walk.
     scopes: Vec<(usize, Body)>,
+    singles: BTreeMap<usize, Vec<(Range<usize>, bool)>>,
 }
 
 #[derive(Debug)]
@@ -56,6 +61,9 @@ impl Items {
             }
         }
         let mut body = Body::Other;
+        if &bytes[keyword.clone()] == b"use" && (run.singles || run.self_imports || run.renames) {
+            self.imports(item, start, keyword.end, run, emit);
+        }
         match &bytes[keyword.clone()] {
             b"mod" if run.modules && item.text().ends_with(b"}") => {
                 body = self.module(item, start, keyword.end, emit);

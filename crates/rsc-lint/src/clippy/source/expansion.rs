@@ -99,7 +99,8 @@ impl<'s> SourceItem<'s> {
         &self.tree
     }
 
-    /// Compare the 18 item and statement selectors. Supply every active occurrence, including repeated substitutions.
+    /// Compare item-local selectors. Supply every active occurrence, including repeated substitutions.
+    /// Single-component imports need the enclosing module and its siblings. Compare those only on a complete file.
     /// An empty list means that the compiler discarded the input. Exclude mixed contexts and partially active items.
     /// Resolve the effective level for each occurrence, selector and item-relative policy site.
     /// The host retains all expectation decisions. Return `Allow` for a suppressed finding.
@@ -157,7 +158,15 @@ impl<'s> SourceItem<'s> {
                             ""
                         };
                         if origins.len() > 1
-                            && !seen.insert((rule, hit.range.start, hit.range.end, level as u8, path, expanded))
+                            && !seen.insert((
+                                rule,
+                                hit.range.start,
+                                hit.range.end,
+                                level as u8,
+                                path,
+                                expanded,
+                                hit.message.clone(),
+                            ))
                         {
                             return;
                         }
@@ -195,7 +204,7 @@ impl SourceMatch<'_> {
     fn relocate(&mut self, start: usize, expanded: bool) {
         self.site += start;
         self.range = start + self.range.start..start + self.range.end;
-        if let Change::Remove(range) = &mut self.change {
+        if let Change::Remove(range) | Change::Review(range, _) = &mut self.change {
             *range = start + range.start..start + range.end;
         }
         if expanded
