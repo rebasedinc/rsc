@@ -169,9 +169,23 @@ fn source_findings(
     expected: &[spelling::Finding],
     flags: &[&str],
 ) -> Result<(), String> {
-    let rules: std::collections::BTreeSet<_> = expected.iter().map(|hit| hit.rule).collect();
     let label = format!("{channel} {name}");
-    let mut child = crate::catalog::driver(channel)
+    let mut driver = crate::catalog::driver(channel);
+    driver.args(flags);
+    compare_findings(&label, driver, path, expected, |line, hit| {
+        matches_finding(line, source, hit)
+    })
+}
+
+fn compare_findings(
+    label: &str,
+    mut driver: std::process::Command,
+    path: &str,
+    expected: &[spelling::Finding],
+    matches: impl Fn(&str, &spelling::Finding) -> bool,
+) -> Result<(), String> {
+    let rules: std::collections::BTreeSet<_> = expected.iter().map(|hit| hit.rule).collect();
+    let mut child = driver
         .args([
             "--edition=2024",
             "--crate-type=lib",
@@ -179,7 +193,6 @@ fn source_findings(
             "--error-format=json",
             "--cap-lints=warn",
         ])
-        .args(flags)
         .args(rules.iter().map(|name| format!("-W{name}")))
         .arg(path)
         .stderr(Stdio::piped())
@@ -187,14 +200,14 @@ fn source_findings(
         .spawn()
         .map_err(|e| format!("{label}: {e}"))?;
     let stderr = child.stderr.take().ok_or("missing source diagnostics")?;
-    let (status, diagnostics) = capture(&label, &mut child, stderr, 256 * 1024)?;
+    let (status, diagnostics) = capture(label, &mut child, stderr, 256 * 1024)?;
     if !status.success() {
         return Err(format!("{label}: {status}\n{diagnostics}"));
     }
     let mut lines = diagnostics.lines();
     for hit in expected {
         let line = lines.next().ok_or_else(|| format!("{label}: missing {hit:?}"))?;
-        if !matches_finding(line, source, hit) {
+        if !matches(line, hit) {
             return Err(format!("{label}: expected {hit:?}\nreceived {line}"));
         }
     }
