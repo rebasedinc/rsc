@@ -151,6 +151,7 @@ enum Role<'s> {
         inline: bool,
         parameter: Option<(u8, u8)>,
         field: bool,
+        comma: bool,
     },
     VisibilityEnd,
     ImplFor(u8),
@@ -823,6 +824,10 @@ impl<'s> Parts<'s> {
                                     type_width::parameter(frame.node)
                                 } else { None },
                                 field: parent == NodeKind::Field,
+                                // A named field needs its comma. Only style 2021 also reserves it on a variant.
+                                comma: parent == NodeKind::Field
+                                    && (self.style == crate::StyleEdition::E2021
+                                        || frame.node.children().any(|c| matches!(c, Element::Token(Kind::Punct(b':'), _)))),
                             })
                         }
                         NodeKind::Visibility if frame.body == Body::TupleField
@@ -932,6 +937,11 @@ impl<'s> Parts<'s> {
                             } else if let Some(width) = chains::match_first_line(node) {
                                 // The punctuation after the last arm does not use space on the match line.
                                 body = Body::ClosureTail { width: chains::line_width(width), header: true };
+                            } else if self.style == crate::StyleEdition::E2021
+                                && chains::block_tail(node).and_then(chains::multiline_loop) == Some(b"loop")
+                                && !node.tokens().any(|(kind, _)| matches!(kind, Kind::LineComment(_) | Kind::BlockComment(_)))
+                            {
+                                body = Body::ClosureTail { width: 6, header: true };
                             }
                             None
                         }
@@ -1880,6 +1890,90 @@ fn parameters(node: SyntaxNode<'_>) -> ListKind {
     }
 }
 
+/// A split return arrow aligns one column after the closure modifiers at block indentation.
+fn closure_offset(node: SyntaxNode<'_>) -> usize {
+    let start = node.range().start;
+    node.children()
+        .find_map(|child| match child {
+            Element::Token(Kind::Punct(b'|'), r) => Some(r.start),
+            _ => None,
+        })
+        .filter(|&end| end > start)
+        .and_then(|end| type_width::flat_until(node, start, end))
+        .map_or(1, |width| usize::from(width) + 2)
+}
+
+/// A split signature must fit each parameter and leave room for the body after the final line.
+fn move_signature(node: SyntaxNode<'_>, column: usize, indent: usize, statement: &mut Statement<'_>) -> Option<bool> {
+    if node.range().len() <= 100usize.saturating_sub(column) / 3 {
+        return None;
+    }
+    let ListKind::Parameters { flat, result, .. } = parameters(node) else {
+        return None;
+    };
+    let offset = closure_offset(node);
+    let width = offset + usize::from(flat) + result.map_or(5, |w| 8 + usize::from(w));
+    if flat == 0 || column + width <= 100 {
+        return None;
+    }
+    let mut widest = 0;
+    let mut first_line = 0;
+    let mut last = 0;
+    let mut count = 0;
+    for child in node.children() {
+        if let Element::Node(param) = child
+            && param.kind() == NodeKind::Parameter
+        {
+            last = usize::from(type_width::field(param)?);
+            // A field with its own breaks has no single line width.
+            if last > 100 {
+                return None;
+            }
+            if let Some(Element::Node(ty)) = param.children().last()
+                && ty.kind() == NodeKind::Type
+            {
+                widest = widest.max(last);
+                let limit = 100usize.saturating_sub(indent + offset + 5);
+                let minimum = if last > limit {
+                    let prefix = usize::from(type_width::flat_until(param, param.range().start, ty.range().start)?);
+                    type_width::inner_break(ty, limit.saturating_sub(prefix) + 1)
+                        .and_then(|at| type_width::flat_until(param, param.range().start, at))
+                        .map_or(last, usize::from)
+                } else {
+                    last
+                };
+                first_line = first_line.max(minimum);
+            }
+            count += 1;
+        }
+    }
+    if count < 2 {
+        return None;
+    }
+    // Moving a typed signature can save both a parameter break and a return arrow break.
+    let below = indent + width <= 100;
+    if (result.is_some() || count > 2) && below {
+        return Some(true);
+    }
+    // The last line includes its alignment. It must fit inside the space left for the closure.
+    let fits = |start: usize, depth: usize, parameter: usize| {
+        let end = match result {
+            Some(w) => depth + offset + 3 + usize::from(w),
+            None => start + offset + last + 1,
+        };
+        start + offset + parameter + 5 <= 100 && start + end + 2 <= 100
+    };
+    if fits(column, indent - 4, widest) {
+        return Some(false);
+    }
+    if below || fits(indent, indent, first_line) {
+        return Some(true);
+    }
+    // Neither layout can fit the return line. Keep the statement, including its original block.
+    statement.retain = true;
+    Some(false)
+}
+
 /// One block comment can share a line with both braces.
 pub(super) fn single_block_comment(block: SyntaxNode<'_>) -> Option<u8> {
     let text = block.text().strip_prefix(b"{")?.strip_suffix(b"}")?.trim_ascii();
@@ -2698,8 +2792,8 @@ impl<'s> Lines<'s> {
         None
     }
 
-    fn attribute(&mut self, node: SyntaxNode<'_>) {
-        if !crate::attributes::write_meta(node, self.column(), self.style, |text| {
+    fn attribute(&mut self, node: SyntaxNode<'_>, comma: bool) {
+        if !crate::attributes::write_meta(node, self.column(), self.style, comma, |text| {
             if text.starts_with(b"/*")
                 && text.contains(&b'\n')
                 && let Ok(comment) = core::str::from_utf8(text)
@@ -3624,6 +3718,7 @@ enum CallFit {
     Record(u8, u8),
     Range(u8),
     OpaqueGroup,
+    LiteralReceiver(u8),
     Receiver(u8),
     Method(chains::LastMethod),
     Packed(chains::MethodHeaders),
@@ -3719,6 +3814,7 @@ fn list_open<'s>(
                     | NodeKind::Expression
                     | NodeKind::Prefix
                     | NodeKind::Block
+                    | NodeKind::Range
                     | NodeKind::Binary
             );
             nested_call |= matches!(kind, ListKind::Tuple { .. }) && binary::has_wide_record(value);
@@ -3746,7 +3842,9 @@ fn list_open<'s>(
                         }
                     }
                     if arguments == 1 && kind.call() && !split {
-                        if let Some(condition) = shape.conditional_closure(operand, style) {
+                        if let Some(width) = shape.literal_row() {
+                            fit = CallFit::LiteralReceiver(width);
+                        } else if let Some(condition) = shape.conditional_closure(operand, style) {
                             fit = CallFit::Conditional(condition);
                         } else if let Some((open, head)) = shape.match_closure(operand) {
                             fit = CallFit::Match(open, head);
@@ -3999,6 +4097,11 @@ impl ListStart {
             self.vertical |= head.move_nested(room);
         }
         if let ListKind::ClosureArgument(Some(head)) = self.kind
+            && head.wide_record(lines.column() + 2 + reserve(&source[end..]))
+        {
+            self.vertical = true;
+        }
+        if let ListKind::ClosureArgument(Some(head)) = self.kind
             && head.call
             && method
         {
@@ -4089,6 +4192,16 @@ impl ListStart {
             }
             return;
         };
+        if let CallFit::LiteralReceiver(width) = fit {
+            let width = usize::from(width);
+            self.vertical |= width > 60 || lines.column() + 2 + width + reserve(&source[end..]) > 100;
+            if (lines.depth + 1) * 4 + width >= 100
+                && let Some(statement) = statements.current.as_mut()
+            {
+                statement.retain = true;
+            }
+            return;
+        }
         let nested_room = || {
             lists
                 .last()
@@ -5152,8 +5265,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         || lists.last().is_none_or(List::vertical)
                             && lines.column()
                                 + usize::from(flat)
-                                + result.map_or(4, |w| 8 + usize::from(w))
-                                + usize::from(lists.last().is_some_and(List::vertical))
+                                + result.map_or(5, |w| 8 + usize::from(w) + usize::from(!lists.is_empty()))
                                 > 100)
                 {
                     closure_headers.push((node.range().start, lines.column()));
@@ -5182,7 +5294,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     .pop_if(|(start, _)| *start == node.range().start)
                     .is_some()
                 {
-                    // A split closure signature aligns its return arrow one space inside the block.
+                    // The split return arrow includes the width of any closure modifiers.
                     if next.as_ref().is_some_and(|p| p.text == b"-")
                         && node
                             .children()
@@ -5191,7 +5303,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             .is_some()
                     {
                         lines.line();
-                        lines.bytes.spaces(lines.depth * 4 + 1);
+                        lines.bytes.spaces(lines.depth * 4 + closure_offset(node));
                     }
                     // A split parameter list keeps the original block around a match.
                     keep_closure_block = next.as_ref().map(|p| p.range.start);
@@ -5499,6 +5611,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 lines.write(part.text);
                 let column = lines.bytes.len() - lines.start + 1;
                 let indent = (lines.depth + 1) * 4;
+                let signature = if semicolon && chains::is_closure(value) {
+                    statements
+                        .current
+                        .as_mut()
+                        .and_then(|s| move_signature(value, column, indent, s))
+                } else {
+                    None
+                };
                 let iterator = part.text == b"in"
                     && value.kind() == NodeKind::Postfix
                     && chains::Shape::read(value).is_some_and(|s| {
@@ -5585,7 +5705,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     || iterator
                     || first_overflows
                     || call.is_some_and(|head| column + head > 100)
-                    || chains::move_value(value, column, indent, usize::from(semicolon), options.style_edition)
+                    || signature.unwrap_or_else(|| {
+                        chains::move_value(value, column, indent, usize::from(semicolon), options.style_edition)
+                    })
                 {
                     lines.line();
                     lines.depth += 1;
@@ -5697,12 +5819,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 let value_operator = binary::arithmetic_or_bitwise(part.text);
                 let outer_list = (value_operator
                     || part.text == b"as"
-                    || range
-                        && lists
-                            .iter()
-                            .rev()
-                            .nth(1)
-                            .is_some_and(|list| list.inline_arguments(&lines)))
+                    // Split the argument list before splitting a range or its enclosing index.
+                    || range && lists.iter().rev().take(2).any(|list| list.inline_arguments(&lines)))
                     && next.as_ref().is_none_or(|p| p.text != b"match")
                     && lists.last().is_some_and(|list| {
                         matches!(list.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
@@ -6082,6 +6200,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             // Rustfmt first measures a function result without the preceding closing parenthesis and space.
                             let limit = if let Some(suffix) = g.arm_suffix {
                                 100usize.saturating_sub(usize::from(suffix))
+                            } else if !closure_headers.is_empty()
+                                && (g.tuple_pattern || g.close == b'>')
+                                && !lists.last().is_some_and(|list| matches!(list.kind, ListKind::Types(_)))
+                            {
+                                // Only the outer parameter reserves the pipes, space, brace and suffix.
+                                95 + usize::from(g.close == b'>')
                             } else if result_line == Some(lines.start) {
                                 103
                             } else if g.close == b'>' && lines.bytes[lines.start..].ends_with(b"::")
@@ -6532,7 +6656,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             lines.write(prefix.text());
                             lines.space();
                         } else {
-                            lines.attribute(prefix);
+                            lines.attribute(prefix, false);
                             lines.line();
                         }
                     }
@@ -6586,7 +6710,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                 })
                     })
                     && !(keep_closure_block == Some(part.range.start)
-                        && next.as_ref().is_some_and(|p| p.text == b"match"))
+                        && next.as_ref().is_some_and(|p| matches!(p.text, b"match" | b"loop")))
                     && match lists.last() {
                         Some(list) if list.match_block(&lines) && next.as_ref().is_some_and(|p| p.text == b"match") => {
                             false
@@ -6608,7 +6732,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             if list.vertical()
                                 && matches!(list.kind, ListKind::ClosureArgument(head) if !head.is_some_and(|h| h.call)) =>
                         {
-                            next.as_ref().is_some_and(|p| p.text == b"match")
+                            next.as_ref().is_some_and(|p| matches!(p.text, b"match" | b"loop"))
                                 && usize::from(width) + lines.column() <= 100
                         }
                         _ => {
@@ -7160,6 +7284,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     .is_some_and(|p| matches!(p.role, Role::Brace(Body::Fields | Body::EmptyFields)) && p.text == b"{");
             let function_name = previous.as_ref().is_some_and(|p| p.text == b"fn")
                 && next.as_ref().is_some_and(|p| matches!(p.role, Role::EmptyCall(Some(_)) | Role::ListOpen(ListKind::Parameters { .. }, _)));
+            // A bare closure parameter cannot split before its comma.
+            if matches!(part.role, Role::Word)
+                && previous.as_ref().is_some_and(|p| matches!(p.role, Role::OpenPipe(_) | Role::ClosureComma(_)))
+                && let Some(Role::ClosureComma(id)) = next.as_ref().map(|p| &p.role)
+                && closure_headers.last().is_some_and(|(start, _)| start == id)
+            {
+                binding_name = true;
+            }
             // The path separator can overflow even before the function name.
             if part.text == b":" && lines.bytes[lines.start..].ends_with(b"::")
                 && let Some(statement) = statements.current.as_mut()
@@ -7649,11 +7781,12 @@ fn write_part(
             node,
             inline,
             parameter,
+            comma,
             ..
         } => {
             let start = lines.start;
             if let Some(node) = node {
-                lines.attribute(node);
+                lines.attribute(node, comma);
             } else {
                 lines.write(part.text);
             }

@@ -207,6 +207,7 @@ pub(super) fn write_meta(
     node: SyntaxNode<'_>,
     column: usize,
     style: crate::StyleEdition,
+    comma: bool,
     mut write: impl FnMut(&[u8]),
 ) -> bool {
     let raw = node.text();
@@ -276,7 +277,8 @@ pub(super) fn write_meta(
         return true;
     }
     let mut groups = Vec::new();
-    if !derive && (column + width > 100 || width - open.len() > 70) {
+    let limit = 100 - usize::from(comma);
+    if !derive && (column + width > limit || width - open.len() > 70) {
         let mut current: Option<usize> = None;
         let mut offset = open.len();
         let mut after_comma = false;
@@ -345,7 +347,7 @@ pub(super) fn write_meta(
             let group = &mut groups[next];
             group.vertical |= !(safety_wrapper && group.parent.is_none())
                 && (group.multiple || !group.has_child)
-                && col + group.width + depth + 2 > 100;
+                && col + group.width + depth + 2 > limit;
             newline = group.vertical;
             indent += usize::from(newline);
             current = Some(next);

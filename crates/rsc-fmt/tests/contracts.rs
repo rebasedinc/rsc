@@ -1923,6 +1923,132 @@ fn closure_parameters_fit_the_argument_line() {
     );
 }
 
+/// A closure can move below its binding or split its parameters in place.
+/// The formatter missed a shorter layout and ignored the modifier before a split arrow.
+/// It also measured a typed binary expression without its required braces.
+#[test]
+fn assigned_signatures_use_the_parameter_and_return_widths() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/assigned-signatures.rs"),
+        include_bytes!("fixtures/chain-width/assigned-signatures-default.rs"),
+    );
+}
+
+/// An indivisible parameter name can extend to its comma. The formatter declined the file before the break.
+#[test]
+fn long_closure_parameters_break_at_the_comma() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/long-parameter.rs"),
+        include_bytes!("fixtures/chain-width/long-parameter-default.rs"),
+    );
+}
+
+/// If neither signature layout fits, rustfmt keeps the statement. The formatter declined the whole file.
+#[test]
+fn a_signature_without_a_valid_break_keeps_the_statement() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/retained-signature.rs"),
+        include_bytes!("fixtures/chain-width/retained-signature-default.rs"),
+    );
+}
+
+fn check_launch_styles(source: &[u8], older: &[u8], newer: &[u8]) {
+    for edition in EDITIONS {
+        check(source, older, edition, StyleEdition::E2021);
+        check(source, newer, edition, StyleEdition::E2024);
+    }
+    formatter_check::input(source);
+}
+
+/// A callback can start below its call. The formatter missed the return type or the first line of the body.
+/// Inserting braces around a record also moved the callback back on the second pass.
+/// A nested tuple type reserved space for the closure pipes twice.
+#[test]
+fn callback_signatures_include_the_start_of_the_body() {
+    check_launch_styles(
+        include_bytes!("fixtures/chain-width/callback-signatures.rs"),
+        include_bytes!("fixtures/chain-width/callback-signatures-2021.rs"),
+        include_bytes!("fixtures/chain-width/callback-signatures-2024.rs"),
+    );
+}
+
+/// Style 2021 can remove a closure block around a loop. The formatter always kept both pairs of braces.
+#[test]
+fn loop_closures_keep_required_blocks_in_both_styles() {
+    check_launch_styles(
+        include_bytes!("fixtures/chain-width/loop-closures.rs"),
+        include_bytes!("fixtures/chain-width/loop-closures-2021.rs"),
+        include_bytes!("fixtures/chain-width/loop-closures-2024.rs"),
+    );
+}
+
+/// Only the first row of a string shares the line with a binding or call.
+/// The formatter missed this break when the string had a method or contained a newline.
+#[test]
+fn string_receivers_and_bindings_fit_the_first_row() {
+    check_launch_styles(
+        include_bytes!("fixtures/chain-width/string-rows.rs"),
+        include_bytes!("fixtures/chain-width/string-rows-2021.rs"),
+        include_bytes!("fixtures/chain-width/string-rows-2024.rs"),
+    );
+}
+
+/// A field attribute needs room for the comma. The formatter gave all fields the full line in both styles.
+#[test]
+fn field_attributes_reserve_the_comma_for_their_style() {
+    check_launch_styles(
+        include_bytes!("fixtures/chain-width/field-attributes.rs"),
+        include_bytes!("fixtures/chain-width/field-attributes-2021.rs"),
+        include_bytes!("fixtures/chain-width/field-attributes-2024.rs"),
+    );
+}
+
+/// A typed callback can start below a free call. The formatter also moved the call when that saved no lines.
+#[test]
+fn a_vertical_callback_keeps_its_call_beside_the_binding() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/call-placement.rs"),
+        include_bytes!("fixtures/chain-width/call-placement-default.rs"),
+    );
+}
+
+/// A method can move its callback with the binding. The formatter omitted the try operator when the closure returned a record.
+#[test]
+fn a_fallible_chain_reserves_the_record_callback_header() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/fallible-record.rs"),
+        include_bytes!("fixtures/chain-width/fallible-record-default.rs"),
+    );
+}
+
+/// A list can move its arguments before a range needs to split.
+/// The formatter broke the range first and left the other arguments on the same line.
+#[test]
+fn calls_split_the_argument_list_before_a_range() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/range-lists.rs"),
+        include_bytes!("fixtures/chain-width/range-lists-default.rs"),
+    );
+}
+
+/// An alternative in a field belongs to that field. The formatter split the enclosing constructor at its first parenthesis.
+#[test]
+fn field_alternatives_keep_the_record_with_its_constructor() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/field-alternatives.rs"),
+        include_bytes!("fixtures/chain-width/field-alternatives-default.rs"),
+    );
+}
+
+/// An if-let pattern can fit below a binding. The formatter split the pattern or moved only its value.
+#[test]
+fn conditional_patterns_fit_below_the_binding() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/conditional-patterns.rs"),
+        include_bytes!("fixtures/chain-width/conditional-patterns-default.rs"),
+    );
+}
+
 /// A nested record can break inside the constructor. The old layout broke before the record.
 /// An enclosing call also hid the width of a tuple binding in its callback.
 #[test]

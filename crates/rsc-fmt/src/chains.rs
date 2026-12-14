@@ -857,7 +857,8 @@ impl<'s> Shape<'s> {
                 Some(header)
             }
         } else if let Some(arg) = argument.filter(|&a| is_closure(a))
-            && let Some(head) = closure_head(arg).filter(|h| h.block)
+            && let Some(head) =
+                closure_head(arg).filter(|h| h.block || matches!(flat_closure, Some(ClosureWidth::Record { .. })))
             && let Some((open, _)) = flat_width(node, dot, arg.range().start, last_dot)
         {
             let first = open + usize::from(head.width) + 1;
@@ -943,6 +944,15 @@ impl<'s> Shape<'s> {
     /// A short outer call can share the first line of a receiver that breaks inside its own arguments.
     pub(super) fn receiver_wraps(&self) -> bool {
         self.receiver > 60 && (multiline_call(self.root) || crate::layout::block_argument(self.root))
+    }
+
+    /// A method on a multiline literal starts below its first row.
+    pub(super) fn literal_row(&self) -> Option<u8> {
+        if self.root.kind() != NodeKind::Literal {
+            return None;
+        }
+        let (first, _) = self.root.text().split_once(|&b| b == b'\n')?;
+        token_width(first).map(line_width)
     }
 
     pub(super) fn receiver_call(&self) -> bool {
@@ -1292,6 +1302,8 @@ impl<'s> Shape<'s> {
                 || self.assignment_width.is_some_and(|width| {
                     column + width + suffix > 100
                         && !split_method
+                        // A chain that already breaks before the method can expose the record on that line.
+                        && (!self.record_closure() || column + self.width <= 100)
                         && (indent + width + suffix <= 100
                             || self.receiver <= 4
                                 && value.text().ends_with(b"?")
@@ -1588,6 +1600,8 @@ pub(super) struct ClosureHead {
     width: u8,
     reserve: u8,
     block: bool,
+    typed_body: Option<u8>,
+    record_width: u8,
     pub(super) macro_width: u8,
     pub(super) method_tries: u8,
     pub(super) call: bool,
@@ -1598,6 +1612,11 @@ pub(super) struct ClosureHead {
 }
 
 impl ClosureHead {
+    /// The record name shares the first argument line unless the closure needs a block.
+    pub(super) fn wide_record(self, used: usize) -> bool {
+        self.record_width > 60 && (self.width >= 60 || used + usize::from(self.record_width) <= 100)
+    }
+
     fn block_wraps(self, used: usize) -> bool {
         self.width >= 60 || self.header_overflows(used)
     }
@@ -1684,10 +1703,14 @@ impl ClosureHead {
 
     pub(super) fn wraps(self, after_open: usize) -> bool {
         let width = usize::from(self.width);
-        if self.match_width != 0 || self.call {
+        if let Some(body) = self.typed_body {
+            // A typed callback can use the whole line when both braces fit.
+            let end = after_open + width + 2;
+            width >= 60 && end + usize::from(body) > 100 || end >= 100
+        } else if self.match_width != 0 || self.call {
             width + 1 > 60
         } else if self.block {
-            width + 1 > 60 || after_open + width + 4 > 100
+            width + 1 > 60 || after_open + width + 3 + usize::from(self.reserve != 0) > 100
         } else {
             after_open + width + 2 > 100
         }
@@ -1701,24 +1724,11 @@ enum MatchLayout {
     Block,
 }
 
-/// Measure a closure through its closing pipe and the space that follows it.
+/// Measure a closure through the space before its body, including an explicit return type.
 pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
-    let end = value
-        .children()
-        .filter_map(|child| match child {
-            Element::Token(Kind::Punct(b'|'), r) => Some(r.end),
-            _ => None,
-        })
-        .nth(1)?;
-    let (width, _) = flat_width(value, value.range().start, end, None)?;
-    let body = value
-        .children()
-        .filter_map(|c| match c {
-            Element::Node(n) => Some(n),
-            _ => None,
-        })
-        .last()?;
-    let subject = match_subject(body);
+    let body = closure_tail(value)?;
+    let (width, typed) = closure_prefix_width(value, body)?;
+    let subject = if typed { None } else { match_subject(body) };
     let match_width = subject
         .and_then(match_header_width)
         .map_or(0, |head| line_width(width + head));
@@ -1731,12 +1741,23 @@ pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
     let block = body.kind() == NodeKind::Block
         && body.range().len() > 2
         && tail.is_none_or(|expr| {
-            multiline_tuple(expr) || crate::macro_args::call_group(expr).is_some_and(|g| g.text().starts_with(b"{"))
+            multiline_tuple(expr)
+                || multiline_loop(expr).is_some()
+                || is_if(expr) && (width >= 60 || multiline_closure_body(expr))
+                || crate::macro_args::call_group(expr).is_some_and(|g| g.text().starts_with(b"{"))
         });
     Some(ClosureHead {
         width: line_width(width),
         reserve: line_width(closure_reserve(value)),
         block,
+        typed_body: typed.then(|| {
+            if body.text() == b"{}" {
+                2
+            } else {
+                inline_block_width(body).map_or(101, |w| w.saturating_add(4))
+            }
+        }),
+        record_width: tail.and_then(record_start).map_or(0, |head| line_width(width + head)),
         method_tries: 0,
         call: tail.is_some_and(inline_call_body),
         wide_method: tail
@@ -2273,6 +2294,10 @@ pub(super) fn method_closure(argument: SyntaxNode<'_>) -> Option<(u8, ClosureHea
     while value.kind() == NodeKind::Postfix {
         value = sole_argument(value)?;
     }
+    // A pipe inside an async block can belong to a nested closure.
+    if !is_closure(value) {
+        return None;
+    }
     let mut head = closure_head(value).filter(|h| h.block)?;
     head.method_tries = line_width(tries);
     let (open, _) = flat_width(argument, argument.range().start, value.range().start, None)?;
@@ -2617,9 +2642,16 @@ fn closure_prefix_width(arg: SyntaxNode<'_>, block: SyntaxNode<'_>) -> Option<(u
         Element::Node(n) if n.kind() == NodeKind::Type => Some(n),
         _ => None,
     }) {
-        let head = closure_head(arg)?;
+        let end = arg
+            .children()
+            .filter_map(|child| match child {
+                Element::Token(Kind::Punct(b'|'), r) => Some(r.end),
+                _ => None,
+            })
+            .nth(1)?;
+        let (head, _) = flat_width(arg, arg.range().start, end, None)?;
         let width = crate::type_width::flat(result, result.range().start)?;
-        Some((usize::from(head.width) + 4 + usize::from(width), true))
+        Some((head + 4 + usize::from(width), true))
     } else {
         flat_width(arg, arg.range().start, block.range().start, None).map(|(head, _)| (head, false))
     }
@@ -3268,13 +3300,6 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize, style: crat
     }) {
         return Some(true);
     }
-    let Some(width) = operand_width(header) else {
-        return Some(false);
-    };
-    // The new line must also fit the space, opening brace and statement suffix.
-    if column + prefix + width <= 100 || indent + prefix + width + 3 > 100 {
-        return Some(false);
-    }
     let operand = if header.kind() == NodeKind::Condition {
         header.children().find_map(|c| match c {
             Element::Node(n) => Some(n),
@@ -3283,17 +3308,30 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize, style: crat
     } else {
         header
     };
-    let test = if operand.kind() == NodeKind::Let {
-        operand
-            .children()
-            .filter_map(|c| match c {
-                Element::Node(n) if n.kind() != NodeKind::Pattern => Some(n),
-                _ => None,
-            })
-            .last()?
+    let (test, width) = if operand.kind() == NodeKind::Let {
+        let mut parts = operand.children().filter_map(|c| match c {
+            Element::Node(n) => Some(n),
+            _ => None,
+        });
+        let pattern = parts.next()?;
+        let test = parts.next()?;
+        if crate::layout::multiline_record_pattern(pattern) {
+            return Some(false);
+        }
+        // The pattern and equals sign can fit below the binding even if the value needs another line.
+        let binding = b"let  =".len() + usize::from(crate::type_width::flat(pattern, pattern.range().start)?);
+        if column + prefix + binding > 100 && indent + prefix + binding <= 100 {
+            return Some(true);
+        }
+        (test, operand_width(test).map(|width| binding + 1 + width))
     } else {
-        operand
+        (operand, operand_width(header))
     };
+    let Some(width) = width else { return Some(false) };
+    // The new line must also fit the space, opening brace and statement suffix.
+    if column + prefix + width <= 100 || indent + prefix + width + 3 > 100 {
+        return Some(false);
+    }
     // The header width already includes the borrow. Check the borrowed value for internal breaks.
     let borrowed = operand.kind() == NodeKind::Let && test.kind() == NodeKind::Prefix && test.text().starts_with(b"&");
     let test = if borrowed { chain_operand(test) } else { test };
@@ -3306,6 +3344,7 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize, style: crat
             flat_call(before_tries(test)?.0) && !Shape::read(test).is_some_and(|s| s.wraps(indent + prefix))
         }
         NodeKind::Binary => crate::binary::flat_value(test),
+        NodeKind::Aggregate => aggregate_fits(test, indent + prefix, false) == Some(true),
         NodeKind::Literal | NodeKind::Path => true,
         NodeKind::Expression => crate::macro_args::Shape::call(test).is_some_and(|(_, shape)| !shape.wraps_arguments),
         _ => false,
@@ -3795,6 +3834,14 @@ pub(super) fn move_value(
         return false;
     }
     let fits_below = |width: usize| width > room && indent + width + suffix <= 100;
+    if value.kind() == NodeKind::Literal
+        && value.text().starts_with(b"\"")
+        && let Some((first, _)) = value.text().split_once(|&b| b == b'\n')
+    {
+        // Style 2024 permits a continued string to extend past the margin.
+        return !(style == crate::StyleEdition::E2024 && first.ends_with(b"\\"))
+            && token_width(first).is_some_and(fits_below);
+    }
     if value.kind() == NodeKind::Expression
         && value.text().starts_with(b"try")
         && let Some(ty) = value.children().find_map(|child| match child {
@@ -3813,7 +3860,9 @@ pub(super) fn move_value(
             return fits_below(head + 1);
         }
     }
-    if let Some(width) = block_value_width(value) {
+    if let Some(width) = block_value_width(value)
+        && (indent + width + suffix <= 100 || !is_closure(value))
+    {
         return fits_below(width)
             && (value.kind() != NodeKind::Block
                 || block_tail(value).and_then(|tail| aggregate_fits(tail, indent, false)) != Some(false));
@@ -3838,20 +3887,13 @@ pub(super) fn move_value(
         && let Some(head) = closure_head(value)
     {
         let width = usize::from(head.width);
-        // A split signature can keep the binding if each parameter fits after the first pipe.
-        if width + 2 > room
-            && value
-                .children()
-                .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Type))
-        {
-            return value.children().any(|c| {
-                matches!(c, Element::Node(param) if param.kind() == NodeKind::Parameter
-                    && crate::type_width::field(param).is_some_and(|w| fits_below(usize::from(w) + 5)))
-            });
-        }
         if head.match_width != 0 {
             return column + usize::from(head.match_width) > 102
                 && indent + usize::from(head.match_width) + suffix <= 100;
+        }
+        if head.typed_body.is_some() {
+            // The complete block did not fit below the binding. Keep its required braces.
+            return column + width + 1 > 100 && indent + width < 100;
         }
         let tail = if body.kind() == NodeKind::Block {
             block_tail(body)
@@ -3924,6 +3966,15 @@ pub(super) fn move_value(
             return fits_below(prefix + usize::from(list.required) + 1 + tries);
         }
         if let Some(arg) = argument {
+            // Moving a free call cannot save a line if its typed callback still starts below the callee.
+            if !method_call(call)
+                && is_closure(arg)
+                && let Some(head) = closure_head(arg).filter(|h| h.typed_body.is_some())
+                && let Some((open, _)) = flat_width(call, call.range().start, arg.range().start, None)
+                && head.wraps(indent + open)
+            {
+                return fits_below(open);
+            }
             if let Some(width) = control_argument_width(arg)
                 && let Some((open, _)) = flat_width(call, call.range().start, arg.range().start, None)
             {

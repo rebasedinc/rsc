@@ -221,7 +221,10 @@ impl Group {
                     if count == 0 {
                         inner_prefix = if n.text().starts_with(b"(") {
                             Some(3)
-                        } else if named && n.text().ends_with(b"}") && !n.text().contains(&b'|') {
+                        } else if named && n.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'|'), _))) {
+                            // Only alternatives at this level can separate the constructor from its argument.
+                            None
+                        } else if named && n.text().ends_with(b"}") {
                             // A record pattern can move its fields below the constructor.
                             n.children().find_map(|c| match c {
                                 Element::Token(Kind::Punct(b'{'), r) => {
@@ -231,7 +234,6 @@ impl Group {
                             })
                         } else if named
                             && n.text().ends_with(b")")
-                            && !n.text().contains(&b'|')
                             && (arm
                                 || n.text().contains(&b'{')
                                 || n.children().any(|c| matches!(c, Element::Token(Kind::Punct(b','), _))))
