@@ -4,6 +4,8 @@ use std::{ffi::OsString, fs, io::Read, path::Path, process::Stdio};
 
 use crate::{command, step, wait};
 
+#[path = "../../crates/rsc-lint/tests/fixtures/attributes.rs"]
+mod attributes;
 #[path = "../../crates/rsc-lint/tests/fixtures/methods.rs"]
 mod methods;
 #[path = "../../crates/rsc-lint/tests/fixtures/spelling.rs"]
@@ -132,6 +134,14 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
     if channel == crate::pinned_channel()? {
         source_findings(
             channel,
+            "attributes",
+            "crates/rsc-lint/tests/fixtures/stock/attributes.rs",
+            attributes::SOURCE,
+            &attributes::expected(false),
+            &["-Aclippy::all", "--test"],
+        )?;
+        source_findings(
+            channel,
             "source spellings",
             "crates/rsc-lint/tests/fixtures/stock/spelling.rs",
             spelling::SOURCE,
@@ -204,11 +214,11 @@ fn source_findings(
 // Check the primary and every suggested replacement at their own source coordinates.
 fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
     let header = format!(
-        r#""message":"{}","code":{{"code":"{}","explanation":null}},"level":"warning","spans":["#,
+        r#""message":{:?},"code":{{"code":"{}","explanation":null}},"level":"warning","spans":["#,
         hit.message, hit.rule
     );
     if let Some((level, text)) = &hit.advice
-        && !line.contains(&format!(r#""message":"{text}","code":null,"level":"{level}""#))
+        && !line.contains(&format!(r#""message":{text:?},"code":null,"level":"{level}""#))
     {
         return false;
     }
@@ -229,8 +239,21 @@ fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
         span.starts_with(&format!(r#"{},"byte_end":{},"#, range.start, range.end))
             && span.contains(r#""is_primary":true"#)
     };
-    let Some(primary) = spans.next() else { return false };
     let no_edit = r#""suggested_replacement":null,"suggestion_applicability":null"#;
+    let packed = hit.rule == "clippy::repr_packed_without_abi";
+    if packed {
+        let (Some(label), Some((range, text))) = (spans.next(), &hit.related) else {
+            return false;
+        };
+        if !label.starts_with(&format!(r#"{},"byte_end":{},"#, range.start, range.end))
+            || !label.contains(r#""is_primary":false"#)
+            || !label.contains(&format!(r#""label":{text:?}"#))
+            || !label.contains(no_edit)
+        {
+            return false;
+        }
+    }
+    let Some(primary) = spans.next() else { return false };
     if !exact_span(primary, &hit.range) || !primary.contains(no_edit) {
         return false;
     }
@@ -244,7 +267,7 @@ fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
             return false;
         }
     }
-    if let Some((range, message)) = &hit.related {
+    if !packed && let Some((range, message)) = &hit.related {
         let Some(note) = spans.next() else { return false };
         if !primary.contains(&format!(r#""message":"{message}""#))
             || !exact_span(note, range)
@@ -253,9 +276,15 @@ fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
             return false;
         }
     }
+    if hit.rule == "clippy::duplicated_attributes" {
+        let Some(help) = spans.next() else { return false };
+        if !exact_span(help, &hit.range) || !help.contains(no_edit) {
+            return false;
+        }
+    }
     for (range, mode, text) in &hit.edits {
         let Some(span) = spans.next() else { return false };
-        let edit = format!(r#""suggested_replacement":"{text}","suggestion_applicability":"{mode}""#);
+        let edit = format!(r#""suggested_replacement":{text:?},"suggestion_applicability":"{mode}""#);
         if !exact_span(span, range) || !span.contains(&edit) {
             return false;
         }

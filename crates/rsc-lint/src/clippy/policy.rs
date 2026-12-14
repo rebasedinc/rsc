@@ -593,6 +593,13 @@ impl<'a> SourcePolicy<'a> {
             .flat_map(Marker::matches)
     }
 
+    // Order the replacement of an attribute name at the start of the full attribute.
+    pub(super) fn marker_sites(&self) -> impl Iterator<Item = (usize, AttributeMatch)> {
+        self.markers
+            .iter()
+            .flat_map(|m| m.matches().map(|hit| (m.range.start, hit)))
+    }
+
     /// Check one file with the default `warnings` level and no parent directives.
     /// Use [`Self::attribute_matches`] for linked modules or a project that changes `warnings`.
     pub fn attributes(

@@ -347,7 +347,18 @@ Clippy anchors the package reports at byte zero of the configuration file or cra
 
 The metadata rule checks the description, license or license file, repository, keywords and categories.
 Each list requires a nonempty entry. Set `cargo-ignore-publish = true` to include private packages in that check.
-Both attribute rules default to allow. Select active sites that support expectations and reasons, starting at Rust 1.81.
+
+Use `AttributeChecks::new` to select from the [17 attribute comparisons](../../crates/rsc-lint/tests/fixtures/stock/attributes.rs).
+Include each rule that a local directive can enable. Reuse the selection for files with the same policy.
+Call `check` once per file. Supply a uniform minimum Rust version and the compiler's decision for each attribute and conditional payload.
+The four configuration checks see predicates before the compiler removes inactive items.
+The remaining checks use active attributes. Resolve each finding at `site` against the returned source policy.
+Keep related ranges, labels and correction applicability separate. A placeholder needs user input.
+The comparison withholds an automatic rewrite if it could remove a comment outside the retained payload.
+The comparison excludes generated owners, unknown activation and local changes to the minimum version.
+Several highlighted selectors in a mixed conditional directive still need independent ranges.
+
+The two checks on `allow` default to allow. Select active sites that support expectations and reasons, starting at Rust 1.81.
 Use `attribute_matches` for authored attributes. Check the expanded owner when selecting eligible sites.
 A procedural macro can preserve an authored attribute on a generated function, method or test.
 Keep that occurrence and apply any levels that the macro adds to the owner.

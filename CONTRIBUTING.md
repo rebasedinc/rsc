@@ -41,6 +41,9 @@ A control also checks that the native marker preserves Clippy findings and the f
 2. Run `cargo xtask compare-lint` to check all four pairs. A missing compiler or driver fails the command.
 
 The command installs nothing. All four compilers support the edition 2021 marker fixture.
+The pinned driver checks [17 attribute rules](crates/rsc-lint/tests/fixtures/stock/attributes.rs) in one test compilation.
+The [expected results](crates/rsc-lint/tests/fixtures/attributes.rs) include related spans, labels and placeholders.
+Keep the warning when a conditional attribute rewrite would delete a comment. Check the neighboring automatic edit separately.
 The pinned driver checks [37 source rules](crates/rsc-lint/tests/fixtures/stock/spelling.rs) in one edition 2024 invocation.
 The native tests use Rust 2021 and 2024. They check each rule alone and in the group under the same policy.
 Both implementations use independent expectations for [spelling](crates/rsc-lint/tests/fixtures/spelling.rs) and [structure](crates/rsc-lint/tests/fixtures/structure.rs).

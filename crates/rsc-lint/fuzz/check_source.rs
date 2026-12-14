@@ -4,9 +4,9 @@ use rsc_lint::{
     CheckError, CheckedFile, Finding, Level, Limits, LinkProblem, ModuleError, ModuleFindings, Origin, PreparedModule,
     RuleFile, Rules, UNFULFILLED_EXPECTATION,
     analysis::{Analysis, Base, Deref, Input, Owner},
-    clippy::{GET_FIRST, SourceChecks, element_access, iterator_call, method_edit},
+    clippy::{AttributeChecks, GET_FIRST, SourceChecks, element_access, iterator_call, method_edit},
 };
-use rsc_syntax::{Edition, SyntaxTree, parse};
+use rsc_syntax::{Edition, Kind, SyntaxTree, lex, parse};
 
 const POLICY: RuleFile<'static> = RuleFile {
     name: "policy",
@@ -40,6 +40,34 @@ pub(super) fn input(bytes: &[u8]) {
     }
     let tree = parse(bytes, Edition::E2024);
     if tree.diagnostics().is_empty() {
+        if let Ok((_, hits)) = AttributeChecks::new(|_| true).check(&tree, usize::MAX, (1, 102), |_| true) {
+            for hit in hits {
+                assert!(rsc_lint::catalog::clippy(hit.rule).is_some());
+                assert!(hit.site < bytes.len());
+                let range = hit.range.clone();
+                let original = &bytes[range.clone()];
+                assert!(!original.is_empty());
+                if let Some((related, _)) = &hit.related {
+                    assert!(!bytes[related.clone()].is_empty());
+                }
+                for (edit, mode, replacement) in hit.edits() {
+                    assert_eq!(edit, range);
+                    if mode == "MachineApplicable" {
+                        for token in lex(original, Edition::E2024) {
+                            if matches!(token.kind, Kind::LineComment(_) | Kind::BlockComment(_)) {
+                                let comment = &original[token.range];
+                                assert!(
+                                    replacement
+                                        .as_bytes()
+                                        .windows(comment.len())
+                                        .any(|part| part == comment)
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let input = Input {
             unit: b"root",
             context: b"replay",

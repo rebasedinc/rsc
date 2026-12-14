@@ -1,0 +1,7 @@
+#![allow(dead_code, reason = "comparison")]
+#[cfg_attr(clippy, /* retain */ warn(clippy::unwrap_used))]
+#[cfg(all(any(unix)))]
+#[inline(always)]
+#[warn(unused_mut)]
+#[warn(unused_mut)]
+fn sum(a: u32) -> u32 { a + 1 }

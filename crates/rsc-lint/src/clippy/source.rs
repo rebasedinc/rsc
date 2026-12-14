@@ -1,7 +1,10 @@
 //! Compare source rules in one preorder walk. The caller supplies active syntax and effective policy.
 
+mod attributes;
 mod expressions;
 mod items;
+
+pub use attributes::AttributeChecks;
 
 use std::{borrow::Cow, ops::Range};
 
@@ -25,6 +28,8 @@ pub struct SourceMatch<'a> {
     pub message: Cow<'static, str>,
     /// The driver level and text of a note or help message.
     pub advice: Option<(&'static str, Cow<'static, str>)>,
+    /// An earlier occurrence or a labeled range that explains the primary warning.
+    pub related: Option<(Range<usize>, &'static str)>,
     change: Change<'a>,
 }
 
@@ -32,6 +37,7 @@ pub struct SourceMatch<'a> {
 enum Change<'a> {
     None,
     Replace(&'a str),
+    Proposal(&'static str, Cow<'a, str>),
     Remove(Range<usize>),
     Number(NumericMatch<'a>),
     Raw(RawStringMatch),
@@ -46,6 +52,7 @@ impl<'a> SourceMatch<'a> {
             range,
             message: message.into(),
             advice: None,
+            related: None,
             change: Change::None,
         }
     }
@@ -62,6 +69,7 @@ impl<'a> SourceMatch<'a> {
         match self.change {
             Change::None => Vec::new(),
             Change::Replace(text) => vec![(self.range, automatic, text.to_owned())],
+            Change::Proposal(mode, text) => vec![(self.range, mode, text.into_owned())],
             Change::Remove(range) => vec![(range, automatic, String::new())],
             Change::Number(m) => m.suggestions().map(|(mode, s)| (self.range.clone(), mode, s)).collect(),
             Change::Raw(m) => m.removals().map(|r| (r, automatic, String::new())).collect(),

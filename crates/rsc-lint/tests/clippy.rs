@@ -381,6 +381,103 @@ mod structure;
 #[path = "fixtures/methods.rs"]
 mod methods;
 
+#[path = "fixtures/attributes.rs"]
+mod attributes;
+
+fn source_finding(hit: rsc_lint::clippy::SourceMatch<'_>) -> spelling::Finding {
+    spelling::Finding {
+        range: hit.range.clone(),
+        rule: hit.rule,
+        message: hit.message.to_string(),
+        advice: hit.advice.as_ref().map(|(level, text)| (*level, text.to_string())),
+        related: hit
+            .related
+            .as_ref()
+            .map(|(span, text)| (span.clone(), text.to_string())),
+        edits: hit.edits(),
+    }
+}
+
+/// Compare each attribute rule with the group. Keep overlapping findings in order and exclude inactive payloads.
+/// An automatic rewrite must retain the comment before the inner directive.
+#[test]
+fn attribute_suite() {
+    use rsc_lint::clippy::{AttributeChecks, Decision, RulePolicy};
+    let expected = attributes::expected(true);
+    let selected: std::collections::BTreeSet<_> = expected.iter().map(|m| m.rule).collect();
+    for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {
+        let src = attributes::SOURCE.as_bytes();
+        let tree = rsc_syntax::parse(src, edition);
+        assert_eq!(tree.diagnostics(), &[]);
+        let collect = |only: Option<&str>| {
+            let checks = AttributeChecks::new(|name| only.map_or_else(|| selected.contains(name), |rule| name == rule));
+            let (policy, hits) = checks
+                .check(&tree, 4096, (1, 102), |r| {
+                    !src[..r.start].ends_with(b"cfg_attr(any(), ")
+                })
+                .expect("fixture policy");
+            hits.into_iter()
+                .filter_map(|hit| {
+                    let entry = rsc_lint::catalog::clippy(hit.rule).expect("pinned attribute rule");
+                    let rule = RulePolicy::new(entry.name, entry.groups, Warn, Warn).with_limits(Warn, false);
+                    let decision = rule.at(&policy, 0, hit.site).expect("attribute site").decision().1;
+                    if decision == Decision::Level(Allow) {
+                        return None;
+                    }
+                    assert_eq!(decision, Decision::Level(Warn));
+                    Some(source_finding(hit))
+                })
+                .collect::<Vec<_>>()
+        };
+        let grouped = collect(None);
+        assert_eq!(grouped.len(), expected.len());
+        for (actual, wanted) in grouped.iter().zip(&expected) {
+            assert_eq!(actual, wanted)
+        }
+        for &name in &selected {
+            assert!(
+                collect(Some(name))
+                    .iter()
+                    .eq(expected.iter().filter(|m| m.rule == name)),
+                "{name}"
+            );
+        }
+    }
+}
+
+/// An older minimum version cannot use tool attributes, expectations or lint reasons.
+/// A version gate on those policies must leave an unrelated conditional warning active.
+#[test]
+fn attribute_versions() {
+    use rsc_lint::clippy::AttributeChecks;
+    let src = b"#[cfg_attr(rustfmt, rustfmt_skip)] #[cfg(all(test))] #[allow(unused)] fn f() {}";
+    let tree = rsc_syntax::parse(src, rsc_syntax::Edition::E2018);
+    let checks = AttributeChecks::new(|_| true);
+    let names = |minor| {
+        checks
+            .check(&tree, 512, (1, minor), |_| true)
+            .expect("valid attribute list")
+            .1
+            .into_iter()
+            .map(|m| m.rule)
+            .collect::<Vec<_>>()
+    };
+    let fmt = "clippy::deprecated_cfg_attr";
+    let cfg = "clippy::non_minimal_cfg";
+    assert_eq!(names(29), [cfg]);
+    assert_eq!(names(30), [fmt, cfg]);
+    assert_eq!(names(80), [fmt, cfg]);
+    assert_eq!(
+        names(81),
+        [
+            fmt,
+            cfg,
+            "clippy::allow_attributes",
+            "clippy::allow_attributes_without_reason"
+        ]
+    );
+}
+
 /// Compare the complete method suite. A local method must stay silent. An outer call must preserve an inner warning.
 /// Keep each primary range, binding note and partial edit. Withhold a change that can remove a panic or a comment.
 #[test]
@@ -540,14 +637,7 @@ fn compare_source(source: &str, expected: &[spelling::Finding], edition: rsc_syn
                 let decision = level(m.rule, m.site);
                 if decision != Decision::Level(Allow) {
                     assert_eq!(decision, Decision::Level(Warn), "{}", m.rule);
-                    got.push(spelling::Finding {
-                        range: m.range.clone(),
-                        rule: m.rule,
-                        message: m.message.to_string(),
-                        advice: m.advice.as_ref().map(|(level, text)| (*level, text.to_string())),
-                        related: None,
-                        edits: m.edits(),
-                    });
+                    got.push(source_finding(m));
                 }
             });
         }
