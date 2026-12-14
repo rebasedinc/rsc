@@ -167,6 +167,36 @@ impl<'a> Attribute<'a> {
         self.start..self.end
     }
 
+    // A crate-level cfg_attr can select documentation, language features or no_std without changing
+    // lint levels or removing the crate. Check every payload. Never skip an unknown or nested directive.
+    pub(super) fn preserves_crate_policy(self, source: &'a [u8]) -> bool {
+        let mut fields = parts(self.args, source).skip(1);
+        let predicate = fields.by_ref().take_while(|p| !matches!(p, Part::Text(b",")));
+        if predicate.count() == 0 {
+            return false;
+        }
+        let mut found = false;
+        while let Some(head) = fields.next() {
+            match head {
+                Part::Text(b")") => return found,
+                Part::Text(b"no_std") => (),
+                Part::Text(name @ (b"feature" | b"doc")) => match fields.next() {
+                    Some(Part::Node(group)) if group.text().starts_with(b"(") => (),
+                    Some(Part::Text(b"=")) if name == b"doc" && matches!(fields.next(), Some(Part::String)) => (),
+                    _ => return false,
+                },
+                _ => return false,
+            }
+            found = true;
+            match fields.next() {
+                Some(Part::Text(b",")) => (),
+                Some(Part::Text(b")")) => return true,
+                _ => return false,
+            }
+        }
+        false
+    }
+
     // Each nested token tree is one element. Only top-level commas separate payloads.
     // The parser bounds token tree depth. Each call reads only the immediate children of its group.
     pub(super) fn payloads(self, source: &'a [u8], visit: &mut impl FnMut(Self)) {

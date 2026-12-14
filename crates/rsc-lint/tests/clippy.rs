@@ -1108,6 +1108,27 @@ fn package_directives_without_build() {
     use rsc_syntax::{Edition::E2024, parse};
     let rule = RulePolicy::new(NEGATIVE_FEATURE_NAMES, &["clippy::cargo"], Allow, Deny);
     let decide = |bytes: &[u8]| rule.unconditional_crate_level(&parse(bytes, E2024), 512).unwrap();
+    // Conditional documentation and language features cannot change a level. A second payload can.
+    let baseline = decide(b"#![warn(clippy::cargo)]");
+    assert!(baseline.is_some());
+    assert_eq!(
+        decide(
+            br#"#![warn(clippy::cargo)]
+            #![cfg_attr(any(test, docsrs), feature(doc_cfg), doc(cfg(test)),)]
+            #![cfg_attr(not(feature = "std"), no_std, doc = "allow(warnings), cfg(x)")]
+        "#
+        ),
+        baseline
+    );
+    for source in [
+        "#![cfg_attr(test, no_std, allow(clippy::cargo))]",
+        "#![cfg_attr(test, feature(doc_cfg), /* level */ r#deny(warnings))]",
+        "#![cfg_attr(test, doc(hidden), cfg(any()))]",
+        "#![cfg_attr(test, cfg_attr(docsrs, expect(clippy::cargo)))]",
+        "#![cfg_attr(test, other::doc(hidden))]",
+    ] {
+        assert_eq!(decide(source.as_bytes()), None, "{source}");
+    }
     assert_eq!(
         decide(b"#![warn(clippy::cargo)] #[cfg_attr(test, allow(clippy::cargo))] fn f() {}"),
         Some(CrateLevel {

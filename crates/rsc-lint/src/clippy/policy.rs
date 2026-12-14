@@ -129,6 +129,9 @@ impl<'a> RulePolicy<'a> {
             let Some(attr) = Attribute::cast(node, source).filter(|a| a.inner) else {
                 continue;
             };
+            if attr.name == b"cfg_attr" && attr.preserves_crate_policy(source) {
+                continue;
+            }
             if matches!(attr.name, b"cfg" | b"cfg_attr") {
                 return Ok(None);
             }
