@@ -70,36 +70,40 @@ fn generic(item: SyntaxNode<'_>) -> bool {
     item.child_nodes().any(|c| matches!(c.kind(), N::Generics | N::Where))
 }
 
-pub(super) fn exports(root: SyntaxNode<'_>) -> Option<Exports<'_>> {
-    // Resolve a direct public reexport even when the importing module occurs first.
-    // An empty map in this pass excludes chains of reexports and cycles.
-    let mut exports = Exports::new();
+pub(super) fn exports<'a>(root: SyntaxNode<'a>, linked: &BTreeMap<usize, SyntaxNode<'a>>) -> Option<Exports<'a>> {
+    let mut exports = Exports::default();
     for module in children(root, N::Item) {
         let mut names = words(module);
         if names.next() != Some("mod") {
             continue;
         }
         let name = names.next()?;
-        let mut public = Scope::default();
-        for item in children(module, N::Item) {
-            if tokens(item).take(2).eq([b"pub".as_slice(), b"use"]) {
-                public.import(item, &Exports::new())?;
+        let body = linked.get(&module.range().start).copied().unwrap_or(module);
+        for item in children(body, N::Item) {
+            if words(item).next() == Some("use")
+                && children(item, N::Visibility).any(|visibility| {
+                    visibility.text() == b"pub" || tokens(visibility).eq([b"pub".as_slice(), b"(", b"crate", b")"])
+                })
+            {
+                exports.record(name, item)?;
             }
-        }
-        for (alias, ty) in public.types {
-            exports.insert((name, alias), ty);
         }
     }
     Some(exports)
 }
 
-pub(super) fn collect<'a>(root: SyntaxNode<'a>, analysis: &mut Analysis<'a>) -> Option<()> {
+pub(super) fn collect<'a>(
+    root: SyntaxNode<'a>,
+    analysis: &mut Analysis<'a>,
+    exports: &Exports<'a>,
+    mut linked: BTreeMap<usize, SyntaxNode<'a>>,
+) -> Option<()> {
     // An impl inside a function or a constant still affects calls elsewhere in the crate.
     let mut impls = 0usize;
     for node in root.descendants() {
         match node.kind() {
             N::Attribute => match children(node, N::Path).next()?.text() {
-                b"allow" | b"warn" | b"deny" | b"forbid" | b"expect" => {}
+                b"allow" | b"warn" | b"deny" | b"forbid" | b"expect" | b"path" => {}
                 _ => return None,
             },
             N::Item if words(node).next() == Some("impl") => impls += 1,
@@ -112,7 +116,6 @@ pub(super) fn collect<'a>(root: SyntaxNode<'a>, analysis: &mut Analysis<'a>) -> 
     {
         return None;
     }
-    let exports = exports(root)?;
     let mut modules = vec![root];
     while let Some(module) = modules.pop() {
         let mut scope = Scope::default();
@@ -126,7 +129,7 @@ pub(super) fn collect<'a>(root: SyntaxNode<'a>, analysis: &mut Analysis<'a>) -> 
                 continue;
             }
             if kind == "use" {
-                scope.import(item, &exports)?;
+                scope.import(item, exports)?;
                 continue;
             }
             let name = words.next()?;
@@ -136,6 +139,9 @@ pub(super) fn collect<'a>(root: SyntaxNode<'a>, analysis: &mut Analysis<'a>) -> 
             match kind {
                 "fn" => functions.push(item),
                 "mod" if item.text().ends_with(b"}") => modules.push(item),
+                "mod" if item.text().ends_with(b";") => {
+                    linked.remove(&item.range().start)?;
+                }
                 "type" if !generic(item) => {
                     scope
                         .types
@@ -165,7 +171,7 @@ pub(super) fn collect<'a>(root: SyntaxNode<'a>, analysis: &mut Analysis<'a>) -> 
         }
         analysis.scopes.push(scope);
     }
-    (impls == 0).then_some(())
+    (impls == 0 && linked.is_empty()).then_some(())
 }
 
 #[derive(Clone, Copy)]

@@ -1,6 +1,6 @@
 //! Shared method selection for a compiler-validated Rust crate root.
 //!
-//! The host supplies one complete, active, single-file crate with the standard prelude.
+//! The host supplies one complete, active crate with the standard prelude.
 //! This comparison covers direct shared calls and range indexing on reference parameters. Other inputs stay incomplete.
 //! Results borrow the exact tree. Callers must keep the project inputs separate from lint levels.
 
@@ -8,7 +8,10 @@ mod scope;
 mod sequence;
 mod types;
 
-use std::{collections::BTreeMap, ptr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ptr,
+};
 
 use rsc_syntax::{Edition, Element, Kind, SyntaxNode, SyntaxTree};
 
@@ -23,7 +26,19 @@ pub struct Input<'a> {
     pub unit: &'a [u8],
     /// Exact compiler, sysroot and semantic inputs for this unit. Exclude reporting policy.
     pub context: &'a [u8],
-    /// The complete authored crate root.
+    /// The complete authored source of the crate root.
+    pub tree: &'a SyntaxTree<'a>,
+}
+
+/// One physical source that the host selected for an external module declaration.
+/// The host checks file identity and binds all source digests to the same compiler action.
+#[derive(Clone, Copy, Debug)]
+pub struct Module<'a> {
+    /// Index of the declaring file. The root has index zero. Children follow in input order.
+    pub parent: usize,
+    /// Start of the module item in the declaring file, in bytes.
+    pub declaration: usize,
+    /// Complete source of this child, with the same edition as the root.
     pub tree: &'a SyntaxTree<'a>,
 }
 
@@ -42,7 +57,7 @@ pub enum Missing {
     Method,
 }
 
-/// Selected definition. Local identities are physical byte offsets in the borrowed root.
+/// Selected definition. Local identities are byte offsets in the current file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Owner {
     /// An inherent slice method.
@@ -135,6 +150,53 @@ impl<'a> Analysis<'a> {
     /// # Errors
     /// Reject an unknown input or scope. Individual unsupported receivers remain unresolved.
     pub fn new(input: Input<'a>) -> Result<Self, Missing> {
+        Self::validate(input)?;
+        let exports = scope::exports(input.tree.root(), &BTreeMap::new()).ok_or(Missing::Scope)?;
+        Self::build(input, &exports, BTreeMap::new())
+    }
+
+    /// Check the complete module set before exposing any method. Each callback borrows one physical file.
+    /// The host supplies parents before children. Never combine selections from different revisions.
+    ///
+    /// # Errors
+    /// Reject a repeated tree, a missing or extra link, or a scope that can change selection.
+    pub fn linked(
+        input: Input<'a>,
+        modules: &[Module<'a>],
+        mut visit: impl FnMut(usize, SyntaxNode<'_>, Methods<'_>),
+    ) -> Result<(), Missing> {
+        Self::validate(input)?;
+        let mut seen = BTreeSet::from([ptr::from_ref(input.tree)]);
+        let mut files = vec![(input, BTreeMap::new())];
+        for &Module {
+            parent,
+            declaration,
+            tree,
+        } in modules
+        {
+            let child = Input { tree, ..input };
+            Self::validate(child)?;
+            if tree.edition() != input.tree.edition() || !seen.insert(ptr::from_ref(tree)) {
+                return Err(Missing::Input);
+            }
+            let (_, links) = files.get_mut(parent).ok_or(Missing::Scope)?;
+            if links.insert(declaration, tree.root()).is_some() {
+                return Err(Missing::Scope);
+            }
+            files.push((child, BTreeMap::new()));
+        }
+        let exports = scope::exports(input.tree.root(), &files[0].1).ok_or(Missing::Scope)?;
+        let analyses = files
+            .into_iter()
+            .map(|(file, links)| Self::build(file, &exports, links))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (index, analysis) in analyses.iter().enumerate() {
+            visit(index, analysis.input.tree.root(), Methods(analysis));
+        }
+        Ok(())
+    }
+
+    fn validate(input: Input<'_>) -> Result<(), Missing> {
         let tree = input.tree;
         if input.unit.is_empty()
             || input.context.is_empty()
@@ -143,6 +205,14 @@ impl<'a> Analysis<'a> {
         {
             return Err(Missing::Input);
         }
+        Ok(())
+    }
+
+    fn build(
+        input: Input<'a>,
+        exports: &types::Exports<'a>,
+        linked: BTreeMap<usize, SyntaxNode<'a>>,
+    ) -> Result<Self, Missing> {
         let mut result = Self {
             input,
             scopes: Vec::new(),
@@ -150,7 +220,7 @@ impl<'a> Analysis<'a> {
             sites: BTreeMap::new(),
             iterations: BTreeMap::new(),
         };
-        scope::collect(tree.root(), &mut result).ok_or(Missing::Scope)?;
+        scope::collect(input.tree.root(), &mut result, exports, linked).ok_or(Missing::Scope)?;
         Ok(result)
     }
 

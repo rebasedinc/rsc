@@ -118,8 +118,10 @@ The comparison uses the method that Rust selects after it adjusts the receiver. 
 For example, an in-scope trait on `&&[i32]` can take precedence over a slice method.
 
 Subrosa selects the project unit, compiler context and source revision. The [shared analysis](../../crates/rsc-analysis/src/lib.rs) selects Rust methods.
-The private comparison accepts a compiler-validated, single-file Rust 2021 or 2024 crate with the standard prelude.
+The private comparison accepts a compiler-validated Rust 2021 or 2024 crate with the standard prelude.
 The host must verify these conditions before comparison. A successful parse alone cannot establish them.
+
+For a single file, use this procedure.
 
 1. Pass the exact unit identity, compiler context identity and tree to `Analysis::new`.
 2. Call `Analysis::methods` with the current inputs. Reuse the analysis across changes to reporting levels.
@@ -127,15 +129,22 @@ The host must verify these conditions before comparison. A successful parse alon
 4. Apply source policy at the start of the call. Keep the full call as the primary range.
 5. Compare `ElementAccess::suggestion` with the complete driver proposal. Subrosa decides whether to write it.
 
+For external modules, use `Analysis::linked` instead of steps 1 and 2.
+
+1. Select each file from the same project revision. Reject missing, repeated and ambiguous sources.
+2. Give each `Module` its parent file index, declaration offset and complete tree. Put parents first. The root index is zero.
+3. Use the callback for steps 3 to 5. Match the file index before you compare byte ranges.
+4. Check all source digests against the compiler action before a write. Include files that supply only imports.
+
 The analysis follows shared reference parameters, simple type aliases, local structures and concrete implementations in the current module.
 It covers slices, arrays, standard vectors and standard deques with primitive elements.
 It accepts the prelude `Vec`, the paths `std::vec::Vec` and `std::collections::VecDeque`, and direct imports of these types.
-A group can contain these same paths and rename each type. A direct inline module can reexport them with `pub use`.
+A group can contain these same paths and rename each type. A direct child of the crate root can reexport them with `pub use` or `pub(crate) use`.
 For example, `use crate::api::{Queue as Vec, Buffer};` can select a deque and a vector respectively.
-The import can precede the declaration of `api`.
+The import can precede the declaration of `api`. Each path can follow up to 31 reexports before the standard collection.
 An import can rename a deque to `Vec`. The module binding takes precedence over the prelude.
 An inherent method wins at the same receiver type. A trait on a closer receiver can win first.
-A glob, an unknown group member, a chain of reexports, a macro or a conditional declaration can leave the check incomplete.
+A glob, an unknown group member, a cycle, a macro or a conditional declaration can leave the check incomplete.
 
 A literal zero includes `0x0_usize`. A named constant with value zero stays silent.
 For a slice or vector, compare `s.get(0)` with `s.first()`. For a standard deque, compare it with `s.front()`.

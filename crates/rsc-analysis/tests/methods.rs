@@ -1,6 +1,6 @@
 //! Independent expectations for method selection and adjustment order.
 
-use rsc_analysis::{Adjustments, Analysis, Base, Deref, Input, Method, Missing, Owner, Receiver};
+use rsc_analysis::{Adjustments, Analysis, Base, Deref, Input, Method, Missing, Module, Owner, Receiver};
 use rsc_syntax::{Edition, SyntaxNode, SyntaxTree, parse};
 
 fn input<'a>(tree: &'a SyntaxTree<'a>) -> Input<'a> {
@@ -198,6 +198,7 @@ fn incomplete_scope() {
         "use std::vec::Vec as std;",
         "use std::vec::Vec as _;",
         "mod external;",
+        "mod a { pub use crate::b::V; } mod b { pub use crate::a::V; }",
         "struct Local; fn hidden() { impl Local { fn first(&self) {} } }",
         "#[cfg(any())] struct Shadow;",
         "macro_rules! add { () => {} } add!();",
@@ -344,4 +345,101 @@ mod local {
             ]
         );
     }
+}
+
+/// The same byte offsets in two child files can select different methods. Resolve the entire chain
+/// before exposing calls. A changed public alias must also change an unchanged importing file.
+#[test]
+fn linked_collections() {
+    let src = "pub mod read; pub mod other; pub mod api; pub mod storage;
+pub mod facade { pub(crate) use crate::api::{Items as List}; }";
+    let read = b"use crate::facade::List; fn f(s: &List<i32>) { s.get(0); }";
+    let other = b"use std::vec::Vec as V;  fn f(s: &V   <i32>) { s.get(0); }";
+    for edition in [Edition::E2021, Edition::E2024] {
+        let root = parse(src.as_bytes(), edition);
+        let a = parse(read, edition);
+        let b = parse(other, edition);
+        let api = parse(b"pub(crate) use crate::storage::Value as Items;", edition);
+        let get = calls(&a).next().unwrap();
+        let same = calls(&b).next().unwrap();
+        assert_eq!(same.range(), get.range());
+        for (origin, expected, replacement) in [
+            ("pub use std::collections::VecDeque as Value;", Owner::VecDeque, "front"),
+            ("pub use std::vec::Vec as Value;", Owner::Slice, "first"),
+        ] {
+            let storage = parse(origin.as_bytes(), edition);
+            let modules =
+                [("read", &a), ("other", &b), ("api", &api), ("storage", &storage)].map(|(name, tree)| Module {
+                    parent: 0,
+                    declaration: src.find(&format!("pub mod {name}")).unwrap(),
+                    tree,
+                });
+            let mut owners = Vec::new();
+            Analysis::linked(input(&root), &modules, |index, node, methods| {
+                for call in node.descendants().filter(|n| n.method_receiver().is_some()) {
+                    let found = methods.resolve(call).unwrap();
+                    owners.push((index, found.owner));
+                    let name = if index == 1 { replacement } else { "first" };
+                    assert_eq!(methods.replacement(call, name), Ok(found));
+                    assert_eq!(
+                        methods.resolve(if index == 1 { same } else { get }),
+                        Err(Missing::Stale)
+                    );
+                }
+            })
+            .unwrap();
+            assert_eq!(owners, [(1, expected), (2, Owner::Slice)]);
+        }
+    }
+}
+
+/// A missing, mislinked or unsupported child can hide a declaration. No earlier file may supply
+/// a result when validation fails later in the module set.
+#[test]
+fn incomplete_module_set() {
+    let root = parse(b"mod a; fn f(s: &[u8]) { s.get(0); }", Edition::E2024);
+    let child = parse(b"mod b;", Edition::E2024);
+    let leaf = parse(b"", Edition::E2024);
+    let extra = parse(b"fn extra() {}", Edition::E2024);
+    let other = parse(b"", Edition::E2021);
+    let conditional = parse(b"#[cfg(test)] mod helper;", Edition::E2024);
+    let a = Module {
+        parent: 0,
+        declaration: 0,
+        tree: &child,
+    };
+    let b = Module {
+        parent: 1,
+        declaration: 0,
+        tree: &leaf,
+    };
+    for (bad, reason) in [
+        (vec![a], Missing::Scope),
+        (vec![a, b, Module { tree: &extra, ..b }], Missing::Scope),
+        (vec![a, Module { parent: 2, ..b }], Missing::Scope),
+        (vec![a, Module { declaration: 1, ..b }], Missing::Scope),
+        (
+            vec![
+                a,
+                Module {
+                    tree: &conditional,
+                    ..b
+                },
+            ],
+            Missing::Scope,
+        ),
+        (vec![a, Module { tree: &other, ..b }], Missing::Input),
+        (vec![a, Module { tree: &root, ..b }], Missing::Input),
+    ] {
+        let result = Analysis::linked(input(&root), &bad, |_, _, _| panic!("incomplete module set"));
+        assert_eq!(result, Err(reason));
+    }
+    let mut files = [&root, &child, &leaf].into_iter().enumerate();
+    Analysis::linked(input(&root), &[a, b], |id, node, _| {
+        let (expected, tree) = files.next().unwrap();
+        assert_eq!(id, expected);
+        assert!(node.belongs_to(tree));
+    })
+    .unwrap();
+    assert!(files.next().is_none());
 }

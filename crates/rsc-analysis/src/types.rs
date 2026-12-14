@@ -49,8 +49,30 @@ pub struct Receiver<'a> {
     pub references: u8,
 }
 
-/// Direct public collection imports in inline modules at the crate root.
-pub(super) type Exports<'a> = BTreeMap<(&'a str, &'a str), TypeName<'a>>;
+/// Public collection aliases of direct child modules, independent of declaration order.
+#[derive(Default)]
+pub(super) struct Exports<'a>(BTreeMap<(&'a str, &'a str), [&'a str; 3]>);
+
+impl<'a> Exports<'a> {
+    pub(super) fn record(&mut self, module: &'a str, item: SyntaxNode<'a>) -> Option<()> {
+        imports(item, |path, alias| {
+            self.0.insert((module, alias), path).is_none().then_some(())
+        })
+    }
+
+    fn resolve(&self, mut path: [&'a str; 3]) -> Option<TypeName<'a>> {
+        // Use the same expansion bound as local type aliases. A cycle never supplies a collection.
+        for _ in 0..32 {
+            let [root, module, ty] = path;
+            match root {
+                "std" => return TypeName::collection(module.as_bytes(), ty.as_bytes()),
+                "crate" => path = *self.0.get(&(module, ty))?,
+                _ => return None,
+            }
+        }
+        None
+    }
+}
 
 // The parser validates the use tree. Each supported leaf has exactly three path components.
 // A group shares its prefix with each child. Each descent consumes one of the three slots.
@@ -97,13 +119,8 @@ fn imports<'a>(item: SyntaxNode<'a>, mut bind: impl FnMut([&'a str; 3], &'a str)
 
 impl<'a> Scope<'a> {
     pub(super) fn import(&mut self, item: SyntaxNode<'a>, exports: &Exports<'a>) -> Option<()> {
-        imports(item, |[root, module, ty], name| {
-            let binding = match root {
-                "std" => TypeName::collection(module.as_bytes(), ty.as_bytes())?,
-                "crate" => *exports.get(&(module, ty))?,
-                _ => return None,
-            };
-            self.types.push((name, binding));
+        imports(item, |path, name| {
+            self.types.push((name, exports.resolve(path)?));
             Some(())
         })
     }
