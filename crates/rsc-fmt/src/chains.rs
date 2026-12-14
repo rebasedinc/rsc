@@ -317,8 +317,10 @@ impl LastMethod {
                     .and_then(closure_tail)
                     .and_then(macro_tail_width)
                     .is_some()
-                || argument
-                    .is_none_or(|arg| matches!(arg.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix)))
+                || argument.is_none_or(|arg| {
+                    matches!(arg.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix)
+                        || is_bounded_slice(arg)
+                }))
         {
             let (through_open, before_method) = header()?;
             let argument_width = width.checked_sub(through_open + 1 + tries)?;
@@ -327,7 +329,7 @@ impl LastMethod {
                 || !braced
                     && argument_width > 60
                     && argument.is_none_or(|arg| {
-                        !is_closure(arg) && {
+                        !is_closure(arg) && !is_bounded_slice(arg) && {
                             arg.kind() == NodeKind::Postfix && (!method_call(arg) || sole_argument(arg).is_none())
                                 || operand_width(arg) != Some(argument_width)
                         }
@@ -950,6 +952,32 @@ impl<'s> Shape<'s> {
         Some((line_width(open), head))
     }
 
+    /// A function with a vertical list still shares its name with the preceding method.
+    pub(super) fn nested_function(&self, value: SyntaxNode<'_>) -> Option<(u8, u8)> {
+        if self.links != 1 || !method_call(value) || !value.text().contains(&b',') {
+            return None;
+        }
+        let function = sole_argument(value)?;
+        let open = function_open(function)?;
+        if !tall_arguments(function) && !multiline_call(function) {
+            return None;
+        }
+        let (full, prefix) = flat_width(value, function.range().start, open, None)?;
+        Some((line_width(prefix), line_width(full)))
+    }
+
+    /// A method can take a second method chain that ends in a match closure.
+    /// Keep the outer prefix separate until the inner method chooses its first break.
+    pub(super) fn nested_match(&self, value: SyntaxNode<'s>) -> Option<(u8, u8, ClosureHead)> {
+        if self.links != 1 || !value.text().contains(&b'|') {
+            return None;
+        }
+        let argument = sole_argument(value).filter(|n| n.kind() == NodeKind::Postfix)?;
+        let (open, head) = Self::measure(argument, false)?.match_closure(argument)?;
+        let prefix = flat_width(value, self.first_dot, argument.range().start, None)?.0;
+        Some((line_width(prefix), open, head))
+    }
+
     pub(super) fn record_closure(&self) -> bool {
         matches!(self.flat_closure, Some(ClosureWidth::Record { .. }))
     }
@@ -1539,7 +1567,7 @@ impl ClosureHead {
     }
 
     /// Fit the first line that the inner method will actually print.
-    pub(super) fn match_placement(self, open: u8, column: usize, suffix: usize) -> Placement {
+    pub(super) fn match_placement(self, open: u8, column: usize, suffix: usize) -> (Placement, usize) {
         let tries = usize::from(self.method_tries);
         let after_open = column + usize::from(open);
         let width = match self.match_layout(after_open, suffix + 3 * tries, tries, true) {
@@ -1548,11 +1576,11 @@ impl ClosureHead {
             MatchLayout::Block | MatchLayout::Vertical => 0,
         };
         if open.saturating_add(width) > 60 || after_open + suffix + tries > 100 {
-            Placement::Argument
+            (Placement::Argument, 0)
         } else if width == 0 {
-            Placement::Block
+            (Placement::Block, usize::from(open))
         } else {
-            Placement::Inline
+            (Placement::Inline, usize::from(open + width))
         }
     }
 
@@ -1642,7 +1670,7 @@ pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
         macro_width: macro_tail_width(body).map_or(0, |tail| line_width(width + tail)),
         match_width,
         subject: subject.map(|node| node.kind()),
-        match_call: subject.and_then(match_call_open).is_some(),
+        match_call: subject.and_then(function_open).is_some(),
     })
 }
 
@@ -1656,13 +1684,13 @@ pub(super) fn match_first_line(body: SyntaxNode<'_>) -> Option<usize> {
     let subject = match_subject(body)?;
     // Preserve the original block when the arguments contain an unmeasured expression.
     let full = match_header_width(subject)?;
-    if let Some(open) = match_call_open(subject) {
+    if let Some(open) = function_open(subject) {
         return Some(b"match ".len() + flat_width(subject, open, open, None)?.0);
     }
     Some(full)
 }
 
-fn match_call_open(subject: SyntaxNode<'_>) -> Option<usize> {
+fn function_open(subject: SyntaxNode<'_>) -> Option<usize> {
     if subject.kind() != NodeKind::Postfix
         || !matches!(subject.children().next(), Some(Element::Node(path)) if path.kind() == NodeKind::Path)
     {
@@ -2740,6 +2768,13 @@ pub(super) fn index_width(node: SyntaxNode<'_>) -> Option<usize> {
     })
 }
 
+/// Only a range with two bounds can break before the operator inside an index.
+pub(super) fn is_bounded_slice(value: SyntaxNode<'_>) -> bool {
+    let index = chain_operand(value);
+    index.kind() == NodeKind::Postfix && index.text().ends_with(b"]")
+        && index.children().any(|child| matches!(child, Element::Node(n) if n.kind() == NodeKind::Range && crate::binary::operator(n).is_some()))
+}
+
 pub(super) fn is_word(kind: Kind) -> bool {
     matches!(
         kind,
@@ -2853,7 +2888,7 @@ pub(super) fn single_argument_overflows(call: SyntaxNode<'_>, room: usize) -> bo
 /// A literal, path, or flat closure can fit after the method moves to its continuation line.
 fn flat_method_argument(arg: SyntaxNode<'_>) -> bool {
     let arg = chain_operand(arg);
-    if matches!(arg.kind(), NodeKind::Path | NodeKind::Literal) {
+    if matches!(arg.kind(), NodeKind::Path | NodeKind::Literal) || is_bounded_slice(arg) {
         return true;
     }
     if arg.kind() == NodeKind::Postfix
@@ -3200,7 +3235,18 @@ fn path_break(path: SyntaxNode<'_>, limit: usize) -> Option<usize> {
 pub(super) fn nested_head_overflows(call: SyntaxNode<'_>, room: usize) -> bool {
     call.range().len() > room
         && sole_argument(call).is_some_and(|arg| {
-            call_head(arg, room.min(60), true).is_some_and(|head| head > room) && operand_width(arg).is_some()
+            // A borrow stays on the same line as the inner callee, including the space after `mut`.
+            let value = chain_operand(arg);
+            let prefix = if arg.kind() == NodeKind::Prefix {
+                let Some((full, inner)) = operand_width(arg).zip(operand_width(value)) else {
+                    return false;
+                };
+                full.saturating_sub(inner)
+            } else {
+                0
+            };
+            call_head(value, room.min(60).saturating_sub(prefix), true).is_some_and(|head| prefix + head > room)
+                && (prefix != 0 || operand_width(arg).is_some())
         })
 }
 

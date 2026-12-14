@@ -209,6 +209,16 @@ The second needs 61 columns. The formatter moves the argument below `extend` and
 In `render`, the call inside the match can split its arguments.
 The [expected output](../../crates/rsc-fmt/tests/fixtures/closure-chains/nested-match-default.rs) also shows when the closure keeps its braces.
 
+The [argument examples](../../crates/rsc-fmt/tests/fixtures/chain-width/argument-headers.rs) put another method around a closure or function.
+In `collect` and `layers`, one extra column takes the first argument line from 60 to 61 columns.
+The [result](../../crates/rsc-fmt/tests/fixtures/chain-width/argument-headers-default.rs) shows where the outer call breaks.
+In `decode`, the inner function name and its opening parenthesis share space with `&` or `&mut `.
+
+For a [slice with two bounds](../../crates/rsc-fmt/tests/fixtures/chain-width/argument-indices.rs), the formatter checks whether the method and slice fit below the receiver.
+If the slice needs its own line, the formatter reserves the comma before it decides where to break the index.
+The [packet examples](../../crates/rsc-fmt/tests/fixtures/chain-width/argument-indices-default.rs) show the 100-column boundary.
+When the final name cannot fit even after a break at the range operator, the formatter keeps the original statement.
+
 The [conditional examples](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-methods.rs) place an `if` expression after the closure parameters.
 In `normalize`, [style 2021](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-methods-2021.rs) keeps the parameters beside the receiver and expands the condition inside braces.
 [Style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-methods-2024.rs) splits the chain and keeps the condition on the method line.

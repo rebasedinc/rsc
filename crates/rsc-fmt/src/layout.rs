@@ -3575,6 +3575,7 @@ enum CallFit {
     Conditional(chains::ConditionalClosure),
     Block(chains::BlockArgument),
     Control(u8),
+    Slice(u8),
     OpaqueGroup,
     Receiver(u8),
     Method(chains::LastMethod),
@@ -3582,6 +3583,8 @@ enum CallFit {
     PlainMethod(chains::PlainMethod),
     Closure(u8, chains::ClosureHead),
     Match(u8, chains::ClosureHead),
+    NestedMatch(u8, u8, chains::ClosureHead),
+    NestedFunction(u8, u8),
 }
 
 fn list_open<'s>(
@@ -3699,6 +3702,10 @@ fn list_open<'s>(
                             fit = CallFit::Conditional(condition);
                         } else if let Some((open, head)) = shape.match_closure(operand) {
                             fit = CallFit::Match(open, head);
+                        } else if let Some((prefix, open, head)) = shape.nested_match(operand) {
+                            fit = CallFit::NestedMatch(prefix, open, head);
+                        } else if let Some((prefix, full)) = shape.nested_function(operand) {
+                            fit = CallFit::NestedFunction(prefix, full);
                         } else if let Some(headers) = shape.packed {
                             fit = CallFit::Packed(headers);
                         } else if let Some(method) = shape.argument_method() {
@@ -3847,6 +3854,12 @@ fn list_open<'s>(
             && let Some(width) = last.and_then(chains::control_argument_width)
         {
             fit = CallFit::Control(chains::line_width(width));
+        } else if arguments == 1
+            && let Some(width) = last
+                .filter(|&n| chains::is_bounded_slice(n))
+                .and_then(chains::operand_width)
+        {
+            fit = CallFit::Slice(chains::line_width(width));
         } else if matches!(fit, CallFit::Default)
             && let Some(block) = last.and_then(|arg| chains::BlockArgument::read(node, start, arg, arguments == 1))
         {
@@ -4064,11 +4077,28 @@ impl ListStart {
             self.vertical |= width > 60 || used + usize::from(width) > 100;
             return;
         }
+        if let CallFit::Slice(width) = fit {
+            self.vertical |= used + usize::from(width) > 100;
+            return;
+        }
+        if let CallFit::NestedFunction(prefix, full) = fit {
+            // A break before the inner function leaves only the method prefix on this line.
+            let width = if used + usize::from(full) < 100 { full } else { prefix };
+            self.vertical = width > 60 || used + usize::from(width) > 100;
+            *split_method = Some(false);
+            return;
+        }
+        if let CallFit::NestedMatch(prefix, open, head) = fit {
+            let prefix = usize::from(prefix);
+            let (_, width) = head.match_placement(open, lines.column() + 1 + prefix, reserve + 2);
+            self.vertical |= prefix + width > 60 || used + prefix + width > 100;
+            return;
+        }
         if let CallFit::Match(open, head) = fit {
-            let placement = head.match_placement(open, lines.column() + 1, reserve + 1);
+            let (placement, _) = head.match_placement(open, lines.column() + 1, reserve + 1);
             self.vertical |= !*combine_chain && placement == chains::Placement::Argument;
             let inner = if self.vertical {
-                head.match_placement(open, indent, 1)
+                head.match_placement(open, indent, 1).0
             } else {
                 placement
             };
@@ -5605,14 +5635,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                 }))
                                 && binary::wraps(root, part.range.start, available))
                 {
-                    // The last operand must fit beside the operator, closing parenthesis and try operators.
+                    // A range has no space after its operator. Its closing bracket and comma need two columns.
                     if matches!(
                         lists.last().map(|list| list.kind),
                         Some(ListKind::SingleArgument { .. })
                     ) && let Some(right) = next
                         .as_ref()
                         .filter(|r| r.range.end == span.end && matches!(r.role, Role::Word))
-                        && let Some(tail) = suffix.strip_prefix(b")")
+                        && let Some(tail) = suffix.strip_prefix(if range { b"]" } else { b")" })
                         && (lines.depth + 1) * 4
                             + part.text.len()
                             + 2
@@ -5649,14 +5679,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 }
             }
             Role::IndexOpen(node) => {
-                let suffix = usize::from(closing_width(&source[node.range().end..]));
+                let suffix = usize::from(closing_punctuation(&source[node.range().end..], false, lists.iter().rev()).0);
                 let room = 100usize.saturating_sub(lines.column() + suffix);
                 if node.range().end - part.range.start > room / 3
                     && !lists.last().is_some_and(
                         |l| matches!(l.layout, ListLayout::Horizontal { start, .. } if start >= lines.start),
                     )
                     && chains::index_width(node)
-                        .is_some_and(|width| width > room && (lines.depth + 1) * 4 + width <= 100)
+                        .is_some_and(|width| width > room && (lines.depth + 1) * 4 + width + suffix <= 100)
                 {
                     lines.line();
                     lines.bytes.spaces((lines.depth + 1) * 4);

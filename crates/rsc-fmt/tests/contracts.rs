@@ -1856,6 +1856,34 @@ fn nested_match_closures_fit_the_enclosing_argument() {
     formatter_check::input(source);
 }
 
+/// The caller must fit through the first break in a nested method or borrowed function.
+/// Omitting the second callee kept a 61-column argument inline. Omitting the borrow split the wrong call.
+#[test]
+fn nested_calls_count_the_printed_argument_header() {
+    let source = include_bytes!("fixtures/chain-width/argument-headers.rs");
+    let expected = include_bytes!("fixtures/chain-width/argument-headers-default.rs");
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
+    }
+    formatter_check::input(source);
+}
+
+/// A slice can move with its method or onto a line with a comma. A range that cannot fit keeps its statement.
+/// Breaking at the range first split short bounds and caused a refusal on a long bound.
+#[test]
+fn slice_arguments_fit_the_method_before_the_range_breaks() {
+    let source = include_bytes!("fixtures/chain-width/argument-indices.rs");
+    let expected = include_bytes!("fixtures/chain-width/argument-indices-default.rs");
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
+    }
+    formatter_check::input(source);
+}
+
 /// The match subject can force a separate argument. A long binding can also split the chain before that call.
 #[test]
 fn match_closures_fit_the_call_and_its_binding() {
