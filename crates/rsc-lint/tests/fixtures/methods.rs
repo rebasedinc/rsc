@@ -56,7 +56,7 @@ fn mutable(mut hit: Finding, line: usize, message: &'static str) -> Finding {
     hit
 }
 
-pub(super) fn expected() -> Vec<Finding> {
+pub(super) fn expected(native: bool) -> Vec<Finding> {
     // The negative controls must exercise the exact same calls on Local.
     let lines: Vec<_> = SOURCE.lines().collect();
     assert!(lines[1..5].iter().chain(&lines[8..18]).eq(&lines[61..75]));
@@ -86,7 +86,7 @@ pub(super) fn expected() -> Vec<Finding> {
     let slice = "s[..i].as_bytes()";
     let filter = "s.filter(|&n| n != 0).next()";
     let skip = ".skip(i).next()";
-    vec![
+    let mut findings = vec![
         replace(2, "s.bytes().count()", bytes, "s.len()"),
         replace(3, "s.bytes().nth(i)", nth_byte, "s.as_bytes().get(i).copied()"),
         replace(4, "s.as_bytes().len()", needless, "s.len()"),
@@ -165,5 +165,19 @@ pub(super) fn expected() -> Vec<Finding> {
             nth_mut,
             Some(("iter_mut().nth", MACHINE, "get_mut")),
         ),
-    ]
+    ];
+    if native {
+        for hit in &mut findings {
+            if hit.rule == LAST.0
+                || hit.rule == next.0
+                || hit.range == span(111, "s.get(/* retain */ 0)")
+                || hit.range == span(126, "s.get(0)")
+                || hit.range == span(160, "s.get(/* keep */ 0)")
+                || hit.range == span(164, "s.get(0)")
+            {
+                hit.edits.clear();
+            }
+        }
+    }
+    findings
 }

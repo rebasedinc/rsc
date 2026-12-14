@@ -184,7 +184,7 @@ fn fixtures() -> [Fixture; 4] {
         },
         Fixture {
             name: "methods",
-            expected: methods::expected(),
+            expected: methods::expected(false),
             input: Input::Source {
                 path: "crates/rsc-lint/tests/fixtures/stock/methods.rs",
                 source: methods::SOURCE,

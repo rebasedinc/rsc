@@ -503,7 +503,7 @@ fn method_calls_match_driver() {
 fn compare_methods(edition: rsc_syntax::Edition) {
     use methods::span;
     use rsc_analysis::{Analysis, Input};
-    use rsc_lint::clippy::{Decision, GET_LAST_WITH_LEN, ITER_NEXT_SLICE, SourcePolicy, element_access, iterator_call};
+    use rsc_lint::clippy::{Decision, SourcePolicy, element_access, iterator_call};
 
     let tree = rsc_syntax::parse(methods::SOURCE.as_bytes(), edition);
     let input = Input {
@@ -562,18 +562,7 @@ fn compare_methods(edition: rsc_syntax::Edition) {
             ),
         ]
     );
-    let mut expected = methods::expected();
-    for hit in &mut expected {
-        if matches!(hit.rule, GET_LAST_WITH_LEN | ITER_NEXT_SLICE)
-            || hit.range == span(111, "s.get(/* retain */ 0)")
-            || hit.range == span(126, "s.get(0)")
-            || hit.range == span(160, "s.get(/* keep */ 0)")
-            || hit.range == span(164, "s.get(0)")
-        {
-            hit.edits.clear();
-        }
-    }
-    assert_eq!(got, expected);
+    assert_eq!(got, methods::expected(true));
 }
 
 /// A closer trait can redirect only the replacement. Keep the original warning and refuse the edit.
