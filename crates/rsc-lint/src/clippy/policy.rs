@@ -2,11 +2,11 @@
 
 use std::{collections::BTreeMap, ops::Range};
 
-use rsc_syntax::{Children, Element, Kind, NodeKind, SyntaxTree};
+use rsc_syntax::{Children, Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
 
 use crate::{
     CheckError, Finding, Level,
-    attribute::{Attribute, LintTarget},
+    attribute::{Attribute, LintTarget, Meta},
     check::{blocking_error, leading_end, opaque, supports_expectation},
 };
 
@@ -426,6 +426,14 @@ impl<'a> SourcePolicy<'a> {
         work: usize,
         mut active: impl FnMut(Range<usize>) -> bool,
     ) -> Result<Self, CheckError<'static>> {
+        Self::index(tree, work, |_, meta| !meta.conditional || active(meta.range()))
+    }
+
+    pub(super) fn index(
+        tree: &'a SyntaxTree<'_>,
+        work: usize,
+        mut include: impl FnMut(SyntaxNode<'a>, Meta<'a>) -> bool,
+    ) -> Result<Self, CheckError<'static>> {
         let source = tree.source();
         let mut remaining = work
             .checked_sub(tree.diagnostics().len())
@@ -452,7 +460,11 @@ impl<'a> SourcePolicy<'a> {
                 remaining = remaining
                     .checked_sub(node.range().len())
                     .ok_or_else(|| CheckError::Work(node.range()))?;
-                let Some(attr) = Attribute::cast(node, source) else {
+                let Some(meta) = Meta::cast(node, source) else {
+                    continue;
+                };
+                let direct = include(owner, meta);
+                let Some(attr) = meta.list() else {
                     continue;
                 };
                 let expression = matches!(
@@ -475,14 +487,13 @@ impl<'a> SourcePolicy<'a> {
                         span = region.clone();
                     }
                 }
-                let mut used = false;
-                let mut record = |item: Attribute<'a>| {
-                    if !item.conditional || active(item.range()) {
-                        used |= policy.record(item, source, &span, owner.kind() == NodeKind::File);
+                let file = owner.kind() == NodeKind::File;
+                let mut used = direct && policy.record(attr, source, &span, file);
+                attr.payloads(source, &mut |item| {
+                    if include(owner, item.into()) {
+                        used |= policy.record(item, source, &span, file);
                     }
-                };
-                record(attr);
-                attr.payloads(source, &mut record);
+                });
                 if used
                     && (span.is_empty()
                         || !expression && !supports_expectation(attr, owner, &mut leading, &mut remaining)?)

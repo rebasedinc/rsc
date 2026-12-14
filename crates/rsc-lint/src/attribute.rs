@@ -69,7 +69,18 @@ pub(super) struct Attribute<'a> {
     args: SyntaxNode<'a>,
 }
 
-impl<'a> Attribute<'a> {
+// Keep the path and the source bounds independent of the argument list.
+#[derive(Clone, Copy)]
+pub(super) struct Meta<'a> {
+    pub name: &'a [u8],
+    pub inner: bool,
+    pub conditional: bool,
+    start: usize,
+    end: usize,
+    pub body: Option<SyntaxNode<'a>>,
+}
+
+impl<'a> Meta<'a> {
     pub(super) fn cast(node: SyntaxNode<'a>, source: &'a [u8]) -> Option<Self> {
         let mut fields = parts(node, source);
         if !matches!(fields.next(), Some(Part::Text(b"#"))) {
@@ -81,12 +92,29 @@ impl<'a> Attribute<'a> {
         if !matches!(open, Some(Part::Text(b"["))) {
             return None;
         }
-        let (Some(Part::Node(path)), Some(Part::Node(args)), Some(Part::Text(b"]")), None) =
-            (fields.next(), fields.next(), fields.next(), fields.next())
-        else {
+        let Some(Part::Node(path)) = fields.next() else {
             return None;
         };
-        if path.kind() != NodeKind::Path || args.kind() != NodeKind::TokenTree || !args.text().starts_with(b"(") {
+        if path.kind() != NodeKind::Path {
+            return None;
+        }
+        let body = match fields.next()? {
+            Part::Text(b"]") => None,
+            Part::Node(args) if args.kind() == NodeKind::TokenTree => {
+                if !matches!(fields.next(), Some(Part::Text(b"]"))) {
+                    return None;
+                }
+                Some(args)
+            }
+            Part::Text(b"=") => {
+                let (Some(Part::Node(value)), Some(Part::Text(b"]"))) = (fields.next(), fields.next()) else {
+                    return None;
+                };
+                Some(value)
+            }
+            _ => return None,
+        };
+        if fields.next().is_some() {
             return None;
         }
         let name = path.text();
@@ -96,8 +124,43 @@ impl<'a> Attribute<'a> {
             conditional: false,
             start: node.range().start,
             end: node.range().end,
+            body,
+        })
+    }
+
+    pub(super) fn range(self) -> std::ops::Range<usize> {
+        self.start..self.end
+    }
+
+    pub(super) fn list(self) -> Option<Attribute<'a>> {
+        let args = self.body?;
+        (args.kind() == NodeKind::TokenTree && args.text().starts_with(b"(")).then_some(Attribute {
+            name: self.name,
+            inner: self.inner,
+            conditional: self.conditional,
+            start: self.start,
+            end: self.end,
             args,
         })
+    }
+}
+
+impl<'a> From<Attribute<'a>> for Meta<'a> {
+    fn from(attr: Attribute<'a>) -> Self {
+        Self {
+            name: attr.name,
+            inner: attr.inner,
+            conditional: attr.conditional,
+            start: attr.start,
+            end: attr.end,
+            body: Some(attr.args),
+        }
+    }
+}
+
+impl<'a> Attribute<'a> {
+    pub(super) fn cast(node: SyntaxNode<'a>, source: &'a [u8]) -> Option<Self> {
+        Meta::cast(node, source)?.list()
     }
 
     pub(super) fn range(self) -> std::ops::Range<usize> {
