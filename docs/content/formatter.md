@@ -304,7 +304,7 @@ mkdir "$run" &&
 
 Capture runs rustfmt twice on isolated copies. It uses an empty configuration and `skip_children=true`.
 Both passes must match the original reference. The command saves the toolchain, host, tool versions, configuration, licenses and fixture files.
-An existing destination stops capture. The two-column project manifest still uses the live comparison.
+An existing destination stops capture. Use the [project procedure](#capture-and-replay-project-files) for a two-column manifest.
 
 4. From a fresh checkout of the same revision, set `run` to the directory from step 3.
 5. Replay the capture offline. Compare a correction with its original reference.
@@ -321,6 +321,42 @@ A changed file reports its first different byte. A missing file or changed manif
 
 6. Review every difference before you accept a new pin. Only the owner changes the pin.
 7. Keep the earlier capture and its revision for rollback. Replay it with the corresponding checkout.
+
+### Capture and replay project files
+
+The project comparison checks each source in both default styles. Each manifest row keeps its language edition and path.
+The comparison uses an empty configuration and `skip_children=true`. It does not discover project settings.
+
+1. Write a UTF-8 manifest. Separate the language edition and path with one tab. Use one row per input.
+2. Start in the rsc root. Use a new capture directory. Record the rsc revision next to the capture.
+
+```sh
+run="$HOME/.local/state/subrosa/qualification/projects-$(git rev-parse --short HEAD)"
+mkdir "$run" &&
+    git rev-parse HEAD > "$run/revision.txt" &&
+    printf '2021\t%s\n2024\t%s\n' crates/rsc-fmt/tests/fixtures/{callback-width,return-receiver}/source.rs > "$run/input.tsv" &&
+    cargo xtask compare-fmt --manifest "$run/input.tsv" --capture "$run/saved" > "$run/capture.log"
+```
+
+3. Check the result. Each output row gives the original row number, language, style, outcome and path.
+4. Replay the saved comparison from a clean checkout at the recorded revision with the pinned tools and cached dependencies.
+
+```sh
+CARGO_NET_OFFLINE=true cargo xtask compare-fmt --manifest "$run/saved/projects.tsv" --replay > "$run/replay.log"
+diff -u "$run/capture.log" "$run/replay.log"
+```
+
+Expect four corrections in this example. Each correction uses the stable second pass and requires an identical third pass.
+The saved files keep the original source and each reference pass separately.
+For example, compare `1-2024-first.rs` with `1-2024-second.rs` for the first row in style 2024.
+Replay uses the saved paths as labels. It reads only the numbered copies for source and reference bytes.
+The `SHA256SUMS` file covers those copies, the manifest, configuration, toolchain and tool identities.
+Keep this file with the capture. These checks detect changed bytes. They do not authenticate the author.
+
+A difference reports the first differing byte, starting at zero. A difference fails qualification and leaves the complete capture available for review.
+A failed reference command or an incomplete write stops capture. A new run requires a new directory.
+Each input file, reference file and manifest can contain up to 8 MiB. A manifest can contain up to 32,768 rows.
+The checksum list has a 32 MiB limit. Capture and replay use the same 570-second comparison budget.
 
 ### Offline Subrosa checks
 

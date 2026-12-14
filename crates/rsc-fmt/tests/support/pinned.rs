@@ -53,8 +53,7 @@ pub(crate) fn read_limited(path: &Path, kib: u16) -> io::Result<Vec<u8>> {
 }
 
 pub(crate) fn identical(name: &str, actual: &[u8], expected: &[u8]) -> io::Result<()> {
-    if actual != expected {
-        let offset = actual.iter().zip(expected).take_while(|(a, b)| a == b).count();
+    if let Some(offset) = comparison::difference(actual, expected) {
         return Err(io::Error::other(format!("{name} differs at byte {offset}")));
     }
     Ok(())
@@ -164,7 +163,7 @@ impl Suite {
             let expected = &self.files[target];
             let tree = parse(&self.files[input], edition);
             let result = comparison::check(&tree, Options { style_edition }, expected);
-            if !matches!(&result, Ok(c) if c.bytes && c.stable && c.tree && c.macros) {
+            if !matches!(&result, Ok(c) if c.difference.is_none() && c.stable && c.tree && c.macros) {
                 failures += 1;
                 eprintln!("{input} ({year}, {style}) against {target}: {result:?}");
                 continue;

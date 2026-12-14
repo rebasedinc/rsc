@@ -16,7 +16,7 @@ pub(crate) fn edition(year: &str) -> Option<Edition> {
 
 #[derive(Debug)]
 pub(crate) struct Check {
-    pub(crate) bytes: bool,
+    pub(crate) difference: Option<usize>,
     pub(crate) tree: bool,
     pub(crate) macros: bool,
     pub(crate) stable: bool,
@@ -26,9 +26,14 @@ pub(crate) fn check<'a>(tree: &'a SyntaxTree<'_>, options: Options, expected: &[
     let output = format(tree, options)?;
     let candidate = parse(&output, tree.edition());
     Ok(Check {
-        bytes: output.as_ref() == expected,
+        difference: difference(&output, expected),
         tree: format_tree::equivalent(tree, &candidate),
         macros: macro_tokens::preserved(tree, &candidate, tree.edition()),
         stable: matches!(format(&candidate, options), Ok(second) if second == output),
     })
+}
+
+/// Return the first changed byte, including the end of a shorter file.
+pub(crate) fn difference(actual: &[u8], expected: &[u8]) -> Option<usize> {
+    (actual != expected).then(|| actual.iter().zip(expected).take_while(|(a, b)| a == b).count())
 }

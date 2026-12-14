@@ -1,9 +1,10 @@
-//! Capture the pinned suite once. Replay reads the saved files without starting rustfmt.
+//! Capture the pinned suite or project files. Replay reads the saved files without starting rustfmt.
 
-use super::{Result, pinned, reference, run_tool, with_workspace};
-use pinned::{Suite, Totals, identical, read};
+use super::{Counts, Project, Result, compare, pinned, projects, reference, run_tool, with_workspace};
+use pinned::{Suite, Totals, identical, read, read_limited};
 use std::{
     fs,
+    io::Write,
     path::Path,
     process::Command,
     time::{Duration, Instant},
@@ -11,8 +12,139 @@ use std::{
 
 const TOOLCHAIN: &[u8] = include_bytes!("../../../../rust-toolchain.toml");
 
-pub(super) fn capture(manifest: &Path, destination: &Path) -> Result<()> {
-    let mut suite = Suite::load(manifest)?;
+const PROJECTS: &str = "projects.tsv";
+const SUMS: &str = "SHA256SUMS";
+
+pub(super) fn manifest(path: &Path) -> Result<String> {
+    Ok(String::from_utf8(read_limited(path, 8192)?)?)
+}
+
+pub(super) fn digest(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut hex = String::with_capacity(64);
+    for byte in rscrypto::Sha256::digest(bytes) {
+        write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    hex
+}
+
+/// Use the manifest row for storage. Original paths serve only as labels during replay.
+pub(super) enum Run<'a> {
+    Live(&'a Path),
+    Capture {
+        work: &'a Path,
+        root: &'a Path,
+        sums: String,
+    },
+    Replay {
+        root: &'a Path,
+        sums: &'a str,
+    },
+}
+
+impl Run<'_> {
+    pub(super) fn work(&self) -> Option<&Path> {
+        match self {
+            Self::Live(work) | Self::Capture { work, .. } => Some(work),
+            Self::Replay { .. } => None,
+        }
+    }
+
+    pub(super) fn directory(&self) -> &Path {
+        match self {
+            Self::Live(work) | Self::Capture { work, .. } => work,
+            Self::Replay { root, .. } => root,
+        }
+    }
+
+    fn checksum(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
+        let line = format!("{}  {name}\n", digest(bytes));
+        match self {
+            Self::Live(_) => {}
+            Self::Capture { sums, .. } => {
+                sums.push_str(&line);
+            }
+            Self::Replay { sums, .. } => {
+                *sums = sums
+                    .strip_prefix(&line)
+                    .ok_or_else(|| format!("{SUMS} mismatch for {name}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn compare_projects(&mut self, root: &Path, rows: &str) -> Result<Counts> {
+        self.checksum(PROJECTS, rows.as_bytes())?;
+        for name in [
+            "rust-toolchain.toml",
+            "rustfmt.toml",
+            "rustc.txt",
+            "cargo.txt",
+            "rustfmt.txt",
+        ] {
+            self.checksum(name, &read(&root.join(name))?)?;
+        }
+        let counts = compare(self, &projects(rows)?)?;
+        match self {
+            Self::Capture { sums, .. } => {
+                fs::File::create_new(root.join(SUMS))?.write_all(sums.as_bytes())?;
+                identical(SUMS, &read_limited(&root.join(SUMS), 32768)?, sums.as_bytes())?;
+            }
+            Self::Replay { sums, .. } if !sums.is_empty() => return Err(format!("extra entry in {SUMS}").into()),
+            _ => {}
+        }
+        Ok(counts)
+    }
+
+    pub(super) fn file(&mut self, project: &Project<'_>, part: &str, original: &Path) -> Result<Vec<u8>> {
+        let name = format!("{}-{part}.rs", project.row);
+        let bytes = match self {
+            Self::Live(_) => return Ok(read_limited(original, 8192)?),
+            Self::Capture { root, .. } => {
+                let bytes = read_limited(original, 8192)?;
+                let path = root.join(&name);
+                fs::File::create_new(&path)?.write_all(&bytes)?;
+                identical(&name, &read_limited(&path, 8192)?, &bytes)?;
+                bytes
+            }
+            Self::Replay { root, .. } => read_limited(&root.join(&name), 8192)
+                .map_err(|e| format!("{} ({}): {e}", project.path.display(), project.year))?,
+        };
+        self.checksum(&name, &bytes)
+            .map_err(|e| format!("{} ({}): {e}", project.path.display(), project.year))?;
+        Ok(bytes)
+    }
+
+    pub(super) fn outcome(&self, project: &Project<'_>, style: &str, outcome: &str) {
+        if !matches!(self, Self::Live(_)) {
+            println!(
+                "{}\t{}\t{style}\t{outcome}\t{}",
+                project.row,
+                project.year,
+                project.path.display()
+            );
+        }
+    }
+}
+
+pub(super) fn capture(path: &Path, destination: &Path) -> Result<()> {
+    let rows = manifest(path)?;
+    if rows.lines().next().is_some_and(|line| line.split('\t').count() == 2) {
+        let counts = capture_into(destination, |work| {
+            let file = destination.join(PROJECTS);
+            fs::File::create_new(&file)?.write_all(rows.as_bytes())?;
+            identical(PROJECTS, manifest(&file)?.as_bytes(), rows.as_bytes())?;
+            Run::Capture {
+                work,
+                root: destination,
+                sums: String::new(),
+            }
+            .compare_projects(destination, &rows)
+        })?;
+        // A complete capture remains useful when a native result differs.
+        return counts.report();
+    }
+    let mut suite = Suite::load(path)?;
     capture_into(destination, |work| {
         verify_reference(work, &mut suite)?;
         suite.save(destination)?;
@@ -98,9 +230,16 @@ fn verify_reference(work: &Path, suite: &mut Suite) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn replay(manifest: &Path) -> Result<()> {
-    identity(manifest.parent().ok_or("missing snapshot directory")?)?;
-    let suite = Suite::load(manifest)?;
+pub(super) fn replay(path: &Path) -> Result<()> {
+    let root = path.parent().ok_or("missing snapshot directory")?;
+    identity(root)?;
+    if path.file_name().is_some_and(|name| name == PROJECTS) {
+        let sums = String::from_utf8(read_limited(&root.join(SUMS), 32768)?)?;
+        return Run::Replay { root, sums: &sums }
+            .compare_projects(root, &manifest(path)?)?
+            .report();
+    }
+    let suite = Suite::load(path)?;
     let Totals {
         exact,
         compiler,
@@ -111,4 +250,38 @@ pub(super) fn replay(manifest: &Path) -> Result<()> {
         suite.profiles.len()
     );
     Ok(())
+}
+
+/// Replay must use the saved source and detect a changed first pass even when the approved target still matches.
+#[test]
+fn replay_protects_the_original_reference() -> Result<()> {
+    with_workspace(|dir| {
+        let source = dir.join("callback.rs");
+        let list = dir.join("input.tsv");
+        let saved = dir.join("saved");
+        fs::write(&source, include_bytes!("../../tests/fixtures/callback-width/source.rs"))?;
+        fs::write(&list, format!("2021\t{}\n", source.display()))?;
+        capture(&list, &saved)?;
+        fs::remove_file(&source)?;
+        let manifest = saved.join(PROJECTS);
+        replay(&manifest)?;
+
+        let first = include_bytes!("../../tests/fixtures/callback-width/first.rs");
+        let target = include_bytes!("../../tests/fixtures/callback-width/stable.rs");
+        for style in ["2021", "2024"] {
+            assert_eq!(read(&saved.join(format!("1-{style}-first.rs")))?, first);
+            for pass in ["second", "third"] {
+                assert_eq!(read(&saved.join(format!("1-{style}-{pass}.rs")))?, target);
+            }
+        }
+        let mut changed = *first;
+        changed[0] ^= 1;
+        fs::write(saved.join("1-2024-first.rs"), changed)?;
+        let error = replay(&manifest).expect_err("replay accepted a changed first pass");
+        assert_eq!(
+            error.to_string(),
+            format!("{} (2021): SHA256SUMS mismatch for 1-2024-first.rs", source.display())
+        );
+        Ok(())
+    })
 }

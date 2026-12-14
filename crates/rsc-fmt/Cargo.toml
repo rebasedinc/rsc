@@ -7,5 +7,12 @@ publish.workspace = true
 [dependencies]
 rsc-syntax = { path = "../rsc-syntax", version = "0.1.0" }
 
+[dev-dependencies]
+rscrypto = { git = "https://github.com/loadingalias/rscrypto", branch = "main", default-features = false, features = ["sha2"] }
+
 [lints]
 workspace = true
+
+[[example]]
+name = "compare"
+test = true

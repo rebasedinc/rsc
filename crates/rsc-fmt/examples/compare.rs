@@ -14,8 +14,9 @@ mod snapshot;
 
 use rsc_fmt::{Options, StyleEdition};
 use rsc_syntax::{Edition, SyntaxTree, parse};
+use snapshot::Run;
 use std::{
-    env, fs, io,
+    env, fs,
     path::{Path, PathBuf},
     process::{Command, ExitCode, ExitStatus, Stdio},
     thread,
@@ -27,13 +28,13 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Default, Debug)]
 struct Counts {
     files: usize,
-    matches: usize,
+    exact: usize,
     different: usize,
     declined: usize,
     unstable: usize,
     structure: usize,
     oracle_conflicts: usize,
-    exceptions: usize,
+    corrections: usize,
 }
 
 fn main() -> ExitCode {
@@ -57,12 +58,17 @@ fn run() -> Result<()> {
         [] => {}
         _ => return Err("expected --capture DIRECTORY or --replay".into()),
     }
-    let rows = fs::read_to_string(manifest)?;
+    let rows = snapshot::manifest(Path::new(manifest))?;
     let inputs = projects(&rows)?;
-    with_workspace(|work| compare(work, &inputs))?.report()
+    with_workspace(|work| {
+        fs::write(work.join("rustfmt.toml"), [])?;
+        compare(&mut Run::Live(work), &inputs)
+    })?
+    .report()
 }
 
 struct Project<'a> {
+    row: usize,
     year: &'a str,
     edition: Edition,
     path: &'a Path,
@@ -70,10 +76,17 @@ struct Project<'a> {
 
 fn projects(rows: &str) -> Result<Vec<Project<'_>>> {
     let mut inputs = Vec::new();
-    for line in rows.lines() {
+    for (i, line) in rows.lines().enumerate() {
+        if i >= 32_768 {
+            return Err("the project manifest exceeds 32768 rows".into());
+        }
         let (year, path) = line.split_once('\t').ok_or("expected an edition, tab, and path")?;
+        if path.is_empty() || path.contains(['\t', '\r', '\0']) {
+            return Err(format!("invalid project path on line {}", i + 1).into());
+        }
         let edition = comparison::edition(year).ok_or_else(|| format!("unknown Rust edition {year}"))?;
         inputs.push(Project {
+            row: i + 1,
             year,
             edition,
             path: Path::new(path),
@@ -95,8 +108,7 @@ fn with_workspace<T>(compare: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     result
 }
 
-fn compare(work: &Path, inputs: &[Project<'_>]) -> Result<Counts> {
-    fs::write(work.join("rustfmt.toml"), [])?;
+fn compare(run: &mut Run<'_>, inputs: &[Project<'_>]) -> Result<Counts> {
     let mut counts = Counts::default();
     let limit = Instant::now();
     for language in inputs.chunk_by(|a, b| a.year == b.year) {
@@ -105,51 +117,69 @@ fn compare(work: &Path, inputs: &[Project<'_>]) -> Result<Counts> {
             let mut names = Vec::new();
             let mut sources = Vec::new();
             for project in batch {
-                names.push(work.join(format!("case{}.rs", names.len())));
-                sources.push(fs::read(project.path)?);
+                names.push(run.directory().join(format!("case{}.rs", names.len())));
+                sources.push(run.file(project, "source", project.path)?);
             }
             let trees: Vec<_> = sources.iter().map(|s| parse(s, edition)).collect();
             for (style, style_edition) in [("2021", StyleEdition::E2021), ("2024", StyleEdition::E2024)] {
                 if limit.elapsed() > Duration::from_secs(570) {
                     return Err("the corpus comparison exceeded 570 seconds".into());
                 }
-                for (name, source) in names.iter().zip(&sources) {
-                    fs::write(name, source)?;
+                if let Some(work) = run.work() {
+                    for (name, source) in names.iter().zip(&sources) {
+                        fs::write(name, source)?;
+                    }
+                    reference(work, year, style, &names)?;
                 }
-                reference(work, year, style, &names)?;
-                let first: Vec<_> = names.iter().map(fs::read).collect::<io::Result<_>>()?;
-                reference(work, year, style, &names)?;
+                let first = batch
+                    .iter()
+                    .zip(&names)
+                    .map(|(project, name)| run.file(project, &format!("{style}-first"), name))
+                    .collect::<Result<Vec<_>>>()?;
+                if let Some(work) = run.work() {
+                    reference(work, year, style, &names)?;
+                }
                 for ((((name, tree), project), once), source) in
                     names.iter().zip(&trees).zip(batch).zip(&first).zip(&sources)
                 {
-                    let twice = fs::read(name)?;
+                    let twice = run.file(project, &format!("{style}-second"), name)?;
                     counts.files += 1;
                     let expected = if once == &twice {
                         once
                     } else if project.approved(style, source, once, &twice) {
-                        reference(work, year, style, std::slice::from_ref(name))?;
-                        if fs::read(name)? != twice {
+                        if let Some(work) = run.work() {
+                            reference(work, year, style, std::slice::from_ref(name))?;
+                        }
+                        if run.file(project, &format!("{style}-third"), name)? != twice {
                             return Err("the approved layout changed on its third reference pass".into());
                         }
-                        counts.exceptions += 1;
                         &twice
                     } else {
                         counts.oracle_conflicts += 1;
+                        run.outcome(project, style, "reference conflict");
                         eprintln!(
                             "new rustfmt second-pass difference: {} ({year}, {style})",
                             project.path.display()
                         );
                         continue;
                     };
+                    let correction = once != &twice;
                     let failure = counts.check(tree, Options { style_edition }, expected);
-                    if let Some(reason) = failure
-                        && counts.files - counts.matches <= 10
-                    {
-                        eprintln!(
-                            "{reason}: {} ({year}, {style}, {} source bytes)",
-                            project.path.display(),
-                            source.len()
-                        );
+                    if let Some(reason) = failure {
+                        run.outcome(project, style, &reason);
+                        if counts.files - counts.exact - counts.corrections <= 10 {
+                            eprintln!(
+                                "{reason}: {} ({year}, {style}, {} source bytes)",
+                                project.path.display(),
+                                source.len()
+                            );
+                        }
+                    } else if correction {
+                        counts.corrections += 1;
+                        run.outcome(project, style, "correction");
+                    } else {
+                        counts.exact += 1;
+                        run.outcome(project, style, "exact");
                     }
                 }
             }
@@ -164,31 +194,30 @@ impl Project<'_> {
         (year == "2021"
             && style == "2024"
             && self.path.ends_with("src/codecs/pnm/decoder.rs")
-            && known_decoder_change(once, twice))
+            && known_decoder_change(source, once, twice))
             || (matches!(year, "2021" | "2024")
                 && (known_receiver_change(source, once, twice) || known_callback_change(source, once, twice)))
     }
 }
 
 impl Counts {
-    fn check(&mut self, tree: &SyntaxTree<'_>, options: Options, expected: &[u8]) -> Option<&'static str> {
+    fn check(&mut self, tree: &SyntaxTree<'_>, options: Options, expected: &[u8]) -> Option<String> {
         match comparison::check(tree, options, expected) {
             Err(_) => {
                 self.declined += 1;
-                Some("declined")
+                Some("declined".into())
             }
             Ok(check) => {
                 if !check.stable {
                     self.unstable += 1;
-                    Some("unstable")
+                    Some("unstable".into())
                 } else if !check.tree || !check.macros {
                     self.structure += 1;
-                    Some("structure")
-                } else if !check.bytes {
+                    Some("structure".into())
+                } else if let Some(offset) = check.difference {
                     self.different += 1;
-                    Some("different")
+                    Some(format!("different at byte {offset}"))
                 } else {
-                    self.matches += 1;
                     None
                 }
             }
@@ -197,7 +226,7 @@ impl Counts {
 
     fn report(self) -> Result<()> {
         println!("{self:?}");
-        if self.files != self.matches {
+        if self.files != self.exact + self.corrections {
             return Err("formatter qualification failed".into());
         }
         Ok(())
@@ -219,16 +248,10 @@ fn known_receiver_change(source: &[u8], first: &[u8], second: &[u8]) -> bool {
 }
 
 /// The approved reference difference changes one return in the PNM decoder.
-fn known_decoder_change(first: &[u8], second: &[u8]) -> bool {
-    let old =
-        b"                            return Err(DecoderError::InvalidDigit(ErrorDataSource::Preamble).into());\n";
-    let new = b"                            return Err(\n                                DecoderError::InvalidDigit(ErrorDataSource::Preamble).into()\n                            );\n";
-    let mut positions = first.windows(old.len()).enumerate().filter(|(_, w)| *w == old);
-    let Some((i, _)) = positions.next() else { return false };
-    positions.next().is_none()
-        && second.get(..i) == Some(&first[..i])
-        && second.get(i..i + new.len()) == Some(new)
-        && second.get(i + new.len()..) == Some(&first[i + old.len()..])
+fn known_decoder_change(source: &[u8], first: &[u8], second: &[u8]) -> bool {
+    snapshot::digest(source) == "5ed1656183662b94f06a387d9f821aea5536da6bfe9606dcabaef5a1e64a662a"
+        && snapshot::digest(first) == "ab26127bc2f6c757c5e8b9f3831b96e6e3da9e273c256f782e2bd030503be323"
+        && snapshot::digest(second) == "e488cc7ceb644b3907f5828ab43e81a73c3dd5ddf85e9ed03cc0cd8f934cd159"
 }
 
 fn reference(work: &Path, year: &str, style: &str, names: &[PathBuf]) -> Result<()> {
