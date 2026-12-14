@@ -177,10 +177,18 @@ fn checked_import_deletions() {
         mod c { use /* reason */ std; }\nmod d { pub(crate) use core; }\n\
         mod e { #[allow(unused_imports)] use core; fn next() {} }\n";
     let start = text.find("pub(crate)").unwrap();
-    let span = (start, start + "pub(crate) use core;".len());
+    let end = start + "pub(crate) use core;".len();
+    let span = (start, end, end);
     let removals = |src: &str, edition| import_deletions(&parse(src.as_bytes(), edition));
     assert_eq!(removals(text, Edition::E2024), BTreeSet::from([span]));
     assert_eq!(removals(text, Edition::E2015), BTreeSet::new());
+    for (src, range) in [
+        ("use core;\n", (0, 9, 10)),
+        ("use core;\r\n", (0, 9, 11)),
+        (" use core;\n", (1, 10, 10)),
+    ] {
+        assert_eq!(removals(src, Edition::E2021), BTreeSet::from([range]));
+    }
     for added in [
         "mod other;",
         "include!(\"more.rs\");",

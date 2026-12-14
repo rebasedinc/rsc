@@ -92,7 +92,17 @@ pub(super) fn input(bytes: &[u8]) {
                     );
                     let rule = hit.rule;
                     for (edit, _, replacement) in hit.edits() {
-                        assert!(range.start <= edit.start && edit.end <= range.end);
+                        if rule == "clippy::single_component_path_imports" {
+                            assert!(replacement.is_empty());
+                            assert_eq!(edit.start, range.start);
+                            assert!(range.end <= edit.end);
+                            if edit.end > range.end {
+                                assert!(edit.start == 0 || bytes[edit.start - 1] == b'\n');
+                                assert!(matches!(&bytes[range.end..edit.end], b"\n" | b"\r\n"));
+                            }
+                        } else {
+                            assert!(range.start <= edit.start && edit.end <= range.end);
+                        }
                         let original = &bytes[edit];
                         match rule {
                             "clippy::let_with_type_underscore" | "clippy::needless_else" => {

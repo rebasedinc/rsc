@@ -615,6 +615,7 @@ fn read(s: &&[i32]) {
 /// Keep both field warnings at the same bytes. A method visibility must not hide a free item in its body.
 /// Keep each nested assignment. Withhold deletions that discard comments or a tuple separator.
 /// Keep imports for later self paths. A public reexport can make the driver's deletion fail to compile.
+/// Public modules also exclude their private children from the single-component rule.
 /// Keep the semantics note on a self import. Renaming a type must preserve any warning about its original name.
 #[test]
 fn source_spellings() {

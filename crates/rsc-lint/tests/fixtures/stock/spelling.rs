@@ -302,6 +302,7 @@ mod imports {
     mod grouped { use {core, std}; use self::core::fmt; }
     mod exported { use core; pub use self::core::fmt; }
     mod annotated { use /* keep this */ std; }
+    pub mod exposed { use core; mod deeper { use std; } }
 }
 
 macro_rules! emit_items {

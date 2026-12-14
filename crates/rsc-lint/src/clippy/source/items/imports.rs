@@ -10,7 +10,8 @@ pub const SINGLE_COMPONENT_PATH_IMPORTS: &str = "clippy::single_component_path_i
 /// Return candidate deletions for one complete, compiler-validated crate without external module inputs.
 /// The host must match the action, source digest, rule, primary span and exact empty replacement before use.
 /// Exclude ambiguous directives, references through other modules and deletions that can discard comments.
-pub fn import_deletions(tree: &SyntaxTree<'_>) -> BTreeSet<(usize, usize)> {
+/// Each entry gives the shared start, primary end and edit end in original file bytes.
+pub fn import_deletions(tree: &SyntaxTree<'_>) -> BTreeSet<(usize, usize, usize)> {
     let mut items = Items::default();
     if tree.diagnostics().is_empty() {
         items.index_imports(tree.root(), true);
@@ -22,9 +23,23 @@ pub fn import_deletions(tree: &SyntaxTree<'_>) -> BTreeSet<(usize, usize)> {
             let [(range, false)] = ranges.as_slice() else {
                 return None;
             };
-            (range.start == start && !tree.source()[range.clone()].contains(&b'/')).then_some((start, range.end))
+            (range.start == start && !tree.source()[range.clone()].contains(&b'/'))
+                .then(|| (start, range.end, removal_end(tree.source(), range)))
         })
         .collect()
+}
+
+// Only an import that fills a line takes its line ending. The diagnostic ends at the semicolon.
+fn removal_end(bytes: &[u8], range: &Range<usize>) -> usize {
+    if range.start != 0 && bytes[range.start - 1] != b'\n' {
+        return range.end;
+    }
+    range.end
+        + match &bytes[range.end..] {
+            [b'\r', b'\n', ..] => 2,
+            [b'\n', ..] => 1,
+            _ => 0,
+        }
 }
 
 fn words(item: SyntaxNode<'_>, after: usize) -> Vec<Range<usize>> {
@@ -98,13 +113,15 @@ impl Items {
         let mut paths = BTreeSet::new();
         let mut qualified = BTreeSet::new();
         let mut modules = Vec::new();
+        let mut public_end = 0;
         for node in file.descendants_pruned(|kind| kind == N::Attribute) {
             let bounds = node.range();
             while modules.last().is_some_and(|end| *end <= bounds.start) {
                 modules.pop();
             }
             let scope = modules.last().copied().unwrap_or_default();
-            let word = (node.kind() == N::Item).then(|| &bytes[header(node).1]);
+            let item = (node.kind() == N::Item).then(|| header(node));
+            let word = item.as_ref().map(|(_, keyword)| &bytes[keyword.clone()]);
             if checking_edit {
                 match node.kind() {
                     N::Attribute => {
@@ -124,9 +141,16 @@ impl Items {
             match node.kind() {
                 N::File | N::Item if node.kind() == N::File || word == Some(b"mod") => {
                     modules.push(bounds.end);
-                    module(node, |id, start, span, attr| {
-                        pending.push((id, start, span, node.range(), attr))
-                    });
+                    // This rule skips public modules and all their descendants, including private children.
+                    if bounds.start >= public_end {
+                        if item.is_some_and(|(vis, _)| vis.is_some_and(|v| v.text() == b"pub")) {
+                            public_end = bounds.end;
+                        } else {
+                            module(node, |id, start, span, attr| {
+                                pending.push((id, start, span, node.range(), attr))
+                            });
+                        }
+                    }
                 }
                 N::Path if node.text().starts_with(b"self") => {
                     let mut tokens = node.tokens().filter(|(k, _)| !trivia(*k)).map(|(_, r)| &bytes[r]);
@@ -214,7 +238,7 @@ impl Items {
                     hit = hit.advice("remove this import");
                 } else if !review && !bytes[span.clone()].contains(&b'/') {
                     hit = hit.advice("remove it entirely");
-                    hit.change = Change::Replace("");
+                    hit.change = Change::Remove(start..removal_end(bytes, &span));
                 }
                 emit(hit);
             }

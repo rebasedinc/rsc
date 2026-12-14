@@ -147,6 +147,7 @@ The native test compares each selected rule separately with its findings in the 
 The [import checks](../../crates/rsc-lint/src/clippy/source/items/imports.rs) share the item walk.
 The single-component rule first indexes the complete file for later references. Start at the file node.
 Supply all active siblings and paths. Exclude incomplete modules and unresolved conditions.
+The single-component rule skips public modules and their children. A restricted visibility such as `pub(crate)` keeps the check active.
 The other two rules can check an individual import. Resolve each name in a group separately.
 
 Keep the note about the possible change in meaning when removing `::{self}`.
@@ -155,7 +156,8 @@ Compare the warning even when the edit needs review.
 
 1. Use `import_deletions` only for a complete, validated crate in one file.
 2. Match the rule, action, file digest and primary range against the compiler proposal.
-3. Require one empty replacement over that exact range. Verify each required compilation before a write.
+3. Require one empty replacement at the verified start and edit end. Verify each required compilation before a write.
+   Only an import that fills a line also removes its LF or CRLF. The warning ends at the semicolon.
 
 The check withholds permission for expansions, external modules, unresolved attributes and ambiguous paths.
 Other valid deletions in those files can also require review.
