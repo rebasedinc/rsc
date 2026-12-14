@@ -4,12 +4,11 @@ use std::collections::BTreeMap;
 
 use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 
-use crate::{Adjustments, Analysis, Base, Method, Owner, Receiver, Site, Slice, method_name};
+use crate::{Adjustments, Analysis, Base, Method, Owner, Receiver, Site, Slice, method_name, types::TypeName};
 
 #[derive(Debug, Default)]
 pub(super) struct Scope<'a> {
-    pub(super) structs: BTreeMap<&'a str, usize>,
-    pub(super) aliases: BTreeMap<&'a str, SyntaxNode<'a>>,
+    pub(super) types: BTreeMap<&'a str, TypeName<'a>>,
     pub(super) traits: BTreeMap<&'a str, Vec<Declaration<'a>>>,
     inherent: BTreeMap<Base<'a>, BTreeMap<&'a str, Owner>>,
     extensions: BTreeMap<Receiver<'a>, BTreeMap<&'a str, Owner>>,
@@ -99,10 +98,10 @@ pub(super) fn collect<'a>(root: SyntaxNode<'a>, analysis: &mut Analysis<'a>) -> 
                 "fn" => functions.push(item),
                 "mod" if item.text().ends_with(b"}") => modules.push(item),
                 "type" if !generic(item) => {
-                    scope.aliases.insert(name, children(item, N::Type).next()?);
+                    scope.types.insert(name, TypeName::Alias(children(item, N::Type).next()?));
                 }
                 "struct" if !generic(item) => {
-                    scope.structs.insert(name, item.range().start);
+                    scope.types.insert(name, TypeName::Struct(item.range().start));
                 }
                 "trait" if !generic(item) => {
                     scope.traits.insert(name, declarations(item)?);

@@ -4,6 +4,13 @@ use rsc_syntax::{Element, NodeKind as N, SyntaxNode};
 
 use crate::scope::{Scope, ident, standard_path, tokens};
 
+/// A type name borrows its declaration in the current module.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum TypeName<'a> {
+    Alias(SyntaxNode<'a>),
+    Struct(usize),
+}
+
 /// The type under the shared references, with lifetimes erased.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Base<'a> {
@@ -66,12 +73,13 @@ impl<'a> Scope<'a> {
                 }
                 Base::VecDeque(self.primitive(elem)?)
             } else {
-                let name = ident(text)?;
-                if let Some(alias) = self.aliases.get(name) {
-                    ty = *alias;
-                    continue;
+                match *self.types.get(ident(text)?)? {
+                    TypeName::Alias(alias) => {
+                        ty = alias;
+                        continue;
+                    }
+                    TypeName::Struct(offset) => Base::Struct(offset),
                 }
-                Base::Struct(*self.structs.get(name)?)
             };
             return Some(Receiver { base, references });
         }
@@ -80,7 +88,7 @@ impl<'a> Scope<'a> {
 
     fn primitive(&self, bytes: &'a [u8]) -> Option<&'a str> {
         let name = ident(bytes)?;
-        if self.aliases.contains_key(name) || self.structs.contains_key(name) || self.traits.contains_key(name) {
+        if self.types.contains_key(name) || self.traits.contains_key(name) {
             return None;
         }
         match name {
