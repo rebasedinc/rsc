@@ -57,7 +57,7 @@ impl Run<'_> {
         }
     }
 
-    fn checksum(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
+    pub(super) fn checksum(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
         let line = format!("{}  {name}\n", digest(bytes));
         match self {
             Self::Live(_) => {}
@@ -74,6 +74,13 @@ impl Run<'_> {
     }
 
     fn compare_projects(&mut self, root: &Path, rows: &str) -> Result<Counts> {
+        self.header(root, rows)?;
+        let counts = compare(self, &projects(rows)?)?;
+        self.finish(root)?;
+        Ok(counts)
+    }
+
+    pub(super) fn header(&mut self, root: &Path, rows: &str) -> Result<()> {
         self.checksum(PROJECTS, rows.as_bytes())?;
         for name in [
             "rust-toolchain.toml",
@@ -84,7 +91,10 @@ impl Run<'_> {
         ] {
             self.checksum(name, &read(&root.join(name))?)?;
         }
-        let counts = compare(self, &projects(rows)?)?;
+        Ok(())
+    }
+
+    pub(super) fn finish(&mut self, root: &Path) -> Result<()> {
         match self {
             Self::Capture { sums, .. } => {
                 fs::File::create_new(root.join(SUMS))?.write_all(sums.as_bytes())?;
@@ -93,7 +103,7 @@ impl Run<'_> {
             Self::Replay { sums, .. } if !sums.is_empty() => return Err(format!("extra entry in {SUMS}").into()),
             _ => {}
         }
-        Ok(counts)
+        Ok(())
     }
 
     pub(super) fn file(&mut self, project: &Project<'_>, part: &str, original: &Path) -> Result<Vec<u8>> {
@@ -152,7 +162,7 @@ pub(super) fn capture(path: &Path, destination: &Path) -> Result<()> {
     })
 }
 
-fn capture_into<T>(destination: &Path, save: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+pub(super) fn capture_into<T>(destination: &Path, save: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     fs::create_dir(destination).map_err(|e| format!("cannot create {}: {e}", destination.display()))?;
     let result = with_workspace(|work| {
         fs::write(work.join("rustfmt.toml"), [])?;

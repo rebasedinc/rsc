@@ -17,7 +17,7 @@ use rsc_syntax::{Edition, SyntaxTree, parse};
 use snapshot::Run;
 use std::{
     env, fs,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, ExitCode, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -108,8 +108,22 @@ fn with_workspace<T>(compare: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     result
 }
 
-fn compare(run: &mut Run<'_>, inputs: &[Project<'_>]) -> Result<Counts> {
-    let mut counts = Counts::default();
+/// Run the two reference passes on each batch before selecting a native target.
+struct Reference<'a> {
+    project: &'a Project<'a>,
+    style: &'static str,
+    style_edition: StyleEdition,
+    name: &'a Path,
+    source: &'a [u8],
+    once: &'a [u8],
+    twice: &'a [u8],
+}
+
+fn references(
+    run: &mut Run<'_>,
+    inputs: &[Project<'_>],
+    mut visit: impl FnMut(&mut Run<'_>, Reference<'_>, &SyntaxTree<'_>) -> Result<()>,
+) -> Result<()> {
     let limit = Instant::now();
     for language in inputs.chunk_by(|a, b| a.year == b.year) {
         let Project { year, edition, .. } = language[0];
@@ -143,48 +157,80 @@ fn compare(run: &mut Run<'_>, inputs: &[Project<'_>]) -> Result<Counts> {
                     names.iter().zip(&trees).zip(batch).zip(&first).zip(&sources)
                 {
                     let twice = run.file(project, &format!("{style}-second"), name)?;
-                    counts.files += 1;
-                    let expected = if once == &twice {
-                        once
-                    } else if project.approved(style, source, once, &twice) {
-                        if let Some(work) = run.work() {
-                            reference(work, year, style, std::slice::from_ref(name))?;
-                        }
-                        if run.file(project, &format!("{style}-third"), name)? != twice {
-                            return Err("the approved layout changed on its third reference pass".into());
-                        }
-                        &twice
-                    } else {
-                        counts.oracle_conflicts += 1;
-                        run.outcome(project, style, "reference conflict");
-                        eprintln!(
-                            "new rustfmt second-pass difference: {} ({year}, {style})",
-                            project.path.display()
-                        );
-                        continue;
-                    };
-                    let correction = once != &twice;
-                    let failure = counts.check(tree, Options { style_edition }, expected);
-                    if let Some(reason) = failure {
-                        run.outcome(project, style, &reason);
-                        if counts.files - counts.exact - counts.corrections <= 10 {
-                            eprintln!(
-                                "{reason}: {} ({year}, {style}, {} source bytes)",
-                                project.path.display(),
-                                source.len()
-                            );
-                        }
-                    } else if correction {
-                        counts.corrections += 1;
-                        run.outcome(project, style, "correction");
-                    } else {
-                        counts.exact += 1;
-                        run.outcome(project, style, "exact");
-                    }
+                    visit(
+                        run,
+                        Reference {
+                            project,
+                            style,
+                            style_edition,
+                            name,
+                            source,
+                            once,
+                            twice: &twice,
+                        },
+                        tree,
+                    )?;
                 }
             }
         }
     }
+    Ok(())
+}
+
+fn compare(run: &mut Run<'_>, inputs: &[Project<'_>]) -> Result<Counts> {
+    let mut counts = Counts::default();
+    references(run, inputs, |run, case, tree| {
+        let Reference {
+            project,
+            style,
+            style_edition,
+            name,
+            source,
+            once,
+            twice,
+        } = case;
+        let year = project.year;
+        counts.files += 1;
+        let expected = if once == twice {
+            once
+        } else if project.approved(style, source, once, twice) {
+            if let Some(work) = run.work() {
+                reference(work, year, style, &[name])?;
+            }
+            if run.file(project, &format!("{style}-third"), name)? != twice {
+                return Err("the approved layout changed on its third reference pass".into());
+            }
+            twice
+        } else {
+            counts.oracle_conflicts += 1;
+            run.outcome(project, style, "reference conflict");
+            eprintln!(
+                "new rustfmt second-pass difference: {} ({year}, {style})",
+                project.path.display()
+            );
+            return Ok(());
+        };
+        let correction = once != twice;
+        let failure = counts.check(tree, Options { style_edition }, expected);
+        if let Some(reason) = failure {
+            run.outcome(project, style, &reason);
+            if counts.files - counts.exact - counts.corrections <= 10 {
+                eprintln!(
+                    "{reason}: {} ({year}, {style}, {} source bytes)",
+                    project.path.display(),
+                    source.len()
+                );
+            }
+        } else if correction {
+            counts.corrections += 1;
+            run.outcome(project, style, "correction");
+        } else {
+            counts.exact += 1;
+            run.outcome(project, style, "exact");
+        }
+
+        Ok(())
+    })?;
     Ok(counts)
 }
 
@@ -254,7 +300,7 @@ fn known_decoder_change(source: &[u8], first: &[u8], second: &[u8]) -> bool {
         && snapshot::digest(second) == "e488cc7ceb644b3907f5828ab43e81a73c3dd5ddf85e9ed03cc0cd8f934cd159"
 }
 
-fn reference(work: &Path, year: &str, style: &str, names: &[PathBuf]) -> Result<()> {
+fn reference(work: &Path, year: &str, style: &str, names: &[impl AsRef<std::ffi::OsStr>]) -> Result<()> {
     let mut command = Command::new("rustfmt");
     command
         .current_dir(work)
