@@ -24,8 +24,8 @@ pub fn formatting(node: SyntaxNode<'_>, mut emit: impl FnMut(FormattingMatch)) {
     let hit = match node.kind() {
         N::Block => return adjacent(node, &mut emit),
         N::Aggregate if node.text().starts_with(b"[") => return array(node, &mut emit),
-        N::Binary => operators(node),
-        N::Expression if is_if(node) => branch(node),
+        N::Binary => binary(node).and_then(operators),
+        N::Expression if is_if(node) => alternatives(node).and_then(branch),
         _ => None,
     };
     if let Some(hit) = hit {
@@ -33,8 +33,7 @@ pub fn formatting(node: SyntaxNode<'_>, mut emit: impl FnMut(FormattingMatch)) {
     }
 }
 
-fn operators(node: SyntaxNode<'_>) -> Option<FormattingMatch> {
-    let [left, op, right] = binary(node)?;
+pub(super) fn operators([left, op, right]: [SyntaxNode<'_>; 3]) -> Option<FormattingMatch> {
     if right.kind() != N::Prefix || op.range().end != right.range().start {
         return None;
     }
@@ -62,7 +61,7 @@ fn operators(node: SyntaxNode<'_>) -> Option<FormattingMatch> {
         )
     } else {
         if binary.ends_with('=') && !matches!(binary, "==" | "!=" | "<=" | ">=")
-            || !node.source()[prefix.range().end..range.end].ends_with(b" ")
+            || !op.source()[prefix.range().end..range.end].ends_with(b" ")
         {
             return None;
         }
@@ -89,12 +88,15 @@ fn is_if(node: SyntaxNode<'_>) -> bool {
     node.kind() == N::Expression && node.text().starts_with(b"if")
 }
 
-fn branch(node: SyntaxNode<'_>) -> Option<FormattingMatch> {
+pub(super) fn alternatives(node: SyntaxNode<'_>) -> Option<[SyntaxNode<'_>; 2]> {
     let mut children = node.child_nodes();
     let then = children.find(|n| n.kind() == N::Block)?;
-    let next = children.next()?;
+    Some([then, children.next()?])
+}
+
+pub(super) fn branch([then, next]: [SyntaxNode<'_>; 2]) -> Option<FormattingMatch> {
     let range = then.range().end..next.range().start;
-    let gap = str::from_utf8(&node.source()[range.clone()]).ok()?;
+    let gap = str::from_utf8(&then.source()[range.clone()]).ok()?;
     let (before, after) = gap.split_once("else")?;
     if !after.contains('\n') || gap.contains('/') {
         return None;

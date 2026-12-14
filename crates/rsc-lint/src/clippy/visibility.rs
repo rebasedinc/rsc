@@ -21,7 +21,7 @@ pub struct VisibilityMatch {
 
 /// Compare one active free item in validated source. Exclude associated items and external expansions.
 /// Resolve the source policy separately for each result. Two alternatives can cover the same bytes.
-pub fn item_visibility(item: SyntaxNode<'_>, mut emit: impl FnMut(VisibilityMatch)) {
+pub fn item_visibility(item: SyntaxNode<'_>, emit: impl FnMut(VisibilityMatch)) {
     if item.kind() != NodeKind::Item {
         return;
     }
@@ -31,6 +31,10 @@ pub fn item_visibility(item: SyntaxNode<'_>, mut emit: impl FnMut(VisibilityMatc
     if vis.kind() != NodeKind::Visibility {
         return;
     }
+    restricted(vis, emit);
+}
+
+pub(super) fn restricted(vis: SyntaxNode<'_>, mut emit: impl FnMut(VisibilityMatch)) {
     let range = vis.range();
     let text = vis.text();
     let mut comment = false;

@@ -9,7 +9,7 @@ use rsc_syntax::{LiteralExpr, NodeKind as N, SyntaxNode};
 
 use super::{
     NEEDLESS_RAW_STRINGS, NumericMatch, NumericOptions, PatternChecks, PrecedenceMatch, REST_PATTERN_ACCESSIBLE_FIELD,
-    RawStringMatch, formatting, numeric_literal, precedence, raw_string,
+    RawStringMatch, numeric_literal, raw_string,
 };
 
 /// One candidate in the original source. Resolve its own policy before requesting replacements.
@@ -236,30 +236,7 @@ impl SourceChecks {
                 .advice("use a more informative name"),
             ),
             N::Binary | N::Postfix | N::Block | N::Expression | N::Aggregate | N::Statement => {
-                if run.precedence
-                    && matches!(node.kind(), N::Binary | N::Postfix)
-                    && let Some(m) = precedence(node)
-                {
-                    let mut hit = SourceMatch::new(m.rule, node.range(), m.message);
-                    hit.change = Change::Precedence(m);
-                    emit(hit);
-                }
-                if match node.kind() {
-                    N::Binary => run.operators,
-                    N::Block => run.adjacent,
-                    N::Expression => run.branches,
-                    N::Aggregate => run.arrays,
-                    _ => false,
-                } {
-                    formatting(node, |m| {
-                        let mut hit = SourceMatch::new(m.rule, m.range, m.message);
-                        hit.advice = Some(m.advice);
-                        emit(hit);
-                    });
-                }
-                if let Some(hit) = expressions::check(node, run) {
-                    emit(hit);
-                }
+                expressions::visit(node, run, emit);
             }
             _ => {}
         }

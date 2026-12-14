@@ -3,15 +3,68 @@
 use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 
 use super::{Change, Passes, SourceMatch};
-use crate::{attribute::trivia, clippy::binary};
+use crate::{
+    attribute::trivia,
+    clippy::{FormattingMatch, PrecedenceMatch, binary, formatting, precedence},
+};
 
-pub(super) fn check<'a>(node: SyntaxNode<'a>, run: &Passes) -> Option<SourceMatch<'a>> {
-    match node.kind() {
+pub(super) fn visit<'a>(node: SyntaxNode<'a>, run: &Passes, mut emit: impl FnMut(SourceMatch<'a>)) {
+    let layout = |m: FormattingMatch| {
+        let mut hit = SourceMatch::new(m.rule, m.range, m.message);
+        hit.advice = Some(m.advice);
+        hit
+    };
+    let order = |m: PrecedenceMatch<'a>| {
+        let mut hit = SourceMatch::new(m.rule, node.range(), m.message);
+        hit.change = Change::Precedence(m);
+        hit
+    };
+    let hit = match node.kind() {
         N::Statement if run.placeholder => placeholder(node),
-        N::Binary if run.assignments => assignments(node),
-        N::Expression if run.alternatives && node.text().starts_with(b"if") => branch(node),
+        N::Binary if run.precedence || run.operators || run.assignments => {
+            let Some(parts) = binary(node) else { return };
+            if run.precedence
+                && let Some(m) = precedence::operators(parts)
+            {
+                emit(order(m));
+            }
+            if run.operators
+                && let Some(m) = formatting::operators(parts)
+            {
+                emit(layout(m));
+            }
+            if !run.assignments {
+                return;
+            }
+            assignments(node, parts)
+        }
+        N::Expression if (run.branches || run.alternatives) && node.text().starts_with(b"if") => {
+            let Some(parts) = formatting::alternatives(node) else {
+                return;
+            };
+            if run.branches
+                && let Some(m) = formatting::branch(parts)
+            {
+                emit(layout(m));
+            }
+            if !run.alternatives {
+                return;
+            }
+            branch(parts)
+        }
+        N::Block if run.adjacent => return formatting(node, |m| emit(layout(m))),
+        N::Aggregate if run.arrays && node.text().starts_with(b"[") => return formatting(node, |m| emit(layout(m))),
         N::Aggregate | N::Postfix if run.parentheses && node.text().ends_with(b")") => parentheses(node),
         _ => None,
+    };
+    if node.kind() == N::Postfix
+        && run.precedence
+        && let Some(m) = precedence(node)
+    {
+        emit(order(m));
+    }
+    if let Some(hit) = hit {
+        emit(hit);
     }
 }
 
@@ -69,8 +122,7 @@ fn enclosed(node: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     Some(inner)
 }
 
-fn assignments(node: SyntaxNode<'_>) -> Option<SourceMatch<'_>> {
-    let [_, op, mut rhs] = binary(node)?;
+fn assignments<'a>(node: SyntaxNode<'a>, [_, op, mut rhs]: [SyntaxNode<'a>; 3]) -> Option<SourceMatch<'a>> {
     if op.text() != b"=" {
         return None;
     }
@@ -87,10 +139,7 @@ fn assignments(node: SyntaxNode<'_>) -> Option<SourceMatch<'_>> {
     ))
 }
 
-fn branch(node: SyntaxNode<'_>) -> Option<SourceMatch<'_>> {
-    let mut children = node.child_nodes();
-    let then = children.find(|n| n.kind() == N::Block)?;
-    let next = children.next()?;
+fn branch([then, next]: [SyntaxNode<'_>; 2]) -> Option<SourceMatch<'_>> {
     if next.kind() == N::Expression && next.text().starts_with(b"if") {
         let mut nested = next.child_nodes();
         nested.find(|n| n.kind() == N::Block)?;
@@ -107,7 +156,7 @@ fn branch(node: SyntaxNode<'_>) -> Option<SourceMatch<'_>> {
         return None;
     }
     let from = then.range().end;
-    let gap = str::from_utf8(&node.source()[from..next.range().start]).ok()?;
+    let gap = str::from_utf8(&then.source()[from..next.range().start]).ok()?;
     let body = str::from_utf8(next.text()).ok()?.strip_prefix('{')?.strip_suffix('}')?;
     if gap.trim() != "else" || !body.trim().is_empty() {
         return None;

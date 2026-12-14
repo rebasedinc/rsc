@@ -5,7 +5,7 @@ use std::ops::Range;
 use rsc_syntax::{Element, NodeKind as N, SyntaxNode};
 
 use super::{Change, Passes, SourceMatch};
-use crate::{attribute::trivia, clippy::item_visibility};
+use crate::{attribute::trivia, clippy::visibility::restricted};
 
 #[derive(Debug, Default)]
 pub(super) struct Items {
@@ -72,8 +72,12 @@ impl Items {
             }
             _ => {}
         }
-        if run.visibility && vis.is_some() && !matches!(self.scopes.last(), Some((_, Body::Associated))) {
-            item_visibility(item, |m| {
+        if run.visibility
+            && let Some(vis) = vis
+            && vis.text() != b"pub"
+            && !matches!(self.scopes.last(), Some((_, Body::Associated)))
+        {
+            restricted(vis, |m| {
                 let mut hit = SourceMatch::new(m.rule, m.range, m.message);
                 if let Some((_, text)) = m.suggestion {
                     hit = hit.advice(if m.rule == "clippy::pub_with_shorthand" {

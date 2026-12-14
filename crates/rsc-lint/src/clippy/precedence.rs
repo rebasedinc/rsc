@@ -94,7 +94,11 @@ pub fn precedence(node: SyntaxNode<'_>) -> Option<PrecedenceMatch<'_>> {
     if node.kind() != N::Binary {
         return None;
     }
-    let parts @ [left, op, right] = binary(node)?;
+    operators(binary(node)?)
+}
+
+pub(super) fn operators(parts: [SyntaxNode<'_>; 3]) -> Option<PrecedenceMatch<'_>> {
+    let [left, op, right] = parts;
     let include_shifts = match op.text() {
         b"&" | b"|" | b"^" => true,
         b"<<" | b">>" => false,
