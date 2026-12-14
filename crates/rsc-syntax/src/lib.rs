@@ -16,6 +16,7 @@ mod escape;
 mod literal;
 mod scan;
 mod unicode_data;
+pub use scan::{is_identifier_continue, is_identifier_start};
 
 /// The Rust edition selected by the source file's project.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]

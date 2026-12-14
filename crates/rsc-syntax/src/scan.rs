@@ -77,7 +77,7 @@ impl<'a> Cursor<'a> {
             }
             _ => match unit(self.bytes) {
                 (Some(c), _) if space(c) => self.whitespace(),
-                (Some(c), _) if xid_start(c) || emoji(c) => self.name_or_literal(edition),
+                (Some(c), _) if is_identifier_start(c) || emoji(c) => self.name_or_literal(edition),
                 (c, width) => {
                     self.at = width;
                     self.fail(if c.is_some() {
@@ -164,7 +164,7 @@ impl<'a> Cursor<'a> {
                 rest = tail;
             } else if !b.is_ascii()
                 && let (Some(c), width) = unit(rest)
-                && properties(c) & 2 != 0
+                && is_identifier_continue(c)
             {
                 rest = &rest[width..];
             } else {
@@ -463,16 +463,28 @@ fn properties(c: char) -> u32 {
 pub(super) fn starts_name(bytes: &[u8]) -> bool {
     match bytes.first() {
         Some(b) if b.is_ascii() => b.is_ascii_alphabetic() || *b == b'_',
-        Some(_) => unit(bytes).0.is_some_and(xid_start),
+        Some(_) => unit(bytes).0.is_some_and(is_identifier_start),
         None => false,
     }
 }
 
-fn xid_start(c: char) -> bool {
+/// Whether a character can start a Rust identifier, including an underscore.
+#[must_use]
+pub fn is_identifier_start(c: char) -> bool {
     if c.is_ascii() {
         c.is_ascii_alphabetic() || c == '_'
     } else {
         properties(c) & 1 != 0
+    }
+}
+
+/// Whether a character has the Unicode XID_Continue property used by Rust identifiers.
+#[must_use]
+pub fn is_identifier_continue(c: char) -> bool {
+    if c.is_ascii() {
+        ASCII_NAME[c as usize]
+    } else {
+        properties(c) & 2 != 0
     }
 }
 
