@@ -1094,6 +1094,11 @@ mod exclusive {
     pub fn first(s:&mut [i32])->Option<&mut i32> {s[0..].iter_mut().next()}
     pub fn pair(s:&mut [i32;2])->Option<&mut i32> {s[1..].iter_mut().next()}
     pub fn unknown(s:&mut [i32])->Option<&mut i32> {s[1..].iter_mut().next()}
+    pub fn guarded(s:&mut [i32])->Option<&mut i32> {if s.is_empty() {return None;} s[1..].iter_mut().next()}
+    pub fn past(s:&mut [i32])->Option<&mut i32> {if s.is_empty() {return None;} s[2..].iter_mut().next()}
+    pub fn empty(s:&mut [i32])->Option<&mut i32> {if !s.is_empty() {return None;} s[1..].iter_mut().next()}
+    pub fn end<'a>(s:&'a mut [i32;1])->Option<&'a mut i32> {s[1..].iter_mut().next()}
+    pub fn noted(s:&mut [i32;2])->Option<&mut i32> {s[1..].iter_mut() /* keep */.next()}
 }
 ";
     for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {
@@ -1133,6 +1138,11 @@ mod exclusive {
                 (LAST, None),
                 (LAST, None),
                 (NEXT, Some("s.first_mut()")),
+                (NEXT, Some("s.get_mut(1)")),
+                (NEXT, None),
+                (NEXT, Some("s.get_mut(1)")),
+                (NEXT, None),
+                (NEXT, None),
                 (NEXT, Some("s.get_mut(1)")),
                 (NEXT, None),
             ],

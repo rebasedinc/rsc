@@ -242,12 +242,13 @@ impl<'a> Scope<'a> {
             };
             if let Some(receiver) = self.lower(ty).filter(|r| r.references > 0) {
                 params.insert(name, receiver);
-            } else if tokens(ty).take(2).eq([b"&".as_slice(), b"mut"])
+            } else if ty.text().starts_with(b"&")
+                && words(ty).next() == Some("mut")
                 && let Some(inner) = children(ty, N::Type).next().and_then(|t| self.lower(t))
                 && inner.references == 0
                 && self.traits.is_empty()
             {
-                // Shared methods on a range reborrow the slice. A visible extension can change this lookup.
+                // Exclude extensions before proving an exclusive reborrow, including a reference with a lifetime.
                 exclusive.insert(
                     name,
                     Receiver {
@@ -260,11 +261,12 @@ impl<'a> Scope<'a> {
         let mut nonempty = std::collections::BTreeSet::new();
         let scope = analysis.scopes.len();
         for statement in children(body, N::Statement) {
-            // A direct return on the empty path dominates subsequent statements. Only immutable bindings qualify.
+            // A direct return on the empty path dominates subsequent statements. A fixed binding
+            // keeps the slice length even when the function can change individual elements.
             let mut guard = tokens(statement);
             if guard.next() == Some(b"if")
                 && let Some(name) = guard.next().and_then(ident)
-                && let Some(&ty) = params.get(name)
+                && let Some(&ty) = params.get(name).or_else(|| exclusive.get(name))
                 && guard.eq([
                     b".".as_slice(),
                     b"is_empty",

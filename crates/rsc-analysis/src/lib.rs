@@ -201,14 +201,23 @@ impl<'a> Methods<'a> {
         self.0.slices.get(&(r.start, r.end)).copied().ok_or(Missing::Receiver)
     }
 
-    /// Select a shared method on the receiver before indexing.
+    /// Select a method on the array or slice parameter before indexing.
     ///
     /// # Errors
     /// Refuse a missing receiver or an unknown method.
-    pub fn before_index(self, index: SyntaxNode<'_>, name: &str) -> Result<Method<'a>, Missing> {
+    pub fn before_index(self, index: SyntaxNode<'_>, name: &str) -> Result<Owner, Missing> {
         let slice = self.indexed(index)?;
-        self.0.scopes[slice.scope]
+        let scope = &self.0.scopes[slice.scope];
+        // Only an exclusive parameter with no competing traits can reborrow the slice mutably.
+        // An array unsizes after the reborrow. Neither adjustment runs user code.
+        if matches!(name, "first_mut" | "get_mut") {
+            return (slice.mutable && scope.traits.is_empty())
+                .then_some(Owner::Slice)
+                .ok_or(Missing::Method);
+        }
+        scope
             .lookup(slice.receiver, name)
+            .map(|m| m.owner)
             .ok_or(Missing::Method)
     }
 

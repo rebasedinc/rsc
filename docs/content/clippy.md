@@ -150,6 +150,8 @@ Require a nonempty sequence, equivalent receiver evaluations and the standard `l
 An index equal to the length produces an empty iterator. A larger index panics before iteration.
 Require a lower bound of at least `n` before replacing the call with `s.get(n)`.
 For a zero start, use `first`. A mutable iterator needs `get_mut` or `first_mut`.
+A return on the empty path proves one element for a fixed slice binding, including an exclusive reference with a lifetime.
+It cannot prove two elements. An in-scope trait prevents this proof for an exclusive reference.
 
 The [controls](../../crates/rsc-lint/tests/clippy.rs) use literal array lengths and a return on the empty path.
 Literal lengths fit a 16-bit `usize`. Longer lengths require target facts.

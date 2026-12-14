@@ -198,27 +198,19 @@ fn from_range<'a>(call: SyntaxNode<'a>, methods: Methods<'_>) -> Result<Option<E
     }
     let literal = str::from_utf8(start.text()).map_err(|_| call.range())?;
     let at = literal.parse::<usize>().map_err(|_| call.range())?;
-    // Built-in indexing yields a slice. Its inherent iter method produces the standard shared iterator.
+    // Range indexing borrows a slice. Its iterator yields a reference with the same mutability.
     let slice = methods.indexed(index).map_err(|_| call.range())?;
-    // Exclusive parameters are available only with no local trait candidates. Indexing a range
-    // reborrows the array or slice. Both mutable operations borrow the same element for the same lifetime.
-    let (name, argument, selected) = if mutable {
-        if !slice.mutable {
-            return Err(call.range());
-        }
-        if at == 0 {
-            ("first_mut", "", true)
-        } else {
-            ("get_mut", literal, true)
-        }
-    } else {
-        let (name, argument) = if at == 0 { ("first", "") } else { ("get", literal) };
-        let selected = methods
-            .before_index(index, name)
-            .is_ok_and(|m| m.owner == Owner::Slice && m.adjustments.overloaded.is_none());
-        (name, argument, selected)
+    if mutable && !slice.mutable {
+        return Err(call.range());
+    }
+    let (name, argument) = match (mutable, at) {
+        (true, 0) => ("first_mut", ""),
+        (true, _) => ("get_mut", literal),
+        (false, 0) => ("first", ""),
+        (false, _) => ("get", literal),
     };
-    let safe = at <= slice.minimum && selected && !call.text().contains(&b'/');
+    let safe =
+        at <= slice.minimum && methods.before_index(index, name) == Ok(Owner::Slice) && !call.text().contains(&b'/');
     Ok(Some(ElementAccess {
         rule: ITER_NEXT_SLICE,
         mutable,
