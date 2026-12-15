@@ -175,8 +175,50 @@ pub(super) fn expected(native: bool) -> Vec<Finding> {
             replacement.map(|s| ("nest the patterns", s)),
         ));
     }
+    bounds(&mut findings, native);
     units(&mut findings, native);
     findings
+}
+
+fn bounds(out: &mut Vec<Finding>, native: bool) {
+    for (text, replacement) in [
+        ("low + 1 <= high", "low < high"),
+        ("low <= high - 1", "low < high"),
+        ("low - 1 >= high + 1", "low > high + 1"),
+        ("high >= 0x1 + low", "high > low"),
+        ("high + /* carry */ 1 <= low", "high < low"),
+    ] {
+        let mut hit = simple(
+            text,
+            "clippy::int_plus_one",
+            "unnecessary `>= y + 1` or `x - 1 >=`",
+            (!native).then_some(("change it to", replacement)),
+        );
+        if native {
+            hit.advice = Some((
+                "help",
+                "check for overflow and overloaded operators before using a strict comparison".into(),
+            ));
+        }
+        out.push(hit);
+    }
+    for text in ["b'a' /* letters */ .. b'z'", r"'\x41'..'\u{5a}'", "'0'..'9'"] {
+        let mut hit = simple(
+            text,
+            "clippy::almost_complete_range",
+            "almost complete ascii range",
+            None,
+        );
+        hit.advice = Some(("help", "use an inclusive range".into()));
+        let dots = hit.range.start + text.find("..").expect("exclusive range");
+        let start = if !native && text.starts_with("b'a'") {
+            hit.range.start + 5
+        } else {
+            dots
+        };
+        hit.edits.push((start..dots + 2, "MaybeIncorrect", "..=".into()));
+        out.push(hit);
+    }
 }
 
 // The driver checks final expressions before expansion diagnostics and return types after them.

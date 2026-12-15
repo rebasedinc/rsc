@@ -55,7 +55,7 @@ The pinned driver checks [17 attribute rules](crates/rsc-lint/tests/fixtures/sto
 The [expected results](crates/rsc-lint/tests/fixtures/attributes.rs) include related spans, labels and placeholders.
 Keep the warning when a conditional attribute rewrite would delete a comment. Check the neighboring automatic edit separately.
 
-The pinned driver checks [53 source rules](crates/rsc-lint/tests/fixtures/stock/spelling.rs) in one edition 2024 library invocation.
+The pinned driver checks [55 source rules](crates/rsc-lint/tests/fixtures/stock/spelling.rs) in one edition 2024 library invocation.
 The attribute pass checks `cfg_not_test` and supplies the source policy for the other rules.
 The native tests use Rust 2021 and 2024. They check each rule alone and in the group under the same policy.
 Both implementations use independent expectations for [spelling](crates/rsc-lint/tests/fixtures/spelling.rs) and [structure](crates/rsc-lint/tests/fixtures/structure.rs).
@@ -92,6 +92,8 @@ Each command runs the selected native tests together. The pinned driver runs onc
 The first command keeps all six Cargo rules active. The second includes all competing rules across fixtures.
 An unknown name or missing test fails the command. The command writes its Markdown report only after all checks pass.
 The report compares the ordered expectations for each rule. It locates the first difference in each fixture by byte range.
+It also reports the first reversed pair of shared findings from different rules.
+The comparison pairs repeated findings by rule, byte range and occurrence. Missing findings cannot change the order of a pair.
 Equal counts can hide a different message, label, suggestion or edit.
 The summary counts each rule once. A fixture match leaves Clippy in charge.
 Keep the native test names beside each fixture. Add a control when a rule shares policy or input with another rule.

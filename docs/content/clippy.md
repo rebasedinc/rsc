@@ -130,6 +130,8 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `empty_line_after_doc_comments` | A blank line separates `/// Text` from its function. | A paragraph inside a block comment stays intact. |
 | `empty_line_after_outer_attr` | A blank line separates `#[inline]` from its function. | A line break alone keeps the attribute attached. |
 | `cfg_not_test` | `#[cfg(not(test))]` excludes an item from tests. | `#[cfg(any(test, not(test)))]` includes both modes. |
+| `almost_complete_range` | `'a'..'z'` excludes `'z'`. | `'a'..='z'` includes both bounds. |
+| `int_plus_one` | `low + 1 <= high` uses a one-unit offset. | `low + 2 <= high` has a different boundary. |
 | `just_underscores_and_digits` | `let _123 = 1;` names a local. | `_name2` includes letters. |
 | `option_env_unwrap` | `option_env!("KEY").unwrap()` can panic when the variable is absent. | `unwrap_or("default")` supplies a value. |
 | `redundant_field_names` | `Data { value: value }` repeats the name. | `Data { value: other.value }` reads a field. |
@@ -162,6 +164,11 @@ An octal warning has two alternatives. The second keeps the original bytes. For 
 The pinned driver suggests `b"\x0001"`. That adds a digit after the null byte.
 Require review for both alternatives and for a suspected coordinate error. A coordinate change can reverse a comparison.
 Keep pattern alternatives in order. An edit that combines two independent differences can accept new values.
+
+The [range check](../../crates/rsc-lint/src/clippy/source/expressions.rs) recognizes ASCII letters and digits in character and byte ranges.
+Review the endpoint before you change `..` to `..=`. Only the operator changes. All comments stay in place.
+For an integer offset, review overflow and overloaded operators. With overflow checks, `low + 1` can panic when `low` equals `u8::MAX`.
+The strict comparison `low < high` omits the addition. The check keeps the warning and withholds the replacement.
 
 The [blank line checks](../../crates/rsc-lint/src/clippy/source/items/spacing.rs) label the declaration that owns the attribute.
 Review all gaps in that warning together. The proposed edits remove only whitespace. They preserve comments and the final line ending.

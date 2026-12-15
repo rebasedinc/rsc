@@ -124,6 +124,8 @@ struct Passes {
     nested: bool,
     environment: bool,
     groupings: bool,
+    offsets: bool,
+    ranges: bool,
     unit_tail: bool,
     unit_returns: bool,
     raw: bool,
@@ -191,6 +193,8 @@ impl Passes {
             nested: include(NESTED),
             environment: include(expressions::ENVIRONMENT),
             groupings: include(expressions::GROUPINGS),
+            offsets: include(expressions::OFFSET),
+            ranges: include(expressions::RANGE),
             octal: include(tokens::OCTAL),
             tabs: include(tokens::TABS),
             spacing: include(items::DOC_GAP) || include(items::ATTRIBUTE_GAP),
@@ -273,6 +277,12 @@ impl SourceChecks {
         if run.nested
             && node.kind() == N::Pattern
             && let Some(hit) = nested(node)
+        {
+            emit(hit);
+        }
+        if run.ranges
+            && matches!(node.kind(), N::Range | N::Pattern)
+            && let Some(hit) = expressions::range(node)
         {
             emit(hit);
         }

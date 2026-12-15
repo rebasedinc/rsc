@@ -715,6 +715,7 @@ fn read(s: &&[i32]) {
 /// Deleting a return type must keep the newline that ends a comment before the arrow.
 /// Group gaps across attributes without deleting comments. Ignore a blank line inside a block comment.
 /// A negated test condition must exclude tests. An alternative can keep both builds active.
+/// A strict comparison can remove an overflow panic. An inclusive range must preserve the comment between its bounds.
 #[test]
 fn source_spellings() {
     for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {

@@ -348,7 +348,14 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
     println!("| --- | --- | ---: | ---: | --- |");
     let mut compared = BTreeMap::new();
     let mut differences = Vec::new();
+    let mut order = Vec::new();
     for (fixture, driver, native) in plan {
+        if let Some((a, b)) = first_reversal(&driver, &native) {
+            order.push(format!(
+                "- {} · Clippy reports `{}` at `{:?}` before `{}` at `{:?}`. The native check reverses them.",
+                fixture.name, a.rule, a.range, b.rule, b.range
+            ));
+        }
         let mut rows = BTreeMap::<_, [Vec<_>; 2]>::new();
         for (index, hits) in [driver, native].into_iter().enumerate() {
             for hit in hits {
@@ -384,10 +391,47 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
             println!("{detail}");
         }
     }
+    if !order.is_empty() {
+        println!("\n## First order change between rules\n\n{}", order.join("\n"));
+    }
     if let Some(report) = replay {
         println!("\n{report}");
     }
     Ok(())
+}
+
+// Pair repeated locations in occurrence order. An extra or missing finding alone cannot reverse two others.
+fn first_reversal<'a>(
+    driver: &'a [spelling::Finding],
+    native: &[spelling::Finding],
+) -> Option<(&'a spelling::Finding, &'a spelling::Finding)> {
+    let key = |hit: &spelling::Finding| (hit.rule, hit.range.start, hit.range.end);
+    let mut positions = driver
+        .iter()
+        .enumerate()
+        .map(|(i, hit)| (key(hit), i))
+        .collect::<BTreeSet<_>>();
+    let mut shared = native.iter().filter_map(|hit| {
+        let id = key(hit);
+        let first = *positions.range((id, 0)..=(id, usize::MAX)).next()?;
+        positions.take(&first).map(|(_, i)| i)
+    });
+    // Within one rule the table already reports changes. Compare each run to the latest position of the previous run.
+    let mut latest = shared.next()?;
+    let mut previous = None;
+    for next in shared {
+        if driver[next].rule != driver[latest].rule {
+            previous = Some(latest);
+            latest = next;
+        }
+        if let Some(earlier) = previous
+            && next < earlier
+        {
+            return Some((&driver[next], &driver[earlier]));
+        }
+        latest = latest.max(next);
+    }
+    None
 }
 
 // Compare fields only at the same position in the ordered findings for this rule.

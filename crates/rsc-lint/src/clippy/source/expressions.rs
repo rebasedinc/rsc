@@ -1,6 +1,6 @@
 //! Statement and expression checks. Only direct children can supply the relevant operators or punctuation.
 
-use rsc_syntax::{Base, Element, Kind, Literal, NodeKind as N, SyntaxNode};
+use rsc_syntax::{Base, Element, Kind, Literal, LiteralExpr, NodeKind as N, SyntaxNode};
 
 use super::{Change, Passes, SourceMatch};
 use crate::{
@@ -12,6 +12,8 @@ pub(super) const SHORTHAND: &str = "clippy::redundant_field_names";
 pub(super) const ROUNDING: &str = "clippy::unused_rounding";
 pub(super) const ENVIRONMENT: &str = "clippy::option_env_unwrap";
 pub(super) const GROUPINGS: &str = "clippy::suspicious_operation_groupings";
+pub(super) const OFFSET: &str = "clippy::int_plus_one";
+pub(super) const RANGE: &str = "clippy::almost_complete_range";
 pub(super) const UNIT: &str = "clippy::unused_unit";
 
 pub(super) fn visit<'a>(node: SyntaxNode<'a>, run: &Passes, mut emit: impl FnMut(SourceMatch<'a>)) {
@@ -50,8 +52,15 @@ pub(super) fn visit<'a>(node: SyntaxNode<'a>, run: &Passes, mut emit: impl FnMut
             }
         }
         N::Statement if run.placeholder => placeholder(node),
-        N::Binary if run.precedence || run.operators || run.assignments || run.groupings => {
+        N::Binary if run.precedence || run.operators || run.assignments || run.groupings || run.offsets => {
             let Some(parts) = binary(node) else { return };
+            if run.offsets && offset(parts) {
+                // A strict comparison can remove an overflow or a call to an overloaded operator.
+                emit(
+                    SourceMatch::new(OFFSET, node.range(), "unnecessary `>= y + 1` or `x - 1 >=`")
+                        .advice("check for overflow and overloaded operators before using a strict comparison"),
+                );
+            }
             if run.groupings
                 && let Some(m) = groupings(parts)
             {
@@ -111,6 +120,79 @@ pub(super) fn visit<'a>(node: SyntaxNode<'a>, run: &Passes, mut emit: impl FnMut
     if let Some(hit) = hit {
         emit(hit);
     }
+}
+
+fn offset([left, op, right]: [SyntaxNode<'_>; 3]) -> bool {
+    let add = match op.text() {
+        b"<=" => true,
+        b">=" => false,
+        _ => return false,
+    };
+    let shifted = |node: SyntaxNode<'_>, plus| {
+        node.kind() == N::Binary
+            && binary(node).is_some_and(|[a, sign, b]| {
+                if plus {
+                    sign.text() == b"+" && (one(a) || one(b))
+                } else {
+                    sign.text() == b"-" && one(b)
+                }
+            })
+    };
+    shifted(left, add) || shifted(right, !add)
+}
+
+// In each radix the value one has only leading zeroes and one final digit.
+fn one(node: SyntaxNode<'_>) -> bool {
+    let Some(Kind::Literal(Literal::Integer(base))) = node.single_token() else {
+        return false;
+    };
+    let digits = if base == Base::Decimal {
+        node.text()
+    } else {
+        &node.text()[2..]
+    };
+    digits
+        .iter()
+        .copied()
+        .take_while(|&b| b != b'u' && b != b'i')
+        .filter(|&b| b != b'_')
+        .skip_while(|&b| b == b'0')
+        .eq(*b"1")
+}
+
+pub(super) fn range(node: SyntaxNode<'_>) -> Option<SourceMatch<'_>> {
+    let bound = |mut n: SyntaxNode<'_>| {
+        while let Some(inner) = enclosed(n) {
+            n = inner;
+        }
+        Some((n.single_token()?, LiteralExpr::cast(n)?.ascii()?))
+    };
+    let mut parts = node
+        .children()
+        .filter(|part| !matches!(part, Element::Token(k, _) if trivia(*k)));
+    let Element::Node(first) = parts.next()? else {
+        return None;
+    };
+    let (kind, start) = bound(first)?;
+    // Expressions store the operator as a node. Patterns keep its two punctuation tokens.
+    let dots = match parts.next()? {
+        Element::Node(op) if op.kind() == N::Operator && op.text() == b".." => op.range(),
+        Element::Token(Kind::Punct(b'.'), a) => match parts.next()? {
+            Element::Token(Kind::Punct(b'.'), b) if a.end == b.start => a.start..b.end,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let Element::Node(last) = parts.next()? else {
+        return None;
+    };
+    let (other, end) = bound(last)?;
+    if kind != other || parts.next().is_some() || !matches!((start, end), (b'a', b'z') | (b'A', b'Z') | (b'0', b'9')) {
+        return None;
+    }
+    let mut hit = SourceMatch::new(RANGE, node.range(), "almost complete ascii range").advice("use an inclusive range");
+    hit.change = Change::Suggest(dots, "MaybeIncorrect", "..=".into());
+    Some(hit)
 }
 
 fn unit(node: SyntaxNode<'_>) -> bool {

@@ -388,6 +388,29 @@ pub fn nested_options(x: Option<u8>, row: Row) {
     }
 }
 
+pub fn bounds(low: u8, high: u8) {
+    let _ = low + 1 <= high;
+    let _ = low <= high - 1;
+    let _ = low - 1 >= high + 1;
+    let _ = high >= 0x1 + low;
+    let _ = high + /* carry */ 1 <= low;
+    let _ = low + 2 <= high;
+    let _ = 1 - high >= low;
+    let _ = low + 1 < high;
+    let _ = b'a' /* letters */ .. b'z';
+    let _ = '\x41'..'\u{5a}';
+    if let '0'..'9' = '8' {}
+    let _ = 'a'..='z';
+    let _ = 'b'..'z';
+    let _ = 0..9;
+}
+
+#[allow(clippy::int_plus_one, clippy::almost_complete_range, reason = "control")]
+pub fn quiet_bounds(a: i32, b: i32) {
+    let _ = a + 1 <= b;
+    let _ = 'A'..'Z';
+}
+
 pub fn units() -> () { () }
 pub fn annotated() -> /* retain */ () { (/* final */) }
 pub fn returning() { return (); }

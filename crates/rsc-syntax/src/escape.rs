@@ -2,7 +2,28 @@
 
 use core::{ops::Range, str::Chars};
 
-use crate::{Error, Literal, scan::Cursor};
+use crate::{Error, Literal, LiteralExpr, scan::Cursor};
+
+impl LiteralExpr<'_> {
+    /// The ASCII value of an unsuffixed character or byte literal, including an escape.
+    pub fn ascii(self) -> Option<u8> {
+        let (body, byte) = match self.text() {
+            [b'\'', body @ .., b'\''] => (body, false),
+            [b'b', b'\'', body @ .., b'\''] => (body, true),
+            _ => return None,
+        };
+        let mut chars = core::str::from_utf8(body).ok()?.chars();
+        let value = match chars.next()? {
+            '\\' => escape(&mut chars, byte, false).ok()?,
+            '\r' | '\n' | '\t' | '\'' => return None,
+            c => c,
+        };
+        if !chars.as_str().is_empty() || !value.is_ascii() {
+            return None;
+        }
+        u8::try_from(value).ok()
+    }
+}
 
 impl Cursor<'_> {
     pub(super) fn validate_body(&mut self, body: Range<usize>, form: Literal) {
