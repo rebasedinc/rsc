@@ -9,6 +9,27 @@ use std::{borrow::Cow, ops::Range};
 
 const UNNECESSARY: &str = "no need to put clippy lints behind a `clippy` cfg";
 
+// Only an active predicate that must become false under `test` proves exclusion.
+// Each call descends one parser-bounded group. Leave every other target or build flag unknown.
+pub(super) fn excludes_tests(meta: Meta<'_>) -> bool {
+    fn proves(arg: Argument<'_>, value: bool) -> bool {
+        let name = arg.name.strip_prefix(b"r#").unwrap_or(arg.name);
+        let Some(list) = arg.list else {
+            return value && name == b"test" && arg.bare() && arg.tool.is_none();
+        };
+        let mut terms = arguments(list);
+        match name {
+            b"not" => terms.next().is_some_and(|term| proves(term, !value)),
+            b"all" | b"any" if (name == b"all") == value => terms.all(|term| proves(term, value)),
+            b"all" | b"any" => terms.any(|term| proves(term, value)),
+            _ => false,
+        }
+    }
+    meta.body
+        .and_then(|args| arguments(args).next())
+        .is_some_and(|term| proves(term, false))
+}
+
 pub(super) fn check<'a>(checks: &AttributeChecks, meta: Meta<'a>, rust: (u16, u16), hits: &mut Vec<SourceMatch<'a>>) {
     if !matches!(meta.name, b"cfg" | b"cfg_attr") || meta.list().is_none() {
         return;

@@ -1,15 +1,20 @@
 //! Only a direct child of an implementation, trait or foreign block is an associated or foreign item.
 
 mod imports;
+mod spacing;
 
 pub use imports::{SINGLE_COMPONENT_PATH_IMPORTS, import_deletions};
+pub(super) use spacing::{ATTRIBUTE_GAP, DOC_GAP};
 
 use std::{collections::BTreeMap, ops::Range, path::MAIN_SEPARATOR};
 
-use rsc_syntax::{Element, NodeKind as N, SyntaxNode};
+use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 
 use super::{Change, Passes, SourceMatch};
 use crate::{attribute::trivia, clippy::visibility::restricted};
+
+pub(super) const BINDINGS: &str = "clippy::just_underscores_and_digits";
+pub(super) const STATIC_REFS: &str = "clippy::redundant_static_lifetimes";
 
 #[derive(Debug, Default)]
 pub(super) struct Items {
@@ -22,6 +27,8 @@ pub(super) struct Items {
 #[derive(Debug)]
 enum Body {
     Associated,
+    Trait,
+    Function(usize),
     Module(usize),
     TestModule,
     Other,
@@ -55,11 +62,24 @@ impl Items {
         let end = item.range().end;
         let (vis, keyword) = header(item);
         let start = vis.map_or(keyword.start, |v| v.range().start);
+        if run.spacing
+            && start != item.range().start
+            && let Some(hit) = spacing::check(item, start, keyword.start, run.forwarded)
+        {
+            emit(hit);
+        }
         while self.scopes.last().is_some_and(|(until, _)| *until <= start) {
             if let Some((_, Body::Module(parent))) = self.scopes.pop() {
                 self.directory.truncate(parent);
             }
         }
+        let parent = self.scopes.last().map(|(_, body)| body);
+        let associated = matches!(parent, Some(Body::Associated | Body::Trait));
+        let in_trait = matches!(parent, Some(Body::Trait));
+        let has = |word: &[u8]| {
+            item.children()
+                .any(|e| matches!(e, Element::Token(Kind::Keyword, r) if &bytes[r.start..r.end] == word))
+        };
         let mut body = Body::Other;
         if &bytes[keyword.clone()] == b"use" && (run.singles || run.self_imports || run.renames) {
             self.imports(item, start, keyword.end, run, emit);
@@ -74,16 +94,26 @@ impl Items {
                         .advice("move the exported item to a public module instead"),
                 );
             }
-            b"impl" | b"trait" => body = Body::Associated,
+            b"trait" => body = Body::Trait,
+            b"impl" => body = Body::Associated,
             b"unsafe" | b"extern" | b"default" | b"auto" if item.child_nodes().any(|n| n.kind() == N::Item) => {
-                body = Body::Associated;
+                body = if has(b"trait") { Body::Trait } else { Body::Associated };
+            }
+            b"const" | b"static" if run.static_refs && !associated && !has(b"fn") => {
+                static_refs(item, &bytes[keyword.clone()] == b"const", emit);
+            }
+            _ if run.bindings && !in_trait && has(b"fn") && item.child_nodes().any(|n| n.kind() == N::Block) => {
+                body = Body::Function(start);
+                for param in item.child_nodes().filter(|n| n.kind() == N::Parameter) {
+                    bindings(param, start, emit);
+                }
             }
             _ => {}
         }
         if run.visibility
             && let Some(vis) = vis
             && vis.text() != b"pub"
-            && !matches!(self.scopes.last(), Some((_, Body::Associated)))
+            && !associated
         {
             restricted(vis, |m| {
                 let mut hit = SourceMatch::new(m.rule, m.range, m.message);
@@ -102,6 +132,13 @@ impl Items {
             fields(item, start, emit);
         }
         self.scopes.push((end, body));
+    }
+
+    pub(super) fn locals<'a>(&self, stmt: SyntaxNode<'a>, emit: &mut impl FnMut(SourceMatch<'a>)) {
+        let scope = self.scopes.iter().rev().find(|(end, _)| *end > stmt.range().start);
+        if let Some((_, Body::Function(site))) = scope {
+            bindings(stmt, *site, emit);
+        }
     }
 
     fn module<'a>(
@@ -177,6 +214,94 @@ fn fields<'a>(item: SyntaxNode<'a>, site: usize, emit: &mut impl FnMut(SourceMat
         )
         .advice("consider making the field private and adding a scoped visibility method for it");
         hit.site = site;
+        emit(hit);
+    }
+}
+
+// The function owns this check. Closure arguments and conditional patterns have different roles.
+fn bindings<'a>(owner: SyntaxNode<'a>, site: usize, emit: &mut impl FnMut(SourceMatch<'a>)) {
+    let Some(pattern) = owner.child_nodes().find(|n| n.kind() == N::Pattern) else {
+        return;
+    };
+    let mut skip = 0;
+    for part in pattern.descendants().filter(|n| n.kind() == N::Pattern) {
+        if part.range().start < skip {
+            continue;
+        }
+        let mut tokens = part.tokens().filter(|(k, _)| !trivia(*k) && *k != Kind::Keyword);
+        let Some((Kind::Ident | Kind::RawIdent, span)) = tokens.next() else {
+            continue;
+        };
+        match tokens.next() {
+            Some((Kind::Punct(b'@'), _)) => skip = part.range().end,
+            Some(_) => continue,
+            None => {}
+        }
+        let raw = &part.source()[span.clone()];
+        let name = raw.strip_prefix(b"r#").unwrap_or(raw);
+        if name.len() > 1 && name.iter().all(|b| *b == b'_' || b.is_ascii_digit()) {
+            let mut hit = SourceMatch::new(BINDINGS, span, "consider choosing a more descriptive name");
+            hit.site = site;
+            emit(hit);
+        }
+    }
+}
+
+// Parentheses group one type. Only a tuple or an array exposes its element types here.
+fn collection(ty: SyntaxNode<'_>) -> bool {
+    ty.text().starts_with(b"[")
+        || (ty.text().starts_with(b"(")
+            && (ty.child_nodes().next().is_none()
+                || ty.children().any(|e| matches!(e, Element::Token(Kind::Punct(b','), _)))))
+}
+
+fn static_refs<'a>(item: SyntaxNode<'a>, constant: bool, emit: &mut impl FnMut(SourceMatch<'a>)) {
+    let Some(root) = item.child_nodes().find(|n| n.kind() == N::Type) else {
+        return;
+    };
+    let mut skip = 0;
+    for ty in root.descendants().filter(|n| n.kind() == N::Type) {
+        if ty.range().start < skip {
+            continue;
+        }
+        // Follow references, tuples and arrays. Generic arguments and function types have their own lifetimes.
+        if !ty.text().starts_with(b"&") {
+            if !collection(ty) {
+                skip = ty.range().end;
+            }
+            continue;
+        }
+        let mut tokens = ty.tokens().filter(|(kind, _)| !trivia(*kind));
+        let Some((Kind::Lifetime, span)) = tokens.nth(1) else {
+            continue;
+        };
+        let Some(target) = ty.child_nodes().find(|n| n.kind() == N::Type) else {
+            continue;
+        };
+        let source = ty.source();
+        let path = target
+            .child_nodes()
+            .any(|n| n.kind() == N::Path && n.range() == target.range());
+        if &source[span.clone()] != b"'static" || !(path || collection(target)) {
+            continue;
+        }
+        let message = if constant {
+            "constants have by default a `'static` lifetime"
+        } else {
+            "statics have by default a `'static` lifetime"
+        };
+        let mut hit = SourceMatch::new(STATIC_REFS, span, message);
+        if !source[ty.range().start..target.range().start].contains(&b'/')
+            && let Ok(text) = str::from_utf8(target.text())
+        {
+            let prefix = if tokens.next().is_some_and(|(_, r)| &source[r] == b"mut") {
+                "&mut "
+            } else {
+                "&"
+            };
+            hit = hit.advice("consider removing `'static`");
+            hit.change = Change::Suggest(ty.range(), "MachineApplicable", format!("{prefix}{text}"));
+        }
         emit(hit);
     }
 }

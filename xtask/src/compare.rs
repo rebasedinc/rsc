@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
-    io::Read,
+    io::{BufRead, BufReader, Read},
     path::Path,
     process::Stdio,
 };
@@ -214,6 +214,9 @@ fn fixtures() -> [Fixture; 4] {
                 "numeric_arguments",
                 "numeric_options",
                 "expansion::nested_forwarding",
+                "expansion::forwarded_comment",
+                "expansion::literal_origins",
+                "expansion::environment_identity",
                 "expansion::macro_contexts",
                 "expansion::repeated_input",
                 "expansion::incomplete_facts",
@@ -228,9 +231,17 @@ fn fixtures() -> [Fixture; 4] {
             },
         },
         Fixture {
-            name: "methods",
+            name: "methods and operands",
             tests: &[
                 "method_calls_match_driver",
+                "binding_names",
+                "stock_controls",
+                "integer_operations",
+                "arithmetic_forms",
+                "expanded_operators",
+                "assertion_constants",
+                "unordered_comparisons",
+                "pointer_address",
                 "first_replacement",
                 "checked_element_changes",
                 "checked_iterator_changes",
@@ -244,6 +255,15 @@ fn fixtures() -> [Fixture; 4] {
             },
         },
     ]
+}
+
+/// Count each selector once. A control can appear in several fixtures.
+pub(super) fn selectors() -> BTreeSet<&'static str> {
+    fixtures()
+        .into_iter()
+        .flat_map(|fixture| (fixture.expected)(false))
+        .map(|hit| hit.rule)
+        .collect()
 }
 
 // The replay recipe and the saved diagnostics belong to the same pinned toolchain.
@@ -294,7 +314,7 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
     for fixture in fixtures() {
         let driver = (fixture.expected)(false);
         let native = (fixture.expected)(true);
-        let mut affected = false;
+        let mut affected = requested.is_empty();
         for hit in driver.iter().chain(&native) {
             if requested.contains(hit.rule) {
                 missing.remove(hit.rule);
@@ -326,6 +346,8 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
     println!("Each check must meet its own expectations. Differences include changes to advice and edits.\n");
     println!("| Fixture | Rule | Driver | Native | Comparison |");
     println!("| --- | --- | ---: | ---: | --- |");
+    let mut compared = BTreeMap::new();
+    let mut differences = Vec::new();
     for (fixture, driver, native) in plan {
         let mut rows = BTreeMap::<_, [Vec<_>; 2]>::new();
         for (index, hits) in [driver, native].into_iter().enumerate() {
@@ -334,10 +356,13 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
             }
         }
         for (name, [reference, candidate]) in rows {
-            let result = if reference == candidate {
-                "match"
-            } else {
+            let difference = first_difference(&reference, &candidate);
+            *compared.entry(name).or_insert(true) &= difference.is_none();
+            let result = if let Some(detail) = difference {
+                differences.push(format!("- {} · `{name}` · {detail}", fixture.name));
                 "expected difference"
+            } else {
+                "match"
             };
             println!(
                 "| {} | {name} | {} | {} | {result} |",
@@ -347,10 +372,47 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
             );
         }
     }
+    let matching = compared.values().filter(|&&same| same).count();
+    let different = compared.len() - matching;
+    println!(
+        "\n{} distinct rules. {matching} matched. {different} had expected differences.",
+        compared.len()
+    );
+    if !differences.is_empty() {
+        println!("\n## First difference per rule in fixture byte ranges\n");
+        for detail in differences {
+            println!("{detail}");
+        }
+    }
     if let Some(report) = replay {
         println!("\n{report}");
     }
     Ok(())
+}
+
+// Compare fields only at the same position in the ordered findings for this rule.
+fn first_difference(driver: &[spelling::Finding], native: &[spelling::Finding]) -> Option<String> {
+    if let Some((a, b)) = driver.iter().zip(native).find(|(a, b)| a != b) {
+        if a.range != b.range {
+            return Some(format!("driver `{:?}`, native `{:?}`", a.range, b.range));
+        }
+        let field = if a.message != b.message {
+            "message"
+        } else if a.advice != b.advice {
+            "advice"
+        } else if a.related != b.related {
+            "related location or label"
+        } else {
+            "edits"
+        };
+        return Some(format!("{field} at `{:?}`", a.range));
+    }
+    if let Some(hit) = driver.get(native.len()) {
+        return Some(format!("driver only at `{:?}`", hit.range));
+    }
+    native
+        .get(driver.len())
+        .map(|hit| format!("native only at `{:?}`", hit.range))
 }
 
 // A test filter can silently match nothing after a rename. Require each named native check to run.
@@ -455,7 +517,7 @@ fn compare_findings(
     mut driver: std::process::Command,
     path: &str,
     expected: &[spelling::Finding],
-    matches: impl Fn(&str, &spelling::Finding) -> bool,
+    matches: impl Fn(&str, &spelling::Finding) -> bool + Send,
 ) -> Result<(), String> {
     let rules: BTreeSet<_> = expected.iter().map(|hit| hit.rule).collect();
     let mut child = driver
@@ -464,6 +526,7 @@ fn compare_findings(
             "--crate-type=lib",
             "--emit=metadata=-",
             "--error-format=json",
+            "--json=diagnostic-short",
             "--cap-lints=warn",
         ])
         .args(rules.iter().map(|name| format!("-W{name}")))
@@ -473,20 +536,50 @@ fn compare_findings(
         .spawn()
         .map_err(|e| format!("{label}: {e}"))?;
     let stderr = child.stderr.take().ok_or("missing source diagnostics")?;
-    let (status, diagnostics) = capture(label, &mut child, stderr, 256 * 1024)?;
-    if !status.success() {
-        return Err(format!("{label}: {status}\n{diagnostics}"));
-    }
-    let mut lines = diagnostics.lines();
-    for hit in expected {
-        let line = lines.next().ok_or_else(|| format!("{label}: missing {hit:?}"))?;
-        if !matches(line, hit) {
-            return Err(format!("{label}: expected {hit:?}\nreceived {line}"));
+    // Bound each record independently. Large fixtures still need only one compiler and one line of storage.
+    let (status, ()) = drain(label, &mut child, move || {
+        let mut input = BufReader::new(stderr);
+        let mut line = String::new();
+        let mut first_exclusion = true;
+        let summary = format!(r#""message":"{} warnings emitted","code":null"#, expected.len());
+        for hit in expected.iter().map(Some).chain([None]) {
+            line.clear();
+            input
+                .by_ref()
+                .take(256 * 1024)
+                .read_line(&mut line)
+                .map_err(|e| format!("{label}: {e}"))?;
+            if !line.ends_with('\n') {
+                return Err(format!(
+                    "{label}: missing, truncated or oversized diagnostic for {hit:?}"
+                ));
+            }
+            if let Some(hit) = hit
+                && let Some(note) = spelling::note(hit.rule)
+            {
+                // Clippy prints the coverage note only on the first visible exclusion in a compilation.
+                let required = hit.rule != "clippy::cfg_not_test" || std::mem::take(&mut first_exclusion);
+                if line.contains(&format!(r#""message":"{note}","code":null,"level":"note""#)) != required {
+                    return Err(format!("{label}: unexpected note for {hit:?}\nreceived {line}"));
+                }
+            }
+            match hit {
+                Some(hit) if !matches(line.trim_end(), hit) => {
+                    return Err(format!("{label}: expected {hit:?}\nreceived {line}"));
+                }
+                None if !line.contains(&summary) => {
+                    return Err(format!("{label}: expected {summary}\nreceived {line}"));
+                }
+                _ => {}
+            }
         }
-    }
-    let summary = format!(r#""message":"{} warnings emitted","code":null"#, expected.len());
-    if !lines.next().is_some_and(|line| line.contains(&summary)) || lines.next().is_some() {
-        return Err(format!("{label}: unexpected diagnostic or summary\n{diagnostics}"));
+        if !input.fill_buf().map_err(|e| format!("{label}: {e}"))?.is_empty() {
+            return Err(format!("{label}: unexpected output after the summary"));
+        }
+        Ok(())
+    })?;
+    if !status.success() {
+        return Err(format!("{label}: {status}"));
     }
     eprintln!(
         "{label}: {} rules, {} driver findings, one driver invocation",
@@ -499,14 +592,6 @@ fn compare_findings(
 // Match the pinned driver's compact output for controlled ASCII fixtures. Reject a changed shape.
 // Check the primary and every suggested replacement at their own source coordinates.
 fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
-    if hit.rule == "clippy::unnecessary_self_imports"
-        && !line.contains(&format!(
-            r#""message":"{}","code":null,"level":"note""#,
-            spelling::IMPORT_NOTE
-        ))
-    {
-        return false;
-    }
     let header = format!(
         r#""message":{:?},"code":{{"code":"{}","explanation":null}},"level":"warning","spans":["#,
         hit.message, hit.rule
@@ -534,13 +619,18 @@ fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
             && span.contains(r#""is_primary":true"#)
     };
     let no_edit = r#""suggested_replacement":null,"suggestion_applicability":null"#;
-    let packed = hit.rule == "clippy::repr_packed_without_abi";
+    let labeled = matches!(
+        hit.rule,
+        "clippy::repr_packed_without_abi"
+            | "clippy::empty_line_after_doc_comments"
+            | "clippy::empty_line_after_outer_attr"
+    );
     let labels: &[(std::ops::Range<usize>, &str)] = if hit.rule == "clippy::lint_groups_priority" {
         if !line.contains(&format!(r#""message":"{}","code":null,"level":"note""#, packages::NOTE)) {
             return false;
         }
         packages::LABELS.as_slice()
-    } else if packed {
+    } else if labeled {
         let Some((range, text)) = &hit.related else {
             return false;
         };
@@ -593,7 +683,7 @@ fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
             return false;
         }
     }
-    if !packed && let Some((range, message)) = &hit.related {
+    if !labeled && let Some((range, message)) = &hit.related {
         let Some(note) = spans.next() else { return false };
         if !primary.contains(&format!(r#""message":"{message}""#))
             || !exact_span(note, range)
@@ -618,25 +708,33 @@ fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
     spans.next().is_none()
 }
 
-/// Drain the pipe while the existing child deadline runs. Closing a full pipe bounds excess output.
+// Drain the pipe while the child deadline runs. Drop the pipe on the first error.
+fn drain<T: Send>(
+    label: &str,
+    child: &mut std::process::Child,
+    read: impl FnOnce() -> Result<T, String> + Send,
+) -> Result<(std::process::ExitStatus, T), String> {
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(read);
+        let status = crate::exit_status(label, child)?;
+        Ok((status, reader.join().map_err(|_| "Clippy diagnostic reader failed")??))
+    })
+}
+
 pub(super) fn capture(
     label: &str,
     child: &mut std::process::Child,
     pipe: impl Read + Send,
     limit: u64,
 ) -> Result<(std::process::ExitStatus, String), String> {
-    let mut output = String::new();
-    let status = std::thread::scope(|scope| {
-        let reader = scope.spawn(|| pipe.take(limit).read_to_string(&mut output));
-        let status = crate::exit_status(label, child)?;
-        reader
-            .join()
-            .map_err(|_| "Clippy diagnostic reader failed")?
-            .map_err(|e| e.to_string())?;
-        Ok::<_, String>(status)
-    })?;
-    if output.len() as u64 == limit {
-        return Err(format!("{label}: output reached the {limit} byte limit"));
-    }
-    Ok((status, output))
+    drain(label, child, move || {
+        let mut output = String::new();
+        pipe.take(limit)
+            .read_to_string(&mut output)
+            .map_err(|e| format!("{label}: {e}"))?;
+        if output.len() as u64 == limit {
+            return Err(format!("{label}: output reached the {limit} byte limit"));
+        }
+        Ok(output)
+    })
 }

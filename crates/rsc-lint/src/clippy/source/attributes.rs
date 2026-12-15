@@ -19,6 +19,7 @@ const RUSTFMT: &str = "clippy::deprecated_cfg_attr";
 const FEATURE: &str = "clippy::deprecated_clippy_cfg_attr";
 const REDUNDANT: &str = "clippy::unnecessary_clippy_cfg";
 const MINIMAL: &str = "clippy::non_minimal_cfg";
+const NOT_TEST: &str = "clippy::cfg_not_test";
 const DUPLICATE: &str = "clippy::duplicated_attributes";
 const IGNORE: &str = "clippy::ignore_without_reason";
 const PANIC: &str = "clippy::should_panic_without_expect";
@@ -42,6 +43,7 @@ pub struct AttributeChecks {
     feature: bool,
     redundant: bool,
     minimal: bool,
+    not_test: bool,
     duplicate: bool,
     ignore: bool,
     panic: bool,
@@ -65,6 +67,7 @@ impl AttributeChecks {
             feature: include(FEATURE),
             redundant: include(REDUNDANT),
             minimal: include(MINIMAL),
+            not_test: include(NOT_TEST),
             duplicate: include(DUPLICATE),
             ignore: include(IGNORE),
             panic: include(PANIC),
@@ -98,6 +101,12 @@ impl AttributeChecks {
             }
             if !active(meta.range()) {
                 return false;
+            }
+            if self.not_test && meta.name == b"cfg" && configuration::excludes_tests(meta) {
+                let mut hit = SourceMatch::new(NOT_TEST, meta.range(), "code is excluded from test builds")
+                    .advice("consider not excluding any code from test builds");
+                hit.note = Some("this could increase code coverage despite not actually being tested");
+                hits.early.push(hit);
             }
             if self.needs_owner(meta) {
                 // A function's inner attributes belong to its body in the tree and to the function in Clippy.
@@ -171,6 +180,23 @@ struct Hits<'a> {
     before: Vec<SourceMatch<'a>>,
     early: Vec<SourceMatch<'a>>,
     late: Vec<SourceMatch<'a>>,
+}
+
+// A derive or an active conditional can replace the attribute before Clippy examines its location.
+// Only an empty `any()` proves a conditional inert here. Other conditions need verified expansion ranges.
+pub(super) fn keeps_range(node: SyntaxNode<'_>) -> bool {
+    use arguments::arguments;
+    let Some(attr) = Meta::cast(node, node.source()) else {
+        return node.single_token().is_some();
+    };
+    match attr.name {
+        b"derive" => false,
+        b"cfg_attr" => attr
+            .body
+            .and_then(|args| arguments(args).next())
+            .is_some_and(|a| a.name == b"any" && a.list.is_some_and(|p| arguments(p).next().is_none())),
+        _ => true,
+    }
 }
 
 fn proposal<'a>(mut hit: SourceMatch<'a>, mode: &'static str, text: impl Into<Cow<'a, str>>) -> SourceMatch<'a> {

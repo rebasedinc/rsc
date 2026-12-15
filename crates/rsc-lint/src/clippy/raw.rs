@@ -19,6 +19,26 @@ pub struct RawStringMatch {
 }
 
 impl RawStringMatch {
+    pub(super) fn advice(&self, literal: LiteralExpr<'_>) -> String {
+        let (kind, prefix) = match literal.text().first() {
+            Some(b'b') => ("byte string", 2),
+            Some(b'c') => ("C string", 2),
+            _ => ("string", 1),
+        };
+        if self.rule == NEEDLESS_RAW_STRINGS {
+            format!("use a plain {kind} literal instead")
+        } else if self.opening.start == literal.range().start + prefix {
+            format!("remove all the hashes around the {kind} literal")
+        } else if self.opening.len() == 1 {
+            format!("remove one hash from both sides of the {kind} literal")
+        } else {
+            format!(
+                "remove {} hashes from both sides of the {kind} literal",
+                self.opening.len()
+            )
+        }
+    }
+
     /// Both ranges refer to the original source. A hashless string needs only the first deletion.
     pub fn removals(self) -> impl Iterator<Item = Range<usize>> {
         [self.opening, self.closing].into_iter().filter(|r| !r.is_empty())

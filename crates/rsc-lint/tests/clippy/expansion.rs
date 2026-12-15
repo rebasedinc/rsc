@@ -6,11 +6,137 @@ use rsc_lint::{
     clippy::{
         Decision, ItemError,
         ItemOrigin::{Caller, LocalExpansion, Unverified},
-        RulePolicy, SourceItem, SourcePolicy,
+        NumericOptions, RulePolicy, SourceChecks, SourceItem, SourcePolicy,
     },
 };
 use rsc_syntax::{Edition, parse};
 use std::collections::BTreeSet;
+
+/// A forwarded doc comment becomes an outer attribute. Preserve the second CRLF and the declaration label.
+/// A local expansion with the same original bytes must not repeat the warning.
+#[test]
+fn forwarded_comment() {
+    let src = b"emit!{/// A\r\n   \r\npub fn f() {}}";
+    let tree = parse(src, Edition::E2024);
+    let item = SourceItem::parse(0, &tree, 6..src.len() - 1).expect("complete function");
+    let [hit] = item
+        .check(
+            &[Caller("src"), LocalExpansion],
+            64,
+            |name| name.starts_with("clippy::empty_line_after_"),
+            |_, _, _| Some(Warn),
+        )
+        .expect("known contexts")
+        .try_into()
+        .expect("one forwarded warning");
+    let attr = "clippy::empty_line_after_outer_attr";
+    assert_eq!(
+        (hit.occurrence, hit.finding.rule, hit.finding.range.clone()),
+        (0, attr, 6..16)
+    );
+    assert_eq!(
+        hit.finding.related,
+        Some((18..26, "the attribute applies to this function"))
+    );
+    assert_eq!(hit.finding.edits(), [(11..16, "MaybeIncorrect", String::new())]);
+}
+
+/// A forwarded literal keeps the file offsets of both delimiters and each expression edit.
+/// Generated numbers and operators skip grouping checks. An unknown plain-string policy must block the whole item.
+#[test]
+fn literal_origins() {
+    let src = r###"forward!{fn f(a: u32) { let _ = (1_23456, r##"abc"##, a + 1 << 2); }}"###;
+    let tree = parse(src.as_bytes(), Edition::E2024);
+    let item = SourceItem::parse(0, &tree, 9..src.len() - 1).expect("forwarded function");
+    let number = src.find("1_23456").expect("number");
+    let raw = src.find("r##").expect("raw string");
+    let expr = src.find("a + 1").expect("shift");
+    let plain = "clippy::needless_raw_strings";
+    let hashes = "clippy::needless_raw_string_hashes";
+    let selected = |name| [hashes, "clippy::large_digit_groups", "clippy::precedence"].contains(&name);
+    let origins = [Caller("src"), LocalExpansion];
+    let hits = item
+        .check(&origins, 256, selected, |_, name, _| {
+            Some(if name == plain { Allow } else { Warn })
+        })
+        .expect("known policy");
+    let actual: Vec<_> = hits
+        .into_iter()
+        .map(|m| (m.occurrence, m.finding.rule, m.finding.edits()))
+        .collect();
+    let automatic = "MachineApplicable";
+    let remove = vec![
+        (raw + 1..raw + 3, automatic, String::new()),
+        (raw + 8..raw + 10, automatic, String::new()),
+    ];
+    assert_eq!(
+        actual,
+        [
+            (
+                0,
+                "clippy::large_digit_groups",
+                vec![(number..number + 7, "MaybeIncorrect", "123_456".into())]
+            ),
+            (0, hashes, remove.clone()),
+            (
+                0,
+                "clippy::precedence",
+                vec![(expr..expr + 10, automatic, "(a + 1) << 2".into())]
+            ),
+            (1, hashes, remove),
+        ]
+    );
+    assert_eq!(
+        item.check(&origins, 256, selected, |_, name, _| (name != plain).then_some(Warn))
+            .unwrap_err(),
+        ItemError::Policy {
+            occurrence: 0,
+            rule: plain,
+            site: raw
+        }
+    );
+    let configured = item.with_literals(NumericOptions::default(), true);
+    let [hit] = configured
+        .check(
+            &origins[..1],
+            128,
+            |n| n == hashes,
+            |_, name, _| Some(if name == plain { Allow } else { Warn }),
+        )
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(
+        hit.finding.edits(),
+        [
+            (raw + 2..raw + 3, automatic, String::new()),
+            (raw + 8..raw + 9, automatic, String::new()),
+        ]
+    );
+}
+
+/// A local macro can always return `Some`. Only the verified built-in can warn at the same spelling.
+#[test]
+fn environment_identity() {
+    let src = r#"fn f() {
+        let _ = option_env!("x").unwrap();
+        macro_rules! option_env { ($s:literal) => { Some($s) } }
+        let _ = option_env!("x").unwrap();
+    }"#;
+    let rule = "clippy::option_env_unwrap";
+    let tree = parse(src.as_bytes(), Edition::E2024);
+    let start = src.find("option_env!").unwrap();
+    let mut pass = SourceChecks::default().select(|r| r == rule);
+    let mut got = Vec::new();
+    for node in tree.root().descendants() {
+        pass.visit(
+            node,
+            |name, site| name == rule && site == start,
+            |m| got.push((m.rule, m.range)),
+        );
+    }
+    assert_eq!(got, [(rule, start..start + r#"option_env!("x").unwrap()"#.len())]);
+}
 
 /// A forwarded item retains its caller's edits. A generated item suppresses six warnings and needs review for parentheses.
 /// Keep the edit on the type annotation at its physical byte position, even when expansion reverses the source order.
@@ -59,11 +185,11 @@ fn nested_forwarding() {
     let prefix = "macro_rules! inner { ($($i:item)*) => {$($i)*} }\nmacro_rules! outer { ($($i:item)*) => {inner!{$($i)*}} }\nouter!{\n";
     let text = format!("{prefix}{}\n}}", source.get(start..end).expect("both items"));
     let tree = parse(text.as_bytes(), Edition::E2024);
-    let offset = prefix.len() - start;
+    let relocate = |at| prefix.len() + (at - start);
     let split = source.find("\n\npub fn expressions").expect("function");
     let mut actual = Vec::new();
     for r in [start..split, split + 2..end] {
-        let item = SourceItem::parse(42, &tree, offset + r.start..offset + r.end).expect("forwarded item");
+        let item = SourceItem::parse(42, &tree, relocate(r.start)..relocate(r.end)).expect("forwarded item");
         let policy = SourcePolicy::read(item.tree(), 4096, |_| false).expect("local policy");
         let hits = item
             .check(
@@ -84,9 +210,9 @@ fn nested_forwarding() {
     }
     let mut expected = structure::expected(true);
     for hit in &mut expected {
-        hit.range = offset + hit.range.start..offset + hit.range.end;
+        hit.range = relocate(hit.range.start)..relocate(hit.range.end);
         for (edit, _, _) in &mut hit.edits {
-            *edit = offset + edit.start..offset + edit.end;
+            *edit = relocate(edit.start)..relocate(edit.end);
         }
     }
     assert_eq!(actual, expected);

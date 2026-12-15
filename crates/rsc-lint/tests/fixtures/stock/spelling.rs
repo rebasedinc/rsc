@@ -1,4 +1,16 @@
 #![allow(dead_code, unused, unused_parens)]
+#[cfg(not(test))]
+pub fn library_only() {}
+#[cfg_attr(all(), cfg(not(/* retain */ test)))]
+pub fn conditional_library() {}
+#[cfg_attr(any(), cfg(not(test)))]
+pub fn disabled_condition() {}
+#[cfg(not(r#test))]
+#[allow(clippy::cfg_not_test, reason = "control")]
+pub fn quiet_library() {}
+#[cfg(any(test, not(test)))]
+pub fn both_modes() {}
+
 pub mod items {
     pub use std::fmt::{Debug, Display};
     pub(crate) use std::path::Path;
@@ -304,6 +316,134 @@ mod imports {
     mod annotated { use /* keep this */ std; }
     pub mod exposed { use core; mod deeper { use std; } }
 }
+
+///	One tab.
+/** Two	tabs		together. */
+pub fn escapes() {
+    //	An ordinary comment.
+    let _ = ("\012", b"\01", "\\\077", "\0", "\08", "\\033", r"\022", br"\023");
+}
+
+#[allow(clippy::tabs_in_doc_comments, clippy::octal_escapes)]
+///	Local policy.
+pub fn quiet() { let _ = "\044"; }
+
+pub struct Size { width: u8, r#type: u8 }
+pub fn size(width: u8, r#type: u8) {
+    let _ = Size { width: width, r#type: r#type };
+    let _ = Size { width: /* retain */ width, r#type };
+    let _ = Size { width: r#type, r#type: (r#type) };
+}
+
+#[allow(clippy::separated_literal_suffix)]
+pub fn rounding(x: f32) {
+    let _ = (1.0_f32.round(), 2.0_f64.ceil(), 1.2e1_f64.floor());
+    let _ = 3.0_f32 /* retain */ .round();
+    let _ = (x.round(), 2.5_f64.ceil(), (-2.0_f32).floor(), 7.0_f64.trunc());
+}
+
+pub fn numbered_bindings(_681: u8) {
+    let (mut _682, r#_68_3) = (1, 2);
+    let _val2 = 3;
+    if let Some(_684) = Some(4) { }
+    let _ = |_685: u8| _685;
+}
+
+pub const TITLE: &'static str = "label";
+pub static BYTES: &'static [u8] = b"meta";
+pub const LABEL: & /* retain */ 'static str = "label";
+pub const NESTED: Option<&'static str> = None;
+pub const SHARED: &'static dyn Send = &1;
+pub const PAREN: &'static (&'static u8) = &&1;
+pub fn keep_static(label: &'static str) {}
+
+pub fn environment() {
+    let _ = option_env!("RSC_UNSET").unwrap();
+    let _ = option_env!("RSC_KEY").expect("missing");
+    let _ = option_env!("RSC_KEY").unwrap_or("default");
+}
+
+pub struct Point { x: i32, y: i32, z: i32 }
+pub fn coordinates(a: Point, b: Point) {
+    let _ = a.x == b.x && a.y == b.x && a.z == b.z;
+    let _ = a.x == b.x && a.y == b.y;
+    let _ = a.x != b.x || a.y /* retain */ != b.x;
+    let _ = a.x * b.x + a.y * b.y + a.z * b.y;
+    let _ = a.x == b.x && a.y == b.z;
+    let _ = (a.x - b.x) * (a.y - b.y);
+}
+
+pub fn nested_options(x: Option<u8>, row: Row) {
+    match x {
+        Some(1) | Some(2) | Some(3) => (),
+        Some(4) | Some(/* retain */ 5) => (),
+        Some(6) | None => (),
+        _ => (),
+    }
+    if let Some(7) | None | Some(8) = x {}
+    match row {
+        Row(1, 2, 3, 4, 5) | Row(1, 7, 3, 4, 5) => (),
+        Row(2, 1, 3, 4, 5) | Row(3, 2, 3, 4, 5) => (),
+        _ => (),
+    }
+}
+
+pub fn units() -> () { () }
+pub fn annotated() -> /* retain */ () { (/* final */) }
+pub fn returning() { return (); }
+pub fn consume<F: Fn(u8) -> ()>(f: F) {}
+pub fn documented() // retain this note
+    -> () {}
+pub fn continued()
+    -> () {}
+pub fn one_tuple() -> ((),) { ((),) }
+pub fn statement() { (); }
+
+/// A gap.
+
+pub fn blank_doc() {}
+
+#[inline]
+// Keep the explanation.
+
+pub fn blank_attr() {}
+
+#[must_use]
+
+#[inline]
+
+pub fn two_gaps() -> u8 { 1 }
+
+/** A longer gap. */
+
+
+pub struct Gap;
+
+/// Attached.
+#[inline]
+pub fn attached() {}
+
+/// A block comment follows.
+/* Keep
+
+   the paragraph. */
+pub fn paragraph() {}
+
+#[allow(clippy::empty_line_after_outer_attr, reason = "control")]
+
+pub fn quiet_gap() {}
+
+#[derive ( Clone )]
+
+pub struct Consumed;
+
+#[cfg_attr(all(), inline)]
+
+pub fn transformed() {}
+
+#[cfg_attr(any(), inline)]
+
+pub fn inactive_attr() {}
 
 macro_rules! emit_items {
     ($caller:item) => {

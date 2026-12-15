@@ -125,6 +125,19 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `double_parens` | `f((x))` encloses one argument twice. | `f((x,))` passes a tuple. |
 | `needless_raw_strings` | `br#"bytes"#` gives `b"bytes"`. | `r"\n"` needs the backslash. |
 | `needless_raw_string_hashes` | `r#"\d+"#` gives `r"\d+"` under the default setting. | `r#"a"b"#` needs its hashes. |
+| `octal_escapes` | `b"\01"` contains a null byte and one digit. | `b"\\01"` starts with a literal backslash. |
+| `tabs_in_doc_comments` | Two adjacent tabs in a doc comment give one warning. | An ordinary comment has no documentation effect. |
+| `empty_line_after_doc_comments` | A blank line separates `/// Text` from its function. | A paragraph inside a block comment stays intact. |
+| `empty_line_after_outer_attr` | A blank line separates `#[inline]` from its function. | A line break alone keeps the attribute attached. |
+| `cfg_not_test` | `#[cfg(not(test))]` excludes an item from tests. | `#[cfg(any(test, not(test)))]` includes both modes. |
+| `just_underscores_and_digits` | `let _123 = 1;` names a local. | `_name2` includes letters. |
+| `option_env_unwrap` | `option_env!("KEY").unwrap()` can panic when the variable is absent. | `unwrap_or("default")` supplies a value. |
+| `redundant_field_names` | `Data { value: value }` repeats the name. | `Data { value: other.value }` reads a field. |
+| `redundant_static_lifetimes` | `const TEXT: &'static str = "t";` repeats the default. | A function parameter can require `'static`. |
+| `suspicious_operation_groupings` | `a.x == b.x && a.y == b.x` repeats `b.x`. | `a.x == b.x && a.y == b.y` compares both coordinates. |
+| `unnested_or_patterns` | `Some(1) \| Some(2)` can share the constructor. | `Some(1) \| None` has two constructors. |
+| `unused_rounding` | `1.0_f32.round()` keeps the value. | `2.5_f64.ceil()` changes it. |
+| `unused_unit` | A function can omit `-> ()` and a final `()`. | `((),)` is a tuple. |
 
 ## Compare a group of source rules
 
@@ -132,17 +145,28 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 2. Start one `SourceChecks` per file. Supply its numeric options, raw string preference and directory for child modules.
    Use the driver's path spelling. For `src/util.rs` and `src/util/mod.rs`, the directory is `src/util`.
 3. Call `select` with the rules that can contribute. Include local overrides of a package setting.
+   Check the minimum Rust version first. Enable `option_env_unwrap` only at verified calls to the built-in macro.
 4. Visit active authored nodes in preorder. Exclude expansions and unresolved conditions.
    The caller must verify the entire item, including its fields. A single active item can contain inactive children.
 5. Resolve each selected match at `site`. A field can have a zero-width range and use the enclosing struct's policy.
    Shared predicates can return other rules. The raw string and rest pattern checks also need the competing policy.
 6. Request `edits` only for a retained match. Keep overlapping alternatives separate.
-   A comment inside a removed type annotation or a removed pair of parentheses can block the edit.
+   Retain comments and any newline that ends a line comment. Keep the warning if the edit would lose either.
 
 Add a positive case and a near miss to the shared [fixture](../../crates/rsc-lint/tests/fixtures/stock/spelling.rs).
-Write the expected results independently in the [case table](../../crates/rsc-lint/tests/fixtures/structure.rs).
-Run `cargo xtask compare-lint`. Each source fixture uses one pinned driver invocation.
+Write the expected results independently for [spelling](../../crates/rsc-lint/tests/fixtures/spelling.rs) or [structure](../../crates/rsc-lint/tests/fixtures/structure.rs).
+Run `cargo xtask compare-lint clippy::unused_unit` for this fixture or `cargo xtask compare-lint --pinned` for all fixtures.
 The native test compares each selected rule separately with its findings in the group. Both runs use the same source policy.
+
+An octal warning has two alternatives. The second keeps the original bytes. For `b"\01"`, use `b"\x001"`.
+The pinned driver suggests `b"\x0001"`. That adds a digit after the null byte.
+Require review for both alternatives and for a suspected coordinate error. A coordinate change can reverse a comparison.
+Keep pattern alternatives in order. An edit that combines two independent differences can accept new values.
+
+The [blank line checks](../../crates/rsc-lint/src/clippy/source/items/spacing.rs) label the declaration that owns the attribute.
+Review all gaps in that warning together. The proposed edits remove only whitespace. They preserve comments and the final line ending.
+A forwarded doc comment becomes an outer attribute. Exclude generated items and attributes that lose their original range.
+The check recognizes an inactive `cfg_attr(any(), ...)`. Other conditional attributes need verified ranges.
 
 ## Check imports
 
@@ -166,15 +190,17 @@ Other valid deletions in those files can also require review.
 
 ## Compare verified item occurrences
 
-The [item comparison](../../crates/rsc-lint/src/clippy/source/expansion.rs) covers 18 statement and item rules and two import rules.
-It needs compiler evidence. Macro input alone cannot establish which items the compiler kept.
+The [item comparison](../../crates/rsc-lint/src/clippy/source/expansion.rs) reuses the source checks with verified compiler origins.
+Single-component imports still need the complete file. A forwarded doc comment has already become a doc attribute.
 
 1. Verify the file revision and one complete free item, including its attributes.
    Require active syntax and one syntax context throughout the item. Exclude external, procedural and mixed expansions.
 2. Call `SourceItem::parse` once with the file identity and original byte range. Read local policy from `tree()`.
+   Use `with_literals` for the package's numeric settings and raw string preference.
 3. Supply all occurrences in compiler order to `check`. Use `Caller` for forwarded input and `LocalExpansion` for generated syntax.
    Supply the child directory for each caller. An empty list requires proof that the compiler discarded the input.
 4. Resolve policy separately for each occurrence. Local sites start at the item. Results use original file positions.
+   Resolve competing policies even for one selected rule. Verify the macro identity at each `option_env!` call.
    Keep expectation decisions with the host. Discard the comparison if any required fact is missing.
 5. Keep differing module paths and the first copy of each identical warning. Review generated parentheses suggestions.
    A comparison authorizes no edit. The private project command still selects only the two feature rules.
@@ -415,7 +441,7 @@ Each list requires a nonempty entry. Set `cargo-ignore-publish = true` to includ
 
 ## Attribute inputs
 
-Use `AttributeChecks::new` to select from the [17 attribute comparisons](../../crates/rsc-lint/tests/fixtures/stock/attributes.rs).
+Use `AttributeChecks::new` for the [17 test harness comparisons](../../crates/rsc-lint/tests/fixtures/stock/attributes.rs) and the [library comparison](../../crates/rsc-lint/tests/fixtures/stock/spelling.rs).
 Include each rule that a local directive can enable. Reuse the selection for files with the same policy.
 Call `check` once per file. Supply a uniform minimum Rust version and the compiler's decision for each attribute and conditional payload.
 The four configuration checks see predicates before the compiler removes inactive items.
@@ -424,6 +450,11 @@ Keep related ranges, labels and correction applicability separate. A placeholder
 The comparison withholds an automatic rewrite if it could remove a comment outside the retained payload.
 The comparison excludes generated owners, unknown activation and local changes to the minimum version.
 Several highlighted selectors in a mixed conditional directive still need independent ranges.
+
+The library comparison checks `cfg_not_test` on active `cfg` attributes and active payloads of `cfg_attr`.
+The predicate must become false when `test` holds. Keep other flags unknown. A negated branch alone cannot prove exclusion.
+The pinned driver also warns on `any(test, not(test))`. The native check omits this warning.
+Keep the coverage note with each candidate. Show it once per compilation after applying policy.
 
 The two checks on `allow` default to allow. Select active sites that support expectations and reasons, starting at Rust 1.81.
 Use `attribute_matches` for authored attributes. Check the expanded owner when selecting eligible sites.
@@ -448,6 +479,10 @@ A conditional attribute can report the payload alone. An inert native expectatio
 ## Semantic inputs
 
 The semantic comparisons require independent binding, type and constant facts.
+The [operand fixture](../../crates/rsc-lint/tests/fixtures/stock/methods.rs) supplies these facts for one function in both editions.
+The tests compare the retained operand, comparison operator or pointer constructor when a predicate returns only that choice.
+The report counts missing edits and missing advice as differences. A predicate alone cannot authorize a replacement.
+
 Supply an eligible local binding outside test contexts. The defaults are `foo`, `baz` and `quux`.
 Use the identifier's expansion context for `disallowed_name`. Clippy skips an identifier that a macro creates.
 A caller can supply the same identifier as a macro argument. Clippy checks that authored spelling.

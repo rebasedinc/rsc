@@ -4,6 +4,7 @@ mod attributes;
 mod expansion;
 mod expressions;
 mod items;
+mod tokens;
 
 pub use attributes::AttributeChecks;
 pub use expansion::{ItemError, ItemMatch, ItemOrigin, SourceItem};
@@ -11,11 +12,11 @@ pub use items::{SINGLE_COMPONENT_PATH_IMPORTS, import_deletions};
 
 use std::{borrow::Cow, ops::Range};
 
-use rsc_syntax::{LiteralExpr, NodeKind as N, SyntaxNode};
+use rsc_syntax::{Element, Kind, LiteralExpr, NodeKind as N, SyntaxNode};
 
 use super::{
     NEEDLESS_RAW_STRINGS, NumericMatch, NumericOptions, PatternChecks, PrecedenceMatch, REST_PATTERN_ACCESSIBLE_FIELD,
-    RawStringMatch, numeric_literal, raw_string,
+    RawStringMatch, numeric, raw_string,
 };
 
 /// One candidate in the original source. Resolve its own policy before requesting replacements.
@@ -43,11 +44,14 @@ enum Change<'a> {
     None,
     Replace(&'a str),
     Proposal(&'static str, Cow<'a, str>),
-    Review(Range<usize>, String),
+    Suggest(Range<usize>, &'static str, String),
     Remove(Range<usize>),
+    Octal(u8),
+    Tabs,
+    BlankLines(Vec<Range<usize>>),
     Number(NumericMatch<'a>),
-    Raw(RawStringMatch),
-    Precedence(PrecedenceMatch<'a>),
+    Raw(RawStringMatch, usize),
+    Precedence(PrecedenceMatch<'a>, usize),
 }
 
 impl<'a> SourceMatch<'a> {
@@ -70,18 +74,34 @@ impl<'a> SourceMatch<'a> {
     }
 
     /// Return the ordered ranges, driver applicability and replacement text for comparison only.
-    /// Numeric suggestions are alternatives. Each other rule needs all its edits together.
+    /// Numeric and octal suggestions are alternatives. Each other rule needs all its edits together.
     pub fn edits(self) -> Vec<(Range<usize>, &'static str, String)> {
         let automatic = "MachineApplicable";
         match self.change {
             Change::None => Vec::new(),
             Change::Replace(text) => vec![(self.range, automatic, text.to_owned())],
             Change::Proposal(mode, text) => vec![(self.range, mode, text.into_owned())],
-            Change::Review(range, text) => vec![(range, "MaybeIncorrect", text)],
+            Change::Suggest(range, mode, text) => vec![(range, mode, text)],
             Change::Remove(range) => vec![(range, automatic, String::new())],
+            Change::Tabs => vec![(self.range.clone(), "MaybeIncorrect", "    ".repeat(self.range.len()))],
+            Change::BlankLines(gaps) => gaps.into_iter().map(|r| (r, "MaybeIncorrect", String::new())).collect(),
+            Change::Octal(value) => {
+                // A null escape consumes only `\0`. Preserve the exact number of following digits.
+                let width = self.range.len() - 2;
+                vec![
+                    (self.range.clone(), "MaybeIncorrect", format!(r"\x{value:02x}")),
+                    (self.range, "MaybeIncorrect", format!(r"\x00{value:0width$o}")),
+                ]
+            }
             Change::Number(m) => m.suggestions().map(|(mode, s)| (self.range.clone(), mode, s)).collect(),
-            Change::Raw(m) => m.removals().map(|r| (r, automatic, String::new())).collect(),
-            Change::Precedence(m) => m.edits().map(|(r, text)| (r, automatic, text)).collect(),
+            Change::Raw(m, base) => m
+                .removals()
+                .map(|r| (base + r.start..base + r.end, automatic, String::new()))
+                .collect(),
+            Change::Precedence(m, base) => m
+                .edits()
+                .map(|(r, text)| (base + r.start..base + r.end, automatic, text))
+                .collect(),
         }
     }
 }
@@ -101,8 +121,18 @@ pub struct SourceChecks {
 struct Passes {
     type_names: bool,
     patterns: bool,
+    nested: bool,
+    environment: bool,
+    groupings: bool,
+    unit_tail: bool,
+    unit_returns: bool,
     raw: bool,
+    octal: bool,
+    tabs: bool,
+    spacing: bool,
+    forwarded: bool,
     numbers: bool,
+    expanded: bool,
     visibility: bool,
     fields: bool,
     modules: bool,
@@ -111,6 +141,8 @@ struct Passes {
     self_imports: bool,
     renames: bool,
     lifetimes: bool,
+    bindings: bool,
+    static_refs: bool,
     precedence: bool,
     operators: bool,
     adjacent: bool,
@@ -120,10 +152,13 @@ struct Passes {
     assignments: bool,
     parentheses: bool,
     alternatives: bool,
+    shorthand: bool,
+    rounding: bool,
 }
 
 impl Passes {
     fn new(include: impl Fn(&'static str) -> bool) -> Self {
+        let unit = include(expressions::UNIT);
         Self {
             type_names: include("clippy::builtin_type_shadow"),
             singles: include(SINGLE_COMPONENT_PATH_IMPORTS),
@@ -151,12 +186,15 @@ impl Passes {
             .into_iter()
             .any(&include),
             precedence: include("clippy::precedence") || include("clippy::precedence_bits"),
-            ..Self::items(include)
-        }
-    }
-
-    fn items(include: impl Fn(&'static str) -> bool) -> Self {
-        Self {
+            unit_tail: unit,
+            unit_returns: unit,
+            nested: include(NESTED),
+            environment: include(expressions::ENVIRONMENT),
+            groupings: include(expressions::GROUPINGS),
+            octal: include(tokens::OCTAL),
+            tabs: include(tokens::TABS),
+            spacing: include(items::DOC_GAP) || include(items::ATTRIBUTE_GAP),
+            forwarded: false,
             visibility: include("clippy::pub_with_shorthand")
                 || include("clippy::pub_without_shorthand")
                 || include("clippy::needless_pub_self"),
@@ -166,6 +204,8 @@ impl Passes {
             self_imports: include("clippy::unnecessary_self_imports"),
             renames: include("clippy::unsafe_removed_from_name"),
             lifetimes: include("clippy::single_char_lifetime_names"),
+            bindings: include(items::BINDINGS),
+            static_refs: include(items::STATIC_REFS),
             operators: include("clippy::suspicious_assignment_formatting")
                 || include("clippy::suspicious_unary_op_formatting"),
             adjacent: include("clippy::possible_missing_else"),
@@ -175,7 +215,9 @@ impl Passes {
             assignments: include("clippy::multi_assignments"),
             parentheses: include("clippy::double_parens"),
             alternatives: include("clippy::needless_else") || include("clippy::else_if_without_else"),
-            ..Self::default()
+            shorthand: include(expressions::SHORTHAND),
+            rounding: include(expressions::ROUNDING),
+            expanded: false,
         }
     }
 }
@@ -205,6 +247,7 @@ impl SourceChecks {
 
     /// Skip predicates that cannot contribute to this comparison. Call before the first visit.
     /// Include possible source overrides. A shared predicate can still emit a companion rule.
+    /// Verify the package's minimum version before selecting dependent rules.
     #[must_use]
     pub fn select(mut self, include: impl Fn(&'static str) -> bool) -> Self {
         self.run = Passes::new(include);
@@ -213,13 +256,26 @@ impl SourceChecks {
 
     /// Visit each active node once in preorder. Exclude expansions and unsupported source contexts.
     /// Use the same effective levels for competing rules and the final decision on each candidate.
+    /// For `option_env_unwrap`, enable only calls that resolve to the built-in `option_env!`.
     pub fn visit<'a>(
         &mut self,
         node: SyntaxNode<'a>,
-        enabled: impl Fn(&'static str, usize) -> bool,
+        mut enabled: impl FnMut(&'static str, usize) -> bool,
         mut emit: impl FnMut(SourceMatch<'a>),
     ) {
         let run = &self.run;
+        if run.unit_returns
+            && (node.kind() == N::Item || node.kind() == N::Path && node.text().ends_with(b")"))
+            && let Some(hit) = expressions::unit_return(node)
+        {
+            emit(hit);
+        }
+        if run.nested
+            && node.kind() == N::Pattern
+            && let Some(hit) = nested(node)
+        {
+            emit(hit);
+        }
         match node.kind() {
             // The compiler checks all declared type names before it visits the lifetime parameters.
             N::Generics if run.type_names => {
@@ -242,6 +298,10 @@ impl SourceChecks {
                     },
                 );
             }
+            N::Attribute if run.tabs => tokens::tabs(node, emit),
+            N::Literal if run.octal && matches!(node.text(), [b'"', ..] | [b'b', b'"', ..]) => {
+                tokens::octal(node, emit);
+            }
             N::Literal if run.raw || run.numbers => {
                 let lit = LiteralExpr::cast(node).expect("literal node");
                 if run.raw
@@ -252,14 +312,14 @@ impl SourceChecks {
                         self.allow_one_hash,
                     )
                 {
-                    let mut hit = SourceMatch::new(m.rule, lit.range(), m.message);
-                    hit.change = Change::Raw(m);
+                    let mut hit = SourceMatch::new(m.rule, lit.range(), m.message).advice(m.advice(lit));
+                    hit.change = Change::Raw(m, 0);
                     emit(hit);
                     return;
                 }
                 if run.numbers {
-                    numeric_literal(lit, self.numbers, |m| {
-                        let mut hit = SourceMatch::new(m.rule, lit.range(), m.message);
+                    numeric::spelling(lit.text(), run.expanded, self.numbers, |m| {
+                        let mut hit = SourceMatch::new(m.rule, lit.range(), m.message).advice(m.advice());
                         hit.change = Change::Number(m);
                         emit(hit);
                     });
@@ -268,7 +328,10 @@ impl SourceChecks {
             N::File if run.singles => self.items.index_imports(node, false),
             N::Item
                 if run.visibility
+                    || run.spacing
                     || run.fields
+                    || run.bindings
+                    || run.static_refs
                     || run.modules
                     || run.exports
                     || run.singles
@@ -286,9 +349,89 @@ impl SourceChecks {
                 .advice("use a more informative name"),
             ),
             N::Binary | N::Postfix | N::Block | N::Expression | N::Aggregate | N::Statement => {
-                expressions::visit(node, run, emit);
+                if run.bindings && node.kind() == N::Statement {
+                    self.items.locals(node, &mut emit);
+                }
+                expressions::visit(node, run, |hit| {
+                    if hit.rule != expressions::ENVIRONMENT || enabled(hit.rule, hit.site) {
+                        emit(hit);
+                    }
+                });
             }
             _ => {}
         }
     }
+}
+
+const NESTED: &str = "clippy::unnested_or_patterns";
+
+// Nest only one varying field. Combining two differences would admit new values.
+fn nested(node: SyntaxNode<'_>) -> Option<SourceMatch<'_>> {
+    if !node
+        .children()
+        .any(|e| matches!(e, Element::Token(Kind::Punct(b'|'), _)))
+    {
+        return None;
+    }
+    let binding = |n: SyntaxNode<'_>| n.children().any(|e| matches!(e, Element::Token(Kind::Punct(b'@'), _)));
+    let mut arms = node.child_nodes();
+    let first = arms.next()?;
+    let mut parts = first.child_nodes();
+    let name = parts.next()?;
+    let bind = binding(first);
+    if name.kind() != N::Path || name.range().start != first.range().start || (!bind && !first.text().ends_with(b")")) {
+        return None;
+    }
+    let fields: Vec<_> = parts.collect();
+    let mut changing = None;
+    let mut choices = String::new();
+    let mut mixed = false;
+    for arm in arms {
+        let mut parts = arm.child_nodes();
+        let other = parts.next()?;
+        if other.text() != name.text() || binding(arm) != bind {
+            mixed = true;
+            continue;
+        }
+        if other.range().start != arm.range().start || (!bind && !arm.text().ends_with(b")")) {
+            return None;
+        }
+        let mut difference = None;
+        for field in &fields {
+            let part = parts.next()?;
+            if part.kind() != N::Pattern || field.kind() != N::Pattern {
+                return None;
+            }
+            if field.text() != part.text() && difference.replace((field, part)).is_some() {
+                return None;
+            }
+        }
+        let (field, part) = difference?;
+        if parts.next().is_some() || changing.as_ref().is_some_and(|r| *r != field.range()) {
+            return None;
+        }
+        if changing.is_none() {
+            changing = Some(field.range());
+            if bind {
+                choices.push('(');
+            }
+            choices.push_str(str::from_utf8(field.text()).ok()?);
+        }
+        choices.push_str(" | ");
+        choices.push_str(str::from_utf8(part.text()).ok()?);
+    }
+    let field = changing?;
+    let mut hit = SourceMatch::new(NESTED, node.range(), "unnested or-patterns");
+    // Keep all alternatives in order. A guard can observe their order.
+    if !mixed && !node.text().contains(&b'/') {
+        if bind {
+            choices.push(')');
+        }
+        let start = first.range().start;
+        let mut text = str::from_utf8(first.text()).ok()?.to_owned();
+        text.replace_range(field.start - start..field.end - start, &choices);
+        hit = hit.advice("nest the patterns");
+        hit.change = Change::Proposal("MachineApplicable", text.into());
+    }
+    Some(hit)
 }

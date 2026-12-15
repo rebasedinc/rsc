@@ -294,7 +294,7 @@ fn self_imports<'a>(
         };
         if !bytes[from..close.end].contains(&b'/') {
             hit = hit.advice("consider omitting `::{self}`");
-            hit.change = Change::Review(from..close.end, replacement);
+            hit.change = Change::Suggest(from..close.end, "MaybeIncorrect", replacement);
         }
         emit(hit);
     }

@@ -1,12 +1,18 @@
 //! Statement and expression checks. Only direct children can supply the relevant operators or punctuation.
 
-use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
+use rsc_syntax::{Base, Element, Kind, Literal, NodeKind as N, SyntaxNode};
 
 use super::{Change, Passes, SourceMatch};
 use crate::{
     attribute::trivia,
     clippy::{FormattingMatch, PrecedenceMatch, binary, formatting, precedence},
 };
+
+pub(super) const SHORTHAND: &str = "clippy::redundant_field_names";
+pub(super) const ROUNDING: &str = "clippy::unused_rounding";
+pub(super) const ENVIRONMENT: &str = "clippy::option_env_unwrap";
+pub(super) const GROUPINGS: &str = "clippy::suspicious_operation_groupings";
+pub(super) const UNIT: &str = "clippy::unused_unit";
 
 pub(super) fn visit<'a>(node: SyntaxNode<'a>, run: &Passes, mut emit: impl FnMut(SourceMatch<'a>)) {
     let layout = |m: FormattingMatch| {
@@ -15,14 +21,42 @@ pub(super) fn visit<'a>(node: SyntaxNode<'a>, run: &Passes, mut emit: impl FnMut
         hit
     };
     let order = |m: PrecedenceMatch<'a>| {
-        let mut hit = SourceMatch::new(m.rule, node.range(), m.message);
-        hit.change = Change::Precedence(m);
+        let help = if node.kind() == N::Postfix {
+            "consider parenthesizing the closure"
+        } else {
+            "consider parenthesizing your expression"
+        };
+        let mut hit = SourceMatch::new(m.rule, node.range(), m.message).advice(help);
+        hit.change = Change::Precedence(m, 0);
         hit
     };
     let hit = match node.kind() {
+        N::Statement if run.unit_tail && unit(node) => Some(delete_unit(
+            node,
+            node.range(),
+            "unneeded unit expression",
+            "remove the final `()`",
+        )),
+        N::Expression if run.unit_returns && matches!(node.text(), [b'r', ..] | [b'b', ..]) => {
+            let Some((_, keyword)) = node.tokens().next() else {
+                return;
+            };
+            if matches!(&node.source()[keyword], b"return" | b"break")
+                && let Some(value) = node.child_nodes().last().filter(|n| unit(*n))
+            {
+                Some(delete_unit(node, value.range(), "unneeded `()`", "remove the `()`"))
+            } else {
+                None
+            }
+        }
         N::Statement if run.placeholder => placeholder(node),
-        N::Binary if run.precedence || run.operators || run.assignments => {
+        N::Binary if run.precedence || run.operators || run.assignments || run.groupings => {
             let Some(parts) = binary(node) else { return };
+            if run.groupings
+                && let Some(m) = groupings(parts)
+            {
+                emit(m);
+            }
             if run.precedence
                 && let Some(m) = precedence::operators(parts)
             {
@@ -58,18 +92,229 @@ pub(super) fn visit<'a>(node: SyntaxNode<'a>, run: &Passes, mut emit: impl FnMut
         }
         N::Block if run.adjacent => return formatting(node, |m| emit(layout(m))),
         N::Aggregate if run.arrays && node.text().starts_with(b"[") => return formatting(node, |m| emit(layout(m))),
+        N::Aggregate if run.shorthand && node.text().ends_with(b"}") => return shorthand(node, emit),
         N::Aggregate | N::Postfix if run.parentheses && node.text().ends_with(b")") => parentheses(node),
         _ => None,
     };
-    if node.kind() == N::Postfix
-        && run.precedence
-        && let Some(m) = precedence(node)
-    {
-        emit(order(m));
+    if node.kind() == N::Postfix {
+        if run.precedence
+            && let Some(m) = precedence(node)
+        {
+            emit(order(m));
+        }
+        if (run.rounding || run.environment)
+            && let Some(m) = literal_call(node, run)
+        {
+            emit(m);
+        }
     }
     if let Some(hit) = hit {
         emit(hit);
     }
+}
+
+fn unit(node: SyntaxNode<'_>) -> bool {
+    node.text().starts_with(b"(")
+        && node.text().ends_with(b")")
+        && node
+            .tokens()
+            .filter(|(k, _)| !trivia(*k))
+            .map(|(k, _)| k)
+            .eq([Kind::Punct(b'('), Kind::Punct(b')')])
+}
+
+fn delete_unit(
+    node: SyntaxNode<'_>,
+    range: std::ops::Range<usize>,
+    message: &'static str,
+    help: &'static str,
+) -> SourceMatch<'static> {
+    let mut hit = SourceMatch::new(UNIT, range, message);
+    if !node.source()[hit.range.clone()].contains(&b'/') {
+        hit = hit.advice(help);
+        hit.change = Change::Replace("");
+    }
+    hit
+}
+
+pub(super) fn unit_return(item: SyntaxNode<'_>) -> Option<SourceMatch<'_>> {
+    let result = item.child_nodes().filter(|n| n.kind() == N::Type).last()?;
+    if !unit(result) || item.kind() == N::Item && !item.child_nodes().any(|n| n.kind() == N::Block) {
+        return None;
+    }
+    let mut line_comment = false;
+    let arrow = item.children().find_map(|part| match part {
+        Element::Token(Kind::Punct(b'-'), range) if range.start < result.range().start => Some(range.start),
+        Element::Token(Kind::Whitespace, _) => None,
+        _ => {
+            line_comment = matches!(part, Element::Token(Kind::LineComment(_), _));
+            None
+        }
+    })?;
+    let start = item.range().start;
+    let before = str::from_utf8(&item.source()[start..arrow]).ok()?;
+    let mut hit = delete_unit(
+        item,
+        start + before.trim_end().len()..result.range().end,
+        "unneeded unit return type",
+        "remove the `-> ()`",
+    );
+    // Removing the preceding newline would put the body inside the comment.
+    if line_comment && matches!(hit.change, Change::Replace(_)) {
+        hit.change = Change::Remove(arrow..result.range().end);
+    }
+    Some(hit)
+}
+
+// In parallel field comparisons, a repeated field on one side may be a typo.
+// Even if the replacement compiles, only the author knows which coordinates should agree.
+fn groupings([left, op, right]: [SyntaxNode<'_>; 3]) -> Option<SourceMatch<'_>> {
+    if !matches!(op.text(), b"&&" | b"||" | b"+" | b"-" | b"*" | b"/") {
+        return None;
+    }
+    let field = |operand: SyntaxNode<'_>| {
+        if operand.kind() != N::Postfix {
+            return None;
+        }
+        let Element::Token(Kind::Ident | Kind::RawIdent, range) = operand.children().last()? else {
+            return None;
+        };
+        Some(range)
+    };
+    let pair = |term| {
+        let [a, relation, b] = binary(term)?;
+        if !matches!(
+            relation.text(),
+            b"==" | b"!=" | b"<" | b">" | b"<=" | b">=" | b"+" | b"-" | b"*" | b"/"
+        ) {
+            return None;
+        }
+        Some([field(a)?, field(b)?])
+    };
+    // In a left-associated chain, the inner binary node already checks the previous pair.
+    let previous = binary(left).filter(|[_, link, _]| link.text() == op.text());
+    let term = previous.map_or(left, |[_, _, last]| last);
+    let left = enclosed(term).unwrap_or(term);
+    let right = enclosed(right).unwrap_or(right);
+    let first = pair(left)?;
+    let second = pair(right)?;
+    let source = op.source();
+    let same = |[a, b]: &[std::ops::Range<usize>; 2]| source[a.clone()] == source[b.clone()];
+    let (baseline, node, [a, b]) = match (same(&first), same(&second)) {
+        (true, false) => (&source[first[0].clone()], right, second),
+        (false, true) if previous.is_none() => (&source[second[0].clone()], left, first),
+        _ => return None,
+    };
+    let (old, new) = if &source[a.clone()] == baseline { (a, b) } else { (b, a) };
+    let range = node.range();
+    let mut replacement = str::from_utf8(node.text()).ok()?.to_owned();
+    replacement.replace_range(
+        old.start - range.start..old.end - range.start,
+        str::from_utf8(&source[new]).ok()?,
+    );
+    let mut hit = SourceMatch::new(
+        GROUPINGS,
+        range,
+        "this sequence of operators looks suspiciously like a bug",
+    )
+    .advice("did you mean");
+    hit.change = Change::Proposal("MaybeIncorrect", replacement.into());
+    Some(hit)
+}
+
+fn shorthand<'a>(node: SyntaxNode<'a>, mut emit: impl FnMut(SourceMatch<'a>)) {
+    let source = node.source();
+    let mut parts = node
+        .children()
+        .filter(|e| !matches!(e, Element::Token(k, _) if trivia(*k)));
+    while let Some(part) = parts.next() {
+        let Element::Token(Kind::Ident | Kind::RawIdent, name) = part else {
+            continue;
+        };
+        if !matches!(parts.next(), Some(Element::Token(Kind::Punct(b':'), _))) {
+            continue;
+        }
+        let Some(Element::Node(value)) = parts.next() else {
+            continue;
+        };
+        if value.kind() != N::Path {
+            continue;
+        }
+        let field = &source[name.clone()];
+        let path = value.text();
+        if field.strip_prefix(b"r#").unwrap_or(field) != path.strip_prefix(b"r#").unwrap_or(path) {
+            continue;
+        }
+        let range = name.start..value.range().end;
+        let mut hit = SourceMatch::new(SHORTHAND, range, "redundant field names in struct initialization");
+        hit.site = node.range().start;
+        if !source[name.end..value.range().start].contains(&b'/')
+            && let Ok(text) = str::from_utf8(field)
+        {
+            hit = hit.advice("replace it with");
+            hit.change = Change::Replace(text);
+        }
+        emit(hit);
+    }
+}
+
+fn literal_call<'a>(call: SyntaxNode<'a>, run: &Passes) -> Option<SourceMatch<'a>> {
+    let receiver = call.method_receiver()?;
+    if run.environment && receiver.kind() == N::Expression {
+        let mut parts = receiver.child_nodes();
+        let path = parts.next()?;
+        if path.kind() == N::Path
+            && path.text() == b"option_env"
+            && parts.next()?.kind() == N::TokenTree
+            && matches!(rsc_analysis::method_name(call)?, "unwrap" | "expect")
+        {
+            return Some(
+                SourceMatch::new(
+                    ENVIRONMENT,
+                    call.range(),
+                    "this will panic at run-time if the environment variable doesn't exist at compile-time",
+                )
+                .advice("consider using the `env!` macro instead"),
+            );
+        }
+        return None;
+    }
+    if !run.rounding
+        || !matches!(
+            receiver.single_token()?,
+            Kind::Literal(Literal::Float | Literal::Integer(Base::Decimal))
+        )
+    {
+        return None;
+    }
+    let method = rsc_analysis::method_name(call)?;
+    if !matches!(method, "round" | "ceil" | "floor") || call.child_nodes().nth(1).is_some() {
+        return None;
+    }
+    let text = str::from_utf8(receiver.text()).ok()?;
+    let digits = text
+        .strip_suffix("f32")
+        .or_else(|| text.strip_suffix("f64"))?
+        .trim_end_matches('_');
+    let value = if digits.contains('_') {
+        digits.replace('_', "").parse::<f64>()
+    } else {
+        digits.parse()
+    }
+    .ok()?;
+    if value.fract() != 0.0 {
+        return None;
+    }
+    let mut hit = SourceMatch::new(
+        ROUNDING,
+        call.range(),
+        format!("used the `{method}` method with a whole number float"),
+    );
+    if !call.source()[receiver.range().end..call.range().end].contains(&b'/') {
+        hit = hit.advice(format!("remove the `{method}` method call"));
+        hit.change = Change::Replace(text);
+    }
+    Some(hit)
 }
 
 fn placeholder(stmt: SyntaxNode<'_>) -> Option<SourceMatch<'_>> {

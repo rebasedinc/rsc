@@ -77,12 +77,13 @@ impl PatternChecks {
                             } else {
                                 format!("the `{name} @ _` pattern can be written as just `{name}`").into()
                             };
+                            let replacement = editable(node.text(), parameter).then_some(binding);
                             emit(PatternMatch {
                                 rule: "clippy::redundant_pattern",
                                 range: node.range(),
                                 message,
-                                help: None,
-                                replacement: editable(node.text(), parameter).then_some(binding),
+                                help: replacement.map(|_| "try".to_owned()),
+                                replacement,
                             });
                         }
                     }
@@ -132,12 +133,13 @@ fn wildcard(source: &[u8], range: Range<usize>, single: bool, parameter: bool) -
     } else {
         "these patterns are unneeded as the `..` pattern can match those elements"
     };
+    let replacement = editable(&source[range.clone()], parameter).then_some("");
     PatternMatch {
         rule: "clippy::unneeded_wildcard_pattern",
         message: message.into(),
-        replacement: editable(&source[range.clone()], parameter).then_some(""),
+        replacement,
         range,
-        help: None,
+        help: replacement.map(|_| if single { "remove it" } else { "remove them" }.to_owned()),
     }
 }
 

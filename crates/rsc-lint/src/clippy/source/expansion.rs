@@ -56,6 +56,8 @@ pub struct SourceItem<'s> {
     file: usize,
     start: usize,
     tree: SyntaxTree<'s>,
+    numbers: NumericOptions,
+    allow_one_hash: bool,
 }
 
 impl<'s> SourceItem<'s> {
@@ -91,7 +93,17 @@ impl<'s> SourceItem<'s> {
             file,
             start: range.start,
             tree,
+            numbers: NumericOptions::default(),
+            allow_one_hash: false,
         })
+    }
+
+    /// Apply the invoking package's literal settings. A new item uses the pinned defaults.
+    #[must_use]
+    pub fn with_literals(mut self, numbers: NumericOptions, allow_one_hash: bool) -> Self {
+        self.numbers = numbers;
+        self.allow_one_hash = allow_one_hash;
+        self
     }
 
     /// Read local directives once with [`crate::clippy::SourcePolicy::read`]. Its positions start at the item.
@@ -103,6 +115,8 @@ impl<'s> SourceItem<'s> {
     /// Single-component imports need the enclosing module and its siblings. Compare those only on a complete file.
     /// An empty list means that the compiler discarded the input. Exclude mixed contexts and partially active items.
     /// Resolve the effective level for each occurrence, selector and item-relative policy site.
+    /// Include competing raw string and rest pattern levels even for a single selected rule.
+    /// Verify the minimum Rust version. For `option_env_unwrap`, return `Allow` for a shadow and `None` for unknown identity.
     /// The host retains all expectation decisions. Return `Allow` for a suppressed finding.
     ///
     /// # Errors
@@ -115,6 +129,7 @@ impl<'s> SourceItem<'s> {
         mut level: impl FnMut(usize, &'static str, usize) -> Option<Level>,
     ) -> Result<Vec<ItemMatch<'a>>, ItemError> {
         let mut hits = Vec::new();
+        let mut pending = Vec::new();
         let mut seen = BTreeSet::new();
         for (occurrence, &origin) in origins.iter().enumerate() {
             let directory = match origin {
@@ -123,64 +138,83 @@ impl<'s> SourceItem<'s> {
                 ItemOrigin::Unverified => return Err(ItemError::Origin(occurrence)),
             };
             let expanded = origin == ItemOrigin::LocalExpansion;
-            let selected = |name| (!expanded || in_expansion(name)) && include(name);
-            let run = Passes::items(selected);
+            let selected = |name| {
+                // A forwarded doc comment has already become a doc attribute.
+                let active = if expanded {
+                    in_expansion(name)
+                } else {
+                    name != super::tokens::TABS
+                };
+                active && name != super::SINGLE_COMPONENT_PATH_IMPORTS && include(name)
+            };
+            let mut run = Passes::new(selected);
+            // The early pass checks a generated tail. The later return check excludes generated signatures.
+            run.unit_returns &= !expanded;
             if run == Passes::default() {
                 continue;
             }
-            let mut checks = SourceChecks::with_passes(run, NumericOptions::default(), false, directory);
+            run.expanded = expanded;
+            run.forwarded = !expanded;
+            let mut checks = SourceChecks::with_passes(run, self.numbers, self.allow_one_hash, directory);
+            let mut resolve = |rule, site| {
+                level(occurrence, rule, site).ok_or(ItemError::Policy {
+                    occurrence,
+                    rule,
+                    site: self.start + site,
+                })
+            };
             for node in self.tree.root().descendants() {
                 work = work.checked_sub(1).ok_or(ItemError::Work)?;
-                let mut missing = None;
+                // Hold only this node's candidates until the competing policy is known.
+                let mut competing = Ok(None);
                 checks.visit(
                     node,
-                    |_, _| false,
-                    |mut hit| {
-                        let rule = hit.rule;
-                        if !selected(rule) || missing.is_some() {
-                            return;
+                    |rule, site| {
+                        competing = resolve(rule, site).map(|l| Some((rule, site, l)));
+                        !matches!(competing, Ok(Some((_, _, Level::Allow))))
+                    },
+                    |hit| {
+                        if selected(hit.rule) {
+                            pending.push(hit)
                         }
-                        let Some(level) = level(occurrence, rule, hit.site) else {
-                            missing = Some(ItemError::Policy {
-                                occurrence,
-                                rule,
-                                site: self.start + hit.site,
-                            });
-                            return;
-                        };
-                        if level == Level::Allow {
-                            return;
-                        }
-                        // A different parent directory changes the module advice even at the same source range.
-                        let path = if rule == "clippy::inline_modules" {
-                            directory.trim_end_matches(std::path::is_separator)
-                        } else {
-                            ""
-                        };
-                        if origins.len() > 1
-                            && !seen.insert((
-                                rule,
-                                hit.range.start,
-                                hit.range.end,
-                                level as u8,
-                                path,
-                                expanded,
-                                hit.message.clone(),
-                            ))
-                        {
-                            return;
-                        }
-                        hit.relocate(self.start, expanded);
-                        hits.push(ItemMatch {
-                            file: self.file,
-                            occurrence,
-                            level,
-                            finding: hit,
-                        });
                     },
                 );
-                if let Some(error) = missing {
-                    return Err(error);
+                let known = competing?;
+                for mut hit in pending.drain(..) {
+                    let rule = hit.rule;
+                    let level = match known {
+                        Some((name, site, l)) if name == rule && site == hit.site => l,
+                        _ => resolve(rule, hit.site)?,
+                    };
+                    if level == Level::Allow {
+                        continue;
+                    }
+                    // A different parent directory changes the module advice even at the same source range.
+                    let path = if rule == "clippy::inline_modules" {
+                        directory.trim_end_matches(std::path::is_separator)
+                    } else {
+                        ""
+                    };
+                    if origins.len() > 1
+                        && !seen.insert((
+                            rule,
+                            hit.range.start,
+                            hit.range.end,
+                            level as u8,
+                            path,
+                            expanded,
+                            hit.message.clone(),
+                        ))
+                    {
+                        continue;
+                    }
+                    hit.relocate(self.start, expanded);
+                    hits.push(ItemMatch {
+                        file: self.file,
+                        occurrence,
+                        level,
+                        finding: hit,
+                    });
                 }
             }
         }
@@ -191,7 +225,14 @@ impl<'s> SourceItem<'s> {
 fn in_expansion(rule: &str) -> bool {
     !matches!(
         rule,
-        "clippy::inline_modules"
+        super::items::BINDINGS
+            | super::items::DOC_GAP
+            | super::items::ATTRIBUTE_GAP
+            | super::items::STATIC_REFS
+            | super::expressions::GROUPINGS
+            | "clippy::precedence"
+            | "clippy::precedence_bits"
+            | "clippy::inline_modules"
             | "clippy::needless_else"
             | "clippy::possible_missing_else"
             | "clippy::suspicious_assignment_formatting"
@@ -204,7 +245,17 @@ impl SourceMatch<'_> {
     fn relocate(&mut self, start: usize, expanded: bool) {
         self.site += start;
         self.range = start + self.range.start..start + self.range.end;
-        if let Change::Remove(range) | Change::Review(range, _) = &mut self.change {
+        match &mut self.change {
+            Change::Remove(range) | Change::Suggest(range, _, _) => *range = start + range.start..start + range.end,
+            Change::Raw(_, base) | Change::Precedence(_, base) => *base = start,
+            Change::BlankLines(gaps) => {
+                for gap in gaps {
+                    *gap = start + gap.start..start + gap.end;
+                }
+            }
+            _ => {}
+        }
+        if let Some((range, _)) = &mut self.related {
             *range = start + range.start..start + range.end;
         }
         if expanded

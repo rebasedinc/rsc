@@ -219,3 +219,22 @@ pub mod imported {
 pub mod api {
     pub use std::{collections::{VecDeque as Queue}, vec::Vec as Buffer};
 }
+
+pub fn operands(configuration_probe: u32, foo: u32, x: u32, y: u32, a: f32, b: f32) {
+    let _ = (configuration_probe, foo);
+    let _ = x == x;
+    let _ = x == y;
+    let _ = x + 0;
+    let _ = 0 + y;
+    let _ = x + 1;
+    let _ = 0 / x;
+    let _ = x % 1;
+    let _ = x % 2;
+    let _ = a / b;
+    let _ = x < y || x > y;
+    let _ = a < b || a > b;
+    let _ = x < y || x > foo;
+    let _ = 1 as *const u32;
+    let _ = 4 as *mut u32;
+    let _ = 5 as *const u32;
+}

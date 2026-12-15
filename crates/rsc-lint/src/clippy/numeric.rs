@@ -1,6 +1,6 @@
 //! Spelling checks on authored numeric expressions. An integer token can have a float suffix.
 
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use rsc_syntax::{Kind, Literal, LiteralExpr, SyntaxTree};
 
@@ -16,7 +16,7 @@ pub struct NumericMatch<'a> {
 
 #[derive(Debug)]
 enum Change<'a> {
-    None,
+    Mixed(&'a str, &'a str),
     Suffix(&'a str, &'a str, bool),
     Decimal(&'a str),
     Group(Number<'a>),
@@ -24,12 +24,32 @@ enum Change<'a> {
 }
 
 impl NumericMatch<'_> {
+    pub(super) fn advice(&self) -> Cow<'static, str> {
+        match self.change {
+            Change::Mixed(body, suffix) => {
+                let join = if suffix.is_empty() { "" } else { "_" };
+                return format!(
+                    "consider using `0x{}{join}{suffix}` or `0x{}{join}{suffix}`",
+                    body.to_ascii_lowercase(),
+                    body.to_ascii_uppercase()
+                )
+                .into();
+            }
+            Change::Suffix(_, _, true) => "remove the underscore",
+            Change::Suffix(_, _, false) => "add an underscore",
+            Change::Decimal(_) => "if you mean to use a decimal constant, remove the `0` to avoid confusion",
+            Change::Group(_) if self.rule == "clippy::mistyped_literal_suffixes" => "did you mean to write",
+            Change::Group(_) | Change::Hex(..) => "consider",
+        }
+        .into()
+    }
+
     /// Format up to two alternatives on demand. The applicability is the driver's label for comparison only.
     pub fn suggestions(&self) -> impl Iterator<Item = (&'static str, String)> {
         let mut second = None;
         let maybe = "MaybeIncorrect";
         let first = match self.change {
-            Change::None => None,
+            Change::Mixed(..) => None,
             Change::Suffix(body, suffix, separated) => {
                 let join = if separated { "" } else { "_" };
                 Some(("MachineApplicable", format!("{body}{join}{suffix}")))
@@ -285,7 +305,12 @@ pub fn numeric_token<'a>(
     Ok(())
 }
 
-fn spelling<'a>(bytes: &'a [u8], expanded: bool, options: NumericOptions, mut emit: impl FnMut(NumericMatch<'a>)) {
+pub(super) fn spelling<'a>(
+    bytes: &'a [u8],
+    expanded: bool,
+    options: NumericOptions,
+    mut emit: impl FnMut(NumericMatch<'a>),
+) {
     // Plain short decimals cannot trigger a spelling check or reach the default threshold.
     if !bytes.first().is_some_and(u8::is_ascii_digit)
         || bytes == b"0"
@@ -346,7 +371,7 @@ fn spelling<'a>(bytes: &'a [u8], expanded: bool, options: NumericOptions, mut em
         report(
             "clippy::mixed_case_hex_literals",
             "inconsistent casing in hexadecimal literal",
-            Change::None,
+            Change::Mixed(body, suffix),
         );
     }
     if let Some(fixed) = n.mistyped() {

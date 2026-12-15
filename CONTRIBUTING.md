@@ -6,6 +6,8 @@ On the development Mac, `~/machine` owns tool installation.
 ## Local checks
 
 1. Run `cargo xtask fix` to format the sources and apply Clippy fixes.
+   For a focused change, use `cargo xtask fix -p rsc-lint -p xtask`.
+   Use only `-p NAME` or `--package NAME` pairs to limit both tools. Other options retain workspace formatting.
 2. Run `cargo xtask test -p rsc-syntax` for the conformance examples, macro test, and fuzz corpus replay.
 3. Run `cargo xtask gate` once when the change is complete.
 
@@ -52,7 +54,9 @@ Keep the ranges of both manifest labels separate from the primary key and the su
 The pinned driver checks [17 attribute rules](crates/rsc-lint/tests/fixtures/stock/attributes.rs) in one test compilation.
 The [expected results](crates/rsc-lint/tests/fixtures/attributes.rs) include related spans, labels and placeholders.
 Keep the warning when a conditional attribute rewrite would delete a comment. Check the neighboring automatic edit separately.
-The pinned driver checks [40 source rules](crates/rsc-lint/tests/fixtures/stock/spelling.rs) in one edition 2024 invocation.
+
+The pinned driver checks [53 source rules](crates/rsc-lint/tests/fixtures/stock/spelling.rs) in one edition 2024 library invocation.
+The attribute pass checks `cfg_not_test` and supplies the source policy for the other rules.
 The native tests use Rust 2021 and 2024. They check each rule alone and in the group under the same policy.
 Both implementations use independent expectations for [spelling](crates/rsc-lint/tests/fixtures/spelling.rs) and [structure](crates/rsc-lint/tests/fixtures/structure.rs).
 The comparison includes each formatting note, module path and visibility alternative.
@@ -60,17 +64,13 @@ Module suggestions keep the source directory spelling and use the host separator
 The same invocation checks a forwarded item and a generated module. Check both expansion spans on each generated suggestion.
 The [item tests](crates/rsc-lint/tests/clippy/expansion.rs) also check repeated input, directive offsets and incomplete evidence.
 Preserve the warning on a redundant import if deletion can break a qualified path. Check the independent deletion in the same file.
-The native pass withholds two suggestions that would erase comments in parentheses and type annotations.
-The native comparison rejects a visibility edit that erases a comment.
-It also rejects two false positives and corrects a raw string edit that would close the literal early.
-Pattern checks keep raw identifiers and comments. Parameter and slice replacements need borrowing facts.
-Keep the reference results until a reviewed pin change. Check each deletion of a multipart edit at its own range.
-Each check covers the complete list, including group suppressions, warning caps, ranges, replacements and applicability.
-Add related cases to that fixture. Use one driver invocation for rules with compatible inputs and settings.
+Verify [edit safety](docs/content/clippy.md#compare-a-group-of-source-rules) separately. Check each part of a replacement at its own range.
+Keep the reference results until a reviewed pin change.
 
-The pinned pair also checks [14 method rules](crates/rsc-lint/tests/fixtures/stock/methods.rs) together under a separate rule selection.
+One [fixture](crates/rsc-lint/tests/fixtures/stock/methods.rs) combines 14 method rules and eight operand and binding rules.
 The [expected results](crates/rsc-lint/tests/fixtures/methods.rs) keep both findings on each `skip(0).next()` and both iterator binding notes.
-The native comparison covers all 14 rules in Rust 2021 and 2024. Identical local calls must stay silent.
+The native tests use both editions. Identical local calls must stay silent.
+The [operand checks](docs/content/clippy.md#semantic-inputs) use known facts for one function. They cannot establish project coverage.
 Check [iterator origins](docs/content/clippy.md#string-and-iterator-calls) before comparing the outer and inner calls.
 [The shared analysis](crates/rsc-analysis/src/lib.rs) resolves the original and replacement names in the same scope.
 Run `cargo xtask test -p rsc-analysis` for alias changes, reference order, shadowing and stale revisions.
@@ -78,22 +78,25 @@ Keep expected decisions independent of the resolver. Record the selected compile
 
 ### Recheck selected rules
 
-1. Pass one or more canonical rule names to `cargo xtask compare-lint`.
+1. Pass canonical names to `cargo xtask compare-lint`. Use `--pinned` alone to check every fixture.
 2. Save standard output with the qualification evidence. Use the exit status to detect failure.
 3. Compare the same project with the private Subrosa command and a separate `sr check` when host policy changes.
 
 ```sh
 cargo xtask compare-lint clippy::negative_feature_names clippy::redundant_feature_names
+cargo xtask compare-lint --pinned
 cargo xtask compare-lint --feature-corpus "$capture"
 ```
 
-The first command selects each affected [fixture](xtask/src/compare.rs) once on the pinned toolchain.
-It runs the exact native tests and retains every competing rule in that fixture.
+Each command runs the selected native tests together. The pinned driver runs once per affected [fixture](xtask/src/compare.rs).
+The first command keeps all six Cargo rules active. The second includes all competing rules across fixtures.
 An unknown name or missing test fails the command. The command writes its Markdown report only after all checks pass.
-The report compares ordered fixture expectations, including advice and edits. A fixture match leaves Clippy in charge.
+The report compares the ordered expectations for each rule. It locates the first difference in each fixture by byte range.
+Equal counts can hide a different message, label, suggestion or edit.
+The summary counts each rule once. A fixture match leaves Clippy in charge.
 Keep the native test names beside each fixture. Add a control when a rule shares policy or input with another rule.
 
-The second command also runs the [feature replay](crates/rsc-lint/examples/feature_corpus.rs).
+The third command adds the [feature replay](crates/rsc-lint/examples/feature_corpus.rs) to the Cargo checks.
 Set `capture` to the trusted TC2 project policy directory from 2026-12-12.
 It must contain `packages.tsv` and `want.tsv`. The original local source paths must still exist.
 The replay reads each of 1,000 roots once. It checks both rules together and separately under two policies.

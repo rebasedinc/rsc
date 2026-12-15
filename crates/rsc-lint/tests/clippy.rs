@@ -394,10 +394,7 @@ mod methods;
 mod attributes;
 
 fn source_finding(hit: rsc_lint::clippy::SourceMatch<'_>) -> spelling::Finding {
-    assert_eq!(
-        hit.note,
-        (hit.rule == "clippy::unnecessary_self_imports").then_some(spelling::IMPORT_NOTE)
-    );
+    assert_eq!(hit.note, spelling::note(hit.rule));
     spelling::Finding {
         range: hit.range.clone(),
         rule: hit.rule,
@@ -491,8 +488,9 @@ fn attribute_versions() {
     );
 }
 
-/// Compare the complete method suite. A local method must stay silent. An outer call must preserve an inner warning.
+/// A local method must stay silent. An outer call must preserve an inner warning.
 /// Keep each primary range, binding note and partial edit. Withhold a change that can remove a panic or a comment.
+/// A float comparison and a small literal address must not take the integer and aligned pointer replacements.
 #[test]
 fn method_calls_match_driver() {
     for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {
@@ -562,7 +560,107 @@ fn compare_methods(edition: rsc_syntax::Edition) {
             ),
         ]
     );
+    let function = tree.root().child_nodes().last().expect("operand fixture");
+    compare_operands(function, &mut got);
     assert_eq!(got, methods::expected(true));
+}
+
+// These are the resolved inputs for the last function only. Each parameter has one binding and no shadow.
+// x, y and foo are u32. a and b are f32. All three casts have a four-byte alignment.
+fn compare_operands(function: rsc_syntax::SyntaxNode<'_>, out: &mut Vec<spelling::Finding>) {
+    use rsc_lint::clippy::{
+        BinaryOperator, DISALLOWED_NAMES, EQ_OP, IDENTITY_OP,
+        IntegerOperand::{Literal, Other},
+        PrimitiveOrder::{Float, Total},
+        RetainedOperand, disallowed_name, double_comparisons, eq_op, identity_op, integer_checks, manual_dangling_ptr,
+    };
+    use rsc_syntax::{NodeKind as N, SyntaxNode};
+    let mut emit = |node: SyntaxNode<'_>, rule, message| {
+        out.push(spelling::Finding {
+            rule,
+            range: node.range(),
+            message,
+            edits: vec![],
+            advice: None,
+            related: None,
+        })
+    };
+    let names = std::collections::BTreeSet::from(["configuration_probe"]);
+    for param in function.child_nodes().filter(|n| n.kind() == N::Parameter) {
+        let name = param.child_nodes().next().expect("parameter pattern");
+        if let Some(hit) = disallowed_name(
+            str::from_utf8(name.text()).expect("parameter name"),
+            false,
+            Some(&names),
+        ) {
+            emit(name, DISALLOWED_NAMES, hit.to_string());
+        }
+    }
+    let mut expressions = function
+        .descendants()
+        .filter(|n| n.kind() == N::Statement)
+        .flat_map(|n| n.child_nodes().filter(|c| c.kind() == N::Binary));
+    let mut next = || expressions.next().expect("binary expression in the operand fixture");
+    fn parts(node: SyntaxNode<'_>) -> [SyntaxNode<'_>; 3] {
+        let mut children = node.child_nodes();
+        let parts = std::array::from_fn(|_| children.next().expect("operand or operator"));
+        assert!(children.next().is_none());
+        parts
+    }
+    fn op(node: SyntaxNode<'_>) -> BinaryOperator<'_> {
+        BinaryOperator {
+            text: node.text(),
+            expanded: false,
+        }
+    }
+    for keys in [[1, 1], [1, 2]] {
+        let node = next();
+        if let Some(hit) = eq_op(op(parts(node)[1]), Some(keys[0]), Some(keys[1])) {
+            emit(node, EQ_OP, hit.to_string());
+        }
+    }
+    let mut retained = Vec::new();
+    for (left, right) in [
+        (Other, Literal(0u32)),
+        (Literal(0), Other),
+        (Other, Literal(1)),
+        (Literal(0), Other),
+        (Other, Literal(1)),
+        (Other, Literal(2)),
+    ] {
+        let node = next();
+        let [a, operator, b] = parts(node);
+        let value = |operand| if let Literal(v) = operand { Some(v) } else { None };
+        if let Some(keep) = identity_op(op(operator), value(left), value(right)) {
+            retained.push(if keep == RetainedOperand::Left {
+                a.text()
+            } else {
+                b.text()
+            });
+            emit(node, IDENTITY_OP, keep.to_string());
+        }
+        for (rule, message) in integer_checks(op(operator), left, right) {
+            emit(node, rule, message.into());
+        }
+    }
+    assert_eq!(retained, [b"x", b"y"]);
+    assert_eq!(next().text(), b"a / b");
+    for (order, rhs) in [(Total, 2), (Float, 2), (Total, 3)] {
+        let node = next();
+        let [a, join, b] = parts(node);
+        if let Some(relation) =
+            double_comparisons(order, op(join), (op(parts(a)[1]), [1, 2]), (op(parts(b)[1]), [1, rhs]))
+        {
+            emit(node, "clippy::double_comparisons", relation.into());
+        }
+    }
+    for (address, mutable) in [(1, false), (4, true), (5, false)] {
+        let node = next();
+        if let Some(item) = manual_dangling_ptr(address, std::num::NonZeroU64::new(4), mutable) {
+            emit(node, "clippy::manual_dangling_ptr", item.into());
+        }
+    }
+    assert!(expressions.next().is_none());
 }
 
 /// A closer trait can redirect only the replacement. Keep the original warning and refuse the edit.
@@ -606,6 +704,17 @@ fn read(s: &&[i32]) {
 /// Keep imports for later self paths. A public reexport can make the driver's deletion fail to compile.
 /// Public modules also exclude their private children from the single-component rule.
 /// Keep the semantics note on a self import. Renaming a type must preserve any warning about its original name.
+/// Group adjacent documentation tabs. Ignore escaped backslashes and keep both interpretations of an apparent octal escape.
+/// The null interpretation must preserve each original byte, including a single digit after the null.
+/// Keep raw field identifiers. Reject field and rounding replacements that erase comments.
+/// Check function arguments and local bindings separately from closure parameters and conditional patterns.
+/// Elide only redundant static lifetimes. Keep the reference type, comments and function lifetimes intact.
+/// A default handles an absent environment variable. A forced unwrap does not.
+/// A suspected field typo needs review. Nest only alternatives with the same constructor and preserve comments.
+/// A one-element tuple and a unit statement cannot take a final unit expression's deletion.
+/// Deleting a return type must keep the newline that ends a comment before the arrow.
+/// Group gaps across attributes without deleting comments. Ignore a blank line inside a block comment.
+/// A negated test condition must exclude tests. An alternative can keep both builds active.
 #[test]
 fn source_spellings() {
     for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {
@@ -614,11 +723,16 @@ fn source_spellings() {
 }
 
 fn compare_source(source: &str, expected: &[spelling::Finding], edition: rsc_syntax::Edition) {
-    use rsc_lint::clippy::{Decision, RulePolicy, SourceChecks, SourcePolicy};
-    let tree = rsc_syntax::parse(source.as_bytes(), edition);
+    use rsc_lint::clippy::{AttributeChecks, Decision, RulePolicy, SourceChecks};
+    let src = source.as_bytes();
+    let tree = rsc_syntax::parse(src, edition);
     assert_eq!(tree.diagnostics(), &[]);
-    let policy = SourcePolicy::read(&tree, 4096, |_| false).expect("fixture policy");
     let selected: std::collections::BTreeSet<_> = expected.iter().map(|m| m.rule).collect();
+    let (policy, conditions) = AttributeChecks::new(|name| selected.contains(name))
+        .check(&tree, 4096, (1, 102), |r| {
+            !src[..r.start].ends_with(b"cfg_attr(any(), ")
+        })
+        .expect("fixture policy");
     let level = |name, site| {
         let entry = rsc_lint::catalog::clippy(name).expect("pinned source rule");
         let initial = if selected.contains(name) { Warn } else { entry.default };
@@ -628,21 +742,31 @@ fn compare_source(source: &str, expected: &[spelling::Finding], edition: rsc_syn
             .decision()
             .1
     };
+    let visible = |m: rsc_lint::clippy::SourceMatch<'_>| {
+        let decision = level(m.rule, m.site);
+        if decision == Decision::Level(Allow) {
+            return None;
+        }
+        assert_eq!(decision, Decision::Level(Warn), "{}", m.rule);
+        Some(source_finding(m))
+    };
+    // The library fixture starts with one attribute rule. Its pass also supplies the shared policy.
+    let conditions = conditions.into_iter().filter_map(visible).collect::<Vec<_>>();
+    let expected = expected
+        .strip_prefix(conditions.as_slice())
+        .expect("initial attribute findings");
     let collect = |only: Option<&str>| {
-        let mut got = Vec::new();
         let include = |name| only.map_or_else(|| selected.contains(name), |rule| rule == name);
+        let mut got = Vec::new();
         let mut checks =
             SourceChecks::new(NumericOptions::default(), false, "crates/rsc-lint/tests/fixtures/stock").select(include);
         let enabled = |name, at| level(name, at) != Decision::Level(Allow);
         for node in tree.root().descendants() {
             checks.visit(node, enabled, |m| {
-                if !include(m.rule) {
-                    return;
-                }
-                let decision = level(m.rule, m.site);
-                if decision != Decision::Level(Allow) {
-                    assert_eq!(decision, Decision::Level(Warn), "{}", m.rule);
-                    got.push(source_finding(m));
+                if include(m.rule)
+                    && let Some(finding) = visible(m)
+                {
+                    got.push(finding);
                 }
             });
         }
@@ -653,7 +777,10 @@ fn compare_source(source: &str, expected: &[spelling::Finding], edition: rsc_syn
     for (actual, wanted) in grouped.iter().zip(expected) {
         assert_eq!(actual, wanted);
     }
-    for &name in &selected {
+    for &name in selected
+        .iter()
+        .filter(|&&name| !conditions.iter().any(|hit| hit.rule == name))
+    {
         let individual = collect(Some(name));
         assert!(
             individual.iter().eq(grouped.iter().filter(|m| m.rule == name)),

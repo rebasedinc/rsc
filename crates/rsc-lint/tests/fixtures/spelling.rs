@@ -15,9 +15,20 @@ pub(super) struct Finding {
 }
 
 pub(super) fn expected(native: bool) -> Vec<Finding> {
-    let mut findings = super::structure::expected(native);
+    let mut findings = Vec::new();
+    let mut excluded = |text| {
+        let mut hit = simple(text, "clippy::cfg_not_test", "code is excluded from test builds", None);
+        hit.advice = Some(("help", "consider not excluding any code from test builds".into()));
+        findings.push(hit);
+    };
+    excluded("#[cfg(not(test))]");
+    excluded("cfg(not(/* retain */ test))");
+    if !native {
+        excluded("#[cfg(any(test, not(test)))]");
+    }
+    findings.extend(super::structure::expected(native));
     findings.extend(numbers());
-    findings.push(raw("r##\"hash fallback\"##", HASHES, &[1..3, 18..20]));
+    findings.push(raw("r##\"hash fallback\"##", HASHES, &[1..3, 18..20], ALL_HASHES));
     let scopes = "pub mod scopes";
     let start = anchor(scopes);
     let end = anchor("\n}\n\npub fn operators") + 2;
@@ -76,15 +87,300 @@ pub(super) fn expected(native: bool) -> Vec<Finding> {
     operators(&mut findings, native);
     patterns(&mut findings, native);
     imports(&mut findings, native);
-    if !native {
-        // Only the compiler expands the macro during a file walk. The item tests supply its two origins separately.
-        findings.extend(super::structure::expanded());
+    escapes(&mut findings, native);
+    initializers(&mut findings, native);
+    for name in ["_681", "_682", "r#_68_3"] {
+        findings.push(simple(
+            name,
+            "clippy::just_underscores_and_digits",
+            "consider choosing a more descriptive name",
+            None,
+        ));
     }
+    for (context, reference, kind, replacement) in [
+        ("TITLE: &'static str", "&'static str", "constants", Some("&str")),
+        ("BYTES: &'static [u8]", "&'static [u8]", "statics", Some("&[u8]")),
+        (
+            "LABEL: & /* retain */ 'static str",
+            "& /* retain */ 'static str",
+            "constants",
+            (!native).then_some("&str"),
+        ),
+    ] {
+        let start = anchor(context) + context.len() - reference.len();
+        let lifetime = anchor(context) + context.find("'static").expect("explicit lifetime");
+        findings.push(Finding {
+            range: lifetime..lifetime + 7,
+            rule: "clippy::redundant_static_lifetimes",
+            message: format!("{kind} have by default a `'static` lifetime"),
+            advice: replacement.map(|_| ("help", "consider removing `'static`".into())),
+            related: None,
+            edits: replacement
+                .into_iter()
+                .map(|s| (start..start + reference.len(), "MachineApplicable", s.into()))
+                .collect(),
+        });
+    }
+    for text in [
+        r#"option_env!("RSC_UNSET").unwrap()"#,
+        r#"option_env!("RSC_KEY").expect("missing")"#,
+    ] {
+        let mut hit = simple(
+            text,
+            "clippy::option_env_unwrap",
+            "this will panic at run-time if the environment variable doesn't exist at compile-time",
+            None,
+        );
+        hit.advice = Some(("help", "consider using the `env!` macro instead".into()));
+        findings.push(hit);
+    }
+    for (text, replacement, review) in [
+        ("a.y == b.x", "a.y == b.y", native),
+        (
+            "a.y /* retain */ != b.x",
+            if native {
+                "a.y /* retain */ != b.y"
+            } else {
+                "a.y != b.y"
+            },
+            native,
+        ),
+        ("a.z * b.y", "a.z * b.z", native),
+        ("a.y == b.z", "a.y == b.y", true),
+    ] {
+        let mut hit = simple(
+            text,
+            "clippy::suspicious_operation_groupings",
+            "this sequence of operators looks suspiciously like a bug",
+            Some(("did you mean", replacement)),
+        );
+        if review {
+            hit.edits[0].1 = "MaybeIncorrect";
+        }
+        findings.push(hit);
+    }
+    for (text, replacement) in [
+        ("Some(1) | Some(2) | Some(3)", Some("Some(1 | 2 | 3)")),
+        ("Some(4) | Some(/* retain */ 5)", (!native).then_some("Some(4 | 5)")),
+        ("Some(7) | None | Some(8)", (!native).then_some("Some(7 | 8) | None")),
+        (
+            "Row(1, 2, 3, 4, 5) | Row(1, 7, 3, 4, 5)",
+            Some("Row(1, 2 | 7, 3, 4, 5)"),
+        ),
+    ] {
+        findings.push(simple(
+            text,
+            "clippy::unnested_or_patterns",
+            "unnested or-patterns",
+            replacement.map(|s| ("nest the patterns", s)),
+        ));
+    }
+    units(&mut findings, native);
     findings
+}
+
+// The driver checks final expressions before expansion diagnostics and return types after them.
+// The native walk follows source order. The item tests supply verified macro occurrences separately.
+fn units(out: &mut Vec<Finding>, native: bool) {
+    let unit = |context: &str, text: &str, message: &str, help: &str, safe: bool| {
+        let start = anchor(context) + context.rfind(text).expect("unit in context");
+        let range = start..start + text.len();
+        let edit = !native || safe;
+        Finding {
+            rule: "clippy::unused_unit",
+            message: message.into(),
+            advice: edit.then(|| ("help", help.into())),
+            related: None,
+            edits: edit
+                .then(|| (range.clone(), "MachineApplicable", String::new()))
+                .into_iter()
+                .collect(),
+            range,
+        }
+    };
+    let signature = "unneeded unit return type";
+    let tail = "unneeded unit expression";
+    let arrow = unit("units() -> ()", " -> ()", signature, "remove the `-> ()`", true);
+    let value = unit("units() -> () { () }", "()", tail, "remove the final `()`", true);
+    let commented = unit(
+        "annotated() -> /* retain */ ()",
+        " -> /* retain */ ()",
+        signature,
+        "remove the `-> ()`",
+        false,
+    );
+    let last = unit("(/* final */)", "(/* final */)", tail, "remove the final `()`", false);
+    if native {
+        out.extend([arrow, value, commented, last]);
+    } else {
+        out.extend([value, last]);
+        spacing(out);
+        out.extend(super::structure::expanded());
+        out.extend([arrow, commented]);
+    }
+    out.push(unit("return ();", "()", "unneeded `()`", "remove the `()`", true));
+    out.push(unit("Fn(u8) -> ()", " -> ()", signature, "remove the `-> ()`", true));
+    for context in ["// retain this note\n    -> ()", "continued()\n    -> ()"] {
+        let mut hit = unit(context, "\n    -> ()", signature, "remove the `-> ()`", true);
+        if native && context.starts_with("//") {
+            hit.edits[0].0.start += "\n    ".len();
+        }
+        out.push(hit);
+    }
+    if native {
+        spacing(out);
+    }
+}
+
+// Each range starts at the affected comment or attribute. Only the blank separators can change.
+fn spacing(out: &mut Vec<Finding>) {
+    let doc = "clippy::empty_line_after_doc_comments";
+    let attr = "clippy::empty_line_after_outer_attr";
+    let function = "the attribute applies to this function";
+    let one = "if the empty line is unintentional, remove it";
+    let many = "if the empty lines are unintentional, remove them";
+    let single = (attr, "empty line after outer attribute", function, one);
+    let pair = (attr, "empty lines after outer attribute", function, many);
+    let note = (
+        doc,
+        "empty line after doc comment",
+        "the comment documents this function",
+        one,
+    );
+    let block = (
+        doc,
+        "empty lines after doc comment",
+        "the comment documents this struct",
+        many,
+    );
+    for ((rule, message, label, help), part, declaration, blanks) in [
+        (note, "/// A gap.\n", "pub fn blank_doc", &[(10, 11)][..]),
+        (
+            single,
+            "#[inline]\n// Keep the explanation.\n",
+            "pub fn blank_attr",
+            &[(34, 35)],
+        ),
+        (
+            pair,
+            "#[must_use]\n\n#[inline]\n",
+            "pub fn two_gaps",
+            &[(11, 12), (22, 23)],
+        ),
+        (block, "/** A longer gap. */\n\n", "pub struct Gap", &[(20, 22)]),
+        (
+            single,
+            "#[cfg_attr(any(), inline)]\n",
+            "pub fn inactive_attr",
+            &[(26, 27)],
+        ),
+    ] {
+        let owner = anchor(declaration);
+        let mut hit = simple(part, rule, message, None);
+        let start = hit.range.start;
+        hit.related = Some((owner..owner + declaration.len(), label.into()));
+        hit.advice = Some(("help", help.into()));
+        hit.edits = blanks
+            .iter()
+            .map(|&(a, b)| (start + a..start + b, "MaybeIncorrect", String::new()))
+            .collect();
+        out.push(hit);
+    }
+}
+
+fn simple(text: &str, rule: &'static str, message: &str, edit: Option<(&str, &str)>) -> Finding {
+    let start = anchor(text);
+    let range = start..start + text.len();
+    Finding {
+        rule,
+        message: message.into(),
+        advice: edit.map(|(help, _)| ("help", help.to_owned())),
+        related: None,
+        edits: edit
+            .into_iter()
+            .map(|(_, s)| (range.clone(), "MachineApplicable", s.into()))
+            .collect(),
+        range,
+    }
+}
+
+fn initializers(out: &mut Vec<Finding>, native: bool) {
+    for (text, name) in [
+        ("width: width", Some("width")),
+        ("r#type: r#type", Some("r#type")),
+        ("width: /* retain */ width", (!native).then_some("width")),
+    ] {
+        out.push(simple(
+            text,
+            "clippy::redundant_field_names",
+            "redundant field names in struct initialization",
+            name.map(|s| ("replace it with", s)),
+        ));
+    }
+    for (text, number, method) in [
+        ("1.0_f32.round()", Some("1.0_f32"), "round"),
+        ("2.0_f64.ceil()", Some("2.0_f64"), "ceil"),
+        ("1.2e1_f64.floor()", Some("1.2e1_f64"), "floor"),
+        ("3.0_f32 /* retain */ .round()", (!native).then_some("3.0_f32"), "round"),
+    ] {
+        let help = format!("remove the `{method}` method call");
+        out.push(simple(
+            text,
+            "clippy::unused_rounding",
+            &format!("used the `{method}` method with a whole number float"),
+            number.map(|n| (help.as_str(), n)),
+        ));
+    }
+}
+
+fn escapes(out: &mut Vec<Finding>, native: bool) {
+    for (context, spaces) in [("\tOne", "    "), ("\ttabs", "    "), ("\t\ttogether", "        ")] {
+        let start = anchor(context);
+        let range = start..start + context.len() - context.trim_start().len();
+        out.push(Finding {
+            rule: "clippy::tabs_in_doc_comments",
+            message: "using tabs in doc comments is not recommended".into(),
+            advice: Some(("help", "consider using four spaces per tab".into())),
+            related: None,
+            edits: vec![(range.clone(), "MaybeIncorrect", spaces.into())],
+            range,
+        });
+    }
+    // Rust reads `\01` as a null and one digit. The pin suggests an extra zero after the null.
+    let short = if native { r"\x001" } else { r"\x0001" };
+    for (text, hex, null) in [
+        (r"\012", r"\x0a", r"\x0012"),
+        (r"\01", r"\x01", short),
+        (r"\077", r"\x3f", r"\x0077"),
+    ] {
+        let start = if text == r"\01" {
+            anchor(r#"b"\01""#) + 2
+        } else {
+            anchor(text)
+        };
+        let range = start..start + text.len();
+        out.push(Finding {
+            rule: "clippy::octal_escapes",
+            message: "octal-looking escape in a literal".into(),
+            advice: (native || text == r"\012")
+                .then(|| ("help", r"octal escapes are not supported, `\0` is always null".into())),
+            related: None,
+            edits: [hex, null].map(|s| (range.clone(), "MaybeIncorrect", s.into())).into(),
+            range,
+        });
+    }
 }
 
 pub(super) const IMPORT_NOTE: &str =
     "this will slightly change semantics; any non-module items at the same path will also be imported";
+
+pub(super) fn note(rule: &str) -> Option<&'static str> {
+    match rule {
+        "clippy::unnecessary_self_imports" => Some(IMPORT_NOTE),
+        "clippy::cfg_not_test" => Some("this could increase code coverage despite not actually being tested"),
+        _ => None,
+    }
+}
 
 fn imports(out: &mut Vec<Finding>, native: bool) {
     let locate = |context: &str, text: &str| {
@@ -243,8 +539,18 @@ fn numbers() -> Vec<Finding> {
             "MaybeIncorrect"
         };
         let range = start..start + literal.len();
+        let help = match rule {
+            "clippy::mistyped_literal_suffixes" => "did you mean to write",
+            "clippy::unseparated_literal_suffix" => "add an underscore",
+            "clippy::separated_literal_suffix" => "remove the underscore",
+            "clippy::mixed_case_hex_literals" => "consider using `0xab_cd_1` or `0xAB_CD_1`",
+            "clippy::zero_prefixed_literal" => {
+                "if you mean to use a decimal constant, remove the `0` to avoid confusion"
+            }
+            _ => "consider",
+        };
         Finding {
-            advice: None,
+            advice: Some(("help", help.into())),
             related: None,
             rule,
             message: message.to_owned(),
@@ -405,10 +711,13 @@ const HASHES: (&str, &str) = (
     "unnecessary hashes around raw string literal",
 );
 
-fn raw(text: &str, (rule, message): (&'static str, &str), parts: &[Range<usize>]) -> Finding {
+const ALL_HASHES: &str = "remove all the hashes around the string literal";
+const ONE_HASH: &str = "remove one hash from both sides of the string literal";
+
+fn raw(text: &str, (rule, message): (&'static str, &str), parts: &[Range<usize>], help: &str) -> Finding {
     let start = anchor(text);
     Finding {
-        advice: None,
+        advice: Some(("help", help.into())),
         related: None,
         range: start..start + text.len(),
         rule,
@@ -422,19 +731,48 @@ fn raw(text: &str, (rule, message): (&'static str, &str), parts: &[Range<usize>]
 
 fn strings(findings: &mut Vec<Finding>, native: bool) {
     let plain = ("clippy::needless_raw_strings", "unnecessary raw string literal");
-    let mut add = |text, rule, parts: &[Range<usize>]| findings.push(raw(text, rule, parts));
-    add("r\"plain\"", plain, std::slice::from_ref(&(0..1)));
-    add("br#\"bytes\"#", plain, &[1..3, 10..11]);
-    add("cr##\"hé\"##", plain, &[1..4, 9..11]);
-    add("r#\"\\d+\"#", HASHES, &[1..2, 7..8]);
-    add("br###\"a\"b\"###", HASHES, &[3..5, 10..12]);
+    let mut add = |text, rule, parts: &[Range<usize>], help| findings.push(raw(text, rule, parts, help));
+    add(
+        "r\"plain\"",
+        plain,
+        std::slice::from_ref(&(0..1)),
+        "use a plain string literal instead",
+    );
+    add(
+        "br#\"bytes\"#",
+        plain,
+        &[1..3, 10..11],
+        "use a plain byte string literal instead",
+    );
+    add(
+        "cr##\"hé\"##",
+        plain,
+        &[1..4, 9..11],
+        "use a plain C string literal instead",
+    );
+    add("r#\"\\d+\"#", HASHES, &[1..2, 7..8], ALL_HASHES);
+    add(
+        "br###\"a\"b\"###",
+        HASHES,
+        &[3..5, 10..12],
+        "remove 2 hashes from both sides of the byte string literal",
+    );
     // The pin closes these strings at an inner quote. See rust-clippy issues 11737 and 17914.
     if !native {
-        add("r##\"r#\"\"#\"##", HASHES, &[2..3, 10..11]);
-        add("r###\"r##\"ok\"#\"##\"###", HASHES, &[3..4, 17..18]);
+        add("r##\"r#\"\"#\"##", HASHES, &[2..3, 10..11], ONE_HASH);
+        add("r###\"r##\"ok\"#\"##\"###", HASHES, &[3..4, 17..18], ONE_HASH);
     }
     let edits = if native { [4..5, 18..19] } else { [3..5, 18..20] };
-    add("r####\"r##\"ok\"#\"##\"####", HASHES, &edits);
+    add(
+        "r####\"r##\"ok\"#\"##\"####",
+        HASHES,
+        &edits,
+        if native {
+            ONE_HASH
+        } else {
+            "remove 2 hashes from both sides of the string literal"
+        },
+    );
 }
 
 fn operators(findings: &mut Vec<Finding>, native: bool) {
@@ -457,7 +795,7 @@ fn operators(findings: &mut Vec<Finding>, native: bool) {
         let start = anchor(expr);
         let range = start..start + expr.len();
         findings.push(Finding {
-            advice: None,
+            advice: Some(("help", "consider parenthesizing your expression".into())),
             related: None,
             rule,
             message: "operator precedence might not be obvious".into(),
@@ -469,7 +807,7 @@ fn operators(findings: &mut Vec<Finding>, native: bool) {
     let start = anchor(receiver);
     let end = start + receiver.len();
     findings.push(Finding {
-        advice: None,
+        advice: Some(("help", "consider parenthesizing the closure".into())),
         related: None,
         rule: general,
         range: start..end + ".clone()".len(),
@@ -518,6 +856,15 @@ fn patterns(findings: &mut Vec<Finding>, native: bool) {
         |context: &str, text: &str, (rule, message): (&'static str, &str), edit: Option<&str>, help: Option<&str>| {
             let start = anchor(context) + context.find(text).expect("fixture anchor contains the pattern");
             let range = start..start + text.len();
+            let help = match (rule, edit) {
+                ("clippy::redundant_pattern", Some(_)) => Some("try"),
+                ("clippy::unneeded_wildcard_pattern", Some(_)) if message == several.1 => Some("remove them"),
+                ("clippy::unneeded_wildcard_pattern", Some(_)) => Some("remove it"),
+                ("clippy::redundant_at_rest_pattern", Some(_)) => {
+                    Some("this is better represented with just the binding")
+                }
+                _ => help,
+            };
             findings.push(Finding {
                 rule,
                 message: message.to_owned(),
@@ -619,6 +966,14 @@ fn patterns(findings: &mut Vec<Finding>, native: bool) {
     );
     report("Record { z, x: _, .. }", "x: _", one, None, keep_z);
     report("let (_, ..) = pair", "_, ", single, Some(""), None);
+    let alternatives = "v @ 0 | v @ _";
+    report(
+        alternatives,
+        alternatives,
+        ("clippy::unnested_or_patterns", "unnested or-patterns"),
+        Some("v @ (0 | _)"),
+        Some("nest the patterns"),
+    );
     report("v @ 0 | v @ _", "v @ _", v, Some("v"), None);
     report(
         "[borrowed @ ..]",
