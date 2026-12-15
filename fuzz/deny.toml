@@ -1,0 +1,46 @@
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+unused-ignored-advisory = "deny"
+
+[licenses]
+include-dev = true
+allow = ["Apache-2.0", "MIT"]
+
+[[licenses.exceptions]]
+crate = "libfuzzer-sys@0.4.13"
+allow = ["NCSA"]
+
+[licenses.private]
+ignore = true
+
+[bans]
+allow = [
+  { crate = "rsc-fuzz" },
+  { crate = "rsc-analysis" },
+  { crate = "rsc-fmt" },
+  { crate = "rsc-lint" },
+  { crate = "rsc-syntax" },
+  # Only the fuzz workspace builds libFuzzer and its dependencies.
+  { crate = "libfuzzer-sys@0.4.13" },
+  { crate = "arbitrary" },
+  { crate = "cc" },
+  { crate = "cfg-if" },
+  { crate = "find-msvc-tools" },
+  { crate = "getrandom" },
+  { crate = "jobserver" },
+  { crate = "libc" },
+  { crate = "r-efi" },
+  { crate = "shlex" },
+]
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

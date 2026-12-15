@@ -153,7 +153,7 @@ impl<'s> SourceItem<'s> {
                         }
                         // A different parent directory changes the module advice even at the same source range.
                         let path = if rule == "clippy::inline_modules" {
-                            directory.trim_end_matches('/')
+                            directory.trim_end_matches(std::path::is_separator)
                         } else {
                             ""
                         };

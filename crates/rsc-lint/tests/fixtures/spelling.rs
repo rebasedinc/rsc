@@ -1,6 +1,6 @@
 //! Hand-derived diagnostics for one source. Both the candidate and the pinned driver must meet them.
 
-use std::ops::Range;
+use std::{ops::Range, path::PathBuf};
 
 pub(super) const SOURCE: &str = include_str!("stock/spelling.rs");
 
@@ -21,7 +21,7 @@ pub(super) fn expected(native: bool) -> Vec<Finding> {
     let scopes = "pub mod scopes";
     let start = anchor(scopes);
     let end = anchor("\n}\n\npub fn operators") + 2;
-    findings.push(module(start..end, scopes, "scopes"));
+    findings.push(module(start..end, scopes, &["scopes"]));
     let short = ("clippy::pub_with_shorthand", "usage of `pub` without `in`");
     let long = ("clippy::pub_without_shorthand", "usage of `pub` with `in`");
     let needless = "clippy::needless_pub_self";
@@ -55,11 +55,7 @@ pub(super) fn expected(native: bool) -> Vec<Finding> {
         let declaration = format!("{text} mod {name}");
         let line = format!("{declaration} {{}}");
         let start = anchor(&line);
-        findings.push(module(
-            start..start + line.len(),
-            &declaration,
-            &format!("scopes/{name}"),
-        ));
+        findings.push(module(start..start + line.len(), &declaration, &["scopes", name]));
         for &((rule, message), edit) in warnings {
             let range = start..start + text.len();
             findings.push(Finding {
@@ -154,10 +150,14 @@ fn imports(out: &mut Vec<Finding>, native: bool) {
     ));
 }
 
-fn module(range: Range<usize>, declaration: &str, path: &str) -> Finding {
-    let dir = "crates/rsc-lint/tests/fixtures/stock";
+// Clippy retains the input directory spelling and joins each new component on the host.
+pub(super) fn module(range: Range<usize>, declaration: &str, components: &[&str]) -> Finding {
+    let mut path = PathBuf::from("crates/rsc-lint/tests/fixtures/stock");
+    path.extend(components);
     let text = format!(
-        "move the contents of the module to `{dir}/{path}.rs` or `{dir}/{path}/mod.rs`, and replace this with `{declaration};`"
+        "move the contents of the module to `{}` or `{}`, and replace this with `{declaration};`",
+        path.with_extension("rs").display(),
+        path.join("mod.rs").display(),
     );
     Finding {
         rule: "clippy::inline_modules",

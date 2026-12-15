@@ -1,9 +1,11 @@
 //! The driver and the source pass use the same inputs. Only two comment deletions differ.
 
-use super::spelling::{Finding, SOURCE};
+use super::spelling::{Finding, SOURCE, module};
 
 pub(super) fn expected(native: bool) -> Vec<Finding> {
-    let mut findings = Vec::new();
+    let start = SOURCE.find("pub mod items").expect("module");
+    let end = SOURCE.find("\n\npub fn expressions").expect("module end");
+    let mut findings = vec![module(start..end, "pub mod items", &["items"])];
     let mut check = |context: &str, text: &str, rule, message: &str, help: Option<&str>, edit: Option<(&str, &str)>| {
         let start = SOURCE.find(context).expect("case") + context.find(text).expect("primary range");
         let edits = edit
@@ -43,24 +45,6 @@ pub(super) fn expected(native: bool) -> Vec<Finding> {
             edits,
         });
     };
-    let module = SOURCE
-        .split_once("\n\npub fn expressions")
-        .expect("module")
-        .0
-        .split_once('\n')
-        .expect("attribute")
-        .1;
-    check(
-        module,
-        module,
-        "clippy::inline_modules",
-        "inline module found",
-        Some(concat!(
-            "move the contents of the module to `crates/rsc-lint/tests/fixtures/stock/items.rs` or ",
-            "`crates/rsc-lint/tests/fixtures/stock/items/mod.rs`, and replace this with `pub mod items;`"
-        )),
-        None,
-    );
     let export = "pub use std::fmt::{Debug, Display};";
     check(
         export,

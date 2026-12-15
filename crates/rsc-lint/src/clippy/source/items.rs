@@ -4,7 +4,7 @@ mod imports;
 
 pub use imports::{SINGLE_COMPONENT_PATH_IMPORTS, import_deletions};
 
-use std::{collections::BTreeMap, ops::Range};
+use std::{collections::BTreeMap, ops::Range, path::MAIN_SEPARATOR};
 
 use rsc_syntax::{Element, NodeKind as N, SyntaxNode};
 
@@ -133,12 +133,12 @@ impl Items {
         let segment = ident.strip_prefix("r#").unwrap_or(ident);
         let path = &mut self.directory;
         let parent = path.len();
-        if !path.is_empty() && !path.ends_with('/') {
-            path.push('/');
+        if !path.is_empty() && !path.ends_with(std::path::is_separator) {
+            path.push(MAIN_SEPARATOR);
         }
         path.push_str(segment);
         emit(SourceMatch::new("clippy::inline_modules", start..item.range().end, "inline module found")
-            .advice(format!("move the contents of the module to `{path}.rs` or `{path}/mod.rs`, and replace this with `{declaration};`")));
+            .advice(format!("move the contents of the module to `{path}.rs` or `{path}{MAIN_SEPARATOR}mod.rs`, and replace this with `{declaration};`")));
         Body::Module(parent)
     }
 }

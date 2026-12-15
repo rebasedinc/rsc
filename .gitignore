@@ -5,3 +5,7 @@ target/
 !/docs/content/
 ARCHITECTURE.md
 AGENTS.md
+CLAUDE.md
+.agents/
+.claude/
+justfile

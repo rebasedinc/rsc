@@ -17,6 +17,7 @@ use std::{
 
 const USAGE: &str = "Usage: cargo xtask fix [Cargo options]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare-lint [clippy::RULE...]\n       cargo xtask compare-lint --feature-corpus DIRECTORY [--targets DIRECTORY]\n       cargo xtask lint-catalog [--write | --compare PREVIOUS CANDIDATE [OLD_SOURCE NEW_SOURCE]]\n       cargo xtask compare PATH...\n       cargo xtask compare-fmt --manifest FILE [--capture DIRECTORY | --replay]\n       cargo xtask compare-fmt --manifest FILE --review CHANNEL DIRECTORY\n       cargo xtask compare-fmt --manifest FILE --against FILE\n       cargo xtask compare-parse EDITION PATH... | --manifest FILE\n       cargo xtask fuzz [lexer|parser|reparse|formatter|lint_rules|lint_catalog|lint] --build | --runs COUNT --seed SEED\n       cargo xtask unicode UCD_DIRECTORY";
 const TOOLCHAIN: &str = include_str!("../../rust-toolchain.toml");
+const STANDALONE: [&str; 2] = ["tools/lexer-oracle/Cargo.toml", "fuzz/Cargo.toml"];
 const STEP_LIMIT: Duration = Duration::from_secs(600);
 
 fn main() -> ExitCode {
@@ -143,7 +144,7 @@ fn fix(options: &[OsString]) -> Result<(), String> {
 fn format_sources(check: bool) -> Result<(), String> {
     let options: &[OsString] = if check { &[OsString::from("--check")] } else { &[] };
     cargo(&["fmt", "--all"], options)?;
-    for manifest in ["tools/lexer-oracle/Cargo.toml", "fuzz/Cargo.toml"] {
+    for manifest in STANDALONE {
         cargo(&["fmt", "--manifest-path", manifest], options)?;
     }
     Ok(())
@@ -162,9 +163,24 @@ fn check() -> Result<(), String> {
             "--no-deps",
             "--document-private-items",
         ],
-        &["deny", "--workspace", "--frozen", "check", "all"],
     ] {
         cargo(args, &[])?;
+    }
+    // The tests replay saved inputs without building libFuzzer. Cache its locked sources before the offline checks.
+    cargo(&["fetch", "--locked", "--manifest-path", "fuzz/Cargo.toml"], &[])?;
+    for manifest in std::iter::once("Cargo.toml").chain(STANDALONE) {
+        cargo(
+            &[
+                "deny",
+                "--manifest-path",
+                manifest,
+                "--workspace",
+                "--frozen",
+                "check",
+                "all",
+            ],
+            &[],
+        )?;
     }
     catalog::run(false)?;
     compare::lint(pinned_channel()?)?;

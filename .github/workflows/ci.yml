@@ -34,6 +34,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check the public file list
+        shell: python
+        run: |
+          import os, pathlib, subprocess
+          private_files = {"agents.md", "architecture.md", "claude.md", "justfile"}
+          private_docs = {"design", "distribution", "evidence", "specs", "tasks"}
+          for name in subprocess.check_output(["git", "ls-files", "-z"], timeout=30).split(b"\0")[:-1]:
+              path = pathlib.PurePosixPath(os.fsdecode(name).lower())
+              if (path.name in private_files or {".agents", ".claude"}.intersection(path.parts)
+                      or (len(path.parts) > 1 and path.parts[0] == "docs" and path.parts[1] in private_docs)):
+                  raise SystemExit(f"Private file in Git: {os.fsdecode(name)!r}")
       - name: Install the pinned compiler and the comparison component
         run: |
           pin=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
@@ -45,7 +56,7 @@ jobs:
           key: cargo-deny-0.22.3-${{ matrix.host }}-${{ hashFiles('rust-toolchain.toml') }}
       - name: Prepare the dependency check
         run: |
-          if ! cargo deny --version 2>/dev/null | grep -Fxq 'cargo-deny 0.22.3'; then
+          if ! version=$(cargo deny --version 2>/dev/null) || [[ "$version" != 'cargo-deny 0.22.3' ]]; then
             cargo install --locked --version 0.22.3 --force cargo-deny
           fi
           cargo deny fetch db

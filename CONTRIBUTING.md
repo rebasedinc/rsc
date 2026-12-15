@@ -9,7 +9,9 @@ On the development Mac, `~/machine` owns tool installation.
 2. Run `cargo xtask test -p rsc-syntax` for the conformance examples, macro test, and fuzz corpus replay.
 3. Run `cargo xtask gate` once when the change is complete.
 
-The gate checks formatting, Clippy, tests, documentation, and the locked workspace dependencies.
+The gate checks formatting, Clippy, tests and documentation.
+It checks advisories, licenses, bans and sources for the [workspace](deny.toml), [lexer oracle](tools/lexer-oracle/deny.toml) and [fuzz targets](fuzz/deny.toml).
+It fetches locked fuzz dependencies before the offline checks.
 It also compares the committed inputs and all Unicode scalar values with the pinned compiler.
 Use `cargo xtask gate --check` for a read-only check of the source.
 Each Cargo step has a ten-minute deadline.
@@ -17,6 +19,7 @@ Each Cargo step has a ten-minute deadline.
 The gate requires the pinned `rustc-dev` component, cargo-deny 0.22.3, and a cached RustSec advisory database.
 The Mac runs the local gate. CI runs Linux x86_64, Linux AArch64, and Windows x86_64 MSVC after push.
 The [CI workflow](.github/workflows/ci.yml) installs the required components on each runner.
+Before setup, CI rejects tracked agent instructions, private design and task files, qualification records and `justfile`.
 
 ## Compiler comparison
 
@@ -53,6 +56,7 @@ The pinned driver checks [40 source rules](crates/rsc-lint/tests/fixtures/stock/
 The native tests use Rust 2021 and 2024. They check each rule alone and in the group under the same policy.
 Both implementations use independent expectations for [spelling](crates/rsc-lint/tests/fixtures/spelling.rs) and [structure](crates/rsc-lint/tests/fixtures/structure.rs).
 The comparison includes each formatting note, module path and visibility alternative.
+Module suggestions keep the source directory spelling and use the host separator for each new path component.
 The same invocation checks a forwarded item and a generated module. Check both expansion spans on each generated suggestion.
 The [item tests](crates/rsc-lint/tests/clippy/expansion.rs) also check repeated input, directive offsets and incomplete evidence.
 Preserve the warning on a redundant import if deletion can break a qualified path. Check the independent deletion in the same file.

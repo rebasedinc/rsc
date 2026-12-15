@@ -93,19 +93,22 @@ fn nested_forwarding() {
 }
 
 /// Deduplicate only after policy. A repeated module needs both paths, even when it has only one export warning.
+/// A trailing host separator must not duplicate the first warning.
 /// Suppressing the first copy must leave the second one at the correct file and level.
 #[test]
 fn repeated_input() {
     let src = b"forward!{pub mod child { pub use core::fmt; }}";
     let tree = parse(src, Edition::E2021);
-    let paths = [Caller("src/a"), Caller("src/b")];
+    let sep = std::path::MAIN_SEPARATOR;
+    let same = format!("src/a{sep}");
+    let paths = [Caller("src/a"), Caller("src/b"), Caller(&same)];
     for file in [11, 12] {
         let item = SourceItem::parse(file, &tree, 9..src.len() - 1).expect("macro input");
-        let run = |levels: [_; 2]| {
+        let run = |levels: [_; 3]| {
             item.check(&paths, 4096, |_| true, |i, _, _| Some(levels[i]))
                 .expect("both copies")
         };
-        let hits = run([Warn, Warn]);
+        let hits = run([Warn, Warn, Warn]);
         let [a, export, b] = hits.as_slice() else {
             panic!("{hits:?}")
         };
@@ -115,14 +118,14 @@ fn repeated_input() {
         );
         for (hit, name) in [(a, "a"), (b, "b")] {
             let help = format!(
-                "move the contents of the module to `src/{name}/child.rs` or `src/{name}/child/mod.rs`, and replace this with `pub mod child;`"
+                "move the contents of the module to `src/{name}{sep}child.rs` or `src/{name}{sep}child{sep}mod.rs`, and replace this with `pub mod child;`"
             );
             assert_eq!(
                 hit.finding.advice.as_ref().map(|(_, s)| s.as_ref()),
                 Some(help.as_str())
             );
         }
-        let second = run([Allow, Deny]);
+        let second = run([Allow, Deny, Allow]);
         let rows: Vec<_> = second
             .iter()
             .map(|m| (m.file, m.occurrence, m.level, m.finding.rule))
