@@ -1115,6 +1115,8 @@ fn package_directives_without_build() {
         decide(
             br#"#![warn(clippy::cargo)]
             #![cfg_attr(unstable, cfg_attr(not(test), feature(lang_items), no_core))]
+            #![cfg_attr(rustbuild, unstable(feature = "rustc_private", issue = "27812"))]
+            #![cfg_attr(clippy, clippy::msrv = "1.77")]
             #![cfg_attr(miri, allow(dead_code, unused_macros), deny(clippy::complexity))]
             #![warn(rustdoc::broken_intra_doc_links, rustc::default_hash_types)]
             #![cfg_attr(linux_raw, deny(unsafe_code))]
@@ -1133,12 +1135,18 @@ fn package_directives_without_build() {
     );
     for source in [
         "#![cfg_attr(test, no_std, allow(clippy::cargo))]",
-        "#![cfg_attr(test, feature(doc_cfg), /* level */ r#deny(warnings))]",
+        "#![warn(clippy::cargo)] #![cfg_attr(test, feature(doc_cfg), /* level */ r#deny(warnings))]",
         "#![cfg_attr(test, doc(hidden), cfg(any()))] #![deny(clippy::cargo)]",
         "#![cfg_attr(test, cfg_attr(docsrs, expect(clippy::cargo)))]",
         "#![cfg_attr(test, other::doc(hidden))]",
+        r#"#![cfg_attr(clippy, clippy::msrv = "1.77", deny(clippy::cargo))]"#,
+        r#"#![cfg_attr(test, unstable(feature = "f", issue = "1"), forbid(clippy::cargo))]"#,
+        r#"#![cfg_attr(test, other::msrv = "1.77")]"#,
+        r#"#![cfg_attr(test, clippy::other = "1.77")]"#,
+        r#"#![cfg_attr(test, clippy::msrv = include_str!("version"))]"#,
+        "#![cfg_attr(test, plugin(clippy))]",
         "#![cfg_attr(miri, allow(dead_code, clippy::negative_feature_names))]",
-        "#![cfg_attr(test, cfg_attr(extra, warn(warnings)))]",
+        "#![cfg_attr(test, cfg_attr(extra, warn(warnings)))] #![warn(clippy::cargo)]",
         "#![cfg_attr(test, doc = include_str!(\"x\"), deny(clippy::cargo))]",
         "#![cfg_attr(test, allow(unknown::path::syntax))]",
     ] {
@@ -1166,6 +1174,40 @@ fn package_directives_without_build() {
         })
     );
     assert_eq!(decide(b"#![cfg_attr(test, warn(clippy::cargo))]"), None);
+    // A conditional warnings group cannot activate a disabled lint. A later warn can make the group relevant.
+    for source in [
+        "#![cfg_attr(test, deny(warnings))]",
+        "#![cfg_attr(test, cfg_attr(extra, warn(warnings)))]",
+        "#![cfg_attr(test, deny(warnings))] #![warn(clippy::redundant_feature_names)]",
+    ] {
+        assert_eq!(
+            decide(source.as_bytes()),
+            Some(CrateLevel {
+                decision: Decision::Level(Allow),
+                selector: None,
+            }),
+            "{source}"
+        );
+    }
+    assert_eq!(
+        decide(b"#![cfg_attr(test, deny(warnings))] #![warn(clippy::cargo)]"),
+        None
+    );
+    assert_eq!(
+        decide(b"#![deny(clippy::negative_feature_names)] #![cfg_attr(test, allow(warnings))]"),
+        Some(CrateLevel {
+            decision: Decision::Level(Deny),
+            selector: Some(8..38),
+        })
+    );
+    assert_eq!(
+        decide(b"#![cfg_attr(test, forbid(warnings))] #![allow(warnings)]"),
+        None
+    );
+    assert_eq!(
+        decide(b"#![forbid(warnings)] #![cfg_attr(test, allow(warnings))]"),
+        None
+    );
     assert_eq!(decide(b"#![cfg(unix)] #![deny(clippy::cargo)]"), None);
     assert_eq!(
         decide(b"#![forbid(clippy::negative_feature_names)] #![allow(clippy::cargo)]"),

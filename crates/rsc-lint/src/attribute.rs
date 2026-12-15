@@ -217,7 +217,7 @@ impl<'a> Attribute<'a> {
                 Part::Text(b"no_std" | b"no_core" | b"rustfmt_skip") => (),
                 Part::Text(name) => match fields.next() {
                     Some(Part::Node(args)) if args.text().starts_with(b"(") => {
-                        if !matches!(name, b"doc" | b"feature" | b"debugger_visualizer") {
+                        if !matches!(name, b"doc" | b"feature" | b"unstable" | b"debugger_visualizer") {
                             let item = Self {
                                 name,
                                 inner: true,
@@ -232,6 +232,16 @@ impl<'a> Attribute<'a> {
                             if *reachable == Some(false) {
                                 return true;
                             }
+                        }
+                    }
+                    // A literal Clippy MSRV sets a version. Keep checking every later payload.
+                    Some(Part::Colon(first)) if name == b"clippy" => {
+                        if !matches!(fields.next(), Some(Part::Colon(second)) if second == first + 1)
+                            || !matches!(fields.next(), Some(Part::Text(b"msrv")))
+                            || !matches!(fields.next(), Some(Part::Text(b"=")))
+                            || !matches!(fields.next(), Some(Part::String))
+                        {
+                            return false;
                         }
                     }
                     Some(Part::Text(b"=")) if name == b"doc" => {

@@ -237,13 +237,28 @@ impl<'a> CratePolicy<'a> {
         selected.direct.0 = None;
         selected.warnings.0 = None;
         let mut decision = selected.clone().decision().1;
+        let mut unknown_warnings = false;
         for (i, (target, change, _)) in self.changes.iter().enumerate() {
             if *target == LintTarget::Warnings {
-                selected.warnings = (Some(i), change.clone()?);
+                // An unresolved directive can forbid later changes to the group.
+                if unknown_warnings {
+                    return None;
+                }
+                if let Some(change) = change {
+                    selected.warnings = (Some(i), change.clone());
+                } else if selected.warnings.1 == Decision::Level(Level::Forbid) {
+                    return None;
+                } else {
+                    unknown_warnings = true;
+                }
             } else if rule.targets().any(|name| name == *target) {
                 selected.direct = (Some(i), change.clone()?);
             } else {
                 continue;
+            }
+            // Only a rule at warn uses the group. A later rule or group selector can enable it.
+            if unknown_warnings && selected.direct.1 == Decision::Level(Level::Warn) {
+                return None;
             }
             let next = selected.clone().decision().1;
             if decision == Decision::Level(Level::Forbid) && next != decision {

@@ -140,6 +140,7 @@ fn main() -> Result<(), String> {
     let mut seen = BTreeSet::new();
     let mut findings = [0usize; 2];
     let mut unavailable = Vec::new();
+    let mut resolved = [0usize; 2];
     let mut blocked = [0usize; 2];
     let mut keys = 0;
     let mut bytes = 0;
@@ -172,13 +173,14 @@ fn main() -> Result<(), String> {
         let names = features(normal[15]).map_err(|e| format!("package {id}: {e}"))?;
         keys += names.len();
         let mut complete = true;
-        for case in [normal, warn] {
+        for (mode, case) in [normal, warn].into_iter().enumerate() {
             let tag = case[0];
             let resolve =
                 |i: usize, name| level(case[i], name, &policy, directives.as_ref()).map_err(|e| format!("{tag}: {e}"));
             let (negative, first) = resolve(3, NEGATIVE)?;
             let (redundant, second) = resolve(4, REDUNDANT)?;
             let available = first && second;
+            resolved[mode] += usize::from(available);
             complete &= available;
             for hit in compare(tag, &names, negative, redundant)? {
                 let severity = severity(hit.level).map_err(|e| format!("{tag}: {e}"))?;
@@ -214,6 +216,10 @@ fn main() -> Result<(), String> {
     println!(
         "\nThe policy check without a build resolved both rules under both policies on {} of {PACKAGES} roots.",
         PACKAGES - unavailable.len()
+    );
+    println!(
+        "Project settings resolved on {} roots. Explicit warnings resolved on {} roots.",
+        resolved[0], resolved[1]
     );
     if !unavailable.is_empty() {
         println!(

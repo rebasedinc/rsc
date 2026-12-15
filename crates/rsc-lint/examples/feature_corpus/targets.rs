@@ -80,7 +80,8 @@ pub(super) fn replay(base: &Path) -> Result<String, String> {
     let mut findings = [0usize; 2];
     let mut errors = 0;
     let mut bytes = 0;
-    let mut available = 0;
+    let mut unavailable = Vec::new();
+    let mut resolved = [0usize; 2];
     let count = roots.len();
     for ((package, root, ed), units) in roots {
         let source = read(&base.join("roots").join(package).join(root))?;
@@ -98,7 +99,7 @@ pub(super) fn replay(base: &Path) -> Result<String, String> {
             let location = format!("{}:0:0", row[6]);
             let mut wanted = expected.remove(id).unwrap_or_default().into_iter();
             let mut complete = true;
-            for mode in ["normal", "warn"] {
+            for (index, mode) in ["normal", "warn"].into_iter().enumerate() {
                 let mut resolve = |name| {
                     let input = if mode == "warn" {
                         "warn"
@@ -111,6 +112,7 @@ pub(super) fn replay(base: &Path) -> Result<String, String> {
                 };
                 let (negative, first) = resolve(NEGATIVE)?;
                 let (redundant, second) = resolve(REDUNDANT)?;
+                resolved[index] += usize::from(first && second);
                 complete &= first && second;
                 for hit in compare(id, &names, negative, redundant)? {
                     let message = hit.to_string();
@@ -127,19 +129,35 @@ pub(super) fn replay(base: &Path) -> Result<String, String> {
             if let Some(row) = wanted.next() {
                 return Err(format!("missing target diagnostic {row:?}"));
             }
-            available += usize::from(complete);
+            if !complete {
+                unavailable.push(id);
+            }
         }
     }
     if !levels.is_empty() || !expected.is_empty() || findings.contains(&0) || errors == 0 {
         return Err("unmatched target record or missing positive control".into());
     }
-    Ok(format!(
+    let mut report = format!(
         "## Recorded target comparisons\n\n{} packages, {count} root parses, {bytes} bytes and {} invocations under two policies.\n\
          Grouped and isolated checks matched {} negative and {} redundant findings, including {errors} errors.\n\
-         Without compiler inputs, both policies agreed on {available} invocations. The rest need activation evidence.",
+         Without compiler inputs, both policies agreed on {} invocations.\n\
+         Project settings resolved on {} invocations. Explicit warnings resolved on {} invocations.",
         packages.len(),
         ids.len(),
         findings[0],
-        findings[1]
-    ))
+        findings[1],
+        ids.len() - unavailable.len(),
+        resolved[0],
+        resolved[1]
+    );
+    if !unavailable.is_empty() {
+        use std::fmt::Write;
+        write!(
+            report,
+            "\n\n<details><summary>Unresolved invocation IDs ({})</summary>\n\n{unavailable:?}\n\n</details>",
+            unavailable.len()
+        )
+        .expect("writing to a string");
+    }
+    Ok(report)
 }
