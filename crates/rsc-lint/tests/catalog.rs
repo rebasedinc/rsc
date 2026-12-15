@@ -36,6 +36,34 @@ fn feature_policy() {
     }
 }
 
+/// Preserve the pinned explanation. A removed rule, a move to rustc and a typo cannot select a Clippy rule.
+#[test]
+fn historical_selectors() {
+    use rsc_lint::catalog::{
+        Change::{Removed, Renamed},
+        clippy_change,
+    };
+    let removed = "clippy::from_iter_instead_of_collect";
+    let moved = "clippy::double_neg";
+    assert_eq!(clippy_change(removed), Some(Removed("lint has proved problematic")));
+    assert_eq!(clippy_change(moved), Some(Renamed("double_negations")));
+    assert_eq!(
+        clippy_change("clippy::blacklisted_name"),
+        Some(Renamed("clippy::disallowed_names"))
+    );
+    for name in [
+        "clippy::from_iter_instead_of_collec",
+        "clippy::all",
+        "clippy::negative_feature_names",
+        "double_negations",
+    ] {
+        assert_eq!(clippy_change(name), None, "{name}");
+    }
+    for name in [removed, moved] {
+        assert_eq!(clippy(name), None);
+    }
+}
+
 /// The old name and the group alias must select the same rule without creating another catalog entry.
 #[test]
 fn renamed_selectors() {

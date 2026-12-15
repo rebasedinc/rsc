@@ -8,6 +8,21 @@ use crate::{Level, Rules, definition::NATIVE_DEFAULT};
 /// Rust toolchain that supplied the Clippy catalog.
 pub const CHANNEL: &str = pinned::CHANNEL;
 
+/// What the pinned driver reports for an old Clippy selector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Current name. An unqualified target belongs to rustc and cannot select a Clippy rule.
+    Renamed(&'static str),
+    /// The driver no longer runs this check. Keep its reason for the project diagnostic.
+    Removed(&'static str),
+}
+
+/// Look up a normalized historical selector. An unknown name has no migration.
+#[must_use]
+pub fn clippy_change(name: &str) -> Option<Change> {
+    pinned::change(name)
+}
+
 /// The evaluator responsible for the verdict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Provider {

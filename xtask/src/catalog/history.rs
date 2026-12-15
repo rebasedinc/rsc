@@ -11,7 +11,7 @@ use crate::{compare, pinned_channel};
 // Driver help cannot reveal a new alias. Require a source review on every pin change.
 const REVIEWED_CHANNEL: &str = "nightly-2026-12-05";
 
-const RENAMED: &[(&str, &str)] = &[
+pub(super) const RENAMED: &[(&str, &str)] = &[
     ("clippy::almost_complete_letter_range", "clippy::almost_complete_range"),
     ("clippy::blacklisted_name", "clippy::disallowed_names"),
     ("clippy::block_in_if_condition_expr", "clippy::blocks_in_conditions"),
@@ -142,7 +142,7 @@ const REMOVED: &[&str] = &[
 ];
 
 /// The pinned driver must confirm these mappings before a report or regeneration.
-pub(super) fn check(rules: &BTreeMap<String, Lint<'_>>) -> Result<(), String> {
+pub(super) fn check(rules: &BTreeMap<String, Lint<'_>>) -> Result<BTreeMap<&'static str, String>, String> {
     let channel = pinned_channel()?;
     if channel != REVIEWED_CHANNEL {
         return Err(format!(
@@ -163,7 +163,6 @@ pub(super) fn check(rules: &BTreeMap<String, Lint<'_>>) -> Result<(), String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    let mut expected = Vec::new();
     let mut names: BTreeSet<_> = rules
         .iter()
         .flat_map(|(name, rule)| std::iter::once(name.as_str()).chain(rule.groups.iter().map(String::as_str)))
@@ -177,17 +176,10 @@ pub(super) fn check(rules: &BTreeMap<String, Lint<'_>>) -> Result<(), String> {
             return Err(format!("conflicting historical Clippy selector {old}"));
         }
         probe.arg(format!("-W{old}"));
-        match new {
-            Some(name) => {
-                expected.push(format!("lint `{old}` has been renamed to `{name}`"));
-                if name.starts_with("clippy::") && !rules.contains_key(name) {
-                    return Err(format!("missing Clippy replacement {name} for {old}"));
-                }
+        if let Some(name) = new
+            && name.starts_with("clippy::") && !rules.contains_key(name) {
+                return Err(format!("missing Clippy replacement {name} for {old}"));
             }
-            None => {
-                expected.push(format!("lint `{old}` has been removed:"));
-            }
-        }
     }
     let mut child = probe.arg("-").spawn().map_err(|e| e.to_string())?;
     let stderr = child.stderr.take().ok_or("missing Clippy rename diagnostics")?;
@@ -195,12 +187,30 @@ pub(super) fn check(rules: &BTreeMap<String, Lint<'_>>) -> Result<(), String> {
     if !status.success() {
         return Err(format!("Clippy history failed ({status})\n{output}"));
     }
-    for diagnostic in expected {
-        if !output.contains(&diagnostic) {
-            return Err(format!("Clippy history differs. Expected {diagnostic}\n{output}"));
+    // The driver reports one change per argument in order. Reject missing and extra notices.
+    let mut notices = output.lines().filter_map(|line| line.strip_prefix("warning: lint "));
+    for &(old, new) in RENAMED {
+        let expected = format!("`{old}` has been renamed to `{new}`");
+        if notices.next() != Some(expected.as_str()) {
+            return Err(format!("Clippy history differs. Expected {expected}\n{output}"));
         }
     }
-    Ok(())
+    // Help omits removed names. Preserve the driver's explanation.
+    let mut reasons = BTreeMap::new();
+    for &name in REMOVED {
+        let prefix = format!("`{name}` has been removed: ");
+        let Some(reason) = notices.next().and_then(|notice| notice.strip_prefix(&prefix)) else {
+            return Err(format!("expected a removal notice for {name}\n{output}"));
+        };
+        if reason.is_empty() {
+            return Err(format!("missing removal reason for {name}"));
+        }
+        reasons.insert(name, reason.to_owned());
+    }
+    if let Some(extra) = notices.next() {
+        return Err(format!("unexpected Clippy history notice: {extra}"));
+    }
+    Ok(reasons)
 }
 
 /// Moves to rustc cannot select a Clippy rule.
