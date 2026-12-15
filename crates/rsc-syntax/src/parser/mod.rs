@@ -118,10 +118,10 @@ fn oversized(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
     }
 }
 
-/// Requests at least 16 more records. Larger buffers grow by one tenth of their length.
+/// Requests at least 16 more records. Larger buffers grow by one fifth of their length.
 fn push_syntax<T>(records: &mut Vec<T>, value: T) {
     if records.len() == records.capacity() {
-        records.reserve_exact((records.len() / 10).max(16));
+        records.reserve_exact((records.len() / 5).max(16));
     }
     records.push(value);
 }
