@@ -19,6 +19,15 @@ pub enum Decision {
     Expect(Range<usize>),
 }
 
+/// A compiler setting that changes the rule level after source directives.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LevelLimit {
+    /// The project raises or suppresses warnings, including warnings that the source enabled.
+    Warnings,
+    /// The compiler cap lowers a level.
+    Cap,
+}
+
 /// A package decision and the source selector that supplied it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CrateLevel {
@@ -26,8 +35,8 @@ pub struct CrateLevel {
     pub decision: Decision,
     /// Byte range of the rule or group before limits. A project setting has no source range.
     pub selector: Option<Range<usize>>,
-    /// A cap or the final suppression of warnings changed the selected level.
-    pub limited: bool,
+    /// The project setting that controls the result after the source selector.
+    pub limit: Option<LevelLimit>,
 }
 
 /// The two independent settings that cross a module boundary for one rule.
@@ -144,32 +153,35 @@ impl<'a> RulePolicy<'a> {
     /// Return the module that holds the directive and its decision. A project setting has no module.
     /// An expectation range belongs to that module, even when another file contains the candidate.
     pub fn decision(self) -> (Option<usize>, Decision) {
+        let (module, decision, _) = self.resolve();
+        (module, decision)
+    }
+
+    // Select the origin with the level. A final allowance alone cannot distinguish a cap from -A warnings.
+    fn resolve(&self) -> (Option<usize>, Decision, Option<LevelLimit>) {
         use Level::{Allow, Deny, Forbid, Warn};
 
         if self.force_warn {
-            return (None, Decision::Level(Warn));
+            return (None, Decision::Level(Warn), None);
         }
-        let selected = if self.via_warnings() {
-            self.warnings
-        } else {
-            self.direct
-        };
-        let Decision::Level(level) = selected.1 else {
-            return selected;
-        };
-        // A cap can turn a source denial into a warning that `-A warnings` disables.
-        let effective = match (level, self.cap) {
-            (Allow, _) | (_, Allow) => Allow,
-            (Warn, _) | (_, Warn) if self.silent => Allow,
-            (Warn, _) | (_, Warn) => Warn,
-            (Deny, _) | (_, Deny) => Deny,
-            (Forbid, Forbid) => Forbid,
-        };
-        if level == effective {
-            selected
-        } else {
-            (None, Decision::Level(effective))
+        let group = self.via_warnings();
+        let (site, requested) = if group { &self.warnings } else { &self.direct };
+        if let Decision::Level(level) = requested {
+            let limited = match (*level, self.cap) {
+                (Allow, _) => None,
+                (_, Allow) => Some((Allow, LevelLimit::Cap)),
+                // A cap can turn a source denial into a warning that `-A warnings` disables.
+                (Warn, _) | (_, Warn) if self.silent => Some((Allow, LevelLimit::Warnings)),
+                (Deny | Forbid, Warn) => Some((Warn, LevelLimit::Cap)),
+                (Forbid, Deny) => Some((Deny, LevelLimit::Cap)),
+                _ => None,
+            };
+            if let Some((level, limit)) = limited {
+                return (None, Decision::Level(level), Some(limit));
+            }
         }
+        let limit = (group && site.is_none()).then_some(LevelLimit::Warnings);
+        (*site, requested.clone(), limit)
     }
 }
 
@@ -177,7 +189,15 @@ impl<'a> RulePolicy<'a> {
 /// Read them once for all selected package rules. Keep uncertain targets until the rule is known.
 #[derive(Debug)]
 pub struct CratePolicy<'a> {
-    changes: Vec<(LintTarget<'a>, Option<Decision>, Range<usize>)>,
+    changes: Vec<CrateDirective<'a>>,
+}
+
+#[derive(Debug)]
+struct CrateDirective<'a> {
+    target: LintTarget<'a>,
+    action: Decision,
+    selector: Range<usize>,
+    uncertain: bool,
 }
 
 impl<'a> CratePolicy<'a> {
@@ -219,8 +239,13 @@ impl<'a> CratePolicy<'a> {
                 let Some(action) = directive(item) else {
                     return !item.conditional;
                 };
-                let args = item.lint_arguments(source, |target, marker| {
-                    changes.push((target, enabled.map(|_| action.clone()), marker));
+                let args = item.lint_arguments(source, |target, selector| {
+                    changes.push(CrateDirective {
+                        target,
+                        action: action.clone(),
+                        selector,
+                        uncertain: enabled.is_none(),
+                    });
                 });
                 !args.unsupported
             }) {
@@ -239,52 +264,68 @@ impl<'a> CratePolicy<'a> {
             return Some(CrateLevel {
                 decision: Decision::Level(Level::Warn),
                 selector: None,
-                limited: false,
+                limit: None,
             });
         }
         let mut selected = rule.clone();
         // An inherited module index is not an index into the directives of this root.
         selected.direct.0 = None;
         selected.warnings.0 = None;
-        let mut decision = selected.clone().decision().1;
-        let mut unknown_warnings = false;
-        for (i, (target, change, _)) in self.changes.iter().enumerate() {
-            if *target == LintTarget::Warnings {
-                // An unresolved directive can forbid later changes to the group.
-                if unknown_warnings {
+        let mut resolved = selected.resolve();
+        let mut unknown_direct = false;
+        let mut unknown_warnings = None;
+        // Ordinary levels can lose to a later selector. A prohibition or expectation can still affect the driver.
+        let protected = |action: &Decision| matches!(action, Decision::Level(Level::Forbid) | Decision::Expect(_));
+        for (i, change) in self.changes.iter().enumerate() {
+            if change.target == LintTarget::Warnings {
+                if unknown_warnings.is_some_and(protected) {
                     return None;
                 }
-                if let Some(change) = change {
-                    selected.warnings = (Some(i), change.clone());
-                } else if selected.warnings.1 == Decision::Level(Level::Forbid) {
+                unknown_warnings = change.uncertain.then_some(&change.action);
+                if !change.uncertain {
+                    selected.warnings = (Some(i), change.action.clone());
+                } else if protected(&selected.warnings.1) {
                     return None;
-                } else {
-                    unknown_warnings = true;
                 }
-            } else if rule.targets().any(|name| name == *target) {
-                selected.direct = (Some(i), change.clone()?);
+            } else if rule.targets().any(|name| name == change.target) {
+                unknown_direct = change.uncertain;
+                if !change.uncertain {
+                    selected.direct = (Some(i), change.action.clone());
+                } else if protected(&change.action) || protected(&selected.direct.1) {
+                    return None;
+                }
             } else {
                 continue;
             }
-            // Only a rule at warn uses the group. A later rule or group selector can enable it.
-            if unknown_warnings && selected.direct.1 == Decision::Level(Level::Warn) {
+            if unknown_direct && protected(&selected.warnings.1)
+                || (unknown_direct || selected.direct.1 == Decision::Level(Level::Warn))
+                    && unknown_warnings.is_some_and(protected)
+            {
                 return None;
             }
-            let next = selected.clone().decision().1;
-            if decision == Decision::Level(Level::Forbid) && next != decision {
+            let next = selected.resolve();
+            if resolved.1 == Decision::Level(Level::Forbid) && next.1 != resolved.1 {
                 return None;
             }
-            decision = next;
+            resolved = next;
         }
-        let (index, original) = if selected.via_warnings() {
-            selected.warnings
+        // Only the final warning uses the group. Keep uncertainty until the last applicable selector.
+        if unknown_direct || unknown_warnings.is_some() && selected.direct.1 == Decision::Level(Level::Warn) {
+            return None;
+        }
+        let index = if selected.via_warnings() {
+            // A project group has no source range. Keep the directive that enabled the rule.
+            selected.warnings.0.or(selected.direct.0)
+        } else if selected.direct.1 == Decision::Level(Level::Warn) && selected.warnings.1 != rule.warnings.1 {
+            // A source warn(warnings) can restore a project warning that the group denied.
+            selected.direct.0.or(selected.warnings.0)
         } else {
-            selected.direct
+            selected.direct.0
         };
         Some(CrateLevel {
-            selector: index.map(|i| self.changes[i].2.clone()),
-            limited: original != decision,
-            decision,
+            selector: index.map(|i| self.changes[i].selector.clone()),
+            decision: resolved.1,
+            limit: resolved.2,
         })
     }
 }

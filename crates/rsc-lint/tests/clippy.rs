@@ -1104,7 +1104,7 @@ fn pointer_address() {
 /// A build-free comparison cannot assume a crate condition or let the first item silence the whole crate.
 #[test]
 fn package_directives_without_build() {
-    use rsc_lint::clippy::{CrateLevel, Decision, NEGATIVE_FEATURE_NAMES, RulePolicy};
+    use rsc_lint::clippy::{CrateLevel, Decision, LevelLimit, NEGATIVE_FEATURE_NAMES, RulePolicy};
     use rsc_syntax::{Edition::E2024, parse};
     let rule = RulePolicy::new(NEGATIVE_FEATURE_NAMES, &["clippy::cargo"], Allow, Deny);
     let decide = |bytes: &[u8]| rule.unconditional_crate_level(&parse(bytes, E2024), 512).unwrap();
@@ -1116,7 +1116,7 @@ fn package_directives_without_build() {
             .unconditional_crate_level(&case, 512)
             .unwrap(),
         Some(CrateLevel {
-            limited: true,
+            limit: Some(LevelLimit::Cap),
             decision: Decision::Level(Warn),
             selector: Some(8..21),
         })
@@ -1129,7 +1129,7 @@ fn package_directives_without_build() {
             .unconditional_crate_level(&conditional, 512)
             .unwrap(),
         Some(CrateLevel {
-            limited: false,
+            limit: None,
             decision: Decision::Level(Warn),
             selector: None,
         })
@@ -1181,15 +1181,15 @@ fn package_directives_without_build() {
     assert_eq!(
         decide(b"#![warn(clippy::cargo)] #[cfg_attr(test, allow(clippy::cargo))] fn f() {}"),
         Some(CrateLevel {
-            limited: false,
+            limit: Some(LevelLimit::Warnings),
             decision: Decision::Level(Deny),
-            selector: None
+            selector: Some(8..21)
         })
     );
     assert_eq!(
         decide(b"#![deny(clippy::negative_feature_names)]"),
         Some(CrateLevel {
-            limited: false,
+            limit: None,
             decision: Decision::Level(Deny),
             selector: Some(8..38)
         })
@@ -1197,7 +1197,7 @@ fn package_directives_without_build() {
     assert_eq!(
         decide(b"#![deny(warnings)] #![warn(clippy::cargo)]"),
         Some(CrateLevel {
-            limited: false,
+            limit: None,
             decision: Decision::Level(Deny),
             selector: Some(8..16)
         })
@@ -1212,7 +1212,7 @@ fn package_directives_without_build() {
         assert_eq!(
             decide(source.as_bytes()),
             Some(CrateLevel {
-                limited: false,
+                limit: None,
                 decision: Decision::Level(Allow),
                 selector: None,
             }),
@@ -1226,7 +1226,7 @@ fn package_directives_without_build() {
     assert_eq!(
         decide(b"#![deny(clippy::negative_feature_names)] #![cfg_attr(test, allow(warnings))]"),
         Some(CrateLevel {
-            limited: false,
+            limit: None,
             decision: Decision::Level(Deny),
             selector: Some(8..38),
         })
@@ -1244,6 +1244,82 @@ fn package_directives_without_build() {
         decide(b"#![forbid(clippy::negative_feature_names)] #![allow(clippy::cargo)]"),
         None
     );
+}
+
+/// A source group can restore a warning. A final allowance must identify the cap or the warnings group that supplied it.
+/// Inferring the winner from the level alone can lose the source selector or name the wrong project setting.
+#[test]
+fn package_directives_keep_the_winning_limit() {
+    use rsc_lint::clippy::{CrateLevel, Decision, LevelLimit, NEGATIVE_FEATURE_NAMES, RulePolicy};
+    use rsc_syntax::{Edition::E2024, parse};
+    let group = parse(b"#![warn(warnings)]", E2024);
+    let rule = RulePolicy::new(NEGATIVE_FEATURE_NAMES, &["clippy::cargo"], Warn, Deny);
+    assert_eq!(
+        rule.unconditional_crate_level(&group, 512).unwrap(),
+        Some(CrateLevel {
+            decision: Decision::Level(Warn),
+            selector: Some(8..16),
+            limit: None,
+        })
+    );
+    let denial = parse(b"#![deny(clippy::cargo)]", E2024);
+    let silent = RulePolicy::new(NEGATIVE_FEATURE_NAMES, &["clippy::cargo"], Allow, Allow);
+    for (cap, limit) in [(Warn, LevelLimit::Warnings), (Allow, LevelLimit::Cap)] {
+        assert_eq!(
+            silent
+                .clone()
+                .with_limits(cap, false)
+                .unconditional_crate_level(&denial, 512)
+                .unwrap(),
+            Some(CrateLevel {
+                decision: Decision::Level(Allow),
+                selector: Some(8..21),
+                limit: Some(limit),
+            })
+        );
+    }
+}
+
+/// A later level can settle both test and library builds. Stopping at the first unknown drops the final selector.
+/// A conditional prohibition, expectation or crate gate can still change the result.
+#[test]
+fn package_directives_after_an_unknown_condition() {
+    use rsc_lint::clippy::{CrateLevel, Decision, NEGATIVE_FEATURE_NAMES, RulePolicy};
+    use rsc_syntax::{Edition::E2024, parse};
+    let rule = RulePolicy::new(NEGATIVE_FEATURE_NAMES, &["clippy::cargo"], Warn, Warn);
+    let decide = |bytes: &[u8]| rule.unconditional_crate_level(&parse(bytes, E2024), 512).unwrap();
+    for (source, level, selector) in [
+        (
+            "#![cfg_attr(test, deny(warnings))]\n#![deny(clippy::cargo)]",
+            Deny,
+            43..56,
+        ),
+        (
+            "#![cfg_attr(test, deny(clippy::cargo))]\n#![allow(clippy::cargo)]",
+            Allow,
+            49..62,
+        ),
+        ("#![cfg_attr(test, allow(warnings))]\n#![deny(warnings)]", Deny, 44..52),
+    ] {
+        assert_eq!(
+            decide(source.as_bytes()),
+            Some(CrateLevel {
+                decision: Decision::Level(level),
+                selector: Some(selector),
+                limit: None
+            }),
+            "{source}"
+        );
+    }
+    for source in [
+        "#![cfg_attr(test, deny(warnings))] #![warn(clippy::cargo)]",
+        "#![cfg_attr(test, forbid(warnings))] #![deny(clippy::cargo)]",
+        "#![cfg_attr(test, forbid(clippy::cargo))] #![allow(clippy::cargo)]",
+        "#![cfg_attr(test, expect(clippy::cargo))] #![deny(clippy::cargo)]",
+        "#![cfg_attr(test, cfg(any()))] #![deny(clippy::cargo)]",
+    ] {
+        assert_eq!(decide(source.as_bytes()), None, "{source}");
+    }
 }
 
 /// Clippy checks the manifest even for an empty crate. A false cfg discards only the directives that follow it.
@@ -1264,7 +1340,7 @@ fn package_directives_before_crate_cfg() {
         .and_then(|policy| policy.level(&rule))
     };
     let project = Some(CrateLevel {
-        limited: false,
+        limit: None,
         decision: Decision::Level(Warn),
         selector: None,
     });
@@ -1286,7 +1362,7 @@ fn package_directives_before_crate_cfg() {
         assert_eq!(
             level(source),
             Some(CrateLevel {
-                limited: false,
+                limit: None,
                 decision: Decision::Level(Allow),
                 selector: Some(start..start + "clippy::cargo".len())
             }),
@@ -1310,13 +1386,13 @@ fn package_directives_per_target() {
     let selected = |name: &str, level| {
         let start = source.find(name).unwrap();
         Some(CrateLevel {
-            limited: false,
+            limit: None,
             decision: Decision::Level(level),
             selector: Some(start..start + name.len()),
         })
     };
     let unchanged = Some(CrateLevel {
-        limited: false,
+        limit: None,
         decision: Decision::Level(Warn),
         selector: None,
     });
