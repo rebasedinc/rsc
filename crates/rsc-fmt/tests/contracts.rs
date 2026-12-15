@@ -6929,3 +6929,17 @@ fn a_callback_reserves_the_opening_brace() {
 fn a_final_block_counts_through_its_opening_brace() {
     check_launch!("chain-width/chained-blocks");
 }
+
+/// A match subject can use the last column after the opening brace moves.
+/// The formatter split the argument list even when the subject itself no longer fit.
+#[test]
+fn the_last_callback_can_move_a_match_into_a_block() {
+    check_launch!("chain-width/match-columns");
+}
+
+/// A call before a field or `.await` can break again after it moves below its caller.
+/// The formatter split the inner arguments too early or let a short caller exceed 100 columns.
+#[test]
+fn an_awaited_receiver_can_break_again_after_moving() {
+    check_launch!("chain-width/awaited-receiver");
+}

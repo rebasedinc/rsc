@@ -2891,6 +2891,7 @@ pub(super) fn wide_argument_head(
     indent: usize,
     short: bool,
     nested: Option<usize>,
+    column: usize,
 ) -> bool {
     let Some(call) = sole_argument(outer).filter(|n| n.kind() == NodeKind::Postfix && n.range().len() > 30) else {
         return false;
@@ -2981,7 +2982,7 @@ pub(super) fn wide_argument_head(
     let Some(arg) = sole_argument(call) else {
         return short
             && Shape::measure(call, false).is_some_and(|s| s.links == 1)
-            && move_closure_call(call, room, indent) == Some(true);
+            && move_closure_call(call, room, indent, column) == Some(true);
     };
     let (end, extra) = if let Some(brace) = crate::layout::record_open(arg) {
         (brace - 1, 2)
@@ -3936,11 +3937,20 @@ pub(super) fn multiline_tuple(mut node: SyntaxNode<'_>) -> bool {
 }
 
 /// A caller sees only the first line. The closure also needs room for its delimiters.
+#[derive(Clone, Copy)]
 pub(super) struct ClosureList {
     pub(super) first: Option<u8>,
     pub(super) required: u8,
-    pub(super) match_block: bool,
+    pub(super) match_block: Option<u8>,
     pub(super) call_tail: bool,
+}
+
+impl ClosureList {
+    /// A required block already sets the first line width. A path can move the brace before it needs a block.
+    pub(super) fn match_block_at(self, column: usize) -> Option<u8> {
+        self.match_block
+            .filter(|&block| block == self.required || column + usize::from(self.required) > 102)
+    }
 }
 
 fn inline_call_body(tail: SyntaxNode<'_>) -> bool {
@@ -4153,7 +4163,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
             return Some(ClosureList {
                 first: Some(first),
                 required: first,
-                match_block: false,
+                match_block: None,
                 call_tail: false,
             });
         }
@@ -4169,7 +4179,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
             return Some(ClosureList {
                 first: None,
                 required: line_width(width + full),
-                match_block: false,
+                match_block: None,
                 call_tail: true,
             });
         }
@@ -4182,7 +4192,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
             return Some(ClosureList {
                 first: Some(first),
                 required: first,
-                match_block: false,
+                match_block: None,
                 call_tail: false,
             });
         }
@@ -4196,15 +4206,16 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
             let match_block = full > 60
                 && match_base_width(closure_tail(arg)?)
                     .is_some_and(|base| width + usize::from(head.width) + b"match  {".len() + base <= 60);
-            let first = if match_block {
-                line_width(width + usize::from(head.width) + 1)
-            } else {
-                line_width(full)
-            };
+            let block = line_width(width + usize::from(head.width) + 1);
+            let first = if match_block { block } else { line_width(full) };
             return Some(ClosureList {
                 first: Some(first),
                 required: first,
-                match_block,
+                match_block: if match_block {
+                    Some(block)
+                } else {
+                    (head.subject == Some(NodeKind::Path)).then_some(block.saturating_add(head.reserve))
+                },
                 call_tail: false,
             });
         }
@@ -4221,7 +4232,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
             return Some(ClosureList {
                 first: None,
                 required: 101,
-                match_block: false,
+                match_block: None,
                 call_tail: false,
             });
         }
@@ -4229,7 +4240,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
             return Some(ClosureList {
                 first: None,
                 required: 101,
-                match_block: false,
+                match_block: None,
                 call_tail: false,
             });
         }
@@ -4270,7 +4281,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
                     return Some(ClosureList {
                         first: None,
                         required: line_width(full),
-                        match_block: false,
+                        match_block: None,
                         call_tail: false,
                     });
                 }
@@ -4288,7 +4299,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
                     return Some(ClosureList {
                         first: Some(line_width(first)),
                         required: line_width(first + reserve),
-                        match_block: false,
+                        match_block: None,
                         call_tail: false,
                     });
                 }
@@ -4326,7 +4337,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
                     return Some(ClosureList {
                         first: None,
                         required: line_width(width + head + w),
-                        match_block: false,
+                        match_block: None,
                         call_tail: true,
                     });
                 }
@@ -4336,7 +4347,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
                 return Some(ClosureList {
                     first: fixed.then_some(line_width(width + head + 1)),
                     required: line_width(width + head + 1 + closure_reserve(arg)),
-                    match_block: false,
+                    match_block: None,
                     call_tail: fixed && tail.is_some_and(|n| n.kind() != NodeKind::Aggregate),
                 });
             }
@@ -4344,7 +4355,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
                 return Some(ClosureList {
                     first: None,
                     required: 101,
-                    match_block: false,
+                    match_block: None,
                     call_tail: false,
                 });
             };
@@ -4359,7 +4370,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
         // A method can break at its argument list when three or more entries need separate lines.
         first: (closures > 1 && call.child_nodes().nth(3).is_some() && method_call(call)).then_some(required),
         required,
-        match_block: false,
+        match_block: None,
         call_tail: false,
     })
 }
@@ -4469,7 +4480,7 @@ fn tall_callback(body: SyntaxNode<'_>) -> bool {
 }
 
 /// A nested function inherits the argument limit. A method tries the full line first.
-fn move_closure_call(arg: SyntaxNode<'_>, room: usize, indent: usize) -> Option<bool> {
+fn move_closure_call(arg: SyntaxNode<'_>, room: usize, indent: usize, column: usize) -> Option<bool> {
     let open = call_open(arg)?;
     if sole_argument(arg).is_some() {
         return None;
@@ -4477,7 +4488,8 @@ fn move_closure_call(arg: SyntaxNode<'_>, room: usize, indent: usize) -> Option<
     let args = closure_arguments(arg, open)?;
     let first = args.first?;
     let prefix = flat_width(arg, arg.range().start, open, None)?.0;
-    let required = prefix + usize::from(args.required);
+    let block = args.match_block_at(column + prefix);
+    let required = block.unwrap_or(args.required);
     // A single expression can keep its braces when the method moves below its receiver.
     let separate = args.call_tail
         && arg.children().skip(1).filter(|c| matches!(c, Element::Node(_))).count() == 2
@@ -4486,9 +4498,9 @@ fn move_closure_call(arg: SyntaxNode<'_>, room: usize, indent: usize) -> Option<
     Some(
         prefix > 60
             || method_call(arg)
-                && args.required <= 60
-                && (required < room || separate)
-                && prefix + usize::from(first) > 60,
+                && required <= 60
+                && (prefix + usize::from(required) < room || separate)
+                && prefix + usize::from(block.unwrap_or(first)) > 60,
     )
 }
 
@@ -5030,11 +5042,12 @@ pub(super) fn move_argument(
     {
         return width > room;
     }
-    if method_suffix(arg) == Some(b"await")
+    // Move the argument before deciding where to break the receiver or its field access.
+    if method_suffix(arg).is_some()
         && let Some(Element::Node(receiver)) = arg.children().next()
         && function_open(receiver).is_some()
         && flat_call(receiver)
-        && operand_width(arg).is_some_and(|width| width > room && indent + width < 100)
+        && operand_width(arg).is_some_and(|width| width > room)
     {
         return true;
     }
@@ -5051,7 +5064,7 @@ pub(super) fn move_argument(
     }
     if arg.kind() == NodeKind::Postfix
         && arg.text().contains(&b'|')
-        && let Some(split) = move_closure_call(arg, room, indent)
+        && let Some(split) = move_closure_call(arg, room, indent, column)
     {
         return split;
     }

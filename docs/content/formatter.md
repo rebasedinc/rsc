@@ -265,6 +265,10 @@ The [method examples](../../crates/rsc-fmt/tests/fixtures/chain-width/method-tri
 A [short receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/error-context-default.rs) can move with its method if the closing punctuation fits.
 A [tuple pattern in a closure](../../crates/rsc-fmt/tests/fixtures/chain-width/closure-pattern-list-default.rs) uses the space on its own line.
 
+An [awaited call](../../crates/rsc-fmt/tests/fixtures/chain-width/awaited-receiver-default.rs) can move below its caller and still need a break before `.await` or between arguments.
+In `finish`, one extra column makes the inner call split its arguments even beside `Ok(`.
+The formatter can then keep both function names together. A field access follows the same rule.
+
 The [packed lists](../../crates/rsc-fmt/tests/fixtures/chain-width/packed-lists.rs) end with short arguments that share a line.
 Each preceding method contributes its name, receiver and opening parenthesis to the first line.
 The 100-column limit also reserves a closing parenthesis for each enclosing call.
@@ -308,6 +312,10 @@ In the [fold examples](../../crates/rsc-fmt/tests/fixtures/chain-width/fold-matc
 Both forms of the `merge` closure put each argument on its own line.
 The `needs_block` and `borrowed` examples keep braces when only the function name or receiver fits.
 The [Rust 2024 let chain](../../crates/rsc-fmt/tests/fixtures/chain-width/let-chain-closure-default.rs) counts the closure body without optional braces on both passes.
+
+The [final callback](../../crates/rsc-fmt/tests/fixtures/chain-width/match-columns-default.rs) uses the column after the earlier arguments and closure parameters.
+If the name after `match` fits without the opening brace, the arguments can move to separate lines.
+If the name itself exceeds column 100, the closure can open a block and put `match` on the next line.
 
 A function inside the final method can put its arguments on separate lines.
 The chain must fit through the function's opening parenthesis.

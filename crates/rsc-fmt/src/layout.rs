@@ -3830,6 +3830,7 @@ enum CallFit {
     Default,
     Arguments(u8),
     ClosureList(u8),
+    MatchList(chains::ClosureList),
     FlatCallback { full: u8, header: u8 },
     ClosureCall(chains::ClosureCall),
     Conditional(chains::ConditionalClosure),
@@ -4071,7 +4072,12 @@ fn list_open<'s>(
         }
     }
     let short_callee = kind.call() && arguments == 1 && closure.is_none() && chains::short_callee(node);
-    if field || line_comment || matches!(fit, CallFit::Receiver(_)) && !short_callee {
+    // A short caller can share the start of the receiver even before a field or `.await`.
+    let discard_fit = match fit {
+        CallFit::Receiver(_) => !short_callee,
+        _ => field,
+    };
+    if line_comment || discard_fit {
         fit = CallFit::Default;
     }
     let short_callee = short_callee && !wide_receiver;
@@ -4123,7 +4129,7 @@ fn list_open<'s>(
     } else if kind.call() {
         ListKind::Arguments {
             packed: short_elements,
-            match_block: closure_list.as_ref().is_some_and(|list| list.match_block),
+            match_block: false,
         }
     } else {
         kind
@@ -4161,7 +4167,7 @@ fn list_open<'s>(
         || prior_block == Some(chains::BlockPrefix::Const) && kind.call() && !short_callee
         || arguments > 1 && opaque_group && !kind.call()
         || matches!(kind, ListKind::Tuple { packed: false, .. }) && chains::multiline_tuple(node)
-        || closure_list.as_ref().is_some_and(|args| args.required > 60)
+        || closure_list.as_ref().is_some_and(|args| args.match_block.unwrap_or(args.required) > 60)
         || arguments == 1
             && !short_callee
             && kind.call()
@@ -4183,7 +4189,11 @@ fn list_open<'s>(
         if arguments > 1 && opaque_group {
             fit = CallFit::OpaqueGroup;
         } else if let Some(args) = closure_list.as_ref().filter(|list| list.first.is_some()) {
-            fit = CallFit::ClosureList(args.required);
+            fit = if args.match_block.is_some() {
+                CallFit::MatchList(*args)
+            } else {
+                CallFit::ClosureList(args.required)
+            };
         } else if let Some(args) = closure_list
             .as_ref()
             .filter(|list| list.call_tail && chains::method_call(node))
@@ -4406,6 +4416,15 @@ impl ListStart {
             // A separate method can put its final callback in braces.
             let width = match fit {
                 CallFit::ClosureList(width) => Some(width),
+                CallFit::MatchList(args) => {
+                    let block = args.match_block_at(lines.column() + 1);
+                    if let ListKind::Arguments { match_block, .. } = &mut self.kind {
+                        *match_block = block.is_some();
+                    }
+                    let first = block.unwrap_or(args.required);
+                    self.vertical |= first > 60;
+                    Some(first)
+                }
                 CallFit::FlatCallback { full, header } => {
                     Some(if lines.bytes[lines.start..].trim_ascii_start().starts_with(b".") {
                         header
@@ -4909,12 +4928,13 @@ impl ListStart {
             }
             self.argument_width = u8::try_from(prefix_room.unwrap_or(room).min(60)).expect("default call width");
         }
-        if chains::wide_argument_head(call, room, indent, *combine_chain, prefix_room) {
+        let column = lines.column() + 1;
+        if chains::wide_argument_head(call, room, indent, *combine_chain, prefix_room, column) {
             self.vertical = true;
             return;
         }
         if !*combine_chain || short_statement {
-            self.vertical = chains::move_argument(call, room, indent, prefix_room, lines.column() + 1, short_statement);
+            self.vertical = chains::move_argument(call, room, indent, prefix_room, column, short_statement);
             self.omit_comma = self.vertical && short_statement;
         }
     }
