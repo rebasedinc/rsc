@@ -24,8 +24,10 @@ pub enum Decision {
 pub struct CrateLevel {
     /// Action after the project settings and inner attributes.
     pub decision: Decision,
-    /// Byte range of the rule or group. A project setting has no source range.
+    /// Byte range of the rule or group before limits. A project setting has no source range.
     pub selector: Option<Range<usize>>,
+    /// A cap or the final suppression of warnings changed the selected level.
+    pub limited: bool,
 }
 
 /// The two independent settings that cross a module boundary for one rule.
@@ -229,9 +231,17 @@ impl<'a> CratePolicy<'a> {
     }
 
     /// A conditional selector can block its own rule without blocking an unrelated package rule.
-    /// Keep the winning selector's original byte range. A forbidden override cannot supply a level.
+    /// Keep the original byte range through a cap. A forbidden override cannot supply a level.
     #[must_use]
     pub fn level(&self, rule: &RulePolicy<'_>) -> Option<CrateLevel> {
+        // No source level, conditional or otherwise, can change a forced warning.
+        if rule.force_warn {
+            return Some(CrateLevel {
+                decision: Decision::Level(Level::Warn),
+                selector: None,
+                limited: false,
+            });
+        }
         let mut selected = rule.clone();
         // An inherited module index is not an index into the directives of this root.
         selected.direct.0 = None;
@@ -266,8 +276,16 @@ impl<'a> CratePolicy<'a> {
             }
             decision = next;
         }
-        let selector = selected.decision().0.map(|i| self.changes[i].2.clone());
-        Some(CrateLevel { decision, selector })
+        let (index, original) = if selected.via_warnings() {
+            selected.warnings
+        } else {
+            selected.direct
+        };
+        Some(CrateLevel {
+            selector: index.map(|i| self.changes[i].2.clone()),
+            limited: original != decision,
+            decision,
+        })
     }
 }
 

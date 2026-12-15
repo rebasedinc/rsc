@@ -1108,6 +1108,32 @@ fn package_directives_without_build() {
     use rsc_syntax::{Edition::E2024, parse};
     let rule = RulePolicy::new(NEGATIVE_FEATURE_NAMES, &["clippy::cargo"], Allow, Deny);
     let decide = |bytes: &[u8]| rule.unconditional_crate_level(&parse(bytes, E2024), 512).unwrap();
+    // The cap changes the result. Clients still need the source that requested a denial.
+    let case = parse(b"#![deny(clippy::cargo)]", E2024);
+    assert_eq!(
+        rule.clone()
+            .with_limits(Warn, false)
+            .unconditional_crate_level(&case, 512)
+            .unwrap(),
+        Some(CrateLevel {
+            limited: true,
+            decision: Decision::Level(Warn),
+            selector: Some(8..21),
+        })
+    );
+    // Unknown test mode changes a normal rule. It cannot silence a forced warning.
+    let conditional = parse(b"#![cfg_attr(test, allow(clippy::cargo))]", E2024);
+    assert_eq!(
+        rule.clone()
+            .with_limits(Allow, true)
+            .unconditional_crate_level(&conditional, 512)
+            .unwrap(),
+        Some(CrateLevel {
+            limited: false,
+            decision: Decision::Level(Warn),
+            selector: None,
+        })
+    );
     // Conditional documentation and language features cannot change a level. A second payload can.
     let baseline = decide(b"#![warn(clippy::cargo)]");
     assert!(baseline.is_some());
@@ -1155,6 +1181,7 @@ fn package_directives_without_build() {
     assert_eq!(
         decide(b"#![warn(clippy::cargo)] #[cfg_attr(test, allow(clippy::cargo))] fn f() {}"),
         Some(CrateLevel {
+            limited: false,
             decision: Decision::Level(Deny),
             selector: None
         })
@@ -1162,6 +1189,7 @@ fn package_directives_without_build() {
     assert_eq!(
         decide(b"#![deny(clippy::negative_feature_names)]"),
         Some(CrateLevel {
+            limited: false,
             decision: Decision::Level(Deny),
             selector: Some(8..38)
         })
@@ -1169,6 +1197,7 @@ fn package_directives_without_build() {
     assert_eq!(
         decide(b"#![deny(warnings)] #![warn(clippy::cargo)]"),
         Some(CrateLevel {
+            limited: false,
             decision: Decision::Level(Deny),
             selector: Some(8..16)
         })
@@ -1183,6 +1212,7 @@ fn package_directives_without_build() {
         assert_eq!(
             decide(source.as_bytes()),
             Some(CrateLevel {
+                limited: false,
                 decision: Decision::Level(Allow),
                 selector: None,
             }),
@@ -1196,6 +1226,7 @@ fn package_directives_without_build() {
     assert_eq!(
         decide(b"#![deny(clippy::negative_feature_names)] #![cfg_attr(test, allow(warnings))]"),
         Some(CrateLevel {
+            limited: false,
             decision: Decision::Level(Deny),
             selector: Some(8..38),
         })
@@ -1233,6 +1264,7 @@ fn package_directives_before_crate_cfg() {
         .and_then(|policy| policy.level(&rule))
     };
     let project = Some(CrateLevel {
+        limited: false,
         decision: Decision::Level(Warn),
         selector: None,
     });
@@ -1254,6 +1286,7 @@ fn package_directives_before_crate_cfg() {
         assert_eq!(
             level(source),
             Some(CrateLevel {
+                limited: false,
                 decision: Decision::Level(Allow),
                 selector: Some(start..start + "clippy::cargo".len())
             }),
@@ -1277,11 +1310,13 @@ fn package_directives_per_target() {
     let selected = |name: &str, level| {
         let start = source.find(name).unwrap();
         Some(CrateLevel {
+            limited: false,
             decision: Decision::Level(level),
             selector: Some(start..start + name.len()),
         })
     };
     let unchanged = Some(CrateLevel {
+        limited: false,
         decision: Decision::Level(Warn),
         selector: None,
     });
