@@ -8,10 +8,7 @@ fn operands(node: SyntaxNode<'_>) -> Option<(SyntaxNode<'_>, SyntaxNode<'_>, Syn
     if !matches!(node.kind(), NodeKind::Binary | NodeKind::LetChain | NodeKind::Range) {
         return None;
     }
-    let mut nodes = node.children().filter_map(|c| match c {
-        Element::Node(n) => Some(n),
-        Element::Token(_, _) => None,
-    });
+    let mut nodes = node.child_nodes();
     let (left, op, right) = (nodes.next()?, nodes.next()?, nodes.next()?);
     (op.kind() == NodeKind::Operator && nodes.next().is_none()).then_some((left, op, right))
 }
@@ -129,10 +126,7 @@ pub(super) fn breakable(op: &[u8]) -> bool {
 
 /// Only matches with arms need separate lines for their bodies.
 pub(super) fn multiline_match(node: SyntaxNode<'_>) -> bool {
-    chains::is_match(node)
-        && node
-            .children()
-            .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Pattern))
+    chains::is_match(node) && node.child_nodes().any(|n| n.kind() == NodeKind::Pattern)
 }
 
 /// Count the remaining operands from the right. Each operator consumes part of the available line.

@@ -36,10 +36,7 @@ pub(super) fn grouped_result(result: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
 
 impl ReturnBounds {
     pub(super) fn read(signature: SyntaxNode<'_>, indent: usize, after_params: usize, legacy: bool) -> Option<Self> {
-        let result = signature.children().find_map(|child| match child {
-            Element::Node(n) if n.kind() == NodeKind::Type => Some(n),
-            _ => None,
-        })?;
+        let result = signature.child_nodes().find(|&n| n.kind() == NodeKind::Type)?;
         let inner = grouped_result(result);
         let grouped = inner.is_some();
         let ty = inner.unwrap_or(result);
@@ -163,21 +160,18 @@ pub(super) struct Group {
 
 impl Group {
     pub(super) fn read(node: SyntaxNode<'_>, start: usize, close: u8, method: bool) -> Self {
-        let mut children = node.children().filter_map(|e| match e {
-            Element::Node(n) if n.kind() == NodeKind::Type => Some(n),
-            _ => None,
-        });
+        let mut children = node.child_nodes().filter(|&n| n.kind() == NodeKind::Type).peekable();
         let first = children.next();
-        let last = children.clone().last();
+        let multiple = children.peek().is_some();
         let singleton = close == b')'
             && node.kind() == NodeKind::Type
             && first.is_some()
-            && last.is_none()
+            && !multiple
             && node
                 .children()
                 .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)));
         // Lifetime arguments are tokens. They still prevent a tuple from being the only argument.
-        let lone = last.is_none()
+        let lone = !multiple
             && !(close == b'>'
                 && node
                     .children()
@@ -198,7 +192,7 @@ impl Group {
             arm_suffix: None,
             tuple_pattern: false,
             width,
-            multiline: last.is_some() && close == b')' && node.kind() == NodeKind::Type && width > 62
+            multiline: multiple && close == b')' && node.kind() == NodeKind::Type && width > 62
                 || close == b'>' && inner_prefix.is_none() && !method && width > 60 && breaks_tuple(node),
             inner_prefix,
             singleton,
@@ -385,10 +379,7 @@ pub(super) fn single_where(node: SyntaxNode<'_>, observed: bool) -> Option<u8> {
 
 /// A trait alias can put the entire where clause after the equals sign.
 pub(super) fn alias_width(item: SyntaxNode<'_>, start: usize, observed: bool) -> Option<u8> {
-    let clause = item.children().find_map(|child| match child {
-        Element::Node(n) if !observed && n.kind() == NodeKind::Where => Some(n),
-        _ => None,
-    });
+    let clause = item.child_nodes().find(|&n| !observed && n.kind() == NodeKind::Where);
     measure(item, start, item.range().end - 1, clause)
 }
 
@@ -481,10 +472,7 @@ pub(super) fn where_bounds(mut children: Children<'_>, source: &[u8], observed: 
 
 /// Return the flat width of a parameter or tuple field. A multiline type also splits the enclosing list.
 pub(super) fn field(node: SyntaxNode<'_>) -> Option<u8> {
-    let mut attributes = node.children().filter_map(|c| match c {
-        Element::Node(n) if n.kind() == NodeKind::Attribute => Some(n),
-        _ => None,
-    });
+    let mut attributes = node.child_nodes().filter(|&n| n.kind() == NodeKind::Attribute);
     if let Some(attr) = attributes.next()
         && (!attr.text().starts_with(b"#[") || attributes.next().is_some())
     {
@@ -517,15 +505,11 @@ pub(super) fn field(node: SyntaxNode<'_>) -> Option<u8> {
 }
 
 fn fields(node: SyntaxNode<'_>) -> impl Iterator<Item = SyntaxNode<'_>> {
-    node.children().filter_map(|c| match c {
-        Element::Node(n) if n.kind() == NodeKind::Field => Some(n),
-        _ => None,
-    })
+    node.child_nodes().filter(|&n| n.kind() == NodeKind::Field)
 }
 
 fn attributed(node: SyntaxNode<'_>) -> bool {
-    node.children()
-        .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Attribute))
+    node.child_nodes().any(|n| n.kind() == NodeKind::Attribute)
 }
 
 pub(super) fn variant_width(variant: SyntaxNode<'_>) -> Option<usize> {
@@ -579,10 +563,7 @@ pub(super) fn compact_variants(item: SyntaxNode<'_>) -> bool {
 
 /// Rustfmt retains a declaration if a default type cannot start beside its parameter bounds.
 pub(super) fn default_overflows(item: SyntaxNode<'_>, indent: usize) -> bool {
-    let Some(params) = item.children().find_map(|c| match c {
-        Element::Node(n) if n.kind() == NodeKind::Generics => Some(n),
-        _ => None,
-    }) else {
+    let Some(params) = item.child_nodes().find(|&n| n.kind() == NodeKind::Generics) else {
         return false;
     };
     if !params.text().contains(&b'=') {
@@ -759,7 +740,7 @@ fn measure(node: SyntaxNode<'_>, start: usize, end: usize, clause: Option<Syntax
                                 n.range().end == end.end
                                     && matches!(n.kind(), NodeKind::Type | NodeKind::Pattern)
                                     && n.text().starts_with(b"(")
-                                    && n.children().filter(|c| matches!(c, Element::Node(_))).take(2).count() == 1
+                                    && n.child_nodes().take(2).count() == 1
                             }),
                     )
                 }

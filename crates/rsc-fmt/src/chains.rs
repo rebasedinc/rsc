@@ -342,14 +342,7 @@ impl LastMethod {
         }
         let braced = chain_width.is_some_and(|w| w > 60)
             && method.text().contains(&b'{')
-            && method
-                .children()
-                .filter_map(|c| match c {
-                    Element::Node(n) => Some(n),
-                    _ => None,
-                })
-                .last()
-                .is_some_and(keyword_block);
+            && method.child_nodes().last().is_some_and(keyword_block);
         // Moving the final method cannot save a line when its arguments still need separate lines.
         // Even a short chain can exhaust the remaining width inside a deeply nested block.
         if let Some(width) = chain_width
@@ -1111,14 +1104,7 @@ impl<'s> Shape<'s> {
             // one level below a separate method.
             if let Some(list) = &closure_list
                 && argument.is_none()
-                && let Some(arg) = call
-                    .0
-                    .children()
-                    .filter_map(|c| match c {
-                        Element::Node(a) => Some(a),
-                        _ => None,
-                    })
-                    .last()
+                && let Some(arg) = call.0.child_nodes().last()
                 && let Some(tail) = closure_tail(arg).and_then(block_tail)
                 && (tail.kind() == NodeKind::Binary && !is_predicate(tail)
                     || function_open(tail).is_some() && sole_argument(tail).is_none() && !multiline_call(tail))
@@ -1271,10 +1257,7 @@ impl<'s> Shape<'s> {
     pub(super) fn receiver_call(&self) -> bool {
         self.root.kind() == NodeKind::Postfix && self.root.text().ends_with(b")")
             || self.root.kind() == NodeKind::Expression
-                && self
-                    .root
-                    .children()
-                    .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::TokenTree))
+                && self.root.child_nodes().any(|n| n.kind() == NodeKind::TokenTree)
     }
 
     pub(super) fn wraps(&self, column: usize) -> bool {
@@ -2389,10 +2372,7 @@ fn match_subject(body: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     {
         return None;
     }
-    tail.children().find_map(|c| match c {
-        Element::Node(n) => Some(n),
-        _ => None,
-    })
+    tail.child_nodes().next()
 }
 
 pub(super) fn is_match(node: SyntaxNode<'_>) -> bool {
@@ -2628,13 +2608,7 @@ pub(super) fn closing_row_width(call: SyntaxNode<'_>, start: usize) -> Option<us
     let list = closure_arguments(call, start)?;
     let width = usize::from(list.required);
     if list.first.is_none()
-        && let Some(arg) = call
-            .children()
-            .filter_map(|child| match child {
-                Element::Node(n) if n.range().start >= start => Some(n),
-                _ => None,
-            })
-            .last()
+        && let Some(arg) = call.child_nodes().filter(|&n| n.range().start >= start).last()
         && is_closure(arg)
         && let Some(body) = closure_tail(arg)
         && body.kind() == NodeKind::Path
@@ -2648,9 +2622,7 @@ pub(super) fn closing_row_width(call: SyntaxNode<'_>, start: usize) -> Option<us
 pub(super) fn nested_argument(node: SyntaxNode<'_>) -> bool {
     let value = argument_value(node);
     match value.kind() {
-        NodeKind::Expression => value
-            .children()
-            .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::TokenTree)),
+        NodeKind::Expression => value.child_nodes().any(|n| n.kind() == NodeKind::TokenTree),
         NodeKind::Postfix => call_open(value).is_some() && !method_call(value),
         _ => false,
     }
@@ -2665,10 +2637,7 @@ pub(super) fn argument_value(mut node: SyntaxNode<'_>) -> SyntaxNode<'_> {
             NodeKind::Postfix if node.text().ends_with(b"?") => {}
             _ => return node,
         }
-        let Some(inner) = node.children().find_map(|c| match c {
-            Element::Node(n) if n.kind() != NodeKind::Operator => Some(n),
-            _ => None,
-        }) else {
+        let Some(inner) = node.child_nodes().find(|&n| n.kind() != NodeKind::Operator) else {
             return node;
         };
         node = inner;
@@ -2864,18 +2833,13 @@ pub(super) fn single_tail_width(block: SyntaxNode<'_>, closure: bool) -> Option<
     }
     let mut operand = expression;
     while operand.kind() == NodeKind::Prefix {
-        operand = operand.children().find_map(|c| match c {
-            Element::Node(n) if n.kind() != NodeKind::Operator => Some(n),
-            _ => None,
-        })?;
+        operand = operand.child_nodes().find(|&n| n.kind() != NodeKind::Operator)?;
     }
     if !matches!(operand.kind(), NodeKind::Postfix | NodeKind::Path | NodeKind::Literal)
         && !(expression.kind() == NodeKind::Prefix && free_callee(operand))
         && !(operand.kind() == NodeKind::Expression
             && operand.text().starts_with(b"unsafe")
-            && operand
-                .children()
-                .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Block)))
+            && operand.child_nodes().any(|n| n.kind() == NodeKind::Block))
         && !(closure
             && operand.kind() == NodeKind::Expression
             && operand.children().any(|c| match c {
@@ -3107,8 +3071,8 @@ fn argument_break(argument: SyntaxNode<'_>, as_argument: bool) -> Option<usize> 
     let mut nested = None;
     while value.kind() == NodeKind::Postfix {
         if value
-            .children()
-            .any(|c| matches!(c, Element::Node(op) if op.kind() == NodeKind::Operator && op.text() == b"?"))
+            .child_nodes()
+            .any(|op| op.kind() == NodeKind::Operator && op.text() == b"?")
             && let Some(Element::Node(inner)) = value.children().next()
         {
             value = inner;
@@ -3120,13 +3084,7 @@ fn argument_break(argument: SyntaxNode<'_>, as_argument: bool) -> Option<usize> 
                 return Some(open);
             }
             if !as_argument && value.text().contains(&b'{') {
-                let mut args = value
-                    .children()
-                    .filter_map(|child| match child {
-                        Element::Node(arg) if arg.range().start >= open => Some(arg),
-                        _ => None,
-                    })
-                    .peekable();
+                let mut args = value.child_nodes().filter(|&arg| arg.range().start >= open).peekable();
                 let mut count = 0;
                 while let Some(arg) = args.next() {
                     count += 1;
@@ -3442,10 +3400,7 @@ pub(super) fn closure_call_overflows(body: SyntaxNode<'_>, used: usize) -> bool 
 
 /// A lone identifier needs no separator. A singleton tuple already includes its comma.
 pub(super) fn closure_reserve(arg: SyntaxNode<'_>) -> usize {
-    let mut params = arg.children().filter_map(|c| match c {
-        Element::Node(n) if n.kind() == NodeKind::Parameter => Some(n),
-        _ => None,
-    });
+    let mut params = arg.child_nodes().filter(|&n| n.kind() == NodeKind::Parameter);
     let Some(first) = params.next() else { return 2 };
     if params.next().is_some() {
         return 1;
@@ -3459,12 +3414,7 @@ pub(super) fn closure_reserve(arg: SyntaxNode<'_>) -> usize {
             .text()
             .strip_suffix(b")")
             .is_some_and(|s| s.trim_ascii_end().ends_with(b","))
-        && tuple
-            .children()
-            .filter(|c| matches!(c, Element::Node(_)))
-            .take(2)
-            .count()
-            == 1
+        && tuple.child_nodes().take(2).count() == 1
     {
         return 0;
     }
@@ -3473,10 +3423,7 @@ pub(super) fn closure_reserve(arg: SyntaxNode<'_>) -> usize {
 
 /// Include the return type and the space before the closure body.
 fn closure_prefix_width(arg: SyntaxNode<'_>, block: SyntaxNode<'_>) -> Option<(usize, bool)> {
-    if let Some(result) = arg.children().find_map(|c| match c {
-        Element::Node(n) if n.kind() == NodeKind::Type => Some(n),
-        _ => None,
-    }) {
+    if let Some(result) = arg.child_nodes().find(|&n| n.kind() == NodeKind::Type) {
         let end = arg
             .children()
             .filter_map(|child| match child {
@@ -3500,13 +3447,7 @@ fn closure_borrow_width(argument: SyntaxNode<'_>, closure: SyntaxNode<'_>) -> Op
 
 /// A borrowed callback can split its parameters and keep the preceding arguments on the first line.
 pub(super) fn split_borrowed_parameters(call: SyntaxNode<'_>, column: usize) -> Option<bool> {
-    let argument = call
-        .children()
-        .filter_map(|c| match c {
-            Element::Node(arg) => Some(arg),
-            _ => None,
-        })
-        .last()?;
+    let argument = call.child_nodes().last()?;
     let closure = chain_operand(argument);
     if !argument.text().starts_with(b"&") || !is_closure(closure) {
         return None;
@@ -3516,10 +3457,7 @@ pub(super) fn split_borrowed_parameters(call: SyntaxNode<'_>, column: usize) -> 
     let (prefix, callee) = flat_width(call, open, argument.range().start, None)?;
     let before = prefix.checked_sub(callee)? + b", ".len();
     let align = before + closure_borrow_width(argument, closure)? + 1;
-    let mut params = closure.children().filter_map(|child| match child {
-        Element::Node(n) if n.kind() == NodeKind::Parameter => Some(n),
-        _ => None,
-    });
+    let mut params = closure.child_nodes().filter(|&n| n.kind() == NodeKind::Parameter);
     let first = crate::type_width::field(params.next()?)?;
     let mut rest = 0;
     for parameter in params {
@@ -3532,13 +3470,7 @@ pub(super) fn split_borrowed_parameters(call: SyntaxNode<'_>, column: usize) -> 
 pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<ClosureList> {
     let mut width = 0;
     let mut previous_closure = false;
-    let mut args = call
-        .children()
-        .filter_map(|c| match c {
-            Element::Node(n) if n.range().start >= start => Some(n),
-            _ => None,
-        })
-        .peekable();
+    let mut args = call.child_nodes().filter(|&n| n.range().start >= start).peekable();
     while let Some(arg) = args.next() {
         let inner = chain_operand(arg);
         let closure = is_closure(inner);
@@ -3780,11 +3712,7 @@ fn overflow_header(
 ) -> Option<usize> {
     if let Some(list) = list.filter(|_| !tall_arguments(call))
         && call
-            .children()
-            .filter_map(|child| match child {
-                Element::Node(n) => Some(n),
-                _ => None,
-            })
+            .child_nodes()
             .last()
             .is_some_and(|arg| is_closure(arg) && closure_tail(arg).is_some_and(tall_callback))
     {
@@ -3836,11 +3764,7 @@ fn overflow_header(
 
 fn tall_callback(body: SyntaxNode<'_>) -> bool {
     body.kind() == NodeKind::Block
-        && (body
-            .children()
-            .filter(|c| matches!(c, Element::Node(_)))
-            .nth(1)
-            .is_some()
+        && (body.child_nodes().nth(1).is_some()
             || block_tail(body).is_some_and(|expr| {
                 expr.kind() == NodeKind::Postfix
                     && (multiline_call(expr)
@@ -4426,18 +4350,12 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize, style: crat
         return Some(true);
     }
     let operand = if header.kind() == NodeKind::Condition {
-        header.children().find_map(|c| match c {
-            Element::Node(n) => Some(n),
-            _ => None,
-        })?
+        header.child_nodes().next()?
     } else {
         header
     };
     let (test, width) = if operand.kind() == NodeKind::Let {
-        let mut parts = operand.children().filter_map(|c| match c {
-            Element::Node(n) => Some(n),
-            _ => None,
-        });
+        let mut parts = operand.child_nodes();
         let pattern = parts.next()?;
         let test = parts.next()?;
         if crate::layout::multiline_record_pattern(pattern) {
@@ -4484,11 +4402,7 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize, style: crat
             if indent + required > 100
                 && indent + prefix + head < 100
                 && sole_argument(call).is_some()
-                && args
-                    .children()
-                    .filter(|e| matches!(e, Element::Node(_)))
-                    .nth(1)
-                    .is_some()
+                && args.child_nodes().nth(1).is_some()
             {
                 return Some(true);
             }
@@ -4623,10 +4537,7 @@ fn assignment_record(value: SyntaxNode<'_>) -> Option<usize> {
     if !inner.text().starts_with(b"[") {
         return Some(record_start(value)? + 1);
     }
-    let mut items = inner.children().filter_map(|c| match c {
-        Element::Node(item) => Some(item),
-        _ => None,
-    });
+    let mut items = inner.child_nodes();
     let item = items.next()?;
     if items.next().is_some() {
         return None;
@@ -4967,10 +4878,7 @@ fn compact_block_call(call: SyntaxNode<'_>) -> Option<usize> {
         }
         return None;
     }
-    let mut args = call.children().filter_map(|child| match child {
-        Element::Node(n) if n.range().start >= open => Some(n),
-        _ => None,
-    });
+    let mut args = call.child_nodes().filter(|&n| n.range().start >= open);
     let first = args.next()?;
     if !first.text().starts_with(b"unsafe") {
         return None;
@@ -5050,10 +4958,7 @@ fn nested_callback_width(call: SyntaxNode<'_>) -> Option<usize> {
 /// The first line must fit its opening delimiter and reserve the call's closing parenthesis.
 fn argument_opening_width(call: SyntaxNode<'_>, room: usize) -> Option<usize> {
     let open = call_open(call)?;
-    let mut args = call.children().filter_map(|child| match child {
-        Element::Node(arg) if arg.range().start >= open => Some(arg),
-        _ => None,
-    });
+    let mut args = call.child_nodes().filter(|&arg| arg.range().start >= open);
     let mut last = args.next()?;
     for next in args {
         let inner = chain_operand(last);
@@ -5171,10 +5076,7 @@ pub(super) fn move_value(
     }
     if value.kind() == NodeKind::Expression
         && value.text().starts_with(b"try")
-        && let Some(ty) = value.children().find_map(|child| match child {
-            Element::Node(n) if n.kind() == NodeKind::Type => Some(n),
-            _ => None,
-        })
+        && let Some(ty) = value.child_nodes().find(|&n| n.kind() == NodeKind::Type)
         && let Some(width) = crate::type_width::flat(ty, ty.range().start)
         && let Some(block) = closure_tail(value)
     {
@@ -5615,10 +5517,7 @@ pub(super) fn move_value(
         }
     }
     matches!(value.kind(), NodeKind::Path | NodeKind::Literal)
-        || value.kind() == NodeKind::Expression
-            && value
-                .children()
-                .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Block))
+        || value.kind() == NodeKind::Expression && value.child_nodes().any(|n| n.kind() == NodeKind::Block)
         || value.kind() == NodeKind::Aggregate
             && (value.text().starts_with(b"(")
                 || value.text().starts_with(b"[")
@@ -5940,7 +5839,7 @@ fn measure_flat(
             if (tuple.kind() == NodeKind::Aggregate
                 || parameters && matches!(tuple.kind(), NodeKind::Pattern | NodeKind::Type))
                 && tuple.text().starts_with(b"(")
-                && tuple.children().filter(|c| matches!(c, Element::Node(_))).count() == 1
+                && tuple.child_nodes().count() == 1
             {
                 width += 1;
             }

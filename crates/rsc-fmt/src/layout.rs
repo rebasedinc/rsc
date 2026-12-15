@@ -718,10 +718,7 @@ impl<'s> Parts<'s> {
                         && frame.saw_pipe
                         && frame.body != Body::AttributedExpression
                         && self.observed.is_none_or(|n| node.range().start >= n.range().end)
-                        && !frame
-                            .node
-                            .children()
-                            .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Type));
+                        && !frame.node.child_nodes().any(|n| n.kind() == NodeKind::Type);
                     if closure_block {
                         node = chains::closure_block(node);
                     }
@@ -771,7 +768,7 @@ impl<'s> Parts<'s> {
                             None
                         }
                         NodeKind::Where if node.text() == b"where" => {
-                            let explicit = frame.body == Body::Function && frame.node.children().any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Type));
+                            let explicit = frame.body == Body::Function && frame.node.child_nodes().any(|n| n.kind() == NodeKind::Type);
                             if !explicit && !self.observed.is_some_and(|n| n.range().contains(&range.start))
                                 && !frame.node.children().any(|c| matches!(c, Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _)))
                             {
@@ -839,7 +836,7 @@ impl<'s> Parts<'s> {
                             })
                         }
                         NodeKind::Visibility if frame.body == Body::TupleField
-                            && frame.node.children().any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Attribute))
+                            && frame.node.child_nodes().any(|n| n.kind() == NodeKind::Attribute)
                             && frame.node.children().any(|c| matches!(c, Element::Token(Kind::LineComment(Doc::None) | Kind::BlockComment(Doc::None), _))) => {
                             body = Body::CommentedVisibility;
                             None
@@ -916,8 +913,7 @@ impl<'s> Parts<'s> {
                             } else if (self.style == crate::StyleEdition::E2024
                                 || !frame
                                     .node
-                                    .children()
-                                    .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Attribute)))
+                                    .child_nodes().any(|n| n.kind() == NodeKind::Attribute))
                                 && let Some(width) = chains::block_tail(node)
                                     .and_then(chains::operand_width)
                                     .and_then(|w| u8::try_from(w).ok())
@@ -1397,11 +1393,7 @@ impl<'s> Parts<'s> {
                                 .map_or(Role::Word, |n| Role::ValueAfter(n, false))
                         }
                         Kind::Keyword if parent == NodeKind::Expression && &self.source[range.clone()] == b"try" => {
-                            if frame
-                                .node
-                                .children()
-                                .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Type))
-                            {
+                            if frame.node.child_nodes().any(|n| n.kind() == NodeKind::Type) {
                                 self.control_brace = chains::closure_tail(frame.node).map(|n| n.range().start);
                             }
                             Role::Word
@@ -3242,9 +3234,7 @@ impl<'s> Statements<'s> {
             && (self.method.is_none()
                 || lines.at_start()
                     && node.kind() == NodeKind::Statement
-                    && node
-                        .children()
-                        .any(|child| matches!(child, Element::Node(n) if n.kind() == NodeKind::Binary)))
+                    && node.child_nodes().any(|n| n.kind() == NodeKind::Binary))
         {
             let statement = Statement {
                 scope: SourceScope::start(node, lines),
@@ -3887,8 +3877,8 @@ fn list_open<'s>(
             if arguments == 1 && kind.call() {
                 field = value.kind() == NodeKind::Postfix
                     && value
-                        .children()
-                        .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Operator && n.text() == b"."));
+                        .child_nodes()
+                        .any(|n| n.kind() == NodeKind::Operator && n.text() == b".");
                 call_tries = chains::element_call(value);
             }
             nested_call |= prior_block.is_some()
@@ -4096,9 +4086,7 @@ fn list_open<'s>(
         elements,
     } = &mut kind
         && let Some(width) = nested_width
-        && node
-            .children()
-            .any(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Postfix))
+        && node.child_nodes().any(|n| n.kind() == NodeKind::Postfix)
     {
         *elements = Elements::Calls(chains::line_width(width));
     }
@@ -5843,10 +5831,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 if declaration
                     || previous.as_ref().is_some_and(|p| {
                         matches!(p.role, Role::TypeEquals { .. })
-                            || matches!(p.role, Role::ParametersClose) && row == b")"
-                                && !parts.stack.iter().rev().find(|f| f.body == Body::Function).is_some_and(|f| {
-                                    f.node.children().any(|c| matches!(c, Element::Node(ty) if ty.kind() == NodeKind::Type && ty.range().end == p.range.end))
-                                })
+                            || matches!(p.role, Role::ParametersClose)
+                                && row == b")"
+                                && !parts
+                                    .stack
+                                    .iter()
+                                    .rev()
+                                    .find(|f| f.body == Body::Function)
+                                    .is_some_and(|f| {
+                                        f.node
+                                            .child_nodes()
+                                            .any(|ty| ty.kind() == NodeKind::Type && ty.range().end == p.range.end)
+                                    })
                     })
                 {
                     lines.space();
