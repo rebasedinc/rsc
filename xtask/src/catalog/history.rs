@@ -177,9 +177,11 @@ pub(super) fn check(rules: &BTreeMap<String, Lint<'_>>) -> Result<BTreeMap<&'sta
         }
         probe.arg(format!("-W{old}"));
         if let Some(name) = new
-            && name.starts_with("clippy::") && !rules.contains_key(name) {
-                return Err(format!("missing Clippy replacement {name} for {old}"));
-            }
+            && name.starts_with("clippy::")
+            && !rules.contains_key(name)
+        {
+            return Err(format!("missing Clippy replacement {name} for {old}"));
+        }
     }
     let mut child = probe.arg("-").spawn().map_err(|e| e.to_string())?;
     let stderr = child.stderr.take().ok_or("missing Clippy rename diagnostics")?;
