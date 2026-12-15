@@ -57,6 +57,8 @@ A command-line limit that changes the decision has no source module.
 Before comparing a disabled rule, call `RulePolicy::blocks_suppression` on each file with the original project settings.
 A project prohibition, a forced warning, or a source override can leave a report after `-A`.
 Keep the entire driver result on any conflict, including an expectation for the rule, a group or `warnings`.
+A source `deny(warnings)` or `forbid(warnings)` can give the first warning the location of the directive.
+Removing that warning can move the location to a different rule. Keep the driver result in this case.
 Keep it when expansion or source coverage is incomplete. A clear result applies only to the indexed directives.
 
 The host must resolve active code, module identities, initial levels, version support and configuration.

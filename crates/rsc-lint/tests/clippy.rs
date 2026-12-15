@@ -1044,6 +1044,7 @@ fn warnings_keep_their_namespace() {
 
 /// Disabling a driver rule can leave a group diagnostic or break a warning expectation.
 /// A forced warning and a project prohibition survive even without source directives.
+/// Removing the first warning can move the location of a group denial to an unrelated diagnostic.
 #[test]
 fn driver_suppression() {
     use rsc_lint::{
@@ -1065,6 +1066,10 @@ fn driver_suppression() {
     assert!(blocked(&policy(Allow), b"#![warn(clippy::complexity)]"));
     assert!(blocked(&policy(Warn), b"#[expect(warnings)] fn g() {}"));
     assert!(blocked(&policy(Deny), b"#[expect(clippy::identity_op)] fn h() {}"));
+    assert!(blocked(&policy(Warn), b"#![deny(warnings)]"));
+    assert!(blocked(&policy(Warn), b"#![forbid(warnings)]"));
+    assert!(!blocked(&policy(Allow), b"#![deny(warnings)]"));
+    assert!(!blocked(&policy(Warn), b"#![allow(warnings)]"));
 }
 
 /// A comparison with NaN can be neither less nor greater. Replacing the pair with inequality changes its result.

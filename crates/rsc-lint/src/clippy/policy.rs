@@ -98,10 +98,14 @@ impl<'a> RulePolicy<'a> {
                     .get(&target)
                     .is_some_and(|entries| entries.iter().any(|s| s.action != Decision::Level(Level::Allow)))
             })
-            || source
-                .levels
-                .get(&LintTarget::Warnings)
-                .is_some_and(|entries| entries.iter().any(|s| matches!(s.action, Decision::Expect(_))))
+            || source.levels.get(&LintTarget::Warnings).is_some_and(|entries| {
+                // The first promoted warning carries the group location. Removing it moves the note to another rule.
+                entries.iter().any(|s| match s.action {
+                    Decision::Expect(_) => true,
+                    Decision::Level(Level::Deny | Level::Forbid) => self.direct.1 == Decision::Level(Level::Warn),
+                    Decision::Level(Level::Allow | Level::Warn) => false,
+                })
+            })
     }
 
     /// Select a declaration or candidate in this module. Reuse the result for each site in a child file.
