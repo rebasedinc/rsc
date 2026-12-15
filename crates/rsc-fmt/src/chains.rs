@@ -3377,6 +3377,22 @@ fn flat_callback_method(call: SyntaxNode<'_>, arg: SyntaxNode<'_>, head: Closure
         .is_some_and(|body| indent + name.len() + b".()".len() + usize::from(head.width) + body <= 100)
 }
 
+fn empty_group(inner: SyntaxNode<'_>) -> bool {
+    let text = inner.text();
+    match inner.kind() {
+        NodeKind::Aggregate | NodeKind::Block => match text.split_first() {
+            Some((b'(', rest)) => rest.trim_ascii() == b")",
+            Some((b'[', rest)) => rest.trim_ascii() == b"]",
+            Some((b'{', rest)) => rest.trim_ascii() == b"}",
+            _ => false,
+        },
+        NodeKind::Postfix => {
+            function_open(inner).is_some_and(|open| text[open - inner.range().start..].trim_ascii() == b")")
+        }
+        _ => false,
+    }
+}
+
 /// The final argument uses the same width before and after the formatter adds closure braces.
 fn closure_call_width(body: SyntaxNode<'_>) -> Option<usize> {
     match body.kind() {
@@ -3385,7 +3401,16 @@ fn closure_call_width(body: SyntaxNode<'_>) -> Option<usize> {
         NodeKind::Expression if crate::macro_args::Shape::call(body).is_some_and(|(_, s)| !s.wraps_arguments) => {}
         _ => return None,
     }
-    operand_width(body).filter(|&width| width <= 60)
+    operand_width(body)
+        .or_else(|| {
+            let arg = sole_argument(body)?;
+            if arg.kind() != NodeKind::Block || !empty_group(arg) {
+                return None;
+            }
+            let open = call_open(body)?;
+            Some(flat_width(body, open, open, None)?.0 + b"{})".len())
+        })
+        .filter(|&width| width <= 60)
 }
 
 pub(super) fn closure_call_overflows(body: SyntaxNode<'_>, used: usize) -> bool {
@@ -3577,7 +3602,7 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
                     && (matches!(block.kind(), NodeKind::Postfix | NodeKind::Aggregate)
                         || flat_closure_body(block).is_some()))
         {
-            let (head, _) = closure_prefix_width(arg, block)?;
+            let (head, typed) = closure_prefix_width(arg, block)?;
             if block.kind() == NodeKind::Block
                 && block
                     .text()
@@ -3594,6 +3619,23 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
                 } else {
                     Some(block)
                 };
+                // A free call can keep an empty inner list one column past its budget.
+                // Split the outer list when this leaves no room for the closing parenthesis.
+                if !typed
+                    && width != 0
+                    && let Some(body) = tail
+                    && let Some(full) = closure_call_width(body).map(|w| width + head + w)
+                    && full == 60 + 1
+                    && function_open(before_tries(body)?.0).is_some()
+                    && sole_argument(body).map(chain_operand).is_some_and(empty_group)
+                {
+                    return Some(ClosureList {
+                        first: None,
+                        required: line_width(full),
+                        match_block: false,
+                        call_tail: false,
+                    });
+                }
                 // The fields can break inside the final argument. Only the opening brace must fit.
                 if width != 0
                     && let Some((opening, full)) = tail.and_then(record_argument)

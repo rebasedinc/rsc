@@ -744,6 +744,20 @@ pub(super) struct MethodChain<'s> {
     pub(super) indent: bool,
 }
 
+/// A method argument can end in a closure whose receiver stays beside its parameters.
+/// Only the dots of that receiver may occupy the continuation lines.
+fn closure_chain(group: SyntaxNode<'_>) -> bool {
+    let mut rows = group.text().split(|&b| b == b'\n');
+    let Some(first) = rows.next() else { return false };
+    let mut parts = first.split(|&b| b == b'|');
+    let Some(prefix) = parts.next() else { return false };
+    (prefix.trim_ascii_end().ends_with(b",") || prefix == b"(")
+        && parts.next().is_some()
+        && parts.next().is_some_and(|body| !body.trim_ascii().is_empty())
+        && parts.next().is_none()
+        && rows.all(|row| row.trim_ascii_start().starts_with(b"."))
+}
+
 impl<'s> MethodChain<'s> {
     /// Accept a single receiver followed by fields and calls. Leave other macro grammars opaque.
     pub(super) fn plain(node: SyntaxNode<'_>) -> bool {
@@ -877,8 +891,8 @@ impl<'s> MethodChain<'s> {
                 }
                 Element::Node(n) if n.text().contains(&b'\n') => {
                     // An intermediate method can keep its argument rows when the chain changes indentation.
-                    let followed =
-                        block_group(*n) && text[n.range().end - start..].trim_ascii_start().starts_with(b".");
+                    let followed = text[n.range().end - start..].trim_ascii_start().starts_with(b".")
+                        && (block_group(*n) || closure_chain(*n));
                     if !n.text().starts_with(b"(")
                         || dotted
                             && !followed

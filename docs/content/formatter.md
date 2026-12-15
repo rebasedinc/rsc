@@ -40,6 +40,9 @@ Both directives apply to nested items. A sibling outside the scope uses its own 
 An inner directive such as `#![rustfmt::skip::macros(html)]` applies throughout its enclosing scope.
 
 The formatter spaces attribute paths and literal values. Nested metadata lists can break across lines.
+An attribute can observe the commas of a function call. The formatter can retain those commas and still wrap [independent assertions](../../crates/rsc-fmt/tests/fixtures/chain-width/assertion-rows-2021.rs).
+It checks the tokens of each changed argument before it restores the surrounding item.
+A [callback inside an assertion](../../crates/rsc-fmt/tests/fixtures/chain-width/assertion-links-2021.rs) keeps its own continuation indentation.
 Custom attribute arguments keep their punctuation, including a trailing comma. [Attribute examples](../../crates/rsc-fmt/tests/fixtures/attribute-layout)
 
 Long types can break inside their argument lists. A method chain can break before a method or inside its final call.
@@ -51,6 +54,8 @@ A [method break](../../crates/rsc-fmt/tests/fixtures/chain-width/record-limit-de
 A [split path](../../crates/rsc-fmt/tests/fixtures/chain-width/path-call-default.rs) still counts the original call column.
 A [wide tuple](../../crates/rsc-fmt/tests/fixtures/chain-width/method-types-default.rs) can split before the last type argument.
 Nested calls reserve the closing parentheses that share their line. An argument on its own line reserves space for its comma.
+An [empty argument](../../crates/rsc-fmt/tests/fixtures/chain-width/unit-results-default.rs) still needs both delimiters in the last callback.
+A [parenthesized receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-rows-default.rs) can end on a separate line before the next method.
 Short array and tuple elements can share a line up to a trailing comment. Each row reserves a column for a comma.
 A constant or static item reserves space for the equals sign when it fits the type beside the name.
 An array type can break after its semicolon. [Declaration examples](../../crates/rsc-fmt/tests/fixtures/chain-width/declarations-default.rs)

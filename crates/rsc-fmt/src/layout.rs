@@ -3163,26 +3163,41 @@ impl<'s> SourceScope<'s> {
         }
     }
 
-    fn check_macro(self, lines: &mut Lines<'_>, source: &[u8], edition: Edition) -> bool {
+    fn check_macro(
+        self,
+        lines: &mut Lines<'_>,
+        source: &[u8],
+        edition: Edition,
+        groups: &[(Range<usize>, Vec<u8>)],
+    ) -> bool {
         match macro_input::compare(self.node, source, &lines.bytes[self.output..], edition) {
             macro_input::Edit::Keep => return false,
-            macro_input::Edit::Spacing(bytes) => self.replace(lines, Some(&bytes)),
-            macro_input::Edit::Original => self.replace(lines, None),
+            macro_input::Edit::Spacing(bytes) => {
+                lines.bytes.truncate(self.output);
+                lines.start = self.line_start;
+                lines.raw(&bytes);
+            }
+            macro_input::Edit::Original => self.restore(lines, groups),
         }
         true
     }
 
-    fn replace(self, lines: &mut Lines<'_>, replacement: Option<&[u8]>) {
+    fn restore(self, lines: &mut Lines<'_>, groups: &[(Range<usize>, Vec<u8>)]) {
         let ended_line = lines.at_start();
         lines.bytes.truncate(self.output);
         lines.start = self.line_start;
-        if let Some(bytes) = replacement {
-            lines.raw(bytes);
-        } else {
-            lines.write(self.node.text());
-            if ended_line {
-                lines.line();
-            }
+        // Keep the item's punctuation. Each recorded assertion passed its own token check.
+        let text = self.node.text();
+        let start = self.node.range().start;
+        let mut from = 0;
+        for (span, argument) in groups {
+            lines.write(&text[from..span.start - start]);
+            lines.raw(argument);
+            from = span.end - start;
+        }
+        lines.write(&text[from..]);
+        if ended_line {
+            lines.line();
         }
     }
 }
@@ -3343,7 +3358,7 @@ impl<'s> Statements<'s> {
                     parent.retain = true;
                 }
                 restored = Some(scope.node.range());
-                scope.replace(lines, None);
+                scope.restore(lines, &[]);
             }
         }
         restored
@@ -5026,6 +5041,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
     let mut where_wrap = None;
     let mut previous: Option<Part<'_>> = None;
     let mut scope: Option<SourceScope<'_>> = None;
+    let mut assertions = Vec::new();
     let mut statements = Statements::default();
     if let Some(header) = parts.stack.last_mut().and_then(Frame::script_header) {
         lines.script_header(source, header);
@@ -6465,29 +6481,35 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     }
                     // The final method first tries to extend the receiver's closing row.
                     // If the method itself cannot fit there, it gets a full continuation line.
-                    if !start.vertical
-                        && chains
-                            .last()
-                            .is_some_and(|chain| chain.indent == ChainIndent::Aligned && chain.span == call.range())
+                    if chains.last().is_some_and(|chain| {
+                        chain.indent == ChainIndent::Aligned && !chain.split_last && chain.span == call.range()
+                    }) && let Some(ending) = lines.bytes[..lines.start]
+                        .strip_suffix(b"\n")
+                        .and_then(|text| text.rsplit(|&b| b == b'\n').next())
                     {
+                        let closing = ending
+                            .trim_ascii_start()
+                            .iter()
+                            .all(|b| matches!(b, b'}' | b')' | b']' | b'?'));
                         let after_open = lines.column() + 1 + lines.depth * 4 + 1;
                         let reserve = usize::from(
                             closing_punctuation(&source[call.range().end..limit], false, lists.iter().rev()).0,
                         );
                         if after_open + reserve <= 100 {
-                            if let CallFit::Closure(open, head) = fit {
-                                let inner = after_open + usize::from(open);
-                                start.vertical = inner + reserve + 1 > 100;
-                                start.split_closure = !start.vertical && head.wraps(inner);
-                            } else if matches!(kind, ListKind::Arguments { packed: false, .. })
-                                && let Some(ending) = lines.bytes[..lines.start]
-                                    .strip_suffix(b"\n")
-                                    .and_then(|text| text.rsplit(|&b| b == b'\n').next())
+                            if let CallFit::Closure(open, head) = fit
+                                && !vertical
+                                && (!start.vertical || closing)
+                            {
+                                let receiver = if closing { ending.len() } else { lines.depth * 4 + 1 };
+                                let inner = receiver + lines.column() + 1 + usize::from(open);
+                                let wraps = head.wraps(inner);
+                                // Moving the callback below the method can recover the outer argument line.
+                                start.vertical = open > 60 || inner + reserve + 1 > 100 || start.vertical && !wraps;
+                                start.split_closure = !start.vertical && wraps;
+                            } else if !start.vertical
+                                && matches!(kind, ListKind::Arguments { packed: false, .. })
+                                && closing
                                 && ending.trim_ascii_start().len() >= 2
-                                && ending
-                                    .trim_ascii_start()
-                                    .iter()
-                                    .all(|b| matches!(b, b'}' | b')' | b']' | b'?'))
                             {
                                 start.vertical = chains::closing_row_width(call, part.range.end)
                                     .is_some_and(|width| lines.column() + 2 + ending.len() + width > 100);
@@ -6967,6 +6989,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         Some((end, InsertedBlock::Closure)) if *end == node.range().end => &source[..*end],
                         _ => source,
                     };
+                    let at = lines.bytes.len();
+                    let row = lines.start;
                     kept_macro = write_macro_group(
                         &mut lines,
                         node,
@@ -6976,6 +7000,24 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         options.style_edition,
                         chains.last(),
                     )?;
+                    // An unrelated comma can prevent edits to an attributed item. Save a change of
+                    // argument line only when the original invocation starts in the same column.
+                    if scope.is_some()
+                        && matches!(layout, macro_args::Layout::Assertion)
+                        && part.text.contains(&b'\n')
+                        && let prefix = &lines.bytes[row..at]
+                        && source[..part.range.start]
+                            .strip_suffix(prefix)
+                            .is_some_and(|before| before.ends_with(b"\n"))
+                        && let argument = &lines.bytes[at..]
+                        && part.text.starts_with(b"(\n") != argument.starts_with(b"(\n")
+                        && matches!(
+                            macro_input::compare(node, source, argument, parts.edition),
+                            macro_input::Edit::Keep
+                        )
+                    {
+                        assertions.push((node.range(), argument.to_vec()));
+                    }
                 }
                 // An opaque literal cannot move a row that exceeds the width even after a break.
                 if part.text.len() + (lines.depth + 1) * 4 >= 100
@@ -7708,8 +7750,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 .is_some_and(|r| r.start <= finished.node.range().start && finished.end <= r.end)
             {
                 // The macro can require an original line that exceeds the layout budget.
-                kept_macro |= finished.check_macro(&mut lines, source, parts.edition);
+                kept_macro |= finished.check_macro(&mut lines, source, parts.edition, &assertions);
             }
+            assertions.clear();
         }
         if restored.is_none()
             && !kept_macro
@@ -8577,6 +8620,12 @@ fn write_macro_group(
             lines.write(rows.next().expect("chain link"));
             if let Some(last) = rows.clone().next_back() {
                 let indent = last.len() - last.trim_ascii_start().len();
+                // A closure ending in a chain keeps one level below the enclosing method.
+                let indent = if last.trim_ascii_start().starts_with(b".") {
+                    indent.saturating_sub(4)
+                } else {
+                    indent
+                };
                 for row in rows {
                     lines.line();
                     let spaces = row.len() - row.trim_ascii_start().len();

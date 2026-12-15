@@ -6933,3 +6933,93 @@ fn a_match_subject_can_recover_the_line_below_its_binding() {
         include_bytes!("fixtures/chain-width/match-bindings-default.rs"),
     );
 }
+
+/// An empty inner list keeps its delimiters. Ignoring the closing parenthesis put the list one column over budget.
+#[test]
+fn a_unit_result_can_break_the_callback_list() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/unit-results.rs"),
+        include_bytes!("fixtures/chain-width/unit-results-default.rs"),
+    );
+    // An explicit result type requires braces. The callback can split inside them.
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/typed-result.rs"),
+        include_bytes!("fixtures/chain-width/typed-result-default.rs"),
+    );
+}
+
+/// A grouped receiver ends on its own row. Counting only one delimiter split the outer call too soon.
+#[test]
+fn a_grouped_receiver_can_move_the_inner_callback() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/receiver-rows.rs"),
+        include_bytes!("fixtures/chain-width/receiver-rows-default.rs"),
+    );
+}
+
+/// An attribute can observe a trailing comma. Restoring that comma also discarded unrelated assertion breaks.
+#[test]
+fn assertions_can_wrap_inside_an_attributed_function() {
+    let source = include_bytes!("fixtures/chain-width/assertion-rows.rs");
+    for edition in EDITIONS {
+        check(
+            source,
+            include_bytes!("fixtures/chain-width/assertion-rows-2021.rs"),
+            edition,
+            StyleEdition::E2021,
+        );
+        check(
+            source,
+            include_bytes!("fixtures/chain-width/assertion-rows-2024.rs"),
+            edition,
+            StyleEdition::E2024,
+        );
+    }
+    formatter_check::input(source);
+}
+
+/// A callback can break after its receiver. Treating its method as opaque kept the original assertion indentation.
+#[test]
+fn a_method_in_an_assertion_can_end_with_a_callback_chain() {
+    let source = include_bytes!("fixtures/chain-width/assertion-links.rs");
+    for edition in EDITIONS {
+        check(
+            source,
+            include_bytes!("fixtures/chain-width/assertion-links-2021.rs"),
+            edition,
+            StyleEdition::E2021,
+        );
+        check(
+            source,
+            include_bytes!("fixtures/chain-width/assertion-links-2024.rs"),
+            edition,
+            StyleEdition::E2024,
+        );
+    }
+    formatter_check::input(source);
+}
+
+/// A local assertion can forward its tokens to `stringify!`. Closing the gaps around a qualified path changes the string.
+#[test]
+fn a_forwarded_qualified_path_keeps_its_spaces() {
+    let source = br#"macro_rules! assert {
+    ($($part:tt)*) => {
+        stringify!($($part)*)
+    };
+}
+fn main() {
+    let spaced = assert!(4 == < Thing as lib::Type >::SIZE);
+    let compact = assert!(4 == <Thing as lib::Type>::SIZE);
+}
+"#;
+    check_launch_pairs(source, source);
+}
+
+/// The previous method can end with several delimiters. Counting only one moved the entire listener instead of its callback.
+#[test]
+fn consecutive_listeners_reserve_the_full_closing_row() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/listener-rows.rs"),
+        include_bytes!("fixtures/chain-width/listener-rows-default.rs"),
+    );
+}
