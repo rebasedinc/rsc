@@ -26,7 +26,7 @@ pub use methods::{
 };
 pub use numeric::{NumericMatch, NumericOptions, numeric_literal, numeric_token};
 pub use patterns::{PatternChecks, PatternMatch, REST_PATTERN_ACCESSIBLE_FIELD};
-pub use policy::{AttributeMatch, CrateLevel, Decision, RulePolicy, SourcePolicy, attribute_argument};
+pub use policy::{AttributeMatch, CrateLevel, CratePolicy, Decision, RulePolicy, SourcePolicy, attribute_argument};
 pub use precedence::{PrecedenceMatch, precedence};
 pub use raw::{NEEDLESS_RAW_STRINGS, RawStringMatch, raw_string};
 pub use source::{

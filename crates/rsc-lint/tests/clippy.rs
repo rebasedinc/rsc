@@ -1114,6 +1114,17 @@ fn package_directives_without_build() {
     assert_eq!(
         decide(
             br#"#![warn(clippy::cargo)]
+            #![cfg_attr(unstable, cfg_attr(not(test), feature(lang_items), no_core))]
+            #![cfg_attr(miri, allow(dead_code, unused_macros), deny(clippy::complexity))]
+            #![warn(rustdoc::broken_intra_doc_links, rustc::default_hash_types)]
+            #![cfg_attr(linux_raw, deny(unsafe_code))]
+            #![cfg_attr(not(doctest), doc = include_str!("../README.md"))]"#
+        ),
+        baseline
+    );
+    assert_eq!(
+        decide(
+            br#"#![warn(clippy::cargo)]
             #![cfg_attr(any(test, docsrs), feature(doc_cfg), doc(cfg(test)),)]
             #![cfg_attr(not(feature = "std"), no_std, doc = "allow(warnings), cfg(x)")]
         "#
@@ -1126,6 +1137,10 @@ fn package_directives_without_build() {
         "#![cfg_attr(test, doc(hidden), cfg(any()))]",
         "#![cfg_attr(test, cfg_attr(docsrs, expect(clippy::cargo)))]",
         "#![cfg_attr(test, other::doc(hidden))]",
+        "#![cfg_attr(miri, allow(dead_code, clippy::negative_feature_names))]",
+        "#![cfg_attr(test, cfg_attr(extra, warn(warnings)))]",
+        "#![cfg_attr(test, doc = include_str!(\"x\"), deny(clippy::cargo))]",
+        "#![cfg_attr(test, allow(unknown::path::syntax))]",
     ] {
         assert_eq!(decide(source.as_bytes()), None, "{source}");
     }
@@ -1156,6 +1171,47 @@ fn package_directives_without_build() {
         decide(b"#![forbid(clippy::negative_feature_names)] #![allow(clippy::cargo)]"),
         None
     );
+}
+
+/// The same root can be both a library and its test. Apply each nested condition only to its own targets.
+#[test]
+fn package_directives_per_target() {
+    use rsc_lint::clippy::{
+        CrateLevel, CratePolicy, Decision, NEGATIVE_FEATURE_NAMES, REDUNDANT_FEATURE_NAMES, RulePolicy,
+    };
+    use rsc_syntax::{Edition::E2024, parse};
+    let source = "#![cfg_attr(test, cfg_attr(extra, deny(clippy::negative_feature_names)))]\n#![allow(clippy::redundant_feature_names)]";
+    let tree = parse(source.as_bytes(), E2024);
+    let negative = RulePolicy::new(NEGATIVE_FEATURE_NAMES, &["clippy::cargo"], Warn, Warn);
+    let redundant = RulePolicy::new(REDUNDANT_FEATURE_NAMES, &["clippy::cargo"], Warn, Warn);
+    let selected = |name: &str, level| {
+        let start = source.find(name).unwrap();
+        Some(CrateLevel {
+            decision: Decision::Level(level),
+            selector: Some(start..start + name.len()),
+        })
+    };
+    let unchanged = Some(CrateLevel {
+        decision: Decision::Level(Warn),
+        selector: None,
+    });
+    for (test, extra, expected) in [
+        (None, None, None),
+        (None, Some(false), unchanged.clone()),
+        (Some(false), None, unchanged),
+        (Some(true), None, None),
+        (Some(true), Some(true), selected(NEGATIVE_FEATURE_NAMES, Deny)),
+    ] {
+        let directives = CratePolicy::read(&tree, 512, |predicate| match predicate {
+            b"test" => test,
+            b"extra" if test != Some(false) => extra,
+            _ => panic!("unexpected predicate {predicate:?}"),
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(directives.level(&negative), expected);
+        assert_eq!(directives.level(&redundant), selected(REDUNDANT_FEATURE_NAMES, Allow));
+    }
 }
 
 /// Bounds and dispatch change the safety of the same spelling. Do not remove a panic, change a binding,

@@ -105,51 +105,7 @@ impl<'a> RulePolicy<'a> {
         tree: &SyntaxTree<'_>,
         work: usize,
     ) -> Result<Option<CrateLevel>, CheckError<'static>> {
-        let source = tree.source();
-        let mut remaining = work
-            .checked_sub(tree.diagnostics().len())
-            .ok_or(CheckError::Work(0..source.len()))?;
-        if let Some(error) = blocking_error(tree) {
-            return Err(CheckError::Syntax(error.clone()));
-        }
-        let mut policy = SourcePolicy {
-            levels: BTreeMap::new(),
-            markers: Vec::new(),
-            len: source.len(),
-        };
-        let mut decision = self.clone().decision().1;
-        for node in tree.root().child_nodes() {
-            remaining = remaining.checked_sub(1).ok_or_else(|| CheckError::Work(node.range()))?;
-            if node.kind() != NodeKind::Attribute {
-                continue;
-            }
-            remaining = remaining
-                .checked_sub(node.range().len())
-                .ok_or_else(|| CheckError::Work(node.range()))?;
-            let Some(attr) = Attribute::cast(node, source).filter(|a| a.inner) else {
-                continue;
-            };
-            if attr.name == b"cfg_attr" && attr.preserves_crate_policy(source) {
-                continue;
-            }
-            if matches!(attr.name, b"cfg" | b"cfg_attr") {
-                return Ok(None);
-            }
-            policy.record(attr, source, &(0..source.len()), true);
-            let next = self.crate_level(&policy, 0).1;
-            if decision == Decision::Level(Level::Forbid) && next != decision {
-                return Ok(None);
-            }
-            decision = next;
-        }
-        let selected = self.clone().select(&policy, 0, None);
-        let directive = if selected.via_warnings() {
-            policy.scope(None, LintTarget::Warnings)
-        } else {
-            self.direct_scope(&policy, None)
-        };
-        let selector = selected.decision().0.and(directive).map(|entry| entry.marker.clone());
-        Ok(Some(CrateLevel { decision, selector }))
+        Ok(CratePolicy::read(tree, work, |_| None)?.and_then(|policy| policy.level(self)))
     }
 
     fn targets(&self) -> impl Iterator<Item = LintTarget<'a>> + use<'a> {
@@ -212,6 +168,86 @@ impl<'a> RulePolicy<'a> {
         } else {
             (None, Decision::Level(effective))
         }
+    }
+}
+
+/// Crate directives for one root and one set of host configuration facts.
+/// Read them once for all selected package rules. Keep uncertain targets until the rule is known.
+#[derive(Debug)]
+pub struct CratePolicy<'a> {
+    changes: Vec<(LintTarget<'a>, Option<Decision>, Range<usize>)>,
+}
+
+impl<'a> CratePolicy<'a> {
+    /// Ask the host for each predicate without the outer parentheses. An unknown answer must be `None`.
+    /// Return `None` for a disabled crate or a payload that could introduce unknown directives.
+    ///
+    /// # Errors
+    /// Returns a blocking syntax error or a work limit.
+    pub fn read(
+        tree: &'a SyntaxTree<'_>,
+        work: usize,
+        mut active: impl FnMut(&[u8]) -> Option<bool>,
+    ) -> Result<Option<Self>, CheckError<'static>> {
+        let source = tree.source();
+        let mut remaining = work
+            .checked_sub(tree.diagnostics().len())
+            .ok_or(CheckError::Work(0..source.len()))?;
+        if let Some(error) = blocking_error(tree) {
+            return Err(CheckError::Syntax(error.clone()));
+        }
+        let mut changes = Vec::new();
+        for node in tree.root().child_nodes() {
+            remaining = remaining.checked_sub(1).ok_or_else(|| CheckError::Work(node.range()))?;
+            if node.kind() != NodeKind::Attribute {
+                continue;
+            }
+            remaining = remaining
+                .checked_sub(node.range().len())
+                .ok_or_else(|| CheckError::Work(node.range()))?;
+            let Some(attr) = Attribute::cast(node, source).filter(|a| a.inner) else {
+                continue;
+            };
+            if !attr.crate_payloads(source, Some(true), &mut active, &mut |item, enabled| {
+                let Some(action) = directive(item) else {
+                    return !item.conditional;
+                };
+                let args = item.lint_arguments(source, |target, marker| {
+                    changes.push((target, enabled.map(|_| action.clone()), marker));
+                });
+                !args.unsupported
+            }) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(Self { changes }))
+    }
+
+    /// A conditional selector can block its own rule without blocking an unrelated package rule.
+    /// Keep the winning selector's original byte range. A forbidden override cannot supply a level.
+    #[must_use]
+    pub fn level(&self, rule: &RulePolicy<'_>) -> Option<CrateLevel> {
+        let mut selected = rule.clone();
+        // An inherited module index is not an index into the directives of this root.
+        selected.direct.0 = None;
+        selected.warnings.0 = None;
+        let mut decision = selected.clone().decision().1;
+        for (i, (target, change, _)) in self.changes.iter().enumerate() {
+            if *target == LintTarget::Warnings {
+                selected.warnings = (Some(i), change.clone()?);
+            } else if rule.targets().any(|name| name == *target) {
+                selected.direct = (Some(i), change.clone()?);
+            } else {
+                continue;
+            }
+            let next = selected.clone().decision().1;
+            if decision == Decision::Level(Level::Forbid) && next != decision {
+                return None;
+            }
+            decision = next;
+        }
+        let selector = selected.decision().0.map(|i| self.changes[i].2.clone());
+        Some(CrateLevel { decision, selector })
     }
 }
 

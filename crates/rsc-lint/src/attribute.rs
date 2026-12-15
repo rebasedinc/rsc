@@ -57,6 +57,7 @@ pub(super) enum LintTarget<'a> {
 pub(super) struct Arguments {
     pub reason: bool,
     pub native_target: bool,
+    pub unsupported: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -167,22 +168,72 @@ impl<'a> Attribute<'a> {
         self.start..self.end
     }
 
-    // A crate-level cfg_attr can select documentation, language features or no_std without changing
-    // lint levels or removing the crate. Check every payload. Never skip an unknown or nested directive.
-    pub(super) fn preserves_crate_policy(self, source: &'a [u8]) -> bool {
-        let mut fields = parts(self.args, source).skip(1);
-        let predicate = fields.by_ref().take_while(|p| !matches!(p, Part::Text(b",")));
-        if predicate.count() == 0 {
+    // Visit every possible crate directive in source order. None means the host lacks the predicate.
+    // A disabled parent disables its entire subtree. The parser bounds nested token trees.
+    pub(super) fn crate_payloads(
+        self,
+        source: &'a [u8],
+        parent: Option<bool>,
+        active: &mut impl FnMut(&'a [u8]) -> Option<bool>,
+        visit: &mut impl FnMut(Self, Option<bool>) -> bool,
+    ) -> bool {
+        if self.name == b"cfg" {
+            // An unresolved or disabled crate has no usable comparison.
+            let Some(predicate) = self.args.text().strip_prefix(b"(").and_then(|s| s.strip_suffix(b")")) else {
+                return false;
+            };
+            return active(predicate) == Some(true);
+        }
+        if self.name != b"cfg_attr" {
+            return visit(self, parent);
+        }
+        let start = self.args.range().start + 1;
+        let Some(end) = self.args.children().find_map(|e| match e {
+            Element::Token(Kind::Punct(b','), span) => Some(span.start),
+            _ => None,
+        }) else {
+            return false;
+        };
+        let mut fields = parts(self.args, source).skip(1).peekable();
+        if fields.by_ref().take_while(|p| !matches!(p, Part::Text(b","))).count() == 0 {
             return false;
         }
+        let enabled = match active(&source[start..end]) {
+            Some(false) => return true,
+            Some(true) => parent,
+            None => None,
+        };
         let mut found = false;
         while let Some(head) = fields.next() {
             match head {
                 Part::Text(b")") => return found,
-                Part::Text(b"no_std") => (),
-                Part::Text(name @ (b"feature" | b"doc")) => match fields.next() {
-                    Some(Part::Node(group)) if group.text().starts_with(b"(") => (),
-                    Some(Part::Text(b"=")) if name == b"doc" && matches!(fields.next(), Some(Part::String)) => (),
+                Part::Text(b"no_std" | b"no_core" | b"rustfmt_skip") => (),
+                Part::Text(name) => match fields.next() {
+                    Some(Part::Node(args)) if args.text().starts_with(b"(") => {
+                        if !matches!(name, b"doc" | b"feature" | b"debugger_visualizer") {
+                            let item = Self {
+                                name,
+                                inner: true,
+                                conditional: true,
+                                start: source.subslice_range(name).expect("attribute name in source").start,
+                                end: args.range().end,
+                                args,
+                            };
+                            if !item.crate_payloads(source, enabled, active, visit) {
+                                return false;
+                            }
+                        }
+                    }
+                    Some(Part::Text(b"=")) if name == b"doc" => {
+                        // A macro in a documentation value produces a value, not a sibling directive.
+                        // Only the top-level comma can introduce the next payload.
+                        if fields.next_if(|p| !matches!(p, Part::Text(b"," | b")"))).is_none() {
+                            return false;
+                        }
+                        while fields.next_if(|p| !matches!(p, Part::Text(b"," | b")"))).is_some() {}
+                    }
+                    Some(Part::Text(b"="))
+                        if name == b"recursion_limit" && matches!(fields.next(), Some(Part::String)) => {}
                     _ => return false,
                 },
                 _ => return false,
@@ -245,19 +296,15 @@ impl<'a> Attribute<'a> {
 
     // The parser supplies a parenthesized token tree. Only top-level commas separate arguments.
     // Each recognized argument needs at most four parts. Drain longer fields before reading the next.
-    fn fields(self, source: &'a [u8]) -> impl Iterator<Item = [Option<Part<'a>>; 4]> {
+    fn fields(self, source: &'a [u8]) -> impl Iterator<Item = Option<[Option<Part<'a>>; 4]>> {
         let mut fields = parts(self.args, source).skip(1).peekable();
         std::iter::from_fn(move || {
-            while fields.peek().is_some() {
-                let mut field = fields
-                    .by_ref()
-                    .take_while(|part| !matches!(part, Part::Text(b"," | b")")));
-                let parts = std::array::from_fn(|_| field.next());
-                if field.count() == 0 {
-                    return Some(parts);
-                }
-            }
-            None
+            fields.peek()?;
+            let mut field = fields
+                .by_ref()
+                .take_while(|part| !matches!(part, Part::Text(b"," | b")")));
+            let parts = std::array::from_fn(|_| field.next());
+            Some((field.count() == 0).then_some(parts))
         })
     }
 
@@ -277,7 +324,11 @@ impl<'a> Attribute<'a> {
                 .expect("lint selector belongs to the source")
         };
         let mut args = Arguments::default();
-        for parts in self.fields(source) {
+        for field in self.fields(source) {
+            let Some(parts) = field else {
+                args.unsupported = true;
+                continue;
+            };
             match parts {
                 [
                     Some(Part::Text(b"reason")),
@@ -299,19 +350,27 @@ impl<'a> Attribute<'a> {
                     args.native_target = true;
                 }
                 [
-                    Some(Part::Text(tool @ b"clippy")),
+                    Some(Part::Text(tool)),
                     Some(Part::Colon(a)),
                     Some(Part::Colon(b)),
                     Some(Part::Text(name)),
-                ] if b == a + 1 => {
-                    if let Ok(name) = str::from_utf8(name) {
+                ] if b == a + 1
+                    && str::from_utf8(tool).is_ok_and(crate::definition::identifier)
+                    && str::from_utf8(name).is_ok_and(crate::definition::identifier) =>
+                {
+                    if tool == b"clippy"
+                        && let Ok(name) = str::from_utf8(name)
+                    {
                         visit(LintTarget::Clippy(name), span(tool).start..span(name.as_bytes()).end);
                     }
                 }
                 [Some(Part::Text(name @ b"warnings")), None, None, None] => {
                     visit(LintTarget::Warnings, span(name).into())
                 }
-                _ => {}
+                [Some(Part::Text(name)), None, None, None]
+                    if str::from_utf8(name).is_ok_and(crate::definition::identifier) => {}
+                [None, None, None, None] => (),
+                _ => args.unsupported = true,
             }
         }
         args

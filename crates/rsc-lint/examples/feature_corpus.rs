@@ -5,12 +5,15 @@ use rsc_lint::{
     Level::{self, Allow, Deny, Forbid, Warn},
     Limits,
     clippy::{
-        Decision, FeatureName, NEGATIVE_FEATURE_NAMES as NEGATIVE, REDUNDANT_FEATURE_NAMES as REDUNDANT, RulePolicy,
-        SourcePolicy, workspace_features,
+        CratePolicy, Decision, FeatureName, NEGATIVE_FEATURE_NAMES as NEGATIVE, REDUNDANT_FEATURE_NAMES as REDUNDANT,
+        RulePolicy, SourcePolicy, workspace_features,
     },
 };
-use rsc_syntax::{Edition, SyntaxTree, parse};
+use rsc_syntax::{Edition, parse};
 use std::{collections::BTreeSet, env, fs::File, io::Read, path::Path};
+
+#[path = "feature_corpus/targets.rs"]
+mod targets;
 
 const PACKAGES: usize = 1_000;
 const LIMIT: usize = 1 << 20;
@@ -83,7 +86,12 @@ fn severity(level: Level) -> Result<&'static str, String> {
 }
 
 // The host cannot silently assume the same inactive conditions as the projected driver input.
-fn level(input: &str, name: &str, policy: &SourcePolicy<'_>, tree: &SyntaxTree<'_>) -> Result<(Level, bool), String> {
+fn level(
+    input: &str,
+    name: &str,
+    policy: &SourcePolicy<'_>,
+    directives: Option<&CratePolicy<'_>>,
+) -> Result<(Level, bool), String> {
     let value = match input {
         "allow" => Allow,
         "warn" => Warn,
@@ -93,9 +101,7 @@ fn level(input: &str, name: &str, policy: &SourcePolicy<'_>, tree: &SyntaxTree<'
     };
     let rule = RulePolicy::new(name, &["clippy::cargo"], value, Warn);
     let projected = rule.crate_level(policy, 0).1;
-    let available = rule
-        .unconditional_crate_level(tree, Limits::default().work)
-        .map_err(|e| format!("{name}: {e:?}"))?;
+    let available = directives.and_then(|d| d.level(&rule));
     if let Some(actual) = &available
         && actual.decision != projected
     {
@@ -110,9 +116,13 @@ fn level(input: &str, name: &str, policy: &SourcePolicy<'_>, tree: &SyntaxTree<'
 }
 
 fn main() -> Result<(), String> {
-    let root = env::args_os()
-        .nth(1)
-        .ok_or("expected a TC2 package capture directory")?;
+    let mut args = env::args_os().skip(1);
+    let root = args.next().ok_or("expected a TC2 package capture directory")?;
+    let targets = match (args.next(), args.next(), args.next()) {
+        (None, None, None) => None,
+        (Some(flag), Some(dir), None) if flag == "--targets" => Some(dir),
+        _ => return Err("expected an optional --targets DIRECTORY".into()),
+    };
     let base = Path::new(&root);
     let inputs = read(&base.join("packages.tsv"))?;
     let reference = read(&base.join("want.tsv"))?;
@@ -157,12 +167,15 @@ fn main() -> Result<(), String> {
         let tree = parse(source.as_bytes(), edition);
         // The reference project contains only unconditional inner directives, with conditional selectors inactive.
         let policy = SourcePolicy::read(&tree, 4_000_000, |_| false).map_err(|e| format!("package {id}: {e:?}"))?;
+        let directives =
+            CratePolicy::read(&tree, Limits::default().work, |_| None).map_err(|e| format!("package {id}: {e:?}"))?;
         let names = features(normal[15]).map_err(|e| format!("package {id}: {e}"))?;
         keys += names.len();
         let mut complete = true;
         for case in [normal, warn] {
             let tag = case[0];
-            let resolve = |i: usize, name| level(case[i], name, &policy, &tree).map_err(|e| format!("{tag}: {e}"));
+            let resolve =
+                |i: usize, name| level(case[i], name, &policy, directives.as_ref()).map_err(|e| format!("{tag}: {e}"));
             let (negative, first) = resolve(3, NEGATIVE)?;
             let (redundant, second) = resolve(4, REDUNDANT)?;
             let available = first && second;
@@ -186,6 +199,10 @@ fn main() -> Result<(), String> {
     if records.next().is_some() || expected.next().is_some() || findings.contains(&0) {
         return Err("extra package, unmatched reference finding or missing positive control".into());
     }
+    let report = targets
+        .as_deref()
+        .map(|dir| targets::replay(Path::new(dir)))
+        .transpose()?;
     println!("## Saved feature comparisons\n");
     println!("{PACKAGES} root reads and parses, {bytes} source bytes and {keys} resolved feature names.");
     println!("Project and explicit warning policies matched in grouped and isolated checks.\n");
@@ -207,5 +224,8 @@ fn main() -> Result<(), String> {
     println!(
         "\nScope covers metadata, projected policy, levels and messages. Full project qualification remains open."
     );
+    if let Some(report) = report {
+        println!("\n{report}");
+    }
     Ok(())
 }

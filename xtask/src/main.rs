@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const USAGE: &str = "Usage: cargo xtask fix [Cargo options]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare-lint [clippy::RULE...]\n       cargo xtask compare-lint --feature-corpus DIRECTORY\n       cargo xtask lint-catalog [--write | --compare PREVIOUS CANDIDATE [OLD_SOURCE NEW_SOURCE]]\n       cargo xtask compare PATH...\n       cargo xtask compare-parse EDITION PATH... | --manifest FILE\n       cargo xtask fuzz [lexer|parser|reparse|lint_rules|lint_catalog|lint] --build | --runs COUNT --seed SEED\n       cargo xtask unicode UCD_DIRECTORY";
+const USAGE: &str = "Usage: cargo xtask fix [Cargo options]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare-lint [clippy::RULE...]\n       cargo xtask compare-lint --feature-corpus DIRECTORY [--targets DIRECTORY]\n       cargo xtask lint-catalog [--write | --compare PREVIOUS CANDIDATE [OLD_SOURCE NEW_SOURCE]]\n       cargo xtask compare PATH...\n       cargo xtask compare-parse EDITION PATH... | --manifest FILE\n       cargo xtask fuzz [lexer|parser|reparse|lint_rules|lint_catalog|lint] --build | --runs COUNT --seed SEED\n       cargo xtask unicode UCD_DIRECTORY";
 const TOOLCHAIN: &str = include_str!("../../rust-toolchain.toml");
 const STEP_LIMIT: Duration = Duration::from_secs(600);
 
@@ -63,8 +63,11 @@ fn run(args: &[OsString]) -> Result<(), String> {
             }
             Ok(())
         }
-        Some("compare-lint") if options.len() == 2 && options[0] == "--feature-corpus" => {
-            compare::feature_corpus(&options[1])
+        Some("compare-lint") if options.first().is_some_and(|arg| arg == "--feature-corpus") => {
+            if options.len() != 2 && !(options.len() == 4 && options[2] == "--targets") {
+                return Err(USAGE.into());
+            }
+            compare::feature_corpus(&options[1..])
         }
         Some("compare-lint") => compare::selected(options, None),
         Some("compare-parse") if !options.is_empty() => {

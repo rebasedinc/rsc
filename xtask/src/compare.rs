@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs,
     io::Read,
     path::Path,
@@ -184,6 +184,7 @@ fn fixtures() -> [Fixture; 4] {
                 "member_policy",
                 "publication_policy",
                 "package_directives_without_build",
+                "package_directives_per_target",
             ],
             expected: |_| packages::expected(),
             input: Input::Cargo,
@@ -245,7 +246,7 @@ fn fixtures() -> [Fixture; 4] {
 }
 
 // The replay recipe and the saved diagnostics belong to the same pinned toolchain.
-pub(super) fn feature_corpus(directory: &OsStr) -> Result<(), String> {
+pub(super) fn feature_corpus(directories: &[OsString]) -> Result<(), String> {
     if crate::pinned_channel()? != "nightly-2026-12-05" {
         return Err("review the TC2 feature capture for the new compiler pin".to_owned());
     }
@@ -253,10 +254,10 @@ pub(super) fn feature_corpus(directory: &OsStr) -> Result<(), String> {
         "clippy::negative_feature_names".into(),
         "clippy::redundant_feature_names".into(),
     ];
-    selected(&names, Some(directory))
+    selected(&names, Some(directories))
 }
 
-fn replay(directory: &OsStr) -> Result<String, String> {
+fn replay(directories: &[OsString]) -> Result<String, String> {
     let mut child = command("cargo")?
         .args([
             "run",
@@ -268,7 +269,7 @@ fn replay(directory: &OsStr) -> Result<String, String> {
             "feature_corpus",
             "--",
         ])
-        .arg(directory)
+        .args(directories)
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
@@ -282,7 +283,7 @@ fn replay(directory: &OsStr) -> Result<String, String> {
 
 // Select a whole fixture for each affected rule. Filtering diagnostics instead would miss changes to
 // competing rules. Resolve the entire request before running a compiler or publishing any successes.
-pub(super) fn selected(options: &[OsString], corpus: Option<&OsStr>) -> Result<(), String> {
+pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Result<(), String> {
     let requested = options
         .iter()
         .map(|arg| arg.to_str().ok_or("expected a UTF-8 lint selector"))
