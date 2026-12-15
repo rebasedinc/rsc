@@ -199,7 +199,11 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                     }
                     continue;
                 }
-                let transparent = grouping(inner);
+                let transparent = grouping(inner)
+                    || inner.kind() == NodeKind::Pattern
+                        && inner.text().starts_with(b"|")
+                        && match_expression(*node, tree.source())
+                        && inner.child_nodes().count() == 1;
                 if !transparent {
                     events.push(Event::Enter(inner.kind()));
                 }

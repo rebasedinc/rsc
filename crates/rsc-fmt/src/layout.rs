@@ -844,6 +844,10 @@ impl<'s> Parts<'s> {
                             body = Body::CommentedVisibility;
                             None
                         }
+                        NodeKind::PatternField => {
+                            body = Body::Record;
+                            None
+                        }
                         NodeKind::Pattern if frame.body == Body::Match || frame.arm_pattern => {
                             body = Body::ArmPattern;
                             None
@@ -1188,6 +1192,9 @@ impl<'s> Parts<'s> {
                         body = Body::Block;
                     }
                     let mut child = Frame::new(node, body, wrapped);
+                    if node.kind() == NodeKind::PatternField {
+                        child.arm_pattern = self.stack.last().is_some_and(|f| f.arm_pattern);
+                    }
                     if omit_pipe {
                         child.children.next();
                     } else if parent == NodeKind::Visibility
@@ -1287,7 +1294,7 @@ impl<'s> Parts<'s> {
                         _ if frame.body == Body::CommentedVisibility && range.end == frame.node.range().end => {
                             Role::VisibilityEnd
                         }
-                        Kind::Punct(b':') if frame.body == Body::Record && parent == NodeKind::Pattern => frame
+                        Kind::Punct(b':') if parent == NodeKind::PatternField => frame
                             .following_node(&mut self.next_child)
                             .filter(|n| {
                                 n.kind() == NodeKind::Pattern && (n.text().contains(&b'|') || n.text().contains(&b'{'))
@@ -1756,7 +1763,7 @@ impl<'s> Parts<'s> {
                             Role::Alternative {
                                 arm: frame.arm_pattern,
                                 remaining,
-                                next: alternative_width(&mut frame.children.clone()),
+                                next: frame.following_node(&mut self.next_child).and_then(alternative_width),
                                 end: frame.node.range().end,
                             }
                         }
@@ -2055,14 +2062,12 @@ pub(super) fn short_if_width(node: SyntaxNode<'_>) -> Option<u8> {
     u8::try_from(width).ok().filter(|_| blocks == 2 && bytes <= 50)
 }
 
-/// Measure one simple pattern through its separator. A minus sign belongs to the following literal.
-fn alternative_width(children: &mut Children<'_>) -> Option<usize> {
+/// Only simple alternatives share a line. A minus sign belongs to the following literal.
+fn alternative_width(pattern: SyntaxNode<'_>) -> Option<usize> {
     let mut width = 0;
-    for child in children {
+    for child in pattern.children() {
         width += match child {
             Element::Token(Kind::Whitespace, _) => continue,
-            Element::Token(Kind::Punct(b'|'), _) if width == 0 => continue,
-            Element::Token(Kind::Punct(b'|'), _) => break,
             Element::Token(Kind::Punct(b'-' | b'(' | b')' | b'&'), _) => 1,
             Element::Node(n)
                 if matches!(n.kind(), NodeKind::Literal | NodeKind::Path) && n.single_token().is_some() =>
@@ -2077,26 +2082,27 @@ fn alternative_width(children: &mut Children<'_>) -> Option<usize> {
 }
 
 fn path_alternatives(node: SyntaxNode<'_>, first: usize) -> Option<(usize, bool)> {
-    let mut children = node.children();
     let mut packed = true;
     let mut remaining = 0;
-    let mut initial = true;
-    while let Some(width) = alternative_width(&mut children) {
-        if width == 0 {
-            return Some((remaining, packed));
+    let mut simple = true;
+    for branch in node.child_nodes() {
+        if let Some(width) = alternative_width(branch) {
+            packed &= width <= 20;
+            if branch.range().start > first {
+                remaining += 3 + width;
+            }
+        } else {
+            simple = false;
+            if branch
+                .children()
+                .any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), r) if wide_fields(branch, r.end)))
+            {
+                return Some((101, false));
+            }
         }
-        packed &= width <= 20;
-        if !initial {
-            remaining += 3 + width;
-        }
-        initial = false;
     }
-    // Each multiline record starts its own alternative.
-    if node
-        .children()
-        .any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), r) if wide_fields(node, r.end)))
-    {
-        return Some((101, false));
+    if simple {
+        return Some((remaining, packed));
     }
     type_width::flat(node, first + 1)
         .map(|width| (3 + usize::from(width), false))
@@ -5472,7 +5478,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     .as_ref()
                     .is_some_and(|p| matches!(p.role, Role::Attribute { .. }))
                     && next.as_ref().is_some_and(|p| p.text == b":")
-                    && parts.stack.last().is_some_and(|f| f.node.kind() == NodeKind::Pattern) =>
+                    && parts
+                        .stack
+                        .last()
+                        .is_some_and(|f| f.node.kind() == NodeKind::PatternField) =>
             {
                 lines.bytes.spaces((lines.depth + 1) * 4);
                 lines.write(part.text);
