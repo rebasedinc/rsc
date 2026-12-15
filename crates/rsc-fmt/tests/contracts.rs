@@ -6943,3 +6943,31 @@ fn the_last_callback_can_move_a_match_into_a_block() {
 fn an_awaited_receiver_can_break_again_after_moving() {
     check_launch!("chain-width/awaited-receiver");
 }
+
+/// A short method can share the opening line when the argument splits inside its receiver.
+/// The formatter split the outer list before it checked where the receiver could break.
+#[test]
+fn a_short_method_can_share_a_constructor_call() {
+    check_launch!("chain-width/short-methods");
+}
+
+/// Moving a condition can save more lines than a nested callback needs for braces.
+/// The formatter kept a split condition even when the callback already needed a block.
+#[test]
+fn a_conditional_binding_accounts_for_callback_lines() {
+    check_launch!("chain-width/conditional-callbacks");
+}
+
+/// Move the call below the binding when the full callback fits there or the header needs more room.
+/// The formatter measured optional braces and missed the closing punctuation after the callback.
+#[test]
+fn an_assigned_call_counts_the_final_callback_and_tries() {
+    check_launch!("chain-width/assigned-callbacks");
+}
+
+/// Two callbacks can share a line only when both bodies fit in full.
+/// Counting only the match header left arguments together until the formatter removed the braces.
+#[test]
+fn two_callbacks_count_the_match_arms_on_both_passes() {
+    check_launch!("chain-width/two-callbacks");
+}

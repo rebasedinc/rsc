@@ -305,6 +305,10 @@ The [receiver examples](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver
 The final method can move below the receiver when the complete argument needs more space than its continuation line.
 The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-calls-default.rs) also covers a macro inside the receiver.
 
+The [short method examples](../../crates/rsc-fmt/tests/fixtures/chain-width/short-methods-default.rs) compare `.or` and `.and`.
+The short name `.or` can stay beside the constructor when its arguments need separate lines.
+Moving the call below `=` can keep the constructor on one line.
+
 A binding inside a callback uses the column after its own equals sign.
 The [closure examples](../../crates/rsc-fmt/tests/fixtures/chain-width/assigned-closures-default.rs) show how two trailing `?` operators can move a method below the binding.
 If the opening parenthesis cannot fit beside the receiver, the method can move to its own line.
@@ -316,6 +320,13 @@ The [Rust 2024 let chain](../../crates/rsc-fmt/tests/fixtures/chain-width/let-ch
 The [final callback](../../crates/rsc-fmt/tests/fixtures/chain-width/match-columns-default.rs) uses the column after the earlier arguments and closure parameters.
 If the name after `match` fits without the opening brace, the arguments can move to separate lines.
 If the name itself exceeds column 100, the closure can open a block and put `match` on the next line.
+With [two callbacks](../../crates/rsc-fmt/tests/fixtures/chain-width/two-callbacks-default.rs), both bodies must fit in full.
+An empty `match` can share a line with the first callback. A `match` with arms needs separate lines.
+
+The [binding examples](../../crates/rsc-fmt/tests/fixtures/chain-width/assigned-callbacks-default.rs) show how one more letter in a name can move a call below `=`.
+Measure the complete callback without optional braces first.
+If only the header fits, leave room for the closing parenthesis, each `?` and the semicolon.
+The [conditional examples](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-callbacks-default.rs) compare the lines a break saves in the condition with the lines it adds to a nested callback.
 
 A function inside the final method can put its arguments on separate lines.
 The chain must fit through the function's opening parenthesis.

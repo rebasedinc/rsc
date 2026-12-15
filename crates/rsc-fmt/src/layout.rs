@@ -4618,6 +4618,7 @@ impl ListStart {
         let indent = (lines.depth + 1) * 4;
         if method
             && !*combine_chain
+            && !matches!(fit, CallFit::Receiver(_))
             && call.range().len() > 30
             && let Some((head, tail, width)) = chains::sole_argument(call).and_then(chains::wide_method)
             && used + width > 100
@@ -6018,6 +6019,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     && let Some(body) = chains::closure_tail(node)
                     && (body.kind() == NodeKind::Aggregate && List::record_block(&lists)
                         || chains::multiline_closure_body(body)
+                        || chains::wrapped_call_width(body).is_some_and(|width| {
+                            let suffix = closing_punctuation(&source[node.range().end..], true, lists.iter().rev()).0;
+                            width + usize::from(suffix) > inline_room(&lines, &lists, suffix)
+                        })
                         || options.style_edition == crate::StyleEdition::E2021
                             && chains::is_if(body)
                             && lists
@@ -6102,8 +6107,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                 }
                                 return chains::closure_call_width(body).is_some_and(|width| {
                                     lines.bytes.len() - start + width > 60
-                                        || body.text().ends_with(b"()")
-                                            && chains::method_call(body)
+                                        || chains::method_call(body)
+                                            && (body.text().ends_with(b"()")
+                                                || chains::simple_method_width(body).is_some())
                                             && lines.column()
                                                 + width
                                                 + usize::from(closing_punctuation(suffix, true, lists.iter().rev()).0)
