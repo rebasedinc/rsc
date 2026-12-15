@@ -3004,6 +3004,35 @@ pub(super) fn method_closure(argument: SyntaxNode<'_>) -> Option<(u8, ClosureHea
     Some((line_width(open), head))
 }
 
+/// A method in a single argument first tries to keep every chain on one line.
+/// A block around the callback record lets a field break its own chain.
+pub(super) fn record_callback_width(method: SyntaxNode<'_>) -> Option<u8> {
+    if !method.text().contains(&b'|') || !method_call(method) {
+        return None;
+    }
+    let closure = sole_argument(method).filter(|&arg| is_closure(arg))?;
+    let body = closure_tail(closure)?;
+    let record = if body.kind() == NodeKind::Block {
+        block_tail(body)?
+    } else {
+        body
+    };
+    crate::layout::record_open(record)?;
+    if commented(method)
+        || !record.children().any(|child| {
+            matches!(child, Element::Node(chain) if chain.kind() == NodeKind::Postfix
+            && Shape::measure(chain, false).is_some_and(|s| s.wraps(0)))
+        })
+    {
+        return None;
+    }
+    let (head, false) = closure_prefix_width(closure, body)? else {
+        return None;
+    };
+    let (open, _) = flat_width(method, method.range().start, closure.range().start, None)?;
+    Some(line_width(open + head + 1))
+}
+
 /// Keep a nested chain together when moving its final method still leaves the closure on a separate line.
 pub(super) fn split_nested_closure(call: SyntaxNode<'_>, room: usize, continuation: usize) -> Option<bool> {
     let method = sole_argument(call)?;
@@ -3565,6 +3594,24 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
                 } else {
                     Some(block)
                 };
+                // The fields can break inside the final argument. Only the opening brace must fit.
+                if width != 0
+                    && let Some((opening, full)) = tail.and_then(record_argument)
+                    && width + head + usize::from(full) > 60
+                {
+                    let record = width + head + usize::from(opening);
+                    let (first, reserve) = if record <= 60 {
+                        (record, 0)
+                    } else {
+                        (width + head + 1, closure_reserve(arg))
+                    };
+                    return Some(ClosureList {
+                        first: Some(line_width(first)),
+                        required: line_width(first + reserve),
+                        match_block: false,
+                        call_tail: false,
+                    });
+                }
                 // Only a closure that keeps its braces has a fixed first line.
                 let flat = tail.and_then(flat_closure_body).or_else(|| {
                     // A braced calculation can be the same single expression as an unbraced callback.
@@ -4341,8 +4388,48 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize, style: crat
         (operand, operand_width(header))
     };
     let Some(width) = width else { return Some(false) };
-    // The new line must also fit the space, opening brace and statement suffix.
-    if column + prefix + width <= 100 || indent + prefix + width + 3 > 100 {
+    let mut required = prefix + width;
+    let mut below = required + 3;
+    if prefix == 6 && test.kind() == NodeKind::Postfix {
+        let (call, tries) = before_tries(test)?;
+        let method = method_call(call);
+        if method {
+            required += 2 * tries;
+        } else if method_suffix(call) == Some(b"await") {
+            if matches!(call.children().next(), Some(Element::Node(receiver)) if multiline_call(receiver)) {
+                return Some(false);
+            }
+            required += tries;
+        } else if indent + required + 2 > 100 && function_open(call).is_some() {
+            // Moving a free call can remove the break after `(` even when the brace needs its own line.
+            // A break before a method already leaves the arguments together.
+            below -= 2;
+        }
+        if let Some(open) = call_open(call)
+            && let Some(Element::Node(callee)) = call.children().next()
+            && let Some(Element::Node(args)) = callee.children().last()
+            && args.kind() == NodeKind::Generics
+            && let Some((head, _)) = flat_width(call, open, open, None)
+            && column + prefix + head > 100
+        {
+            // A method keeps its type arguments together. A path can split them into separate rows.
+            if method {
+                return Some(true);
+            }
+            if indent + required > 100
+                && indent + prefix + head < 100
+                && sole_argument(call).is_some()
+                && args
+                    .children()
+                    .filter(|e| matches!(e, Element::Node(_)))
+                    .nth(1)
+                    .is_some()
+            {
+                return Some(true);
+            }
+        }
+    }
+    if column + required <= 100 || indent + below > 100 {
         return Some(false);
     }
     // The header width already includes the borrow. Check the borrowed value for internal breaks.
@@ -5118,8 +5205,19 @@ pub(super) fn move_value(
         if let Some(shape) = crate::macro_args::Shape::read(group) {
             return (shape.count <= 1 || shape.width <= 62) && fits_below(prefix + shape.width);
         }
-        // A single-line opaque argument can move with its macro without changing its token stream.
-        return !group.text().starts_with(b"{") && token_width(group.text()).is_some_and(|w| fits_below(prefix + w));
+        // A vector can keep a multiline record unchanged. Only its first row shares the binding.
+        let mut row = group.text();
+        if row.starts_with(b"[")
+            && matches!(
+                crate::macro_args::layout(value, style),
+                crate::macro_args::Layout::Array
+            )
+            && crate::macro_args::block_group(group)
+            && let Some((first, _)) = row.split_once(|&b| b == b'\n')
+        {
+            row = first.trim_ascii_end();
+        }
+        return !row.starts_with(b"{") && token_width(row).is_some_and(|w| fits_below(prefix + w));
     }
     // An awaited call can put the await on its own line. Its head must still fit above it.
     if method_suffix(value) == Some(b"await")

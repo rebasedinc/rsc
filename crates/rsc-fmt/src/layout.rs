@@ -3765,6 +3765,7 @@ enum CallFit {
     Block(chains::BlockArgument),
     Control(u8),
     Record(u8, u8),
+    RecordCallback(u8),
     Range(u8),
     OpaqueGroup,
     LiteralReceiver(u8),
@@ -4136,6 +4137,12 @@ fn list_open<'s>(
                 .and_then(chains::operand_width)
         {
             fit = CallFit::Range(chains::line_width(width));
+        } else if arguments == 1
+            && !short_callee
+            && !line_comment
+            && let Some(width) = last.and_then(chains::record_callback_width)
+        {
+            fit = CallFit::RecordCallback(width);
         } else if matches!(fit, CallFit::Default)
             && let Some(block) = last.and_then(|arg| chains::BlockArgument::read(node, start, arg, arguments == 1))
         {
@@ -4404,6 +4411,13 @@ impl ListStart {
             + usize::from(arm_semicolon && suffix.iter().all(|b| b.is_ascii_whitespace() || *b == b'?'));
         let used = lines.column() + 2 + reserve;
         let indent = (lines.depth + 1) * 4;
+        if let CallFit::RecordCallback(width) = fit {
+            self.vertical = width > 60 || used + usize::from(width) > 100;
+            if !self.vertical {
+                *split_method = Some(false);
+            }
+            return;
+        }
         if let CallFit::Control(width) = fit {
             self.vertical |= width > 60 || used + usize::from(width) > 100;
             return;
@@ -4608,6 +4622,7 @@ enum ChainIndent {
 
 struct List {
     kind: ListKind,
+    record_callback: bool,
     argument_width: u8,
     omit_comma: bool,
     split_return: bool,
@@ -4631,6 +4646,14 @@ enum ListLayout {
 }
 
 impl List {
+    fn record_block(lists: &Lists) -> bool {
+        let mut active = lists.iter().rev();
+        active
+            .next()
+            .is_some_and(|l| !l.vertical() && matches!(l.kind, ListKind::ClosureArgument(_)))
+            && active.next().is_some_and(|l| l.record_callback)
+    }
+
     fn match_block(&self, lines: &Lines<'_>) -> bool {
         matches!(self.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
             && match self.kind {
@@ -4853,6 +4876,11 @@ impl List {
                                 && !lines.bytes.ends_with(b"!()"))
                 });
         let full = nested_call
+            || self.kind == ListKind::Record
+                && parent.is_some_and(|list| {
+                    list.inline_arguments(lines)
+                        && matches!(list.layout, ListLayout::Horizontal { start, .. } if end + 2 > start + 60)
+                })
             || !outer_can_wrap
                 && columns + usize::from(record) > 100
                 && !parent.is_some_and(|p| self.kind.call() && columns <= 100 + p.block_allowance(lines))
@@ -5552,7 +5580,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 lines.space();
                 if scope.is_none()
                     && let Some(body) = chains::closure_tail(node)
-                    && (chains::multiline_closure_body(body)
+                    && (body.kind() == NodeKind::Aggregate && List::record_block(&lists)
+                        || chains::multiline_closure_body(body)
                         || options.style_edition == crate::StyleEdition::E2021
                             && chains::is_if(body)
                             && lists
@@ -5631,6 +5660,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                     .trim_ascii_start()
                                     .starts_with(b")")
                             {
+                                if let Some((head, _)) = chains::record_argument(body) {
+                                    return lines.bytes.len() - start + usize::from(head) > 60;
+                                }
                                 return chains::closure_call_overflows(body, lines.bytes.len() - start);
                             }
                             false
@@ -5991,9 +6023,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             }
             Role::Guard(condition) => {
                 let short = lines.bytes[lines.start..].trim_ascii_start().len() <= 4;
-                if next
-                    .as_ref()
-                    .is_some_and(|p| matches!(p.role, Role::OriginalExpression) && p.text.contains(&b'\n'))
+                let split_pattern = !short
+                    && broken_pattern.is_some_and(|(end, _)| previous.as_ref().is_some_and(|p| p.range.end == end));
+                if split_pattern
+                    || binary::multiline_guard(condition)
+                    || next
+                        .as_ref()
+                        .is_some_and(|p| matches!(p.role, Role::OriginalExpression) && p.text.contains(&b'\n'))
                     || chains::guard_width(condition).is_some_and(|width| lines.column() + 4 + width + 5 > 100)
                 {
                     if short {
@@ -6625,6 +6661,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 }
                 lists.push(List {
                     kind,
+                    record_callback: !vertical
+                        && matches!(part.role, Role::CallOpen(_, _, _, CallFit::RecordCallback(_))),
                     argument_width: start.argument_width,
                     omit_comma: start.omit_comma,
                     split_return,
@@ -7092,6 +7130,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             }
             Role::Brace(body @ Body::ClosureTail { width, .. })
                 if part.text == b"{"
+                    && !List::record_block(&lists)
                     && !next.as_ref().is_some_and(|p| {
                         p.text == b"}"
                             || p.text == b"if"

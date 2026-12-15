@@ -6883,3 +6883,53 @@ fn comparison_arrays_use_the_style_and_the_operand_indent() {
         include_bytes!("fixtures/chain-width/nested-lists-2024.rs"),
     );
 }
+
+/// A callback block permits a field to split its method chain.
+/// Dropping the block forced the enclosing call onto separate lines.
+#[test]
+fn a_record_field_can_split_its_chain_inside_a_callback_block() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/callback-fields.rs"),
+        include_bytes!("fixtures/chain-width/callback-fields-default.rs"),
+    );
+}
+
+/// Record fields can move before the callback or the whole list moves.
+/// Measuring the complete record rejected a header that fit at the argument limit.
+#[test]
+fn the_last_callback_uses_the_remaining_argument_width() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/callback-rows.rs"),
+        include_bytes!("fixtures/chain-width/callback-rows-default.rs"),
+    );
+}
+
+/// Only the opening row of a multiline vector shares its binding.
+/// Ignoring that row let a record start past the line limit.
+#[test]
+fn a_vector_record_can_move_below_the_binding() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/vector-head.rs"),
+        include_bytes!("fixtures/chain-width/vector-head-default.rs"),
+    );
+}
+
+/// A guard needs a new line after split alternatives or before a long condition.
+/// The last pattern line hid earlier breaks. A let chain also needs room for its operator.
+#[test]
+fn a_multiline_guard_can_move_below_the_pattern() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/guards.rs"),
+        include_bytes!("fixtures/chain-width/guards-default.rs"),
+    );
+}
+
+/// A match can move its opening brace below the subject.
+/// Counting the brace with the subject split calls that fit below their binding.
+#[test]
+fn a_match_subject_can_recover_the_line_below_its_binding() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/match-bindings.rs"),
+        include_bytes!("fixtures/chain-width/match-bindings-default.rs"),
+    );
+}

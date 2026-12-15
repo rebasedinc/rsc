@@ -20,6 +20,22 @@ pub(super) fn operator(node: SyntaxNode<'_>) -> Option<&[u8]> {
     operands(node).map(|(_, op, _)| op.text())
 }
 
+/// A guard must leave the pattern when its condition needs a break even on an empty line.
+pub(super) fn multiline_guard(condition: SyntaxNode<'_>) -> bool {
+    condition.children().any(|child| {
+        matches!(child, Element::Node(n) if n.kind() == NodeKind::LetChain
+            && operands(n).is_some_and(|(_, op, _)| wraps(n, op.range().start, 100)))
+    }) || multiline_literal(condition)
+}
+
+fn multiline_literal(node: SyntaxNode<'_>) -> bool {
+    node.text().contains(&b'\n')
+        && node.tokens().any(|(kind, r)| {
+            let base = node.range().start;
+            matches!(kind, Kind::Literal(_)) && node.text()[r.start - base..r.end - base].contains(&b'\n')
+        })
+}
+
 /// A comparison or a single boolean operator can break once without moving the binding.
 pub(super) fn single_break(node: SyntaxNode<'_>) -> bool {
     operands(node).is_some_and(|(left, op, _)| {
@@ -151,7 +167,7 @@ pub(super) fn wraps(mut group: SyntaxNode<'_>, first: usize, mut room: usize) ->
             return chains::is_if(right)
                 || matches!(op.text(), b"&&" | b"||")
                     && (matches!(right.kind(), NodeKind::Postfix | NodeKind::Aggregate)
-                        && right.text().contains(&b'{')
+                        && (right.text().contains(&b'{') || multiline_literal(right))
                         || op.range().start != first && crate::macro_args::call_group(right).is_some())
                 || crate::layout::record_open(right).is_some()
                     && chains::operand_width(left).is_some_and(|width| width > 4);

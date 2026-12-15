@@ -108,6 +108,12 @@ A record field can break after its colon. Both styles keep raw strings beside th
 Style 2024 also keeps ordinary string literals there.
 When a method call cannot fit a literal, the formatter can retain the enclosing statement. [Examples for both styles](../../crates/rsc-fmt/tests/fixtures/method-literal)
 A grouped condition counts its closing parentheses even inside a [callback](../../crates/rsc-fmt/tests/fixtures/chain-width/guard-rows-default.rs).
+A [guard](../../crates/rsc-fmt/tests/fixtures/chain-width/guards-default.rs) can move below split alternatives or a pattern followed by a let chain.
+A [match subject](../../crates/rsc-fmt/tests/fixtures/chain-width/match-bindings-default.rs) can fit below a binding even when the brace needs another line.
+
+A [callback block](../../crates/rsc-fmt/tests/fixtures/chain-width/callback-fields-default.rs) lets a record field split its method chain.
+The last callback can move [record fields](../../crates/rsc-fmt/tests/fixtures/chain-width/callback-rows-default.rs) to separate lines before the whole argument list moves.
+Only the first row of a [multiline vector](../../crates/rsc-fmt/tests/fixtures/chain-width/vector-head-default.rs) shares the binding.
 
 An assertion can move a [method and its arguments](../../crates/rsc-fmt/tests/fixtures/chain-width/linked-assert-2021.rs) together.
 An [overlong literal](../../crates/rsc-fmt/tests/fixtures/chain-width/long-assert-default.rs) inside that method can prevent a break.
