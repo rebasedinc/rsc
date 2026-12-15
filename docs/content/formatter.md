@@ -56,6 +56,11 @@ A [wide tuple](../../crates/rsc-fmt/tests/fixtures/chain-width/method-types-defa
 Nested calls reserve the closing parentheses that share their line. An argument on its own line reserves space for its comma.
 An [empty argument](../../crates/rsc-fmt/tests/fixtures/chain-width/unit-results-default.rs) still needs both delimiters in the last callback.
 A [parenthesized receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-rows-default.rs) can end on a separate line before the next method.
+The formatter counts arguments through the opening brace of a [final block](../../crates/rsc-fmt/tests/fixtures/chain-width/chained-blocks-default.rs) against the 60-column chain limit.
+A [nested callback](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-callbacks-default.rs) can move its body below the header.
+A [short method](../../crates/rsc-fmt/tests/fixtures/chain-width/borrowed-method-default.rs) can keep its receiver when its arguments need separate lines.
+Before `.await`, the formatter reserves space for the [statement terminator](../../crates/rsc-fmt/tests/fixtures/chain-width/await-margin-default.rs).
+If the method name leaves no room for the opening parenthesis, the formatter [keeps the statement](../../crates/rsc-fmt/tests/fixtures/chain-width/await-limit-default.rs).
 Short array and tuple elements can share a line up to a trailing comment. Each row reserves a column for a comma.
 A constant or static item reserves space for the equals sign when it fits the type beside the name.
 An array type can break after its semicolon. [Declaration examples](../../crates/rsc-fmt/tests/fixtures/chain-width/declarations-default.rs)

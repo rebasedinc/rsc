@@ -643,6 +643,14 @@ impl<'s> Parts<'s> {
             {
                 (lists.depth, 1)
             }
+            // A method inside a callback already has its continuation indentation.
+            NodeKind::Postfix
+                if owner.range().start < start
+                    && lines.bytes.ends_with(b".")
+                    && self.source[part.range.end..].trim_ascii_start().starts_with(b"()") =>
+            {
+                return false;
+            }
             NodeKind::Postfix | NodeKind::Aggregate if owner.range().start < start => {
                 (usize::from(lists.last().is_some_and(|list| !list.vertical())), 1)
             }
@@ -4121,12 +4129,16 @@ fn list_open<'s>(
     if kind.call() && arguments != 0 {
         if arguments > 1 && opaque_group {
             fit = CallFit::OpaqueGroup;
-        } else if let Some(args) = closure_list.filter(|list| list.first.is_some()) {
+        } else if let Some(args) = closure_list.as_ref().filter(|list| list.first.is_some()) {
             fit = CallFit::ClosureList(args.required);
         } else if let Some(arg) = last.filter(|&n| arguments > 1 && chains::is_closure(n))
             && let Some(body) = chains::closure_tail(arg)
             && matches!(body.kind(), NodeKind::Path | NodeKind::Literal)
-            && let Some((width, tail)) = chains::arguments_width(node, start).zip(chains::operand_width(body))
+            && let Some(tail) = chains::operand_width(body)
+            // A multiline receiver can prevent a flat measurement of the full expression.
+            && let Some(width) = chains::arguments_width(node, start).or_else(|| {
+                closure_list.map(|list| usize::from(list.required))
+            })
         {
             // A short body can move inside braces. Only the header must share the first line.
             fit = CallFit::ClosureList(chains::line_width(
@@ -4218,7 +4230,7 @@ impl ListStart {
             self.vertical |= lines.column() + 2 + reserve(&source[end..]) + usize::from(width) > 100;
         }
         if let CallFit::Block(block) = fit
-            && !source[end..].trim_ascii_start().starts_with(b".")
+            && (matches!(self.kind, ListKind::Arguments { .. }) || !source[end..].trim_ascii_start().starts_with(b"."))
         {
             let used = lines.column() + 2 + reserve(&source[end..]);
             let indent = (lines.depth + 1) * 4;
@@ -6331,9 +6343,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         .is_some_and(|p| matches!(p.role, Role::RecordClose | Role::RecordComma));
                 // A value already below the field name gets the full continuation line.
                 let comma = field && !continuations.last().is_some_and(|(span, _)| span.end == part.range.end);
+                let suffix = statements.chain_suffix(next.as_ref().is_some_and(|p| p.text == b"."), &lines);
                 let call = signature.is_none()
                     && after >= 100
-                    && lines.printed_width(0) + 2 + usize::from(comma || next.as_ref().is_some_and(|p| p.text == b";"))
+                    && lines.printed_width(0)
+                        + 2
+                        + suffix
+                        + usize::from(comma || next.as_ref().is_some_and(|p| p.text == b";"))
                         > 100
                     && (lists.is_empty()
                         || field
@@ -7719,17 +7735,39 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             }
         }
         // Breaking the arguments cannot make room for the opening parenthesis after a method name.
-        if lines.bytes.len() - lines.start >= 100
-            && lists.is_empty()
+        if lines.bytes.len() - lines.start >= 96
             && matches!(part.role, Role::Word)
             && part.text.is_ascii()
-            && next.as_ref().is_some_and(|p| matches!(p.role, Role::CallOpen(..)))
             && let Some(Role::Postfix(receiver)) = previous.as_ref().map(|p| &p.role)
             && let Some(statement) = statements.current.as_mut()
-            && statement.scope.node.range().start == receiver.range().start
-            && lines.bytes[lines.start..].trim_ascii_start().starts_with(b".")
         {
-            statement.retain = true;
+            let row = lines.bytes[lines.start..].trim_ascii_start();
+            if next.as_ref().is_some_and(|p| matches!(p.role, Role::EmptyCall(None)))
+                && (row.starts_with(b".") || row == receiver.text())
+                && !lists.last().is_some_and(
+                    |list| matches!(list.layout, ListLayout::Horizontal { start, .. } if start >= lines.start),
+                )
+            {
+                // A callback on the first method line must also fit one level below that method.
+                // A separate receiver line already includes the extra indentation.
+                let callback = statements
+                    .method
+                    .is_some_and(|(_, start)| start == statement.scope.line_start)
+                    && lists
+                        .last()
+                        .is_some_and(|list| !list.vertical() && matches!(list.kind, ListKind::ClosureArgument(_)))
+                    && row.len() <= part.text.len() + 5
+                    && !row.starts_with(b".");
+                let suffix = statement.scope.line_start == lines.start && statement.scope.node.text().ends_with(b";");
+                statement.retain |= lines.printed_width(0) + 4 * usize::from(callback) + usize::from(suffix) >= 100;
+            } else if lines.bytes.len() - lines.start >= 100
+                && lists.is_empty()
+                && next.as_ref().is_some_and(|p| matches!(p.role, Role::CallOpen(..)))
+                && statement.scope.node.range().start == receiver.range().start
+                && row.starts_with(b".")
+            {
+                statement.retain = true;
+            }
         }
         let restored = statements.finish(
             next.as_ref().map_or(usize::MAX, |n| n.range.start),

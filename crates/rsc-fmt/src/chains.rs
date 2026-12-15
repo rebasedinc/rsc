@@ -351,7 +351,9 @@ impl LastMethod {
                 .last()
                 .is_some_and(keyword_block);
         // Moving the final method cannot save a line when its arguments still need separate lines.
-        if let Some(width) = chain_width.filter(|&w| w > 60)
+        // Even a short chain can exhaust the remaining width inside a deeply nested block.
+        if let Some(width) = chain_width
+            && (width > 60 || argument.is_none_or(|arg| flat_method_argument(arg) || flat_call(arg)))
             && (braced
                 || argument
                     .filter(|&a| is_closure(a))
@@ -360,6 +362,7 @@ impl LastMethod {
                     .is_some()
                 || argument.is_none_or(|arg| {
                     matches!(arg.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix)
+                        || arg.kind() == NodeKind::Prefix && flat_method_argument(arg)
                         || arg.kind() == NodeKind::Binary && !short_callee(method)
                         || range_argument(arg)
                         || arg.kind() == NodeKind::Aggregate
@@ -414,9 +417,13 @@ impl LastMethod {
                             matches!(e, Element::Node(n)
                             if n.range().start < arg.range().start && is_closure(n))
                         })
-                        && let Some(body) = closure_tail(arg).and_then(closure_call_width)
+                        && let Some(body) = closure_tail(arg)
                     {
-                        width.saturating_sub(body) + 1
+                        if body.kind() == NodeKind::Path {
+                            width.saturating_sub(operand_width(body)?) + 1 + closure_reserve(arg)
+                        } else {
+                            closure_call_width(body).map_or(width, |tail| width.saturating_sub(tail) + 1)
+                        }
                     } else {
                         width
                     };
@@ -827,7 +834,19 @@ impl<'s> Shape<'s> {
                 });
             measure_flat(node, dot, end, last_dot, nested_closure).or_else(|| {
                 // A multiline final argument can still leave a receiver and method names that exceed the chain width.
-                let (_, open) = call?;
+                let (method, open) = call?;
+                // Only the opening brace counts against the chain limit. Reserve the closing parenthesis for line fit.
+                if links > 1
+                    && argument.is_none()
+                    && let Some(arg) = last_argument(method).filter(|n| n.kind() == NodeKind::Block)
+                    && let Some(block) = BlockArgument::read(method, open, arg, false)
+                    && let Some((prefix, receiver)) = flat_width(node, dot, open, last_dot)
+                {
+                    let header = prefix + usize::from(block.preceding) + 1;
+                    if header > 60 && !block.vertical(60, 0) {
+                        return Some((header + 1, receiver));
+                    }
+                }
                 // A wrapper around a vertical method still contributes both names to the chain.
                 // The argument check below can move the method below the wrapper.
                 if links > 1
@@ -971,7 +990,7 @@ impl<'s> Shape<'s> {
                 closure_head(argument)
                     .filter(|h| h.block || h.match_width > 60)
                     .map(|head| (0, head))
-            } else if !argument_chain && argument.kind() == NodeKind::Postfix {
+            } else if argument.kind() == NodeKind::Postfix {
                 method_closure(argument)
             } else {
                 None
@@ -1459,7 +1478,8 @@ impl<'s> Shape<'s> {
     }
 
     pub(super) fn argument_method(&self) -> Option<LastMethod> {
-        self.last_method.filter(|m| m.macro_width == 0)
+        self.last_method
+            .filter(|m| m.macro_width == 0 && (self.width > 60 || m.split_list || m.tall_width != 0))
     }
 
     pub(super) fn split_last_list(&self, used: usize, continuation: usize) -> bool {
@@ -2579,7 +2599,7 @@ pub(super) fn short_callee(call: SyntaxNode<'_>) -> bool {
             || method_suffix(callee).is_some_and(|name| name.len() + 1 < 4))
 }
 
-/// Three unpacked arguments or a second argument with a block closure need at least five lines.
+/// Three unpacked arguments or a second argument with a multiline block need at least five lines.
 fn tall_arguments(call: SyntaxNode<'_>) -> bool {
     let mut count = 0;
     let mut short = true;
@@ -2587,7 +2607,10 @@ fn tall_arguments(call: SyntaxNode<'_>) -> bool {
         if let Element::Node(arg) = child {
             count += 1;
             short = short && short_argument(arg);
-            if !short && count >= 3 || count == 2 && is_closure(arg) && closure_head(arg).is_some_and(|head| head.block)
+            if !short && count >= 3
+                || count == 2
+                    && (arg.kind() == NodeKind::Block && block_value_width(arg).is_none()
+                        || is_closure(arg) && closure_head(arg).is_some_and(|head| head.block))
             {
                 return true;
             }
@@ -2616,7 +2639,7 @@ pub(super) fn closing_row_width(call: SyntaxNode<'_>, start: usize) -> Option<us
         && let Some(body) = closure_tail(arg)
         && body.kind() == NodeKind::Path
     {
-        return Some(width.saturating_sub(operand_width(body)?) + 1);
+        return Some(width.saturating_sub(operand_width(body)?) + 1 + closure_reserve(arg));
     }
     Some(width)
 }

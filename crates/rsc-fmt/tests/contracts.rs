@@ -7023,3 +7023,74 @@ fn consecutive_listeners_reserve_the_full_closing_row() {
         include_bytes!("fixtures/chain-width/listener-rows-default.rs"),
     );
 }
+
+/// The outer call needs the full inner callback header.
+/// Omitting the second chain kept the receiver on the wrong line.
+#[test]
+fn a_chained_callback_measures_the_inner_method() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/paired-callbacks.rs"),
+        include_bytes!("fixtures/chain-width/paired-callbacks-default.rs"),
+    );
+}
+
+/// A short chain can reach the right margin.
+/// Moving its last method wasted a line when the borrow still needed another line.
+#[test]
+fn a_short_method_can_break_before_a_borrow() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/borrowed-method.rs"),
+        include_bytes!("fixtures/chain-width/borrowed-method-default.rs"),
+    );
+}
+
+/// An inline callback must fit below the method.
+/// Counting that indentation twice restored a binding that could wrap.
+#[test]
+fn an_async_method_uses_the_callback_column() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/async-methods.rs"),
+        include_bytes!("fixtures/chain-width/async-methods-default.rs"),
+    );
+}
+
+/// The chain needs space for its semicolon.
+/// Omitting that column kept an empty call together at the margin.
+#[test]
+fn await_reserves_the_statement_terminator() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/await-margin.rs"),
+        include_bytes!("fixtures/chain-width/await-margin-default.rs"),
+    );
+}
+
+/// A method name needs room for the opening parenthesis.
+/// Splitting after an overlong name made the formatter decline the file.
+#[test]
+fn an_indivisible_async_method_keeps_its_statement() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/await-limit.rs"),
+        include_bytes!("fixtures/chain-width/await-limit-default.rs"),
+    );
+}
+
+/// Only the closure header must fit when the body moves.
+/// Measuring the whole receiver lost the width of the final arguments.
+#[test]
+fn a_callback_reserves_the_opening_brace() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/callback-indent.rs"),
+        include_bytes!("fixtures/chain-width/callback-indent-default.rs"),
+    );
+}
+
+/// The chain limit includes the opening brace.
+/// Ignoring earlier arguments joined long calls.
+/// Counting the closing parenthesis split a 60-column chain.
+#[test]
+fn a_final_block_counts_through_its_opening_brace() {
+    check_launch_pairs(
+        include_bytes!("fixtures/chain-width/chained-blocks.rs"),
+        include_bytes!("fixtures/chain-width/chained-blocks-default.rs"),
+    );
+}
