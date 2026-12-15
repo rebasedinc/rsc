@@ -1134,7 +1134,7 @@ fn package_directives_without_build() {
     for source in [
         "#![cfg_attr(test, no_std, allow(clippy::cargo))]",
         "#![cfg_attr(test, feature(doc_cfg), /* level */ r#deny(warnings))]",
-        "#![cfg_attr(test, doc(hidden), cfg(any()))]",
+        "#![cfg_attr(test, doc(hidden), cfg(any()))] #![deny(clippy::cargo)]",
         "#![cfg_attr(test, cfg_attr(docsrs, expect(clippy::cargo)))]",
         "#![cfg_attr(test, other::doc(hidden))]",
         "#![cfg_attr(miri, allow(dead_code, clippy::negative_feature_names))]",
@@ -1171,6 +1171,54 @@ fn package_directives_without_build() {
         decide(b"#![forbid(clippy::negative_feature_names)] #![allow(clippy::cargo)]"),
         None
     );
+}
+
+/// Clippy checks the manifest even for an empty crate. A false cfg discards only the directives that follow it.
+#[test]
+fn package_directives_before_crate_cfg() {
+    use rsc_lint::clippy::{CrateLevel, CratePolicy, Decision, NEGATIVE_FEATURE_NAMES, RulePolicy};
+    use rsc_syntax::{Edition::E2024, parse};
+    let rule = RulePolicy::new(NEGATIVE_FEATURE_NAMES, &["clippy::cargo"], Warn, Warn);
+    let level = |source: &str| {
+        let tree = parse(source.as_bytes(), E2024);
+        CratePolicy::read(&tree, 512, |predicate| match predicate {
+            b"any()" => Some(false),
+            b"all()" => Some(true),
+            b"test" => None,
+            _ => panic!("unexpected predicate {predicate:?}"),
+        })
+        .unwrap()
+        .and_then(|policy| policy.level(&rule))
+    };
+    let project = Some(CrateLevel {
+        decision: Decision::Level(Warn),
+        selector: None,
+    });
+    for source in [
+        "#![cfg(any())] #![deny(warnings)]",
+        "#![cfg_attr(all(), cfg(any()), allow(clippy::cargo))]",
+        "#![cfg(test)] #![allow(clippy::complexity)]",
+        "#![cfg_attr(test, cfg(all()))]",
+    ] {
+        assert_eq!(level(source), project, "{source}");
+    }
+    for source in [
+        "#![allow(clippy::cargo)] #![cfg(any())] #![deny(clippy::cargo)]",
+        "#![cfg_attr(all(), allow(clippy::cargo), cfg(any()))] #![deny(clippy::cargo)]",
+        "#![cfg_attr(any(), cfg(any()))] #![allow(clippy::cargo)]",
+        "#![allow(clippy::cargo)] #![cfg(test)]",
+    ] {
+        let start = source.find("clippy::cargo").unwrap();
+        assert_eq!(
+            level(source),
+            Some(CrateLevel {
+                decision: Decision::Level(Allow),
+                selector: Some(start..start + "clippy::cargo".len())
+            }),
+            "{source}"
+        );
+    }
+    assert_eq!(level("#![cfg_attr(test, cfg(any()))] #![deny(warnings)]"), None);
 }
 
 /// The same root can be both a library and its test. Apply each nested condition only to its own targets.

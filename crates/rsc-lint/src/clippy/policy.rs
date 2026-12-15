@@ -180,7 +180,8 @@ pub struct CratePolicy<'a> {
 
 impl<'a> CratePolicy<'a> {
     /// Ask the host for each predicate without the outer parentheses. An unknown answer must be `None`.
-    /// Return `None` for a disabled crate or a payload that could introduce unknown directives.
+    /// Keep the directives before a false crate condition. A later directive can still need a target fact.
+    /// Return `None` for a payload that could introduce unknown directives.
     ///
     /// # Errors
     /// Returns a blocking syntax error or a work limit.
@@ -197,7 +198,11 @@ impl<'a> CratePolicy<'a> {
             return Err(CheckError::Syntax(error.clone()));
         }
         let mut changes = Vec::new();
+        let mut reachable = Some(true);
         for node in tree.root().child_nodes() {
+            if reachable == Some(false) {
+                break;
+            }
             remaining = remaining.checked_sub(1).ok_or_else(|| CheckError::Work(node.range()))?;
             if node.kind() != NodeKind::Attribute {
                 continue;
@@ -208,7 +213,7 @@ impl<'a> CratePolicy<'a> {
             let Some(attr) = Attribute::cast(node, source).filter(|a| a.inner) else {
                 continue;
             };
-            if !attr.crate_payloads(source, Some(true), &mut active, &mut |item, enabled| {
+            if !attr.crate_payloads(source, Some(true), &mut reachable, &mut active, &mut |item, enabled| {
                 let Some(action) = directive(item) else {
                     return !item.conditional;
                 };

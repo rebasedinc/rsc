@@ -184,6 +184,7 @@ fn fixtures() -> [Fixture; 4] {
                 "member_policy",
                 "publication_policy",
                 "package_directives_without_build",
+                "package_directives_before_crate_cfg",
                 "package_directives_per_target",
             ],
             expected: |_| packages::expected(),

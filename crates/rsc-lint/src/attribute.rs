@@ -174,18 +174,25 @@ impl<'a> Attribute<'a> {
         self,
         source: &'a [u8],
         parent: Option<bool>,
+        reachable: &mut Option<bool>,
         active: &mut impl FnMut(&'a [u8]) -> Option<bool>,
         visit: &mut impl FnMut(Self, Option<bool>) -> bool,
     ) -> bool {
         if self.name == b"cfg" {
-            // An unresolved or disabled crate has no usable comparison.
+            // Clippy still checks the manifest. A false crate condition removes the rest of the
+            // attributes, including later payloads in the same cfg_attr. Earlier levels survive.
             let Some(predicate) = self.args.text().strip_prefix(b"(").and_then(|s| s.strip_suffix(b")")) else {
                 return false;
             };
-            return active(predicate) == Some(true);
+            *reachable = match (parent, active(predicate)) {
+                (_, Some(true)) => *reachable,
+                (Some(true), Some(false)) => Some(false),
+                _ => None,
+            };
+            return true;
         }
         if self.name != b"cfg_attr" {
-            return visit(self, parent);
+            return visit(self, parent.and(*reachable));
         }
         let start = self.args.range().start + 1;
         let Some(end) = self.args.children().find_map(|e| match e {
@@ -219,8 +226,11 @@ impl<'a> Attribute<'a> {
                                 end: args.range().end,
                                 args,
                             };
-                            if !item.crate_payloads(source, enabled, active, visit) {
+                            if !item.crate_payloads(source, enabled, reachable, active, visit) {
                                 return false;
+                            }
+                            if *reachable == Some(false) {
+                                return true;
                             }
                         }
                     }
