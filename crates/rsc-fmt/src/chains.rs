@@ -2260,10 +2260,11 @@ impl<'s> Shape<'s> {
     }
 
     pub(super) fn block_root(&self) -> bool {
-        // Parentheses and unary operators inherit their operand's alignment. A borrow has its own indentation.
+        // An index inherits the alignment of the expression inside its brackets. A borrow has its own indentation.
         let mut root = self.root;
         while let Some(inner) = grouped_operand(root).or_else(|| match root.kind() {
             NodeKind::Binary => crate::binary::right_operand(root),
+            NodeKind::Postfix if root.text().ends_with(b"]") => root.child_nodes().nth(1),
             NodeKind::Prefix if matches!(root.text().first(), Some(b'!' | b'-' | b'*')) => closure_tail(root),
             _ => None,
         }) {
@@ -3147,7 +3148,7 @@ pub(super) fn short_callee(call: SyntaxNode<'_>) -> bool {
 }
 
 /// Three unpacked arguments or a second argument with a multiline block need at least five lines.
-fn tall_arguments(call: SyntaxNode<'_>) -> bool {
+pub(super) fn tall_arguments(call: SyntaxNode<'_>) -> bool {
     let mut count = 0;
     let mut short = true;
     for child in call.children().skip(1) {
@@ -3505,6 +3506,17 @@ pub(super) fn arm_tail_width(tail: SyntaxNode<'_>) -> Option<ArmWidth> {
             block,
         });
     }
+    // A jump cannot share the arrow line when its operand needs several lines.
+    if tail.kind() == NodeKind::Expression
+        && let Some(value) = tail.child_nodes().next()
+        && let Some(open) = function_open(value)
+        && (multiline_call(value) || sole_argument(value).is_some_and(|arg| argument_break(arg, true).is_some()))
+    {
+        return Some(ArmWidth {
+            inline: 101,
+            block: flat_width(tail, open, open, None)?.0,
+        });
+    }
     let (call, tries) = before_tries(tail)?;
     if tries == 0
         && let Some(arg) = sole_argument(call)
@@ -3529,8 +3541,12 @@ pub(super) fn arm_tail_width(tail: SyntaxNode<'_>) -> Option<ArmWidth> {
         return None;
     }
     let width = operand_width(tail)?;
-    // A jump reserves a statement terminator in both styles, even when the older style omits it.
-    let extra = if tail.kind() == NodeKind::Expression {
+    // A short calculation can fit in full. A longer one can break before the operator.
+    if tail.kind() == NodeKind::Binary && width > 60 {
+        return None;
+    }
+    // A jump with an operand reserves a statement terminator. A bare jump needs only the arm comma.
+    let extra = if tail.kind() == NodeKind::Expression && tail.child_nodes().next().is_some() {
         1
     } else if tries != 0 && method_call(call) {
         2 * tries
@@ -4915,6 +4931,8 @@ fn inline_chain(node: SyntaxNode<'_>, width: usize, budget: usize, wide_methods:
                     }
                 }
             }
+            // Each index has its own width. Its receiver can exceed the argument limit.
+            NodeKind::Postfix if indexed && part.range().start == start && index_width(part).is_some() => {}
             // The accepted method already includes the receiver. Only its own argument list can force a break.
             NodeKind::Postfix if part.range().start == argument.start && !indexed && !multiline_call(part) => {}
             NodeKind::Postfix | NodeKind::Aggregate
@@ -5301,9 +5319,9 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize, style: crat
     // The header width already includes the borrow. Check the borrowed value for internal breaks.
     let borrowed = operand.kind() == NodeKind::Let && test.kind() == NodeKind::Prefix && test.text().starts_with(b"&");
     let test = if borrowed { chain_operand(test) } else { test };
-    // A subject that still needs several lines can keep the keyword beside the binding.
+    // A shorter header saves one line unless the extra indent splits an arm.
     if prefix == 6 && width <= 60 && !matches!(test.kind(), NodeKind::Binary) {
-        return Some(true);
+        return Some(!crate::layout::arm_breaks_below(value, indent));
     }
     let flat = match test.kind() {
         NodeKind::Postfix => {
@@ -5545,7 +5563,8 @@ pub(super) fn binding_call_head(value: SyntaxNode<'_>, room: usize) -> Option<us
 pub(super) fn record_value_head(value: SyntaxNode<'_>, room: usize) -> Option<usize> {
     free_call_head(value, room).or_else(|| {
         let shape = Shape::measure(value, false)?;
-        (shape.receiver > 4 && shape.root.kind() == NodeKind::Path).then_some(shape.receiver + 1)
+        (shape.receiver > 4 && matches!(shape.root.kind(), NodeKind::Path | NodeKind::Literal))
+            .then_some(shape.receiver + 1)
     })
 }
 
@@ -6179,6 +6198,15 @@ pub(super) fn move_value(
     {
         return !shape.wraps_arguments && fits_below(prefix + shape.width + tries);
     }
+    // A cast can leave its type below the call. Move only if the callback header fits there.
+    if let Some(call) = crate::binary::cast_operand(value)
+        && let Some(open) = function_open(call)
+        && let Some(arg) = sole_argument(call).filter(|&arg| is_closure(arg))
+        && let Some(head) = closure_head(arg).filter(|head| head.block)
+        && let Some((prefix, _)) = flat_width(call, open, open, None)
+    {
+        return head.wraps_at(column + prefix, true) && !head.wraps_at(indent + prefix, true);
+    }
     if value.kind() == NodeKind::Binary
         && let Some(Element::Node(left)) = value.children().next()
         && let Some((prefix, shape)) = macro_receiver(left)
@@ -6473,7 +6501,8 @@ pub(super) fn move_value(
         && let Some(Element::Node(left)) = value.children().next()
     {
         // Moving a binding cannot flatten a call whose arguments already require separate lines.
-        if left.kind() == NodeKind::Postfix && !flat_call(left)
+        let operand = chain_operand(left);
+        if operand.kind() == NodeKind::Postfix && !flat_call(operand)
             || crate::binary::right_operand(value).is_some_and(|right| {
                 let right = chain_operand(right);
                 right.kind() == NodeKind::Postfix && multiline_call(right)
@@ -6490,10 +6519,16 @@ pub(super) fn move_value(
                     && (column + width > 100
                         || value.kind() != NodeKind::Range && crate::binary::operator(value) != Some(b"as"))
             })
-            && (left.kind() == NodeKind::Postfix
-                && Shape::read(left).is_none_or(|shape| {
+            && (operand.kind() == NodeKind::Postfix
+                && Shape::read(operand).is_none_or(|shape| {
+                    // The prefix stays with the receiver. A short receiver can share its first link.
                     !shape.wraps(indent + suffix)
-                        && (shape.links >= 3 || shape.receiver <= 4 && crate::binary::operator(value) == Some(b"as"))
+                        && (shape.links >= 3
+                            || shape.links == 2
+                                && shape.receiver > 4
+                                && value.kind() == NodeKind::Binary
+                                && crate::binary::operator(value) != Some(b"as")
+                            || shape.receiver <= 4 && crate::binary::operator(value) == Some(b"as"))
                 })
                 || left.kind() == NodeKind::Binary
                     && !crate::binary::single_break(left)

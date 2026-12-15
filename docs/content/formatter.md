@@ -261,9 +261,34 @@ If that line is too long, the [outer call](../../crates/rsc-fmt/tests/fixtures/c
 A generic path can break inside its type arguments first.
 A [trailing try](../../crates/rsc-fmt/tests/fixtures/chain-width/path-tries-default.rs) can leave the inner call with no space for arguments on that line.
 
+The formatter counts the comma after a [bare jump or calculation](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-operands-default.rs).
+A return with a multiline operand needs a block. [Style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-return-2024.rs) adds a semicolon inside that block.
+Moving a [match below its binding](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-indent-default.rs) adds four columns to each arm.
+The formatter keeps the subject beside the binding if that move would split a flat arm.
+
+A [negated chain](../../crates/rsc-fmt/tests/fixtures/chain-width/boolean-receiver-default.rs) can move below the binding and keep its links together.
+Each [index](../../crates/rsc-fmt/tests/fixtures/chain-width/indexed-binding-default.rs) uses its own argument width.
+The formatter checks the [index inside a call](../../crates/rsc-fmt/tests/fixtures/chain-width/index-argument-default.rs) again after the argument moves.
+If the index still needs several lines, the [inner method](../../crates/rsc-fmt/tests/fixtures/chain-width/index-alignment-default.rs) can start a new line.
+An [indexed assignment](../../crates/rsc-fmt/tests/fixtures/chain-width/index-assignment-default.rs) also reserves the equals sign and both spaces.
+
+A [string before a method](../../crates/rsc-fmt/tests/fixtures/chain-width/literal-field-default.rs) can move below the field name to leave room for the comma.
+A [cast](../../crates/rsc-fmt/tests/fixtures/chain-width/cast-columns-default.rs) measures the last line of a split operand against the space at its starting column.
+A [callback inside a cast](../../crates/rsc-fmt/tests/fixtures/chain-width/cast-callback-default.rs) can keep its header together when the type moves below the call.
+
+An attribute before `let` leaves a short condition intact.
+[Style 2021](../../crates/rsc-fmt/tests/fixtures/chain-width/binding-attribute-2021.rs) counts the attribute lines when it places `else`.
+[Style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/binding-attribute-2024.rs) measures from `let`.
+
 The [method examples](../../crates/rsc-fmt/tests/fixtures/chain-width/method-tries-default.rs) keep `?` with the method or `.await` when the argument moves.
 A [short receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/error-context-default.rs) can move with its method if the closing punctuation fits.
 A [tuple pattern in a closure](../../crates/rsc-fmt/tests/fixtures/chain-width/closure-pattern-list-default.rs) uses the space on its own line.
+If that [single parameter](../../crates/rsc-fmt/tests/fixtures/chain-width/tuple-parameter-default.rs) spans several lines, the return arrow starts a new line.
+Before moving a [typed closure](../../crates/rsc-fmt/tests/fixtures/chain-width/signature-indent-default.rs), the formatter checks whether its extra indentation would split a method call.
+[Style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/loop-argument-2024.rs) can keep an empty loop beside the return type when the callback starts on its own line.
+
+A [try operator after a callback](../../crates/rsc-fmt/tests/fixtures/chain-width/callback-tries-default.rs) stays with the method.
+When another method starts a new line, the formatter counts the try operator once.
 
 An [awaited call](../../crates/rsc-fmt/tests/fixtures/chain-width/awaited-receiver-default.rs) can move below its caller and still need a break before `.await` or between arguments.
 In `finish`, one extra column makes the inner call split its arguments even beside `Ok(`.

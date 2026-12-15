@@ -6971,3 +6971,115 @@ fn an_assigned_call_counts_the_final_callback_and_tries() {
 fn two_callbacks_count_the_match_arms_on_both_passes() {
     check_launch!("chain-width/two-callbacks");
 }
+
+/// A binding can move both indices below the equals sign.
+/// The formatter charged the first index and receiver against the second index.
+#[test]
+fn consecutive_indices_have_separate_widths() {
+    check_launch!("chain-width/indexed-binding");
+}
+
+/// Moving a negated receiver below the binding can keep both links together.
+/// The prefix hid the method chain from the width check.
+#[test]
+fn a_negated_chain_can_move_before_a_boolean_operator() {
+    check_launch!("chain-width/boolean-receiver");
+}
+
+/// A split parameter list puts the return arrow on a new line.
+/// Counting parameters missed a single tuple that occupied several lines.
+#[test]
+fn a_single_tuple_parameter_can_split_the_signature() {
+    check_launch!("chain-width/tuple-parameter");
+}
+
+/// Moving a typed closure must save lines after indentation changes.
+/// The signature check missed a nested method that then needed one line per argument.
+#[test]
+fn a_typed_closure_counts_breaks_in_its_body() {
+    check_launch!("chain-width/signature-indent");
+}
+
+/// A bare jump needs a comma. A calculation can fit beside the arrow or need a block.
+/// The formatter reserved a semicolon for the jump and left the calculation in its original layout.
+#[test]
+fn a_match_arm_counts_the_operand_and_its_terminator() {
+    check_launch!("chain-width/arm-operands");
+}
+
+/// An extra indent can force a block around an arm value.
+/// The binding measured only the match subject and moved a short arm past column 100.
+#[test]
+fn moving_a_match_counts_the_new_arm_indentation() {
+    check_launch!("chain-width/arm-indent");
+}
+
+/// A return needs braces when its operand splits inside a nested call.
+/// The formatter omitted the braces and the style 2024 semicolon.
+#[test]
+fn a_returning_arm_keeps_a_multiline_call_in_a_block() {
+    check_launch!("chain-width/arm-return", by_style);
+}
+
+/// The next method can move without the try operator.
+/// Counting the operator twice forced a block around a callback that fit in 100 columns.
+#[test]
+fn a_callback_reserves_the_try_on_its_own_line() {
+    check_launch!("chain-width/callback-tries");
+}
+
+/// A cast after a line break uses the width left at the start of its operand.
+/// The formatter lost that column after a free function or an enclosing pair of parentheses.
+#[test]
+fn a_split_cast_remembers_where_each_operand_started() {
+    check_launch!("chain-width/cast-columns");
+}
+
+/// A cast can put the type below a call with a callback.
+/// Measuring the closing punctuation with the header split the call before its argument.
+#[test]
+fn a_cast_uses_the_callback_header_at_both_binding_positions() {
+    check_launch!("chain-width/cast-callback");
+}
+
+/// An attribute leaves a short condition intact. Only style 2021 counts it when placing `else`.
+/// The formatter missed the binding and kept `else` beside a bare name in both styles.
+#[test]
+fn attributed_bindings_keep_the_style_specific_else_position() {
+    check_launch!("chain-width/binding-attribute", by_style);
+}
+
+/// An empty loop can share a typed callback's return line when the callback has its own line.
+/// Style 2024 expanded the loop even after the argument list split.
+#[test]
+fn an_empty_loop_accounts_for_the_callback_position() {
+    check_launch!("chain-width/loop-argument", by_style);
+}
+
+/// A string before a method must fit beside its field name with space for the comma.
+/// The formatter checked the receiver width only for paths.
+#[test]
+fn a_string_receiver_can_move_below_the_field_name() {
+    check_launch!("chain-width/literal-field");
+}
+
+/// A long index can still need a break after the argument moves.
+/// The formatter kept both indices beside the receiver and exceeded 100 columns.
+#[test]
+fn a_call_rechecks_its_index_after_a_list_break() {
+    check_launch!("chain-width/index-argument");
+}
+
+/// A split index aligns the next field according to the expression inside the brackets.
+/// The formatter moved the opening bracket even when the inner chain still needed several lines.
+#[test]
+fn an_index_can_split_at_a_method_or_before_the_bracket() {
+    check_launch!("chain-width/index-alignment");
+}
+
+/// The left side of an assignment needs space for the equals sign.
+/// The formatter split the index before it checked whether the receiver could move.
+#[test]
+fn an_indexed_assignment_can_split_before_the_method() {
+    check_launch!("chain-width/index-assignment");
+}

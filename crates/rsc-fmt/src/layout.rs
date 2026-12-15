@@ -83,7 +83,9 @@ enum Role<'s> {
         after_where: bool,
     },
     ValueAfter(SyntaxNode<'s>, bool),
-    LetElse,
+    LetElse {
+        attributed: bool,
+    },
     Alternative {
         arm: bool,
         remaining: Option<(usize, bool)>,
@@ -913,7 +915,7 @@ impl<'s> Parts<'s> {
                                 && let Some(tail) = chains::block_tail(node)
                                 && (matches!(
                                     tail.kind(),
-                                    NodeKind::Literal | NodeKind::Path | NodeKind::Postfix | NodeKind::Aggregate
+                                    NodeKind::Literal | NodeKind::Path | NodeKind::Postfix | NodeKind::Aggregate | NodeKind::Binary
                                 ) || is_jump(tail, self.source) || chains::is_match(tail))
                                 && let Some(width) = chains::arm_tail_width(tail)
                             {
@@ -1160,7 +1162,7 @@ impl<'s> Parts<'s> {
                             body = Body::IfBranch;
                         } else if parent != NodeKind::Statement
                             || frame.body == Body::IfValue
-                            || frame.node.text().starts_with(b"let")
+                            || item_head(frame.node, self.source) == b"let"
                             || self.style == crate::StyleEdition::E2024
                                 && frame.node.range().end == range.end
                                 && self.source[range.end..].trim_ascii_start().starts_with(b"}")
@@ -1191,20 +1193,6 @@ impl<'s> Parts<'s> {
                         && frame.body == Body::Match
                         && node.text().starts_with(b"|")
                         && self.observed.is_none_or(|n| range.start >= n.range().end);
-                    // Style 2024 keeps a loop on its own line inside a callback argument.
-                    if matches!(body, Body::InlineTail { .. })
-                        && frame.saw_pipe
-                        && self.style == crate::StyleEdition::E2024
-                        && chains::block_tail(node).is_some_and(|tail| item_head(tail, self.source) == b"loop")
-                        && self
-                            .stack
-                            .iter()
-                            .rev()
-                            .nth(1)
-                            .is_some_and(|f| f.node.kind() == NodeKind::Postfix)
-                    {
-                        body = Body::Block;
-                    }
                     let mut child = Frame::new(node, body, wrapped);
                     if node.kind() == NodeKind::PatternField {
                         child.arm_pattern = self.stack.last().is_some_and(|f| f.arm_pattern);
@@ -1365,7 +1353,9 @@ impl<'s> Parts<'s> {
                         }
                         Kind::Punct(b'@') if parent == NodeKind::Pattern => Role::Infix,
                         Kind::Keyword if parent == NodeKind::Statement && &self.source[range.clone()] == b"else" => {
-                            Role::LetElse
+                            Role::LetElse {
+                                attributed: frame.node.text().starts_with(b"#"),
+                            }
                         }
                         Kind::Keyword if parent == NodeKind::Type && &self.source[range.clone()] == b"fn" => {
                             frame.body = Body::FunctionPointer;
@@ -2024,7 +2014,7 @@ fn move_signature(node: SyntaxNode<'_>, column: usize, indent: usize, statement:
     // Moving a typed signature can save both a parameter break and a return arrow break.
     let below = indent + width <= 100;
     if (result.is_some() || count > 2) && below {
-        return Some(true);
+        return Some(!signature_splits_call(node, indent));
     }
     // The last line includes its alignment. It must fit inside the space left for the closure.
     let fits = |start: usize, depth: usize, parameter: usize| {
@@ -2043,6 +2033,29 @@ fn move_signature(node: SyntaxNode<'_>, column: usize, indent: usize, statement:
     // Neither layout can fit the return line. Keep the statement, including its original block.
     statement.retain = true;
     Some(false)
+}
+
+/// Four extra columns can split a method into more lines than the signature saves.
+fn signature_splits_call(node: SyntaxNode<'_>, indent: usize) -> bool {
+    let mut blocks = Stack::<usize, 4>::new();
+    for part in node.descendants_pruned(|kind| matches!(kind, NodeKind::Item | NodeKind::TokenTree)) {
+        let span = part.range();
+        while blocks.pop_if(|&end| end <= span.start).is_some() {}
+        if part.kind() == NodeKind::Block {
+            blocks.push(span.end);
+        } else if part.kind() == NodeKind::Statement
+            && let Some(Element::Node(call)) = part.children().next()
+            && call.kind() == NodeKind::Postfix
+            && chains::method_call(call)
+            && chains::tall_arguments(call)
+            && !chains::multiline_call(call)
+            && let Some(width) = chains::operand_width(call)
+            && (101..=104).contains(&(indent + 4 * blocks.depth + width + usize::from(part.text().ends_with(b";"))))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// One block comment can share a line with both braces.
@@ -3299,7 +3312,10 @@ impl<'s> Statements<'s> {
         }
         let used = lines.column() + 2;
         if !jump
-            && !matches!(tail.kind(), NodeKind::Postfix | NodeKind::Path | NodeKind::Literal)
+            && !matches!(
+                tail.kind(),
+                NodeKind::Postfix | NodeKind::Path | NodeKind::Literal | NodeKind::Binary | NodeKind::Aggregate
+            )
             && macro_args::call_group(tail).is_none()
             || !split_guard && tail.range().len() <= 100usize.saturating_sub(used) / 3
         {
@@ -3776,6 +3792,24 @@ fn arm_value<'s>(
         return None;
     };
     Some((width, value))
+}
+
+/// Moving the match adds four columns to each arm. Count the comma on a flat arm.
+pub(super) fn arm_breaks_below(value: SyntaxNode<'_>, indent: usize) -> bool {
+    let mut rest = value
+        .children()
+        .filter(|e| !matches!(e, Element::Token(Kind::Whitespace | Kind::Punct(b','), _)));
+    while let Some(element) = rest.next() {
+        if let Element::Node(pattern) = element
+            && pattern.kind() == NodeKind::Pattern
+            && let Some((prefix, tail)) = arm_value(pattern, &mut rest)
+            && let Some(width) = chains::arm_tail_width(chains::block_tail(tail).unwrap_or(tail))
+            && (97..=100).contains(&(indent + prefix + usize::from(width.inline) + 1))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Adjacent trailing comments align by element width, even when a row holds several elements.
@@ -4342,18 +4376,16 @@ impl ListStart {
             }
             return;
         }
-        // A separate method line reserves each try again when fitting the closure body.
+        // Only the final method reserves the tries again when fitting a callback body.
         if method
             && let ListKind::ClosureArgument(Some(head)) = &mut self.kind
             && lines.bytes[lines.start..].trim_ascii_start().starts_with(b".")
         {
-            head.method_tries = chains::line_width(
-                source[end..]
-                    .trim_ascii_start()
-                    .iter()
-                    .take_while(|&&b| b == b'?')
-                    .count(),
-            );
+            let suffix = source[end..].trim_ascii_start();
+            let tries = suffix.iter().take_while(|&&b| b == b'?').count();
+            if !suffix[tries..].trim_ascii_start().starts_with(b".") {
+                head.method_tries = chains::line_width(tries);
+            }
         }
         if let ListKind::ClosureArgument(Some(head)) = &mut self.kind
             && !method
@@ -4481,6 +4513,17 @@ impl ListStart {
             }
             return;
         };
+        // Split the list first when an index still needs another line at the argument indent.
+        if !self.vertical
+            && call.range().len() > 100usize.saturating_sub(lines.column()) / 3
+            && let Some(arg) = chains::sole_argument(call)
+            && arg.text().ends_with(b"]")
+            && chains::chain_operand(arg).kind() == NodeKind::Postfix
+            && chains::operand_width(arg).is_some_and(|width| (lines.depth + 1) * 4 + width + 1 > 100)
+        {
+            self.vertical = true;
+            return;
+        }
         if !self.vertical
             && !*combine_chain
             && matches!(fit, CallFit::Default)
@@ -4942,7 +4985,6 @@ impl ListStart {
 }
 
 struct BrokenChain {
-    column: usize,
     split_last: Option<usize>,
     span: Range<usize>,
     first_dot: usize,
@@ -5395,11 +5437,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
     let mut type_break = None;
     let mut last_binary_break = 0;
     let mut last_line_break = 0;
-    let mut cast_column = 0;
-    let mut range_columns = Stack::<(usize, usize), 2>::new();
+    let mut operand_columns = Stack::<(usize, usize), 2>::new();
     let mut guard_end = None;
     let mut commented_arm: Option<SyntaxNode<'_>> = None;
-    let mut closure_headers = Stack::<(usize, usize), 2>::new();
+    let mut closure_headers = Stack::<(usize, usize, usize), 2>::new();
     let mut keep_closure_block = None;
     let mut inserted_blocks = Stack::<(usize, InsertedBlock), 2>::new();
     let mut associated_bounds = (0, false);
@@ -5440,13 +5481,27 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
         let control_brace = parts.control_brace;
         let impl_type = parts.impl_type;
         let chain = parts.chain.take();
-        let lower_bound = chain.is_some()
-            && parts
+        // Remember the starting column before a call or a group can split across lines.
+        let mut operand = if chain.is_some() || part.text == b"(" || matches!(part.role, Role::Prefix) {
+            parts
                 .stack
                 .iter()
                 .rev()
                 .take_while(|f| f.node.range().start == part.range.start)
-                .any(|f| f.node.kind() == NodeKind::Range && binary::operator(f.node).is_some());
+                .find(|f| match f.node.kind() {
+                    NodeKind::Range => chain.is_some() && binary::operator(f.node).is_some(),
+                    NodeKind::Binary => binary::cast_operand(f.node).is_some_and(|left| {
+                        matches!(
+                            chains::chain_operand(left).kind(),
+                            NodeKind::Postfix | NodeKind::Aggregate
+                        )
+                    }),
+                    _ => false,
+                })
+                .map(|f| f.node)
+        } else {
+            None
+        };
         let shape = chain.and_then(|node| {
             parts
                 .first_argument
@@ -5578,6 +5633,26 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 .stack
                 .last()
                 .is_some_and(|frame| matches!(frame.body, Body::TypeArguments(_) | Body::FunctionPointer));
+        // Style 2024 expands an empty loop only when the callback shares the call line.
+        if matches!(part.role, Role::Brace(Body::InlineTail { .. }))
+            && part.text == b"{"
+            && options.style_edition == crate::StyleEdition::E2024
+            && lists.last().is_some_and(|list| !list.vertical())
+            && parts.stack.iter().rev().nth(1).is_some_and(|f| f.saw_pipe)
+            && parts
+                .stack
+                .iter()
+                .rev()
+                .nth(2)
+                .is_some_and(|f| f.node.kind() == NodeKind::Postfix)
+            && parts
+                .stack
+                .last()
+                .and_then(|f| chains::block_tail(f.node))
+                .is_some_and(|tail| item_head(tail, source) == b"loop")
+        {
+            part.role = Role::Brace(Body::Block);
+        }
         let mut next = parts.read()?;
         let mut split_empty = false;
         let mut control_open = false;
@@ -5709,9 +5784,6 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 lines.space();
             }
         }
-        if lower_bound {
-            range_columns.push((part.range.start, lines.column()));
-        }
         if let (Some(chain), Some(node)) = (shape, chain) {
             // A call in a block has its own column even while the outer list stays open.
             // A horizontal argument list can still split at its commas and reset the receiver column.
@@ -5731,7 +5803,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 lines.column()
             };
             let indent = (lines.depth + 1) * 4;
-            let following = source[node.range().end..].trim_ascii_start().first().copied();
+            let tail = source[node.range().end..].trim_ascii_start();
+            let following = tail.first().copied();
             // A field name, borrow or range can precede the receiver. The list still prints its comma.
             let upper_bound = previous.as_ref().is_some_and(|p| {
                 matches!(p.role,
@@ -5754,9 +5827,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 matches!(p.role,
                 Role::ValueAfter(value, true) if value.range() == chain.span)
             });
-            let suffix =
-                usize::from(arm_comma || binding || following == Some(b';') || arm_end == Some(chain.span.end))
-                    + usize::from(jump);
+            let suffix = if node.range().end > chain.span.end && index_assignment(tail) {
+                b" = ".len()
+            } else {
+                usize::from(
+                    arm_comma || binding || matches!(following, Some(b';' | b']')) || arm_end == Some(chain.span.end),
+                ) + usize::from(jump)
+            };
             if let Some(statement) = statements.current.as_mut() {
                 let direct = statement.scope.node.range().start == chain.span.start;
                 if direct || binding {
@@ -5846,9 +5923,6 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     ChainIndent::Pending
                 };
                 chains.push(BrokenChain {
-                    column: lines.column().saturating_sub(usize::from(
-                        previous.as_ref().is_some_and(|p| matches!(p.role, Role::Prefix)),
-                    )),
                     split_last,
                     root_line: chain.block_root().then_some(lines.start),
                     span: chain.span,
@@ -5856,7 +5930,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     indent,
                     assignment,
                 });
+            } else if operand.is_some_and(|node| node.kind() == NodeKind::Binary) {
+                // An enclosing call can split its arguments without splitting the receiver.
+                operand = None;
             }
+        }
+        if let Some(node) = operand {
+            operand_columns.push((node.range().end, lines.column()));
         }
         let ends_supertraits = supertraits.take_if(|bounds| bounds.0 == part.range.start).is_some();
         if ends_supertraits {
@@ -5966,13 +6046,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                 })
                                 > 100))
                 {
-                    closure_headers.push((node.range().start, lines.column()));
+                    closure_headers.push((node.range().start, lines.column(), lines.start));
                 }
             }
             Role::ClosureComma(id) => {
                 if !next.as_ref().is_some_and(|p| p.text == b"|") {
                     lines.write(b",");
-                    if let Some(&(_, column)) = closure_headers.last().filter(|&&(start, _)| start == id) {
+                    if let Some(&(_, column, _)) = closure_headers.last().filter(|&&(start, ..)| start == id) {
                         if lists.last().is_some_and(List::vertical)
                             && lines.column() + 4 > 100
                             && let Some(statement) = statements.current.as_mut()
@@ -5988,18 +6068,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             }
             Role::ClosePipe(node, borrowed) => {
                 lines.write(b"|");
-                if closure_headers
-                    .pop_if(|(start, _)| *start == node.range().start)
-                    .is_some()
-                {
-                    // The split return arrow includes the width of any closure modifiers.
-                    if next.as_ref().is_some_and(|p| p.text == b"-")
-                        && node
-                            .children()
-                            .filter(|c| matches!(c, Element::Node(n) if n.kind() == NodeKind::Parameter))
-                            .nth(1)
-                            .is_some()
-                    {
+                if let Some((_, _, first_line)) = closure_headers.pop_if(|(start, ..)| *start == node.range().start) {
+                    // One parameter can span several lines. Align the return arrow after any signature break.
+                    if first_line != lines.start && next.as_ref().is_some_and(|p| p.text == b"-") {
                         lines.line();
                         lines.bytes.spaces(lines.depth * 4 + closure_offset(node));
                     }
@@ -6072,7 +6143,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                     })
                                     .or_else(|| {
                                         matches!(list.kind, ListKind::ClosureArgument(_))
-                                            .then(|| chains::method_tail_width(body))?
+                                            .then(|| chains::simple_method_width(body))?
                                     })
                                     .is_some_and(|width| {
                                         let end = closing_punctuation(suffix, true, lists.iter().rev()).0;
@@ -6291,16 +6362,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     lines.line();
                 }
             }
-            Role::LetElse => {
+            Role::LetElse { attributed } => {
                 let row = &lines.bytes[lines.start..];
                 let continued = statements
                     .current
                     .as_ref()
                     .is_some_and(|s| s.scope.line_start != lines.start);
+                // Style 2021 counts the attribute lines as part of the binding.
                 if statements.current.as_ref().is_some_and(|s| s.wrapped_pattern)
                     || lines.column() + 8 > 100
-                    || continued
-                        && !row.trim_ascii_start().starts_with(b"let ")
+                    || (continued && !row.trim_ascii_start().starts_with(b"let ")
+                        || attributed && options.style_edition == crate::StyleEdition::E2021)
                         && (row.len() - row.trim_ascii_start().len() != lines.depth * 4
                             || !row.ends_with(b")") && !row.ends_with(b"]") && !row.ends_with(b"}"))
                 {
@@ -6651,11 +6723,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     )
                 };
                 // A cast or range after a split call counts its last row against the original expression width.
-                let start = if part.text == b"as" {
-                    core::mem::take(&mut cast_column)
-                } else if range {
-                    range_columns
-                        .pop_if(|&(at, _)| at == span.start)
+                let start = if range || part.text == b"as" {
+                    operand_columns
+                        .pop_if(|&(end, _)| end == span.end)
                         .map_or(0, |(_, column)| column)
                 } else {
                     0
@@ -6751,17 +6821,29 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 }
             }
             Role::IndexOpen(node) => {
-                let suffix = usize::from(closing_punctuation(&source[node.range().end..], false, lists.iter().rev()).0);
+                let tail = source[node.range().end..].trim_ascii_start();
+                let (suffix, chained) = closing_punctuation(tail, false, lists.iter().rev());
+                let suffix = if index_assignment(tail) {
+                    b" = ".len()
+                } else {
+                    usize::from(suffix) + usize::from(chained)
+                };
+                let indent = (lines.depth + 1) * 4;
                 let room = 100usize.saturating_sub(lines.column() + suffix);
                 if node.range().end - part.range.start > room / 3
                     && !lists.last().is_some_and(
                         |l| matches!(l.layout, ListLayout::Horizontal { start, .. } if start >= lines.start),
                     )
                     && chains::index_width(node)
-                        .is_some_and(|width| width > room && (lines.depth + 1) * 4 + width + suffix <= 100)
+                        .is_some_and(|width| width > room && indent + width + suffix <= 100)
+                    // Moving the brackets saves no line if the index still splits inside a method.
+                    && !node.child_nodes().nth(1).is_some_and(|index| {
+                        let inner = chains::chain_operand(index);
+                        inner.kind() == NodeKind::Postfix && chains::Shape::read(inner).is_some_and(|s| s.wraps(indent + 2 + suffix))
+                    })
                 {
                     lines.line();
-                    lines.bytes.spaces((lines.depth + 1) * 4);
+                    lines.bytes.spaces(indent);
                 }
                 lines.write(b"[");
             }
@@ -7064,6 +7146,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                 || head.is_some_and(|h| {
                                     let tail = matches!(part.role, Role::CallOpen(_, _, call, _)
                                         if source[call.range().end..].trim_ascii_start().starts_with(b"}")
+                                            || source[call.range().end..].trim_ascii_start().starts_with(b"as")
                                             || inserted_blocks.last().is_some_and(|&(end, _)| end == call.range().end));
                                     h.wraps_at(column + 1, tail)
                                 })
@@ -7277,7 +7360,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         }
                         // A record in a closure parameter aligns with the first column after the pipe.
                         let pattern_column = if kind == ListKind::Record {
-                            closure_headers.last().map(|&(_, column)| column)
+                            closure_headers.last().map(|&(_, column, _)| column)
                         } else {
                             None
                         };
@@ -8301,14 +8384,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
         }
         if matches!(part.role, Role::Attribute { .. })
             && lines.at_start()
-            && let Some(&(_, column)) = closure_headers.last()
+            && let Some(&(_, column, _)) = closure_headers.last()
         {
             lines.bytes.spaces(column);
         }
         while let Some(chain) = chains.pop_if(|c| next.as_ref().is_none_or(|n| n.range.start >= c.span.end)) {
-            if next.as_ref().is_some_and(|part| part.text == b"as") {
-                cast_column = chain.column;
-            }
             let extra = usize::from(chain.indent == ChainIndent::Continuation) + usize::from(chain.assignment);
             lines.depth = lines.depth.checked_sub(extra).ok_or_else(|| part.range.clone())?;
         }
@@ -8431,7 +8511,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             if matches!(part.role, Role::Word)
                 && previous.as_ref().is_some_and(|p| matches!(p.role, Role::OpenPipe(_) | Role::ClosureComma(_)))
                 && let Some(Role::ClosureComma(id)) = next.as_ref().map(|p| &p.role)
-                && closure_headers.last().is_some_and(|(start, _)| start == id)
+                && closure_headers.last().is_some_and(|(start, ..)| start == id)
             {
                 binding_name = true;
             }
@@ -8982,7 +9062,7 @@ fn write_part(
         | Role::RepeatSeparator(_)
         | Role::Binary(_)
         | Role::ValueAfter(_, _)
-        | Role::LetElse
+        | Role::LetElse { .. }
         | Role::Guard(_)
         | Role::ArmArrow(_)
         | Role::ArmComments { .. }
@@ -9600,6 +9680,11 @@ fn write_arguments(
 /// Reserve the flat closing punctuation. A Rust call drops an optional comma in its flat layout.
 fn closing_width(suffix: &[u8]) -> u8 {
     closing_punctuation(suffix, false, core::iter::empty()).0
+}
+
+/// An indexed assignment reserves the equals sign and both spaces before it moves the value.
+fn index_assignment(tail: &[u8]) -> bool {
+    matches!(tail, [b'=', next, ..] if !matches!(next, b'=' | b'>'))
 }
 
 fn closing_punctuation<'a>(
