@@ -67,6 +67,29 @@ fn jump(expr: SyntaxNode<'_>) -> bool {
             if matches!(&expr.text()[word.start-expr.range().start..word.end-expr.range().start], b"return" | b"break" | b"continue"))
 }
 
+// Only a parenthesized invocation with one name or literal can gain an arm block.
+// The macro check compares the exact argument and delimiter tokens.
+fn macro_value(expr: SyntaxNode<'_>) -> bool {
+    let mut parts = significant(expr);
+    let (Some(Element::Node(path)), Some(Element::Token(Kind::Punct(b'!'), _)), Some(Element::Node(group)), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let mut input = significant(group);
+    path.kind() == NodeKind::Path
+        && group.kind() == NodeKind::TokenTree
+        && matches!(
+            (input.next(), input.next(), input.next(), input.next()),
+            (
+                Some(Element::Token(Kind::Punct(b'('), _)),
+                Some(Element::Token(Kind::Ident | Kind::Literal(_), _)),
+                Some(Element::Token(Kind::Punct(b')'), _)),
+                None
+            )
+        )
+}
+
 /// A match arm or untyped closure can omit a block around one tail expression.
 fn tail_value<'a>(node: SyntaxNode<'a>, block: SyntaxNode<'a>, arm: bool) -> Option<SyntaxNode<'a>> {
     if block.kind() != NodeKind::Block
@@ -109,6 +132,7 @@ fn tail_value<'a>(node: SyntaxNode<'a>, block: SyntaxNode<'a>, arm: bool) -> Opt
                 && matches!(expr.children().next(), Some(Element::Token(Kind::Keyword, word))
                     if matches!(&expr.text()[..word.len()], b"match" | b"if")
                         || !arm && matches!(&expr.text()[..word.len()], b"unsafe" | b"while" | b"for" | b"loop"))
+            || arm && expr.kind() == NodeKind::Expression && macro_value(expr)
             || !arm && expr.kind() == NodeKind::Expression && expr.children().any(|c| {
                 matches!(c, Element::Token(Kind::Punct(b'|'), _))
                     || matches!(c, Element::Node(n) if n.kind() == NodeKind::TokenTree && n.text().starts_with(b"("))

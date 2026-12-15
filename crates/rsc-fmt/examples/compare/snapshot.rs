@@ -339,3 +339,77 @@ fn replay_protects_the_original_reference() -> Result<()> {
         Ok(())
     })
 }
+
+/// Replay must accept the three stable async layouts. The previous comparison reported a conflict for each one.
+/// Matching only the reference passes would also accept an unapproved source.
+#[test]
+fn async_corrections_require_the_approved_source() -> Result<()> {
+    with_workspace(|dir| {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/async-assignment");
+        let list = dir.join("input.tsv");
+        let saved = dir.join("saved");
+        let mut rows = Vec::new();
+        for length in 55..=57 {
+            let path = fixtures.join(format!("{length}-source.rs"));
+            writeln!(rows, "2024\t{}", path.display())?;
+        }
+        fs::write(&list, rows)?;
+        capture(&list, &saved)?;
+        replay(&saved.join(PROJECTS))?;
+
+        let changed = dir.join("changed.rs");
+        let mut input = read(&fixtures.join("55-source.rs"))?;
+        input.push(b'\n');
+        fs::write(&changed, input)?;
+        fs::write(&list, format!("2024\t{}\n", changed.display()))?;
+        let other = dir.join("other");
+        let error = capture(&list, &other).expect_err("accepted a changed async source");
+        assert_eq!(error.to_string(), "formatter qualification failed");
+        for style in ["2021", "2024"] {
+            for (pass, fixture) in [("first", "first"), ("second", "stable")] {
+                assert_eq!(
+                    read(&other.join(format!("1-{style}-{pass}.rs")))?,
+                    read(&fixtures.join(format!("55-{fixture}.rs")))?
+                );
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Moving a diagnostic marker up one line breaks the Bevy test. An inline marker already names the correct line.
+#[test]
+fn preserve_the_diagnostic_line_for_the_verified_inputs() -> Result<()> {
+    with_workspace(|dir| {
+        let list = dir.join("input.tsv");
+        let saved = dir.join("saved");
+        let mut rows = Vec::new();
+        for (i, &(source, _)) in super::BEVY_DIAGNOSTICS.iter().enumerate() {
+            let input = dir.join(format!("case{i}.rs"));
+            fs::write(&input, source)?;
+            writeln!(rows, "2024\t{}", input.display())?;
+        }
+        let inline = dir.join("inline.rs");
+        fs::write(
+            &inline,
+            include_bytes!("../../tests/fixtures/bevy-derive/deref-invalid-trailing.rs"),
+        )?;
+        writeln!(rows, "2024\t{}", inline.display())?;
+        fs::write(&list, rows)?;
+        capture(&list, &saved)?;
+        replay(&saved.join(PROJECTS))?;
+
+        // The same reference with extra source whitespace must still fail the comparison.
+        let other = dir.join("case0.rs");
+        fs::write(&other, [read(&other)?.as_slice(), b"\n"].concat())?;
+        fs::write(&list, format!("2024\t{}\n", other.display()))?;
+        let changed = dir.join("changed");
+        let err = capture(&list, &changed).expect_err("accepted an unrelated change");
+        assert_eq!(err.to_string(), "formatter qualification failed");
+        for style in ["2021", "2024"] {
+            let first = format!("1-{style}-first.rs");
+            assert_eq!(read(&saved.join(&first))?, read(&changed.join(&first))?);
+        }
+        Ok(())
+    })
+}

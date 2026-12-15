@@ -226,7 +226,11 @@ fn compare(run: &mut Run<'_>, inputs: &[Project<'_>]) -> Result<Counts> {
         let year = project.year;
         counts.files += 1;
         let expected = if once == twice {
-            once
+            if year == "2024" && BEVY_DIAGNOSTICS.contains(&(source, once)) {
+                source
+            } else {
+                once
+            }
         } else if project.approved(style, source, once, twice) {
             if let Some(work) = run.work() {
                 reference(work, None, year, style, &[name])?;
@@ -244,7 +248,7 @@ fn compare(run: &mut Run<'_>, inputs: &[Project<'_>]) -> Result<Counts> {
             );
             return Ok(());
         };
-        let correction = once != twice;
+        let correction = once != expected;
         let failure = counts.check(tree, Options { style_edition }, expected);
         if let Some(reason) = failure {
             run.outcome(project, style, &reason);
@@ -276,7 +280,9 @@ impl Project<'_> {
             && self.path.ends_with("src/codecs/pnm/decoder.rs")
             && known_decoder_change(source, once, twice))
             || (matches!(year, "2021" | "2024")
-                && (known_receiver_change(source, once, twice) || known_callback_change(source, once, twice)))
+                && (known_receiver_change(source, once, twice)
+                    || known_callback_change(source, once, twice)
+                    || known_async_change(source, once, twice)))
     }
 }
 
@@ -313,6 +319,27 @@ impl Counts {
     }
 }
 
+/// Bevy tests expect an error on the line before each `//~^` marker.
+/// Each original is the exact target. Both styles moved the marker onto the field and added a comma.
+const BEVY_DIAGNOSTICS: &[(&[u8], &[u8])] = &[
+    (
+        include_bytes!("../tests/fixtures/bevy-derive/deref-invalid.rs"),
+        include_bytes!("../tests/fixtures/bevy-derive/deref-invalid-rustfmt.rs"),
+    ),
+    (
+        include_bytes!("../tests/fixtures/bevy-derive/deref-multiple.rs"),
+        include_bytes!("../tests/fixtures/bevy-derive/deref-multiple-rustfmt.rs"),
+    ),
+    (
+        include_bytes!("../tests/fixtures/bevy-derive/deref-mut-invalid.rs"),
+        include_bytes!("../tests/fixtures/bevy-derive/deref-mut-invalid-rustfmt.rs"),
+    ),
+    (
+        include_bytes!("../tests/fixtures/bevy-derive/deref-mut-multiple.rs"),
+        include_bytes!("../tests/fixtures/bevy-derive/deref-mut-multiple-rustfmt.rs"),
+    ),
+];
+
 /// A different source or output must still report a new reference conflict.
 fn known_callback_change(source: &[u8], first: &[u8], second: &[u8]) -> bool {
     source == include_bytes!("../tests/fixtures/callback-width/source.rs")
@@ -325,6 +352,28 @@ fn known_receiver_change(source: &[u8], first: &[u8], second: &[u8]) -> bool {
     source == include_bytes!("../tests/fixtures/return-receiver/source.rs")
         && first == include_bytes!("../tests/fixtures/return-receiver/first.rs")
         && second == include_bytes!("../tests/fixtures/return-receiver/stable.rs")
+}
+
+/// Both styles move three async calls below the binding on pass two. Require all three byte sequences for each input.
+fn known_async_change(source: &[u8], first: &[u8], second: &[u8]) -> bool {
+    let cases: &[(&[u8], &[u8], &[u8])] = &[
+        (
+            include_bytes!("../tests/fixtures/async-assignment/55-source.rs"),
+            include_bytes!("../tests/fixtures/async-assignment/55-first.rs"),
+            include_bytes!("../tests/fixtures/async-assignment/55-stable.rs"),
+        ),
+        (
+            include_bytes!("../tests/fixtures/async-assignment/56-source.rs"),
+            include_bytes!("../tests/fixtures/async-assignment/56-first.rs"),
+            include_bytes!("../tests/fixtures/async-assignment/56-stable.rs"),
+        ),
+        (
+            include_bytes!("../tests/fixtures/async-assignment/57-source.rs"),
+            include_bytes!("../tests/fixtures/async-assignment/57-first.rs"),
+            include_bytes!("../tests/fixtures/async-assignment/57-stable.rs"),
+        ),
+    ];
+    cases.contains(&(source, first, second))
 }
 
 /// The approved reference difference changes one return in the PNM decoder.

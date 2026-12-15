@@ -60,7 +60,7 @@ enum Body {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GenericOwner {
-    Function,
+    Function { brace: bool },
     TraitAlias,
     Impl2021,
     Item,
@@ -101,7 +101,7 @@ enum Role<'s> {
     },
     OpenPipe(SyntaxNode<'s>),
     ClosureComma(usize),
-    ClosePipe(SyntaxNode<'s>),
+    ClosePipe(SyntaxNode<'s>, bool),
     EmptyCall(Option<SyntaxNode<'s>>),
     ListOpen(ListKind, bool),
     CallOpen(ListKind, bool, SyntaxNode<'s>, CallFit),
@@ -150,7 +150,7 @@ enum Role<'s> {
         node: Option<SyntaxNode<'s>>,
         inline: bool,
         parameter: Option<(u8, u8)>,
-        field: bool,
+        parent: NodeKind,
         comma: bool,
     },
     VisibilityEnd,
@@ -213,7 +213,13 @@ impl Part<'_> {
             | Role::ListOpen(ListKind::Record, _)
             | Role::WhereStart(_)
             | Role::WhereEnd => false,
-            Role::Attribute { field: true, .. } | Role::ElementComma(_) if matches!(next.role, Role::Comment(_)) => {
+            Role::Attribute {
+                parent: NodeKind::Field,
+                ..
+            }
+            | Role::ElementComma(_)
+                if matches!(next.role, Role::Comment(_)) =>
+            {
                 false
             }
             Role::WhereComma => style == crate::StyleEdition::E2021 || matches!(next.role, Role::Comment(_)),
@@ -579,9 +585,18 @@ impl<'s> Parts<'s> {
         {
             return false;
         }
+        // A name in a vertical type list must fit with its comma.
+        if lines.depth * 4 + part.text.len() + 1 > 100
+            && lists
+                .last()
+                .is_some_and(|list| list.vertical() && matches!(list.kind, ListKind::Types(g) if g.close == b'>'))
+        {
+            return true;
+        }
         // A qualified call has no break between its final path segments and the opening parenthesis.
         if lists.is_empty()
             && lines.column() + part.text.len() >= 100
+            && !self.source[part.range.end..].trim_ascii_start().starts_with(b"::<")
             && lines.bytes[lines.start..].ends_with(b"::")
             && self.source[part.range.end..]
                 .trim_ascii_start()
@@ -776,7 +791,7 @@ impl<'s> Parts<'s> {
                             }
                             Some(Role::EmptyWhere(explicit))
                         }
-                        NodeKind::Statement | NodeKind::Field
+                        NodeKind::Statement | NodeKind::Field | NodeKind::Parameter
                             if self.next_hash < range.end && node.children().any(|c| matches!(c,
                                 Element::Node(a) if a.kind() == NodeKind::Attribute && skip(a, self.source) == Skip::Item)) =>
                         {
@@ -828,7 +843,7 @@ impl<'s> Parts<'s> {
                                 parameter: if inline && parent == NodeKind::Parameter {
                                     type_width::parameter(frame.node)
                                 } else { None },
-                                field: parent == NodeKind::Field,
+                                parent,
                                 // A named field needs its comma. Only style 2021 also reserves it on a variant.
                                 comma: parent == NodeKind::Field
                                     && (self.style == crate::StyleEdition::E2021
@@ -1061,7 +1076,10 @@ impl<'s> Parts<'s> {
                         body = Body::TypeArguments(parent == NodeKind::Postfix);
                     } else if node.kind() == NodeKind::Generics && parent == NodeKind::Item {
                         body = Body::TypeParameters(match frame.body {
-                            Body::Function => GenericOwner::Function,
+                            Body::Function => GenericOwner::Function {
+                                brace: !frame.node.text().ends_with(b";")
+                                    && !frame.children.clone().any(|c|matches!(c,Element::Node(n) if n.kind()==NodeKind::Where && n.text()!=b"where")),
+                            },
                             Body::Trait
                                 if self.source[range.end..frame.node.range().end]
                                     .trim_ascii_start()
@@ -1553,16 +1571,25 @@ impl<'s> Parts<'s> {
                             ListKind::Types(type_width::Group::function(frame.node, range.start)),
                             false,
                         ),
+                        Kind::Punct(b'(' | b'[') if parent == NodeKind::Pattern => {
+                            let close = if frame.body == Body::Array { b']' } else { b')' };
+                            let mut group = type_width::Group::pattern(
+                                frame.children.clone(),
+                                named,
+                                frame.arm_pattern,
+                                close,
+                                self.style,
+                            );
+                            if self.source[frame.node.range().end..]
+                                .trim_ascii_start()
+                                .starts_with(b"in")
+                            {
+                                group.width = group.width.saturating_add(2);
+                            }
+                            Role::ListOpen(ListKind::Types(group), false)
+                        }
                         Kind::Punct(b'(') if frame.body == Body::TypeTuple || parent == NodeKind::Path => {
-                            let group = if parent == NodeKind::Pattern {
-                                let mut group =
-                                    type_width::Group::pattern(frame.children.clone(), named, frame.arm_pattern);
-                                let after = self.source[frame.node.range().end..].trim_ascii_start();
-                                if after.starts_with(b"in") {
-                                    group.width = group.width.saturating_add(2);
-                                }
-                                group
-                            } else if parent == NodeKind::Path {
+                            let group = if parent == NodeKind::Path {
                                 type_width::Group::function(frame.node, range.start)
                             } else {
                                 type_width::Group::read(frame.node, range.start, b')', false)
@@ -1761,7 +1788,15 @@ impl<'s> Parts<'s> {
                         }
                         Kind::Punct(b'|') if parent == NodeKind::Expression => {
                             if core::mem::replace(&mut frame.saw_pipe, true) {
-                                Role::ClosePipe(frame.node)
+                                let node = frame.node;
+                                Role::ClosePipe(
+                                    node,
+                                    self.stack
+                                        .iter()
+                                        .rev()
+                                        .nth(1)
+                                        .is_some_and(|f| f.node.kind() == NodeKind::Prefix),
+                                )
                             } else {
                                 Role::OpenPipe(frame.node)
                             }
@@ -3263,7 +3298,9 @@ impl<'s> Statements<'s> {
             return short_if_width(tail).is_some();
         }
         let used = lines.column() + 2;
-        if !jump && !matches!(tail.kind(), NodeKind::Postfix | NodeKind::Path | NodeKind::Literal)
+        if !jump
+            && !matches!(tail.kind(), NodeKind::Postfix | NodeKind::Path | NodeKind::Literal)
+            && macro_args::call_group(tail).is_none()
             || !split_guard && tail.range().len() <= 100usize.saturating_sub(used) / 3
         {
             return false;
@@ -3380,6 +3417,13 @@ enum Elements {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum CastLayout {
+    Normal,
+    Split(u8),
+    Reused,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ListKind {
     Arguments {
         packed: bool,
@@ -3389,6 +3433,7 @@ enum ListKind {
         call_tries: Option<u8>,
         combine_chain: bool,
         split_method: Option<bool>,
+        cast: CastLayout,
     },
     Tuple {
         elements: Elements,
@@ -3576,7 +3621,13 @@ fn fields_overflow(node: SyntaxNode<'_>, start: usize, pack_rest: bool) -> bool 
 }
 
 pub(super) fn block_argument(mut value: SyntaxNode<'_>) -> bool {
-    if chains::is_if(value) && short_if_width(value).is_none() {
+    if chains::is_if(value) && short_if_width(value).is_none()
+        || value.kind() == NodeKind::Binary
+            && value.text().contains(&b'{')
+            && value
+                .descendants()
+                .any(|n| chains::is_if(n) && short_if_width(n).is_none())
+    {
         return true;
     }
     value = chains::argument_value(value);
@@ -3779,6 +3830,7 @@ enum CallFit {
     Default,
     Arguments(u8),
     ClosureList(u8),
+    FlatCallback { full: u8, header: u8 },
     ClosureCall(chains::ClosureCall),
     Conditional(chains::ConditionalClosure),
     Block(chains::BlockArgument),
@@ -3790,6 +3842,7 @@ enum CallFit {
     LiteralReceiver(u8),
     Receiver(u8),
     Method(chains::LastMethod),
+    CallbackMethod(u8, u8),
     Packed(chains::MethodHeaders),
     PlainMethod(chains::PlainMethod),
     Closure(u8, chains::ClosureHead),
@@ -3922,12 +3975,14 @@ fn list_open<'s>(
                     let split = shape.receiver_wraps();
                     if arguments == 1 && shape.receiver > 60 && !split {
                         wide_receiver = true;
-                        if kind.call() && shape.receiver_call() {
+                        if kind.call() && shape.receiver_call() && !matches!(fit, CallFit::Closure(..)) {
                             fit = CallFit::Receiver(chains::line_width(shape.receiver));
                         }
                     }
                     if arguments == 1 && kind.call() && !split {
-                        if let Some(width) = shape.literal_row() {
+                        if let Some(block) = shape.block_method() {
+                            fit = CallFit::Block(block);
+                        } else if let Some(width) = shape.literal_row() {
                             fit = CallFit::LiteralReceiver(width);
                         } else if let Some(condition) = shape.conditional_closure(operand, style) {
                             fit = CallFit::Conditional(condition);
@@ -3941,6 +3996,8 @@ fn list_open<'s>(
                             fit = CallFit::Packed(headers);
                         } else if let Some(method) = shape.argument_method() {
                             fit = CallFit::Method(method);
+                        } else if let Some((header, method)) = shape.callback_method() {
+                            fit = CallFit::CallbackMethod(header, method);
                         } else if let Some(call) = shape.closure_call() {
                             fit = CallFit::ClosureCall(call);
                         } else if !chains::method_call(node)
@@ -3955,15 +4012,16 @@ fn list_open<'s>(
                     }
                 }
                 nested_call |= chains::multiline_call(operand);
-            } else if value.kind() == NodeKind::Expression
+            } else if operand.kind() == NodeKind::Expression
                 && (value.text().len() > 30 || value.text().contains(&b'\n'))
-                && let Some(group) = macro_args::call_group(value)
+                && let Some(group) = macro_args::call_group(operand)
             {
                 if let Some(shape) = macro_args::Shape::read(group) {
                     nested_call |= group.range().start - value.range().start + shape.width > 60;
                 } else {
                     opaque_group |= macro_args::block_group(group)
-                        || matches!(kind, ListKind::Tuple { .. }) && group.text().contains(&b'\n');
+                        || (matches!(kind, ListKind::Tuple { .. }) || group.text().starts_with(b"{"))
+                            && group.text().contains(&b'\n');
                 }
             }
         }
@@ -4058,6 +4116,7 @@ fn list_open<'s>(
         ListKind::SingleArgument {
             call_tries,
             split_method: None,
+            cast: CastLayout::Normal,
             // A short caller can share the receiver line only if the chain breaks before a dot.
             combine_chain: short_callee && !field && (nested_chain || !matches!(fit, CallFit::Closure(..))),
         }
@@ -4125,6 +4184,20 @@ fn list_open<'s>(
             fit = CallFit::OpaqueGroup;
         } else if let Some(args) = closure_list.as_ref().filter(|list| list.first.is_some()) {
             fit = CallFit::ClosureList(args.required);
+        } else if let Some(args) = closure_list
+            .as_ref()
+            .filter(|list| list.call_tail && chains::method_call(node))
+            && let Some((_, width)) = chains::callback_row(node)
+        {
+            let header = chains::line_width(width);
+            fit = if arguments == 2 || node.method_receiver().is_some_and(|r| r.kind() == NodeKind::Path) {
+                CallFit::ClosureList(header)
+            } else {
+                CallFit::FlatCallback {
+                    full: args.required,
+                    header,
+                }
+            };
         } else if let Some(arg) = last.filter(|&n| arguments > 1 && chains::is_closure(n))
             && let Some(body) = chains::closure_tail(arg)
             && matches!(body.kind(), NodeKind::Path | NodeKind::Literal)
@@ -4157,7 +4230,11 @@ fn list_open<'s>(
                 })
                 .and_then(chains::operand_width)
         {
-            fit = CallFit::Range(chains::line_width(width));
+            fit = CallFit::Range(if last.is_some_and(binary::range_wraps) {
+                101
+            } else {
+                chains::line_width(width)
+            });
         } else if arguments == 1
             && !short_callee
             && !line_comment
@@ -4200,7 +4277,7 @@ impl ListStart {
         arm_semicolon: bool,
     ) {
         let end = call.range().end;
-        let method = chains::method_call(call);
+        let method = chains::method_call(call) || matches!(fit, CallFit::Block(block) if block.method);
         if method {
             statements.method(end, lines);
         }
@@ -4216,6 +4293,23 @@ impl ListStart {
                 0
             }
         };
+        // A path used as a value has to fit with the closing punctuation before its type arguments can split.
+        if let Some(arg) = chains::sole_argument(call)
+            && arg.kind() == NodeKind::Path
+            && arg.text().ends_with(b">")
+            && let Some(width) = chains::operand_width(arg)
+            && lines.column() + 2 + reserve(&source[end..]) + width > 100
+        {
+            self.vertical = true;
+            let used = (lines.depth + 1) * 4 + width + 1;
+            if method
+                && (101..=102).contains(&used)
+                && let Some(statement) = statements.current.as_mut()
+            {
+                statement.retain = true;
+            }
+            return;
+        }
         // Split the outer list before an inner call can consume the last columns of the line.
         // A method can still need more room for its try operators.
         if let CallFit::Arguments(width) = fit
@@ -4299,6 +4393,7 @@ impl ListStart {
             combine_chain,
             call_tries,
             split_method,
+            cast,
         } = &mut self.kind
         else {
             if matches!(fit, CallFit::ClosureList(width) if width > 60)
@@ -4308,8 +4403,20 @@ impl ListStart {
                 self.split_closure = true;
                 return;
             }
+            // A separate method can put its final callback in braces.
+            let width = match fit {
+                CallFit::ClosureList(width) => Some(width),
+                CallFit::FlatCallback { full, header } => {
+                    Some(if lines.bytes[lines.start..].trim_ascii_start().starts_with(b".") {
+                        header
+                    } else {
+                        full
+                    })
+                }
+                _ => None,
+            };
             if !self.vertical
-                && let CallFit::ClosureList(width) = fit
+                && let Some(width) = width
             {
                 let used = lines.column() + 2 + reserve(&source[end..]) + method_tries() * 2;
                 self.vertical = used + usize::from(width) > 100
@@ -4355,6 +4462,36 @@ impl ListStart {
             }
             return;
         };
+        if !self.vertical
+            && !*combine_chain
+            && matches!(fit, CallFit::Default)
+            && !chains::short_callee(call)
+            && chains::nested_chain_breaks(call, Some((lines.depth + 1) * 4))
+        {
+            self.vertical = true;
+            return;
+        }
+        if !self.vertical
+            && method
+            && lists.last().is_some_and(|list| {
+                !list.vertical()
+                    && matches!(
+                        list.kind,
+                        ListKind::SingleArgument {
+                            combine_chain: false,
+                            ..
+                        }
+                    )
+            })
+            && let Some(array) = chains::sole_argument(call)
+            && array.kind() == NodeKind::Aggregate
+            && array.text().starts_with(b"[")
+            && chains::array_chain_breaks(array, (lines.depth + 1) * 4)
+            && !chains::array_chain_breaks(array, (lines.depth + 2) * 4)
+        {
+            self.vertical = true;
+            return;
+        }
         // A split path still charges the original call column against its final row.
         // The argument stays horizontal inside the delimiters, so it does not gain a comma.
         if !method && !self.vertical && lines.bytes[lines.start..].trim_ascii_start().starts_with(b">::") {
@@ -4403,7 +4540,34 @@ impl ListStart {
             self.argument_width = chains::line_width(room);
             return;
         }
+        // Measure the last method with the actual closing punctuation, even for chains longer than a line.
+        if !*combine_chain && let CallFit::CallbackMethod(header, method) = fit {
+            let suffix = 1 + reserve(&source[end..]);
+            self.vertical = (lines.depth + 1) * 4 + usize::from(method) + suffix <= 100
+                || lines.column() + 1 + usize::from(header) + suffix > 100;
+            if !self.vertical {
+                *split_method = Some(false);
+            }
+            return;
+        }
         if self.vertical && matches!(fit, CallFit::Default) {
+            let indent = (lines.depth + 1) * 4;
+            let used = lines.column() + 2 + reserve(&source[end..]);
+            // The intermediate method can place its argument on a line with a trailing comma.
+            if !*combine_chain
+                && let Some((open, inner)) = chains::nested_method_open(call)
+                && open <= 60
+                && used + open <= 100
+                && let Some(shape) = chains::Shape::read(inner)
+                && (shape.callback_method().is_some_and(|(header, method)| {
+                    indent + usize::from(header) < 100 && indent + 4 + usize::from(method) >= 100
+                }) || shape
+                    .argument_method()
+                    .is_some_and(|m| m.fits_argument(indent, indent + 4, 1)))
+            {
+                self.vertical = false;
+                return;
+            }
             if let Some(room) = nested_room()
                 && call.text().contains(&b'|')
                 && chains::split_nested_closure(
@@ -4418,20 +4582,118 @@ impl ListStart {
             return;
         }
 
-        // Measure the semicolon that the statement will emit, even when the source omits it.
-        let suffix: &[u8] = if statements
-            .current
-            .as_ref()
-            .is_some_and(|statement| statement.scope.end == end && needs_semicolon(statement.scope.node, source))
-        {
-            b";"
-        } else {
-            &source[end..]
-        };
+        // The closing punctuation of a flat jump includes the semicolon we add.
+        // A closure or a match arm can end this line before the statement ends.
+        let suffix = &source[end..];
+        let jump = statements.current.as_ref().is_some_and(|statement| {
+            let scope = &statement.scope;
+            scope.end <= source.len()
+                && needs_semicolon(scope.node, source)
+                && (scope.end == end
+                    || source.get(end..scope.end).is_some_and(|tail| tail.trim_ascii() == b")")
+                        && lists.last().is_some_and(|list| !list.vertical()))
+        });
         let reserve = reserve(suffix)
-            + usize::from(arm_semicolon && suffix.iter().all(|b| b.is_ascii_whitespace() || *b == b'?'));
+            + usize::from(jump || arm_semicolon && suffix.iter().all(|b| b.is_ascii_whitespace() || *b == b'?'));
         let used = lines.column() + 2 + reserve;
         let indent = (lines.depth + 1) * 4;
+        if method
+            && !*combine_chain
+            && call.range().len() > 30
+            && let Some((head, tail, width)) = chains::sole_argument(call).and_then(chains::wide_method)
+            && used + width > 100
+        {
+            self.vertical = head > 60 || used + head > 100 || indent + tail + 1 + reserve <= 100;
+            *split_method = (!self.vertical).then_some(false);
+            return;
+        }
+        if method
+            && !self.vertical
+            && suffix.trim_ascii_start().starts_with(b"?")
+            && let Some(arg) = chains::sole_argument(call).map(chains::chain_operand)
+            && arg.kind() == NodeKind::Aggregate
+            && arg.text().starts_with(b"[")
+        {
+            // The method and receiver each reserve the tries before the array chooses its layout.
+            *call_tries = Some(0);
+            self.argument_width = chains::line_width(100usize.saturating_sub(used + 2 * method_tries()));
+            return;
+        }
+        if method
+            && lines.column() >= 100
+            && lines.bytes[lines.start..].trim_ascii_start().starts_with(b".")
+            && let Some(statement) = statements.current.as_mut()
+        {
+            statement.retain = true;
+        }
+        if method
+            && !self.vertical
+            && (lines.bytes[lines.start..].trim_ascii_start().starts_with(b".")
+                || lists.last().is_some_and(|l| l.vertical()))
+            && let Some(arg) = chains::sole_argument(call)
+            && let Some(left) = binary::cast_operand(arg)
+            && let Some(width) = chains::operand_width(arg)
+            && used + width > 100
+            && !chains::cast_head(left).is_some_and(|(head, broken)| broken && head <= 60 && used + head <= 100)
+        {
+            if used + width == 101
+                && let Some(statement) = statements.current.as_mut()
+            {
+                statement.retain = true;
+            }
+            self.vertical = true;
+            self.omit_comma = chains::operand_width(left).is_some_and(|w| used + w <= 100);
+            return;
+        }
+        // A name has no inner break. A cast that fills the argument row still needs space for its comma.
+        if !method
+            && !self.vertical
+            && let Some(arg) = chains::sole_argument(call)
+            && let Some(left) = binary::cast_operand(arg)
+            && left.single_token().is_some()
+            && let Some(full) = chains::operand_width(arg)
+            && used + full > 100
+            && indent + full >= 100
+        {
+            if indent + full > 100
+                && let Some(statement) = statements.current.as_mut()
+            {
+                statement.retain = true;
+            }
+            self.vertical = true;
+            *cast = CastLayout::Split(1);
+            return;
+        }
+        // The left operand of a cast can occupy the entire row. Only its first line counts toward the call limit.
+        if !method
+            && !self.vertical
+            && matches!(fit, CallFit::Default)
+            && let Some(arg) = chains::sole_argument(call)
+            && let Some(left) = binary::cast_operand(arg)
+            && let Some((head, broken)) = chains::cast_head(left)
+            && let Some(full) = chains::operand_width(arg)
+        {
+            *call_tries = None;
+            if broken {
+                self.vertical = head > 60 || used + head > 100;
+            } else if lines.column() + 1 + head <= 100 || !chains::nested_argument(arg) {
+                let inline = used + full <= 100;
+                let separate = indent + full < 100;
+                if !inline && separate && head <= 60 {
+                    // The second layout reuses the whole cast. Only its operand had to fit the first line.
+                    *cast = CastLayout::Reused;
+                    self.vertical = used + full > 101;
+                    self.omit_comma = self.vertical && lists.is_empty();
+                } else {
+                    let overflow = !inline || !separate && chains::nested_argument(arg);
+                    self.vertical = overflow && head > 60 || !overflow && !separate;
+                    if !separate {
+                        *cast = CastLayout::Split(chains::line_width(if self.vertical { 1 } else { 1 + reserve }));
+                    }
+                }
+            }
+            return;
+        }
         if let CallFit::RecordCallback(width) = fit {
             self.vertical = width > 60 || used + usize::from(width) > 100;
             if !self.vertical {
@@ -4444,11 +4706,19 @@ impl ListStart {
             return;
         }
         if let CallFit::Record(width, flat) = fit {
-            if used + usize::from(flat) <= 100 {
+            let width = usize::from(width);
+            let room = nested_room();
+            if used + usize::from(flat) <= 100 && (method || room.is_none_or(|limit| usize::from(flat) <= limit)) {
                 return;
             }
-            let width = usize::from(width);
-            self.vertical |= width > 60 || used + width > 100 || nested_room().is_some_and(|room| width > room);
+            self.vertical |= width > room.unwrap_or(60) || used + width > 100;
+            if !method
+                && !self.vertical
+                && let Some(room) = room
+            {
+                *call_tries = Some(0);
+                self.argument_width = chains::line_width(room);
+            }
             if self.vertical
                 && indent + width >= 100
                 && let Some(statement) = statements.current.as_mut()
@@ -4469,7 +4739,7 @@ impl ListStart {
             } else {
                 prefix
             };
-            self.vertical = width > 60 || used + usize::from(width) > 100;
+            self.vertical |= width > 60 || used + usize::from(width) > 100;
             *split_method = Some(false);
             return;
         }
@@ -4518,14 +4788,32 @@ impl ListStart {
             *split_method = (!self.vertical).then_some(placement == chains::Placement::Method);
             return;
         }
+        // The outer constructor limits this call. A short receiver can keep the method beside it and split the body.
+        if !method
+            && let CallFit::ClosureCall(callback) = fit
+            && callback.short_receiver
+            && let Some(room) = nested_room()
+        {
+            let right = (lines.column() + 1 + room).min(100);
+            let placement = callback.placement(100 - room, indent, 100 - right, *combine_chain);
+            self.vertical = matches!(placement, chains::Placement::Argument | chains::Placement::Method);
+            self.omit_comma = *combine_chain && placement != chains::Placement::Block;
+            *split_method = Some(false);
+            if placement == chains::Placement::Block {
+                *call_tries = Some(0);
+            }
+            return;
+        }
         // A short receiver can stay beside its method. Compare both layouts within the outer argument budget below.
         if let CallFit::ClosureCall(callback) = fit
             && (!callback.short_receiver || method || nested_room().is_none())
         {
             let placement = callback.placement(used, indent, reserve + 1, *combine_chain);
             self.vertical |= placement == chains::Placement::Argument;
-            self.omit_comma =
-                *combine_chain && matches!(placement, chains::Placement::Argument | chains::Placement::Inline);
+            // A split method still needs a comma after the argument. A flat callback can use the whole row.
+            self.omit_comma = *combine_chain
+                && callback.fits_argument(indent)
+                && matches!(placement, chains::Placement::Inline | chains::Placement::Argument);
             *combine_chain = placement == chains::Placement::Method;
             return;
         }
@@ -4536,15 +4824,31 @@ impl ListStart {
         if self.vertical
             && let CallFit::Method(method) = fit
         {
-            self.vertical = !method.fits_argument(lines.column() + 1, indent, 1 + reserve);
+            self.vertical =
+                !method.fits_argument(lines.column() + 1, indent, 1 + reserve) || method.cast_fills_line(call, indent);
             return;
         }
         if !self.vertical
             && let CallFit::Closure(open, head) = fit
         {
             let used = nested_room().map_or(used, |room| used.max(100usize.saturating_sub(room)));
-            let placement = head.placement(open, used);
+            let middle = chains::nested_method_open(call);
+            let placement = head.placement(open, used + usize::from(middle.is_some()));
             self.vertical = !*combine_chain && placement == chains::Placement::Argument;
+            if let Some((first, inner)) = middle {
+                // The intermediate call reserves its own closing parenthesis.
+                let room = 100usize.saturating_sub(used);
+                if usize::from(open) + 1 > room
+                    && first <= room.min(60)
+                    && !chains::Shape::read(inner).is_some_and(|s| s.split_at(indent, indent + 4, 1))
+                {
+                    self.vertical = false;
+                }
+                if !self.vertical {
+                    *call_tries = Some(0);
+                    self.argument_width = chains::line_width(room);
+                }
+            }
             self.split_closure = placement == chains::Placement::Block;
             return;
         }
@@ -4590,6 +4894,14 @@ impl ListStart {
             room = 100usize.saturating_sub(indent + 1);
         }
         let prefix_room = nested_room();
+        // An array inside a function inherits the outer argument width through the opening bracket.
+        if prefix_room.is_some()
+            && !method
+            && call_tries.is_none()
+            && chains::sole_argument(call).is_some_and(|arg| chains::chain_operand(arg).text().starts_with(b"["))
+        {
+            *call_tries = Some(0);
+        }
         if call_tries.is_some() {
             if chains::nested_head_overflows(call, room) {
                 self.vertical = true;
@@ -4610,7 +4922,7 @@ impl ListStart {
 
 struct BrokenChain {
     column: usize,
-    split_last: bool,
+    split_last: Option<usize>,
     span: Range<usize>,
     first_dot: usize,
     indent: ChainIndent,
@@ -4686,6 +4998,16 @@ impl List {
 
     fn vertical(&self) -> bool {
         matches!(self.layout, ListLayout::Vertical { .. })
+    }
+
+    /// Only horizontal constructors share the arrow with their contents. A vertical list reserves one comma.
+    fn pattern_suffix(&self) -> Option<usize> {
+        let ListKind::Types(group) = self.kind else { return None };
+        Some(if self.vertical() {
+            1
+        } else {
+            usize::from(group.arm_suffix?) + 2
+        })
     }
 
     /// An enclosing argument list can move this call intact to a new line.
@@ -4806,11 +5128,9 @@ impl List {
             });
         let suffix = match self.kind {
             ListKind::Record if following.starts_with(b"=>") => 5,
-            ListKind::Record
-                if let Some(ListKind::Types(group)) = parent.map(|list| list.kind)
-                    && let Some(suffix) = group.arm_suffix =>
-            {
-                usize::from(suffix) + 1
+            ListKind::Record if let Some(suffix) = parent.and_then(List::pattern_suffix) => {
+                // The next alternative uses a fresh width. Reserve `, ..` in this record before joining them.
+                suffix + 4 * usize::from(self.omit_comma && following.starts_with(b"|"))
             }
             ListKind::Record
                 if parent.is_some_and(|outer| matches!(outer.kind, ListKind::SingleArgument { .. }))
@@ -4830,7 +5150,17 @@ impl List {
             {
                 1
             }
-            _ if nested => usize::from(closing_punctuation(following, false, parents.iter().rev()).0),
+            _ if nested
+                || matches!(
+                    self.kind,
+                    ListKind::Array {
+                        elements: Elements::Multiple,
+                        ..
+                    }
+                ) && parent.is_some_and(|l| !l.vertical() && matches!(l.kind, ListKind::SingleArgument { .. })) =>
+            {
+                usize::from(closing_punctuation(following, false, parents.iter().rev()).0)
+            }
             ListKind::Parameters { suffix, .. } => usize::from(suffix),
             _ => usize::from(following.first().is_some_and(|&byte| {
                 matches!(byte, b';' | b'?')
@@ -4884,7 +5214,7 @@ impl List {
                     && start >= lines.start
                     && end.saturating_sub(argument) + (lines.depth + 1) * 4 + 2 <= 100
         });
-        let nested_call = self.kind.call()
+        let nested_call = (self.kind.call() || matches!(self.kind, ListKind::Array { .. }))
             && parent
                 .and_then(|outer| outer.nested_room(start, lines.start))
                 .is_some_and(|room| {
@@ -4892,6 +5222,15 @@ impl List {
                     // Keep both delimiters together and let the parent choose its break.
                     size > room
                         || size == room
+                            && !(self.omit_comma
+                                && matches!(
+                                    self.kind,
+                                    ListKind::SingleArgument {
+                                        combine_chain: true,
+                                        split_method: Some(false),
+                                        ..
+                                    }
+                                ))
                             && !(self.nested_width().is_some()
                                 && lines.bytes.ends_with(b"()")
                                 && !lines.bytes.ends_with(b"!()"))
@@ -4899,11 +5238,20 @@ impl List {
         let full = nested_call
             || self.kind == ListKind::Record
                 && parent.is_some_and(|list| {
-                    list.inline_arguments(lines)
-                        && matches!(list.layout, ListLayout::Horizontal { start, .. } if end + 2 > start + 60)
+                    (list.inline_arguments(lines) || list.nested_width().is_some())
+                        && matches!(list.layout, ListLayout::Horizontal { start, .. }
+                            if start >= lines.start && end + 2 > start + list.nested_width().unwrap_or(60))
                 })
             || !outer_can_wrap
                 && columns + usize::from(record) > 100
+                && !(columns == 101
+                    && matches!(
+                        self.kind,
+                        ListKind::SingleArgument {
+                            cast: CastLayout::Reused,
+                            ..
+                        }
+                    ))
                 && !parent.is_some_and(|p| self.kind.call() && columns <= 100 + p.block_allowance(lines))
             || if record {
                 size.saturating_sub(1) > if self.kind == ListKind::Variant { 35 } else { 18 }
@@ -5027,6 +5375,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
     let mut last_binary_break = 0;
     let mut last_line_break = 0;
     let mut cast_column = 0;
+    let mut range_columns = Stack::<(usize, usize), 2>::new();
     let mut guard_end = None;
     let mut commented_arm: Option<SyntaxNode<'_>> = None;
     let mut closure_headers = Stack::<(usize, usize), 2>::new();
@@ -5038,6 +5387,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
     let mut supertraits: Option<(usize, bool)> = None;
     let mut inline_if_end = 0;
     let mut broken_pattern = None;
+    let mut slice_line = None;
+    let mut reused_cast = None;
+    let mut field_pattern_end = 0;
     let mut headers = Headers::new();
     let mut try_header = (0, 0);
     let mut result_line = None;
@@ -5067,6 +5419,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
         let control_brace = parts.control_brace;
         let impl_type = parts.impl_type;
         let chain = parts.chain.take();
+        let lower_bound = chain.is_some()
+            && parts
+                .stack
+                .iter()
+                .rev()
+                .take_while(|f| f.node.range().start == part.range.start)
+                .any(|f| f.node.kind() == NodeKind::Range && binary::operator(f.node).is_some());
         let shape = chain.and_then(|node| {
             parts
                 .first_argument
@@ -5134,7 +5493,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             }
         }
         if let Some(brace) = control_brace {
-            headers.push((brace, lines.start, lines.column()));
+            let column = if part.text == b"if" && previous.as_ref().is_some_and(|p| p.text == b"else") {
+                lines.depth * 4
+            } else {
+                lines.column()
+            };
+            headers.push((brace, lines.start, column));
             if part.text == b"try"
                 && let Some(frame) = parts.stack.last()
             {
@@ -5222,7 +5586,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     let used = lines.column() + if start == lines.start { 1 } else { column };
                     split_empty = used + 2 + suffix > 100;
                 }
-                if start == lines.start && lines.column() + 2 <= 100 {
+                if part.range.start < inline_if_end || start == lines.start && lines.column() + 2 <= 100 {
                     continue;
                 }
                 let row = &lines.bytes[lines.start..];
@@ -5324,6 +5688,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 lines.space();
             }
         }
+        if lower_bound {
+            range_columns.push((part.range.start, lines.column()));
+        }
         if let (Some(chain), Some(node)) = (shape, chain) {
             // A call in a block has its own column even while the outer list stays open.
             // A horizontal argument list can still split at its commas and reset the receiver column.
@@ -5344,9 +5711,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             };
             let indent = (lines.depth + 1) * 4;
             let following = source[node.range().end..].trim_ascii_start().first().copied();
-            // A field name or a borrow can precede the receiver. The list still prints its comma on this line.
+            // A field name, borrow or range can precede the receiver. The list still prints its comma.
+            let upper_bound = previous.as_ref().is_some_and(|p| {
+                matches!(p.role,
+                Role::Binary(range) if range.kind() == NodeKind::Range
+                    && continuations.last().is_some_and(|(span, _)| *span == range.range()))
+            });
             let argument_comma = lists.last().is_some_and(|list| {
-                matches!(list.layout, ListLayout::Vertical { parent_depth, .. } if parent_depth + 1 == lines.depth)
+                matches!(list.layout, ListLayout::Vertical { parent_depth, .. }
+                    if parent_depth + 1 + usize::from(upper_bound) == lines.depth)
                     && list.trailing_comma()
                     && following.is_some_and(|b| b == b',' || b == list.kind.closer())
             });
@@ -5365,7 +5738,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     + usize::from(jump);
             if let Some(statement) = statements.current.as_mut() {
                 let direct = statement.scope.node.range().start == chain.span.start;
+                if direct || binding {
+                    statement.retain |= chain.string_receiver_overflows(indent, options.style_edition);
+                }
                 statement.retain |= chain.retain_statement(
+                    node,
                     lines.column(),
                     indent,
                     suffix + usize::from(argument_comma),
@@ -5422,11 +5799,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 })
                 .unwrap_or_else(|| {
                     let indent = (lines.depth + 1) * 4;
-                    chain.split_at(column, indent, reserve)
+                    !chains::method_type_break(node, column, indent + reserve)
+                        && (argument_comma && chain.split_before_comma(indent)
+                            || chain.split_at(column, indent, reserve))
                         || chain.move_conditional(column + reserve, indent + reserve, options.style_edition)
                 });
-            let split_last = !split_links && !assignment && chain.split_last_list(column + reserve, indent + reserve);
-            if split_links || assignment || chain.follow_receiver || split_last {
+            let split_last = if split_links || assignment {
+                None
+            } else {
+                chain.split_last_list(node, column + reserve, indent + reserve)
+            };
+            if split_links || assignment || chain.follow_receiver || split_last.is_some() {
                 let indent = if !split_links {
                     ChainIndent::Inline
                 } else if lines.at_start()
@@ -5544,17 +5927,23 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     lines.space();
                 }
                 lines.write(b"|");
+                // An enclosing call can keep a closure on its own line. A block inside that call starts a new line.
+                let tail = source[node.range().end..].trim_ascii_start().starts_with(b"}");
                 if !next.as_ref().is_some_and(|p| p.text == b"|")
                     && let ListKind::Parameters { flat, result, .. } = parameters(node)
                     && (lists
                         .last()
                         .is_some_and(|l| l.split_closure && matches!(l.kind, ListKind::Arguments { .. }))
-                        || lists.last().is_none_or(List::vertical)
-                            && (split_record_parameter(node)
-                                || lines.column()
-                                    + usize::from(flat)
-                                    + result.map_or(5, |w| 8 + usize::from(w) + usize::from(!lists.is_empty()))
-                                    > 100))
+                        || !lists.last().is_some_and(
+                            |l| matches!(l.layout, ListLayout::Horizontal { start, .. } if start >= lines.start),
+                        ) && (split_record_parameter(node)
+                            || lines.column()
+                                + usize::from(flat)
+                                + usize::from(!tail)
+                                + result.map_or(4, |w| {
+                                    7 + usize::from(w) + usize::from(lists.last().is_some_and(List::vertical))
+                                })
+                                > 100))
                 {
                     closure_headers.push((node.range().start, lines.column()));
                 }
@@ -5576,7 +5965,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     }
                 }
             }
-            Role::ClosePipe(node) => {
+            Role::ClosePipe(node, borrowed) => {
                 lines.write(b"|");
                 if closure_headers
                     .pop_if(|(start, _)| *start == node.range().start)
@@ -5595,8 +5984,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     }
                     // A split parameter list keeps the original block around a match.
                     keep_closure_block = next.as_ref().map(|p| p.range.start);
-                    if lists.last().is_some_and(List::vertical)
-                        && lines.column() + 2 + lines.depth * 4 > 100
+                    let tail = next.as_ref().is_some_and(|p| p.text == b"{")
+                        && source[node.range().end..].trim_ascii_start().starts_with(b"}");
+                    if (tail || lists.last().is_some_and(List::vertical))
+                        && lines.column() + 1 + usize::from(!tail) + lines.depth * 4 > 100
                         && let Some(statement) = statements.current.as_mut()
                     {
                         statement.retain = true;
@@ -5619,7 +6010,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             })
                         || chains::multiline_loop(body).is_some_and(|keyword| {
                             keyword != b"loop"
-                                || options.style_edition == crate::StyleEdition::E2024
+                                || !borrowed
+                                    && options.style_edition == crate::StyleEdition::E2024
                                     && lists.last().is_some_and(|list| list.kind.call() && !list.vertical())
                         })
                         || lists
@@ -5688,7 +6080,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                 if let Some((head, _)) = chains::record_argument(body) {
                                     return lines.bytes.len() - start + usize::from(head) > 60;
                                 }
-                                return chains::closure_call_overflows(body, lines.bytes.len() - start);
+                                return chains::closure_call_width(body).is_some_and(|width| {
+                                    lines.bytes.len() - start + width > 60
+                                        || body.text().ends_with(b"()")
+                                            && chains::method_call(body)
+                                            && lines.column()
+                                                + width
+                                                + usize::from(closing_punctuation(suffix, true, lists.iter().rev()).0)
+                                                > 100
+                                });
                             }
                             false
                         }))
@@ -5701,6 +6101,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 }
             }
             Role::RecordValue(value) if value.kind() == NodeKind::Pattern => {
+                field_pattern_end = value.range().end;
                 lines.write(b":");
                 if lines.column() + 1 + record_pattern_width(value, lines.depth * 4) > 100 {
                     lines.line();
@@ -5717,7 +6118,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 let call = value.kind() == NodeKind::Postfix;
                 let width = || {
                     if call {
-                        chains::free_call_head(value, 100usize.saturating_sub(column))
+                        chains::record_value_head(value, 100usize.saturating_sub(column))
                     } else {
                         chains::operand_width(value)
                     }
@@ -5949,7 +6350,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         }
                     });
                 let call = if part.text == b"=" {
-                    chains::free_call_head(value, 100usize.saturating_sub(column))
+                    chains::binding_call_head(value, 100usize.saturating_sub(column))
                 } else {
                     None
                 };
@@ -5960,13 +6361,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         && part.text == b"="
                         && indent + value.range().len() >= 100
                         && let Some(Kind::Literal(kind)) = value.single_token()
-                        && (matches!(
+                        && matches!(
                             kind,
-                            Literal::ByteStr | Literal::RawByteStr | Literal::CStr | Literal::RawCStr
-                        ) || kind == Literal::Str && options.style_edition == crate::StyleEdition::E2021)
+                            Literal::Str | Literal::ByteStr | Literal::RawByteStr | Literal::CStr | Literal::RawCStr
+                        )
                     {
-                        statement.retain |=
-                            chains::token_width(value.text()).is_some_and(|width| indent + width >= 100);
+                        statement.retain |= chains::string_overflow(value.text(), indent, options.style_edition, false);
                     }
                 }
                 // A line comment can share the equals sign's line. Indent through the end of the value.
@@ -6028,16 +6428,44 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     lines.space();
                 }
             }
+            // The binding reserves `@ ` before it formats the nested pattern. The leading space can need a break.
+            Role::Infix
+                if part.text == b"@"
+                    && let Some(Role::ListOpen(ListKind::Types(group), _)) = next.as_ref().map(|n| &n.role)
+                    && let Some(list) = lists.last()
+                    && list.vertical()
+                    && let limit = if list.kind == ListKind::Record {
+                        100 + 4 * usize::from(continuations.last().is_some_and(|(r, _)| r.contains(&part.range.start)))
+                    } else {
+                        99
+                    }
+                    && lines.column() + 2 + usize::from(group.width) == limit =>
+            {
+                lines.line();
+                lines.write(b"@ ");
+            }
             Role::Alternative {
                 arm,
                 remaining,
                 next,
                 end,
             } => {
-                // A binding can move the value below its equals sign.
-                let suffix = if arm { b" => {".len() } else { b" =".len() };
+                // A separate field value keeps the width of its original field.
+                let field = end <= field_pattern_end;
+                let separate = field && continuations.last().is_some_and(|(r, _)| r.end == field_pattern_end);
+                let limit = if separate {
+                    104
+                } else if field && arm {
+                    100
+                } else {
+                    100usize.saturating_sub(lists.last().and_then(List::pattern_suffix).unwrap_or(if arm {
+                        5
+                    } else {
+                        2
+                    }))
+                };
                 if let Some((width, packed)) = remaining
-                    && (lines.column() + width + suffix > 100
+                    && (lines.column() + width > limit
                         || matches!(
                             lines.bytes[lines.start..].trim_ascii_start().first(),
                             Some(b')' | b']' | b'}')
@@ -6046,9 +6474,12 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     broken_pattern = Some((end, packed));
                 }
                 if broken_pattern.is_some_and(|(stop, packed)| {
-                    stop == end && (!packed || next.is_some_and(|width| lines.column() + 3 + width + suffix > 100))
+                    stop == end && (!packed || next.is_some_and(|width| lines.column() + 3 + width > limit))
                 }) {
                     lines.line();
+                    if field && !separate {
+                        lines.bytes.spaces((lines.depth + 1) * 4);
+                    }
                 } else {
                     lines.space();
                 }
@@ -6193,17 +6624,33 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             && !matches!(inserted_blocks.last(), Some((end, InsertedBlock::Closure)) if *end == span.end),
                     )
                 };
-                // A cast after a split chain budgets the entire last row against the original expression width.
-                let offset = if part.text == b"as" {
-                    let start = core::mem::take(&mut cast_column);
-                    if span.start < last_line_break { start } else { 0 }
+                // A cast or range after a split call counts its last row against the original expression width.
+                let start = if part.text == b"as" {
+                    core::mem::take(&mut cast_column)
+                } else if range {
+                    range_columns
+                        .pop_if(|&(at, _)| at == span.start)
+                        .map_or(0, |(_, column)| column)
                 } else {
                     0
                 };
+                let offset = if span.start < last_line_break { start } else { 0 };
                 let available = 100usize.saturating_sub(lines.bytes.len() - lines.start + reserve + offset);
                 // A short prefix can keep the next operand. A final word still needs its full line budget.
                 let past_indent = lines.column() > (lines.depth + 1) * 4;
                 if active
+                    || part.text == b"as"
+                        && lists.last().is_some_and(|l| {
+                            matches!(
+                                l.kind,
+                                ListKind::SingleArgument {
+                                    cast: CastLayout::Split(_),
+                                    ..
+                                }
+                            )
+                        })
+                        && suffix.starts_with(b")")
+                        && !lines.bytes[lines.start..].trim_ascii_start().starts_with(b")")
                     || !outer_list
                         && (root.kind() == NodeKind::Binary
                             && binary::breakable(part.text)
@@ -6347,7 +6794,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         .as_ref()
                         .is_some_and(|p| matches!(p.role, Role::RecordClose | Role::RecordComma));
                 // A value already below the field name gets the full continuation line.
-                let comma = field && !continuations.last().is_some_and(|(span, _)| span.end == part.range.end);
+                let argument = previous.as_ref().is_some_and(|p| p.text == b">")
+                    && lists.last().is_some_and(|list| list.kind.call() && list.vertical());
+                let comma =
+                    argument || field && !continuations.last().is_some_and(|(span, _)| span.end == part.range.end);
                 let suffix = statements.chain_suffix(next.as_ref().is_some_and(|p| p.text == b"."), &lines);
                 let call = signature.is_none()
                     && after >= 100
@@ -6358,6 +6808,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         > 100
                     && (lists.is_empty()
                         || field
+                        || argument
                         || after > 100
                             && lists
                                 .last()
@@ -6396,20 +6847,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     && let ListKind::Types(outer) = parent.kind
                     && let Some(suffix) = outer.arm_suffix
                 {
-                    group.arm_suffix = Some(if parent.vertical() { 0 } else { suffix.saturating_add(1) });
+                    group.arm_suffix = Some(if parent.vertical() {
+                        0
+                    } else if outer.close == b']' && options.style_edition == crate::StyleEdition::E2021 {
+                        suffix
+                    } else {
+                        suffix.saturating_add(1)
+                    });
                 }
                 let mut start = ListStart {
                     kind,
                     split_closure: false,
                     vertical,
-                    argument_width: if options.style_edition == crate::StyleEdition::E2021
-                        && matches!(kind, ListKind::Array { .. })
-                        && parts.stack.last().is_some_and(|f| f.node.kind() == NodeKind::Pattern)
-                    {
-                        100
-                    } else {
-                        60
-                    },
+                    argument_width: 60,
                     omit_comma: matches!(kind, ListKind::Parameters { variadic: true, .. }),
                 };
                 // Decide a row of calls before the first element spends the remaining space on its own arguments.
@@ -6485,25 +6935,34 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     // A receiver that ends at the margin still needs the chain's final semicolon.
                     if !start.vertical
                         && matches!(kind, ListKind::SingleArgument { .. })
-                        && source[call.range().end..limit].trim_ascii_start().starts_with(b".")
+                        && !matches!(fit, CallFit::NestedFunction(..))
+                        && let tail = source[call.range().end..limit].trim_ascii_start()
+                        && (tail.starts_with(b".")
+                            || lines.bytes.ends_with(b">")
+                                && tail
+                                    .strip_prefix(b"?")
+                                    .is_some_and(|s| s.trim_ascii_start().starts_with(b".")))
                         && chains.last().is_some_and(|chain| {
                             chain.span.start == call.range().start
                                 && !matches!(chain.indent, ChainIndent::Continuation | ChainIndent::Aligned)
                                 && source[chain.span.end..].trim_ascii_start().starts_with(b";")
                         })
-                        && chains::method_argument_width(call).is_some_and(|width| lines.column() + width + 2 == 100)
+                        && (chains::method_argument_width(call).is_some_and(|width| {
+                            lines.column() + width + 2 + usize::from(tail.starts_with(b"?")) == 100
+                        }) || lines.bytes.ends_with(b">")
+                            && chains::nested_head_overflows(call, 100usize.saturating_sub(lines.column() + 3)))
                     {
                         start.vertical = true;
                     }
                     // The chain used only the last opening parenthesis when it measured this line.
-                    if chains.last().is_some_and(|c| c.split_last && c.span == call.range()) {
+                    if chains.last().is_some_and(|c| c.split_last == Some(call.range().end)) {
                         start.vertical = true;
                         start.split_closure = false;
                     }
                     // The final method first tries to extend the receiver's closing row.
                     // If the method itself cannot fit there, it gets a full continuation line.
                     if chains.last().is_some_and(|chain| {
-                        chain.indent == ChainIndent::Aligned && !chain.split_last && chain.span == call.range()
+                        chain.indent == ChainIndent::Aligned && chain.split_last.is_none() && chain.span == call.range()
                     }) && let Some(ending) = lines.bytes[..lines.start]
                         .strip_suffix(b"\n")
                         .and_then(|text| text.rsplit(|&b| b == b'\n').next())
@@ -6546,14 +7005,28 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 {
                     lines.space();
                 }
-                let column = lines.column();
+                // Style 2021 measures each slice element with the same width before joining the elements.
+                let mut column = lines.column();
+                if matches!(kind, ListKind::Types(_))
+                    && options.style_edition == crate::StyleEdition::E2021
+                    && let Some(parent) = lists.last()
+                    && matches!(parent.kind, ListKind::Types(g) if g.close == b']')
+                    && let ListLayout::Horizontal { start, .. } = parent.layout
+                    && start >= lines.start
+                {
+                    let element = commas
+                        .range(parent.first_comma..commas.depth)
+                        .next_back()
+                        .map_or(start, |at| at + 2);
+                    column = column.saturating_sub(element - start + 1);
+                }
                 let comments = if part.text == b"(" && matches!(kind, ListKind::Types(_) | ListKind::Parameters { .. })
                 {
                     next.as_ref().and_then(|first| parts.input_comments(first))
                 } else {
                     None
                 };
-                let vertical = start.vertical && comments.is_none()
+                let mut vertical = start.vertical && comments.is_none()
                     || match kind {
                         ListKind::Types(_) if let Some((text, _)) = comments => {
                             text.starts_with(b"//")
@@ -6562,12 +7035,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         ListKind::Parameters { .. } if comments.is_some() => false,
                         ListKind::ClosureArgument(head) => {
                             lists.last().is_some_and(|list| list.split_closure)
-                                || head.is_some_and(|h| h.wraps(column + 1))
+                                || head.is_some_and(|h| {
+                                    let tail = matches!(part.role, Role::CallOpen(_, _, call, _)
+                                        if source[call.range().end..].trim_ascii_start().starts_with(b"}")
+                                            || inserted_blocks.last().is_some_and(|&(end, _)| end == call.range().end));
+                                    h.wraps_at(column + 1, tail)
+                                })
                         }
                         ListKind::Generics { width, owner } => {
                             let reserve = match owner {
-                                GenericOwner::Function => 4,
-                                GenericOwner::TraitAlias => 2,
+                                GenericOwner::Function { brace: true } => 4,
+                                GenericOwner::Function { brace: false } | GenericOwner::TraitAlias => 2,
                                 GenericOwner::Impl2021 => 5,
                                 GenericOwner::Item => 0,
                             };
@@ -6625,14 +7103,28 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                     lists.last().and_then(|l| l.nested_room(lines.bytes.len(), lines.start)) =>
                         {
                             // A nested expression path fits its type arguments before inserting the two colons.
-                            g.multiline || usize::from(g.width) > room + 2
+                            let limit = if room == 0 {
+                                101usize.saturating_sub(column)
+                            } else {
+                                room + 2
+                            };
+                            g.multiline || usize::from(g.width) > limit
+                        }
+                        ListKind::Types(g)
+                            if g.close == b'>'
+                                && let Some(ListKind::SingleArgument {
+                                    cast: CastLayout::Split(reserve),
+                                    ..
+                                }) = lists.last().map(|l| l.kind) =>
+                        {
+                            g.multiline || column + usize::from(g.width) + usize::from(reserve) > 100
                         }
                         ListKind::Types(g) => {
                             // Rustfmt first measures a function result without the preceding closing parenthesis and space.
                             let limit = if let Some(suffix) = g.arm_suffix {
                                 100usize.saturating_sub(usize::from(suffix))
                             } else if !closure_headers.is_empty()
-                                && (g.tuple_pattern || g.close == b'>')
+                                && (g.pattern_list || g.close == b'>')
                                 && !lists.last().is_some_and(|list| matches!(list.kind, ListKind::Types(_)))
                             {
                                 // Only the outer parameter reserves the pipes, space, brace and suffix.
@@ -6658,18 +7150,45 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                     || g.inner_prefix
                                         .is_none_or(|prefix| column + usize::from(prefix) + 1 > limit)
                                         && column + usize::from(g.width) + 1 > limit
-                                        // A tuple pattern must fit all its elements, even inside a closure argument.
+                                        // A callback's outer argument list cannot move a pattern on a later line.
                                         && !lists.last().is_some_and(|list| {
                                             matches!(list.layout, ListLayout::Horizontal { start, .. }
                                                 if !matches!(list.kind, ListKind::Types(_))
-                                                && (!g.tuple_pattern || g.arm_suffix.is_none() && start >= lines.start))
+                                                && (!g.pattern_list && !lines.bytes[lines.start..].ends_with(b"::")
+                                                    || g.arm_suffix.is_none() && start >= lines.start))
                                         }))
                         }
                         _ => false,
                     };
+                if column + 1 > 102
+                    && part.text == b"<"
+                    && lines.bytes[lines.start..].ends_with(b"::")
+                    && let Some(statement) = statements.current.as_mut()
+                {
+                    // Even before the path separator, the opening bracket cannot fit.
+                    statement.retain = true;
+                }
+                if let ListKind::Types(g) = kind
+                    && let Some(inner) = g.method_type
+                    && g.inner_prefix.is_none()
+                {
+                    // A method on its own continuation line gets the full line for its opening parenthesis.
+                    let dot = lines.bytes[lines.start..]
+                        .iter()
+                        .rposition(|&b| b == b'.')
+                        .unwrap_or(lines.depth * 4);
+                    let reserve = usize::from(dot > lines.depth * 4);
+                    vertical = false;
+                    if column + usize::from(g.width) + 1 + reserve > 100
+                        && dot + usize::from(inner) + reserve <= 100
+                        && let Some(statement) = statements.current.as_mut()
+                    {
+                        statement.retain = true;
+                    }
+                }
                 let record = matches!(kind, ListKind::Record | ListKind::Variant);
                 if record
-                    || matches!(kind, ListKind::Array { .. } | ListKind::Tuple { .. })
+                    || (matches!(kind, ListKind::Tuple { .. }) || kind.closer() == b']')
                         && previous.as_ref().is_some_and(|p| {
                             keyword_before_group(p.text)
                                 || p.text.starts_with(b"'")
@@ -6869,9 +7388,46 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 }
                 let split_return = list.split_return && next.as_ref().is_some_and(|p| p.text == b"-");
                 let kind = list.kind;
-                let receiver_comma = chains
-                    .last()
-                    .is_some_and(|chain| next.as_ref().is_some_and(|p| p.range.start == chain.first_dot));
+                if !list.vertical()
+                    && matches!(
+                        kind,
+                        ListKind::SingleArgument {
+                            cast: CastLayout::Reused,
+                            ..
+                        }
+                    )
+                {
+                    reused_cast = Some(lines.start);
+                }
+                if matches!(kind, ListKind::Types(g) if g.close == b']')
+                    && options.style_edition == crate::StyleEdition::E2021
+                {
+                    slice_line = Some(lines.start);
+                }
+                // A block inside a vertical argument has its own line budget.
+                let receiver_comma = chains.last().is_some_and(|chain| {
+                    next.as_ref().is_some_and(|p| p.range.start == chain.first_dot)
+                        && lists.last().is_some_and(|list| {
+                            matches!(list.layout, ListLayout::Vertical { parent_depth, .. }
+                            if parent_depth + 1 == lines.depth)
+                        })
+                });
+                // A method after the enclosing calls starts on the next line. The receiver reserves its terminator.
+                if matches!(
+                    kind,
+                    ListKind::Array {
+                        elements: Elements::Multiple,
+                        packed: false
+                    }
+                ) && let ListLayout::Horizontal { start, .. } = list.layout
+                    && start >= lines.start
+                    && let Some(chain) = chains.iter().rev().find(|c| part.range.end < c.first_dot)
+                    && source[chain.span.end..].trim_ascii_start().starts_with(b";")
+                    && let (closers, true) = closing_punctuation(&source[part.range.end..], false, lists.iter().rev())
+                {
+                    let room = 100usize.saturating_sub(start - lines.start + usize::from(closers) + 2);
+                    list.argument_width = chains::line_width(room.min(60));
+                }
                 list.close(
                     &mut lines,
                     next.as_ref().map_or(&[], |p| {
@@ -6879,7 +7435,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             b";"
                         } else if inserted_blocks.last().is_some_and(|&(end, _)| end == part.range.end) {
                             b""
-                        } else if (list.kind.singleton() || list.kind == ListKind::Record)
+                        } else if (list.kind.singleton()
+                            || matches!(list.kind, ListKind::Record | ListKind::Array { .. }))
                             && matches!(p.text, b")" | b"]" | b",")
                             || list.kind == ListKind::Record && p.text == b"="
                         {
@@ -6894,6 +7451,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     &mut list_scratch,
                 );
                 commas.truncate(list.first_comma);
+                // The call of a generic function in a chain must fit through its opening parenthesis.
+                if part.text == b">"
+                    && lines.column() >= 100
+                    && next.as_ref().is_some_and(|p| p.text == b"(")
+                    && lists.last().is_some_and(|l| l.vertical() && l.kind.call())
+                    && (statements.method.is_some()
+                        || chains.last().is_some_and(|chain| part.range.start < chain.first_dot))
+                    && let Some(statement) = statements.current.as_mut()
+                {
+                    statement.retain = true;
+                }
                 if let ListKind::Parameters {
                     result: Some(width), ..
                 } = kind
@@ -7005,9 +7573,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         }
                         statement.retain = true;
                     }
-                    // A newly inserted closure block puts the enclosing call's punctuation on the next line.
+                    // A closure or match arm block puts the enclosing punctuation on the next line.
                     let surrounding = match inserted_blocks.last() {
-                        Some((end, InsertedBlock::Closure)) if *end == node.range().end => &source[..*end],
+                        Some((end, InsertedBlock::Closure | InsertedBlock::Arm { semicolon: false }))
+                            if *end == node.range().end =>
+                        {
+                            &source[..*end]
+                        }
                         _ => source,
                     };
                     let at = lines.bytes.len();
@@ -7643,7 +8215,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         // A multi-line guard puts a nonempty arm on its own line, even when the pattern stayed put.
                         let split_guard = split_guard.is_some()
                             || block_guard
-                            || matches!(part.role, Role::ArmArrow(_)) && lines.column() + 2 > 100
+                            || matches!(part.role, Role::ArmArrow(_))
+                                && lines.column() + 1 + usize::from(slice_line != Some(lines.start)) > 100
                             || matches!(part.role, Role::ArmArrow(Some(tail)) if chains::attributed_tail(tail));
                         let jump = matches!(part.role, Role::ArmArrow(Some(tail)) if is_jump(tail, source));
                         if let Role::ArmArrow(Some(tail)) = part.role
@@ -7805,7 +8378,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             && !matches!(part.role, Role::OriginalExpression)
             && lists.is_empty()
             && lines.bytes.len() - lines.start > 100
-            && lines.printed_width(0) > if result_line == Some(lines.start) { 102 } else { 100 }
+            // Style 2021 joins a slice pattern before it chooses a line for the arm body or initializer.
+            && !(slice_line == Some(lines.start) && matches!(part.role, Role::ArrayClose | Role::ArmArrow(_)))
+            && lines.printed_width(0) > if result_line == Some(lines.start)
+                || part.text == b":" && next.as_ref().is_some_and(|p| p.text == b"<") { 102 } else if reused_cast == Some(lines.start) { 101 } else { 100 }
             // A trailing comment delays the newline. The semicolon still ends the statement.
             && !(part.text == b";" && part.has_trailing_comment(next.as_ref(), source))
             && !statements.current.iter().chain(statements.enclosing.iter()).any(|s| s.retain)
@@ -7824,7 +8400,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     .as_ref()
                     .is_some_and(|p| matches!(p.role, Role::Brace(Body::Fields | Body::EmptyFields)) && p.text == b"{");
             let function_name = previous.as_ref().is_some_and(|p| p.text == b"fn")
-                && next.as_ref().is_some_and(|p| matches!(p.role, Role::EmptyCall(Some(_)) | Role::ListOpen(ListKind::Parameters { .. }, _)));
+                && next.as_ref().is_some_and(|p| p.text == b"<" || matches!(p.role, Role::EmptyCall(Some(_)) | Role::ListOpen(ListKind::Parameters { .. }, _)));
             // A bare closure parameter cannot split before its comma.
             if matches!(part.role, Role::Word)
                 && previous.as_ref().is_some_and(|p| matches!(p.role, Role::OpenPipe(_) | Role::ClosureComma(_)))
@@ -7833,13 +8409,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             {
                 binding_name = true;
             }
-            // The path separator can overflow even before the function name.
-            if part.text == b":" && lines.bytes[lines.start..].ends_with(b"::")
-                && let Some(statement) = statements.current.as_mut()
-            {
-                statement.retain = true;
             // An indivisible string can exceed the line limit. The older style keeps the original match.
-            } else if matches!(part.role, Role::Word)
+            if matches!(part.role, Role::Word)
                 && (part.text.starts_with(b"\"") || lines.depth * 4 >= 100)
                 && (next.as_ref().is_some_and(|p| matches!(p.text, b"}" | b";" | b"." | b"|"))
                     || previous.as_ref().is_some_and(|p| matches!(p.role, Role::Alternative { .. })))
@@ -7852,16 +8423,22 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 {
                     statement.retain = true;
                 }
-            // A final name that still overflows after the operator breaks has no shorter layout.
-            } else if matches!(part.role, Role::Word)
-                && part.text.is_ascii()
-                && previous.as_ref().is_some_and(|p| matches!(p.role, Role::Binary(_)) && p.range.start == last_binary_break)
-                && headers.last().is_some_and(|&(brace, _, _)| next.as_ref().is_some_and(|p| p.range.start == brace))
-                && let Some(statement) = statements.current.as_mut()
-            {
-                statement.retain = true;
             } else if !final_bound && !field_header && !function_name && !binding_name {
-                return Err(part.range);
+                // When no break fits, preserve this statement and continue with its siblings.
+                // Item attributes and qualified names have no break inside the path.
+                if let Some(statement) = statements.current.as_mut() {
+                    statement.retain = true;
+                } else {
+                    let row = &lines.bytes[lines.start..];
+                    let path = part.text == b":" && row.ends_with(b"::")
+                        || matches!(part.role, Role::Word)
+                            && row.strip_suffix(part.text).is_some_and(|prefix| prefix.ends_with(b"::"));
+                    if !path && !matches!(part.role, Role::Attribute { .. })
+                        && !parts.stack.iter().any(|f| f.body == Body::TypeAlias)
+                    {
+                        return Err(part.range);
+                    }
+                }
             }
         }
         if lines.start != line_start {
@@ -8067,6 +8644,20 @@ fn write_comment(
         alias_indent
     } else if block_line {
         Some(column)
+    } else if grouped
+        && inline
+        && parts.style == crate::StyleEdition::E2021
+        && previous.is_some_and(|p| {
+            matches!(
+                p.role,
+                Role::Attribute {
+                    parent: NodeKind::Item,
+                    ..
+                }
+            ) && p.text.starts_with(b"#[")
+        })
+    {
+        Some(lines.printed_width(0))
     } else if grouped && previous.is_some_and(Part::leads_empty_arm) {
         // Only the first comment line follows the extra indentation of the empty block.
         Some(lines.depth.saturating_sub(1) * 4)
@@ -8189,7 +8780,7 @@ fn write_comment(
             .as_ref()
             .is_some_and(|p| !matches!(p.text, b";" | b"}") && !matches!(p.role, Role::WhereEnd))
         && let Some(p) = next.filter(|p| {
-            if let Some(Role::Attribute { inline: single, field: true, .. }) = previous.map(|prev| &prev.role) {
+            if let Some(Role::Attribute { inline: single, parent: NodeKind::Field, .. }) = previous.map(|prev| &prev.role) {
                 return *single && inline;
             }
             binding || trait_note || final_argument || flat_declaration || (generic || tuple_fields) && argument_prefix || part.shares_line(p, source)
@@ -8454,7 +9045,11 @@ fn write_part(
             lines.space();
         }
         Role::Punct(b';')
-            if part.range.is_empty() && matches!(bodies.last(), Some(Body::LetElse(_) | Body::ArmTail(_))) => {}
+            if part.range.is_empty()
+                && matches!(
+                    bodies.last(),
+                    Some(Body::LetElse(_) | Body::ArmTail(_) | Body::InlineTail { .. })
+                ) => {}
         Role::Punct(b';') => {
             lines.write(b";");
             if part.ends_item(next, source) {
@@ -8536,7 +9131,7 @@ fn write_part(
         }
         Role::Punct(_) => lines.write(part.text),
         Role::Word => {
-            if matches!(part.text, b"where" | b"macro_rules") {
+            if part.text == b"where" {
                 return Err(part.range.clone());
             }
             if previous.is_some_and(|p| {
@@ -8560,7 +9155,7 @@ fn write_part(
         | Role::TraitBound
         | Role::OpenPipe(_)
         | Role::ClosureComma(_)
-        | Role::ClosePipe(_)
+        | Role::ClosePipe(..)
         | Role::ListOpen(_, _)
         | Role::CallOpen(_, _, _, _)
         | Role::Comment(_)
@@ -8649,6 +9244,9 @@ fn write_macro_group(
             usize::from(closing_width(suffix)),
         )
     {
+        let start = lines.bytes.len();
+        let row = lines.start;
+        let type_depth = lines.type_depth;
         lines.write(b"(");
         if chain.separate {
             lines.line();
@@ -8679,7 +9277,17 @@ fn write_macro_group(
                     }
                 }
             }
-            if let Some(tail) = predicate {
+            if let Some(macro_args::MethodEnd::Call {
+                group,
+                closure,
+                vertical,
+            }) = predicate
+            {
+                write_arguments(lines, *group, macro_args::Layout::Separate, *vertical)?;
+                if *closure {
+                    lines.write(b")");
+                }
+            } else if let Some(macro_args::MethodEnd::Macro(tail)) = predicate {
                 use macro_args::PredicateLayout;
                 if tail.layout == PredicateLayout::Closure {
                     lines.depth += 1;
@@ -8715,6 +9323,19 @@ fn write_macro_group(
             lines.depth -= 1;
         }
         lines.write(b")");
+        // A continuation can move past the margin even when the method header fits.
+        // The formatter cannot insert a break inside an opaque argument.
+        if lines.bytes[start..]
+            .split(|&b| b == b'\n')
+            .skip(1)
+            .any(|line| line.len() > 100 && chains::token_width(line).is_none_or(|width| width > 100))
+        {
+            lines.bytes.truncate(start);
+            lines.start = row;
+            lines.type_depth = type_depth;
+            lines.write(text);
+            return Ok(true);
+        }
         return Ok(false);
     }
     let Some(shape) = shape else {
@@ -8804,7 +9425,24 @@ fn write_macro_group(
     let comma = shape.count == 1
         && !suffix.trim_ascii_start().starts_with(b".")
         && text[..text.len() - 1].trim_ascii_end().ends_with(b",");
-    let vertical = shape.count != 0 && (shape.width - usize::from(comma) > limit || shape.wraps_arguments);
+    // Style 2021 measures a single method before the statement semicolon.
+    if style == crate::StyleEdition::E2021
+        && matches!(layout, macro_args::Layout::Assertion)
+        && shape.count == 1
+        && suffix.trim_ascii_start().starts_with(b";")
+        && shape.width == limit.saturating_add(1)
+        && text[1..]
+            .split(|&b| b == b'(')
+            .next()
+            .is_some_and(|head| head.contains(&b'.'))
+        && macro_args::MethodChain::plain(node)
+    {
+        limit += 1;
+    }
+    let vertical = shape.count != 0
+        && (shape.width - usize::from(comma) > limit
+            || shape.wraps_arguments
+            || shape.alternative_prefix > 99usize.saturating_sub((lines.depth + 1) * 4));
     if vertical && !macro_args::literals_fit(node, (lines.depth + 1) * 4, style) {
         lines.write(text);
         return Ok(true);
@@ -8887,7 +9525,33 @@ fn write_arguments(
                 lines.space();
             }
         }
-        lines.write(arg.text);
+        // Only a gap before a top-level bar can break. Literals and nested groups keep their text.
+        if vertical
+            && let Some((&first, rest)) = arg.bars.split_first()
+            && (lines.column() + arg.alternative_prefix() > 99
+                || chains::token_width(arg.text).is_some_and(|width| lines.column() + width > 99))
+        {
+            // A short first operand can share its row with the second one.
+            let (first, rest) = if chains::token_width(&arg.text[..first]).is_some_and(|width| width <= 4)
+                && let Some((&next, tail)) = rest.split_first()
+                && chains::token_width(&arg.text[..next]).is_some_and(|width| lines.column() + width <= 99)
+            {
+                (next, tail)
+            } else {
+                (first, rest)
+            };
+            lines.write(&arg.text[..first]);
+            lines.depth += 1;
+            let mut start = first + 1;
+            for &end in rest.iter().chain(&[arg.text.len()]) {
+                lines.line();
+                lines.write(&arg.text[start..end]);
+                start = end + 1;
+            }
+            lines.depth -= 1;
+        } else {
+            lines.write(arg.text);
+        }
         if arg.comma {
             lines.write(b",");
         }

@@ -151,11 +151,23 @@ pub(super) struct Group {
     pub(super) width: u8,
     pub(super) inner_prefix: Option<u8>,
     pub(super) arm_suffix: Option<u8>,
-    pub(super) tuple_pattern: bool,
+    pub(super) pattern_list: bool,
+    pub(super) method_type: Option<u8>,
     pub(super) singleton: bool,
     pub(super) multiline: bool,
     pub(super) trailing_comma: bool,
     pub(super) result: Option<u8>,
+}
+
+/// Rustfmt formats each method type separately before it joins them inside the angle brackets.
+pub(super) fn method_type(args: SyntaxNode<'_>) -> u8 {
+    args.children()
+        .filter_map(|child| match child {
+            Element::Node(ty) if ty.kind() == NodeKind::Type && ty.text().contains(&b'<') => flat(ty, ty.range().start),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 impl Group {
@@ -189,8 +201,9 @@ impl Group {
         let width = flat(node, start).unwrap_or(0);
         Self {
             close,
+            method_type: method.then(|| method_type(node)),
             arm_suffix: None,
-            tuple_pattern: false,
+            pattern_list: false,
             width,
             multiline: multiple && close == b')' && node.kind() == NodeKind::Type && width > 62
                 || close == b'>' && inner_prefix.is_none() && !method && width > 60 && breaks_tuple(node),
@@ -201,25 +214,44 @@ impl Group {
         }
     }
 
-    /// The direct children stop at this pattern's closing parenthesis. A binding can contain several groups.
-    pub(super) fn pattern(children: Children<'_>, named: bool, arm: bool) -> Self {
+    /// A pattern can contain several groups. Stop at the closer of this tuple, constructor or slice.
+    pub(super) fn pattern(
+        children: Children<'_>,
+        named: bool,
+        arm: bool,
+        close: u8,
+        style: crate::StyleEdition,
+    ) -> Self {
+        let slice = close == b']';
+        let legacy = style == crate::StyleEdition::E2021;
         let mut count = 0;
         let mut comma = false;
         let mut inner_prefix = None;
         let mut rest = false;
         let mut multiline = false;
+        let mut vertical = false;
+        let mut alternatives = false;
         let mut width = Some(2u8);
         for child in children {
             match child {
-                Element::Token(Kind::Punct(b')'), _) => break,
+                Element::Token(Kind::Punct(b), _) if b == close => break,
                 Element::Token(Kind::Punct(b','), _) => comma = true,
                 Element::Token(Kind::Whitespace, _) => {}
                 Element::Node(n) => {
-                    multiline = multiline || crate::layout::multiline_record_pattern(n);
-                    width = width.and_then(|w| {
-                        flat(n, n.range().start).map(|v| w.saturating_add(v).saturating_add(2 * u8::from(count > 0)))
-                    });
-                    if count == 0 {
+                    let record = crate::layout::multiline_record_pattern(n);
+                    multiline |= record;
+                    alternatives |= n.text().contains(&b'|');
+                    let child_width = flat(n, n.range().start);
+                    width = width
+                        .and_then(|w| child_width.map(|v| w.saturating_add(v).saturating_add(2 * u8::from(count > 0))));
+                    // A constructor cannot share its first line with a split slice pattern.
+                    if !legacy && n.text().starts_with(b"[") {
+                        vertical |= record || child_width.is_some_and(|w| w > 62) && n.child_nodes().nth(1).is_some();
+                    }
+                    // A binding cannot put the record header beside the constructor.
+                    vertical |=
+                        named && record && n.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'@'), _)));
+                    if count == 0 && !slice {
                         inner_prefix = if n.text().starts_with(b"(") {
                             Some(3)
                         } else if named && n.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'|'), _))) {
@@ -253,23 +285,32 @@ impl Group {
                     rest = n.text() == b"..";
                     count += 1;
                 }
+                Element::Token(Kind::LineComment(_), _) => vertical = true,
                 _ => width = None,
             }
         }
-        let singleton = !named && count == 1 && comma && !rest;
+        let singleton = !slice && !named && count == 1 && comma && !rest;
+        // Style 2021 joins slice elements even when their combined width exceeds the margin.
+        let width = if slice && legacy { 0 } else { width.unwrap_or(0) };
         Self {
-            close: b')',
-            width: width.unwrap_or(0).saturating_add(u8::from(singleton)),
+            close,
+            width: width.saturating_add(u8::from(singleton)),
             arm_suffix: arm.then_some(4),
-            tuple_pattern: !named && count > 1,
-            multiline: count > 1 && multiline,
+            method_type: None,
+            pattern_list: slice || !named && count > 1 || alternatives,
+            multiline: vertical
+                || if slice {
+                    !legacy && (multiline || count > 1 && width > 62)
+                } else {
+                    count > 1 && multiline
+                },
             inner_prefix: match count {
-                1 if !named && !comma => Some(1),
+                1 if !slice && !named && !comma => Some(1),
                 1 => inner_prefix,
                 _ => None,
             },
             singleton,
-            trailing_comma: named || comma,
+            trailing_comma: slice || named || comma,
             result: None,
         }
     }
@@ -301,7 +342,8 @@ impl Group {
         Self {
             close: b')',
             arm_suffix: None,
-            tuple_pattern: false,
+            method_type: None,
+            pattern_list: false,
             width,
             inner_prefix: None,
             singleton: false,

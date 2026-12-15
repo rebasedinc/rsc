@@ -12,3 +12,15 @@ fn render() {
             .child(Label::new(id).color(self.label_color.unwrap_or(Color::Default))),
     );
 }
+fn missing() {
+    return Err(
+        err.with_hint(ConfigurationError::MissingProjectConfigurationFile(
+            req.clone(),
+        )),
+    );
+}
+fn invalid() {
+    return Err(
+        err.with_hint(ConfigurationError::UnexpectedProjectConfigurationFileFormat(req.clone()))
+    );
+}

@@ -40,6 +40,12 @@ pub(super) fn single_break(node: SyntaxNode<'_>) -> bool {
     })
 }
 
+/// A cast can move its type below a call when the left operand alone fits on the first line.
+pub(super) fn cast_operand(node: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
+    let (left, op, _) = operands(node)?;
+    (op.text() == b"as").then_some(left)
+}
+
 pub(super) fn right_operand(node: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     operands(node).map(|(_, _, right)| right)
 }
@@ -108,12 +114,24 @@ pub(super) fn left_value_broke(node: SyntaxNode<'_>, at: usize) -> bool {
 }
 
 pub(super) fn flat_value(node: SyntaxNode<'_>) -> bool {
-    operands(node).is_some_and(|(left, op, right)| {
+    operands(node).is_some_and(|(mut left, op, right)| {
+        // A repeated operator shares one list of operands. Its first chain still has to fit.
+        while let Some((start, inner, _)) = operands(left)
+            && inner.text() == op.text()
+        {
+            left = start;
+        }
         (node.kind() == NodeKind::Range || op.text() == b"as" || breakable(op.text()))
             && ![left, right]
                 .iter()
-                .any(|&n| chains::Shape::read(n).is_some_and(|s| s.wraps(0)))
+                .any(|&n| chains::Shape::read(chains::chain_operand(n)).is_some_and(|s| s.wraps(0)))
     })
+}
+
+pub(super) fn range_wraps(node: SyntaxNode<'_>) -> bool {
+    node.kind() == NodeKind::Range
+        && operands(node)
+            .is_some_and(|(left, _, right)| chains::range_call_wraps(left) || chains::range_call_wraps(right))
 }
 
 pub(super) fn has_wide_record(node: SyntaxNode<'_>) -> bool {
@@ -138,31 +156,57 @@ pub(super) fn wraps(mut group: SyntaxNode<'_>, first: usize, mut room: usize) ->
         if group.kind() == NodeKind::LetChain && !(right.kind() == NodeKind::Let && chains::simple_condition(left)) {
             return true;
         }
-        let shape = (right.kind() == NodeKind::Postfix)
-            .then(|| chains::Shape::read(right))
+        if group.kind() == NodeKind::Range
+            && right.kind() == NodeKind::Postfix
+            && (chains::range_call_wraps(right)
+                || chains::operand_width(right).is_some_and(|w| w + op.text().len() > room))
+            && !chains::method_call(right)
+        {
+            return left.range().len() > 4;
+        }
+        let operand = chains::chain_operand(right);
+        let shape = (operand.kind() == NodeKind::Postfix)
+            .then(|| chains::Shape::read(operand))
             .flatten();
-        if multiline_match(right) || shape.as_ref().is_some_and(|chain| chain.wraps(0)) {
+        if multiline_match(right)
+            || shape.as_ref().is_some_and(|chain| chain.wraps(0))
+            || operand.kind() == NodeKind::Postfix && chains::multiline_call(operand)
+            || crate::macro_args::Shape::call(operand).is_some_and(|(_, args)| args.wraps_arguments)
+            || matches!(op.text(), b"==" | b"!=")
+                && chains::sole_argument(operand)
+                    .and_then(crate::layout::record_open)
+                    .is_some()
+        {
+            if group.kind() == NodeKind::Range {
+                return chains::operand_width(left).is_none_or(|width| width + op.text().len() > 4);
+            }
             return !arithmetic_or_bitwise(op.text())
                 || chains::operand_width(left).is_none_or(|w| w + 2 + op.text().len() > 4);
         }
-        let Some(width) = shape.and_then(|chain| chain.closure_width()).or_else(|| {
-            // A binding or negation hides the call. Count the closure without optional braces on both passes.
-            if (right.kind() == NodeKind::Let || right.kind() == NodeKind::Prefix && right.text().starts_with(b"!"))
-                && right.text().contains(&b'|')
-            {
-                chains::guard_width(right)
-            } else if chains::is_if(right) {
-                crate::layout::short_if_width(right).map(usize::from)
-            } else {
-                chains::operand_width(right)
-            }
-        }) else {
+        let Some(width) = shape
+            .filter(|_| operand.range() == right.range())
+            .and_then(|chain| chain.closure_width())
+            .or_else(|| {
+                // A binding or negation hides the call. Count the closure without optional braces on both passes.
+                if (right.kind() == NodeKind::Let || right.kind() == NodeKind::Prefix && right.text().starts_with(b"!"))
+                    && right.text().contains(&b'|')
+                {
+                    chains::guard_width(right)
+                } else if chains::is_if(right) {
+                    crate::layout::short_if_width(right).map(usize::from)
+                } else {
+                    chains::operand_width(right)
+                }
+            })
+        else {
             // A bare block can stay beside the operator.
             return chains::is_if(right)
+                || chains::grouped_operand(right).is_some()
                 || matches!(op.text(), b"&&" | b"||")
-                    && (matches!(right.kind(), NodeKind::Postfix | NodeKind::Aggregate)
-                        && (right.text().contains(&b'{') || multiline_literal(right))
-                        || op.range().start != first && crate::macro_args::call_group(right).is_some())
+                    && (matches!(operand.kind(), NodeKind::Postfix | NodeKind::Aggregate | NodeKind::Let)
+                        && (operand.text().contains(&b'{') || multiline_literal(operand))
+                        || crate::macro_args::call_group(operand)
+                            .is_some_and(|g| op.range().start != first || g.text().contains(&b'\n')))
                 || crate::layout::record_open(right).is_some()
                     && chains::operand_width(left).is_some_and(|width| width > 4);
         };

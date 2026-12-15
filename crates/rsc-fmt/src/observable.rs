@@ -34,7 +34,9 @@ pub(super) fn function_body(node: SyntaxNode<'_>) -> bool {
 
 pub(super) fn fragment(node: SyntaxNode<'_>) -> bool {
     match node.kind() {
-        NodeKind::Statement | NodeKind::Parameter | NodeKind::Field | NodeKind::Aggregate => direct(node),
+        NodeKind::Statement | NodeKind::Parameter | NodeKind::Field | NodeKind::Aggregate | NodeKind::Generics => {
+            direct(node)
+        }
         NodeKind::Expression if node.text().starts_with(b"match") => node
             .children()
             .any(|e| matches!(e, Element::Node(n) if inner(n) && attribute(n))),
@@ -99,6 +101,9 @@ fn inert(path: &[u8]) -> bool {
             | b"feature"
             | b"repr"
             | b"inline"
+            | b"track_caller"
+            | b"macro_export"
+            | b"windows_subsystem"
             | b"cold"
             | b"must_use"
             | b"deprecated"

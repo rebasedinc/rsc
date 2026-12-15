@@ -47,8 +47,70 @@ Custom attribute arguments keep their punctuation, including a trailing comma. [
 
 Long types can break inside their argument lists. A method chain can break before a method or inside its final call.
 A separate comment before a field or method uses the indentation of that link. [Chain comments](../../crates/rsc-fmt/tests/fixtures/chain-width/comments-default.rs)
+A call measures all [conditional arguments](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-arguments-default.rs) before it splits a branch.
+A preceding block must fit beside the other arguments. A final block can put its body on a new line.
+A [method](../../crates/rsc-fmt/tests/fixtures/chain-width/path-arguments-default.rs) can break inside a type before the formatter joins its type arguments.
+A [function path](../../crates/rsc-fmt/tests/fixtures/chain-width/generic-calls-default.rs) can break after `::<`. A receiver must still fit the call and its try operators.
+A [nested method](../../crates/rsc-fmt/tests/fixtures/chain-width/terminal-chains-default.rs) can start on the next line when its own chain must split.
+A [callback](../../crates/rsc-fmt/tests/fixtures/chain-width/wrapped-closures-default.rs) reserves space for each surrounding delimiter.
+A [binding](../../crates/rsc-fmt/tests/fixtures/chain-width/assignment-links-default.rs) can move if the final method then needs a block that saves two or more breaks.
+A [nested iterator](../../crates/rsc-fmt/tests/fixtures/chain-width/iterator-calls-default.rs) can move with its closure.
+Each enclosing call reserves its own closing parenthesis.
+A [borrowed array](../../crates/rsc-fmt/tests/fixtures/chain-width/array-calls-default.rs) inherits the remaining width of the enclosing argument.
+A field value can start on its own line when the first name of a chain cannot fit beside the field name.
+A [callback list](../../crates/rsc-fmt/tests/fixtures/chain-width/callback-pairs-default.rs) counts the full width of each earlier callback.
+An array type in a qualified path reserves space for the semicolon and its following space.
+A [callback or index receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/guard-list-default.rs) can move with its arguments.
+A [list of conditional compilation predicates](../../crates/rsc-fmt/tests/fixtures/chain-width/cfg-lists-default.rs) can use 70 columns inside the parentheses.
+A single predicate can use the rest of the line.
+
+A [record in a constructor](../../crates/rsc-fmt/tests/fixtures/chain-width/constructor-lists-default.rs) shares the space of the outer argument.
+A record that starts a method chain can also put its fields on separate lines.
+
+A [method with an async argument](../../crates/rsc-fmt/tests/fixtures/chain-width/async-receivers-default.rs) measures the first line of the block.
+A [method on that block](../../crates/rsc-fmt/tests/fixtures/chain-width/block-methods-default.rs) can also move to its own line.
+The outer argument comma does not take space from the last call inside the block.
+
+A [multiline right operand](../../crates/rsc-fmt/tests/fixtures/chain-width/boolean-operands-default.rs) can move its operator to a new line.
+Negation keeps the width limit of the call or chain that follows it.
+An [else-if condition](../../crates/rsc-fmt/tests/fixtures/chain-width/comparison-ends-default.rs) uses the indentation of the branch to place its opening brace.
+
+A [fallible method](../../crates/rsc-fmt/tests/fixtures/chain-width/fallible-methods-default.rs) can take a call that contains a macro.
+The formatter checks each opening parenthesis with the closing punctuation and the final `?`.
+A long first method can force the chain to split before the last method.
+
+A [nested method](../../crates/rsc-fmt/tests/fixtures/chain-width/outer-methods-default.rs) can move below its receiver.
+When the call still needs separate arguments, its opening parenthesis can stay with the outer method.
+The chain counts both method names if they share that line.
+
+A [final callback](../../crates/rsc-fmt/tests/fixtures/chain-width/final-predicates-default.rs) counts a negated condition before it drops its braces.
+A [record with three fields](../../crates/rsc-fmt/tests/fixtures/chain-width/chained-records-default.rs) can use five lines when it breaks.
+Moving the binding can keep a small record on one line.
+A [range](../../crates/rsc-fmt/tests/fixtures/chain-width/field-ranges-default.rs) can break before its operator.
+Its first call can reach column 100 when the semicolon moves with the second call.
+A multiline first call uses its starting column and its last line to measure the remaining space.
+The second call reserves the argument comma of a vertical list.
+The formatter measures a [joined emoji](../../crates/rsc-fmt/tests/fixtures/chain-width/display-columns-default.rs) as one symbol with two display columns.
+The emoji ranges use the single characters and components in Unicode 15.1. See the [Unicode license](../../unicode/LICENSE.txt).
+The reference checks the byte count before the last two operands of a series of alternatives.
+A short first operand can share a row with the next one.
+
+A [string with several lines](../../crates/rsc-fmt/tests/fixtures/chain-width/continued-rows.rs) keeps its internal whitespace.
+Style 2024 lets a quoted string exceed the margin when every newline has a continuation.
+A method on that string must still fit the available columns.
+A [cast](../../crates/rsc-fmt/tests/fixtures/chain-width/cast-methods-default.rs) can move its type below a call.
+Only the first line of the operand counts against the width of the enclosing argument list.
+A method with an [array argument](../../crates/rsc-fmt/tests/fixtures/chain-width/array-terminators-default.rs) counts the closing delimiters, try operators and semicolon.
+A [nested method](../../crates/rsc-fmt/tests/fixtures/chain-width/closing-calls-default.rs) reserves the closing delimiters of the enclosing calls.
+If the method cannot fit on a separate line, the caller can keep its receiver beside the opening parenthesis.
+A break before an array can move a long method argument below its receiver.
+Inside a block, an [inner closure](../../crates/rsc-fmt/tests/fixtures/chain-width/closure-signatures-default.rs) aligns its parameters independently of the enclosing call.
 An outer call can break before its nested arguments. An index stays with its receiver when the next method wraps. [Nested calls](../../crates/rsc-fmt/tests/fixtures/nested-layout) · [Indexed receivers](../../crates/rsc-fmt/tests/fixtures/chain-receivers)
+A [macro operand](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-operands-default.rs) reserves space for each following `?`.
+A long list of alternatives can break before a separate `|`. A bar in a literal stays in the literal.
 A short receiver can keep a field and a method together below an assignment.
+An [indexed field](../../crates/rsc-fmt/tests/fixtures/chain-width/bound-receivers-default.rs) can stay with its index when earlier fields need separate lines.
+A short [range start](../../crates/rsc-fmt/tests/fixtures/chain-width/chain-ranges-default.rs) can keep `..` beside it when the end of the range spans several lines.
 The formatter counts the [callback header](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-ties-2024.rs) before it moves the chain.
 A [method break](../../crates/rsc-fmt/tests/fixtures/chain-width/record-limit-default.rs) can leave the receiver beside the binding and give a record more room.
 A [split path](../../crates/rsc-fmt/tests/fixtures/chain-width/path-call-default.rs) still counts the original call column.
@@ -102,8 +164,9 @@ Boolean expressions and let chains can break at their operators. A long assignme
 A callback can split its parameters after the first one. The formatter includes the borrow and closing punctuation in the available width.
 [Callback arguments](../../crates/rsc-fmt/tests/fixtures/chain-width/callback-width-default.rs) · [Parameter alignment](../../crates/rsc-fmt/tests/fixtures/chain-width/callback-parameters-default.rs)
 A constructor can keep a record pattern on its first line and put the fields below it. [Nested patterns](../../crates/rsc-fmt/tests/fixtures/chain-width/binding-patterns-default.rs)
-Slice patterns use the line width in [style 2021](../../crates/rsc-fmt/tests/fixtures/chain-width/slice-pattern-2021.rs).
-They use the array width in [style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/slice-pattern-2024.rs).
+[Style 2021](../../crates/rsc-fmt/tests/fixtures/chain-width/slice-groups-2021.rs) joins slice pattern elements even when the result exceeds the line width.
+[Style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/slice-groups-2024.rs) uses the array width and puts a multiline record on a separate line.
+When a constructor splits, its [pattern alternatives](../../crates/rsc-fmt/tests/fixtures/chain-width/field-patterns-default.rs) need space for the comma. The arrow goes on the closing line.
 A tuple pattern with several elements splits when one element contains a multiline record.
 A tuple pattern and its initializer use separate line widths. A multiline pattern puts its `else` on a new line. [Assignment and call examples](../../crates/rsc-fmt/tests/fixtures/assignment-calls)
 A long `if` or `match` header can move below a binding. The formatter also checks whether the body needs another line. [Binding examples](../../crates/rsc-fmt/tests/fixtures/control-layout/binding-default.rs)
@@ -111,6 +174,8 @@ The formatter measures a long name with its borrow operators and grouping parent
 A nested list reserves space for the enclosing delimiters. A one-element tuple also needs its comma.
 A control keyword stays with its first name. When the name cannot fit on either line, the formatter can keep the original statement.
 The next statement still uses the selected style. [Long names](../../crates/rsc-fmt/tests/fixtures/control-layout/long-names-default.rs)
+An [arm block](../../crates/rsc-fmt/tests/fixtures/chain-width/panic-calls-default.rs) can keep a macro with one name or literal on a single line.
+The call remains the value of the arm. The formatter keeps its parentheses and adds no semicolon.
 A guard that ends with a block keeps the arm arrow beside its closing brace.
 A multiline record pattern can end with the same token. Its arm body can still start beside the arrow.
 A match guard can move below its pattern. A `for` loop can move its iterator below `in` when the method chain fits there. [Control flow examples](../../crates/rsc-fmt/tests/fixtures/control-layout)
@@ -126,6 +191,8 @@ The last callback can move [record fields](../../crates/rsc-fmt/tests/fixtures/c
 Only the first row of a [multiline vector](../../crates/rsc-fmt/tests/fixtures/chain-width/vector-head-default.rs) shares the binding.
 
 An assertion can move a [method and its arguments](../../crates/rsc-fmt/tests/fixtures/chain-width/linked-assert-2021.rs) together.
+A [guarded pattern](../../crates/rsc-fmt/tests/fixtures/chain-width/assertion-tails-2021.rs) can keep its argument rows inside a callback.
+In [style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/assertion-tails-2024.rs), moving the receiver down can also split the final method call.
 An [overlong literal](../../crates/rsc-fmt/tests/fixtures/chain-width/long-assert-default.rs) inside that method can prevent a break.
 The formatter keeps each [macro comma](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-comma-default.rs).
 When an array occupies a separate comparison row, [style 2021](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-lists-2021.rs) can use the remaining line width.
@@ -578,6 +645,8 @@ The compiler rejects both rustfmt outputs with `unexpected end of macro invocati
 The native formatter keeps the tuple comma and leaves the macro input unchanged.
 
 A comma adjacent to the next argument stays adjacent. A space after a comma can become a line break. [Compiler examples](../../crates/rsc-fmt/tests/fixtures/attribute-input)
+The [built-in attributes](../../crates/rsc-fmt/tests/fixtures/attribute-layout/builtin-attributes-default.rs) `track_caller`, `windows_subsystem` and `macro_export` do not read the item as a procedural macro.
+A qualified attribute with the same final name can do so. The formatter still protects the input of a macro definition.
 An attribute macro can inspect its entire item. A derive macro can inspect all fields of its input type.
 For a changed item with a possible procedural macro, the formatter checks the candidate against the tree's original tokens.
 It restores observable punctuation spacing. When a rewrite changes a token or delimiter, the item keeps its original spelling.
@@ -890,6 +959,13 @@ The comparison reports these six profiles separately from exact matches and comp
 Each target fixes only the documented change. Recheck the original reference at each Rust update.
 Keep the regression when the reference agrees with the native result.
 
+### A diagnostic marker refers to the previous line
+
+The [Bevy derive tests](../../crates/rsc-fmt/tests/fixtures/bevy-derive/README.md) use `//~^` to check the preceding line.
+Both styles move the marker onto the field. The harness then expects the error one line too early.
+The original files pass the diagnostic checks. An inline `//~` marker still belongs on the field.
+The comparison checks the complete Rust 2024 input and both reference passes before accepting the original as the exact target.
+
 ## Other differences in comment handling
 
 Both default styles of `nightly-2026-12-05` can discard a comment between a module name and its opening brace.
@@ -1005,6 +1081,18 @@ On the second pass, it joins those methods and moves `cx.listener(` to the next 
 The third pass keeps that layout. The approved output aligns the inner method chain with its receiver to stay within 100 columns.
 [Source](../../crates/rsc-fmt/tests/fixtures/callback-width/source.rs) · [First pass](../../crates/rsc-fmt/tests/fixtures/callback-width/first.rs) · [Stable output](../../crates/rsc-fmt/tests/fixtures/callback-width/stable.rs)
 
+Both styles move three [async calls](../../crates/rsc-fmt/tests/fixtures/async-assignment) below the equals sign on pass two.
+Their method names have 55, 56 and 57 characters.
+The [first pass](../../crates/rsc-fmt/tests/fixtures/async-assignment/55-first.rs) splits the arguments of `map`.
+The [stable layout](../../crates/rsc-fmt/tests/fixtures/async-assignment/55-stable.rs) keeps the callback header beside `map`.
+Passes three and four keep that layout.
+The formatter reaches it in one pass from the source or either reference layout.
+
+The comparison checks the exact source and both reference outputs for each approved input.
+A change to the source alone cancels the approval.
+For example, an extra blank line can produce the same two reference outputs.
+The comparison still reports a new reference conflict.
+
 Both styles can change a comment after the final match arm twice.
 For example, format this input with the default settings.
 
@@ -1032,6 +1120,6 @@ The native formatter keeps the list on one line when it fits and a line break wo
 Run `cargo xtask compare-fmt --manifest FILE` to compare project files under both styles.
 Each manifest line contains the Rust language edition, a tab, and a file path.
 The command runs the pinned rustfmt on isolated file copies.
-It checks the approved decoder change and the exact receiver and callback examples.
+It checks the approved decoder change and the exact receiver, callback and async examples.
 Each approved result must stay stable on the third reference pass.
 Any other second-pass difference fails qualification.

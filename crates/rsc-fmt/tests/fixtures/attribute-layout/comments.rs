@@ -23,3 +23,8 @@ struct Public;
 Clone,Eq,)]
 struct View;
 }
+#[doc = "参考"] // one
+// two
+fn item(){#[allow(unused)] // local
+// note
+let local=0;}

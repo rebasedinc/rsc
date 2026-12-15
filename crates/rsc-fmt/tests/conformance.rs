@@ -221,6 +221,35 @@ fn match_arm_comparison_keeps_values_and_order() {
     ));
 }
 
+/// A block can surround a macro value. A semicolon discards the value and a changed input can select another rule.
+#[test]
+fn arm_blocks_keep_the_macro_value_and_input() {
+    let edition = Edition::E2024;
+    let tree = |s: &'static [u8]| parse(s, edition);
+    let flat = tree(b"fn f(){match n{0=>read!(x),_=>m::read!(3),}}");
+    let blocks = tree(b"fn f(){match n{0=>{read!(x)} _=>{m::read!(3)}}}");
+    assert!(format_tree::equivalent(&flat, &blocks));
+    assert!(macro_tokens::preserved(&flat, &blocks, edition));
+    for changed in [
+        b"fn f(){match n{0=>{read!(x);} _=>{m::read!(3)}}}".as_slice(),
+        b"fn f(){match n{0=>{g();read!(x)} _=>{m::read!(3)}}}",
+        b"fn f(){match n{0=>{other!(x)} _=>{m::read!(3)}}}",
+    ] {
+        let changed = tree(changed);
+        assert!(changed.diagnostics().is_empty());
+        assert!(!format_tree::equivalent(&flat, &changed));
+    }
+    for changed in [
+        b"fn f(){match n{0=>{read!(y)} _=>{m::read!(3)}}}".as_slice(),
+        b"fn f(){match n{0=>{read![x]} _=>{m::read!(3)}}}",
+        b"fn f(){match n{0=>{read!(x,)} _=>{m::read!(3)}}}",
+    ] {
+        let changed = tree(changed);
+        assert!(changed.diagnostics().is_empty());
+        assert!(!macro_tokens::preserved(&flat, &changed, edition));
+    }
+}
+
 /// Braces and a terminator around a lone jump must preserve the target and the returned value.
 /// Ignoring the entire jump can hide a different destination or an extra statement.
 #[test]

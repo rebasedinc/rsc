@@ -165,3 +165,25 @@ macro_rules! record {
 impl Bar {
     pub type Iter<'a, D> = impl DoubleEndedIterator<Item = (SomethingSomethingSomethingLongType<D>)> + ExactSizeIterator + 'a;
 }
+
+// A library can export a test attribute. A qualified name can also end in a built-in attribute name.
+mod aliases {
+    pub use observe::spacing as track_caller;
+    use observe::spacing as test;
+    #[test(joint)]
+    fn check(a:i32,b:i32)->i32{a+-b}
+}
+#[cfg_attr(all(),aliases::track_caller(joint))]
+fn qualified(a:i32,b:i32)->i32{a+-b}
+
+// A block around this invocation must keep the value of the match arm.
+macro_rules! text_size {
+    ($s:literal) => { $s.len() };
+}
+const fn message_size(ready:bool)->usize {
+    match ready {
+        true=>text_size!("cannot enter a task-local scope while the task-local storage is borrowed"),
+        false=>0,
+    }
+}
+const _: [();72]=[();message_size(true)];

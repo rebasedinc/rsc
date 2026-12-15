@@ -103,6 +103,7 @@ pub(super) struct Shape {
     pub(super) count: usize,
     pub(super) short_values: bool,
     pub(super) wraps_arguments: bool,
+    pub(super) alternative_prefix: usize,
     multiline: bool,
 }
 
@@ -252,11 +253,13 @@ impl Shape {
         let mut width = 2;
         let mut count = 0;
         let mut short_values = true;
+        let mut alternative_prefix = 0;
         let mut separated = false;
         let mut trailing_comma = false;
         let mut multiline = false;
         arguments(node, |arg| {
             let columns = crate::chains::token_width(arg.text).unwrap_or(arg.text.len());
+            alternative_prefix = alternative_prefix.max(arg.alternative_prefix());
             width += usize::from(arg.separated) + columns + usize::from(arg.comma);
             if let Some(Leading::Inline(comment)) = arg.leading {
                 width += comment.len() + 1;
@@ -272,6 +275,7 @@ impl Shape {
             count,
             short_values,
             multiline,
+            alternative_prefix,
             wraps_arguments: multiline || separated && prefix + width - 2 - usize::from(trailing_comma) > 60,
         })
     }
@@ -288,8 +292,16 @@ pub(super) struct Argument<'s> {
     pub(super) trailing: Option<&'s [u8]>,
     pub(super) comma: bool,
     pub(super) separated: bool,
+    pub(super) bars: &'s [usize],
     simple: bool,
     multiline: bool,
+}
+
+impl Argument<'_> {
+    /// The reference checks the byte count before it adds the penultimate operand and final bar.
+    pub(super) fn alternative_prefix(&self) -> usize {
+        self.bars.iter().nth_back(1).map_or(0, |offset| offset + 3)
+    }
 }
 
 /// Keep the gap between tokens. Rust ignores padding at the inside edges of parentheses.
@@ -362,6 +374,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
     let mut simple = true;
     let mut literal = None;
     let mut compact = Vec::new();
+    let mut bars = Vec::new();
     let mut copied = 0;
     while let Some(child) = children.next() {
         match child {
@@ -411,8 +424,13 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                     }
                     // The literal owns its internal newlines. Move only its delimiters and separators.
                     let multiline = text[begin - start..end - start].contains(&b'\n');
-                    if multiline && literal != Some((begin, end)) && (compact.is_empty() || copied != end) {
-                        return None;
+                    if multiline && literal != Some((begin, end)) {
+                        let compact_bars = !bars.is_empty()
+                            && !compact.contains(&b'\n')
+                            && !text[copied - start..end - start].contains(&b'\n');
+                        if compact.is_empty() || copied != end && !compact_bars {
+                            return None;
+                        }
                     }
                     let value = if compact.is_empty() {
                         &text[begin - start..end - start]
@@ -420,16 +438,22 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                         compact.extend_from_slice(&text[copied - start..end - start]);
                         compact.as_slice()
                     };
+                    // Without a display width a list of alternatives must keep its original breaks.
+                    if !bars.is_empty() && crate::chains::token_width(value).is_none() {
+                        return None;
+                    }
                     emit(Argument {
                         text: value,
                         leading: leading.take(),
                         trailing: trailing.take(),
                         comma: p == b',',
                         separated: previous_comma.is_some_and(|end| end < begin),
+                        bars: &bars,
                         simple,
                         multiline: multiline && compact.is_empty(),
                     });
                     compact.clear();
+                    bars.clear();
                 } else if p == b',' || leading.is_some() {
                     return None;
                 }
@@ -491,6 +515,18 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                 compact.extend_from_slice(b" = ");
                 compact.extend_from_slice(&text[name.start - start..name.end - start]);
                 copied = name.end;
+                need_operand = true;
+                simple = false;
+            }
+            // A pattern alternative and a bitwise OR both require another operand. Keep the gap around the bar.
+            Element::Token(Kind::Punct(b'|'), r) if !need_operand && text.get(r.end - start) != Some(&b'|') => {
+                if r.start > end {
+                    let from = if compact.is_empty() { first? } else { copied };
+                    compact.extend_from_slice(&text[from - start..end - start]);
+                    bars.push(compact.len());
+                    compact.push(b' ');
+                    copied = r.start;
+                }
                 need_operand = true;
                 simple = false;
             }
@@ -726,18 +762,73 @@ impl<'s> Predicate<'s> {
         {
             return None;
         }
+        // A guard prevents the macro parser from reading a list. Keep its existing argument rows.
+        let guarded = tail.contains(&b'\n')
+            && tokens.any(
+                |t| matches!(t, Element::Token(Kind::Keyword, r) if &text[r.start - offset..r.end - offset] == b"if"),
+            );
         Some(Self {
             suffix: call.text().len() - 1,
             header: &call.text()[1..offset + 1 - start],
             first: &text[first.start - offset..comma.end - offset],
             second,
-            layout: PredicateLayout::Inline,
+            layout: if guarded {
+                PredicateLayout::Arguments
+            } else {
+                PredicateLayout::Inline
+            },
         })
     }
 }
 
+pub(super) enum MethodEnd<'s> {
+    Macro(Predicate<'s>),
+    Call {
+        group: SyntaxNode<'s>,
+        closure: bool,
+        vertical: bool,
+    },
+}
+
+/// The last method can take a literal or a callback that ends in a call.
+/// Move the argument delimiters only when all arguments retain their original tokens.
+fn final_arguments(call: SyntaxNode<'_>) -> Option<(SyntaxNode<'_>, Shape, bool)> {
+    let mut tokens = call
+        .children()
+        .skip(1)
+        .filter(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
+    let group = match tokens.next()? {
+        Element::Token(Kind::Literal(_), _) => call,
+        Element::Token(Kind::Punct(b'|'), _) => {
+            let [
+                Some(Element::Token(Kind::Ident, _)),
+                Some(Element::Token(Kind::Punct(b'|'), _)),
+                Some(Element::Token(Kind::Ident | Kind::Keyword, _)),
+                Some(Element::Token(Kind::Punct(b'.'), _)),
+                Some(Element::Token(Kind::Ident, _)),
+                Some(Element::Node(group)),
+            ] = core::array::from_fn(|_| tokens.next())
+            else {
+                return None;
+            };
+            if group.range().end + 1 != call.range().end
+                || call.text()[..group.range().start - call.range().start].contains(&b'\n')
+            {
+                return None;
+            }
+            group
+        }
+        _ => return None,
+    };
+    if !matches!(tokens.next(), Some(Element::Token(Kind::Punct(b')'), _))) || !group.text().starts_with(b"(") {
+        return None;
+    }
+    let shape = Shape::read(group)?;
+    Some((group, shape, call.range() != group.range()))
+}
+
 pub(super) struct MethodChain<'s> {
-    predicate: Option<Predicate<'s>>,
+    end: Option<MethodEnd<'s>>,
     pub(super) separate: bool,
     receiver: usize,
     inline: usize,
@@ -762,7 +853,7 @@ impl<'s> MethodChain<'s> {
     /// Accept a single receiver followed by fields and calls. Leave other macro grammars opaque.
     pub(super) fn plain(node: SyntaxNode<'_>) -> bool {
         let text = node.text();
-        if !text.starts_with(b"(") || !text.contains(&b'\n') || !text.contains(&b'.') {
+        if !text.starts_with(b"(") || !text.contains(&b'.') {
             return false;
         }
         let mut parts = node
@@ -803,7 +894,7 @@ impl<'s> MethodChain<'s> {
                     call = true;
                 }
                 Element::Node(group) if group.text().starts_with(b"[") && !group.text().contains(&b'\n') => {}
-                Element::Token(Kind::Punct(b')'), _) => return call,
+                Element::Token(Kind::Punct(b')'), _) => return method && call,
                 _ => return false,
             }
         }
@@ -819,10 +910,14 @@ impl<'s> MethodChain<'s> {
     ) -> Option<Self> {
         let text = node.text();
         let value = text.strip_prefix(b"(")?.strip_suffix(b")")?.trim_ascii();
-        if !text.contains(&b'\n') {
+        if !text.contains(&b'\n') || text.contains(&b'$') && node.tokens().any(|(kind, _)| kind == Kind::Punct(b'$')) {
             return None;
         }
         let start = node.range().start;
+        let multiline_token = |n: SyntaxNode<'_>| {
+            n.tokens()
+                .any(|(kind, r)| kind != Kind::Whitespace && text[r.start - start..r.end - start].contains(&b'\n'))
+        };
         let body = text[1..].trim_ascii_start();
         let first_break = body
             .iter()
@@ -835,6 +930,9 @@ impl<'s> MethodChain<'s> {
         let mut multiline = false;
         let mut multiline_link = false;
         let mut predicate = None;
+        let mut final_block = false;
+        let mut final_chain = false;
+        let mut arguments = None;
         for child in node.children() {
             match &child {
                 Element::Token(Kind::Whitespace, _) => continue,
@@ -882,11 +980,23 @@ impl<'s> MethodChain<'s> {
                 Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _) => return None,
                 Element::Token(_, r) if text[r.start - start..r.end - start].contains(&b'\n') => return None,
                 Element::Node(n)
-                    if dotted && n.text().starts_with(b"(|") && text[n.range().end - start..].trim_ascii() == b")" =>
+                    if dotted && n.text().starts_with(b"(") && text[n.range().end - start..].trim_ascii() == b")" =>
                 {
                     predicate = Predicate::read(*n);
-                    if predicate.is_none() && n.text().contains(&b'\n') {
-                        return None;
+                    if predicate.is_none() {
+                        arguments = final_arguments(*n);
+                    }
+                    if predicate.is_none() && arguments.is_none() && n.text().contains(&b'\n') {
+                        // A block in the last callback can move with its method. Never shift rows inside literals.
+                        final_chain = Self::plain(*n) && links(*n, 1).map(<[u8]>::len).sum::<usize>() > 60;
+                        if !block_group(*n)
+                            || !(n.text().ends_with(b"})") && n.text().starts_with(b"(|") || final_chain)
+                            || multiline_token(*n)
+                        {
+                            return None;
+                        }
+                        final_block = true;
+                        multiline_link = true;
                     }
                 }
                 Element::Node(n) if n.text().contains(&b'\n') => {
@@ -898,9 +1008,7 @@ impl<'s> MethodChain<'s> {
                             && !followed
                             && (first_break.is_none_or(|end| n.range().start <= end)
                                 || !n.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'!'), _))))
-                        || n.tokens().any(|(kind, r)| {
-                            kind != Kind::Whitespace && text[r.start - start..r.end - start].contains(&b'\n')
-                        })
+                        || multiline_token(*n)
                     {
                         return None;
                     }
@@ -926,47 +1034,94 @@ impl<'s> MethodChain<'s> {
         let mut width = head.len();
         let mut count = 0;
         let mut last = 0;
+        let mut indexed = false;
         let mut parts = parts.peekable();
         let first_multiline = parts.peek().is_some_and(|link| link.contains(&b'\n'));
         while let Some(link) = parts.next() {
             if let Some(tail) = predicate.as_ref().filter(|_| parts.peek().is_none()) {
                 last =
                     link.len().checked_sub(tail.suffix)? + tail.header.len() + tail.first.len() + tail.second.len() + 3;
+            } else if let Some((group, shape, _)) = arguments.as_ref().filter(|_| parts.peek().is_none()) {
+                last = link.len().checked_sub(group.text().len())? + shape.width;
+            } else if final_block && parts.peek().is_none() {
+                last = link.split(|&b| b == b'\n').next()?.len();
             } else if link.is_empty() || link.contains(&b'\n') && !multiline_link {
                 return None;
             } else {
                 last = link.len();
             }
+            if parts.peek().is_some() {
+                indexed = link.ends_with(b"]");
+            }
             count += 1;
             width += last;
         }
-        let flat = !multiline && column + width + 2 + suffix <= 100 && (count == 1 || width <= 60);
+        let legacy = style == crate::StyleEdition::E2021;
+        let mut flat = !multiline && column + width + 2 + suffix <= 100 && (count == 1 || width <= 60);
         let tail = value.strip_suffix(b",").unwrap_or(value).trim_ascii_end();
-        let mut share = style == crate::StyleEdition::E2021
-            && root <= 60
-            && tail.strip_suffix(b"?").unwrap_or(tail).ends_with(b")");
+        let mut share = legacy && root <= 60 && tail.strip_suffix(b"?").unwrap_or(tail).ends_with(b")");
         // A trailing comma counts on the closure line, outside the macro's argument budget.
-        let mut vertical = false;
+        // Style 2024 moves a method with a chained argument below the opening parenthesis.
+        let mut join_methods = final_chain && flat && !legacy;
+        flat &= !join_methods;
         if let Some(tail) = &mut predicate {
             let comma = usize::from(tail.second.ends_with(b","));
             let shared = indent + 4 + last + 1 + suffix;
             let args = tail.first.len() + 1 + tail.second.len() - comma;
+            let guarded = tail.layout == PredicateLayout::Arguments;
             share |= shared - comma > 100 || args > 60;
             let end = if share { shared } else { indent + 8 + last + 1 };
-            if !flat && (end > 100 || args > 60) {
-                vertical = end - comma > 100 || args > 60;
-                tail.layout = if vertical {
+            if guarded {
+                share = indent + 4 + tail.second.len() <= 100;
+                join_methods = true;
+            } else if !flat && (end > 100 || args > 60) {
+                join_methods = end - comma > 100 || args > 60;
+                tail.layout = if join_methods {
                     PredicateLayout::Arguments
                 } else {
                     PredicateLayout::Closure
                 };
             }
         }
+        let end = if let Some((group, shape, closure)) = arguments.filter(|_| !head.ends_with(b")") && !multiline) {
+            // Try the chain below the assertion before splitting its only method.
+            let mut split = shape.wraps_arguments;
+            if count == 1 && !closure {
+                flat |= column + width + 2 + suffix <= 100 + usize::from(legacy);
+                if !flat {
+                    let below = indent + 4 + width < 100;
+                    let method = indent + 4 + last + 1 + suffix <= 100;
+                    share = !below && (legacy || !method);
+                    split = !below && (!method || !legacy && indent + 8 + last >= 100);
+                    join_methods = below || split;
+                    if split && indent + 4 + shape.width - 2 >= 100 {
+                        return None;
+                    }
+                }
+            } else {
+                let line = indent + if share { 4 + suffix + 1 } else { 8 + 1 };
+                split |= !flat && line + last > 100;
+                if split && count == 1 {
+                    share = true;
+                    join_methods = true;
+                } else if split && !closure && width - shape.width < 60 {
+                    share = indexed && (legacy || indent + 4 + last + 1 + suffix > 100);
+                    join_methods = true;
+                }
+            }
+            Some(MethodEnd::Call {
+                group,
+                closure,
+                vertical: split,
+            })
+        } else {
+            predicate.map(MethodEnd::Macro)
+        };
         Some(Self {
-            predicate,
+            end,
             separate: !flat && !share,
             receiver,
-            inline: if flat || vertical {
+            inline: if flat || join_methods {
                 count
             } else {
                 usize::from(!share && root <= 4 && !head.ends_with(b"?"))
@@ -976,13 +1131,18 @@ impl<'s> MethodChain<'s> {
         })
     }
 
-    pub(super) fn rows(&self, node: SyntaxNode<'s>) -> impl Iterator<Item = (bool, &'s [u8], Option<&Predicate<'s>>)> {
+    pub(super) fn rows(&self, node: SyntaxNode<'s>) -> impl Iterator<Item = (bool, &'s [u8], Option<&MethodEnd<'s>>)> {
         let mut parts = links(node, self.receiver).enumerate().peekable();
         core::iter::from_fn(move || {
             let (index, link) = parts.next()?;
             let new_line = index > self.inline || link.starts_with(b"//");
-            let tail = self.predicate.as_ref().filter(|_| parts.peek().is_none());
-            let end = link.len() - tail.map_or(0, |p| p.suffix);
+            let tail = self.end.as_ref().filter(|_| parts.peek().is_none());
+            let end = link.len()
+                - match tail {
+                    Some(MethodEnd::Macro(p)) => p.suffix,
+                    Some(MethodEnd::Call { group, closure, .. }) => group.text().len() + usize::from(*closure),
+                    None => 0,
+                };
             Some((new_line, &link[..end], tail))
         })
     }

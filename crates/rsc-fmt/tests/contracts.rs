@@ -156,6 +156,13 @@ fn cfg_select_keeps_branch_tokens_and_indents_comments() {
     }
 }
 
+/// A list of predicates uses the attribute width. Each nested list counts its own indentation.
+/// The formatter kept long predicates on one line and moved a brace at the margin.
+#[test]
+fn cfg_predicates_use_the_attribute_list_width() {
+    check_launch!("chain-width/cfg-lists");
+}
+
 /// A closure inside a macro uses the caller's indentation. An opaque group left its nested condition over the margin.
 #[test]
 fn macro_closure_wraps_the_condition_at_its_own_depth() {
@@ -663,6 +670,13 @@ fn final_argument_aligns_the_previous_comment_once() {
     for style in STYLES {
         check(source, expected, Edition::E2021, style);
     }
+}
+
+/// A built-in attribute cannot inspect the function body.
+/// Protecting the entire item also prevented an unrelated change to a parameter comma.
+#[test]
+fn builtin_attributes_leave_the_ordinary_layout_available() {
+    check_launch!("attribute-layout/builtin-attributes");
 }
 
 /// An attribute or derive macro can read joint punctuation throughout its item. A neighboring item has its own layout.
@@ -1410,23 +1424,11 @@ fn block_tails_fit_their_enclosing_braces() {
     formatter_check::input(source);
 }
 
-/// A derive list keeps comments with their names across line breaks. A custom attribute keeps its input.
-/// Only style 2021 aligns a comment with the trailing comment that precedes it.
+/// A derive list keeps each comment with its name. A custom attribute keeps its input.
+/// Style 2021 lost the alignment of a trailing comment group after an item attribute.
 #[test]
 fn comments_follow_their_attribute_and_statement() {
-    let source = include_bytes!("fixtures/attribute-layout/comments.rs");
-    for (style, expected) in [
-        (
-            StyleEdition::E2021,
-            include_bytes!("fixtures/attribute-layout/comments-2021.rs").as_slice(),
-        ),
-        (
-            StyleEdition::E2024,
-            include_bytes!("fixtures/attribute-layout/comments-2024.rs").as_slice(),
-        ),
-    ] {
-        check(source, expected, Edition::E2021, style);
-    }
+    check_launch!("attribute-layout/comments", by_style);
 }
 
 /// A single tail can lose its block in a closure. Dropping a statement or required braces changes the program.
@@ -2117,6 +2119,297 @@ fn slice_pattern_width_depends_on_the_style() {
         );
     }
     formatter_check::input(source);
+}
+
+/// Style 2021 joins slice elements even beyond the margin. Array layout broke or rejected nested patterns.
+/// Style 2024 also moves a record with several lines below the opening bracket.
+#[test]
+fn nested_slice_patterns_use_the_selected_style() {
+    check_launch!("chain-width/slice-groups", by_style);
+}
+
+/// An alternative needs room for the punctuation on its line. The formatter counted an arrow on another line.
+/// A field pattern can indent the alternatives. A match expression in a field must keep its arm indentation.
+#[test]
+fn alternatives_use_the_enclosing_pattern_width() {
+    check_launch!("chain-width/field-patterns");
+}
+
+/// A call must fit the complete list before an argument splits. The formatter omitted short conditionals and leading blocks.
+/// A later method also lost the width of the receiver and could cause the formatter to decline the file.
+#[test]
+fn argument_lists_count_each_branch_and_nonfinal_block() {
+    check_launch!("chain-width/conditional-arguments");
+}
+
+/// A vertical macro shares only its first line with the binding. Counting every row moved the receiver.
+/// Each try needs a column. Omitted tries split an argument list that could fit below the binding.
+/// A bar inside a literal cannot separate two operands.
+#[test]
+fn macro_operands_keep_their_first_line_width() {
+    check_launch!("chain-width/macro-operands");
+}
+
+/// An index stays with its field. Hiding the earlier links caused a long field to exceed the line width.
+/// A borrow shares a line with a short block. The formatter omitted the borrow when it measured the receiver.
+#[test]
+fn an_index_preserves_breaks_before_the_last_field() {
+    check_launch!("chain-width/bound-receivers");
+}
+
+/// A short range start can keep the operator with a broken chain.
+/// Moving a longer start below the binding added lines inside the last callback.
+#[test]
+fn a_range_uses_the_width_before_its_operator() {
+    check_launch!("chain-width/chain-ranges");
+}
+
+/// A method can split inside a type. A function path can split at its type list.
+/// The outer call hid both breaks inside a callback.
+#[test]
+fn method_types_and_function_paths_choose_their_own_breaks() {
+    check_launch!("chain-width/path-arguments");
+}
+
+/// An argument needs room for its comma. A receiver shares its line with the final semicolon.
+/// A newline after the question mark changed the result on the second pass.
+#[test]
+fn the_receiver_reserves_a_try_before_the_next_method() {
+    check_launch!("chain-width/generic-calls");
+}
+
+/// A binding moves when the final method needs a block only at the second indent.
+/// The first measurement used the same indent for both choices.
+#[test]
+fn a_closure_block_can_save_four_chain_breaks() {
+    check_launch!("chain-width/assignment-links");
+}
+
+/// A wrapper can keep a callback with a multiline body or give a short callback its own line.
+/// Optional braces hid the inner method and changed the trailing comma.
+#[test]
+fn nested_callbacks_reserve_the_outer_comma_and_delimiters() {
+    check_launch!("chain-width/wrapped-closures");
+}
+
+/// A long argument can break before its first dot. A leading comment also starts a line.
+/// The outer call joined the argument to the opening parenthesis in both cases.
+#[test]
+fn a_nested_receiver_can_split_inside_the_last_call() {
+    check_launch!("chain-width/terminal-chains");
+}
+
+/// An inner call reserves its own closing parenthesis.
+/// The formatter moved the whole receiver when only the iterator or its closure had to move.
+#[test]
+fn a_method_can_move_its_iterator_before_the_outer_call_breaks() {
+    check_launch!("chain-width/iterator-calls");
+}
+
+/// An array can break after the opening bracket. A chain inside a record can break before a dot.
+/// The outer call ignored the position of the inner break.
+#[test]
+fn the_array_inherits_the_enclosing_calls_argument_width() {
+    check_launch!("chain-width/array-calls");
+}
+
+/// An arm can give a macro its own line. The arm comma must leave that line with the closing brace.
+#[test]
+fn a_macro_value_can_use_the_full_width_of_an_arm_block() {
+    check_launch!("chain-width/panic-calls");
+}
+
+/// A semicolon after a jump split a short conditional and changed its tail expression.
+#[test]
+fn inline_branches_keep_break_and_continue_as_tail_expressions() {
+    check_launch!("chain-width/branch-values");
+}
+
+/// The old starting column forced a second break after the assignment moved the condition.
+#[test]
+fn a_short_condition_moves_with_its_braces() {
+    check_launch!("chain-width/short-conditions");
+}
+
+/// Adding braces to the last callback changed the next pass when an earlier callback shared the list.
+#[test]
+fn a_method_measures_both_callbacks_before_inserting_braces() {
+    check_launch!("chain-width/callback-lists");
+}
+
+/// A cast reserves its type and closing punctuation. The inner operand broke first.
+#[test]
+fn a_cast_keeps_its_operand_when_the_parent_call_wraps() {
+    check_launch!("chain-width/cast-arguments");
+}
+
+/// A method stayed beside the receiver because the first line omitted the loop header.
+#[test]
+fn a_borrowed_loop_callback_counts_the_loop_header() {
+    check_launch!("chain-width/borrowed-loop");
+}
+
+/// A long comment caused a refusal. Preserve that statement and format its neighbors.
+#[test]
+fn a_long_comment_does_not_prevent_adjacent_edits() {
+    check_launch!("chain-width/statement-width");
+}
+
+/// Counting the UTF-8 bytes of a check mark forced a short argument onto another line.
+#[test]
+fn macro_arguments_use_display_columns() {
+    check_launch!("chain-width/macro-columns");
+}
+
+/// Counting the macro name against the list limit broke a receiver that fit below its caller.
+#[test]
+fn macro_receivers_get_a_separate_argument_budget() {
+    check_launch!("chain-width/inline-macro-argument");
+}
+
+/// A statement terminator consumed a second column that only a nested argument needs.
+#[test]
+fn only_an_enclosing_argument_reserves_a_comma() {
+    check_launch!("chain-width/method-comma");
+}
+
+/// A split before the method can keep every argument inline. The callback acquired unnecessary braces.
+#[test]
+fn a_separate_method_can_keep_its_complete_callback() {
+    check_launch!("chain-width/method-list");
+}
+
+/// A list counts the full first callback and the semicolon in an array type.
+/// Losing either width kept a multiline argument beside the opening parenthesis.
+#[test]
+fn earlier_async_callbacks_and_qualified_arrays_set_the_list_width() {
+    check_launch!("chain-width/callback-pairs");
+}
+
+/// A method counts the first line of an async block. A nested chain can make the block expand.
+/// The formatter split the outer chain or kept braces around a multiline value on the same line.
+#[test]
+fn an_async_argument_uses_its_actual_first_line() {
+    check_launch!("chain-width/async-receivers");
+}
+
+/// A list can put a block and its method on separate lines. Its comma belongs outside the block.
+/// The formatter counted that comma inside the block and split a call that fit exactly.
+#[test]
+fn an_async_receiver_can_break_before_its_method() {
+    check_launch!("chain-width/block-methods");
+}
+
+/// A nested constructor reserves room for its closing delimiters. A standalone record can use the rest of the line.
+/// The formatter moved the wrong argument or split fields that fit on one line.
+#[test]
+fn constructors_share_the_outer_argument_width() {
+    check_launch!("chain-width/constructor-lists");
+}
+
+/// A callback can regain braces when its method moves. A field after an index stays with its receiver.
+/// The formatter kept a long method inline or split a call inside an index receiver.
+#[test]
+fn a_method_can_move_before_its_arguments() {
+    check_launch!("chain-width/guard-list");
+}
+
+/// A record pattern inside a macro has the same width on both passes.
+/// The formatter counted its braces as a block and moved the operator on the second pass.
+#[test]
+fn record_patterns_have_one_width_in_mixed_conditions() {
+    check_launch!("chain-width/mixed-logic");
+}
+
+/// A negation and a call can hide a multiline operand. A short conditional can still fit.
+/// The formatter left the operator after the left operand when a chain or record needed several lines.
+#[test]
+fn multiline_right_operands_split_before_the_operator() {
+    check_launch!("chain-width/boolean-operands");
+}
+
+/// An else-if condition uses the indentation of the whole branch.
+/// The formatter kept the brace after a split comparison or rejected a name at the closing parenthesis.
+#[test]
+fn conditions_reserve_the_group_and_the_opening_brace() {
+    check_launch!("chain-width/comparison-ends");
+}
+
+/// A final method can keep its receiver when only the inner macro needs more space.
+/// The formatter split every method or moved the binding after a long first method.
+#[test]
+fn fallible_methods_choose_the_inner_or_outer_list() {
+    check_launch!("chain-width/fallible-methods");
+}
+
+/// The last argument can put its method or its arguments on another line.
+/// The formatter broke every outer link or combined the links with a long method name.
+#[test]
+fn nested_method_heads_use_the_outer_call_budget() {
+    check_launch!("chain-width/outer-methods");
+}
+
+/// The last callback drops its braces when the whole condition fits.
+/// The formatter missed a negated condition and let the start of the callback exceed the margin.
+#[test]
+fn last_callback_counts_the_complete_condition() {
+    check_launch!("chain-width/final-predicates");
+}
+
+/// The third field can add a fifth line to the final call. A method break restores the record width.
+/// The formatter missed shorthand fields or moved a binding after the chain already broke.
+#[test]
+fn record_fields_can_move_the_binding() {
+    check_launch!("chain-width/chained-records");
+}
+
+/// A range gives each bound its own call budget. The lower bound can end at column 100.
+/// The formatter joined two multiline calls or missed the comma after the upper bound.
+#[test]
+fn ranges_count_the_first_column_and_the_last_comma() {
+    check_launch!("chain-width/field-ranges");
+}
+
+/// One joined emoji uses two display columns. A macro checks the bytes before its last two alternatives.
+/// The formatter counted each emoji separately or joined every alternative.
+#[test]
+fn measure_emoji_sequences_and_macro_alternatives() {
+    check_launch!("chain-width/display-columns");
+}
+
+/// The first line of a string shares the binding width. The other lines keep their columns.
+/// One continuation hid an unescaped newline and moved the method below an overlong string.
+#[test]
+fn strings_check_each_line_before_moving_the_binding() {
+    check_launch!("chain-width/continued-rows", by_style);
+}
+
+/// A method counts each closing delimiter and the statement terminator.
+/// A borrowed array moved outside its call, and a nested callback lost its block.
+#[test]
+fn an_array_accounts_for_tries_and_enclosing_delimiters() {
+    check_launch!("chain-width/array-terminators");
+}
+
+/// A cast can break inside the operand or before the type.
+/// The call charged the type against the first line after the operand had already split.
+#[test]
+fn a_cast_can_break_before_the_type_or_inside_its_operand() {
+    check_launch!("chain-width/cast-methods");
+}
+
+/// An outer call counts the closing delimiters when it measures a final method.
+/// A provisional break moved the outer arguments even when the method needed its own break.
+#[test]
+fn final_methods_reserve_the_closing_punctuation_of_nested_calls() {
+    check_launch!("chain-width/closing-calls");
+}
+
+/// A block starts a new line for each statement.
+/// The outer call kept an inner closure signature on one line past the margin.
+#[test]
+fn an_inner_closure_can_wrap_its_parameters_inside_an_outer_call() {
+    check_launch!("chain-width/closure-signatures");
 }
 
 /// A binding inside a callback has its own column. The outer list hid the width of the binding.
@@ -5803,7 +6096,8 @@ fn a_record_can_split_the_receiver_of_a_method() {
     check_launch!("chain-width/record-receivers");
 }
 
-/// The last method must leave room for its own argument. Measuring only the opening parenthesis hid a second chain break.
+/// A method must leave room for its argument. An incomplete width hid a chain break.
+/// A short wrapper split the innermost call when the method could move intact.
 #[test]
 fn a_nested_method_must_fit_on_its_argument_line() {
     check_launch!("chain-width/inner-method-call");
@@ -6277,7 +6571,7 @@ fn outer_calls_measure_casts_and_conditionals() {
     check_launch!("chain-width/nested-values");
 }
 
-/// A tuple must include the target type of a cast. The formatter broke the type instead of the tuple.
+/// A tuple counts the complete cast type. The formatter broke the type at a trait bound after a generic argument.
 #[test]
 fn a_cast_counts_toward_the_tuple_width() {
     check_launch!("chain-width/tuple-cast");
@@ -6534,6 +6828,13 @@ fn assertions_can_wrap_inside_an_attributed_function() {
         );
     }
     formatter_check::input(source);
+}
+
+/// The last callback can split inside its call. The formatter kept the old indentation or joined a guarded pattern.
+/// Style 2021 measures the method before the semicolon. Recounting it changed the second pass.
+#[test]
+fn assertions_measure_the_last_method_at_its_printed_column() {
+    check_launch!("chain-width/assertion-tails", by_style);
 }
 
 /// A callback can break after its receiver. Treating its method as opaque kept the original assertion indentation.
