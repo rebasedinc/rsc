@@ -48,6 +48,7 @@ pub struct RulePolicy<'a> {
     silent: bool,
     cap: Level,
     force_warn: bool,
+    project_group: bool,
     direct: (Option<usize>, Decision),
     warnings: (Option<usize>, Decision),
 }
@@ -61,9 +62,17 @@ impl<'a> RulePolicy<'a> {
             silent: warnings == Level::Allow,
             cap: Level::Forbid,
             force_warn: false,
+            project_group: false,
             direct: (None, Decision::Level(level)),
             warnings: (None, Decision::Level(warnings)),
         }
+    }
+
+    /// Keep the winning selector. Rust permits a source override of a forbidden group and diagnoses it separately.
+    #[must_use]
+    pub fn with_project_selector(mut self, selector: Option<&str>) -> Self {
+        self.project_group = selector.is_some_and(|name| self.groups.contains(&name));
+        self
     }
 
     /// Apply the driver's final limits to this rule. Use `Forbid` for an absent `--cap-lints`.
@@ -271,7 +280,7 @@ impl<'a> CratePolicy<'a> {
         // An inherited module index is not an index into the directives of this root.
         selected.direct.0 = None;
         selected.warnings.0 = None;
-        let mut resolved = selected.resolve();
+        let mut forbidden = !rule.project_group && rule.direct.1 == Decision::Level(Level::Forbid);
         let mut unknown_direct = false;
         let mut unknown_warnings = None;
         // Ordinary levels can lose to a later selector. A prohibition or expectation can still affect the driver.
@@ -288,8 +297,19 @@ impl<'a> CratePolicy<'a> {
                     return None;
                 }
             } else if rule.targets().any(|name| name == change.target) {
+                // A denial can supply the diagnostic location without lifting an earlier prohibition.
+                // A new forbid replaces its origin, even when the level stays the same.
+                if forbidden
+                    && rule.cap == Level::Forbid
+                    && !matches!(change.action, Decision::Level(Level::Deny | Level::Forbid))
+                {
+                    return None;
+                }
                 unknown_direct = change.uncertain;
                 if !change.uncertain {
+                    if change.action == Decision::Level(Level::Forbid) {
+                        forbidden = rule.rule.strip_prefix("clippy::").map(LintTarget::Clippy) == Some(change.target);
+                    }
                     selected.direct = (Some(i), change.action.clone());
                 } else if protected(&change.action) || protected(&selected.direct.1) {
                     return None;
@@ -303,11 +323,6 @@ impl<'a> CratePolicy<'a> {
             {
                 return None;
             }
-            let next = selected.resolve();
-            if resolved.1 == Decision::Level(Level::Forbid) && next.1 != resolved.1 {
-                return None;
-            }
-            resolved = next;
         }
         // Only the final warning uses the group. Keep uncertainty until the last applicable selector.
         if unknown_direct || unknown_warnings.is_some() && selected.direct.1 == Decision::Level(Level::Warn) {
@@ -322,6 +337,7 @@ impl<'a> CratePolicy<'a> {
         } else {
             selected.direct.0
         };
+        let resolved = selected.resolve();
         Some(CrateLevel {
             selector: index.map(|i| self.changes[i].selector.clone()),
             decision: resolved.1,

@@ -1246,6 +1246,49 @@ fn package_directives_without_build() {
     );
 }
 
+/// Rust permits a source override of a forbidden group. Only a direct prohibition makes the override an error.
+/// A later denial can supply the location without removing the prohibition.
+#[test]
+fn forbidden_groups_and_rules() {
+    use rsc_lint::clippy::{CrateLevel, Decision, NEGATIVE_FEATURE_NAMES, RulePolicy};
+    use rsc_syntax::{Edition::E2024, parse};
+    let rule = RulePolicy::new(NEGATIVE_FEATURE_NAMES, &["clippy::cargo"], Warn, Warn);
+    let decide = |bytes: &[u8]| rule.unconditional_crate_level(&parse(bytes, E2024), 512).unwrap();
+    for (source, level, selector) in [
+        (
+            "#![forbid(clippy::cargo)]\n#![allow(clippy::negative_feature_names)]",
+            Allow,
+            35..65,
+        ),
+        (
+            "#![forbid(warnings)]\n#![allow(clippy::negative_feature_names)]",
+            Allow,
+            30..60,
+        ),
+        (
+            "#![forbid(clippy::negative_feature_names)]\n#![deny(clippy::negative_feature_names)]",
+            Deny,
+            51..81,
+        ),
+    ] {
+        assert_eq!(
+            decide(source.as_bytes()),
+            Some(CrateLevel {
+                decision: Decision::Level(level),
+                selector: Some(selector),
+                limit: None
+            }),
+            "{source}"
+        );
+    }
+    for source in [
+        "#![forbid(clippy::negative_feature_names)] #![deny(clippy::cargo)] #![allow(clippy::negative_feature_names)]",
+        "#![forbid(clippy::cargo)] #![forbid(clippy::negative_feature_names)] #![allow(clippy::cargo)]",
+    ] {
+        assert_eq!(decide(source.as_bytes()), None, "{source}");
+    }
+}
+
 /// A source group can restore a warning. A final allowance must identify the cap or the warnings group that supplied it.
 /// Inferring the winner from the level alone can lose the source selector or name the wrong project setting.
 #[test]
