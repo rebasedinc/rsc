@@ -64,6 +64,32 @@ fn signature_origins() {
     );
 }
 
+/// A bound and a tail precede both unit return types. Source order moves the outer return before the bound.
+#[test]
+fn unit_order() {
+    let input = b"fn execute<F: Fn() -> ()>(f: F) -> () { f(); () }";
+    let tree = parse(input, Edition::E2024);
+    let item = SourceItem::parse(0, &tree, 0..input.len()).expect("complete function");
+    let unit = "clippy::unused_unit";
+    let bounds = "clippy::inline_trait_bounds";
+    let hits = item
+        .check(
+            &[Caller("src")],
+            256,
+            |r| r == unit || r == bounds,
+            |_, _, _| Some(Warn),
+        )
+        .expect("known origin");
+    let positions = hits
+        .into_iter()
+        .map(|h| (h.finding.rule, h.finding.range))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        positions,
+        [(bounds, 10..25), (unit, 45..47), (unit, 31..37), (unit, 18..24)]
+    );
+}
+
 /// A forwarded doc comment becomes an outer attribute. Preserve the second CRLF and the declaration label.
 /// A local expansion with the same original bytes must not repeat the warning.
 #[test]
@@ -190,10 +216,11 @@ fn environment_identity() {
     assert_eq!(got, [(rule, start..start + r#"option_env!("x").unwrap()"#.len())]);
 }
 
-/// A forwarded item retains its caller's edits. A generated item suppresses six warnings and needs review for parentheses.
-/// Keep the edit on the type annotation at its physical byte position, even when expansion reverses the source order.
-#[test]
-fn macro_contexts() {
+// The caller expands before the generated module. Only the caller retains automatic parentheses edits.
+pub(super) fn macro_contexts(
+    tree: &rsc_syntax::SyntaxTree<'_>,
+    include: impl Fn(&'static str) -> bool,
+) -> Vec<spelling::Finding> {
     let source = spelling::SOURCE;
     let range = |start: &str, end: &str| {
         let a = source.find(start).expect("item start");
@@ -201,31 +228,15 @@ fn macro_contexts() {
     };
     let caller = range("pub fn forwarded(", "\n    }");
     let generated = range("pub mod generated {", "\n        }");
-    let names: BTreeSet<_> = structure::expected(true).into_iter().map(|m| m.rule).collect();
-    for edition in [Edition::E2021, Edition::E2024] {
-        let tree = parse(source.as_bytes(), edition);
-        let mut results = Vec::new();
-        for (span, origin) in [(caller.clone(), Caller("src")), (generated.clone(), LocalExpansion)] {
-            let item = SourceItem::parse(7, &tree, span).expect("complete item");
-            let check = |only: Option<&str>| {
-                let include = |name| only.map_or_else(|| names.contains(name), |selector| selector == name);
-                item.check(&[origin], 4096, include, |_, _, _| Some(Warn))
-                    .expect("verified occurrence")
-                    .into_iter()
-                    .map(|hit| source_finding(hit.finding))
-                    .collect::<Vec<_>>()
-            };
-            let group = check(None);
-            for &name in &names {
-                assert!(
-                    check(Some(name)).iter().eq(group.iter().filter(|m| m.rule == name)),
-                    "{name}"
-                );
-            }
-            results.extend(group);
-        }
-        assert_eq!(results, structure::expanded());
+    let mut results = Vec::new();
+    for (span, origin) in [(caller, Caller("src")), (generated, LocalExpansion)] {
+        let item = SourceItem::parse(7, tree, span).expect("complete item");
+        let hits = item
+            .check(&[origin], 4096, &include, |_, _, _| Some(Warn))
+            .expect("verified occurrence");
+        results.extend(hits.into_iter().map(|hit| source_finding(hit.finding)));
     }
+    results
 }
 
 /// Preserve field policy, directive offsets and both comment guards when a nested macro forwards the complete input.

@@ -586,10 +586,10 @@ fn compare_methods(edition: rsc_syntax::Edition) {
 // x, y and foo are u32. a and b are f32. All three casts have a four-byte alignment.
 fn compare_operands(function: rsc_syntax::SyntaxNode<'_>, out: &mut Vec<spelling::Finding>) {
     use rsc_lint::clippy::{
-        BinaryOperator, DISALLOWED_NAMES, EQ_OP, IDENTITY_OP,
+        BinaryOperator, DISALLOWED_NAMES, EQ_OP,
         IntegerOperand::{Literal, Other},
         PrimitiveOrder::{Float, Total},
-        RetainedOperand, disallowed_name, double_comparisons, eq_op, identity_op, integer_checks, manual_dangling_ptr,
+        casts, disallowed_name, eq_op, expressions,
     };
     use rsc_syntax::{NodeKind as N, SyntaxNode};
     let mut emit = |node: SyntaxNode<'_>, rule, message| {
@@ -636,7 +636,6 @@ fn compare_operands(function: rsc_syntax::SyntaxNode<'_>, out: &mut Vec<spelling
             emit(node, EQ_OP, hit.to_string());
         }
     }
-    let mut retained = Vec::new();
     for (left, right) in [
         (Other, Literal(0u32)),
         (Literal(0), Other),
@@ -646,36 +645,16 @@ fn compare_operands(function: rsc_syntax::SyntaxNode<'_>, out: &mut Vec<spelling
         (Other, Literal(2)),
     ] {
         let node = next();
-        let [a, operator, b] = parts(node);
-        let value = |operand| if let Literal(v) = operand { Some(v) } else { None };
-        if let Some(keep) = identity_op(op(operator), value(left), value(right)) {
-            retained.push(if keep == RetainedOperand::Left {
-                a.text()
-            } else {
-                b.text()
-            });
-            emit(node, IDENTITY_OP, keep.to_string());
-        }
-        for (rule, message) in integer_checks(op(operator), left, right) {
-            emit(node, rule, message.into());
-        }
+        out.extend(expressions::integer(node, left, right).into_iter().map(source_finding));
     }
-    assert_eq!(retained, [b"x", b"y"]);
     assert_eq!(next().text(), b"a / b");
     for (order, rhs) in [(Total, 2), (Float, 2), (Total, 3)] {
         let node = next();
-        let [a, join, b] = parts(node);
-        if let Some(relation) =
-            double_comparisons(order, op(join), (op(parts(a)[1]), [1, 2]), (op(parts(b)[1]), [1, rhs]))
-        {
-            emit(node, "clippy::double_comparisons", relation.into());
-        }
+        out.extend(expressions::comparisons(node, order, [1, 2], [1, rhs]).map(source_finding));
     }
-    for (address, mutable) in [(1, false), (4, true), (5, false)] {
-        let node = next();
-        if let Some(item) = manual_dangling_ptr(address, std::num::NonZeroU64::new(4), mutable) {
-            emit(node, "clippy::manual_dangling_ptr", item.into());
-        }
+    let alignment = std::num::NonZeroU64::new(4).expect("u32 alignment");
+    for address in [1, 4, 5] {
+        out.extend(casts::dangling(next(), address, alignment).map(source_finding));
     }
     assert!(expressions.next().is_none());
 }
@@ -727,6 +706,7 @@ fn read(s: &&[i32]) {
 /// Check function arguments and local bindings separately from closure parameters and conditional patterns.
 /// Elide only redundant static lifetimes. Keep the reference type, comments and function lifetimes intact.
 /// A default handles an absent environment variable. A forced unwrap does not.
+/// Check tail expressions and expanded items before unit returns. Only the forwarded item keeps an automatic parentheses edit.
 /// A suspected field typo needs review. Nest only alternatives with the same constructor and preserve comments.
 /// A one-element tuple and a unit statement cannot take a final unit expression's deletion.
 /// Deleting a return type must keep the newline that ends a comment before the arrow.
@@ -779,18 +759,20 @@ fn compare_source(source: &str, expected: &[spelling::Finding], edition: rsc_syn
     let collect = |only: Option<&str>| {
         let include = |name| only.map_or_else(|| selected.contains(name), |rule| rule == name);
         let mut got = Vec::new();
+        let mut late = Vec::new();
         let mut checks =
             SourceChecks::new(NumericOptions::default(), false, "crates/rsc-lint/tests/fixtures/stock").select(include);
         let enabled = |name, at| level(name, at) != Decision::Level(Allow);
         for node in tree.root().descendants() {
             checks.visit(node, enabled, |m| {
-                if include(m.rule)
-                    && let Some(finding) = visible(m)
-                {
-                    got.push(finding);
+                if include(m.rule) {
+                    let batch = if m.late { &mut late } else { &mut got };
+                    batch.extend(visible(m));
                 }
             });
         }
+        got.extend(expansion::macro_contexts(&tree, include));
+        got.extend(late);
         got
     };
     let grouped = collect(None);

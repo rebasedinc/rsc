@@ -98,12 +98,33 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                                 n.range().start..c.range().end,
                             )
                             .replace(MACHINE, format!("if let Ok{pat} = {}", src(r)));
-                        } else if other.is_some() && inner(body).is_some() {
-                            out.add(
+                        } else if let (Some(other), Some(value)) = (other, inner(body)) {
+                            let hit = out.add(
                                 "clippy::option_if_let_else",
                                 "use Option::map_or instead of an if let/else",
                                 n.range(),
                             );
+                            // A literal default has no effects. The closure must capture nothing.
+                            if let Some(t) = ty(f, src(v))
+                                .and_then(|s| s.strip_prefix("Option<"))
+                                .and_then(|s| s.strip_suffix('>'))
+                                && super::super::casts::integer(t).is_some()
+                                && let Some(fallback) = inner(other)
+                                && integer(fallback).is_some()
+                                && let Some([a, op, b]) = binary(value)
+                                && matches!(src(op), "+" | "-" | "*")
+                                && a.single_token() == Some(Kind::Ident)
+                                && pat == format!("({})", src(a))
+                                && integer(b).is_some()
+                                && token(body, ";").is_none()
+                                && token(other, ";").is_none()
+                            {
+                                let x = src(a);
+                                hit.replace(
+                                    REVIEW,
+                                    format!("{}.map_or({}, |{x}| {x} {} {})", src(v), src(fallback), src(op), src(b)),
+                                );
+                            }
                         }
                     }
                     if !forbid

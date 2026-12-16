@@ -5,7 +5,7 @@ pub mod calls;
 pub mod casts;
 pub mod conversions;
 mod expansion;
-mod expressions;
+pub mod expressions;
 mod items;
 pub mod macros;
 mod tokens;
@@ -59,6 +59,8 @@ pub struct SourceMatch<'a> {
     pub site: usize,
     /// The primary message.
     pub message: Cow<'static, str>,
+    /// Report this finding after the early checks on authored and expanded items.
+    pub late: bool,
     /// A separate note before the suggested change.
     pub note: Option<&'static str>,
     /// The driver level and text of a note or help message.
@@ -92,6 +94,7 @@ impl<'a> SourceMatch<'a> {
             site: range.start,
             range,
             message: message.into(),
+            late: false,
             note: None,
             advice: None,
             related: None,
@@ -311,6 +314,7 @@ impl SourceChecks {
     }
 
     /// Visit each active node once in preorder. Exclude expansions and unsupported source contexts.
+    /// Save late findings until the early findings from all items have been reported.
     /// Use the same effective levels for competing rules and the final decision on each candidate.
     /// For `option_env_unwrap`, enable only calls that resolve to the built-in `option_env!`.
     pub fn visit<'a>(

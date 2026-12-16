@@ -69,6 +69,49 @@ fn spelling() {
     );
 }
 
+/// A Unicode escape in a raw string would change its value. Preserve existing escapes in ordinary literals.
+#[test]
+fn literal_edits() {
+    let input = "fn text(){let _ = r\"é\\n\"; let _ = '\u{2060}'; let _ = \"\u{ad}\\\\ó\"; let _ = \"\\u{e9}\";}";
+    let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
+    let group = Group::Spelling {
+        minimum: 0,
+        nesting: 0,
+        module: None,
+    };
+    let ascii = "clippy::non_ascii_literal";
+    let hidden = "clippy::invisible_characters";
+    let hits = check(tree.root(), group, |r| r == ascii || r == hidden).expect("literal input");
+    let actual = hits
+        .into_iter()
+        .map(|r| {
+            let hit = r.finding;
+            let rule = hit.rule;
+            let range = hit.range.clone();
+            let edits = hit
+                .edits()
+                .into_iter()
+                .map(|(span, mode, text)| {
+                    assert_eq!(span, range);
+                    assert_eq!(mode, "MachineApplicable");
+                    text
+                })
+                .collect::<Vec<_>>();
+            (rule, edits)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual,
+        [
+            (ascii, vec![]),
+            (hidden, vec![r"'\u{2060}'".to_owned()]),
+            (ascii, vec![r"'\u{2060}'".to_owned()]),
+            (hidden, vec![r#""\u{AD}\\ó""#.to_owned()]),
+            (ascii, vec![r#""\u{ad}\\\u{f3}""#.to_owned()]),
+        ]
+    );
+}
+
 /// Preserve lifetime ties between inputs. Elision must retain every changed range.
 #[test]
 fn lifetimes() {
@@ -106,6 +149,31 @@ fn branches() {
         include_str!("../fixtures/stock/groups/branches/lib.rs"),
         Group::Branches,
         cases::branches,
+    );
+}
+
+/// An eager default must not introduce a call. A closure can extend a borrow of an outer binding.
+#[test]
+fn option_captures() {
+    let input = b"fn fallback()->u32{1}
+fn a(v:Option<u32>)->u32{if let Some(n)=v{n+2}else{fallback()}}
+fn b(v:Option<u32>,x:u32)->u32{if let Some(n)=v{n+x}else{3}}
+fn c(v:Option<u32>)->u32{if let Some(n)=v{n*2}else{3}}";
+    let tree = rsc_syntax::parse(input, Edition::E2024);
+    let hits = check(tree.root(), Group::Options, |r| r == "clippy::option_if_let_else").expect("resolved options");
+    let edits = hits.into_iter().map(|h| h.finding.edits()).collect::<Vec<_>>();
+    let start = input.len() - 1 - b"if let Some(n)=v{n*2}else{3}".len();
+    assert_eq!(
+        edits,
+        [
+            vec![],
+            vec![],
+            vec![(
+                start..input.len() - 1,
+                "MaybeIncorrect",
+                "v.map_or(3, |n| n * 2)".to_owned()
+            )]
+        ]
     );
 }
 
@@ -247,6 +315,28 @@ fn borrows() {
         Group::Borrows,
         cases::borrows,
     );
+}
+
+/// A discarded length or another statement limits the finding to the call. Keep comments inside the block.
+#[test]
+fn length_blocks() {
+    let input = "fn count(s:&std::ffi::CStr)->usize{
+        unsafe{libc::strlen(s.as_ptr());}
+        let _=unsafe{let _=1;libc::strlen(s.as_ptr())};
+        unsafe{/* bytes */libc::strlen(s.as_ptr())}
+    }";
+    let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
+    let hits = check(tree.root(), Group::Platform, |r| r == "clippy::strlen_on_c_strings").expect("C string input");
+    let warnings = hits
+        .into_iter()
+        .map(|h| {
+            let range = h.finding.range.clone();
+            assert_eq!(h.finding.edits(), []);
+            input.get(range).expect("length diagnostic on character boundaries")
+        })
+        .collect::<Vec<_>>();
+    let call = "libc::strlen(s.as_ptr())";
+    assert_eq!(warnings, [call, call, "unsafe{/* bytes */libc::strlen(s.as_ptr())}"]);
 }
 
 /// Use the resolved ABI and operand types. A safety comment applies to the following block.

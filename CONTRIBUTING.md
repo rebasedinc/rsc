@@ -104,7 +104,8 @@ cargo xtask compare-lint --feature-corpus "$capture"
 Each command runs the selected native tests together. The pinned driver runs once per affected [fixture](xtask/src/compare.rs).
 The first command keeps all six Cargo rules active. The second includes all competing rules across fixtures.
 An unknown name or missing test fails the command. The command writes its Markdown report only after all checks pass.
-The report compares the ordered expectations for each rule. It locates the first difference in each fixture by byte range.
+The report compares each occurrence by byte range. It lists each missing finding, extra finding and change to a shared finding.
+A change to advice cannot hide a change to an edit. A different range leaves one unmatched finding on each side.
 It also reports the first reversed pair of shared findings from different rules.
 The comparison pairs repeated findings by rule, byte range and occurrence. Missing findings cannot change the order of a pair.
 Equal counts can hide a different message, label, suggestion or edit.

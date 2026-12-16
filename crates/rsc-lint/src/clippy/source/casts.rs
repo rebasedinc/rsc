@@ -149,7 +149,7 @@ pub fn check(
     Ok(out)
 }
 
-fn integer(name: &str) -> Option<(bool, u32)> {
+pub(super) fn integer(name: &str) -> Option<(bool, u32)> {
     let width = match name.get(1..)? {
         "8" => 8,
         "16" => 16,
@@ -265,6 +265,33 @@ fn pointer(name: &str) -> Option<(bool, &str)> {
     name.strip_prefix("*const ")
         .map(|s| (false, s))
         .or_else(|| name.strip_prefix("*mut ").map(|s| (true, s)))
+}
+
+/// Compare an authored integer literal cast to a thin pointer. Verify the value and the target alignment.
+/// Require the standard `std::ptr` path, the constructor and an explicit integer pointee type.
+pub fn dangling(node: SyntaxNode<'_>, address: u128, alignment: std::num::NonZeroU64) -> Option<Hit> {
+    let [value, op, ty] = binary(node)?;
+    if node.kind() != N::Binary
+        || !matches!(
+            value.single_token(),
+            Some(rsc_syntax::Kind::Literal(rsc_syntax::Literal::Integer(_)))
+        )
+        || op.text() != b"as"
+        || ty.kind() != N::Type
+    {
+        return None;
+    }
+    let (mutable, pointee) = pointer(text(ty).ok()?)?;
+    integer(pointee)?;
+    let item = crate::clippy::manual_dangling_ptr(address, Some(alignment), mutable)?;
+    let mut hit = SourceMatch::new(
+        "clippy::manual_dangling_ptr",
+        node.range(),
+        "manual creation of a dangling pointer",
+    )
+    .replace(MACHINE, format!("std::ptr::{item}::<{pointee}>()"));
+    super::preserve_comments(node, std::slice::from_mut(&mut hit));
+    Some(hit)
 }
 
 fn alignment(node: SyntaxNode<'_>, from: &str, to: &str, out: &mut Vec<Hit>) {

@@ -183,19 +183,16 @@ pub(super) fn expected(native: bool) -> Vec<Finding> {
     findings
 }
 
-// The predicates return an operand, a comparison operator or a pointer constructor. They cannot authorize an edit.
 // The pin changes the outcome for NaN and the address for a pointer below the target alignment.
 fn operands(native: bool) -> Vec<Finding> {
     let identity = ("clippy::identity_op", "this operation has no effect");
     let compare = ("clippy::double_comparisons", "this binary expression can be simplified");
     let pointer = ("clippy::manual_dangling_ptr", "manual creation of a dangling pointer");
     let mut divide = finding(230, "0 / x", ("clippy::integer_division", "integer division"), None);
-    if !native {
-        divide.advice = Some((
-            "help",
-            "division of integers may cause loss of precision. consider using floats".into(),
-        ));
-    }
+    divide.advice = Some((
+        "help",
+        "division of integers may cause loss of precision. consider using floats".into(),
+    ));
     let mut rows = vec![
         finding(
             223,
@@ -212,8 +209,8 @@ fn operands(native: bool) -> Vec<Finding> {
             ("clippy::eq_op", "equal expressions as operands to `==`"),
             None,
         ),
-        finding(227, "x + 0", identity, (!native).then_some(("x + 0", MACHINE, "x"))),
-        finding(228, "0 + y", identity, (!native).then_some(("0 + y", MACHINE, "y"))),
+        replace(227, "x + 0", identity, "x"),
+        replace(228, "0 + y", identity, "y"),
         finding(
             230,
             "0 / x",
@@ -231,16 +228,16 @@ fn operands(native: bool) -> Vec<Finding> {
             None,
         ),
     ];
-    if native {
-        rows.push(finding(234, "x < y || x > y", (compare.0, "!="), None));
-        rows.push(finding(238, "4 as *mut u32", (pointer.0, "dangling_mut"), None));
-    } else {
-        rows.extend([
-            replace(234, "x < y || x > y", compare, "x != y"),
-            replace(235, "a < b || a > b", compare, "a != b"),
-            replace(237, "1 as *const u32", pointer, "std::ptr::dangling::<u32>()"),
-            replace(238, "4 as *mut u32", pointer, "std::ptr::dangling_mut::<u32>()"),
-        ]);
+    rows.push(replace(234, "x < y || x > y", compare, "x != y"));
+    if !native {
+        rows.push(replace(235, "a < b || a > b", compare, "a != b"));
+        rows.push(replace(237, "1 as *const u32", pointer, "std::ptr::dangling::<u32>()"));
     }
+    rows.push(replace(
+        238,
+        "4 as *mut u32",
+        pointer,
+        "std::ptr::dangling_mut::<u32>()",
+    ));
     rows
 }

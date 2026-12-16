@@ -380,8 +380,7 @@ fn inline(list: &str, remove: &[&str], after: &str, add: &str, safe: bool) -> Fi
     hit
 }
 
-// The driver checks final expressions before expansion diagnostics and return types after them.
-// The native walk follows source order. The item tests supply verified macro occurrences separately.
+// Tail expressions precede expansions. Explicit returns and signatures follow them.
 fn units(out: &mut Vec<Finding>, native: bool) {
     let unit = |context: &str, text: &str, message: &str, help: &str, safe: bool| {
         let start = anchor(context) + context.rfind(text).expect("unit in context");
@@ -411,27 +410,18 @@ fn units(out: &mut Vec<Finding>, native: bool) {
         false,
     );
     let last = unit("(/* final */)", "(/* final */)", tail, "remove the final `()`", false);
-    let callback = || {
-        inline(
-            "<F: Fn(u8) -> ()>",
-            &[": Fn(u8) -> ()"],
-            "consume<F: Fn(u8) -> ()>(f: F)",
-            " where F: Fn(u8) -> ()",
-            true,
-        )
-    };
-    if native {
-        out.extend([arrow, value, commented, last]);
-    } else {
-        out.extend([value, last, callback()]);
-        spacing(out);
-        out.extend(super::structure::expanded());
-        out.extend([arrow, commented]);
-    }
+    out.extend([value, last]);
+    out.push(inline(
+        "<F: Fn(u8) -> ()>",
+        &[": Fn(u8) -> ()"],
+        "consume<F: Fn(u8) -> ()>(f: F)",
+        " where F: Fn(u8) -> ()",
+        true,
+    ));
+    spacing(out);
+    out.extend(super::structure::expanded());
+    out.extend([arrow, commented]);
     out.push(unit("return ();", "()", "unneeded `()`", "remove the `()`", true));
-    if native {
-        out.push(callback());
-    }
     out.push(unit("Fn(u8) -> ()", " -> ()", signature, "remove the `-> ()`", true));
     for context in ["// retain this note\n    -> ()", "continued()\n    -> ()"] {
         let mut hit = unit(context, "\n    -> ()", signature, "remove the `-> ()`", true);
@@ -439,9 +429,6 @@ fn units(out: &mut Vec<Finding>, native: bool) {
             hit.edits[0].0.start += "\n    ".len();
         }
         out.push(hit);
-    }
-    if native {
-        spacing(out);
     }
 }
 

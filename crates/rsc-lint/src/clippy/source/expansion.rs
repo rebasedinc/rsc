@@ -219,6 +219,8 @@ impl<'s> SourceItem<'s> {
                 }
             }
         }
+        // Preserve occurrence order within each pass, including repeated substitutions.
+        hits.sort_by_key(|hit| hit.finding.late);
         Ok(hits)
     }
 }

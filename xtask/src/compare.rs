@@ -229,10 +229,10 @@ fn fixtures() -> [Fixture; 50] {
                 "numeric_options",
                 "expansion::nested_forwarding",
                 "expansion::forwarded_comment",
+                "expansion::unit_order",
                 "expansion::literal_origins",
                 "expansion::signature_origins",
                 "expansion::environment_identity",
-                "expansion::macro_contexts",
                 "expansion::repeated_input",
                 "expansion::incomplete_facts",
                 "expansion::generated_imports",
@@ -340,7 +340,7 @@ fn fixtures() -> [Fixture; 50] {
             },
         },
         Fixture {
-            name: "collections",
+            name: "collection methods",
             tests: &["method_groups::containers"],
             expected: chains::containers,
             input: Input::Source {
@@ -475,7 +475,11 @@ fn fixtures() -> [Fixture; 50] {
         },
         Fixture {
             name: "spelling",
-            tests: &["remaining::spelling", "remaining::short_names"],
+            tests: &[
+                "remaining::spelling",
+                "remaining::literal_edits",
+                "remaining::short_names",
+            ],
             expected: cases::spelling,
             input: Input::Configured,
         },
@@ -505,7 +509,7 @@ fn fixtures() -> [Fixture; 50] {
         },
         Fixture {
             name: "options",
-            tests: &["remaining::options"],
+            tests: &["remaining::options", "remaining::option_captures"],
             expected: cases::options,
             input: Input::Configured,
         },
@@ -571,7 +575,7 @@ fn fixtures() -> [Fixture; 50] {
         },
         Fixture {
             name: "platform",
-            tests: &["remaining::platform"],
+            tests: &["remaining::platform", "remaining::length_blocks"],
             expected: cases::platform,
             input: Input::Configured,
         },
@@ -702,14 +706,13 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
             }
         }
         for (name, [reference, candidate]) in rows {
-            let difference = first_difference(&reference, &candidate);
-            *compared.entry(name).or_insert(true) &= difference.is_none();
-            let result = if let Some(detail) = difference {
+            let start = differences.len();
+            compare_rule(&reference, &candidate, |detail| {
                 differences.push(format!("- {} · `{name}` · {detail}", fixture.name));
-                "expected difference"
-            } else {
-                "match"
-            };
+            });
+            let same = start == differences.len();
+            *compared.entry(name).or_insert(true) &= same;
+            let result = if same { "match" } else { "expected difference" };
             println!(
                 "| {} | {name} | {} | {} | {result} |",
                 fixture.name,
@@ -725,7 +728,7 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
         compared.len()
     );
     if !differences.is_empty() {
-        println!("\n## First difference per rule in fixture byte ranges\n");
+        println!("\n## Differences by occurrence in fixture byte ranges\n");
         for detail in differences {
             println!("{detail}");
         }
@@ -773,29 +776,44 @@ fn first_reversal<'a>(
     None
 }
 
-// Compare fields only at the same position in the ordered findings for this rule.
-fn first_difference(driver: &[spelling::Finding], native: &[spelling::Finding]) -> Option<String> {
-    if let Some((a, b)) = driver.iter().zip(native).find(|(a, b)| a != b) {
-        if a.range != b.range {
-            return Some(format!("driver `{:?}`, native `{:?}`", a.range, b.range));
-        }
-        let field = if a.message != b.message {
-            "message"
-        } else if a.advice != b.advice {
-            "advice"
-        } else if a.related != b.related {
-            "related location or label"
-        } else {
-            "edits"
+// A missing occurrence must not shift the comparison of later messages, advice and edits.
+// Pair equal ranges in occurrence order. A range change leaves an unmatched occurrence on each side.
+fn compare_rule(driver: &[spelling::Finding], native: &[spelling::Finding], mut report: impl FnMut(String)) {
+    if driver == native {
+        return;
+    }
+    let mut positions = BTreeMap::<_, Vec<_>>::new();
+    for (i, hit) in native.iter().enumerate().rev() {
+        positions.entry((hit.range.start, hit.range.end)).or_default().push(i);
+    }
+    let mut previous = None;
+    for a in driver {
+        let r = &a.range;
+        let Some(i) = positions.get_mut(&(r.start, r.end)).and_then(Vec::pop) else {
+            report(format!("driver only at `{r:?}`"));
+            continue;
         };
-        return Some(format!("{field} at `{:?}`", a.range));
+        if let Some(j) = previous
+            && i < j
+        {
+            report(format!("native reports `{r:?}` before `{:?}`", native[j].range));
+        }
+        previous = Some(i);
+        let b = &native[i];
+        for (changed, field) in [
+            (a.message != b.message, "message"),
+            (a.advice != b.advice, "advice"),
+            (a.related != b.related, "related location or label"),
+            (a.edits != b.edits, "edits"),
+        ] {
+            if changed {
+                report(format!("{field} at `{r:?}`"));
+            }
+        }
     }
-    if let Some(hit) = driver.get(native.len()) {
-        return Some(format!("driver only at `{:?}`", hit.range));
+    for i in positions.into_values().flatten() {
+        report(format!("native only at `{:?}`", native[i].range));
     }
-    native
-        .get(driver.len())
-        .map(|hit| format!("native only at `{:?}`", hit.range))
 }
 
 // A test filter can silently match nothing after a rename. Require each named native check to run.

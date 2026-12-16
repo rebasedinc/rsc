@@ -155,7 +155,9 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
    The caller must verify the entire item, including its fields. A single active item can contain inactive children.
 5. Resolve each selected match at `site`. A field can have a zero-width range and use the enclosing struct's policy.
    Shared predicates can return other rules. The raw string and rest pattern checks also need the competing policy.
-6. Request `edits` only for a retained match. Keep overlapping alternatives separate.
+6. Keep `late` findings in visit order. Report them after all early findings, including those from verified macro occurrences.
+   For `unused_unit`, the tail expression precedes explicit returns and return types. An inline trait bound can contain a unit return type.
+7. Request `edits` only for a retained match. Keep overlapping alternatives separate.
    Retain comments and any newline that ends a line comment. Keep the warning if the edit would lose either.
 
 Add a positive case and a near miss to the shared [fixture](../../crates/rsc-lint/tests/fixtures/stock/spelling.rs).
@@ -633,7 +635,16 @@ Each group covers direct forms with verified facts. Use `Group::Unknown` when th
 
 The driver uses Rust 2021 for branches and futures. It uses Rust 2024 for the other groups.
 The native tests run both editions. Rust 2024 removes `block_scrutinee` and `if_let_mutex` on these inputs.
-The literal rules compete over normalization. The native checks preserve the warnings and withhold edits that can change the string value.
+The literal rules compete over normalization. Escape the original characters in ordinary strings and character literals.
+Keep raw strings unchanged. A Unicode escape inside a raw string would change its value.
+For `"e\u{301}"` written with a literal combining accent, the pin can suggest `"\u{e9}"`. That changes the bytes.
+The candidate preserves both characters. Do not combine overlapping proposals for `non_ascii_literal` and `invisible_characters`.
+
+An `Option::map_or` comparison needs a literal default and a closure without captures.
+Check the integer payload and the operator before replacing the conditional. A fallback call can introduce a new effect.
+For `strlen_on_c_strings`, verify `libc::strlen`, the direct `CStr` receiver and the availability of `count_bytes`.
+Remove an unsafe block only when it contains just the length expression. Keep safety comments and statements that discard the result.
+
 `question_mark_used` suppresses one `question_mark` suggestion. A local allowance restores that suggestion.
 
 The driver compiles metadata only. It uses installed compiler libraries for dependency cases.
@@ -646,8 +657,11 @@ These comparisons cannot authorize a project edit.
 
 The semantic comparisons require independent binding, type and constant facts.
 The [operand fixture](../../crates/rsc-lint/tests/fixtures/stock/methods.rs) supplies these facts for one function in both editions.
-The tests compare the retained operand, comparison operator or pointer constructor when a predicate returns only that choice.
-The report counts missing edits and missing advice as differences. A predicate alone cannot authorize a replacement.
+Use [`expressions::integer` and `expressions::comparisons`](../../crates/rsc-lint/src/clippy/source/expressions.rs) on direct, independently typed primitive parameters.
+Supply the actual operands and binding identities. Exclude adjustments, overloads, expansions and bindings that depend on inference.
+Preserve raw identifiers. A comment inside the expression blocks a replacement.
+For [`casts::dangling`](../../crates/rsc-lint/src/clippy/source/casts.rs), verify the literal value, alignment, standard library path and constructor availability.
+The report compares each message, advice, related location and edit independently. A predicate alone cannot authorize a replacement.
 
 Supply an eligible local binding outside test contexts. The defaults are `foo`, `baz` and `quux`.
 Use the identifier's expansion context for `disallowed_name`. Clippy skips an identifier that a macro creates.

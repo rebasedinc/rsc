@@ -1,4 +1,5 @@
 use super::*;
+use rsc_syntax::Literal;
 
 pub(super) fn run(
     root: Node<'_>,
@@ -67,20 +68,45 @@ pub(super) fn run(
                 .any(|a| a.kind() == N::Attribute && src(a) == "#[allow(clippy::non_ascii_literal)]");
         for n in i.descendants() {
             let text = src(n);
-            if n.kind() == N::Literal && text.starts_with('"') && !text.is_ascii() {
-                if text.contains(['\u{200b}', '\u{ad}']) {
-                    out.add(
+            if n.kind() == N::Literal
+                && !text.is_ascii()
+                && let Some(Kind::Literal(kind @ (Literal::Str | Literal::Char | Literal::RawStr))) = n.single_token()
+            {
+                // Escape only authored scalars. Escapes in raw strings would change the value.
+                let cooked = kind != Literal::RawStr;
+                if text.contains(['\u{200b}', '\u{ad}', '\u{2060}']) {
+                    let hit = out.add(
                         "clippy::invisible_characters",
                         "invisible character detected",
                         n.range(),
                     );
+                    if cooked {
+                        hit.replace(
+                            MACHINE,
+                            text.replace('\u{200b}', r"\u{200B}")
+                                .replace('\u{ad}', r"\u{AD}")
+                                .replace('\u{2060}', r"\u{2060}"),
+                        );
+                    }
                 }
                 if ascii {
-                    out.add(
+                    let hit = out.add(
                         "clippy::non_ascii_literal",
                         "literal non-ASCII character detected",
                         n.range(),
                     );
+                    if cooked {
+                        // Normalizing first can change the value even when both suggestions compile.
+                        let mut escaped = String::with_capacity(text.len());
+                        for c in text.chars() {
+                            if c.is_ascii() {
+                                escaped.push(c);
+                            } else {
+                                escaped.extend(c.escape_unicode());
+                            }
+                        }
+                        hit.replace(MACHINE, escaped);
+                    }
                 } else if text.contains("e\u{301}") {
                     out.add(
                         "clippy::unicode_not_nfc",

@@ -111,38 +111,26 @@ pub(super) fn spelling(native: bool) -> Vec<Finding> {
             "clippy::invisible_characters",
             77..84,
             "invisible character detected",
-            if native {
-                &[]
-            } else {
-                &[(77..84, MACHINE, "\"a\\u{200B}b\"")]
-            },
+            &[(77..84, MACHINE, "\"a\\u{200B}b\"")],
         ),
         warning(
             "clippy::non_ascii_literal",
             77..84,
             "literal non-ASCII character detected",
-            if native {
-                &[]
-            } else {
-                &[(77..84, MACHINE, "\"a\\u{200b}b\"")]
-            },
+            &[(77..84, MACHINE, "\"a\\u{200b}b\"")],
         ),
         warning(
             "clippy::non_ascii_literal",
             113..117,
             "literal non-ASCII character detected",
-            if native {
-                &[]
-            } else {
-                &[(113..117, MACHINE, "\"\\u{e9}\"")]
-            },
+            &[(113..117, MACHINE, "\"\\u{e9}\"")],
         ),
         warning(
             "clippy::non_ascii_literal",
             129..134,
             "literal non-ASCII character detected",
             if native {
-                &[]
+                &[(129..134, MACHINE, "\"e\\u{301}\"")]
             } else {
                 &[(129..134, MACHINE, "\"\\u{e9}\"")]
             },
@@ -796,11 +784,7 @@ pub(super) fn options(native: bool) -> Vec<Finding> {
             "clippy::option_if_let_else",
             422..450,
             "use Option::map_or instead of an if let/else",
-            if native {
-                &[]
-            } else {
-                &[(422..450, REVIEW, "v.map_or(0, |x| x + 1)")]
-            },
+            &[(422..450, REVIEW, "v.map_or(0, |x| x + 1)")],
         ),
         warning(
             "clippy::needless_question_mark",
@@ -1992,11 +1976,7 @@ pub(super) fn platform(native: bool) -> Vec<Finding> {
             "clippy::strlen_on_c_strings",
             1328..1360,
             "using `libc::strlen` on a `CStr` value",
-            if native {
-                &[]
-            } else {
-                &[(1328..1360, MACHINE, "s.count_bytes()")]
-            },
+            &[(1328..1360, MACHINE, "s.count_bytes()")],
         ),
         warning(
             "clippy::undocumented_unsafe_blocks",

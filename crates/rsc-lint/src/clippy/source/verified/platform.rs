@@ -85,10 +85,15 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 .also(call.range());
             }
         }
+        let mut sole_call = None;
         for n in b.descendants() {
             if n.kind() == N::Expression {
                 if word(n, "unsafe") {
                     unsafe_block(i, n, out);
+                    sole_call = child(n, N::Block)
+                        .and_then(inner)
+                        .filter(|_| token(n, ";").is_none())
+                        .map(|v| (v.range(), n));
                 }
                 if let Some((key, _)) = src(n).split_once('!')
                     && let Some((_, r)) = macros.iter().find(|(k, _)| *k == key)
@@ -110,6 +115,26 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                     n.range(),
                 )
                 .also(r);
+            }
+            if let Some(receiver) = direct_call(n, "libc::strlen")
+                .and_then(|x| method(x, "as_ptr"))
+                .filter(|x| ty(i, src(*x)) == Some("&std::ffi::CStr"))
+            {
+                let block = sole_call
+                    .as_ref()
+                    .filter(|(call, _)| *call == n.range())
+                    .map(|(_, block)| *block);
+                let hit = out.add(
+                    "clippy::strlen_on_c_strings",
+                    "using `libc::strlen` on a `CStr` value",
+                    block.unwrap_or(n).range(),
+                );
+                // Remove only an entire block with no other operations or safety comment.
+                if let Some(block) = block
+                    && safety(block).is_none()
+                {
+                    hit.replace(MACHINE, format!("{}.count_bytes()", src(receiver)));
+                }
             }
             if let Some(v) = direct_call(n, "Box::from_raw")
                 && src(v).ends_with("::c_void")
@@ -192,17 +217,5 @@ fn unsafe_block(f: Node<'_>, n: Node<'_>, out: &mut Output) {
                 );
             }
         }
-    }
-    if child(n, N::Block)
-        .and_then(inner)
-        .and_then(|v| direct_call(v, "libc::strlen"))
-        .and_then(|x| method(x, "as_ptr"))
-        .is_some_and(|x| ty(f, src(x)) == Some("&std::ffi::CStr"))
-    {
-        out.add(
-            "clippy::strlen_on_c_strings",
-            "using `libc::strlen` on a `CStr` value",
-            n.range(),
-        );
     }
 }
