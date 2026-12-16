@@ -484,7 +484,7 @@ impl<'s> ParseRevision<'s> {
     }
 }
 
-impl<T: Copy + PartialEq> Table<T> {
+impl<T: Clone + PartialEq> Table<T> {
     // The fragment uses file coordinates. Only a change of coordinates can affect records outside it.
     fn replace(
         &self,

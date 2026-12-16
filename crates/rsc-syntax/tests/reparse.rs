@@ -215,18 +215,23 @@ fn owned_readers_keep_the_original_allocation_across_edits_and_repair() {
     }
 }
 
+fn update_sharing_tables(first: &OwnedRevision, source: &[u8]) -> OwnedRevision {
+    let bytes = source.to_vec();
+    let capacity = bytes.capacity();
+    let before = OwnedRevision::buffer_bytes([first]);
+    let next = first.update(bytes);
+    assert_eq!(OwnedRevision::buffer_bytes([first, &next]), before + capacity);
+    next
+}
+
 /// Renaming a local with the same width leaves the token and node tables unchanged.
 /// Rebuilding all tables duplicates the rest of the file on each keystroke.
 #[test]
 fn a_rename_reuses_unchanged_records() {
     let first = OwnedRevision::new(b"fn f() { let key = 1; } fn g() {}".to_vec(), Edition::E2024);
-    let before = OwnedRevision::buffer_bytes([&first]);
-    let renamed = b"fn f() { let val = 1; } fn g() {}".to_vec();
-    let capacity = renamed.capacity();
-    let next = first.update(renamed);
+    let next = update_sharing_tables(&first, b"fn f() { let val = 1; } fn g() {}");
     assert_eq!(next.reparsed(), Some((N::Statement, 9..21)));
     assert_eq!(next.tree(), parse(b"fn f() { let val = 1; } fn g() {}", Edition::E2024));
-    assert_eq!(OwnedRevision::buffer_bytes([&first, &next]), before + capacity);
 }
 
 /// An included expression stays an expression after an edit, a complete reparse and a repair.
@@ -245,15 +250,9 @@ fn included_expressions_keep_their_grammar_through_recovery() {
         assert_eq!(broken.tree().diagnostics()[0].range, 0..2);
         let repaired = broken.update(b"42".to_vec());
         assert_eq!(repaired.tree(), original.tree());
-        let bytes = b"420".to_vec();
-        let capacity = bytes.capacity();
-        let edited = repaired.update(bytes);
+        let edited = update_sharing_tables(&repaired, b"420");
         assert_eq!(edited.reparsed(), Some((N::Literal, 0..3)));
         assert_eq!(edited.tree().source(), b"420");
         assert_eq!(original.tree().source(), b"42");
-        assert_eq!(
-            OwnedRevision::buffer_bytes([&repaired, &edited]),
-            OwnedRevision::buffer_bytes([&repaired]) + capacity
-        );
     }
 }
