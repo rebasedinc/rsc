@@ -9,7 +9,7 @@ use alloc::{vec, vec::Vec};
 
 use crate::{
     Doc, Edition, Error, Kind, NodeKind as N, ParseDiagnostic, ParseError as E, SyntaxTree, lex,
-    tree::{Leaf, Record},
+    tree::{Leaf, Record, offset},
 };
 
 // Start flattening common nesting patterns before the native stack reaches its limit.
@@ -86,7 +86,13 @@ fn parse_tree<'s>(mut p: Parser<'s>, input: Input<'_>) -> SyntaxTree<'s> {
     if let Input::Editable(points) = input {
         *points = p.points.expect("an editable parse records grammar entries");
     }
-    p.tree
+    SyntaxTree {
+        source: p.tree.source,
+        edition: p.edition,
+        leaves: p.tree.leaves,
+        nodes: p.tree.nodes,
+        errors: p.tree.errors,
+    }
 }
 
 fn oversized(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
@@ -219,13 +225,27 @@ enum Scope {
     Block,
 }
 
+// The grammar fills these vectors before publishing the immutable syntax tree.
+struct Buffers<'s> {
+    source: &'s [u8],
+    leaves: Vec<Leaf>,
+    nodes: Vec<Record>,
+    errors: Vec<ParseDiagnostic>,
+}
+
+impl Buffers<'_> {
+    fn offset(&self, index: u32) -> usize {
+        offset(&self.leaves, self.source.len(), index)
+    }
+}
+
 struct Parser<'s> {
     points: Option<Vec<edit::Point>>,
     scope: Scope,
     in_condition: bool,
     in_generic_bound: bool,
     chain_allowed: bool,
-    tree: SyntaxTree<'s>,
+    tree: Buffers<'s>,
     damaged: Vec<u32>,
     edition: Edition,
     pos: u32,
@@ -246,9 +266,8 @@ impl<'s> Parser<'s> {
         Self {
             points: None,
             damaged: Vec::new(),
-            tree: SyntaxTree {
+            tree: Buffers {
                 source,
-                edition,
                 leaves: Vec::new(),
                 nodes: Vec::new(),
                 errors: Vec::new(),

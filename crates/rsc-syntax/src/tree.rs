@@ -176,10 +176,13 @@ impl<'s> SyntaxTree<'s> {
 
     #[inline]
     pub(crate) fn offset(&self, index: u32) -> usize {
-        self.leaves
-            .get(index as usize)
-            .map_or(self.source.len(), |leaf| leaf.start as usize)
+        offset(&self.leaves, self.source.len(), index)
     }
+}
+
+#[inline]
+pub(crate) fn offset(leaves: &[Leaf], end: usize, index: u32) -> usize {
+    leaves.get(index as usize).map_or(end, |leaf| leaf.start as usize)
 }
 
 /// A borrowed view of one node in the tree.
