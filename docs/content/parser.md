@@ -152,6 +152,8 @@ Only editable revisions retain the grammar entries for later edits.
 Equal bytes share all syntax tables. A borrowed update uses the new source slice. An owned update keeps the original allocation.
 A local edit can reuse a table when its replacement records and all surrounding coordinates stay equal.
 For example, a longer integer can move later tokens and diagnostics without changing node indices.
+After a complete reparse, the new revision shares each table that still matches the previous revision.
+The parser needs temporary storage to build the new records before it compares them.
 Comparing source buffers and rebuilding changed tables can take time proportional to the file size.
 
 Source and node indices use 32 bits. An input that exceeds the index space returns a tree with a `SizeLimit` diagnostic.

@@ -256,3 +256,18 @@ fn included_expressions_keep_their_grammar_through_recovery() {
         assert_eq!(original.tree().source(), b"42");
     }
 }
+
+/// An earlier error can force a complete parse after a rename in a later item.
+/// Keeping a second copy of equal syntax and diagnostics wastes the reader's memory budget.
+#[test]
+fn a_rename_after_an_error_shares_unchanged_records() {
+    let old = b"fn broken() { let x = ; } fn f() { let key = 1; }";
+    let new = b"fn broken() { let x = ; } fn f() { let val = 1; }";
+    let first = OwnedRevision::new(old.to_vec(), Edition::E2024);
+    let next = update_sharing_tables(&first, new);
+    let tree = next.tree();
+    assert_eq!(tree.source(), new);
+    assert_eq!(tree.diagnostics().len(), 1);
+    assert_eq!(tree.diagnostics()[0].reason, ParseError::Expected("expression"));
+    assert_eq!(tree.diagnostics()[0].range, 22..23);
+}

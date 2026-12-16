@@ -207,7 +207,14 @@ impl<'s> ParseRevision<'s> {
                 return next;
             }
         }
-        ParseRevision::parse(source, old.edition(), old.tables.grammar)
+        // Recovery can require a complete parse even when only the spelling of a token changed.
+        let mut next = ParseRevision::parse(source, old.edition(), old.tables.grammar);
+        let tables = &mut next.tree.tables;
+        tables.leaves.reuse(&old.tables.leaves);
+        tables.nodes.reuse(&old.tables.nodes);
+        tables.errors.reuse(&old.tables.errors);
+        next.points.reuse(&self.points);
+        next
     }
 
     fn local<'t>(&self, source: &'t [u8], edit: Range<usize>) -> Option<ParseRevision<'t>> {
@@ -485,6 +492,12 @@ impl<'s> ParseRevision<'s> {
 }
 
 impl<T: Clone + PartialEq> Table<T> {
+    fn reuse(&mut self, prior: &Self) {
+        if self == prior {
+            *self = prior.clone();
+        }
+    }
+
     // The fragment uses file coordinates. Only a change of coordinates can affect records outside it.
     fn replace(
         &self,
