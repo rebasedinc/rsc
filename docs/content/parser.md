@@ -83,9 +83,10 @@ A complete Rust build also checks feature permissions, macro expansion, names, a
 
 ## Update a parsed file
 
-1. Call `ParseRevision::new` with the original source bytes and edition.
+1. Call `ParseRevision::new` for items or `ParseRevision::expression` for an included expression.
+   Pass the original source bytes and edition.
 2. Keep that revision with its source. Pass `revision.tree()` to readers, including the lint evaluator.
-3. Call `revision.update` with the complete new buffer. Start a new revision if the edition changes.
+3. Call `revision.update` with the complete new buffer. Start a new revision if the edition or grammar changes.
 4. Use the returned revision for the next edit. Earlier readers can keep their own revision.
 5. Read `reparsed()` for the selected node and its byte range in the new source.
 
@@ -114,10 +115,10 @@ A caller can inspect `reparsed()` on a complete parse too. It reports `NodeKind:
 Use `OwnedRevision` when a reader can outlive the caller's buffer.
 The revision takes the source allocation. Each clone keeps that revision alive without copying the source or the tree.
 
-1. Create one revision for the file and its edition.
+1. Use `OwnedRevision::new` for items or `OwnedRevision::expression` for an included expression.
 2. Clone it for readers that can retain this source.
 3. Bind a tree view for each file. Use that view for all method lookups on that file.
-4. Update the revision with the complete new buffer. Start a new revision for a different edition.
+4. Update the revision with the complete new buffer. Start a new revision for a different edition or grammar.
 
 ```rust
 use rsc_syntax::{Edition, OwnedRevision};

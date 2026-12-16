@@ -67,6 +67,11 @@ impl OwnedRevision {
         Self::build(source, |bytes| ParseRevision::new(bytes, edition))
     }
 
+    /// Take ownership of a complete expression file, such as an `include!` initializer.
+    pub fn expression(source: Vec<u8>, edition: Edition) -> Self {
+        Self::build(source, |bytes| ParseRevision::expression(bytes, edition))
+    }
+
     /// Keep the previous revision intact. Equal bytes keep its original allocation.
     pub fn update(&self, source: Vec<u8>) -> Self {
         if source == self.data.source {
@@ -144,6 +149,11 @@ impl<'s> ParseRevision<'s> {
     /// Parse a complete revision under the specified Rust edition.
     pub fn new(source: &'s [u8], edition: Edition) -> Self {
         Self::parse(source, edition, Grammar::Items)
+    }
+
+    /// Parse a complete expression file. Edits retain the grammar of [`crate::parse_expression`].
+    pub fn expression(source: &'s [u8], edition: Edition) -> Self {
+        Self::parse(source, edition, Grammar::Expression)
     }
 
     fn parse(source: &'s [u8], edition: Edition, grammar: Grammar) -> Self {
@@ -284,11 +294,12 @@ impl<'s> ParseRevision<'s> {
     fn literal<'t>(&self, source: &'t [u8], node: Record, range: Range<usize>) -> Option<ParseRevision<'t>> {
         let old = &self.tree;
         let index = node.first as usize;
-        let previous = old.tables.leaves.get(index.checked_sub(1)?)?;
-        if !matches!(
-            previous.kind,
-            Kind::Whitespace | Kind::Punct(b'(' | b'[' | b'{' | b'=' | b',' | b';')
-        ) {
+        if index != 0
+            && !matches!(
+                old.tables.leaves[index - 1].kind,
+                Kind::Whitespace | Kind::Punct(b'(' | b'[' | b'{' | b'=' | b',' | b';')
+            )
+        {
             return None;
         }
         let token = self.lexer(source, range.start).next()?;
@@ -300,7 +311,8 @@ impl<'s> ParseRevision<'s> {
             return None;
         }
         let mut tables = old.tables.clone();
-        if source.len() != old.source.len() {
+        // The last token ends at the source length. No stored offset follows it.
+        if source.len() != old.source.len() && index + 1 < tables.leaves.len() {
             let end = old.offset(node.end);
             let mut leaves = old.tables.leaves.to_vec();
             for leaf in &mut leaves[index + 1..] {

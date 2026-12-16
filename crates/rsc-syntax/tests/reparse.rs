@@ -228,3 +228,32 @@ fn a_rename_reuses_unchanged_records() {
     assert_eq!(next.tree(), parse(b"fn f() { let val = 1; } fn g() {}", Edition::E2024));
     assert_eq!(OwnedRevision::buffer_bytes([&first, &next]), before + capacity);
 }
+
+/// An included expression stays an expression after an edit, a complete reparse and a repair.
+/// Dropping the entry on fallback accepts an item and rejects the repaired literal.
+/// A longer final literal changes no token start. Copying a table charges the same records twice.
+#[test]
+fn included_expressions_keep_their_grammar_through_recovery() {
+    for edition in EDITIONS {
+        let original = OwnedRevision::expression(b"42".to_vec(), edition);
+        assert_eq!(original.tree().diagnostics(), []);
+        let broken = original.update(b"fn f() {}".to_vec());
+        assert_eq!(
+            broken.tree().diagnostics()[0].reason,
+            ParseError::Expected("expression")
+        );
+        assert_eq!(broken.tree().diagnostics()[0].range, 0..2);
+        let repaired = broken.update(b"42".to_vec());
+        assert_eq!(repaired.tree(), original.tree());
+        let bytes = b"420".to_vec();
+        let capacity = bytes.capacity();
+        let edited = repaired.update(bytes);
+        assert_eq!(edited.reparsed(), Some((N::Literal, 0..3)));
+        assert_eq!(edited.tree().source(), b"420");
+        assert_eq!(original.tree().source(), b"42");
+        assert_eq!(
+            OwnedRevision::buffer_bytes([&repaired, &edited]),
+            OwnedRevision::buffer_bytes([&repaired]) + capacity
+        );
+    }
+}
