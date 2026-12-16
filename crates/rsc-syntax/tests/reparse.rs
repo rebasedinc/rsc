@@ -1,6 +1,6 @@
 //! Local grammar boundaries and reader isolation across source revisions.
 
-use rsc_syntax::{Edition, Error, Kind, NodeKind as N, ParseError, ParseRevision, parse};
+use rsc_syntax::{Edition, Error, Kind, NodeKind as N, OwnedRevision, ParseError, ParseRevision, parse};
 
 const EDITIONS: [Edition; 4] = [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024];
 
@@ -150,4 +150,81 @@ fn a_later_incomplete_item_keeps_its_diagnostics() {
     assert_eq!(changed.tree(), &parse(new, Edition::E2024));
     assert_eq!(changed.tree().diagnostics()[0].range, new.len()..new.len());
     assert_eq!(changed.update(old).tree(), original.tree());
+}
+
+/// An equal buffer and a same-width literal edit keep every syntax range.
+/// Copying the tables for each reader duplicates the same diagnostics.
+#[test]
+fn readers_share_unchanged_tables_but_read_their_own_bytes() {
+    let source = b"fn f() { 1 } fn g() { reuse Thing::go; }";
+    let first = ParseRevision::new(source, Edition::E2024);
+    let copy = source.to_vec();
+    let equal = first.update(&copy);
+    assert!(core::ptr::eq(equal.tree().source(), copy.as_slice()));
+    assert_eq!(equal.reparsed(), None);
+    let changed = equal.update(b"fn f() { 2 } fn g() { reuse Thing::go; }");
+    assert_eq!(changed.reparsed(), Some((N::Literal, 9..10)));
+    let diagnostics = first.tree().diagnostics();
+    assert_eq!(diagnostics[0].range, 22..27);
+    for revision in [&equal, &changed] {
+        assert!(core::ptr::eq(diagnostics, revision.tree().diagnostics()));
+        assert!(!first.tree().root().belongs_to(revision.tree()));
+    }
+    assert_eq!(first.tree().source()[9], b'1');
+    assert_eq!(changed.tree().source()[9], b'2');
+}
+
+/// An editor can release or repair a draft while an agent still reads its old bytes.
+/// Copying the source wastes memory. Overwriting it changes the spelling of an earlier literal.
+#[test]
+fn owned_readers_keep_the_original_allocation_across_edits_and_repair() {
+    let original = b"fn f() { 1 }";
+    let edited = b"fn f() { 2 }";
+    let broken = b"fn f() { \xff }";
+    for edition in EDITIONS {
+        let mut bytes = Vec::with_capacity(64);
+        bytes.extend_from_slice(original);
+        let allocation = bytes.as_ptr();
+        let first = OwnedRevision::new(bytes, edition);
+        let reader = first.clone();
+        let same = first.update(original.to_vec());
+        let next = edited.to_vec();
+        let capacity = next.capacity();
+        let changed = same.update(next);
+        let invalid = changed.update(broken.to_vec());
+        let repaired = invalid.update(original.to_vec());
+        let base = OwnedRevision::buffer_bytes([&first]);
+        assert!(base > 64);
+        assert_eq!(
+            OwnedRevision::buffer_bytes([&reader, &first, &same, &changed]),
+            base + capacity
+        );
+        drop(first);
+        let tree = reader.tree();
+        assert_eq!(tree.source().as_ptr(), allocation);
+        assert_eq!(same.tree().source().as_ptr(), allocation);
+        assert_eq!(same.reparsed(), None);
+        assert_eq!(changed.reparsed(), Some((N::Literal, 9..10)));
+        assert!(!tree.root().belongs_to(&changed.tree()));
+        assert_eq!(changed.tree(), parse(edited, edition));
+        assert_eq!(invalid.tree(), parse(broken, edition));
+        assert_eq!(invalid.tree().diagnostics()[0].range, 9..10);
+        assert_eq!(repaired.tree(), parse(original, edition));
+        assert_eq!(tree, repaired.tree());
+        assert!(!tree.root().belongs_to(&repaired.tree()));
+    }
+}
+
+/// Renaming a local with the same width leaves the token and node tables unchanged.
+/// Rebuilding all tables duplicates the rest of the file on each keystroke.
+#[test]
+fn a_rename_reuses_unchanged_records() {
+    let first = OwnedRevision::new(b"fn f() { let key = 1; } fn g() {}".to_vec(), Edition::E2024);
+    let before = OwnedRevision::buffer_bytes([&first]);
+    let renamed = b"fn f() { let val = 1; } fn g() {}".to_vec();
+    let capacity = renamed.capacity();
+    let next = first.update(renamed);
+    assert_eq!(next.reparsed(), Some((N::Statement, 9..21)));
+    assert_eq!(next.tree(), parse(b"fn f() { let val = 1; } fn g() {}", Edition::E2024));
+    assert_eq!(OwnedRevision::buffer_bytes([&first, &next]), before + capacity);
 }

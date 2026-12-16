@@ -562,3 +562,16 @@ fn read(s: &Vec<i32>) { s.get(0); }
         assert_eq!(actual, [expected]);
     }
 }
+
+/// Two physical files can share the same bytes and syntax but have different imports.
+/// Accepting a node from another view can select the method of the wrong file.
+#[test]
+fn shared_syntax_keeps_file_bindings_separate() {
+    let syntax = rsc_syntax::OwnedRevision::new(b"fn read(s: &[i32]) { s.get(0); }".to_vec(), Edition::E2024);
+    let left = syntax.tree();
+    let right = syntax.tree();
+    let analysis = Analysis::new(input(&left)).unwrap();
+    let methods = analysis.methods(input(&left)).unwrap();
+    assert_eq!(analysis.methods(input(&right)).unwrap_err(), Missing::Stale);
+    assert_eq!(methods.resolve(calls(&right).next().unwrap()), Err(Missing::Stale));
+}

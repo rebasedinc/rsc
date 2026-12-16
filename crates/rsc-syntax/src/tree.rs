@@ -1,5 +1,9 @@
 //! A lossless syntax tree over borrowed source bytes.
 
+#[cfg(not(target_has_atomic = "ptr"))]
+pub(crate) use alloc::rc::Rc as Shared;
+#[cfg(target_has_atomic = "ptr")]
+pub(crate) use alloc::sync::Arc as Shared;
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -138,16 +142,57 @@ const _: () = assert!(size_of::<Leaf>() <= 6 && size_of::<Record>() <= 13);
 #[derive(Debug, Eq, PartialEq)]
 pub struct SyntaxTree<'s> {
     pub(crate) source: &'s [u8],
-    pub(crate) edition: Edition,
-    pub(crate) leaves: Vec<Leaf>,
-    pub(crate) nodes: Vec<Record>,
-    pub(crate) errors: Vec<ParseDiagnostic>,
+    pub(crate) tables: Tables,
 }
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Tables {
+    pub(crate) edition: Edition,
+    pub(crate) leaves: Table<Leaf>,
+    pub(crate) nodes: Table<Record>,
+    pub(crate) errors: Table<ParseDiagnostic>,
+}
+
+// Keep one-shot vectors inline. Editable trees can share each unchanged table independently.
+#[derive(Clone, Debug)]
+pub(crate) enum Table<T> {
+    Inline(Vec<T>),
+    Editable(Shared<Vec<T>>),
+}
+
+impl<T> Table<T> {
+    pub(crate) fn new(data: Vec<T>, editable: bool) -> Self {
+        if editable && !data.is_empty() {
+            Self::Editable(Shared::new(data))
+        } else {
+            Self::Inline(data)
+        }
+    }
+}
+
+impl<T> core::ops::Deref for Table<T> {
+    type Target = Vec<T>;
+
+    fn deref(&self) -> &Vec<T> {
+        match self {
+            Self::Inline(data) => data,
+            Self::Editable(data) => data,
+        }
+    }
+}
+
+impl<T: PartialEq> PartialEq for Table<T> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl<T: Eq> Eq for Table<T> {}
 
 impl<'s> SyntaxTree<'s> {
     /// Returns the language edition used to tokenize and parse this source.
     pub fn edition(&self) -> Edition {
-        self.edition
+        self.tables.edition
     }
 
     /// Returns the original bytes.
@@ -162,21 +207,22 @@ impl<'s> SyntaxTree<'s> {
 
     /// Returns the diagnostics in source order, including required unstable features.
     pub fn diagnostics(&self) -> &[ParseDiagnostic] {
-        &self.errors
+        &self.tables.errors
     }
 
     /// Look up a complete physical token by byte range. A partial token or a range across tokens has no kind.
     pub fn token_kind(&self, range: &Range<usize>) -> Option<Kind> {
         let i = self
+            .tables
             .leaves
             .binary_search_by_key(&range.start, |leaf| leaf.start as usize)
             .ok()?;
-        (self.offset(u32::try_from(i + 1).ok()?) == range.end).then(|| self.leaves[i].kind)
+        (self.offset(u32::try_from(i + 1).ok()?) == range.end).then(|| self.tables.leaves[i].kind)
     }
 
     #[inline]
     pub(crate) fn offset(&self, index: u32) -> usize {
-        offset(&self.leaves, self.source.len(), index)
+        offset(&self.tables.leaves, self.source.len(), index)
     }
 }
 
@@ -194,7 +240,7 @@ pub struct SyntaxNode<'a> {
 
 impl<'a> SyntaxNode<'a> {
     fn record(self) -> Record {
-        self.tree.nodes[self.id as usize]
+        self.tree.tables.nodes[self.id as usize]
     }
 
     /// Returns the node's grammatical role.
@@ -226,7 +272,8 @@ impl<'a> SyntaxNode<'a> {
         &self.tree.source[self.range()]
     }
 
-    /// Does this node belong to this exact tree revision?
+    /// Does this node belong to this exact tree view?
+    /// Two files can share syntax and still have different bindings.
     pub fn belongs_to(self, tree: &SyntaxTree<'_>) -> bool {
         core::ptr::eq(self.tree, tree)
     }
@@ -254,33 +301,33 @@ impl<'a> SyntaxNode<'a> {
             return None;
         }
         let span = self.range();
-        let errors = &self.tree.errors;
+        let errors = &self.tree.tables.errors;
         let first = errors.partition_point(|d| d.range.start < span.start);
         if errors.get(first).is_some_and(|d| d.range.start < span.end) {
             return None;
         }
         let record = self.record();
-        let mut leaves = self.tree.leaves[record.first as usize..record.end as usize].to_vec();
+        let mut leaves = self.tree.tables.leaves[record.first as usize..record.end as usize].to_vec();
         let offset = leaves.first()?.start;
         for leaf in &mut leaves {
             leaf.start -= offset;
         }
         let expression = crate::parser::group(self.text(), self.edition(), leaves);
-        (expression.errors.is_empty() && expression.root().range() == (0..span.len())).then_some(expression)
+        (expression.tables.errors.is_empty() && expression.root().range() == (0..span.len())).then_some(expression)
     }
 
     /// Returns the token kind when this node covers exactly one physical token.
     #[inline]
     pub fn single_token(self) -> Option<Kind> {
         let r = self.record();
-        (r.end - r.first == 1).then(|| self.tree.leaves[r.first as usize].kind)
+        (r.end - r.first == 1).then(|| self.tree.tables.leaves[r.first as usize].kind)
     }
 
     /// Visits the physical tokens of this subtree in source order. Each range uses file byte coordinates.
     pub fn tokens(self) -> impl Iterator<Item = (Kind, Range<usize>)> + 'a {
         let record = self.record();
         (record.first..record.end).map(move |i| {
-            let leaf = self.tree.leaves[i as usize];
+            let leaf = self.tree.tables.leaves[i as usize];
             (leaf.kind, leaf.start as usize..self.tree.offset(i + 1))
         })
     }
@@ -437,7 +484,7 @@ impl<'a> Iterator for Children<'a> {
         }
         let index = self.token;
         self.token += 1;
-        let leaf = self.tree.leaves[index as usize];
+        let leaf = self.tree.tables.leaves[index as usize];
         Some(Element::Token(
             leaf.kind,
             leaf.start as usize..self.tree.offset(self.token),

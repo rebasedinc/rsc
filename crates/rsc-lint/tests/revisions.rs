@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use rsc_lint::{CheckError, Finding, Level, Limits, RuleFile, RuleLimit, Rules, Work};
-use rsc_syntax::{Edition, Error, ParseDiagnostic, ParseError, parse};
+use rsc_syntax::{Edition, Error, OwnedRevision, ParseDiagnostic, ParseError, parse};
 
 const POLICY: RuleFile<'static> = RuleFile {
     name: "team",
@@ -72,20 +72,24 @@ fn edits_reuse_equal_items_and_relocate_findings() {
 #[test]
 fn concurrent_readers_keep_their_revision_and_policy() {
     let rules = Rules::compile(&[POLICY], |_, level| level).unwrap();
-    let tree = parse("/*🦀*/ #[allow(dead_code)] fn f() {}\n".as_bytes(), Edition::E2024);
+    let revision = OwnedRevision::new("/*🦀*/ #[allow(dead_code)] fn f() {}\n".into(), Edition::E2024);
+    let tree = revision.tree();
     let saved = rules.check_file(&tree, Limits::default()).unwrap();
     let bounded = Limits { work: 0, findings: 1 };
     std::thread::scope(|scope| {
         for _ in 0..10 {
-            scope.spawn(|| {
-                let shared = saved.update(&tree, bounded).unwrap();
+            let reader = revision.clone();
+            let saved = &saved;
+            scope.spawn(move || {
+                let view = reader.tree();
+                let shared = saved.update(&view, bounded).unwrap();
                 assert_eq!(shared.work(), Work::default());
                 assert!(std::ptr::eq(shared.findings(), saved.findings()));
                 assert_eq!(shared.findings()[0].range, 9..28);
             });
         }
-        let changed = parse("/*🦀*/ fn f() {}\n".as_bytes(), Edition::E2024);
-        assert_eq!(saved.update(&changed, Limits::default()).unwrap().findings(), []);
+        let changed = revision.update("/*🦀*/ fn f() {}\n".into());
+        assert_eq!(saved.update(&changed.tree(), Limits::default()).unwrap().findings(), []);
         let off = Rules::compile(&[POLICY], |_, _| Level::Allow).unwrap();
         assert_eq!(off.check_file(&tree, bounded).unwrap().findings(), []);
     });

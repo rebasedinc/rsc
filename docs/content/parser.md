@@ -31,7 +31,7 @@ Offsets in the new tree start at the opening delimiter. The file tree stays unch
 ## Work with incomplete input
 
 Read `tree.diagnostics()` before applying an edit. Each diagnostic has a typed reason and a physical byte range.
-A call to `parse` always parses the complete buffer. Use `ParseRevision` for repeated edits.
+A call to `parse` always parses the complete buffer. Use `ParseRevision` or `OwnedRevision` for repeated edits.
 The tree retains comments, whitespace, invalid UTF-8, and the rest of an unfinished file.
 
 Use the diagnostic range to highlight the defect. Use the token range to recover the full spelling.
@@ -109,6 +109,35 @@ Recovery before the edit or a diagnostic inside the replacement can require a co
 Later diagnostics move with their tokens. Compare edits against a fresh parse to check every token, node and diagnostic.
 A caller can inspect `reparsed()` on a complete parse too. It reports `NodeKind::File` and the whole byte range.
 
+## Keep an open file for several readers
+
+Use `OwnedRevision` when a reader can outlive the caller's buffer.
+The revision takes the source allocation. Each clone keeps that revision alive without copying the source or the tree.
+
+1. Create one revision for the file and its edition.
+2. Clone it for readers that can retain this source.
+3. Bind a tree view for each file. Use that view for all method lookups on that file.
+4. Update the revision with the complete new buffer. Start a new revision for a different edition.
+
+```rust
+use rsc_syntax::{Edition, OwnedRevision};
+
+let file = OwnedRevision::new(b"fn f() { 1 }".to_vec(), Edition::E2024);
+let reader = file.clone();
+let edited = file.update(b"fn f() { 20 }".to_vec());
+let tree = reader.tree();
+assert_eq!(tree.source(), b"fn f() { 1 }");
+assert_eq!(edited.tree().source(), b"fn f() { 20 }");
+assert_eq!(
+    OwnedRevision::buffer_bytes([&file, &reader, &edited]),
+    OwnedRevision::buffer_bytes([&file, &edited]),
+);
+```
+
+The caller controls access, retention and eviction. Two files with the same bytes can have different imports or lint policies.
+`buffer_bytes` counts the capacity of each distinct live buffer once across the supplied revisions.
+It excludes handles, vector headers, reference counts and allocator overhead.
+
 ## Tree storage
 
 The tree borrows one source buffer. It stores token starts and grammatical nodes in two flat arrays.
@@ -116,9 +145,11 @@ A token record occupies six bytes. A node record occupies 13 bytes on the suppor
 A token ends where the next token starts. Each node records its token range and the end of its subtree.
 A formatter can skip a complete subtree or read its original bytes without copying them.
 
-Only `ParseRevision` retains the grammar entries for later edits.
-Each revision borrows its source buffer. An update copies retained records and adjusts the indices of ancestors and later subtrees.
-Comparing buffers and copying records can take time proportional to the file size.
+Only editable revisions retain the grammar entries for later edits.
+Equal bytes share all syntax tables. A borrowed update uses the new source slice. An owned update keeps the original allocation.
+A local edit can reuse a table when its replacement records and all surrounding coordinates stay equal.
+For example, a longer integer can move later tokens and diagnostics without changing node indices.
+Comparing source buffers and rebuilding changed tables can take time proportional to the file size.
 
 Source and node indices use 32 bits. An input that exceeds the index space returns a tree with a `SizeLimit` diagnostic.
 The parser bounds native recursion. Deep groups use an explicit stack. You can traverse and drop the tree without recursive calls.

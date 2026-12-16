@@ -9,7 +9,7 @@ use alloc::{vec, vec::Vec};
 
 use crate::{
     Doc, Edition, Error, Kind, NodeKind as N, ParseDiagnostic, ParseError as E, SyntaxTree, lex,
-    tree::{Leaf, Record, offset},
+    tree::{Leaf, Record, Table, Tables, offset},
 };
 
 // Start flattening common nesting patterns before the native stack reaches its limit.
@@ -26,7 +26,7 @@ pub(crate) enum Input<'a> {
 
 pub(crate) fn file<'s>(source: &'s [u8], edition: Edition, input: Input<'_>) -> SyntaxTree<'s> {
     if source.len() >= u32::MAX as usize {
-        return oversized(source, edition);
+        return oversized(source, edition, matches!(input, Input::Editable(_)));
     }
     let mut p = Parser::new(source, edition);
     if matches!(input, Input::Editable(_)) {
@@ -70,7 +70,7 @@ fn parse_tree<'s>(mut p: Parser<'s>, input: Input<'_>) -> SyntaxTree<'s> {
         p.finish(root, N::File);
     }
     if p.overflow || p.tree.nodes.len().saturating_add(p.damaged.len()) >= u32::MAX as usize {
-        return oversized(p.tree.source, p.edition);
+        return oversized(p.tree.source, p.edition, p.points.is_some());
     }
     p.check_delimiters();
     preorder(&mut p.tree.nodes);
@@ -83,45 +83,33 @@ fn parse_tree<'s>(mut p: Parser<'s>, input: Input<'_>) -> SyntaxTree<'s> {
         p.tree.errors.sort_by_key(|d| d.range.start);
     }
     p.tree.errors.shrink_to_fit();
+    let editable = p.points.is_some();
     if let Input::Editable(points) = input {
         *points = p.points.expect("an editable parse records grammar entries");
     }
-    SyntaxTree {
-        source: p.tree.source,
-        edition: p.edition,
-        leaves: p.tree.leaves,
-        nodes: p.tree.nodes,
-        errors: p.tree.errors,
-    }
+    p.tree.finish(p.edition, editable)
 }
 
-fn oversized(source: &[u8], edition: Edition) -> SyntaxTree<'_> {
-    SyntaxTree {
+fn oversized(source: &[u8], edition: Edition, editable: bool) -> SyntaxTree<'_> {
+    let root = Record {
+        first: 0,
+        end: 1,
+        edge: 2,
+        kind: N::File,
+    };
+    Buffers {
         source,
-        edition,
         leaves: vec![Leaf {
             start: 0,
             kind: Kind::Invalid,
         }],
-        nodes: vec![
-            Record {
-                first: 0,
-                end: 1,
-                edge: 2,
-                kind: N::File,
-            },
-            Record {
-                first: 0,
-                end: 1,
-                edge: 2,
-                kind: N::Error,
-            },
-        ],
+        nodes: vec![root, Record { kind: N::Error, ..root }],
         errors: vec![ParseDiagnostic {
             reason: E::SizeLimit,
             range: 0..source.len(),
         }],
     }
+    .finish(edition, editable)
 }
 
 /// Requests at least 16 more records. Larger buffers grow by one fifth of their length.
@@ -233,7 +221,19 @@ struct Buffers<'s> {
     errors: Vec<ParseDiagnostic>,
 }
 
-impl Buffers<'_> {
+impl<'s> Buffers<'s> {
+    fn finish(self, edition: Edition, editable: bool) -> SyntaxTree<'s> {
+        SyntaxTree {
+            source: self.source,
+            tables: Tables {
+                edition,
+                leaves: Table::new(self.leaves, editable),
+                nodes: Table::new(self.nodes, editable),
+                errors: Table::new(self.errors, editable),
+            },
+        }
+    }
+
     fn offset(&self, index: u32) -> usize {
         offset(&self.leaves, self.source.len(), index)
     }
