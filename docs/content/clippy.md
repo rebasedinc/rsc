@@ -554,6 +554,47 @@ A missing dependency, a placeholder or an unverified conversion also blocks a pr
 The caller must check every suggestion against the original source revision and all affected uses.
 
 
+## Compare resolved source groups
+
+The [source groups](../../crates/rsc-lint/src/clippy/source/verified.rs) compare 240 selectors in two batches.
+Use only the pinned driver, active authored syntax and one effective policy per input.
+The [tests](../../crates/rsc-lint/tests/clippy/verified.rs) use the declarations in each source to establish the required facts.
+These comparisons cannot decide a project result or authorize an edit.
+
+1. Select the group that has all its inputs. Use `Group::Unknown` if resolution fails.
+2. Verify the standard items, local names, types, adjustments and effects. Exclude expansions and incomplete input.
+3. Pass the complete parsed source and effective levels to `verified::check`.
+4. Check the primary range, additional locations, file identity and ordered proposals against the [reference cases](../../crates/rsc-lint/tests/fixtures/corpus.rs).
+5. Run `cargo xtask compare-lint clippy::manual_unwrap_or clippy::string_add` to check both groups and their controls.
+
+| Group | Required facts and limits |
+| --- | --- |
+| [Signatures](../../crates/rsc-lint/tests/fixtures/stock/signatures.rs) | Resolve exports, trait declarations, return types, pointer uses and the default size and count limits. |
+| [Bindings](../../crates/rsc-lint/tests/fixtures/stock/bindings.rs) | Supply `single-char-binding-names-threshold`. Count visible parameters and direct bindings once. Restore the names on block exit. |
+| [Operators](../../crates/rsc-lint/tests/fixtures/stock/operators.rs) | Verify built-in operations, signs, scalar bounds, constants, operand effects and the use of the result. |
+| [Patterns](../../crates/rsc-lint/tests/fixtures/stock/patterns.rs) | Check variant coverage, binding modes, guards and destructor order. |
+| [Loops](../../crates/rsc-lint/tests/fixtures/stock/loops.rs) | Resolve iterator methods, element types, index uses, mutation and all exits. |
+| [Formatting](../../crates/rsc-lint/tests/fixtures/stock/format.rs) | Resolve the outer and nested macros and the formatting traits. Translate group offsets to file bytes. |
+| [Documentation](../../crates/rsc-lint/tests/fixtures/stock/docs.rs) | Supply the resolved include path and contents. Check Markdown links, code blocks and the public signature. |
+| [Numbers](../../crates/rsc-lint/tests/fixtures/stock/numbers.rs) | Verify integer widths, shift counts, signed remainders and floating constants. |
+| [Booleans](../../crates/rsc-lint/tests/fixtures/stock/booleans.rs) | Verify pure conditions, eager values and default integer types. |
+| [Ranges and references](../../crates/rsc-lint/tests/fixtures/stock/spans.rs) | Verify the use of each range, slice element type, pointer target and borrow adjustment. |
+| [Statements](../../crates/rsc-lint/tests/fixtures/stock/statements.rs) | Resolve flat local scopes, uses, call results, return positions and effects. |
+| [Storage](../../crates/rsc-lint/tests/fixtures/stock/storage.rs) | Verify allocation methods, capacity, destructors, later uses and the required result type. |
+| [Definitions](../../crates/rsc-lint/tests/fixtures/stock/definitions.rs) | Resolve module ownership, effective visibility, field order, defaults and local implementations. |
+| [Strings](../../crates/rsc-lint/tests/fixtures/stock/strings.rs) | Verify operands, conversions, coercions and formatting contexts. |
+
+The group can change the warning or the proposal.
+`manual_unwrap_or_default` takes the zero fallback from `manual_unwrap_or`.
+`string_add_assign` takes the assignment from `string_add`.
+`must_use_without_reason` changes the attribute that `must_use_candidate` proposes.
+
+A `Report` with `included` set uses offsets in the included file.
+The [documentation case](../../crates/rsc-lint/tests/fixtures/stock/docs.rs) includes a Rust source file.
+Four proposals compile as documentation and fail when Rust compiles that file directly.
+Keep the warnings and withhold the edits. The host must check all uses of each source revision.
+
+
 ## Semantic inputs
 
 The semantic comparisons require independent binding, type and constant facts.

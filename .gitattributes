@@ -6,3 +6,6 @@ fuzz/corpus/** -text whitespace=trailing-space,space-before-tab,cr-at-eol
 
 # The referenced Rust fixtures include deliberate whitespace and blank lines.
 crates/rsc-fmt/tests/fixtures/rustfmt/**/*.rs -whitespace
+
+# The documentation fixture tests Markdown hard line breaks.
+crates/rsc-lint/tests/fixtures/stock/docs.rs whitespace=-blank-at-eol

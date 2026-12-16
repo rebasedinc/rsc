@@ -10,6 +10,7 @@ mod items;
 pub mod macros;
 mod tokens;
 pub mod types;
+pub mod verified;
 
 pub use attributes::AttributeChecks;
 pub use expansion::{ItemError, ItemMatch, ItemOrigin, SourceItem};

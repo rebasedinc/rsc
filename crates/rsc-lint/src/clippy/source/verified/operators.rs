@@ -1,0 +1,297 @@
+use super::*;
+
+pub(super) fn run(root: Node<'_>, out: &mut Output) {
+    for f in items(root).filter(|i| word(*i, "fn")) {
+        let mut grouped = None;
+        let mut compound = None;
+        let mut test = None;
+        for n in f.descendants() {
+            match n.kind() {
+                N::Aggregate if one(n).is_some() && src(n).starts_with('(') => grouped = Some(n),
+                N::Condition => test = Some(n.range()),
+                N::Binary => {
+                    let Some([a, o, b]) = binary(n) else { continue };
+                    let span = grouped.filter(|g| bare(*g).range() == n.range()).unwrap_or(n).range();
+                    let (x, y, s) = (src(a), src(b), src(o));
+                    match s {
+                        "=" => {
+                            if x == y {
+                                out.add(
+                                    "clippy::self_assignment",
+                                    format!("self-assignment of `{x}` to `{y}`"),
+                                    span,
+                                );
+                            } else if let Some((v, r)) = op(b, "+")
+                                && src(v) == x
+                            {
+                                out.add(
+                                    "clippy::assign_op_pattern",
+                                    "manual implementation of an assign operation",
+                                    span,
+                                )
+                                .replace(MACHINE, format!("{x} += {}", src(r)));
+                            } else if let Some(v) = x.strip_prefix('*')
+                                && y == "Vec::new()"
+                                && ty(f, v).is_some_and(|t| t.starts_with("&mut Vec<"))
+                            {
+                                out.add("clippy::new_instead_of_clear", "assigning a new empty collection", span)
+                                    .replace(REVIEW, format!("{v}.clear()"));
+                            }
+                        }
+                        "+=" | "-=" => {
+                            compound = Some(b.range());
+                            out.add(
+                                "clippy::arithmetic_side_effects",
+                                "arithmetic operation that can potentially result in unexpected side-effects",
+                                span.clone(),
+                            );
+                            if let Some([v, sign, _]) = binary(b)
+                                && src(v) == x
+                                && s.strip_suffix('=') == Some(src(sign))
+                            {
+                                out.add(
+                                    "clippy::misrefactored_assign_op",
+                                    "variable appears on both sides of an assignment operation",
+                                    span,
+                                );
+                            }
+                        }
+                        "+" | "-" | "/" | "%" if compound != Some(n.range()) => arithmetic(f, n, span, out),
+                        "&" | "|" => {
+                            if integer(b).is_some_and(|i| i >= 16) && !y.starts_with("0x") {
+                                out.add(
+                                    "clippy::decimal_bitwise_operands",
+                                    "using decimal literal for bitwise operation",
+                                    b.range(),
+                                );
+                            }
+                            if s == "&" && method(b, "wrapping_neg").is_some_and(|v| src(v) == x) {
+                                out.add(
+                                    "clippy::manual_isolate_lowest_one",
+                                    "manual implementation of `isolate_lowest_one`",
+                                    span,
+                                )
+                                .replace(MACHINE, format!("{x}.isolate_lowest_one()"));
+                            } else if test == Some(n.range()) && ty(f, x) == Some("bool") && s == "&" {
+                                out.add(
+                                    "clippy::needless_bitwise_bool",
+                                    "use of bitwise operator instead of lazy operator between booleans",
+                                    span,
+                                )
+                                .replace(MACHINE, format!("{x} && {y}"));
+                            }
+                        }
+                        "==" | ">" | ">=" | "<" | "&&" => comparison(f, n, out),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn arithmetic(f: Node<'_>, n: Node<'_>, span: Span, out: &mut Output) {
+    let Some([a, o, b]) = binary(n) else { return };
+    let (s, y) = (src(o), src(b));
+    let t = ty(f, src(a));
+    if matches!(t, Some("f32" | "f64")) {
+        out.add("clippy::float_arithmetic", "floating-point arithmetic detected", span);
+        return;
+    }
+    if matches!(s, "+" | "-") || integer(b).is_none_or(|v| v == 0) {
+        out.add(
+            "clippy::arithmetic_side_effects",
+            "arithmetic operation that can potentially result in unexpected side-effects",
+            span.clone(),
+        );
+    }
+    if !matches!(s, "/" | "%") {
+        return;
+    }
+    if s == "/"
+        && integer(b) == Some(1_000_000)
+        && let Some(d) = method(a, "subsec_nanos")
+    {
+        out.add(
+            "clippy::duration_subsec",
+            "calling `subsec_millis()` is more concise than this calculation",
+            span.clone(),
+        )
+        .replace(MACHINE, format!("{}.subsec_millis()", src(d)));
+    }
+    let sum = op(a, "+").filter(|_| s == "/");
+    if let Some((l, r)) = sum
+        && y == "2"
+        && let Some(typ) = ty(f, src(l))
+        && ty(f, src(r)) == Some(typ)
+    {
+        out.add(
+            "clippy::manual_midpoint",
+            "manual implementation of `midpoint` which can overflow",
+            span.clone(),
+        )
+        .replace(MACHINE, format!("{typ}::midpoint({}, {})", src(l), src(r)));
+    }
+    out.add(
+        "clippy::integer_division_remainder_used",
+        format!("use of `{s}` has been disallowed in this context"),
+        span.clone(),
+    );
+    if let Some((l, r)) = sum
+        && integer(r)
+            .and_then(|v| v.checked_add(1))
+            .is_some_and(|v| Some(v) == integer(b))
+    {
+        out.add(
+            "clippy::manual_div_ceil",
+            "manually reimplementing `div_ceil`",
+            span.clone(),
+        )
+        .replace(MACHINE, format!("{}.div_ceil({y})", src(l)));
+    }
+    if s == "%" && t.is_some_and(|v| v.starts_with('i')) {
+        out.add(
+            "clippy::modulo_arithmetic",
+            "you are using modulo operator on types that might have different signs",
+            span,
+        );
+    }
+}
+
+fn comparison(f: Node<'_>, n: Node<'_>, out: &mut Output) {
+    let Some([a, o, b]) = binary(n) else { return };
+    let (x, s, y) = (src(a), src(o), src(b));
+    if s == "&&" {
+        if let (Some((v, l)), Some([w, cmp, r])) = (op(a, "<"), binary(b))
+            && v.text() == w.text()
+            && integer(l).zip(integer(r)).is_some_and(|(l, r)| l < r)
+        {
+            match src(cmp) {
+                ">" => {
+                    out.add(
+                        "clippy::impossible_comparisons",
+                        "boolean expression will never evaluate to 'true'",
+                        n.range(),
+                    );
+                }
+                "<" => {
+                    out.add(
+                        "clippy::redundant_comparisons",
+                        "right-hand side of `&&` operator has no effect",
+                        n.range(),
+                    )
+                    .also(o.range().start..b.range().end);
+                }
+                _ => {}
+            }
+        }
+        return;
+    }
+    if matches!(s, ">" | ">=") && ty(f, x).is_some_and(|t| y.strip_suffix("::MAX") == Some(t)) {
+        out.add("clippy::absurd_extreme_comparisons", "this comparison involving the minimum or maximum element for this type contains a case that is always true or always false",n.range());
+    }
+    if s == "<"
+        && y.ends_with("::EPSILON")
+        && let Some((l, r)) = op(a, "-")
+    {
+        out.add(
+            "clippy::float_equality_without_abs",
+            "float equality check without `.abs()`",
+            n.range(),
+        )
+        .edit(a.range(), REVIEW, format!("({} - {}).abs()", src(l), src(r)));
+    }
+    if s == "==" {
+        if let Some(v) = method(a, "to_owned") {
+            out.add(
+                "clippy::cmp_owned",
+                "this creates an owned instance just for comparison",
+                a.range(),
+            )
+            .replace(MACHINE, src(v).to_owned());
+        }
+        if let (Some(v), Some(w)) = (x.strip_prefix('&'), y.strip_prefix('&')) {
+            out.add(
+                "clippy::op_ref",
+                "needlessly taken reference of both operands",
+                n.range(),
+            )
+            .parts(MACHINE, vec![(a.range(), v.into()), (b.range(), w.into())]);
+        }
+        if matches!(ty(f, x), Some("f32" | "f64")) {
+            if ty(f, y).is_some() {
+                out.add("clippy::float_cmp", "strict comparison of `f32` or `f64`", n.range());
+            } else if b.kind() == N::Path {
+                out.add(
+                    "clippy::float_cmp_const",
+                    "strict comparison of `f32` or `f64` constant",
+                    n.range(),
+                );
+            }
+        }
+        if y == "0"
+            && let Some((v, d)) = op(a, "%")
+            && d.kind() == N::Path
+            && ty(f, src(v)).is_some_and(|t| t.starts_with('u'))
+        {
+            out.add(
+                "clippy::manual_is_multiple_of",
+                "manual implementation of `.is_multiple_of()`",
+                n.range(),
+            )
+            .replace(MACHINE, format!("{}.is_multiple_of({})", src(v), src(d)));
+        }
+    }
+    if let Some([v, sign, r]) = binary(bare(a))
+        && let Some(limit) = integer(b)
+    {
+        if src(sign) == "as"
+            && src(r) == "u32"
+            && ty(f, src(v)) == Some("u8")
+            && s == ">"
+            && limit >= u64::from(u8::MAX)
+        {
+            out.add(
+                "clippy::invalid_upcast_comparisons",
+                format!(
+                    "because of the numeric bounds on `{}` prior to casting, this expression is always false",
+                    src(v)
+                ),
+                n.range(),
+            );
+        } else if let Some(mask) = integer(r) {
+            match (src(sign), s) {
+                ("&", "==") if mask & limit != limit => {
+                    out.add("clippy::bad_bit_mask", "this comparison is always false", n.range());
+                }
+                ("&", "==") if limit == 0 && mask.trailing_ones() >= 8 && mask.count_ones() == mask.trailing_ones() => {
+                    out.add(
+                        "clippy::verbose_bit_mask",
+                        "bit mask could be simplified with a call to `trailing_zeros`",
+                        n.range(),
+                    )
+                    .replace(
+                        REVIEW,
+                        format!("{}.trailing_zeros() >= {}", src(v), mask.trailing_ones()),
+                    );
+                }
+                // Keep the pinned driver's wording for ordered comparisons.
+                ("&", ">") if mask <= limit => {
+                    out.add("clippy::bad_bit_mask", "this comparison is always true", n.range());
+                }
+                ("|", ">") if mask > limit => {
+                    out.add("clippy::bad_bit_mask", "this comparison is always false", n.range());
+                }
+                ("|", ">") if mask == limit && mask.count_ones() == mask.trailing_ones() => {
+                    out.add(
+                        "clippy::ineffective_bit_mask",
+                        "this comparison's result is unaffected by the bitwise operation",
+                        n.range(),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+}

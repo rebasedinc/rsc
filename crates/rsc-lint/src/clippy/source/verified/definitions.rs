@@ -1,0 +1,343 @@
+use super::*;
+
+pub(super) fn run(root: Node<'_>, out: &mut Output) {
+    let mut impls = std::collections::BTreeMap::new();
+    let mut late = Output::default();
+    let mut empty = Vec::new();
+    for i in root.descendants().filter(|n| n.kind() == N::Item) {
+        if word(i, "struct") || word(i, "enum") {
+            declaration(i, out, &mut empty);
+        } else if word(i, "mod") {
+            for nested in items(i).filter(|m| word(*m, "mod") && name(*m) == name(i)) {
+                out.add(
+                    "clippy::module_inception",
+                    "module has the same name as its containing module",
+                    nested.range(),
+                );
+            }
+        } else if word(i, "impl") {
+            implementation(root, i, out);
+            if !word(i, "for")
+                && let Some(t) = child(i, N::Type)
+                && let Some(first) = impls.insert(src(t), i)
+            {
+                late.add(
+                    "clippy::multiple_inherent_impl",
+                    "multiple implementations of this structure",
+                    i.range(),
+                )
+                .also(first.range());
+            }
+        } else if word(i, "fn") {
+            if let (Some(attr), Some(key)) = (child(i, N::Attribute), name(i))
+                && src(attr) == "#[inline]"
+                && child(i, N::Block).is_none()
+            {
+                let end = first_after(i, attr.range().end);
+                out.add(
+                    "clippy::inline_fn_without_body",
+                    format!("use of `#[inline]` on trait method `{key}` which has no body"),
+                    attr.range(),
+                )
+                .edit(attr.range().start..end, MACHINE, "");
+            }
+            if params(i).filter(is_bool).count() > 3 {
+                out.add(
+                    "clippy::fn_params_excessive_bools",
+                    "more than 3 bools in function parameters",
+                    i.range(),
+                );
+            }
+            for expr in i
+                .descendants()
+                .filter(|n| matches!(n.kind(), N::Aggregate | N::Postfix))
+            {
+                constructor(root, expr, out);
+            }
+        }
+        if let Some(key) = name(i)
+            && child(i, N::Visibility).is_some()
+            && let Some(id) = ident(i)
+            && items(root).any(|m| {
+                word(m, "mod")
+                    && name(m).is_some_and(|p| key.len() > p.len() && key.to_lowercase().starts_with(p))
+                    && items(m).any(|n| n.range() == i.range())
+            })
+        {
+            out.add(
+                "clippy::module_name_repetitions",
+                "item name starts with its containing module's name",
+                id,
+            );
+        }
+    }
+    out.0.extend(late.0);
+    for r in empty {
+        out.add(
+            "clippy::empty_enum_variants_with_brackets",
+            "enum variant has empty brackets",
+            r,
+        )
+        .replace(REVIEW, "");
+    }
+}
+
+fn first_after(n: Node<'_>, start: usize) -> usize {
+    let text = slice(n, start..n.range().end);
+    n.range().end - text.trim_start().len()
+}
+fn is_bool(n: &Node<'_>) -> bool {
+    child(*n, N::Type).is_some_and(|t| src(t) == "bool")
+}
+
+fn declaration(i: Node<'_>, out: &mut Output, empty: &mut Vec<Span>) {
+    let Some(id) = ident(i) else { return };
+    let key = slice(i, id.clone());
+    let fields: Vec<_> = i.child_nodes().filter(|f| f.kind() == N::Field).collect();
+    let enumeration = word(i, "enum");
+    if enumeration && fields.is_empty() {
+        out.add("clippy::empty_enums", "enum with no variants", i.range());
+    }
+    if let Some(public) = child(i, N::Visibility) {
+        let start = public.range().start;
+        if !i
+            .child_nodes()
+            .any(|c| c.kind() == N::Attribute && src(c) == "#[non_exhaustive]")
+            && (enumeration || fields.iter().all(|f| child(*f, N::Visibility).is_some()))
+        {
+            let span = start..i.range().end;
+            let hit = if enumeration {
+                out.add(
+                    "clippy::exhaustive_enums",
+                    "exported enums should not be exhaustive",
+                    span,
+                )
+            } else {
+                out.add(
+                    "clippy::exhaustive_structs",
+                    "exported structs should not be exhaustive",
+                    span,
+                )
+            };
+            hit.edit(start..start, REVIEW, format!("#[non_exhaustive]\n{}", indent(public)));
+        }
+    } else if key.len() > 2
+        && key.bytes().all(|c| c.is_ascii_uppercase())
+        && let Some(rest) = key.get(1..)
+    {
+        out.add(
+            "clippy::upper_case_acronyms",
+            format!("name `{key}` contains a capitalized acronym"),
+            id.clone(),
+        )
+        .replace(
+            REVIEW,
+            format!("{}{}", key.get(..1).unwrap_or_default(), rest.to_lowercase()),
+        );
+    }
+    if !enumeration {
+        if fields.is_empty() && src(i).ends_with("{}") {
+            out.add(
+                "clippy::empty_structs_with_brackets",
+                "found empty brackets on struct declaration",
+                id.end..i.range().end,
+            )
+            .replace(UNSPECIFIED, ";");
+        }
+        if fields.iter().copied().filter(is_bool).count() > 3 {
+            out.add(
+                "clippy::struct_excessive_bools",
+                "more than 3 bools in a struct",
+                i.range(),
+            );
+        }
+    }
+    let prefix = key.to_lowercase();
+    let mut shared = None;
+    for f in &fields {
+        let Some(r) = ident(*f) else { continue };
+        let value = slice(*f, r.clone());
+        if enumeration && src(*f).ends_with("{}") {
+            empty.push(r.end..f.range().end);
+        }
+        if !enumeration && child(*f, N::Visibility).is_some() && value.starts_with('_') {
+            out.add(
+                "clippy::pub_underscore_fields",
+                "field marked as public but also inferred as unused because it's prefixed with `_`",
+                f.range().start..r.end,
+            );
+        }
+        if child(i, N::Visibility).is_none() {
+            if !enumeration && value.split_once('_').is_some_and(|(s, _)| s == prefix) {
+                out.add(
+                    "clippy::struct_field_names",
+                    "field name starts with the struct's name",
+                    f.range(),
+                );
+            }
+            if enumeration
+                && let Some((end, _)) = value.char_indices().skip(1).find(|(_, c)| c.is_uppercase())
+                && let Some(prefix) = value.get(..end)
+            {
+                shared.get_or_insert(prefix);
+            }
+        }
+    }
+    if fields.len() >= 3 && child(i, N::Visibility).is_none() {
+        if let Some(p) = shared
+            && fields.iter().all(|f| name(*f).is_some_and(|v| v.starts_with(p)))
+        {
+            out.add(
+                "clippy::enum_variant_names",
+                format!("all variants have the same prefix: `{p}`"),
+                i.range(),
+            );
+        } else if !enumeration
+            && fields
+                .iter()
+                .all(|f| name(*f).is_some_and(|v| v.starts_with(&format!("{prefix}_"))))
+        {
+            out.add(
+                "clippy::struct_field_names",
+                format!("all fields have the same prefix: `{prefix}`"),
+                i.range(),
+            );
+        }
+    }
+}
+
+fn implementation(root: Node<'_>, i: Node<'_>, out: &mut Output) {
+    let Some(t) = i.child_nodes().filter(|n| n.kind() == N::Type).last().map(src) else {
+        return;
+    };
+    let Some(def) = items(root).find(|d| word(*d, "struct") && name(*d) == Some(t)) else {
+        return;
+    };
+    let mut span = i.range();
+    if i.source().get(span.end) == Some(&b'\n') {
+        span.end += 1;
+    }
+    if word(i, "for") {
+        let Some(body) = items(i).next().and_then(|m| child(m, N::Block)) else {
+            return;
+        };
+        match child(i, N::Type).map(src) {
+            Some("Drop") if first(body).is_none() => out
+                .add("clippy::empty_drop", "empty drop implementation", i.range())
+                .edit(span, REVIEW, ""),
+            Some("Default")
+                if inner(body).is_some_and(|v| {
+                    v.kind() == N::Aggregate
+                        && v.child_nodes().count() > 1
+                        && v.child_nodes().skip(1).all(|c| matches!(src(c), "false" | "0"))
+                }) =>
+            {
+                let pos = def.range().start;
+                out.add("clippy::derivable_impls", "this `impl` can be derived", i.range())
+                    .parts(
+                        MACHINE,
+                        vec![(span, String::new()), (pos..pos, "#[derive(Default)]\n".into())],
+                    );
+            }
+            _ => {}
+        }
+        return;
+    }
+    for m in items(i).filter(|m| child(*m, N::Visibility).is_some()) {
+        let Some(body) = child(m, N::Block) else { continue };
+        match name(m) {
+            Some("len")
+                if params(m).count() == 1
+                    && !items(root)
+                        .filter(|x| word(*x, "impl") && child(*x, N::Type).map(src) == Some(t))
+                        .any(|x| items(x).any(|f| name(f) == Some("is_empty"))) =>
+            {
+                let start = m.range().start;
+                let end = start + slice(m, start..body.range().start).trim_end().len();
+                out.add(
+                    "clippy::len_without_is_empty",
+                    format!("struct `{t}` has a public `len` method, but no `is_empty` method"),
+                    start..end,
+                );
+            }
+            Some("new")
+                if params(m).next().is_none()
+                    && child(m, N::Type).map(src) == Some("Self")
+                    && !items(root).any(|x| src(x).starts_with(&format!("impl Default for {t} "))) =>
+            {
+                let pos = i.range().end;
+                out.add(
+                    "clippy::new_without_default",
+                    format!("you should consider adding a `Default` implementation for `{t}`"),
+                    m.range(),
+                )
+                .edit(
+                    pos..pos,
+                    MACHINE,
+                    format!(
+                        "\n\nimpl Default for {t} {{\n    fn default() -> Self {{\n        Self::new()\n    }}\n}}"
+                    ),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn constructor(root: Node<'_>, n: Node<'_>, out: &mut Output) {
+    if let Some(t) = src(n).strip_suffix("::default()")
+        && items(root)
+            .any(|i| name(i) == Some(t) && word(i, "struct") && src(i).ends_with(';') && child(i, N::Field).is_none())
+    {
+        out.add(
+            "clippy::default_constructed_unit_structs",
+            "use of `default` to create a unit struct",
+            n.range(),
+        )
+        .edit(n.range().start + t.len()..n.range().end, MACHINE, "");
+    }
+    if n.kind() != N::Aggregate {
+        return;
+    }
+    let Some(t) = first(n).map(src) else { return };
+    let Some(def) = items(root).find(|i| word(*i, "struct") && name(*i) == Some(t)) else {
+        return;
+    };
+    let Some((_, rest)) = src(n).split_once('{') else {
+        return;
+    };
+    let Some(body) = rest.strip_suffix('}').map(str::trim) else {
+        return;
+    };
+    let fields: Vec<_> = def.child_nodes().filter(|f| f.kind() == N::Field).collect();
+    if fields.is_empty() {
+        return;
+    }
+    if fields.iter().all(|f| ident(*f).is_none())
+        && body
+            .split(',')
+            .enumerate()
+            .all(|(i, f)| f.trim_start().starts_with(&format!("{i}:")))
+    {
+        let values = n.child_nodes().skip(1).map(src).collect::<Vec<_>>();
+        if fields.len() == values.len() {
+            out.add(
+                "clippy::init_numbered_fields",
+                "used a field initializer for a tuple struct",
+                n.range(),
+            )
+            .replace(MACHINE, format!("{t}({})", values.join(", ")));
+        }
+    } else if let Some(names) = fields.iter().copied().map(name).collect::<Option<Vec<_>>>()
+        && names.iter().all(|key| body.split(',').any(|k| k.trim() == *key))
+        && names.iter().copied().ne(body.split(',').map(str::trim))
+    {
+        let start = n.range().end - rest.trim_start().len();
+        out.add(
+            "clippy::inconsistent_struct_constructor",
+            "struct constructor field order is inconsistent with struct definition field order",
+            start..start + body.len(),
+        )
+        .replace(MACHINE, names.join(","));
+    }
+}

@@ -1,0 +1,350 @@
+use super::*;
+
+pub(super) fn run(root: Node<'_>, out: &mut Output, defaults: bool) {
+    for item in items(root) {
+        let mut statement = None;
+        for n in item.descendants() {
+            match n.kind() {
+                N::Statement => statement = Some(n),
+                N::Expression if word(n, "match") => arms(root, n, statement, defaults, out),
+                N::Expression if word(n, "if") => if_let(n, out),
+                N::Pattern => {
+                    if let Some(dots) = n.child_nodes().find(|v| v.kind() == N::PatternField && src(*v) == "..")
+                        && let Some(t) = first(n)
+                        && let Some(def) = items(root).find(|s| word(*s, "struct") && name(*s) == Some(src(t)))
+                        && def
+                            .child_nodes()
+                            .filter(|f| f.kind() == N::Field)
+                            .all(|f| n.child_nodes().any(|v| name(f) == Some(src(v))))
+                    {
+                        out.add(
+                            "clippy::rest_pat_in_fully_bound_structs",
+                            "unnecessary use of `..` pattern in struct binding. All fields were already bound",
+                            n.range(),
+                        )
+                        .edit(dots.range(), MACHINE, "");
+                    }
+                }
+                N::Postfix if src(n).ends_with('?') => {
+                    if let Some(v) = first(n)
+                        && first(v).is_some_and(|c| src(c) == "Err")
+                    {
+                        out.add(
+                            "clippy::try_err",
+                            "returning an `Err(_)` with the `?` operator",
+                            n.range(),
+                        )
+                        .replace(MACHINE, format!("return {}", src(v)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn if_let(n: Node<'_>, out: &mut Output) {
+    let Some((test, yes, None)) = branches(n) else { return };
+    if test.kind() != N::Let {
+        return;
+    }
+    let (Some(p), Some(v)) = (first(test), arg(test)) else {
+        return;
+    };
+    if src(p) == "Some(_)" {
+        out.add(
+            "clippy::redundant_pattern_matching",
+            "redundant pattern matching",
+            p.range(),
+        )
+        .edit(
+            n.range().start..v.range().end,
+            MACHINE,
+            format!("if {}.is_some()", src(v)),
+        );
+    } else if let Some(nested) = inner(yes)
+        && let Some((next, _, None)) = branches(nested)
+        && next.kind() == N::Let
+        && let (Some(binding), Some(sub), Some(value)) = (arg(p), first(next), arg(next))
+        && binding.text() == value.text()
+    {
+        out.add(
+            "clippy::collapsible_match",
+            "this `if let` can be collapsed into the outer `if let`",
+            nested.range(),
+        )
+        .also(binding.range())
+        .also(sub.range());
+    }
+}
+
+fn arms(root: Node<'_>, n: Node<'_>, statement: Option<Node<'_>>, defaults: bool, out: &mut Output) {
+    let nodes: Vec<_> = n.child_nodes().collect();
+    match *nodes.as_slice() {
+        [v, p, b] => {
+            if p.child_nodes().any(|q| q.kind() == N::Pattern && src(q) == "_") {
+                out.add(
+                    "clippy::wildcard_in_or_patterns",
+                    "wildcard pattern covers any other pattern as it will match anyway",
+                    p.range(),
+                );
+            } else if src(p) == "_" {
+                out.add(
+                    "clippy::match_single_binding",
+                    "this match could be replaced by its body itself",
+                    n.range(),
+                )
+                .replace(MACHINE, src(b).to_owned());
+            } else if let Some(s) = statement
+                && let (Some(x), Some(t), Some(y)) = (first(s), first(p), arg(p))
+                && y.text() == b.text()
+                && x.kind() == N::Pattern
+                && items(root).any(|i| word(i, "struct") && name(i) == Some(src(t)))
+            {
+                out.add(
+                    "clippy::infallible_destructuring_match",
+                    "you seem to be trying to use `match` to destructure a single infallible pattern",
+                    s.range(),
+                )
+                .replace(MACHINE, format!("let {}({}) = {};", src(t), src(x), src(v)));
+            }
+        }
+        [_, p, guard, _, _, _] if guard.kind() == N::Condition => {
+            if let Some((lhs, rhs)) = one(guard).and_then(|v| op(v, "=="))
+                && let Some(key) = arg(p)
+                && lhs.text() == key.text()
+                && rhs.kind() == N::Literal
+            {
+                out.add("clippy::redundant_guards", "redundant guard", guard.range())
+                    .parts(
+                        REVIEW,
+                        vec![
+                            (key.range(), src(rhs).into()),
+                            (p.range().end..guard.range().end, String::new()),
+                        ],
+                    );
+            }
+        }
+        [v, p, a, q, b] => {
+            if src(q) == "_" {
+                wildcard(root, &[p], q, out);
+            }
+            pair(n, [v, p, a, q, b], defaults, out);
+        }
+        [_, p, a, q, b, r, _] => {
+            if let (Some((_, h)), Some((l, _))) = (range(p), range(q))
+                && l <= h
+            {
+                out.add("clippy::match_overlapping_arm", "some ranges overlap", p.range())
+                    .also(q.range());
+            }
+            if a.text() == b.text() && a.kind() == N::Literal {
+                out.add(
+                    "clippy::match_same_arms",
+                    "these match arms have identical bodies",
+                    p.range().start..a.range().end,
+                )
+                .also(q.range().start..b.range().end)
+                .parts(
+                    REVIEW,
+                    vec![
+                        (p.range().start..q.range().start, String::new()),
+                        (q.range(), format!("{} | {}", src(p), src(q))),
+                    ],
+                );
+            }
+            if src(r) == "_" {
+                wildcard(root, &[p, q], r, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn range(p: Node<'_>) -> Option<(u64, u64)> {
+    let (a, b) = src(p).split_once("..=")?;
+    Some((a.parse().ok()?, b.parse().ok()?))
+}
+
+fn wildcard(root: Node<'_>, patterns: &[Node<'_>], q: Node<'_>, out: &mut Output) {
+    let Some((t, _)) = patterns.first().and_then(|p| src(*p).split_once("::")) else {
+        return;
+    };
+    let Some(def) = items(root).find(|e| word(*e, "enum") && name(*e) == Some(t)) else {
+        return;
+    };
+    let missing = def
+        .child_nodes()
+        .filter(|f| f.kind() == N::Field)
+        .filter_map(name)
+        .map(|v| format!("{t}::{v}"))
+        .filter(|v| !patterns.iter().any(|p| src(*p) == v))
+        .collect::<Vec<_>>();
+    match missing.len() {
+        0 => {}
+        1 => out
+            .add(
+                "clippy::match_wildcard_for_single_variants",
+                "wildcard matches only a single variant and will also match any future added variants",
+                q.range(),
+            )
+            .replace(REVIEW, missing.join("")),
+        _ => out
+            .add(
+                "clippy::wildcard_enum_match_arm",
+                "wildcard match will also match any future added variants",
+                q.range(),
+            )
+            .replace(REVIEW, missing.join(" | ")),
+    }
+}
+
+fn pair(n: Node<'_>, [v, p, a, q, b]: [Node<'_>; 5], defaults: bool, out: &mut Output) {
+    let (x, pat, y, alt, z) = (src(v), src(p), src(a), src(q), src(b));
+    if pat == "true" && alt == "false" {
+        out.add("clippy::match_bool", "`match` on a boolean expression", n.range())
+            .replace(MACHINE, format!("if {x} {{ {y} }} else {{ {z} }}"));
+    } else if [x, pat, alt].iter().all(|s| s.starts_with('&')) {
+        out.add(
+            "clippy::match_ref_pats",
+            "you don't need to add `&` to both the expression and the patterns",
+            n.range(),
+        )
+        .parts(
+            MACHINE,
+            [v, p, q]
+                .map(|c| (c.range(), src(c).trim_start_matches('&').into()))
+                .into(),
+        );
+    } else if alt == "Err(_)" {
+        if z.starts_with("panic!") {
+            out.add("clippy::match_wild_err_arm", "`Err(_)` matches all errors", q.range());
+        } else if z == "None"
+            && first(p).map(src) == Some("Ok")
+            && first(a).map(src) == Some("Some")
+            && arg(a).map(src) == arg(p).map(src)
+        {
+            out.add("clippy::manual_ok_err", "manual implementation of `ok`", n.range())
+                .replace(MACHINE, format!("{x}.ok()"));
+        }
+    } else if alt == "None"
+        && first(p).map(src) == Some("Some")
+        && let Some(binding) = arg(p)
+    {
+        let key = src(binding);
+        if z == "None"
+            && first(a).map(src) == Some("Some")
+            && let Some(value) = arg(a)
+        {
+            if key.strip_prefix("ref ") == Some(src(value)) {
+                out.add(
+                    "clippy::match_as_ref",
+                    "manual implementation of `Option::as_ref`",
+                    n.range(),
+                )
+                .replace(MACHINE, format!("({x}).as_ref()"));
+            } else {
+                if src(value) == key {
+                    out.add(
+                        "clippy::needless_match",
+                        "this match expression is unnecessary",
+                        n.range(),
+                    )
+                    .replace(MACHINE, x.to_owned());
+                }
+                out.add(
+                    "clippy::manual_map",
+                    "manual implementation of `Option::map`",
+                    n.range(),
+                )
+                .replace(MACHINE, format!("{x}.map(|{key}| {})", expression(value)));
+            }
+        } else if y == key && b.kind() == N::Literal {
+            if defaults && z == "0" {
+                out.add(
+                    "clippy::manual_unwrap_or_default",
+                    "match can be simplified with `.unwrap_or_default()`",
+                    n.range(),
+                )
+                .replace(MACHINE, format!("{x}.unwrap_or_default()"));
+            } else {
+                out.add(
+                    "clippy::manual_unwrap_or",
+                    "this pattern reimplements `Option::unwrap_or`",
+                    n.range(),
+                )
+                .replace(MACHINE, format!("{x}.unwrap_or({z})"));
+            }
+        } else if z == "None"
+            && let Some((test, yes, Some(no))) = branches(a)
+            && inner(no).map(src) == Some("None")
+            && let Some(some) = inner(yes)
+            && first(some).map(src) == Some("Some")
+            && arg(some).map(src) == Some(key)
+        {
+            out.add(
+                "clippy::manual_filter",
+                "manual implementation of `Option::filter`",
+                n.range(),
+            )
+            .replace(MACHINE, format!("{x}.filter(|&{key}| {})", expression(test)));
+        } else if z == "()" {
+            out.add(
+                "clippy::single_match",
+                "you seem to be trying to use `match` for destructuring a single pattern. Consider using `if let`",
+                n.range(),
+            )
+            .replace(MACHINE, format!("if let {pat} = {x} {{ {y} }}"));
+        } else if b.kind() == N::Block && b.child_nodes().count() > 1 {
+            out.add(
+                "clippy::single_match_else",
+                "you seem to be trying to use `match` for destructuring a single pattern. Consider using `if let`",
+                n.range(),
+            )
+            .replace(MACHINE, format!("if let {pat} = {x} {{ {y} }} else {z}"));
+        }
+    } else if alt == "_" {
+        if y == "true" && z == "false" {
+            out.add(
+                "clippy::match_like_matches_macro",
+                "match expression looks like `matches!` macro",
+                n.range(),
+            )
+            .replace(REVIEW, format!("matches!({x}, {pat})"));
+        }
+        if method(v, "as_str").and_then(|v| method(v, "to_lowercase")).is_some()
+            && pat.starts_with('"')
+            && pat.to_lowercase() != pat
+        {
+            out.add(
+                "clippy::match_str_case_mismatch",
+                "this `match` arm has a differing case than its expression",
+                p.range(),
+            )
+            .replace(MACHINE, pat.to_lowercase());
+        }
+        if method(v, "len")
+            .and_then(|v| method(v, "unwrap"))
+            .and_then(|v| method(v, "lock"))
+            .is_some()
+        {
+            let end = n.range().end;
+            out.add("clippy::significant_drop_in_scrutinee", "temporary with significant `Drop` in `match` scrutinee will live until the end of the `match` expression",v.range()).also(end..end);
+        }
+        if z == "()" && integer(p).is_some() {
+            out.add(
+                "clippy::single_match",
+                "you seem to be trying to use `match` for an equality check. Consider using `if`",
+                n.range(),
+            )
+            .replace(MACHINE, format!("if {x} == {pat} {{ {y} }}"));
+        }
+    }
+}
+
+fn expression(n: Node<'_>) -> String {
+    binary(n).map_or_else(
+        || src(n).to_owned(),
+        |[a, o, b]| format!("{} {} {}", src(a), src(o), src(b)),
+    )
+}

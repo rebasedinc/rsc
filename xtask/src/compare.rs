@@ -17,6 +17,8 @@ mod attributes;
 mod batches;
 #[path = "../../crates/rsc-lint/tests/fixtures/chains.rs"]
 mod chains;
+#[path = "../../crates/rsc-lint/tests/fixtures/corpus.rs"]
+mod corpus;
 #[path = "../../crates/rsc-lint/tests/fixtures/methods.rs"]
 mod methods;
 #[path = "../../crates/rsc-lint/tests/fixtures/packages.rs"]
@@ -162,6 +164,7 @@ struct Fixture {
 
 enum Input {
     Cargo,
+    Resolved(&'static str),
     Source {
         path: &'static str,
         source: &'static str,
@@ -169,7 +172,7 @@ enum Input {
     },
 }
 
-fn fixtures() -> [Fixture; 15] {
+fn fixtures() -> [Fixture; 29] {
     [
         Fixture {
             name: "Cargo",
@@ -372,6 +375,90 @@ fn fixtures() -> [Fixture; 15] {
                 source: chains::VALUES,
                 flags: &["-Aclippy::all"],
             },
+        },
+        Fixture {
+            name: "signatures",
+            tests: &["verified::signatures"],
+            expected: corpus::signatures,
+            input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/signatures.rs"),
+        },
+        Fixture {
+            name: "bindings",
+            tests: &["verified::bindings", "verified::binding_thresholds"],
+            expected: corpus::bindings,
+            input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/bindings.rs"),
+        },
+        Fixture {
+            name: "operators",
+            tests: &["verified::operators"],
+            expected: corpus::operators,
+            input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/operators.rs"),
+        },
+        Fixture {
+            name: "patterns",
+            tests: &["verified::patterns"],
+            expected: corpus::patterns,
+            input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/patterns.rs"),
+        },
+        Fixture {
+            name: "loops",
+            tests: &["verified::loops"],
+            expected: corpus::loops,
+            input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/loops.rs"),
+        },
+        Fixture {
+            name: "format",
+            tests: &["verified::format"],
+            expected: corpus::format,
+            input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/format.rs"),
+        },
+        Fixture {
+            name: "docs",
+            tests: &["verified::docs", "verified::included_paragraphs"],
+            expected: corpus::docs,
+            input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/docs.rs"),
+        },
+        Fixture {
+            name: "numbers",
+            tests: &["verified::numbers"],
+            expected: corpus::numbers,
+            input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/numbers.rs"),
+        },
+        Fixture {
+            name: "booleans",
+            tests: &["verified::booleans", "verified::resolution_and_comments"],
+            expected: corpus::booleans,
+            input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/booleans.rs"),
+        },
+        Fixture {
+            name: "spans",
+            tests: &["verified::spans"],
+            expected: corpus::spans,
+            input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/spans.rs"),
+        },
+        Fixture {
+            name: "statements",
+            tests: &["verified::statements"],
+            expected: corpus::statements,
+            input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/statements.rs"),
+        },
+        Fixture {
+            name: "storage",
+            tests: &["verified::storage"],
+            expected: corpus::storage,
+            input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/storage.rs"),
+        },
+        Fixture {
+            name: "definitions",
+            tests: &["verified::definitions"],
+            expected: corpus::definitions,
+            input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/definitions.rs"),
+        },
+        Fixture {
+            name: "strings",
+            tests: &["verified::strings"],
+            expected: corpus::strings,
+            input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/strings.rs"),
         },
     ]
 }
@@ -607,6 +694,12 @@ impl Fixture {
     fn compare(&self, channel: &str, expected: &[spelling::Finding]) -> Result<(), String> {
         match self.input {
             Input::Cargo => cargo_findings(channel, expected),
+            Input::Resolved(path) => {
+                let label = format!("{channel} {}", self.name);
+                let mut driver = crate::catalog::driver(channel);
+                driver.arg("-Aclippy::all");
+                compare_findings(&label, driver, path, expected, |line, hit| resolved(line, path, hit))
+            }
             Input::Source { path, source, flags } => {
                 let label = format!("{channel} {}", self.name);
                 let mut driver = crate::catalog::driver(channel);
@@ -921,4 +1014,85 @@ pub(super) fn capture(
         }
         Ok(output)
     })
+}
+
+// Match the controlled ASCII sources in driver order. A child note can precede a multipart replacement.
+// A desugared loop also reports the original call and the compiler's empty definition site.
+fn resolved(line: &str, path: &str, hit: &spelling::Finding) -> bool {
+    let header = format!(
+        r#""message":{:?},"code":{{"code":"{}","explanation":null}},"level":"warning","spans":["#,
+        hit.message, hit.rule
+    );
+    let (included, locations) = corpus::context(hit);
+    let source = if included {
+        "crates/rsc-lint/tests/fixtures/stock/bindings.rs"
+    } else {
+        path
+    };
+    let mut spans = line.split(r#""file_name":""#);
+    if !spans.next().is_some_and(|h| h.contains(&header)) {
+        return false;
+    }
+    let mut check = |r: &std::ops::Range<usize>, primary: bool, edit: Option<(&str, &str)>| {
+        let Some(span) = spans.next() else { return false };
+        let Some((file, fields)) = span.split_once(r#"","byte_start":"#) else {
+            return false;
+        };
+        if r != &(0..0) && file != source {
+            return false;
+        }
+        if !fields.starts_with(&format!(r#"{},"byte_end":{},"#, r.start, r.end))
+            || !fields.contains(&format!(r#""is_primary":{primary},"#))
+        {
+            return false;
+        }
+        if let Some((mode, text)) = edit {
+            fields.contains(&format!(
+                r#""suggested_replacement":{text:?},"suggestion_applicability":"{mode}""#
+            ))
+        } else {
+            fields.contains(r#""suggested_replacement":null,"suggestion_applicability":null"#)
+        }
+    };
+    let secondary_first = matches!(
+        hit.rule,
+        "clippy::significant_drop_in_scrutinee" | "clippy::let_and_return"
+    );
+    if secondary_first && !locations.iter().all(|r| check(r, false, None)) {
+        return false;
+    }
+    if !check(&hit.range, true, None) {
+        return false;
+    }
+    let origin = match hit.rule {
+        "clippy::explicit_counter_loop" => Some(252..287),
+        "clippy::manual_memcpy" | "clippy::manual_slice_fill" | "clippy::single_element_loop" => {
+            Some(hit.range.clone())
+        }
+        _ => None,
+    };
+    if let Some(r) = &origin
+        && !(check(r, false, None) && check(&(0..0), false, None))
+    {
+        return false;
+    }
+    if !secondary_first && !locations.iter().all(|r| check(r, true, None)) {
+        return false;
+    }
+    for (idx, (r, mode, text)) in hit.edits.iter().enumerate() {
+        if !check(r, true, Some((mode, text))) {
+            return false;
+        }
+        let expansion = match (hit.rule, idx) {
+            ("clippy::manual_while_let_some", 0) => Some(1373..1428),
+            ("clippy::for_unbounded_range", 0) => Some(1591..1594),
+            _ => origin.clone(),
+        };
+        if let Some(range) = expansion
+            && !(check(&range, false, None) && check(&(0..0), false, None))
+        {
+            return false;
+        }
+    }
+    spans.next().is_none()
 }
