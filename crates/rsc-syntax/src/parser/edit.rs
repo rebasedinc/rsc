@@ -144,7 +144,7 @@ impl<'s> ParseRevision<'s> {
     /// Parse a complete revision under the specified Rust edition.
     pub fn new(source: &'s [u8], edition: Edition) -> Self {
         let mut points = Vec::new();
-        let tree = file(source, edition, super::Input::Editable(&mut points));
+        let tree = file(source, edition, super::Grammar::Items, Some(&mut points));
         Self {
             tree,
             points: Table::new(points, true),

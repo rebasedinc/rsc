@@ -17,19 +17,23 @@ const FLATTEN_DEPTH: usize = 24;
 const DEPTH_LIMIT: usize = 64;
 const GROUP_LIMIT: usize = 4096;
 
-pub(crate) enum Input<'a> {
+pub(crate) enum Grammar {
     Items,
     Expression,
     Group,
-    Editable(&'a mut Vec<edit::Point>),
 }
 
-pub(crate) fn file<'s>(source: &'s [u8], edition: Edition, input: Input<'_>) -> SyntaxTree<'s> {
+pub(crate) fn file<'s>(
+    source: &'s [u8],
+    edition: Edition,
+    grammar: Grammar,
+    points: Option<&mut Vec<edit::Point>>,
+) -> SyntaxTree<'s> {
     if source.len() >= u32::MAX as usize {
-        return oversized(source, edition, matches!(input, Input::Editable(_)));
+        return oversized(source, edition, points.is_some());
     }
     let mut p = Parser::new(source, edition);
-    if matches!(input, Input::Editable(_)) {
+    if points.is_some() {
         p.points = Some(Vec::new());
     }
     let mut lexer = lex(source, edition);
@@ -40,22 +44,22 @@ pub(crate) fn file<'s>(source: &'s [u8], edition: Edition, input: Input<'_>) -> 
         p.push_token(token);
     }
     p.tree.leaves.shrink_to_fit();
-    parse_tree(p, input)
+    parse_tree(p, grammar, points)
 }
 
 /// The group already has physical tokens. Its root is the expression inside the temporary tree.
 pub(crate) fn group(source: &[u8], edition: Edition, leaves: Vec<Leaf>) -> SyntaxTree<'_> {
     let mut p = Parser::new(source, edition);
     p.tree.leaves = leaves;
-    parse_tree(p, Input::Group)
+    parse_tree(p, Grammar::Group, None)
 }
 
-fn parse_tree<'s>(mut p: Parser<'s>, input: Input<'_>) -> SyntaxTree<'s> {
+fn parse_tree<'s>(mut p: Parser<'s>, grammar: Grammar, points: Option<&mut Vec<edit::Point>>) -> SyntaxTree<'s> {
     p.skip_trivia();
     let root = Mark { token: 0, node: 0 };
-    match input {
-        Input::Items | Input::Editable(_) => p.items(false),
-        Input::Expression | Input::Group => {
+    match grammar {
+        Grammar::Items => p.items(false),
+        Grammar::Expression | Grammar::Group => {
             p.expr();
             if !p.eof() {
                 let rest = p.mark();
@@ -65,7 +69,7 @@ fn parse_tree<'s>(mut p: Parser<'s>, input: Input<'_>) -> SyntaxTree<'s> {
             }
         }
     }
-    if !matches!(input, Input::Group) || !p.tree.errors.is_empty() {
+    if !matches!(grammar, Grammar::Group) || !p.tree.errors.is_empty() {
         p.end = p.len();
         p.finish(root, N::File);
     }
@@ -84,7 +88,7 @@ fn parse_tree<'s>(mut p: Parser<'s>, input: Input<'_>) -> SyntaxTree<'s> {
     }
     p.tree.errors.shrink_to_fit();
     let editable = p.points.is_some();
-    if let Input::Editable(points) = input {
+    if let Some(points) = points {
         *points = p.points.expect("an editable parse records grammar entries");
         points.shrink_to_fit();
     }
