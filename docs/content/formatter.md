@@ -59,6 +59,9 @@ After a type argument splits, a [nested call](../../crates/rsc-fmt/tests/fixture
 An [empty call](../../crates/rsc-fmt/tests/fixtures/chain-width/split-empty-call-default.rs) needs room for both parentheses.
 A [nested method](../../crates/rsc-fmt/tests/fixtures/chain-width/terminal-chains-default.rs) can start on the next line when its own chain must split.
 A [callback](../../crates/rsc-fmt/tests/fixtures/chain-width/wrapped-closures-default.rs) reserves space for each surrounding delimiter.
+A [nested callback](../../crates/rsc-fmt/tests/fixtures/chain-width/inner-method-line-default.rs) uses the indentation of the method that calls it.
+The formatter accounts for [optional braces](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-body-2024.rs) before it chooses where to break the chain.
+An [awaited call](../../crates/rsc-fmt/tests/fixtures/chain-width/awaited-subject-default.rs) can keep its arguments together when `.await` moves to the next line.
 A [binding](../../crates/rsc-fmt/tests/fixtures/chain-width/assignment-links-default.rs) can move if the final method then needs a block that saves two or more breaks.
 The first line reserves space for the [semicolon](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-margin-default.rs).
 The [try operator](../../crates/rsc-fmt/tests/fixtures/chain-width/callback-try-default.rs) can move a method below its receiver.

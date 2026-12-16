@@ -8099,3 +8099,122 @@ fn condition_rows() {
 fn macro_margin() {
     check_launch!("chain-width/macro-margin");
 }
+
+/// A borrow includes the complete brace macro.
+/// The formatter counted only the opening of the method.
+#[test]
+fn borrowed_brace_macro() {
+    check_launch!("chain-width/borrowed-brace-macro");
+}
+
+/// A callback can put a borrowed field below its parameters.
+/// The formatter moved a binding even when a separate method fit.
+#[test]
+fn borrowed_tail() {
+    check_launch!("chain-width/borrowed-tail");
+}
+
+/// A method can split after its first constructor.
+/// The formatter moved the binding to make room for both names.
+#[test]
+fn double_constructor() {
+    check_launch!("chain-width/double-constructor");
+}
+
+/// A generic method needs room for its parentheses.
+/// The formatter kept the receiver beside a long binding.
+#[test]
+fn typed_partition() {
+    check_launch!("chain-width/typed-partition");
+}
+
+/// An inner method uses the continuation indent of its caller.
+/// The formatter gave the method four extra columns.
+#[test]
+fn inner_method_line() {
+    check_launch!("chain-width/inner-method-line");
+}
+
+/// An inner method reserves the try operator.
+/// The formatter kept a closure header beside the binding without that space.
+#[test]
+fn nested_callback_try() {
+    check_launch!("chain-width/nested-callback-try");
+}
+
+/// A receiver reserves the closing parentheses around a callback.
+/// The formatter split the parameters before the await.
+#[test]
+fn callback_source() {
+    check_launch!("chain-width/callback-source");
+}
+
+/// A method counts each try once at each layout decision.
+/// The formatter counted the tries again after measuring the callback.
+#[test]
+fn fallible_list() {
+    check_launch!("chain-width/fallible-list");
+}
+
+/// A constructor can share the opening of a method.
+/// The formatter separated the constructor from the method after a long binding.
+#[test]
+fn error_constructor() {
+    check_launch!("chain-width/error-constructor");
+}
+
+/// A record can put its fields below two constructors.
+/// The formatter put the whole record on another line.
+#[test]
+fn bound_record() {
+    check_launch!("chain-width/bound-record");
+}
+
+/// A return statement reserves its terminator.
+/// The formatter lost that column when a method followed a function call.
+#[test]
+fn return_method() {
+    check_launch!("chain-width/return-method");
+}
+
+/// An awaited call can move below a binding to keep its arguments together.
+/// The formatter counted the await on the same line.
+#[test]
+fn awaited_subject() {
+    check_launch!("chain-width/awaited-subject");
+}
+
+/// A receiver can fit before a method and an operator move down.
+/// The formatter separated every argument of the receiver.
+#[test]
+fn binary_receiver() {
+    check_launch!("chain-width/binary-receiver");
+}
+
+/// A grouped calculation reserves its closing parenthesis.
+/// The formatter split the method argument instead of the chain.
+#[test]
+fn group_closer() {
+    check_launch!("chain-width/group-closer");
+}
+
+/// A nested condition uses the selected style on both passes.
+/// The formatter changed the chain after it removed optional braces.
+#[test]
+fn conditional_body() {
+    for edition in EDITIONS {
+        check(
+            include_bytes!("fixtures/chain-width/conditional-body.rs"),
+            include_bytes!("fixtures/chain-width/conditional-body-2024.rs"),
+            edition,
+            StyleEdition::E2024,
+        );
+    }
+}
+
+/// Moving a condition can keep a method chain beside its assignment.
+/// The formatter ignored the extra lines inside the loop.
+#[test]
+fn branch_assignment() {
+    check_launch!("chain-width/branch-assignment");
+}

@@ -468,7 +468,9 @@ impl LastMethod {
                             if n.range().start < arg.range().start && is_closure(n))
                         }) {
                         let body = block_tail(body).unwrap_or(body);
-                        if body.kind() == NodeKind::Path {
+                        if body.kind() == NodeKind::Path
+                            || body.kind() == NodeKind::Prefix && flat_method_argument(body)
+                        {
                             width.saturating_sub(operand_width(body)?) + 1 + closure_reserve(arg)
                         } else {
                             closure_call_width(body).map_or(width, |tail| width.saturating_sub(tail) + 1)
@@ -825,8 +827,17 @@ impl<'s> Shape<'s> {
                         (prefix + size + 1 > 60).then_some(size)
                     })
             });
-        let conditional = closure_body.filter(|&body| is_if(body)).and_then(|body| {
-            let tail = crate::layout::short_if_width(body)?;
+        let conditional = closure_body.and_then(|body| {
+            // The enclosing call must see the same width after optional closure braces disappear.
+            let expr = if !inspect_argument && body.kind() == NodeKind::Block {
+                block_tail(body)?
+            } else {
+                body
+            };
+            if !is_if(expr) {
+                return None;
+            }
+            let tail = crate::layout::short_if_width(expr)?;
             let (prefix, receiver) = flat_width(node, dot, body.range().start, last_dot)?;
             Some((prefix + usize::from(tail) + 1 + tries, receiver))
         });
@@ -1196,8 +1207,14 @@ impl<'s> Shape<'s> {
             let header = open + usize::from(list.required) + 1 + 3 * tries;
             if links > 1 {
                 (width + tries <= 60).then_some(header)
-            } else if list.call_tail && receiver > 4 && call.is_some_and(|(method, _)| !tall_arguments(method)) {
-                width = header;
+            } else if list.call_tail
+                && receiver > 4
+                && call.is_some_and(|(method, _)| {
+                    !tall_arguments(method)
+                        && (tries == 0 || !last_argument(method).and_then(closure_tail).is_some_and(tall_callback))
+                })
+            {
+                width = header - try_width;
                 None
             } else {
                 closure_tries = Some(line_width(tries));
@@ -1497,6 +1514,11 @@ impl<'s> Shape<'s> {
         Some(line_width(self.width))
     }
 
+    /// A final method can exhaust a short caller's argument budget even when the receiver fits.
+    pub(super) fn wide_receiver_call(&self) -> bool {
+        self.links == 1 && self.width > 60 && self.receiver_call()
+    }
+
     pub(super) fn receiver_call(&self) -> bool {
         self.root.kind() == NodeKind::Postfix && self.root.text().ends_with(b")")
             || self.root.kind() == NodeKind::Expression
@@ -1707,9 +1729,16 @@ impl<'s> Shape<'s> {
     }
 
     /// Moving the caller before its dot can keep a short conditional argument on one line.
-    pub(super) fn move_conditional(&self, used: usize, next: usize, style: crate::StyleEdition) -> bool {
+    pub(super) fn move_conditional(
+        &self,
+        node: SyntaxNode<'s>,
+        used: usize,
+        next: usize,
+        style: crate::StyleEdition,
+    ) -> bool {
         let Some(call) = self
             .final_call
+            .or_else(|| (self.argument_chain && style == crate::StyleEdition::E2021).then_some(node))
             .filter(|n| used + self.receiver > next && n.text().contains(&b'|'))
         else {
             return false;
@@ -1724,7 +1753,8 @@ impl<'s> Shape<'s> {
         let Some((open, _)) = flat_width(call, self.first_dot, argument.range().start, None) else {
             return false;
         };
-        inner.placement(used + open + 1) == Placement::Method
+        let inline = inner.placement(used + open + 1);
+        (inline == Placement::Method || inner.expand && inner.braced && inline == Placement::Block)
             && inner.placement(next + open.saturating_sub(self.receiver) + 1) == Placement::Inline
     }
 
@@ -1967,6 +1997,27 @@ impl<'s> Shape<'s> {
         if let Some(width) = self.record_receiver() {
             return overflows(usize::from(width) + suffix);
         }
+        // The receiver can keep a nested callback header before the following links move down.
+        if self.receiver > 60
+            && function_open(self.root).is_some()
+            && self.root.text().contains(&b'|')
+            && let Some(head) = argument_opening_width(self.root, 100usize.saturating_sub(column + suffix))
+            && overflows(head + suffix)
+        {
+            return true;
+        }
+        // A borrowed brace macro keeps its token tree on the same line as the method.
+        if self.links == 1
+            && value.text().contains(&b'!')
+            && let Some(arg) = sole_argument(value)
+            && let Some(group) = crate::macro_args::call_group(chain_operand(arg))
+            && group.text().starts_with(b"{")
+            && !group.text().contains(&b'\n')
+            && let Some((width, prefix)) = flat_width(value, arg.range().start, value.range().end, Some(self.first_dot))
+            && width <= prefix + 61
+        {
+            return overflows(width + suffix);
+        }
         if self.root.kind() == NodeKind::Expression
             && BlockPrefix::read(self.root).is_some()
             && let Some(block) = closure_tail(self.root)
@@ -2030,8 +2081,24 @@ impl<'s> Shape<'s> {
         {
             return true;
         }
+        // A generic method needs room for its parentheses when the preceding links still fit.
+        if self.links > 1
+            && column > 40
+            && value.text().contains(&b'<')
+            && let Some(callee) = value.child_nodes().next().filter(|n| n.text().ends_with(b">"))
+            && sole_argument(value).is_some_and(is_closure)
+            && let Some(receiver) = callee.child_nodes().next()
+            && let Some((full, prior)) = flat_width(value, receiver.range().end, value.range().end, None)
+            && (98..100).contains(&(column + prior + suffix))
+            && indent + 4 + full.saturating_sub(prior) + suffix <= 100
+        {
+            return true;
+        }
         // The extra indent can let a long method type break where the inline binding cannot.
-        if self.receiver > 4 && self.links > 1 && value.range().len() + column >= 100 && value.text().contains(&b'<') {
+        let types =
+            self.receiver > 4 && self.links > 1 && value.range().len() + column >= 100 && value.text().contains(&b'<');
+        let callbacks = self.links > 2 && self.width > 60 && value.text().contains(&b'|');
+        if types || callbacks {
             let mut part = value;
             let mut passed_last = false;
             while part.kind() == NodeKind::Postfix {
@@ -2043,11 +2110,22 @@ impl<'s> Shape<'s> {
                 {
                     return true;
                 }
-                passed_last |= method_suffix(part).is_some();
+                passed_last |= types && method_suffix(part).is_some();
                 let Some(Element::Node(inner)) = part.children().next() else {
                     break;
                 };
                 part = inner;
+                // A separate binding gives a nested callback one more level of space before it needs a block.
+                if callbacks
+                    && let Some(inner) =
+                        sole_argument(part).filter(|a| a.kind() == NodeKind::Postfix && a.text().contains(&b'|'))
+                    && let Some((header, method)) = Shape::measure(inner, false).and_then(|s| s.callback_method())
+                    && (97..=100).contains(&(indent + 4 + usize::from(method) + 1))
+                    && let Some(name) = part.child_nodes().next().and_then(method_suffix)
+                    && indent + 4 + name.len() + 3 + usize::from(header) <= 100
+                {
+                    return true;
+                }
             }
         }
         // Moving a long call can free an argument whose path must split at the opening angle bracket.
@@ -2270,7 +2348,9 @@ impl<'s> Shape<'s> {
         }
         // A split before the final method already leaves its arguments on the continuation.
         if self.last_method.is_some_and(|m| {
-            (!m.split_list || before_tries(value).is_some_and(|(method, _)| sole_argument(method).is_none()))
+            (!m.split_list
+                || before_tries(value)
+                    .is_some_and(|(method, _)| sole_argument(method).is_none_or(|arg| function_open(arg).is_some())))
                 && (m.width != 0 || !short_callee(value))
                 && m.tall_width != 0
                 && overflows(usize::from(m.tall_width) + suffix)
@@ -4076,6 +4156,13 @@ fn argument_break(argument: SyntaxNode<'_>, as_argument: bool) -> Option<usize> 
                         nested_call_wraps(prefix, width)
                     }
                 }) {
+                    // A method can break after its first function name. Moving a second opening saves no lines.
+                    if !as_argument
+                        && first.range() != argument.range()
+                        && let Some(head) = function_open(first)
+                    {
+                        return Some(head);
+                    }
                     nested = Some(open);
                 }
             }
@@ -5639,6 +5726,25 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize, style: crat
     let Element::Node(header) = children.find(|c| !matches!(c, Element::Token(Kind::Whitespace, _)))? else {
         return Some(false);
     };
+    // Moving the whole condition can keep a nested assignment on its original line.
+    if prefix == 3
+        && value.text().contains(&b'=')
+        && value.text().contains(&b'.')
+        && value
+            .descendants_pruned(|k| {
+                matches!(
+                    k,
+                    NodeKind::Postfix | NodeKind::Item | NodeKind::Binary | NodeKind::TokenTree
+                )
+            })
+            .any(|stmt| {
+                stmt.kind() == NodeKind::Statement
+                    && stmt.text().ends_with(b";")
+                    && assignment_shortens(stmt, value, indent)
+            })
+    {
+        return Some(true);
+    }
     if header.range().len() <= 100usize.saturating_sub(column + prefix) / 3 {
         return Some(false);
     }
@@ -5689,8 +5795,20 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize, style: crat
         if method {
             required += 2 * tries;
         } else if method_suffix(call) == Some(b"await") {
-            if matches!(call.children().next(), Some(Element::Node(receiver)) if multiline_call(receiver)) {
-                return Some(false);
+            if let Some(Element::Node(receiver)) = call.children().next() {
+                if multiline_call(receiver) {
+                    return Some(false);
+                }
+                // An awaited function can keep all its arguments even when the await needs another line.
+                if function_open(receiver).is_some()
+                    && let Some(head) = operand_width(receiver)
+                    && head > 60
+                    && column + prefix + head > 100
+                    && indent + prefix + head < 100
+                    && indent + required > 100
+                {
+                    return Some(true);
+                }
             }
             required += tries;
         } else if indent + required + 2 > 100 && function_open(call).is_some() {
@@ -5801,7 +5919,12 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize, style: crat
                 }
                 guard_width(n)
             })
-                .is_some_and(|w| callback_starts_wrapping(value, span.start, indent + w + 1)),
+                .is_some_and(|w| {
+                    let (extra, own_line) = nested_indent(value, span.start);
+                    let end = indent + extra + w + 1;
+                    // A callback on its own line may already need a block at the old indentation.
+                    end > 100 && (!own_line || end <= 104)
+                }),
             _ => false,
         }
     }))
@@ -5827,8 +5950,40 @@ fn literal_call_overflows(call: SyntaxNode<'_>, indent: usize, style: crate::Sty
         || token_width(method).is_some_and(|name| (97..=100).contains(&(indent + 4 + name + 3 + width)))
 }
 
-/// Count the extra callback lines only when the four columns of indentation cause the break.
-fn callback_starts_wrapping(mut parent: SyntaxNode<'_>, at: usize, used: usize) -> bool {
+/// One extra indent can force the last method to put its constructor on a separate line.
+/// This lets the receiver and methods share the assignment line.
+fn assignment_shortens(stmt: SyntaxNode<'_>, parent: SyntaxNode<'_>, indent: usize) -> bool {
+    let Some(mut rhs) = stmt.child_nodes().last() else {
+        return false;
+    };
+    if crate::binary::operator(rhs) == Some(b"=") {
+        let Some(value) = rhs.child_nodes().last() else {
+            return false;
+        };
+        rhs = value;
+    }
+    if rhs.range().start > stmt.range().start
+        && rhs.kind() == NodeKind::Postfix
+        && before_tries(rhs)
+            .and_then(|(call, _)| sole_argument(call))
+            .and_then(function_open)
+            .is_some()
+        && let Some(last) = Shape::read(rhs).and_then(|shape| shape.last_method)
+        && last.split_list
+        && last.tall_width > 60
+    {
+        let (extra, own_line) = nested_indent(parent, stmt.range().start);
+        let below = indent + extra;
+        return own_line
+            && (97..=100).contains(&(below + usize::from(last.tall_width) + 1))
+            && flat_width(stmt, stmt.range().start, rhs.range().start, None)
+                .is_some_and(|(prefix, _)| below + prefix + usize::from(last.through_open) < 100);
+    }
+    false
+}
+
+/// Count the indentation between the control expression and a statement or callback.
+fn nested_indent(mut parent: SyntaxNode<'_>, at: usize) -> (usize, bool) {
     let mut indent = 0;
     while indent < 100
         && parent.range().start < at
@@ -5844,9 +5999,10 @@ fn callback_starts_wrapping(mut parent: SyntaxNode<'_>, at: usize, used: usize) 
         }
         parent = child;
     }
-    // A callback on its own line may already need a block at the old indentation.
-    let own_line = parent.kind() == NodeKind::Statement && parent.range().start == at;
-    used + indent > 100 && (!own_line || used + indent <= 104)
+    (
+        indent,
+        parent.kind() == NodeKind::Statement && parent.range().start == at,
+    )
 }
 
 /// The array limit includes the space and opening brace of its only record.
@@ -6383,25 +6539,19 @@ fn nested_callback_width(call: SyntaxNode<'_>) -> Option<usize> {
         let head = closure_head(arg)?;
         // A single expression can lose its braces when the method moves below the receiver.
         let body = closure_tail(arg)?;
-        if body.kind() == NodeKind::Block
-            && block_tail(body)
-                .is_some_and(|expr| function_open(expr).is_some() && operand_width(expr).is_some_and(|w| w <= 60))
-        {
+        let tail = (body.kind() == NodeKind::Block).then(|| block_tail(body)).flatten();
+        if tail.is_some_and(|expr| function_open(expr).is_some() && operand_width(expr).is_some_and(|w| w <= 60)) {
             return None;
         }
         if head.block
             || head.wide_method
-            || closure_tail(arg).is_some_and(|body| {
-                body.kind() == NodeKind::Block
-                    && block_tail(body).is_some_and(|expr| {
-                        expr.kind() == NodeKind::Postfix
-                            && operand_width(expr).is_none_or(|w| prefix + usize::from(head.width) + w + 1 > 60)
-                    })
+            || tail.is_some_and(|expr| {
+                expr.kind() == NodeKind::Postfix
+                    && operand_width(expr).is_none_or(|w| prefix + usize::from(head.width) + w + 1 > 60)
             })
         {
             usize::from(head.width) + 1 + usize::from(head.reserve)
         } else {
-            let body = closure_tail(arg)?;
             if BlockPrefix::read(body) == Some(BlockPrefix::AsyncMove)
                 && block_value_width(body).is_some_and(|w| w + usize::from(head.width) > 60)
             {
@@ -6437,7 +6587,8 @@ fn argument_opening_width(call: SyntaxNode<'_>, room: usize) -> Option<usize> {
     let before = width + 2 * usize::from(width > prefix && value.range().start == last.range().start);
     let opening = match value.kind() {
         NodeKind::Postfix if before == prefix && value.text().contains(&b'|') => {
-            let width = nested_callback_width(value)?;
+            let (method, tries) = before_tries(value)?;
+            let width = nested_callback_width(method)? + 3 * tries;
             if before + width < room {
                 return None;
             }
@@ -6782,6 +6933,19 @@ pub(super) fn move_value(
             return fits_below(prefix + usize::from(list.required) + 1 + tries);
         }
         if let Some(arg) = argument {
+            // A short record can still need separate fields inside two constructors.
+            if !method_call(call)
+                && let Some(inner) = function_open(arg)
+                && let Some(record) = sole_argument(arg)
+                && let Some((opening, flat)) = record_argument(record)
+                && flat <= 60
+                && let Some((head, outer)) = flat_width(call, arg.range().start, inner, None)
+                && head + usize::from(opening) < outer + 60
+                && head + usize::from(flat) + 1 > outer + 60
+                && fits_below(head + usize::from(opening) + 2 + tries)
+            {
+                return true;
+            }
             if is_if(arg)
                 && (!method_call(call) || Shape::measure(call, false).is_some_and(|shape| shape.links == 1))
                 && let Some(width) = crate::layout::short_if_width(arg)
@@ -6984,6 +7148,18 @@ pub(super) fn move_value(
             })
         {
             return false;
+        }
+        // A function receiver can stay flat even when the method and operator each need another line.
+        if value.kind() == NodeKind::Binary
+            && operand.kind() == NodeKind::Postfix
+            && let Some(shape) = Shape::measure(operand, false)
+            && shape.receiver > 60
+            && fits_below(shape.receiver)
+            && function_open(shape.root).is_some()
+            && !multiline_call(shape.root)
+            && shape.root.child_nodes().nth(2).is_some()
+        {
+            return true;
         }
         // An operator can start the next line. Keep the left operand intact if this saves two breaks.
         if indent + width + suffix > 100

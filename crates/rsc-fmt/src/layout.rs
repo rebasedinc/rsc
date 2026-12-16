@@ -4181,8 +4181,11 @@ fn list_open<'s>(
                         };
                         wide_receiver = true;
                         nested_chain = true;
-                    } else if arguments == 1 && shape.receiver > 60 && !split {
-                        wide_receiver = true;
+                    } else if arguments == 1
+                        && !split
+                        && (shape.receiver > 60 || first_call && shape.wide_receiver_call())
+                    {
+                        wide_receiver = shape.receiver > 60;
                         if first_call && !matches!(fit, CallFit::Closure(..)) {
                             let full = shape.block_receiver_width();
                             if full.is_some() || shape.receiver_call() {
@@ -6101,6 +6104,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             } else {
                 usize::from(
                     arm_comma || binding || following == Some(b';')
+                        || following == Some(b')') && previous.as_ref().is_some_and(|p| matches!(p.role, Role::Binary(_)))
                         // A vertical array replaces its closing bracket with a comma on this row.
                         || following == Some(b']') && !argument_comma || arm_end == Some(chain.span.end),
                 ) + usize::from(jump)
@@ -6173,7 +6177,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     !chains::method_type_break(node, column, indent + reserve)
                         && (argument_comma && chain.split_before_comma(indent)
                             || chain.split_at(column, indent, reserve))
-                        || chain.move_conditional(column + reserve, indent + reserve, options.style_edition)
+                        || chain.move_conditional(node, column + reserve, indent + reserve, options.style_edition)
                 });
             let split_last = if split_links || assignment {
                 None
