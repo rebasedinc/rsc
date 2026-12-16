@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashMap;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
     for item in items(root) {
@@ -7,15 +8,20 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             Element::Node(n) => Some(n),
             Element::Token(..) => None,
         });
-        let mut reserve: Option<Report> = None;
+        let mut edits = HashMap::new();
+        let mut reserve: Option<(Option<&str>, Report)> = None;
+        let mut checked = 0;
         while let Some(s) = body.next() {
+            if s.range().start < checked {
+                continue;
+            }
             // A reserve sequence finishes at the next unrelated statement, after its local checks.
-            let pending = reserve.take_if(|r| r.finding.range.end <= s.range().start);
-            if let Some(init) = s.child_nodes().last()
-                && let Some(p) = child(s, N::Pattern)
+            let pending = reserve.take_if(|(_, r)| r.finding.range.end <= s.range().start);
+            if let Some(p) = child(s, N::Pattern)
+                && let Some(init) = s.child_nodes().last()
             {
                 if let Some(key) = src(p).strip_prefix("mut ") {
-                    sequence(s, key, init, body.clone(), &mut reserve, out);
+                    checked = sequence(s, key, init, body.clone(), &mut edits, &mut reserve, out).unwrap_or_default();
                 }
                 if child(s, N::Type).is_some_and(|t| src(t).starts_with("Box<"))
                     && src(init) == "Box::new(String::new())"
@@ -24,8 +30,20 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                         .replace(MACHINE, "Box::default()");
                 }
             }
-            if let Some(r) = pending {
-                out.0.push(r);
+            if let Some(entry) = pending {
+                record(entry, &mut edits, out);
+            }
+            // A checked literal initializer and its calls contain no nested work.
+            if s.range().start < checked {
+                continue;
+            }
+            // A later read can expose capacity. Cancel the edit even for a raw name or a macro argument.
+            if !edits.is_empty() {
+                for (kind, span) in s.tokens() {
+                    if matches!(kind, Kind::Ident | Kind::RawIdent) {
+                        edits.remove(symbol(slice(s, span)));
+                    }
+                }
             }
             for n in s.descendants() {
                 match n.kind() {
@@ -45,51 +63,113 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 }
             }
         }
-        if let Some(r) = reserve {
-            out.0.push(r);
+        if let Some(entry) = reserve {
+            record(entry, &mut edits, out);
+        }
+        if !edits.is_empty() {
+            replacements(block, edits, out);
+        }
+    }
+}
+
+fn record<'a>((key, hit): (Option<&'a str>, Report), edits: &mut HashMap<&'a str, usize>, out: &mut Output) {
+    if let Some(name) = key {
+        edits.insert(symbol(name), out.0.len());
+    }
+    out.0.push(hit);
+}
+
+// Construct text only for vectors with no later use. Consume each matching run once.
+fn replacements(block: Node<'_>, mut edits: HashMap<&str, usize>, out: &mut Output) {
+    let mut body = block.child_nodes().peekable();
+    while let Some(s) = body.next() {
+        let Some(key) = child(s, N::Pattern).and_then(|p| src(p).strip_prefix("mut ")) else {
+            continue;
+        };
+        let Some(&i) = edits.get(symbol(key)) else { continue };
+        let hit = &mut out.0[i];
+        if s.range().start != hit.finding.range.start {
+            continue;
+        }
+        edits.remove(symbol(key));
+        let value = |stmt| one(stmt).and_then(arg).map(src).expect("verified vector argument");
+        let mut calls = std::iter::from_fn(|| body.next_if(|n| n.range().end <= hit.finding.range.end));
+        let first = value(calls.next().expect("first vector call"));
+        let text = if hit.finding.rule == "clippy::vec_init_then_push" {
+            let mut text = format!("let {key} = Vec::from([{first}");
+            for call in calls {
+                text.push_str(", ");
+                text.push_str(value(call));
+            }
+            text.push_str("]);");
+            text
+        } else {
+            let path = src(s.child_nodes().last().expect("initializer"))
+                .strip_suffix("::new()")
+                .expect("constructor");
+            format!("let {key} = {path}::with_capacity({first});")
+        };
+        hit.replace(REVIEW, text);
+        if edits.is_empty() {
+            break;
         }
     }
 }
 
 fn sequence<'a>(
     s: Node<'_>,
-    key: &str,
+    key: &'a str,
     init: Node<'_>,
-    rest: impl Iterator<Item = Node<'a>> + Clone,
-    reserve: &mut Option<Report>,
+    mut rest: impl Iterator<Item = Node<'a>>,
+    edits: &mut HashMap<&'a str, usize>,
+    reserve: &mut Option<(Option<&'a str>, Report)>,
     out: &mut Output,
-) {
-    let Some(next) = rest.clone().next() else { return };
-    let Some(call) = one(next) else { return };
-    if !call.method_receiver().is_some_and(|v| src(v) == key) || !src(init).starts_with("Vec::") {
-        return;
+) -> Option<usize> {
+    let next = rest.next()?;
+    let call = one(next)?;
+    if !src(init).starts_with("Vec::") || src(call.method_receiver()?) != key {
+        return None;
     }
     match method_name(call) {
         Some(method_name @ ("push" | "reserve")) if src(init).ends_with("::new()") => {
-            let Some(last) = rest
-                .take_while(|n| {
-                    one(*n)
-                        .and_then(|v| method(v, method_name))
-                        .is_some_and(|v| src(v) == key)
-                })
-                .last()
-            else {
-                return;
-            };
-            let span = s.range().start..last.range().end;
-            if method_name == "push" {
-                out.add(
+            let push = method_name == "push";
+            let valid = |call| arg(call).is_some_and(|v| v.kind() == N::Literal || (!push && identifier(v)));
+            let mut simple = valid(call)
+                && if push {
+                    src(init) == "Vec::new()"
+                } else {
+                    src(init)
+                        .strip_prefix("Vec::<")
+                        .and_then(|t| t.strip_suffix(">::new()"))
+                        .is_some_and(integer_type)
+                };
+            let mut end = next.range().end;
+            for stmt in rest {
+                let Some(v) = one(stmt) else { break };
+                if !method(v, method_name).is_some_and(|r| src(r) == key) {
+                    break;
+                }
+                simple &= push && valid(v);
+                end = stmt.range().end;
+            }
+            let candidate = (simple && child(s, N::Type).is_none() && child(s, N::Attribute).is_none()).then_some(key);
+            let span = s.range().start..end;
+            if push {
+                let hit = Report::new(
                     "clippy::vec_init_then_push",
                     "calls to `push` immediately after creation",
                     span,
                 );
+                record((candidate, hit), edits, out);
             } else {
-                *reserve = Some(Report::new(
+                let hit = Report::new(
                     "clippy::reserve_after_initialization",
                     "call to `reserve` immediately after creation",
                     span,
-                ));
+                );
+                *reserve = Some((candidate, hit));
             }
+            return candidate.map(|_| end);
         }
         Some("resize") if src(init).contains("::with_capacity(") => {
             if let (Some(x), Some(y)) = (arg(init), arg(call))
@@ -106,12 +186,15 @@ fn sequence<'a>(
         }
         _ => {}
     }
+    None
 }
 
 fn call(root: Node<'_>, item: Node<'_>, n: Node<'_>, out: &mut Output) {
-    let (Some(callee), Some(v)) = (first(n), arg(n)) else {
+    let Some(callee) = first(n) else { return };
+    if callee.kind() != N::Path || !n.text().ends_with(b")") {
         return;
-    };
+    }
+    let Some(v) = arg(n) else { return };
     let path = src(callee);
     match path {
         "mem::replace" => {

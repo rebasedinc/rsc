@@ -203,16 +203,18 @@ fn call<'a>(root: SyntaxNode<'a>, name: &str) -> SyntaxNode<'a> {
 }
 
 /// A combined replacement can consume its own output. A multipart proposal can also delete a comment.
-/// In either case retain only the warning. Missing method identity must also block the warning.
+/// A fold can also do work that early exit would skip. Keep these warnings. Suppress them for unknown items.
 #[test]
 fn edits() {
-    let source = br#"fn f(s: &str, a: Option<u32>){
+    let source = br#"fn f(s: &str, a: Option<u32>, xs: &[u32]){
         s.replace('a', "bx").replace('b', "bx");
         a.map(|v| v + 1).unwrap_or(/* fallback */ 9);
+        xs.iter().inspect(|x| observe(x)).fold(Some(0u32), |sum, x| sum?.checked_add(*x));
     }"#;
     let tree = rsc_syntax::parse(source, Edition::E2024);
     assert_eq!(tree.diagnostics(), &[]);
     for (name, input, rule) in [
+        ("fold", Input::Sequence(Sequence::Numbers), "clippy::manual_try_fold"),
         ("replace", Input::Text(Text::Slice), "clippy::collapsible_str_replace"),
         ("unwrap_or", Input::Variant(Variant::Option), "clippy::map_unwrap_or"),
     ] {

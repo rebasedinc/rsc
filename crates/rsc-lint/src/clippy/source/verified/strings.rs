@@ -45,14 +45,27 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, assign: bool) {
                             n.range(),
                         )
                         .replace(MACHINE, "String::new()");
-                    } else if method_name(n) == Some("push_str")
-                        && arg(n).is_some_and(|a| src(a).starts_with("&format!("))
+                    } else if let Some(dest) = method(n, "push_str")
+                        && let Some(args) = arg(n).and_then(|a| src(a).strip_prefix("&format!("))
                     {
-                        out.add(
+                        let hit = out.add(
                             "clippy::format_push_string",
                             "`format!(..)` appended to existing `String`",
                             n.range(),
                         );
+                        // A separate primitive argument cannot read the destination while we write to it.
+                        if ty(item, src(dest)) == Some("String")
+                            && let Some(value) = args
+                                .strip_prefix(r#""{}","#)
+                                .and_then(|s| s.strip_suffix(')'))
+                                .map(str::trim)
+                            && ty(item, value).is_some_and(integer_type)
+                        {
+                            let name = src(dest);
+                            hit.replace(REVIEW, format!(
+                                r#"std::fmt::Write::write_fmt(&mut {name}, format_args!("{{}}", {value})).expect("writing an integer to a String cannot fail")"#
+                            ));
+                        }
                     } else if let Some(a) = arg(n)
                         && src(a) == "&String::new()"
                         && let Some(callee) = first(n)

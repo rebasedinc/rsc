@@ -677,7 +677,11 @@ pub(super) fn loops(native: bool) -> Vec<Finding> {
             513..523,
             "the loop variable `i` is only used to index `a`",
             if native {
-                &[]
+                &[
+                    (508..509, REVIEW, "&i"),
+                    (513..523, REVIEW, "a"),
+                    (530..534, REVIEW, "i"),
+                ]
             } else {
                 &[(508..509, PLACEHOLDERS, "<item>"), (513..523, PLACEHOLDERS, "&a")]
             },
@@ -1316,7 +1320,11 @@ pub(super) fn booleans(native: bool) -> Vec<Finding> {
             736..805,
             "`if` chain can be rewritten with `match`",
             if native {
-                &[]
+                &[(
+                    736..805,
+                    REVIEW,
+                    "match n.cmp(&5) { std::cmp::Ordering::Less => { other(a); }, std::cmp::Ordering::Greater => { other(b); }, std::cmp::Ordering::Equal => { other(x); } }",
+                )]
             } else {
                 &[(736..805, PLACEHOLDERS, "match n.cmp(&5) {...}")]
             },
@@ -1654,7 +1662,7 @@ pub(super) fn storage(native: bool) -> Vec<Finding> {
             633..684,
             "calls to `push` immediately after creation",
             if native {
-                &[]
+                &[(633..684, REVIEW, "let a = Vec::from([1, 2]);")]
             } else {
                 &[(633..684, PLACEHOLDERS, "let a = vec![..];")]
             },
@@ -1676,7 +1684,7 @@ pub(super) fn storage(native: bool) -> Vec<Finding> {
             771..816,
             "call to `reserve` immediately after creation",
             if native {
-                &[]
+                &[(771..816, REVIEW, "let b = Vec::<u8>::with_capacity(n);")]
             } else {
                 &[(771..816, PLACEHOLDERS, "let mut b=Vec::with_capacity(n);")]
             },
@@ -1991,7 +1999,11 @@ pub(super) fn strings(native: bool) -> Vec<Finding> {
             448..476,
             "`format!(..)` appended to existing `String`",
             if native {
-                &[]
+                &[(
+                    448..476,
+                    REVIEW,
+                    r#"std::fmt::Write::write_fmt(&mut s, format_args!("{}", n)).expect("writing an integer to a String cannot fail")"#,
+                )]
             } else {
                 &[(448..476, REVIEW, "let _ = write!(s, \"{}\",n)")]
             },

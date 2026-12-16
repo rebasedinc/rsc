@@ -54,7 +54,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                     nodes(body, N::Postfix).find(|x| method(*x, "unwrap").is_some_and(|v| src(v) == src(a)))
             {
                 if method(c, "is_some").is_some() {
-                    out.add(
+                    let hit = out.add(
                         "clippy::unnecessary_unwrap",
                         format!(
                             "called `unwrap` on `{}` after checking its variant with `is_some`",
@@ -62,6 +62,20 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                         ),
                         u.range(),
                     );
+                    if ty(f, src(a))
+                        .and_then(|t| t.strip_prefix("Option<")?.strip_suffix('>'))
+                        .is_some_and(integer_type)
+                        && inner(body).is_some_and(|call| passes(call, u))
+                    {
+                        let key = src(a);
+                        hit.parts(
+                            REVIEW,
+                            vec![
+                                (n.range().start..c.range().end, format!("if let Some({key}) = {key}")),
+                                (u.range(), key.into()),
+                            ],
+                        );
+                    }
                 } else {
                     out.add(
                         "clippy::panicking_unwrap",

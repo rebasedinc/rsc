@@ -121,7 +121,7 @@ fn for_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, 
         );
     }
     if v.kind() == N::Range {
-        range_loop(n, p, v, body, out);
+        range_loop(f, n, p, v, body, out);
     }
     if v.kind() == N::Aggregate
         && x.starts_with('[')
@@ -225,7 +225,7 @@ fn enumerate(p: Node<'_>, v: Node<'_>, body: Node<'_>, out: &mut Output) {
     }
 }
 
-fn range_loop(n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, out: &mut Output) {
+fn range_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, out: &mut Output) {
     if src(v).ends_with("..") {
         let end = v.range().end;
         out.add("clippy::for_unbounded_range", "for loop on unbounded range", n.range())
@@ -297,12 +297,27 @@ fn range_loop(n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, out: &mut O
             .count()
             == 1
     {
-        out.add(
+        let hit = out.add(
             "clippy::needless_range_loop",
             format!("the loop variable `{}` is only used to index `{}`", src(p), src(base)),
             v.range(),
-        )
-        .also(index.range());
+        );
+        hit.also(index.range());
+        if ty(f, src(base))
+            .and_then(|t| t.strip_prefix("&[")?.strip_suffix(']'))
+            .is_some_and(integer_type)
+            && identifier(p)
+            && passes(s, index)
+        {
+            hit.parts(
+                REVIEW,
+                vec![
+                    (p.range(), format!("&{}", src(p))),
+                    (v.range(), src(base).into()),
+                    (index.range(), src(p).into()),
+                ],
+            );
+        }
     }
 }
 

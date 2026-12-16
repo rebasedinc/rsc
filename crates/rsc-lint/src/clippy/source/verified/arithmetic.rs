@@ -107,16 +107,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 )
                 .edit(x.range().end..get.range().end, MACHINE, "");
             }
-            if let Some(get) = direct_call(n, "u64::from")
-                && let Some(x) = method(get, "get")
-                && ty(f, src(x)) == Some("NonZeroU32")
-            {
-                out.add(
-                    "clippy::non_zero_suggestions",
-                    "consider using `NonZeroU64::from()` for more efficient and type-safe conversion",
-                    n.range(),
-                );
-            }
         }
     }
 }
@@ -179,6 +169,19 @@ fn arithmetic(f: Node<'_>, n: Node<'_>, out: &mut Output) {
                 "log base can be expressed more clearly",
                 n.range(),
             );
+        }
+        "/" | "%" => {
+            if let Some(get) = direct_call(b, "u64::from")
+                && let Some(x) = method(get, "get")
+                && ty(f, src(x)) == Some("NonZeroU32")
+            {
+                out.add(
+                    "clippy::non_zero_suggestions",
+                    "consider using `NonZeroU64::from()` for more efficient and type-safe conversion",
+                    b.range(),
+                )
+                .replace(REVIEW, format!("std::num::NonZeroU64::from({})", src(x)));
+            }
         }
         _ => {}
     }

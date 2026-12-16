@@ -43,7 +43,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 );
             }
             if n.kind() == N::Expression && word(n, "if") {
-                condition(n, out);
+                condition(f, n, out);
             }
             if n.kind() == N::Pattern {
                 pattern(root, n, out);
@@ -106,7 +106,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
         }
     }
 }
-fn condition(n: Node<'_>, out: &mut Output) {
+fn condition(f: Node<'_>, n: Node<'_>, out: &mut Output) {
     let Some(c) = child(n, N::Condition).and_then(one) else {
         return;
     };
@@ -118,11 +118,19 @@ fn condition(n: Node<'_>, out: &mut Output) {
     {
         if c.kind() == N::Let {
             if n.edition() == rsc_syntax::Edition::E2021 {
-                out.add(
+                let hit = out.add(
                     "clippy::block_scrutinee",
                     "this scrutinee is wrapped in a block",
                     b.range(),
                 );
+                // A direct call without arguments has no argument temporaries to extend.
+                if v.kind() == N::Postfix
+                    && one(v).is_some_and(identifier)
+                    && src(v).ends_with(')')
+                    && first(b).is_some_and(|s| !word(s, ";"))
+                {
+                    hit.replace(REVIEW, src(v).to_owned());
+                }
             }
         } else {
             out.add(
@@ -158,11 +166,32 @@ fn condition(n: Node<'_>, out: &mut Output) {
         } else if let (Some(a), Some(b)) = (first(then), first(other))
             && src(a) == src(b)
         {
-            out.add(
+            let hit = out.add(
                 "clippy::branches_sharing_code",
                 "all if blocks contain the same code at the start",
                 n.range().start..a.range().end,
             );
+            // Only move a complete call across a pure comparison in a standalone statement.
+            if let Some((x, limit)) = op(test, ">")
+                && ty(f, src(x)).is_some_and(integer_type)
+                && limit.kind() == N::Literal
+                && let Some(call) = one(a)
+                && word(a, ";")
+                && arg(call).is_some_and(|v| v.kind() == N::Literal && passes(call, v))
+                && standalone(f, n)
+            {
+                let prefix = slice(n, n.range().start..a.range().start);
+                hit.parts(
+                    REVIEW,
+                    vec![
+                        (
+                            n.range().start..a.range().end,
+                            format!("{}\n{}{prefix}", src(a), indent(n)),
+                        ),
+                        (b.range(), String::new()),
+                    ],
+                );
+            }
         } else if src(then) == "{return;}"
             && other.kind() == N::Block
             && let Some(r) = token(n, "else")

@@ -329,7 +329,7 @@ pub(super) fn adapters(native: bool) -> Vec<Finding> {
             "clippy::manual_try_fold",
             "usage of `Iterator::fold` on a type that implements `Try`",
             if native {
-                &[]
+                &[(21..68, REVIEW, "try_fold(0u32, |sum, x| sum.checked_add(*x))")]
             } else {
                 &[(21..68, PLACEHOLDERS, "try_fold(0u32, |sum, x| ...)")]
             },

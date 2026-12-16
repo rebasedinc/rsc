@@ -18,7 +18,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
         }
         for n in item.descendants() {
             if let Some((test, yes, no)) = branches(n) {
-                conditional(n, test, yes, no, out);
+                conditional(item, n, test, yes, no, out);
             } else if let Some((a, b)) = op(n, "==")
                 && n.kind() == N::Binary
             {
@@ -73,7 +73,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
     }
 }
 
-fn conditional(n: Node<'_>, test: Node<'_>, yes: Node<'_>, no: Option<Node<'_>>, out: &mut Output) {
+fn conditional(item: Node<'_>, n: Node<'_>, test: Node<'_>, yes: Node<'_>, no: Option<Node<'_>>, out: &mut Output) {
     let c = src(test);
     let Some(other) = no else {
         if first(yes).is_none() {
@@ -106,7 +106,7 @@ fn conditional(n: Node<'_>, test: Node<'_>, yes: Node<'_>, no: Option<Node<'_>>,
         }
         return;
     };
-    if let Some((next, _, _)) = branches(other) {
+    if let Some((next, greater, equal)) = branches(other) {
         if test.text() == next.text() {
             out.add(
                 "clippy::ifs_same_cond",
@@ -119,11 +119,30 @@ fn conditional(n: Node<'_>, test: Node<'_>, yes: Node<'_>, no: Option<Node<'_>>,
             && a.text() == v.text()
             && b.text() == w.text()
         {
-            out.add(
+            let hit = out.add(
                 "clippy::comparison_chain",
                 "`if` chain can be rewritten with `match`",
                 n.range(),
             );
+            if let Some(equal) = equal
+                && equal.kind() == N::Block
+                && b.kind() == N::Literal
+                && ty(item, src(a)).is_some_and(integer_type)
+                && standalone(item, n)
+            {
+                hit.replace(
+                    REVIEW,
+                    format!(
+                        "match {}.cmp(&{}) {{ std::cmp::Ordering::Less => {}, \
+                     std::cmp::Ordering::Greater => {}, std::cmp::Ordering::Equal => {} }}",
+                        src(a),
+                        src(b),
+                        src(yes),
+                        src(greater),
+                        src(equal)
+                    ),
+                );
+            }
         }
         return;
     }

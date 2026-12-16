@@ -555,6 +555,61 @@ fn control_flow_edits() {
     );
 }
 
+/// A standalone conversion must retain its integer type. Only a divisor can take the nonzero wrapper.
+#[test]
+fn nonzero_divisors() {
+    let input = "fn f(x:u64,n:NonZeroU32)->u64{let _=x%u64::from(n.get());u64::from(n.get())}";
+    assert_eq!(
+        proposals(input, Group::Arithmetic, "clippy::non_zero_suggestions"),
+        [Some(
+            "fn f(x:u64,n:NonZeroU32)->u64{let _=x%std::num::NonZeroU64::from(n);u64::from(n.get())}".to_owned()
+        )]
+    );
+}
+
+/// Keep an index used by arithmetic and an option read after mutation. Do not move work before a call.
+#[test]
+fn evaluation_order() {
+    let input = "fn f(a:&[u8]){for i in 0..a.len(){see(a[i]+1);}}";
+    assert_eq!(proposals(input, Group::Loops, "clippy::needless_range_loop"), [None]);
+    let input = "fn f(mut v:Option<u32>){if v.is_some(){v=Some(3);take(v.unwrap());}}";
+    assert_eq!(proposals(input, Group::Options, "clippy::unnecessary_unwrap"), [None]);
+    let input = "fn f(){if flag(){take(1);a();}else{take(1);b();}}";
+    assert_eq!(
+        proposals(input, Group::Branches, "clippy::branches_sharing_code"),
+        [None]
+    );
+}
+
+/// NaN has no ordering. Formatting the destination can also conflict with an exclusive borrow.
+#[test]
+fn comparison_and_format_inputs() {
+    let input = "fn f(n:f32){if n<5.0 {a();} else if n>5.0 {b();} else {c();}}";
+    assert_eq!(proposals(input, Group::Booleans, "clippy::comparison_chain"), [None]);
+    let input = r#"fn f(mut s:String){s.push_str(&format!("{}",s));}"#;
+    assert_eq!(proposals(input, Group::Strings, "clippy::format_push_string"), [None]);
+}
+
+/// A later use can observe capacity. A push can read the same vector. One reservation cannot replace two.
+#[test]
+fn vector_initializers() {
+    let push = "clippy::vec_init_then_push";
+    for input in [
+        "fn f(){let mut v=Vec::new();v.push(1);v.push(2);let _=r#v.capacity();}",
+        "fn f(){let mut v=Vec::new();v.push(1);v.push(v.len());}",
+        "fn f(){let mut v=Vec::new();v.push(1);/* keep */v.push(2);}",
+    ] {
+        assert_eq!(proposals(input, Group::Storage, push), [None]);
+    }
+    let reserve = "clippy::reserve_after_initialization";
+    for input in [
+        "fn f(){let mut v=Vec::<u16>::new();v.reserve(8);v.reserve(16);}",
+        "fn f(){let mut v=Vec::<u16>::new();v.reserve(8);show!(r#v);}",
+    ] {
+        assert_eq!(proposals(input, Group::Storage, reserve), [None]);
+    }
+}
+
 /// A raw use can expose the same string capacity or static type as an ordinary use.
 #[test]
 fn observed_storage() {

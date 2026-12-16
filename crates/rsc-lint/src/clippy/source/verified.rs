@@ -395,6 +395,12 @@ fn ty<'a>(item: Node<'a>, key: &str) -> Option<&'a str> {
     let p = params(item).find(|p| first(*p).is_some_and(|v| src(v).trim_start_matches("mut ") == key))?;
     child(p, N::Type).map(src)
 }
+fn integer_type(t: &str) -> bool {
+    matches!(t, "usize" | "isize") || super::casts::integer(t).is_some()
+}
+fn standalone(f: Node<'_>, n: Node<'_>) -> bool {
+    child(f, N::Block).is_some_and(|body| body.child_nodes().filter_map(one).any(|v| v.range() == n.range()))
+}
 fn branches(n: Node<'_>) -> Option<(Node<'_>, Node<'_>, Option<Node<'_>>)> {
     if n.kind() != N::Expression || !word(n, "if") {
         return None;
@@ -485,6 +491,14 @@ fn end_of(n: Node<'_>) -> Span {
     n.range().end..n.range().end
 }
 
+// A direct call with a single argument cannot hide another use in the receiver or a sibling argument.
+fn passes(call: Node<'_>, value: Node<'_>) -> bool {
+    call.kind() == N::Postfix
+        && src(call).ends_with(')')
+        && first(call).is_some_and(identifier)
+        && arg(call).is_some_and(|v| v.range() == value.range())
+        && call.child_nodes().nth(2).is_none()
+}
 fn direct_call<'a>(n: Node<'a>, path: &str) -> Option<Node<'a>> {
     (n.kind() == N::Postfix && first(n).is_some_and(|p| src(p) == path))
         .then(|| arg(n))

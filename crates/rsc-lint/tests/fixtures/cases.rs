@@ -597,7 +597,7 @@ pub(super) fn branches(native: bool) -> Vec<Finding> {
             187..199,
             "this scrutinee is wrapped in a block",
             if native {
-                &[]
+                &[(187..199, REVIEW, "result()")]
             } else {
                 &[
                     (187..199, REVIEW, "result()"),
@@ -617,7 +617,7 @@ pub(super) fn branches(native: bool) -> Vec<Finding> {
             242..258,
             "all if blocks contain the same code at the start",
             if native {
-                &[]
+                &[(242..258, REVIEW, "take(1);\n    if x>1 {"), (272..280, REVIEW, "")]
             } else {
                 &[(242..258, UNSPECIFIED, "take(1);\n    if x>1 {")]
             },
@@ -729,7 +729,7 @@ pub(super) fn options(native: bool) -> Vec<Finding> {
             338..348,
             "called `unwrap` on `v` after checking its variant with `is_some`",
             if native {
-                &[]
+                &[(318..332, REVIEW, "if let Some(v) = v"), (338..348, REVIEW, "v")]
             } else {
                 &[(318..332, UNSPECIFIED, "if let Some(<item>) = v")]
             },
@@ -907,7 +907,7 @@ pub(super) fn arithmetic(native: bool) -> Vec<Finding> {
             468..487,
             "consider using `NonZeroU64::from()` for more efficient and type-safe conversion",
             if native {
-                &[]
+                &[(468..487, REVIEW, "std::num::NonZeroU64::from(nz)")]
             } else {
                 &[(468..487, MACHINE, "NonZeroU64::from(nz)")]
             },

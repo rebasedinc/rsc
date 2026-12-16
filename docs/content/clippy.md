@@ -661,6 +661,13 @@ The [edit controls](../../crates/rsc-lint/tests/clippy/remaining.rs) also check 
 
 | Verified input | Proposal boundary |
 | --- | --- |
+| `manual_try_fold` | Stop at overflow only for a direct integer slice and checked addition. An iterator adapter can have effects after overflow. |
+| `needless_range_loop` and `unnecessary_unwrap` | Bind the integer value and update its single use in the call. Keep the original code if another statement can change the value. |
+| `comparison_chain` and `branches_sharing_code` | Retain all three integer outcomes. Move a common call only across a pure comparison. Remove both original calls. |
+| `block_scrutinee` | Check the edition. Remove the block only for a direct call without argument temporaries. |
+| `vec_init_then_push` and `reserve_after_initialization` | Keep each literal and the element type. Withhold both changes when a later use can observe the capacity. |
+| `format_push_string` | Write a separate integer argument directly into a `String`. The replacement must work without an import. |
+| `non_zero_suggestions` | Use `std::num::NonZeroU64` for a divisor. A standalone conversion must keep its integer type. |
 | `manual_let_else` and `while_let_loop` | Require two unguarded `Option` arms and a direct exit. Keep the original action after `Vec::pop`. A binding cannot discard a conversion. |
 | `useless_let_if_seq` | Require a Boolean parameter and two integer values. Check that the function returns the binding without another assignment. |
 | `needless_for_each` | Check the iterator, captures and expanded control flow. A return from a closure must not become a return from the function. |

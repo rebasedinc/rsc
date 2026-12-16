@@ -287,17 +287,30 @@ fn fold(m: &Method<'_>) -> ResultHit {
             .replace(MACHINE, "sum::<u32>()"),
         ));
     }
-    // A placeholder cannot supply a valid replacement body.
-    Ok((unary(initial, "Some").is_some()
-        && method_name(expr) == Some("checked_add")
-        && text(base(expr)?)? == format!("{sum}?"))
-    .then(|| {
-        at(
-            "clippy::manual_try_fold",
-            "usage of `Iterator::fold` on a type that implements `Try`",
-            m.tail(),
-        )
-    }))
+    let Some(init) = unary(initial, "Some") else {
+        return Ok(None);
+    };
+    if method_name(expr) != Some("checked_add") || text(base(expr)?)?.strip_suffix('?') != Some(sum) {
+        return Ok(None);
+    }
+    let mut hit = at(
+        "clippy::manual_try_fold",
+        "usage of `Iterator::fold` on a type that implements `Try`",
+        m.tail(),
+    );
+    // Early exit must only skip reads from the original slice.
+    if method_name(m.receiver) == Some("iter")
+        && base(m.receiver)?.kind() == N::Path
+        && init.kind() == N::Literal
+        && let Some(value) = argument(expr)
+        && text(value)?.strip_prefix('*') == Some(x)
+    {
+        hit = hit.replace(
+            REVIEW,
+            format!("try_fold({}, |{sum}, {x}| {sum}.checked_add(*{x}))", text(init)?),
+        );
+    }
+    Ok(Some(hit))
 }
 
 fn collect(m: &Method<'_>) -> ResultHit {

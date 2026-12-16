@@ -331,7 +331,7 @@ fn fixtures() -> [Fixture; 50] {
         },
         Fixture {
             name: "iterator adapters",
-            tests: &["method_groups::adapters"],
+            tests: &["method_groups::adapters", "method_groups::edits"],
             expected: chains::adapters,
             input: Input::Source {
                 path: "crates/rsc-lint/tests/fixtures/stock/adapters.rs",
@@ -409,7 +409,7 @@ fn fixtures() -> [Fixture; 50] {
         },
         Fixture {
             name: "loops",
-            tests: &["verified::loops"],
+            tests: &["verified::loops", "remaining::evaluation_order"],
             expected: corpus::loops,
             input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/loops.rs"),
         },
@@ -433,7 +433,11 @@ fn fixtures() -> [Fixture; 50] {
         },
         Fixture {
             name: "booleans",
-            tests: &["verified::booleans", "verified::resolution_and_comments"],
+            tests: &[
+                "verified::booleans",
+                "verified::resolution_and_comments",
+                "remaining::comparison_and_format_inputs",
+            ],
             expected: corpus::booleans,
             input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/booleans.rs"),
         },
@@ -451,7 +455,7 @@ fn fixtures() -> [Fixture; 50] {
         },
         Fixture {
             name: "storage",
-            tests: &["verified::storage"],
+            tests: &["verified::storage", "remaining::vector_initializers"],
             expected: corpus::storage,
             input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/storage.rs"),
         },
@@ -463,7 +467,7 @@ fn fixtures() -> [Fixture; 50] {
         },
         Fixture {
             name: "strings",
-            tests: &["verified::strings"],
+            tests: &["verified::strings", "remaining::comparison_and_format_inputs"],
             expected: corpus::strings,
             input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/strings.rs"),
         },
@@ -503,19 +507,31 @@ fn fixtures() -> [Fixture; 50] {
         },
         Fixture {
             name: "branches",
-            tests: &["remaining::branches", "remaining::control_flow_edits"],
+            tests: &[
+                "remaining::branches",
+                "remaining::control_flow_edits",
+                "remaining::evaluation_order",
+            ],
             expected: cases::branches,
             input: Input::Configured,
         },
         Fixture {
             name: "options",
-            tests: &["remaining::options", "remaining::option_captures"],
+            tests: &[
+                "remaining::options",
+                "remaining::option_captures",
+                "remaining::evaluation_order",
+            ],
             expected: cases::options,
             input: Input::Configured,
         },
         Fixture {
             name: "arithmetic",
-            tests: &["remaining::arithmetic", "remaining::rounded_float"],
+            tests: &[
+                "remaining::arithmetic",
+                "remaining::rounded_float",
+                "remaining::nonzero_divisors",
+            ],
             expected: cases::arithmetic,
             input: Input::Configured,
         },
