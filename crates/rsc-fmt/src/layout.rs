@@ -1570,11 +1570,16 @@ impl<'s> Parts<'s> {
                                 close,
                                 self.style,
                             );
-                            if self.source[frame.node.range().end..]
-                                .trim_ascii_start()
-                                .starts_with(b"in")
-                            {
+                            let after = self.source[frame.node.range().end..].trim_ascii_start();
+                            if after.starts_with(b"in") {
                                 group.width = group.width.saturating_add(2);
+                            } else if named && after.starts_with(b"=") && !frame.arm_pattern {
+                                // The list already reserves one column. A condition reserves both bytes of ` =`.
+                                group.pattern_suffix = match self.stack.iter().rev().nth(1).map(|f| f.node.kind()) {
+                                    Some(NodeKind::Let) => Some(1),
+                                    Some(NodeKind::Statement) => Some(0),
+                                    _ => None,
+                                };
                             }
                             Role::ListOpen(ListKind::Types(group), false)
                         }
@@ -1904,8 +1909,13 @@ fn parameters(node: SyntaxNode<'_>) -> ListKind {
             match n.kind() {
                 NodeKind::Type => {
                     let flat = type_width::flat(n, n.range().start);
-                    width = 4 + flat.map_or_else(|| n.text().len(), usize::from);
                     result = flat.filter(|&w| w <= 60 || !type_width::breaks_tuple(n));
+                    // A multiline return type leaves no space for parameters beside the name.
+                    width = if flat.is_some() && result.is_none() {
+                        101
+                    } else {
+                        4 + flat.map_or_else(|| n.text().len(), usize::from)
+                    };
                 }
                 NodeKind::Parameter => {
                     variadic = n.text().ends_with(b"...");
@@ -2159,7 +2169,7 @@ fn follows_attribute(parent: SyntaxNode<'_>, start: usize) -> bool {
             .children()
             .find(|child| match child {
                 Element::Node(n) => n.kind() != NodeKind::Attribute,
-                Element::Token(k, _) => *k != Kind::Whitespace,
+                Element::Token(k, _) => !matches!(k, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)),
             })
             .is_some_and(|child| matches!(child, Element::Node(n) if n.range().start == start))
 }
@@ -2930,9 +2940,16 @@ impl<'s> Lines<'s> {
                 matches!(first.role, Role::Comment(Kind::BlockComment(_))) && self.bytes.last() != Some(&b','),
             );
         let mut column = current + 1;
-        // The first element, comma and comment limit how far the group can move right.
-        let reserved =
-            current.saturating_sub(self.depth * 4) + chains::token_width(first.text).unwrap_or(first.text.len());
+        // The list supplies its own indent only after the first element.
+        let prefix = if matches!(
+            self.bytes[..self.start].trim_ascii_end().last(),
+            Some(b'(' | b'[' | b'{')
+        ) {
+            current.saturating_sub(self.depth * 4)
+        } else {
+            current
+        };
+        let reserved = prefix + chains::token_width(first.text).unwrap_or(first.text.len());
         let mut fixed = false;
         while let Some(element) = rest.next() {
             let (start, prefix, value) = match element {
@@ -3448,6 +3465,7 @@ enum ListKind {
     SingleArgument {
         call_tries: Option<u8>,
         combine_chain: bool,
+        binary: bool,
         split_method: Option<bool>,
         cast: CastLayout,
     },
@@ -4035,7 +4053,7 @@ fn list_open<'s>(
                             fit = CallFit::CallbackMethod(header, method);
                         } else if let Some(call) = shape.closure_call() {
                             fit = CallFit::ClosureCall(call);
-                        } else if !chains::method_call(node)
+                        } else if (!chains::method_call(node) || chains::short_callee(node) && shape.receiver_call())
                             && let Some(method) = shape.plain_method(value, chains::short_callee(node))
                         {
                             fit = CallFit::PlainMethod(method);
@@ -4156,6 +4174,7 @@ fn list_open<'s>(
         ListKind::SingleArgument {
             call_tries,
             split_method: None,
+            binary: last.is_some_and(|arg| arg.kind() == NodeKind::Binary),
             cast: CastLayout::Normal,
             // A short caller can share the receiver line only if the chain breaks before a dot.
             combine_chain: short_callee && !field && (nested_chain || !matches!(fit, CallFit::Closure(..))),
@@ -4436,6 +4455,7 @@ impl ListStart {
             call_tries,
             split_method,
             cast,
+            ..
         } = &mut self.kind
         else {
             if matches!(fit, CallFit::ClosureList(width) if width > 60)
@@ -4478,11 +4498,10 @@ impl ListStart {
                 return;
             }
             // A nested method shares its last line with the closing punctuation of its callers.
-            if method && !self.vertical && matches!(self.kind, ListKind::Arguments { packed: false, .. }) {
+            if !self.vertical && matches!(self.kind, ListKind::Arguments { packed: false, .. }) {
                 let suffix = source[end..].trim_ascii_start();
-                let nested = lists
-                    .last()
-                    .is_some_and(|list| !list.vertical() && matches!(list.kind, ListKind::SingleArgument { .. }));
+                let outer = lists.last().filter(|list| !list.vertical()).map(|list| list.kind);
+                let nested = matches!(outer, Some(ListKind::SingleArgument { .. }));
                 // A let-else initializer has the same allowance as a binding that ends in a semicolon.
                 let mut tail = suffix;
                 let mut tries = 0;
@@ -4493,12 +4512,17 @@ impl ListStart {
                     tries += 1;
                 }
                 let let_else = tail.starts_with(b"else");
-                if !nested && tries == 0 && !let_else {
+                if !let_else && (!method || !nested && tries == 0) {
                     return;
                 }
+                // The binary expression already reserves the tries of its final operand.
+                let operand =
+                    tail.starts_with(b")") && matches!(outer, Some(ListKind::SingleArgument { binary: true, .. }));
                 // On a separate method line, the receiver no longer reserves the tries.
                 let line = lines.bytes[lines.start..].trim_ascii_start();
-                let extra = if tries == 0
+                let extra = if !method
+                    || operand
+                    || tries == 0
                     || chains::short_receiver(call)
                         .is_some_and(|name| line.strip_prefix(name).is_some_and(|rest| rest.starts_with(b".")))
                 {
@@ -5069,7 +5093,7 @@ impl List {
         Some(if self.vertical() {
             1
         } else {
-            usize::from(group.arm_suffix?) + 2
+            usize::from(group.pattern_suffix?) + 2
         })
     }
 
@@ -5191,10 +5215,10 @@ impl List {
             });
         let suffix = match self.kind {
             ListKind::Record if following.starts_with(b"=>") => 5,
-            ListKind::Record if let Some(suffix) = parent.and_then(List::pattern_suffix) => {
-                // The next alternative uses a fresh width. Reserve `, ..` in this record before joining them.
-                suffix + 4 * usize::from(self.omit_comma && following.starts_with(b"|"))
+            ListKind::Record if self.omit_comma && following.starts_with(b"=") => {
+                2 - usize::from(lines.bytes[lines.start..].trim_ascii_start().starts_with(b"let "))
             }
+            ListKind::Record if let Some(suffix) = parent.and_then(List::pattern_suffix) => suffix,
             ListKind::Record
                 if parent.is_some_and(|outer| matches!(outer.kind, ListKind::SingleArgument { .. }))
                     && !parents
@@ -5257,10 +5281,19 @@ impl List {
         } else {
             bytes
         };
+        let rest = record && self.omit_comma && lines.bytes.ends_with(b"..");
         let columns = end - lines.start - (bytes - size)
             + 1
             + suffix
             + usize::from(comma && !nested || jump && suffix != 0 && !chain);
+        // A pattern reserves `, ..` before it fits the full field list between the braces.
+        // An alternative, a later argument or a separate initializer starts with a fresh budget.
+        let reserve_rest = rest
+            && columns <= 100
+            && start >= lines.start
+            && !lines.bytes[lines.start..start]
+                .iter()
+                .any(|b| matches!(b, b'|' | b',' | b'='));
         let outer_can_wrap = parent.is_some_and(|outer| {
             let ListLayout::Horizontal { start, .. } = outer.layout else {
                 return false;
@@ -5306,7 +5339,7 @@ impl List {
                             if start >= lines.start && end + 2 > start + list.nested_width().unwrap_or(60))
                 })
             || !outer_can_wrap
-                && columns + usize::from(record) > 100
+                && columns + usize::from(record) + 4 * usize::from(reserve_rest) > 100
                 && !(columns == 101
                     && matches!(
                         self.kind,
@@ -5332,8 +5365,7 @@ impl List {
                 .range(self.first_comma..offsets.depth)
                 .map(|n| n - start)
                 .chain(core::iter::once(fields.len()));
-            let packed = self.kind.packed()
-                || record && self.omit_comma && fields.ends_with(b"..") && fields.len() <= 23 && columns < 100;
+            let packed = self.kind.packed() || rest && fields.len() <= 23 && columns < 100;
             let mut from = 0;
             for to in ends {
                 let field = fields[from..to].trim_ascii_start();
@@ -5411,7 +5443,22 @@ fn inline_room(lines: &Lines<'_>, lists: &Lists, suffix: u8) -> usize {
         if depth != 0 && !nested {
             break;
         }
-        if direct || nested {
+        if depth == 1
+            && let Some(width) = list.nested_width()
+            && lists
+                .last()
+                .is_some_and(|l| matches!(l.kind, ListKind::Arguments { .. }))
+        {
+            // The list can split after a flat callback uses the space for its closing parenthesis.
+            // An enclosing call can force the method to stay on a single line.
+            let enclosed = lists
+                .iter()
+                .rev()
+                .nth(2)
+                .is_some_and(|l| l.kind.call() && !l.vertical());
+            let limit = (width + usize::from(suffix)).saturating_sub(usize::from(enclosed));
+            room = room.min(limit.saturating_sub(end - start));
+        } else if direct || nested {
             // Closing punctuation uses the line width but sits outside the argument list.
             room = room.min((60 + if direct { usize::from(suffix) } else { 0 }).saturating_sub(end - start));
         }
@@ -6948,20 +6995,27 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 }
             }
             Role::ListOpen(kind, vertical) | Role::CallOpen(kind, vertical, _, _) => {
-                // Only a horizontal parent shares its closing parenthesis and arrow with the nested pattern.
+                // Only a horizontal parent shares its closing parenthesis and suffix with the nested pattern.
                 let mut kind = kind;
-                if let ListKind::Types(group) = &mut kind
-                    && let Some(parent) = lists.last()
-                    && let ListKind::Types(outer) = parent.kind
-                    && let Some(suffix) = outer.arm_suffix
-                {
-                    group.arm_suffix = Some(if parent.vertical() {
-                        0
-                    } else if outer.close == b']' && options.style_edition == crate::StyleEdition::E2021 {
-                        suffix
-                    } else {
-                        suffix.saturating_add(1)
-                    });
+                if let ListKind::Types(group) = &mut kind {
+                    if let Some(parent) = lists.last()
+                        && let ListKind::Types(outer) = parent.kind
+                        && let Some(suffix) = outer.pattern_suffix
+                    {
+                        group.pattern_suffix = Some(if parent.vertical() {
+                            0
+                        } else if outer.close == b']' && options.style_edition == crate::StyleEdition::E2021 {
+                            suffix
+                        } else {
+                            suffix.saturating_add(1)
+                        });
+                    } else if group.pattern_suffix.is_some()
+                        && (part.range.end <= field_pattern_end
+                            || group.pattern_suffix == Some(1) && lines.bytes[lines.start..].contains(&b'='))
+                    {
+                        // A field value or a condition inside an initializer has its own line budget.
+                        group.pattern_suffix = None;
+                    }
                 }
                 let mut start = ListStart {
                     kind,
@@ -7230,7 +7284,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         }
                         ListKind::Types(g) => {
                             // Rustfmt first measures a function result without the preceding closing parenthesis and space.
-                            let limit = if let Some(suffix) = g.arm_suffix {
+                            let limit = if let Some(suffix) = g.pattern_suffix {
                                 100usize.saturating_sub(usize::from(suffix))
                             } else if !closure_headers.is_empty()
                                 && (g.pattern_list || g.close == b'>')
@@ -7264,7 +7318,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                             matches!(list.layout, ListLayout::Horizontal { start, .. }
                                                 if !matches!(list.kind, ListKind::Types(_))
                                                 && (!g.pattern_list && !lines.bytes[lines.start..].ends_with(b"::")
-                                                    || g.arm_suffix.is_none() && start >= lines.start))
+                                                    || g.pattern_suffix.is_none() && start >= lines.start))
                                         }))
                         }
                         _ => false,
@@ -8723,6 +8777,8 @@ fn write_comment(
     }
     if inline
         && part.range.start < lines.comments.0
+        // A multiline item keeps one space between its closing delimiter and its comment.
+        && !matches!(lines.bytes[lines.start..].trim_ascii(), b")," | b"]," | b"},")
         && (parameters || matches!(part.role, Role::Comment(Kind::LineComment(Doc::None))))
     {
         let column = lines.printed_width(0);

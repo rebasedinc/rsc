@@ -7083,3 +7083,150 @@ fn an_index_can_split_at_a_method_or_before_the_bracket() {
 fn an_indexed_assignment_can_split_before_the_method() {
     check_launch!("chain-width/index-assignment");
 }
+
+/// A short method can share a line with a constructor before a second method.
+/// The formatter split the constructor instead of moving the outer method or the binding.
+#[test]
+fn a_short_method_rechecks_the_nested_receiver_below_a_binding() {
+    check_launch!("chain-width/nested-receiver");
+}
+
+/// A multiline tuple result requires one parameter per line.
+/// The formatter counted the flat tuple width and kept the parameters beside the name.
+#[test]
+fn a_multiline_tuple_result_splits_nonempty_parameters() {
+    check_launch!("chain-width/tuple-result");
+}
+
+/// The first element starts at the opening delimiter. Later groups include indentation in the comment budget.
+/// The formatter aligned a later group past the first wide element.
+#[test]
+fn later_comment_groups_count_indentation() {
+    check_launch!("chain-width/later-comments");
+}
+
+/// A constructor with one nested pattern can keep the inner constructor beside its opening parenthesis.
+/// The formatter moved the whole pattern when only the innermost binding needed a line.
+#[test]
+fn a_constructor_can_break_inside_a_nested_pattern() {
+    check_launch!("chain-width/constructor-pattern");
+}
+
+/// A nested pattern shares its last line with the outer parentheses and the binding operator.
+/// The formatter left the operator beyond the margin.
+#[test]
+fn a_nested_pattern_reserves_the_binding_operator() {
+    check_launch!("chain-width/pattern-binding");
+}
+
+/// A record pattern reserves space for the rest before it measures the fields.
+/// The formatter joined the braces even when only the fields and the rest fit together.
+#[test]
+fn a_record_pattern_reserves_its_rest() {
+    check_launch!("chain-width/pattern-rest");
+}
+
+/// A condition after an assignment has a separate budget. A multiline argument ends the comment group.
+/// The formatter split the nested condition and padded the comment after the closing parenthesis.
+#[test]
+fn a_nested_condition_and_a_multiline_argument_reset_the_width() {
+    check_launch!("chain-width/enclosing-budget");
+}
+
+/// A pattern field on a separate line has room for its own closing punctuation.
+/// The formatter also counted the arrow from the enclosing arm.
+#[test]
+fn a_separate_pattern_field_does_not_reserve_the_outer_arrow() {
+    check_launch!("chain-width/pattern-field");
+}
+
+/// A block can keep a call with a short conditional argument on one line.
+/// The formatter measured the call without the width of the conditional.
+#[test]
+fn a_block_measures_a_short_conditional_argument() {
+    check_launch!("chain-width/block-condition");
+}
+
+/// A callback can return a short async block. A block with multiple statements needs separate lines.
+/// The formatter expanded both outer blocks.
+#[test]
+fn a_block_measures_an_async_callback() {
+    check_launch!("chain-width/block-callback");
+}
+
+/// A block can fit a macro that retains its input bytes.
+/// The formatter broke before the macro when it could not split the input into arguments.
+#[test]
+fn a_block_measures_a_kept_macro() {
+    check_launch!("chain-width/block-macro");
+}
+
+/// A let-else initializer reserves one column after a free call, as it does after a method.
+/// The formatter filled the last column with the closing parenthesis.
+#[test]
+fn a_free_call_reserves_the_end_of_a_let_else_initializer() {
+    check_launch!("chain-width/let-else-call");
+}
+
+/// A callback that keeps its block must fit through the opening brace.
+/// The formatter ignored this width when it could not measure a nested callback in the body.
+#[test]
+fn a_callback_reserves_its_opening_before_a_nested_call() {
+    check_launch!("chain-width/callback-opening");
+}
+
+/// A comment inside an arm does not change the width of the match header.
+/// The formatter skipped the width check for the entire argument list.
+#[test]
+fn a_match_callback_measures_the_header_before_arm_comments() {
+    check_launch!("chain-width/match-arm-note");
+}
+
+/// A comment between an attribute and its expression keeps the two connected.
+/// The formatter treated the comment as the first expression and compacted the following block.
+#[test]
+fn a_comment_keeps_the_attribute_on_its_block() {
+    check_launch!("chain-width/attributed-comment");
+}
+
+/// A binary operand reserves its try operator once. The outer call reserves its own closing punctuation.
+/// Counting the try again split the final method arguments.
+#[test]
+fn a_binary_operand_counts_the_method_try_once() {
+    check_launch!("chain-width/binary-method");
+}
+
+/// Each call in a chain must have space for its own async callback.
+/// Measuring both calls as one short block put the second callback past the margin.
+#[test]
+fn a_chain_measures_each_async_callback_separately() {
+    check_launch!("chain-width/async-method-pair");
+}
+
+/// A multiline array can start on the match arm line.
+/// Measuring every element on that line added a block around the array.
+#[test]
+fn a_multiline_array_keeps_its_opening_bracket_beside_the_arrow() {
+    check_launch!("chain-width/arm-list-width");
+}
+
+/// A chain can split before a field to keep its last callback flat.
+/// The formatter counted only the callback header and kept a long chain on one line.
+#[test]
+fn a_field_before_a_method_counts_the_flat_callback() {
+    check_launch!("chain-width/receiver-field-width");
+}
+
+/// A borrowed call reserves its try operator inside the outer argument list.
+/// The formatter also counted the outer punctuation and added unnecessary callback braces.
+#[test]
+fn a_borrowed_call_counts_only_its_own_try() {
+    check_launch!("chain-width/wrapped-method-try");
+}
+
+/// A closure stays beside the equals sign when a nested call must break on either line.
+/// The formatter moved the closure and split its body anyway.
+#[test]
+fn a_closure_keeps_its_position_when_a_nested_call_must_break() {
+    check_launch!("chain-width/closure-initializer");
+}

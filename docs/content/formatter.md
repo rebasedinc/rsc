@@ -198,6 +198,21 @@ The formatter keeps each [macro comma](../../crates/rsc-fmt/tests/fixtures/chain
 When an array occupies a separate comparison row, [style 2021](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-lists-2021.rs) can use the remaining line width.
 [Style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-lists-2024.rs) also applies the argument limit.
 
+A [short method](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-receiver-default.rs) can share its line with a constructor.
+The formatter measures the receiver at the call site and again below the binding.
+The [inner method](../../crates/rsc-fmt/tests/fixtures/chain-width/binary-method-default.rs) counts the punctuation that must stay on that line.
+A [callback](../../crates/rsc-fmt/tests/fixtures/chain-width/callback-opening-default.rs) needs room for its opening brace even when its body needs several lines.
+Comments inside a [match arm](../../crates/rsc-fmt/tests/fixtures/chain-width/match-arm-note-default.rs) leave the width of the match header unchanged.
+
+A [nested pattern](../../crates/rsc-fmt/tests/fixtures/chain-width/pattern-binding-default.rs) reserves its closing parentheses and the binding operator.
+If the [fields and rest](../../crates/rsc-fmt/tests/fixtures/chain-width/pattern-rest-default.rs) fit together, they can share the line below the opening brace.
+A [multiline tuple result](../../crates/rsc-fmt/tests/fixtures/chain-width/tuple-result-default.rs) puts each function parameter on a separate line.
+
+A [multiline array](../../crates/rsc-fmt/tests/fixtures/chain-width/arm-list-width-default.rs) can start beside the match arrow.
+A [field before a method](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-field-width-default.rs) lets the chain split before the callback needs a block.
+A [borrowed call](../../crates/rsc-fmt/tests/fixtures/chain-width/wrapped-method-try-default.rs) reserves its try operator inside the outer argument list.
+A [closure](../../crates/rsc-fmt/tests/fixtures/chain-width/closure-initializer-default.rs) can stay beside the equals sign when a nested call must split.
+
 ## Extend a layout rule
 
 1. Reduce the failing file to the smallest example that still gives different bytes.

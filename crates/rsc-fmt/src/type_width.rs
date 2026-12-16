@@ -150,7 +150,7 @@ pub(super) struct Group {
     pub(super) close: u8,
     pub(super) width: u8,
     pub(super) inner_prefix: Option<u8>,
-    pub(super) arm_suffix: Option<u8>,
+    pub(super) pattern_suffix: Option<u8>,
     pub(super) pattern_list: bool,
     pub(super) method_type: Option<u8>,
     pub(super) singleton: bool,
@@ -202,7 +202,7 @@ impl Group {
         Self {
             close,
             method_type: method.then(|| method_type(node)),
-            arm_suffix: None,
+            pattern_suffix: None,
             pattern_list: false,
             width,
             multiline: multiple && close == b')' && node.kind() == NodeKind::Type && width > 62
@@ -265,12 +265,7 @@ impl Group {
                                 }
                                 _ => None,
                             })
-                        } else if named
-                            && n.text().ends_with(b")")
-                            && (arm
-                                || n.text().contains(&b'{')
-                                || n.children().any(|c| matches!(c, Element::Token(Kind::Punct(b','), _))))
-                        {
+                        } else if named && n.text().ends_with(b")") {
                             // Count the outer parentheses and the opening one of the nested pattern.
                             n.children().find_map(|c| match c {
                                 Element::Token(Kind::Punct(b'('), r) => {
@@ -295,7 +290,7 @@ impl Group {
         Self {
             close,
             width: width.saturating_add(u8::from(singleton)),
-            arm_suffix: arm.then_some(4),
+            pattern_suffix: arm.then_some(4),
             method_type: None,
             pattern_list: slice || !named && count > 1 || alternatives,
             multiline: vertical
@@ -341,7 +336,7 @@ impl Group {
         }
         Self {
             close: b')',
-            arm_suffix: None,
+            pattern_suffix: None,
             method_type: None,
             pattern_list: false,
             width,

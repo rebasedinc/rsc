@@ -1652,6 +1652,35 @@ impl<'s> Shape<'s> {
                 .is_some_and(|(_, method)| indent + 4 + usize::from(method) + 1 == 100)
     }
 
+    /// A short method can keep a constructor on its line and move the next dot.
+    /// Compare the argument at both indents. A separate argument ends with a comma.
+    fn nested_receiver(&self, column: usize, indent: usize, suffix: usize) -> Option<Placement> {
+        let call = self.final_call.filter(|&call| short_callee(call))?;
+        let arg = sole_argument(call)?;
+        let inner = Self::measure(arg, false)?;
+        if function_open(inner.root).is_none() || !flat_call(inner.root) {
+            return None;
+        }
+        let method = inner.plain_method(arg, false)?;
+        let open = self.width.checked_sub(self.receiver)?;
+        let used = column + self.width + 1 + suffix;
+        let next = indent + open + 1 + suffix;
+        let full = usize::from(method.width);
+        if used + full <= 100 || next + inner.receiver > 100 {
+            return None;
+        }
+        if next + full <= 100 {
+            return Some(Placement::Method);
+        }
+        if indent + full >= 100 && used + inner.receiver <= 100 {
+            return Some(Placement::Inline);
+        }
+        if indent + 4 + full >= 100 {
+            return Some(Placement::Method);
+        }
+        Some(Placement::Argument)
+    }
+
     pub(super) fn split_at(&self, column: usize, indent: usize, suffix: usize) -> bool {
         // Splitting before the method can keep an async block on one line.
         if self.links == 1
@@ -1722,6 +1751,9 @@ impl<'s> Shape<'s> {
             return false;
         };
         let argument = sole_argument(method);
+        if let Some(placement) = self.nested_receiver(column, indent, suffix) {
+            return placement == Placement::Method;
+        }
         if self.links == 1
             && argument.map(chain_operand).is_some_and(|arg| {
                 arg.kind() == NodeKind::Aggregate && arg.text().starts_with(b"[") && tall_arguments(arg)
@@ -1805,6 +1837,9 @@ impl<'s> Shape<'s> {
         expand_conditional: bool,
     ) -> bool {
         let overflows = |width| column + width > 100 && indent + width <= 100;
+        if self.nested_receiver(column, indent, suffix) == Some(Placement::Argument) {
+            return self.nested_receiver(indent, indent + 4, suffix) == Some(Placement::Method);
+        }
         if let Some(first) = self.literal_row() {
             return overflows(usize::from(first) + suffix);
         }
@@ -2703,7 +2738,19 @@ enum MatchLayout {
 pub(super) fn closure_head(value: SyntaxNode<'_>) -> Option<ClosureHead> {
     let body = closure_tail(value)?;
     let (width, typed) = closure_prefix_width(value, body)?;
-    let subject = if typed { None } else { match_subject(body) };
+    let subject = if typed {
+        None
+    } else if is_match(body) {
+        // A comment inside an arm does not move the opening brace of a direct match.
+        let subject = body.child_nodes().next()?;
+        let commented = body
+            .tokens()
+            .take_while(|(kind, r)| *kind != Kind::Punct(b'{') || r.start < subject.range().end)
+            .any(|(kind, _)| matches!(kind, Kind::LineComment(_) | Kind::BlockComment(_)));
+        (!commented).then_some(subject)
+    } else {
+        match_subject(body)
+    };
     let match_width = subject
         .and_then(match_header_width)
         .map_or(0, |head| line_width(width + head));
@@ -3285,11 +3332,13 @@ pub(super) fn inline_block_width(block: SyntaxNode<'_>) -> Option<u8> {
             let width = head + shape.width;
             return (width <= 100).then(|| line_width(width));
         }
-        // An async block inside a macro stays opaque. Count its original tokens as one row.
+        // Count an opaque macro input as written. An async block also keeps its original tokens.
         if let Some(group) = crate::macro_args::call_group(tail)
-            && group.text().starts_with(b"(async ")
-            && group.text().ends_with(b"})")
             && !tail.text().contains(&b'\n')
+            && (group.text().starts_with(b"(async ") && group.text().ends_with(b"})")
+                || group.text().starts_with(b"(")
+                    && !group.text().contains(&b',')
+                    && crate::macro_args::Shape::measure(group).is_none())
         {
             return token_width(tail.text()).filter(|&width| width <= 100).map(line_width);
         }
@@ -3425,7 +3474,11 @@ pub(super) fn single_tail_width(block: SyntaxNode<'_>, closure: bool) -> Option<
     }
     let start = expression.range().start;
     let nested = !closure && expression.text().contains(&b'|');
-    let open = if nested { call_open(expression) } else { None };
+    let open = if nested || !closure && expression.text().contains(&b'{') && expression.child_nodes().any(is_if) {
+        call_open(expression)
+    } else {
+        None
+    };
     let (width, head) = measure_flat(
         expression,
         open.unwrap_or(start),
@@ -3531,6 +3584,7 @@ pub(super) fn arm_tail_width(tail: SyntaxNode<'_>) -> Option<ArmWidth> {
         });
     }
     if multiline_tuple(tail)
+        || multiline_array(tail)
         || !flat_call(call)
         || sole_argument(call).is_some_and(|arg| multiline_array(arg) || argument_break(arg, true).is_some())
     {
@@ -3836,7 +3890,7 @@ pub(super) fn element_call(value: SyntaxNode<'_>) -> Option<u8> {
     if !nested_argument(value) {
         return None;
     }
-    let (_, tries) = before_tries(value)?;
+    let (_, tries) = before_tries(chain_operand(value))?;
     Some(line_width(tries))
 }
 
@@ -4082,6 +4136,10 @@ pub(super) fn wrapped_call_width(body: SyntaxNode<'_>) -> Option<usize> {
     function_open(body)?;
     let arg = sole_argument(body).filter(|n| n.kind() == NodeKind::Postfix)?;
     let (inner, tries) = before_tries(arg)?;
+    // A nested call that already requires a break cannot share the closure line.
+    if function_open(inner).is_some() && argument_break(arg, true).is_some() {
+        return Some(101);
+    }
     let width = operand_width(body)?;
     if let Some(shape) = Shape::measure(inner, false)
         && shape.links > 1
@@ -4209,8 +4267,14 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
             && BlockPrefix::read(body).is_some()
         {
             let (head, _) = closure_prefix_width(arg, body)?;
-            if block_value_width(body).is_some_and(|size| width + head + size <= 60) {
-                return None;
+            // A short async callback can stay flat after the method moves below its receiver.
+            if let Some(size) = block_value_width(body).filter(|size| width + head + size <= 60) {
+                return Some(ClosureList {
+                    first: None,
+                    required: line_width(width + head + size),
+                    match_block: None,
+                    call_tail: true,
+                });
             }
             let block = closure_tail(body)?;
             let prefix = flat_width(body, body.range().start, block.range().start, None)?.0;
@@ -4367,10 +4431,13 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
                         call_tail: false,
                     });
                 }
-                // A method with one earlier argument can move below its receiver to keep a callback flat.
-                // Otherwise the callback can open a block after its parameters.
+                // A method can split before an earlier field to keep the callback flat.
+                // A method on a simple receiver can do this with one earlier argument.
                 let method_tail = tail.filter(|_| width != 0).and_then(simple_method_width);
-                let split_method = method_tail.is_some() && method_call(call) && call.child_nodes().nth(3).is_none();
+                let split_method = method_tail.is_some()
+                    && method_call(call)
+                    && (call.child_nodes().nth(3).is_none()
+                        || call.method_receiver().is_some_and(|r| method_suffix(r).is_some()));
                 let flat = tail
                     .and_then(flat_closure_body)
                     .or_else(|| method_tail.filter(|_| split_method && tail.and_then(sole_argument).is_some()))
@@ -4413,7 +4480,8 @@ pub(super) fn closure_arguments(call: SyntaxNode<'_>, start: usize) -> Option<Cl
                     return None;
                 }
                 return Some(ClosureList {
-                    first: fixed.then_some(line_width(width + head + 1)),
+                    // After earlier arguments, an unmeasured block still needs room for its opening brace.
+                    first: (fixed || width != 0).then_some(line_width(width + head + 1)),
                     required: line_width(width + head + 1 + closure_reserve(arg)),
                     match_block: None,
                     call_tail: fixed && tail.is_some_and(|n| n.kind() != NodeKind::Aggregate),
@@ -6833,6 +6901,7 @@ fn measure_flat(
             && let Some(block) = owner.filter(|n| n.kind() == NodeKind::Block)
             && (last_dot.is_some()
                 || previous == b"const"
+                || closure && source.contains(&b'|') && matches!(previous, b"async" | b"move" | b"unsafe")
                 || arguments
                     && source[block.range().end - start..]
                         .trim_ascii_start()
