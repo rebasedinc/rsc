@@ -83,6 +83,12 @@ Check the [limits on these comparisons](docs/content/clippy.md#compare-resolved-
 Check `ref_as_ptr` without `borrow_as_ptr`. Check each byte order alone and all three together.
 These selections can change the diagnostics and suggestions for the same input.
 
+The [configured groups](docs/content/clippy.md#compare-configured-source-groups) add 258 comparisons.
+The pinned compiler supplies crate metadata for these inputs. No comparison runs an example program.
+The automatic host check reports unavailable targets separately. The native tests still run on each host.
+The complete `--pinned` comparison requires Unix and the `x86_64-unknown-linux-gnu` standard library for assembly.
+An explicit selection fails if a required driver input is missing.
+
 ### Recheck selected rules
 
 1. Pass canonical names to `cargo xtask compare-lint`. Use `--pinned` alone to check every fixture.

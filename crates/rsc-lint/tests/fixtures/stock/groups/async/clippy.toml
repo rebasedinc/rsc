@@ -1,0 +1,2 @@
+await-holding-invalid-types = ["std::string::String"]
+future-size-threshold = 128

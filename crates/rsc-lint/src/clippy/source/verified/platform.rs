@@ -1,0 +1,208 @@
+use super::*;
+
+fn safety(n: Node<'_>) -> Option<Span> {
+    let prefix = slice(n, 0..n.range().start).trim_end();
+    let last = prefix.lines().next_back()?.trim_start();
+    if !last.starts_with("// SAFETY:") {
+        return None;
+    }
+    Some(prefix.len() - last.len() + 3..prefix.len())
+}
+pub(super) fn run(root: Node<'_>, out: &mut Output) {
+    for n in nodes(root, N::Expression).filter(|x| src(*x).starts_with("asm!(")) {
+        if token(n, "att_syntax").is_some() {
+            out.add(
+                "clippy::inline_asm_x86_att_syntax",
+                "AT&T x86 assembly syntax used",
+                n.range(),
+            );
+        } else {
+            out.add(
+                "clippy::inline_asm_x86_intel_syntax",
+                "Intel x86 assembly syntax used",
+                n.range(),
+            );
+        }
+    }
+    let mut macros = Vec::new();
+    for i in items(root) {
+        if let Some((_, def)) = src(i).split_once("macro_rules! ")
+            && let Some(key) = def.split_whitespace().next()
+        {
+            for block in nodes(i, N::TokenTree).filter(|n| src(*n).starts_with("{unsafe {") && src(*n).contains('$')) {
+                macros.push((key, block.range().start + 1..block.range().end - 1));
+            }
+        }
+        let Some(b) = child(i, N::Block) else { continue };
+        if !function(i) {
+            continue;
+        }
+        if src(i).starts_with("#[unsafe(no_mangle)]")
+            && !word(i, "extern")
+            && let Some(v) = child(i, N::Visibility)
+        {
+            out.add(
+                "clippy::no_mangle_with_rust_abi",
+                "`#[unsafe(no_mangle)]` set on a function with the default (`Rust`) ABI",
+                v.range().start..signature(i).end,
+            );
+        }
+        if let Some(t) = child(i, N::Type) {
+            if src(t).starts_with("&mut ")
+                && let Some(p) = params(i)
+                    .filter_map(|p| child(p, N::Type))
+                    .find(|p| src(*p).strip_prefix('&') == src(t).strip_prefix("&mut "))
+            {
+                out.add(
+                    "clippy::mut_from_ref",
+                    "mutable borrow from immutable input(s)",
+                    t.range(),
+                )
+                .also(p.range());
+            }
+            if src(t).starts_with('&') && src(t).ends_with("::Infallible") {
+                out.add(
+                    "clippy::uninhabited_references",
+                    "dereferencing a reference to an uninhabited type would be undefined behavior",
+                    t.range(),
+                );
+            }
+        }
+        for pair in b.child_nodes().collect::<Vec<_>>().windows(2) {
+            if let Some((p, v)) = binding(pair[0])
+                && method_name(v).is_none()
+                && src(v).contains("::with_capacity(")
+                && src(v).starts_with("Vec::")
+                && let Some(call) = one(pair[1])
+                && let Some(dst) = method(call, "set_len")
+                && src(p).strip_prefix("mut ") == Some(src(dst))
+            {
+                out.add(
+                    "clippy::uninit_vec",
+                    "calling `set_len()` immediately after reserving a buffer creates uninitialized values",
+                    pair[0].range(),
+                )
+                .also(call.range());
+            }
+        }
+        for n in b.descendants() {
+            if n.kind() == N::Expression {
+                if word(n, "unsafe") {
+                    unsafe_block(i, n, out);
+                }
+                if let Some((key, _)) = src(n).split_once('!')
+                    && let Some((_, r)) = macros.iter().find(|(k, _)| *k == key)
+                {
+                    out.add(
+                        "clippy::undocumented_unsafe_blocks",
+                        "unsafe block missing a safety comment",
+                        r.clone(),
+                    );
+                }
+            }
+            if let Some((_, v)) = binding(n)
+                && v.kind() == N::Literal
+                && let Some(r) = safety(n)
+            {
+                out.add(
+                    "clippy::unnecessary_safety_comment",
+                    "statement has unnecessary safety comment",
+                    n.range(),
+                )
+                .also(r);
+            }
+            if let Some(v) = direct_call(n, "Box::from_raw")
+                && src(v).ends_with("::c_void")
+            {
+                out.add(
+                    "clippy::from_raw_with_void_ptr",
+                    "creating a `Box` from a void raw pointer",
+                    n.range(),
+                )
+                .also(v.range());
+            }
+            if direct_call(n, "std::ptr::NonNull::new_unchecked")
+                .and_then(|v| direct_call(v, "Box::into_raw"))
+                .is_some()
+            {
+                out.add(
+                    "clippy::nonnull_unchecked_on_box_ptr",
+                    "use of `NonNull::new_unchecked` with `Box::into_raw`",
+                    n.range(),
+                );
+            }
+            if direct_call(n, "std::mem::swap").is_some_and(|x| src(x).starts_with("&mut *")) {
+                out.add(
+                    "clippy::swap_ptr_to_ref",
+                    "call to `core::mem::swap` with a parameter derived from a raw pointer",
+                    n.range(),
+                );
+            }
+            if direct_call(n, "std::ptr::read_volatile").is_some_and(|p| ty(i, src(p)) == Some("*const (u8,u8)")) {
+                out.add(
+                    "clippy::volatile_composites",
+                    "type `(u8, u8)` is not volatile-compatible",
+                    n.range(),
+                );
+            }
+        }
+    }
+    for (_, r) in macros {
+        out.add(
+            "clippy::macro_metavars_in_unsafe",
+            "this macro expands metavariables in an unsafe block",
+            r,
+        );
+    }
+}
+fn unsafe_block(f: Node<'_>, n: Node<'_>, out: &mut Output) {
+    if safety(n).is_none() {
+        out.add(
+            "clippy::undocumented_unsafe_blocks",
+            "unsafe block missing a safety comment",
+            n.range(),
+        );
+    }
+    let reads = nodes(n, N::Postfix)
+        .filter(|c| method(*c, "read").is_some_and(|v| ty(f, src(v)).is_some_and(|t| t.starts_with('*'))))
+        .map(|v| v.range())
+        .collect::<Vec<_>>();
+    let count = reads.len();
+    if count > 1 {
+        out.add(
+            "clippy::multiple_unsafe_ops_per_block",
+            format!(
+                "this `unsafe` block contains {} unsafe operations, expected only one",
+                count
+            ),
+            n.range(),
+        )
+        .locations = reads;
+    }
+    for a in nodes(n, N::Expression).filter(|x| src(*x).starts_with("asm!(") && token(*x, "nomem").is_some()) {
+        for p in params(f)
+            .filter(|p| child(*p, N::Type).is_some_and(|t| src(t).starts_with('*')))
+            .filter_map(first)
+        {
+            if let Some(r) = sub(a, &format!("in(reg) {}", src(p))) {
+                out.add(
+                    "clippy::pointers_in_nomem_asm_block",
+                    "passing pointers to nomem asm block",
+                    r,
+                );
+            }
+        }
+    }
+    if child(n, N::Block)
+        .and_then(inner)
+        .and_then(|v| direct_call(v, "libc::strlen"))
+        .and_then(|x| method(x, "as_ptr"))
+        .is_some_and(|x| ty(f, src(x)) == Some("&std::ffi::CStr"))
+    {
+        out.add(
+            "clippy::strlen_on_c_strings",
+            "using `libc::strlen` on a `CStr` value",
+            n.range(),
+        );
+    }
+}

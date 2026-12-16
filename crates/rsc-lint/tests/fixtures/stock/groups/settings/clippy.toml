@@ -1,0 +1,6 @@
+disallowed-fields = ["std::ops::Range::start"]
+disallowed-macros = ["std::println"]
+disallowed-methods = ["std::iter::Iterator::sum"]
+disallowed-types = ["std::collections::HashMap"]
+cognitive-complexity-threshold = 2
+msrv = "1.56.0"

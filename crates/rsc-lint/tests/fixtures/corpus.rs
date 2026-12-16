@@ -7,7 +7,7 @@ use super::{
 };
 use std::ops::Range;
 
-fn warning(
+pub(super) fn warning(
     rule: &'static str,
     range: Range<usize>,
     message: &str,

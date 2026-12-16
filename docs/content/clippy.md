@@ -556,7 +556,7 @@ The caller must check every suggestion against the original source revision and 
 
 ## Compare resolved source groups
 
-The [source groups](../../crates/rsc-lint/src/clippy/source/verified.rs) compare 240 selectors in two batches.
+The first fourteen [source groups](../../crates/rsc-lint/src/clippy/source/verified.rs) compare 240 selectors in two batches.
 Use only the pinned driver, active authored syntax and one effective policy per input.
 The [tests](../../crates/rsc-lint/tests/clippy/verified.rs) use the declarations in each source to establish the required facts.
 These comparisons cannot decide a project result or authorize an edit.
@@ -594,6 +594,53 @@ The [documentation case](../../crates/rsc-lint/tests/fixtures/stock/docs.rs) inc
 Four proposals compile as documentation and fail when Rust compiles that file directly.
 Keep the warnings and withhold the edits. The host must check all uses of each source revision.
 
+
+## Compare configured source groups
+
+The [configured cases](../../crates/rsc-lint/tests/fixtures/cases.rs) add two batches of 129 selectors.
+They complete the private comparison list for all 842 pinned rules. Clippy still decides every project result.
+Each group covers direct forms with verified facts. Use `Group::Unknown` when the facts are incomplete.
+
+1. Compile the entire group under the active package settings. Keep the original source bytes.
+2. Supply the inputs below to `verified::check`. Use only the resolved operations and forms in the linked source.
+3. Run the [native checks](../../crates/rsc-lint/tests/clippy/remaining.rs) together, separately and with all selectors disabled.
+4. Compare the [locations](../../crates/rsc-lint/tests/fixtures/locations.rs), messages and ordered proposals with the [driver](../../xtask/src/compare/configured.rs).
+5. Check each proposed edit separately. Withhold alternatives, placeholders and changes that need more evidence.
+
+| Group | Required facts and limits |
+| --- | --- |
+| [Imports](../../crates/rsc-lint/tests/fixtures/stock/groups/imports/lib.rs) | Verify crate origins, visible exports, alias requirements and the maximum path length. |
+| [Spelling](../../crates/rsc-lint/tests/fixtures/stock/groups/spelling/lib.rs) | Use the Latin script policy, direct text and the supplied identifier and nesting limits. Resolve the child module separately. |
+| [Lifetimes](../../crates/rsc-lint/tests/fixtures/stock/groups/lifetimes/lib.rs) | Verify input and output ties, generic uses, supertraits, parameter order and lifetime capture. |
+| [Traits](../../crates/rsc-lint/tests/fixtures/stock/groups/traits/lib.rs) | Identify local derives, trait defaults, implementations and conversion results. Verify type eligibility for each derive. |
+| [Members](../../crates/rsc-lint/tests/fixtures/stock/groups/members/lib.rs) | Resolve the public API, member declarations, receiver uses, documentation and local initialization order. |
+| [Branches](../../crates/rsc-lint/tests/fixtures/stock/groups/branches/lib.rs) | Check pattern coverage, binding modes, primitive comparisons, effects, repeated calls and exits. |
+| [Options](../../crates/rsc-lint/tests/fixtures/stock/groups/options/lib.rs) | Resolve the standard variants and methods. Verify return types, panic paths, closures and the effective question mark policy. |
+| [Arithmetic](../../crates/rsc-lint/tests/fixtures/stock/groups/arithmetic/lib.rs) | Establish widths, inferred scalar types, precision, overflow rules, relative order and repeated evaluation. |
+| [Expressions](../../crates/rsc-lint/tests/fixtures/stock/groups/expressions/lib.rs) | Verify assignment order, closure captures, unit returns, autoderef and statement boundaries. |
+| [Collections](../../crates/rsc-lint/tests/fixtures/stock/groups/collections/lib.rs) | Resolve standard collection types, key identity, iterator order, later reads and repeated effects. |
+| [Modules](../../crates/rsc-lint/tests/fixtures/stock/groups/modules/lib.rs) | Use test mode. Supply active module files, directory ownership, include contents, byte limit, ordering and brace settings. |
+| [Macros](../../crates/rsc-lint/tests/fixtures/stock/groups/macros/lib.rs) | Supply the external macros in resolution order, including implicit references. Unrelated expansions can suppress this check. |
+| [Settings](../../crates/rsc-lint/tests/fixtures/stock/groups/settings/lib.rs) | Supply canonical disallowed paths, the minimum Rust minor version and the complexity limit. |
+| [Futures](../../crates/rsc-lint/tests/fixtures/stock/groups/async/lib.rs) | Verify guard lifetimes, live captures, drop order, auto traits and future sizes. The size limit includes equality. |
+| [Iterators](../../crates/rsc-lint/tests/fixtures/stock/groups/iterators/lib.rs) | Check iterator trait selection, termination, hasher identity, receiver types and later iterator uses. |
+| [Layout](../../crates/rsc-lint/tests/fixtures/stock/groups/layout/lib.rs) | Use compiler frame sizes from this revision. Verify byte array sizes, variant layout, representation and argument limits. |
+| [Control flow](../../crates/rsc-lint/tests/fixtures/stock/groups/flow/lib.rs) | Resolve recursive and indirect calls, constant expressions, mutation and panic paths. Supply the original macro definition ranges. |
+| [Borrows](../../crates/rsc-lint/tests/fixtures/stock/groups/borrows/lib.rs) | Verify last uses, adjustment and binding modes, aliasing, mutability and capture. |
+| [Platform](../../crates/rsc-lint/tests/fixtures/stock/groups/platform/lib.rs) | Use x86 Linux. Verify operand types, pointer provenance, ABI, expansion, unsafe operations and safety documentation. |
+| [Dependencies](../../crates/rsc-lint/tests/fixtures/stock/groups/external/lib.rs) | Use the selected regex and Serde definitions. Resolve derive origins, literal contents and the active methods. |
+| [Standard library](../../crates/rsc-lint/tests/fixtures/stock/groups/standard/lib.rs) | Verify Unix permissions, method resolution, duration units, process ownership, receiver adjustments and I/O effects. |
+
+The driver uses Rust 2021 for branches and futures. It uses Rust 2024 for the other groups.
+The native tests run both editions. Rust 2024 removes `block_scrutinee` and `if_let_mutex` on these inputs.
+The literal rules compete over normalization. The native checks preserve the warnings and withhold edits that can change the string value.
+`question_mark_used` suppresses one `question_mark` suggestion. A local allowance restores that suggestion.
+
+The driver compiles metadata only. It uses installed compiler libraries for dependency cases.
+The gate checks supported driver inputs and reports unavailable targets. Explicit selections require the complete requested input.
+The [driver records](../../xtask/src/compare/configured.rs) preserve expansion chains, file identities and span roles.
+The native result keeps the primary and related locations. The caller must retain each source identity, including external definition sites.
+These comparisons cannot authorize a project edit.
 
 ## Semantic inputs
 

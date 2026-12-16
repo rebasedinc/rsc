@@ -1,0 +1,2 @@
+absolute-paths-max-segments = 3
+enforced-import-renames = [{ path = "std::collections::BTreeMap", rename = "Map" }]

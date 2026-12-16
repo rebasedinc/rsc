@@ -386,12 +386,16 @@ mod spelling;
 
 #[path = "fixtures/batches.rs"]
 mod batches;
+#[path = "fixtures/cases.rs"]
+mod cases;
 #[path = "fixtures/chains.rs"]
 mod chains;
 #[path = "fixtures/corpus.rs"]
 mod corpus;
 #[path = "clippy/method_groups.rs"]
 mod method_groups;
+#[path = "clippy/remaining.rs"]
+mod remaining;
 #[path = "clippy/batches.rs"]
 mod resolved;
 #[path = "clippy/verified.rs"]

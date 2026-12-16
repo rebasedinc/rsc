@@ -1,0 +1,214 @@
+use super::*;
+
+pub(super) fn run(root: Node<'_>, out: &mut Output) {
+    for i in items(root) {
+        if word(i, "struct") {
+            if let Some(r) = has_derive(i, "PartialEq")
+                && has_derive(i, "Eq").is_none()
+                && fields(i).all(|f| !src(f).contains("f32") && !src(f).contains("f64"))
+            {
+                out.add(
+                    "clippy::derive_partial_eq_without_eq",
+                    "you are deriving `PartialEq` and can implement `Eq`",
+                    r,
+                )
+                .replace(MACHINE, "PartialEq, Eq");
+            }
+            if let Some(r) = has_derive(i, "Hash")
+                && let Some(imp) = items(root).find(|m| implementation(*m, "PartialEq", i))
+            {
+                out.add(
+                    "clippy::derived_hash_with_manual_eq",
+                    "you are deriving `Hash` but have implemented `PartialEq` explicitly",
+                    r,
+                )
+                .also(signature(imp));
+            }
+        }
+        if word(i, "impl") {
+            check_impl(root, i, out);
+        }
+        for n in nodes(i, N::Statement) {
+            if let Some((_, v)) = binding(n)
+                && first(v).is_some_and(|p| src(p) == "Default::default")
+                && v.child_nodes().count() == 1
+                && let Some(t) = child(n, N::Type)
+            {
+                let key = src(t);
+                out.add(
+                    "clippy::default_trait_access",
+                    format!("calling `{key}::default()` is more clear than this expression"),
+                    v.range(),
+                )
+                .replace(UNSPECIFIED, format!("{key}::default()"));
+            }
+        }
+    }
+}
+fn implementation(m: Node<'_>, tr: &str, item: Node<'_>) -> bool {
+    word(m, "impl")
+        && child(m, N::Type).is_some_and(|t| src(t) == tr)
+        && m.child_nodes().filter(|n| n.kind() == N::Type).nth(1).map(src) == name(item)
+}
+fn check_impl(root: Node<'_>, i: Node<'_>, out: &mut Output) {
+    let mut types = i.child_nodes().filter(|n| n.kind() == N::Type);
+    let Some(first) = types.next() else { return };
+    let (tr, key) = types.next().map_or_else(|| ("", src(first)), |t| (src(first), src(t)));
+    let Some(def) = items(root).find(|m| word(*m, "struct") && name(*m) == Some(key)) else {
+        return;
+    };
+    let defaults: &[&str] = match tr {
+        "Ord" => {
+            if let Some(r) = has_derive(def, "PartialOrd") {
+                out.add(
+                    "clippy::derive_ord_xor_partial_ord",
+                    "you are implementing `Ord` explicitly but have derived `PartialOrd`",
+                    i.range(),
+                )
+                .also(r);
+            }
+            &["max", "min", "clamp"]
+        }
+        "PartialOrd" => {
+            if let Some(r) = has_derive(def, "Ord") {
+                out.add(
+                    "clippy::derive_ord_xor_partial_ord",
+                    "you are deriving `Ord` but have implemented `PartialOrd` explicitly",
+                    r,
+                )
+                .also(signature(i));
+            }
+            &["lt", "le", "gt", "ge"]
+        }
+        "Clone" => {
+            if has_derive(def, "Copy").is_some() {
+                out.add(
+                    "clippy::expl_impl_clone_on_copy",
+                    "you are implementing `Clone` explicitly on a `Copy` type",
+                    i.range(),
+                );
+            }
+            &["clone_from"]
+        }
+        "std::error::Error" => &["source", "description", "cause"],
+        _ => &[],
+    };
+    let missing = |key: &str| !items(i).any(|m| name(m) == Some(key));
+    for method in defaults.iter().filter(|s| missing(s)) {
+        out.add(
+            "clippy::missing_trait_methods",
+            format!("missing trait method provided by default: `{method}`"),
+            signature(i),
+        );
+    }
+    if let Some(t) = items(root).find(|t| word(*t, "trait") && name(*t) == Some(tr)) {
+        for m in items(t).filter(|m| child(*m, N::Block).is_some()) {
+            if let Some(k) = name(m)
+                && missing(k)
+            {
+                out.add(
+                    "clippy::missing_trait_methods",
+                    format!("missing trait method provided by default: `{k}`"),
+                    signature(i),
+                )
+                .also(signature(m));
+            }
+        }
+    }
+    match tr {
+        "std::error::Error" if key == "Error" && child(def, N::Visibility).is_some() => {
+            if let Some(r) = ident(def) {
+                out.add(
+                    "clippy::error_impl_error",
+                    "exported type named `Error` that implements `Error`",
+                    r,
+                )
+                .also(i.range());
+            }
+        }
+        "ToString" => {
+            out.add(
+                "clippy::to_string_trait_impl",
+                "direct implementation of `ToString`",
+                i.range(),
+            );
+        }
+        t if t.starts_with("From<") => {
+            if let Some(call) = nodes(i, N::Postfix).find(|n| method(*n, "unwrap").is_some()) {
+                out.add(
+                    "clippy::fallible_impl_from",
+                    "consider implementing `TryFrom` instead",
+                    i.range(),
+                )
+                .also(call.range());
+            }
+        }
+        t if t.starts_with("Into<") => {
+            out.add("clippy::from_over_into", "an implementation of `From` is preferred since it gives you `Into<_>` for free where the reverse isn't true",signature(i));
+        }
+        "TryFrom<&str>" => {
+            out.add(
+                "clippy::try_from_instead_of_from_str",
+                "`TryFrom<str>` could be `FromStr`",
+                i.range(),
+            );
+        }
+        t if t.starts_with("TryFrom<") => {
+            if let Some(r) = sub(i, "std::convert::Infallible") {
+                out.add(
+                    "clippy::infallible_try_from",
+                    "infallible TryFrom impl; consider implementing From instead",
+                    signature(i),
+                )
+                .also(r);
+            }
+        }
+        _ => {}
+    }
+    for m in items(i).filter(|m| function(*m)) {
+        let Some(b) = child(m, N::Block) else { continue };
+        match (tr, name(m)) {
+            ("PartialEq", Some("ne")) => {
+                out.add(
+                    "clippy::partialeq_ne_impl",
+                    "re-implementing `PartialEq::ne` is unnecessary",
+                    signature(m),
+                );
+            }
+            ("Clone", Some("clone"))
+                if has_derive(def, "Copy").is_some() && tail(m).is_some_and(|n| src(n) != "*self") =>
+            {
+                out.add(
+                    "clippy::non_canonical_clone_impl",
+                    "non-canonical implementation of `clone` on a `Copy` type",
+                    b.range(),
+                )
+                .replace(REVIEW, "{ *self }")
+            }
+            ("PartialOrd", Some("partial_cmp"))
+                if has_derive(def, "Ord").is_some() && src(b).contains(".partial_cmp(") =>
+            {
+                if let Some(p) = params(m).nth(1).and_then(super::first) {
+                    out.add(
+                        "clippy::non_canonical_partial_ord_impl",
+                        "non-canonical implementation of `partial_cmp` on an `Ord` type",
+                        i.range(),
+                    )
+                    .edit(b.range(), UNSPECIFIED, format!("{{ Some(self.cmp({})) }}", src(p)));
+                }
+            }
+            ("", Some("to_string")) if child(m, N::Type).is_some_and(|t| src(t) == "String") => {
+                if items(root).any(|x| implementation(x, "Display", def)) {
+                    out.add("clippy::inherent_to_string_shadow_display",format!("type `{key}` implements inherent method `to_string(&self) -> String` which shadows the implementation of `Display`"),m.range());
+                } else {
+                    out.add(
+                        "clippy::inherent_to_string",
+                        format!("implementation of inherent method `to_string(&self) -> String` for type `{key}`"),
+                        m.range(),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}

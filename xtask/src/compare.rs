@@ -15,8 +15,11 @@ use crate::{command, step, wait};
 mod attributes;
 #[path = "../../crates/rsc-lint/tests/fixtures/batches.rs"]
 mod batches;
+#[path = "../../crates/rsc-lint/tests/fixtures/cases.rs"]
+mod cases;
 #[path = "../../crates/rsc-lint/tests/fixtures/chains.rs"]
 mod chains;
+mod configured;
 #[path = "../../crates/rsc-lint/tests/fixtures/corpus.rs"]
 mod corpus;
 #[path = "../../crates/rsc-lint/tests/fixtures/methods.rs"]
@@ -148,6 +151,9 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
     eprintln!("{label} matched all three primary ranges");
     if channel == crate::pinned_channel()? {
         for fixture in fixtures() {
+            if matches!(fixture.input, Input::Configured) && !configured::available(fixture.name)? {
+                continue;
+            }
             fixture.compare(channel, &(fixture.expected)(false))?;
         }
     }
@@ -164,6 +170,7 @@ struct Fixture {
 
 enum Input {
     Cargo,
+    Configured,
     Resolved(&'static str),
     Source {
         path: &'static str,
@@ -172,7 +179,7 @@ enum Input {
     },
 }
 
-fn fixtures() -> [Fixture; 29] {
+fn fixtures() -> [Fixture; 50] {
     [
         Fixture {
             name: "Cargo",
@@ -460,6 +467,132 @@ fn fixtures() -> [Fixture; 29] {
             expected: corpus::strings,
             input: Input::Resolved("crates/rsc-lint/tests/fixtures/stock/strings.rs"),
         },
+        Fixture {
+            name: "imports",
+            tests: &["remaining::imports", "remaining::import_alias"],
+            expected: cases::imports,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "spelling",
+            tests: &["remaining::spelling", "remaining::short_names"],
+            expected: cases::spelling,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "lifetimes",
+            tests: &["remaining::lifetimes", "remaining::short_names"],
+            expected: cases::lifetimes,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "traits",
+            tests: &["remaining::traits"],
+            expected: cases::traits,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "members",
+            tests: &["remaining::members"],
+            expected: cases::members,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "branches",
+            tests: &["remaining::branches"],
+            expected: cases::branches,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "options",
+            tests: &["remaining::options"],
+            expected: cases::options,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "arithmetic",
+            tests: &["remaining::arithmetic"],
+            expected: cases::arithmetic,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "expressions",
+            tests: &["remaining::expressions"],
+            expected: cases::expressions,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "collections",
+            tests: &["remaining::collections"],
+            expected: cases::collections,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "modules",
+            tests: &["remaining::modules"],
+            expected: cases::modules,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "settings",
+            tests: &["remaining::settings"],
+            expected: cases::settings,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "async",
+            tests: &["remaining::futures", "remaining::size_limits"],
+            expected: cases::futures,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "iterators",
+            tests: &["remaining::iterators"],
+            expected: cases::iterators,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "layout",
+            tests: &["remaining::layout", "remaining::size_limits"],
+            expected: cases::layout,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "flow",
+            tests: &["remaining::flow"],
+            expected: cases::flow,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "borrows",
+            tests: &["remaining::borrows"],
+            expected: cases::borrows,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "platform",
+            tests: &["remaining::platform"],
+            expected: cases::platform,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "external",
+            tests: &["remaining::external"],
+            expected: cases::external,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "standard",
+            tests: &["remaining::standard"],
+            expected: cases::standard,
+            input: Input::Configured,
+        },
+        Fixture {
+            name: "macros",
+            tests: &["remaining::macros"],
+            expected: cases::macros,
+            input: Input::Configured,
+        },
     ]
 }
 
@@ -699,6 +832,7 @@ fn library(channel: &str) -> std::process::Command {
 impl Fixture {
     fn compare(&self, channel: &str, expected: &[spelling::Finding]) -> Result<(), String> {
         match self.input {
+            Input::Configured => configured::compare(channel, self.name, expected),
             Input::Cargo => cargo_findings(channel, expected),
             Input::Resolved(path) => {
                 let label = format!("{channel} {}", self.name);
@@ -801,7 +935,8 @@ fn compare_findings(
         let mut input = BufReader::new(stderr);
         let mut line = String::new();
         let mut first_exclusion = true;
-        let summary = format!(r#""message":"{} warnings emitted","code":null"#, expected.len());
+        let plural = if expected.len() == 1 { "" } else { "s" };
+        let summary = format!(r#""message":"{} warning{plural} emitted","code":null"#, expected.len());
         for hit in expected.iter().map(Some).chain([None]) {
             line.clear();
             input

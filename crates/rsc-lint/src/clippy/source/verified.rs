@@ -1,22 +1,43 @@
 //! Private comparisons on active, resolved source. The driver retains all project diagnostics.
-//! Only compare complete items with direct, unshadowed names and the pinned default limits.
+//! Only compare complete items with direct, unshadowed names and the selected package limits.
 //! The caller verifies standard item identity, primitive operations, captures, effects and adjustments.
 //! Skip an item when any of these facts is unknown. Suggestions cannot authorize a write.
 
+mod arithmetic;
 mod bindings;
 mod booleans;
+mod borrows;
+mod branches;
+mod collections;
 mod definitions;
 mod docs;
+mod expressions;
+mod external;
+mod flow;
 mod format;
+mod futures;
+mod imports;
+mod iterators;
+mod layout;
+mod lifetimes;
 mod loops;
+mod macros;
+mod members;
+mod modules;
 mod numbers;
 mod operators;
+mod options;
 mod patterns;
+mod platform;
+mod settings;
 mod signatures;
 mod spans;
+mod spelling;
+mod standard;
 mod statements;
 mod storage;
 mod strings;
+mod traits;
 
 use super::{Change, Cow, Element, Kind, MACHINE, N, REVIEW, Range, SourceMatch, SyntaxNode, UNSPECIFIED};
 use crate::clippy::binary;
@@ -58,6 +79,88 @@ pub enum Group<'a> {
     Definitions,
     /// Standard string operations and direct string arguments.
     Strings,
+    /// Local names, paths, exports, alias resolution, globs and the selected prelude.
+    Imports {
+        /// Maximum path segment count.
+        limit: usize,
+        /// Resolved import path and required local name.
+        rename: (&'a str, &'a str),
+    },
+    /// Token origin, character boundaries, escape spelling, scripts, package thresholds and module ownership.
+    Spelling {
+        /// Maximum length of a rejected identifier, in characters.
+        minimum: usize,
+        /// Maximum block depth. Zero disables the check.
+        nesting: usize,
+        /// Resolved module name and active module root source.
+        module: Option<(&'a str, &'a str)>,
+    },
+    /// Generic declarations, use sites, lifetime elision, where predicates, local trait bounds and capture.
+    Lifetimes,
+    /// Local implementations, derives, special methods, conversions and effective public API.
+    Traits,
+    /// Struct fields, constructors, local method reachability, receivers and signatures.
+    Members,
+    /// Condition identity, comparisons, match coverage, reference bindings and early exits.
+    Branches,
+    /// Option and result identity, exhaustive patterns, return context, panic behavior and method resolution.
+    Options,
+    /// Primitive bounds, floating evaluation, saturating operations, nonzero values and inferred type.
+    Arithmetic,
+    /// Statement position, borrow effects, closures, call identity, target types and field uses.
+    Expressions,
+    /// Standard collection identity, use order, index arguments, repeated calls and element types.
+    Collections,
+    /// Source roots, file identities, expansion, includes, imports, macro tokens, module tests and order.
+    Modules {
+        /// Active relative file paths and contents.
+        files: &'a [(&'a str, &'a str)],
+        /// Largest permitted include size in bytes.
+        limit: usize,
+    },
+    /// Verified configuration, minimum Rust version, allow lists, reachable declarations and limits.
+    Settings {
+        /// Forbidden canonical item paths.
+        disallowed: &'a [&'a str],
+        /// Minimum Rust 1.x minor version.
+        minor: u32,
+        /// Maximum accepted cognitive complexity.
+        complexity: usize,
+    },
+    /// Coroutine type, suspension points, guards, destructor order, auto traits and reachable calls.
+    Futures {
+        /// Function names and compiler future sizes in bytes.
+        sizes: &'a [(&'a str, u64)],
+        /// Smallest reported future size in bytes.
+        limit: u64,
+    },
+    /// Iterator contracts, item types, control flow, finiteness, method selection and hash traits.
+    Iterators,
+    /// Compiler layout, alignment, size limits, const evaluation, allocation sites, target and drop behavior.
+    Layout {
+        /// Function names and unoptimized frame sizes in bytes.
+        frames: &'a [(&'a str, u64)],
+        /// Local and constant array limit in bytes.
+        array: u64,
+        /// Stack frame limit in bytes.
+        stack: u64,
+        /// Argument size limit in bytes.
+        by_value: u64,
+        /// Maximum difference between variant sizes in bytes.
+        variant: u64,
+    },
+    /// Call graph, control flow, effects, constants, panic contexts and actual trait dispatch.
+    Flow(&'a [(&'a str, Range<usize>)]),
+    /// Use and move analysis, unsizing, type adjustments, interior mutability, captures and binding mode.
+    Borrows,
+    /// Target, ABI, macro expansion, pointer type, validity, initialization, documentation and safety context.
+    Platform,
+    /// Package identities, features, derives, macro output and regex grammar.
+    External,
+    /// Standard I/O, target paths, times, strings, adjustment, effect order and process ownership.
+    Standard,
+    /// External macros in resolution order for one module import. Include implicit references.
+    Macros(&'a [&'a str]),
 }
 
 /// A primary diagnostic and all additional source locations in driver order.
@@ -67,7 +170,7 @@ pub struct Report {
     pub finding: SourceMatch<'static>,
     /// Other source ranges, including additional primary spans and notes.
     pub locations: Vec<Span>,
-    /// All offsets refer to the separately supplied documentation file.
+    /// All offsets refer to the separately supplied source or macro definition.
     pub included: bool,
 }
 
@@ -114,6 +217,41 @@ pub fn check(
     str::from_utf8(root.source()).map_err(|_| 0..root.source().len())?;
     let mut out = Output::default();
     match group {
+        Group::Imports { limit, rename } => imports::run(root, &mut out, limit, rename),
+        Group::Spelling {
+            minimum,
+            nesting,
+            module,
+        } => spelling::run(root, &mut out, minimum, nesting, module, &enabled),
+        Group::Lifetimes => lifetimes::run(root, &mut out),
+        Group::Traits => traits::run(root, &mut out),
+        Group::Members => members::run(root, &mut out),
+        Group::Branches => branches::run(root, &mut out),
+        Group::Options => options::run(root, &mut out, &enabled),
+        Group::Arithmetic => arithmetic::run(root, &mut out),
+        Group::Expressions => expressions::run(root, &mut out),
+        Group::Collections => collections::run(root, &mut out),
+        Group::Modules { files, limit } => modules::run(root, &mut out, files, limit),
+        Group::Settings {
+            disallowed,
+            minor,
+            complexity,
+        } => settings::run(root, &mut out, disallowed, minor, complexity),
+        Group::Futures { sizes, limit } => futures::run(root, &mut out, sizes, limit),
+        Group::Iterators => iterators::run(root, &mut out),
+        Group::Layout {
+            frames,
+            array,
+            stack,
+            by_value,
+            variant,
+        } => layout::run(root, &mut out, frames, [array, stack, by_value, variant]),
+        Group::Flow(origins) => flow::run(root, &mut out, origins),
+        Group::Borrows => borrows::run(root, &mut out),
+        Group::Platform => platform::run(root, &mut out),
+        Group::External => external::run(root, &mut out),
+        Group::Standard => standard::run(root, &mut out),
+        Group::Macros(names) => macros::run(root, &mut out, names),
         Group::Unknown => return Ok(Vec::new()),
         Group::Signatures => signatures::run(root, &mut out, enabled("clippy::must_use_without_reason")),
         Group::Bindings(limit) => bindings::run(root, limit, &mut out),
@@ -241,4 +379,58 @@ fn indent(n: Node<'_>) -> &str {
     let before = slice(n, 0..n.range().start);
     let line = before.rsplit('\n').next().unwrap_or_default();
     line.get(..line.len() - line.trim_start().len()).unwrap_or_default()
+}
+
+// Restrict subranges to direct tokens or to slices of an already matched syntax node.
+fn nodes(n: Node<'_>, kind: N) -> impl Iterator<Item = Node<'_>> {
+    n.descendants().filter(move |x| x.kind() == kind)
+}
+fn fields(n: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    n.child_nodes().filter(|x| x.kind() == N::Field)
+}
+fn sub(n: Node<'_>, part: &str) -> Option<Span> {
+    let start = n.range().start + src(n).find(part)?;
+    Some(start..start + part.len())
+}
+fn token(n: Node<'_>, text: &str) -> Option<Span> {
+    n.tokens().find_map(|(_, r)| (slice(n, r.clone()) == text).then_some(r))
+}
+fn signature(n: Node<'_>) -> Span {
+    let r = n.range();
+    let end = child(n, N::Block).map_or_else(|| src(n).find('{').map_or(r.end, |i| r.start + i), |b| b.range().start);
+    r.start..r.start + slice(n, r.start..end).trim_end().len()
+}
+fn tail(n: Node<'_>) -> Option<Node<'_>> {
+    child(n, N::Block).and_then(inner)
+}
+fn binding(n: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
+    if n.kind() != N::Statement || !word(n, "let") || !word(n, "=") {
+        return None;
+    }
+    Some((child(n, N::Pattern)?, n.child_nodes().last()?))
+}
+fn has_derive(n: Node<'_>, key: &str) -> Option<Span> {
+    n.child_nodes()
+        .filter(|a| a.kind() == N::Attribute && src(*a).starts_with("#[derive("))
+        .find_map(|a| token(a, key))
+}
+fn occurrences(n: Node<'_>, part: &str) -> Vec<Span> {
+    n.tokens()
+        .filter_map(|(_, r)| (slice(n, r.clone()) == part).then_some(r))
+        .collect()
+}
+fn function(n: Node<'_>) -> bool {
+    n.kind() == N::Item && word(n, "fn")
+}
+fn end_of(n: Node<'_>) -> Span {
+    n.range().end..n.range().end
+}
+
+fn direct_call<'a>(n: Node<'a>, path: &str) -> Option<Node<'a>> {
+    (n.kind() == N::Postfix && first(n).is_some_and(|p| src(p) == path))
+        .then(|| arg(n))
+        .flatten()
+}
+fn start_of(n: Node<'_>) -> Span {
+    n.range().start..n.range().start
 }

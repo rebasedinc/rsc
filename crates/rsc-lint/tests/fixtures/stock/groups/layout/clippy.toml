@@ -1,0 +1,4 @@
+stack-size-threshold = 4096
+array-size-threshold = 1024
+enum-variant-size-threshold = 128
+pass-by-value-size-limit = 128

@@ -1,0 +1,209 @@
+use super::*;
+
+pub(super) fn run(root: Node<'_>, out: &mut Output) {
+    for f in items(root).filter(|f| function(*f)) {
+        for n in f.descendants() {
+            if let Some((pat, v)) = binding(n) {
+                if src(pat) == "_" && ty(f, src(v)) == Some("()") {
+                    out.add(
+                        "clippy::ignored_unit_patterns",
+                        "matching over `()` is more explicit",
+                        pat.range(),
+                    )
+                    .replace(MACHINE, "()");
+                }
+                if src(v).starts_with("match ") && src(v).contains("Some(") && src(v).ends_with(",None=>return}") {
+                    out.add(
+                        "clippy::manual_let_else",
+                        "this could be rewritten as `let...else`",
+                        n.range(),
+                    );
+                }
+            }
+            if n.kind() == N::Expression
+                && src(n).starts_with("match &")
+                && let Some(p) = nodes(n, N::Pattern).next()
+                && src(p).starts_with("Some(")
+            {
+                out.add(
+                    "clippy::pattern_type_mismatch",
+                    "type of pattern does not match the expression type",
+                    p.range(),
+                );
+            }
+            if n.kind() == N::Expression && word(n, "if") {
+                condition(n, out);
+            }
+            if n.kind() == N::Pattern {
+                pattern(root, n, out);
+            }
+            if n.kind() == N::Block {
+                let mut s = n.child_nodes();
+                if let (Some(a), Some(b)) = (s.next(), s.next())
+                    && let Some((pat, v)) = binding(a)
+                    && integer(v).is_some()
+                    && let Some(key) = src(pat).strip_prefix("mut ")
+                    && let Some((_, body, None)) = one(b).and_then(branches)
+                    && let Some((l, r)) = inner(body).and_then(|v| op(v, "="))
+                    && src(l) == key
+                    && integer(r).is_some()
+                {
+                    out.add(
+                        "clippy::useless_let_if_seq",
+                        "`if _ { .. } else { .. }` is an expression",
+                        a.range().start..b.range().end,
+                    );
+                }
+            }
+        }
+        for p in params(f) {
+            if let Some(pat) = child(p, N::Pattern)
+                && let Some(key) = src(pat).strip_prefix("&ref ")
+                && child(p, N::Type).is_some_and(|t| src(t).starts_with("&&"))
+                && let Some(b) = child(f, N::Block)
+                && let [a, z] = occurrences(b, key).as_slice()
+                && b.source()[z.start - 1] == b'*'
+            {
+                let r = pat.range().start + 1..pat.range().end;
+                out.add(
+                    "clippy::ref_binding_to_reference",
+                    "this pattern creates a reference to a reference",
+                    r.clone(),
+                )
+                .parts(
+                    MACHINE,
+                    vec![
+                        (r, key.into()),
+                        (a.clone(), format!("&{key}")),
+                        (z.start - 1..z.end, key.into()),
+                    ],
+                );
+            }
+        }
+    }
+}
+fn condition(n: Node<'_>, out: &mut Output) {
+    let Some(c) = child(n, N::Condition).and_then(one) else {
+        return;
+    };
+    if let Some(b) = if c.kind() == N::Block {
+        Some(c)
+    } else {
+        child(c, N::Block)
+    } && let Some(v) = inner(b)
+    {
+        if c.kind() == N::Let {
+            if n.edition() == rsc_syntax::Edition::E2021 {
+                out.add(
+                    "clippy::block_scrutinee",
+                    "this scrutinee is wrapped in a block",
+                    b.range(),
+                );
+            }
+        } else {
+            out.add(
+                "clippy::blocks_in_conditions",
+                "omit braces around single expression condition",
+                b.range(),
+            )
+            .replace(MACHINE, src(v).to_owned());
+        }
+    }
+    if let Some(p) = child(c, N::Pattern)
+        && integer(p).is_some()
+        && let Some(rhs) = arg(c)
+    {
+        out.add(
+            "clippy::equatable_if_let",
+            "this pattern matching can be expressed using equality",
+            c.range(),
+        )
+        .replace(MACHINE, format!("{} == {}", src(rhs), src(p)));
+    }
+    if let Some((test, then, Some(other))) = branches(n) {
+        if let Some((next, _, _)) = branches(other)
+            && test.kind() == N::Postfix
+            && src(test) == src(next)
+        {
+            out.add(
+                "clippy::same_functions_in_if_condition",
+                "these `if` branches have the same function call",
+                test.range(),
+            )
+            .also(next.range());
+        } else if let (Some(a), Some(b)) = (first(then), first(other))
+            && src(a) == src(b)
+        {
+            out.add(
+                "clippy::branches_sharing_code",
+                "all if blocks contain the same code at the start",
+                n.range().start..a.range().end,
+            );
+        } else if src(then) == "{return;}"
+            && other.kind() == N::Block
+            && let Some(r) = token(n, "else")
+            && let Some(body) = src(other).strip_prefix('{').and_then(|s| s.strip_suffix('}'))
+        {
+            out.add("clippy::redundant_else", "redundant else block", r.start..n.range().end)
+                .replace(MACHINE, body.to_owned());
+        }
+    }
+}
+fn pattern(root: Node<'_>, n: Node<'_>, out: &mut Output) {
+    let s = src(n);
+    if s.starts_with("&ref ") {
+        out.add(
+            "clippy::needless_borrowed_reference",
+            "this pattern takes a reference on something that is being dereferenced",
+            n.range(),
+        )
+        .edit(n.range().start..n.range().start + 5, MACHINE, "");
+    }
+    if s.starts_with("ref ") {
+        out.add("clippy::ref_patterns", "usage of ref pattern", n.range());
+    }
+    if s.contains('|')
+        && let Some(nums) = s
+            .split('|')
+            .map(|s| s.trim().parse::<u64>().ok())
+            .collect::<Option<Vec<_>>>()
+        && nums.len() >= 3
+        && nums.windows(2).all(|p| p[0].checked_add(1) == Some(p[1]))
+    {
+        out.add(
+            "clippy::manual_range_patterns",
+            "this OR pattern can be rewritten using a range",
+            n.range(),
+        )
+        .replace(MACHINE, format!("{}..={}", nums[0], nums[nums.len() - 1]));
+    }
+    if let Some((key, rest)) = s.split_once('{')
+        && rest.ends_with("..}")
+        && let Some(def) = items(root).find(|d| name(*d) == Some(key))
+        && let Some(r) = sub(n, "..")
+    {
+        let missing = fields(def)
+            .filter_map(name)
+            .filter(|k| token(n, k).is_none())
+            .collect::<Vec<_>>();
+        if missing.is_empty() {
+            out.add(
+                "clippy::unnecessary_rest_pattern",
+                "unnecessary rest pattern (`..`)",
+                n.range(),
+            )
+            .edit(r, MACHINE, "");
+        } else {
+            out.add(
+                "clippy::rest_pattern_accessible_field",
+                "struct destructuring with rest (`..`)",
+                n.range(),
+            )
+            .edit(
+                r,
+                MACHINE,
+                missing.iter().map(|v| format!("{v}: _")).collect::<Vec<_>>().join(", "),
+            );
+        }
+    }
+}

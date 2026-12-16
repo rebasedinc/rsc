@@ -1,0 +1,4 @@
+allowed-scripts = ["Latin"]
+excessive-nesting-threshold = 2
+min-ident-chars-threshold = 2
+allowed-idents-below-min-chars = []
