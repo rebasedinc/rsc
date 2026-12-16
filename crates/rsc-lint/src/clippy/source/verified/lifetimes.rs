@@ -63,9 +63,9 @@ fn lifetime(i: Node<'_>, g: Node<'_>, out: &mut Output) {
     for n in &names {
         let id = src(*n);
         let references = occurrences(i, id);
-        let count = params(i).map(|p| occurrences(p, id).len()).sum::<usize>();
+        let count = params(i).flat_map(|p| occurrences(p, id)).take(2).count();
         if count != 1 {
-            if count == 0 && references.len() == 1 {
+            if count == 0 && references.take(2).count() == 1 {
                 out.add(
                     "clippy::extra_unused_lifetimes",
                     "this lifetime isn't used in the function definition",
@@ -74,7 +74,7 @@ fn lifetime(i: Node<'_>, g: Node<'_>, out: &mut Output) {
             }
             return;
         }
-        uses.extend(references.into_iter().skip(1));
+        uses.extend(references.skip(1));
     }
     uses.sort_by_key(|s| s.start);
     if uses.len() > names.len() && params(i).count() != 1 {
@@ -112,7 +112,7 @@ fn bounds(i: Node<'_>, g: Node<'_>, out: &mut Output) {
         return;
     };
     let key = src(param);
-    if !src(g).contains(':') && occurrences(i, key).len() == 1 && tail(i).is_some() {
+    if !src(g).contains(':') && single_use(i, key).is_some() && tail(i).is_some() {
         out.add(
             "clippy::extra_unused_type_parameters",
             format!("type parameter `{key}` goes unused in function definition"),

@@ -85,7 +85,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             if let Some((p, v)) = binding(n)
                 && src(v) == "Vec::new()"
                 && let Some(key) = src(p).strip_prefix("mut ")
-                && occurrences(f, key).len() == 2
+                && two_uses(f, key).is_some()
                 && src(f).contains(&format!("{key}.push("))
             {
                 out.add(

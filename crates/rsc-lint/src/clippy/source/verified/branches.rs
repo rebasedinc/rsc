@@ -61,7 +61,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 && let Some(key) = src(pat).strip_prefix("&ref ")
                 && child(p, N::Type).is_some_and(|t| src(t).starts_with("&&"))
                 && let Some(b) = child(f, N::Block)
-                && let [a, z] = occurrences(b, key).as_slice()
+                && let Some((a, z)) = two_uses(b, key)
                 && b.source()[z.start - 1] == b'*'
             {
                 let r = pat.range().start + 1..pat.range().end;
@@ -74,7 +74,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                     MACHINE,
                     vec![
                         (r, key.into()),
-                        (a.clone(), format!("&{key}")),
+                        (a, format!("&{key}")),
                         (z.start - 1..z.end, key.into()),
                     ],
                 );

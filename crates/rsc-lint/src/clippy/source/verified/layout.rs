@@ -124,7 +124,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, frames: &[(&str, u64)], limi
                 .find(|(_, v)| bytes(src(*v)).is_some_and(|n| n > array))
                 && let Some(last) = occurrences(i, src(p)).last()
             {
-                hit.also(last.clone());
+                hit.also(last);
             }
         }
         for n in i.descendants() {

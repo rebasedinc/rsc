@@ -62,7 +62,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
         for (_, v) in b.child_nodes().filter_map(binding) {
             if let Some(key) = method(v, "clone")
                 && ty(i, src(key)) == Some("String")
-                && occurrences(b, src(key)).last() == Some(&key.range())
+                && occurrences(b, src(key)).last() == Some(key.range())
             {
                 out.add(
                     "clippy::redundant_clone",

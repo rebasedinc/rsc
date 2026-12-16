@@ -414,11 +414,23 @@ fn has_derive(n: Node<'_>, key: &str) -> Option<Span> {
         .filter(|a| a.kind() == N::Attribute && src(*a).starts_with("#[derive("))
         .find_map(|a| token(a, key))
 }
-fn occurrences(n: Node<'_>, part: &str) -> Vec<Span> {
+fn occurrences(n: Node<'_>, part: &str) -> impl Iterator<Item = Span> {
     n.tokens()
-        .filter_map(|(_, r)| (slice(n, r.clone()) == part).then_some(r))
-        .collect()
+        .filter_map(move |(_, r)| (slice(n, r.clone()) == part).then_some(r))
 }
+
+fn single_use(n: Node<'_>, key: &str) -> Option<Span> {
+    let mut uses = occurrences(n, key);
+    let first = uses.next()?;
+    uses.next().is_none().then_some(first)
+}
+
+fn two_uses(n: Node<'_>, key: &str) -> Option<(Span, Span)> {
+    let mut uses = occurrences(n, key);
+    let pair = (uses.next()?, uses.next()?);
+    uses.next().is_none().then_some(pair)
+}
+
 fn function(n: Node<'_>) -> bool {
     n.kind() == N::Item && word(n, "fn")
 }

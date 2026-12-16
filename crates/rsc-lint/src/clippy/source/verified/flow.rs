@@ -22,7 +22,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, origins: &[(&str, Span)]) {
                     out.add("clippy::main_recursion", "recursing into entrypoint `main`", p.range());
                 }
                 for p in params(i).filter_map(first) {
-                    if let [r] = occurrences(b, src(p)).as_slice()
+                    if let Some(r) = single_use(b, src(p))
                         && call.range().contains(&r.start)
                     {
                         out.add(
@@ -30,7 +30,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, origins: &[(&str, Span)]) {
                             "parameter is only used in recursion",
                             p.range(),
                         )
-                        .also(r.clone());
+                        .also(r);
                     }
                 }
             } else if !word(i, "const")
@@ -119,15 +119,15 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, origins: &[(&str, Span)]) {
         let Some(t) = child(i, N::Type) else { continue };
         for m in items(i).filter(|n| function(*n)) {
             if let Some(key) = name(m)
-                && let [a, b] = occurrences(m, "self").as_slice()
+                && let Some((a, b)) = two_uses(m, "self")
                 && src(m).contains(&format!("self.{key}("))
             {
                 out.add(
                     "clippy::self_only_used_in_recursion",
                     "`self` is only used in recursion",
-                    a.clone(),
+                    a,
                 )
-                .also(b.clone());
+                .also(b);
             }
             match src(t) {
                 "std::fmt::Display" => {

@@ -54,7 +54,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, sizes: &[(&str, u64)], limit
                     .filter_map(binding)
                     .filter(|(p, _)| p.range().end < suspend.start)
                 {
-                    if !occurrences(b, src(p)).iter().any(|r| r.start > suspend.end) {
+                    if !occurrences(b, src(p)).any(|r| r.start > suspend.end) {
                         continue;
                     }
                     if src(v).ends_with(".lock().unwrap()") {
@@ -101,7 +101,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, sizes: &[(&str, u64)], limit
                 .filter_map(binding)
                 .find(|(_, v)| direct_call(*v, "Rc::new").is_some())
                 && let Some(r) = token(body, "await")
-                && occurrences(body, src(p)).iter().any(|x| x.start > r.end)
+                && occurrences(body, src(p)).any(|x| x.start > r.end)
             {
                 out.add(
                     "clippy::future_not_send",
@@ -146,7 +146,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, sizes: &[(&str, u64)], limit
                         );
                     }
                 } else if src(v).ends_with(".lock().unwrap()")
-                    && occurrences(b, src(p)).len() == 2
+                    && two_uses(b, src(p)).is_some()
                     && src(b).contains(&format!("{}.len()", src(p)))
                     && b.child_nodes().count() > 2
                 {

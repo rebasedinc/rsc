@@ -19,7 +19,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, limit: usize, rename: (&str,
             }
             if path == "std::fmt::Write"
                 && nodes(root, N::Postfix).any(|m| method(m, "write_str").is_some())
-                && occurrences(root, "Write").len() == 1
+                && single_use(root, "Write").is_some()
             {
                 out.add(
                     "clippy::unused_trait_names",
@@ -57,7 +57,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, limit: usize, rename: (&str,
                         let used: Vec<_> = items(def)
                             .chain(fields(def))
                             .filter_map(name)
-                            .filter(|s| occurrences(root, s).len() > 1)
+                            .filter(|s| occurrences(root, s).nth(1).is_some())
                             .collect();
                         if used.is_empty() {
                             continue;

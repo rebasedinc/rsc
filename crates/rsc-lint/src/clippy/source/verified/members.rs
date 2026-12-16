@@ -117,7 +117,7 @@ fn method_item(root: Node<'_>, m: Node<'_>, owner: Option<&str>, out: &mut Outpu
     }
     if child(m, N::Visibility).is_none()
         && let Some(p) = receiver
-        && occurrences(m, "self").len() == 1
+        && single_use(m, "self").is_some()
     {
         out.add("clippy::unused_self", "unused `self` argument", p.range());
     }
