@@ -17,6 +17,7 @@ const FLATTEN_DEPTH: usize = 24;
 const DEPTH_LIMIT: usize = 64;
 const GROUP_LIMIT: usize = 4096;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Grammar {
     Items,
     Expression,
@@ -30,7 +31,7 @@ pub(crate) fn file<'s>(
     points: Option<&mut Vec<edit::Point>>,
 ) -> SyntaxTree<'s> {
     if source.len() >= u32::MAX as usize {
-        return oversized(source, edition, points.is_some());
+        return oversized(source, edition, grammar, points.is_some());
     }
     let mut p = Parser::new(source, edition);
     if points.is_some() {
@@ -69,12 +70,12 @@ fn parse_tree<'s>(mut p: Parser<'s>, grammar: Grammar, points: Option<&mut Vec<e
             }
         }
     }
-    if !matches!(grammar, Grammar::Group) || !p.tree.errors.is_empty() {
+    if grammar != Grammar::Group || !p.tree.errors.is_empty() {
         p.end = p.len();
         p.finish(root, N::File);
     }
     if p.overflow || p.tree.nodes.len().saturating_add(p.damaged.len()) >= u32::MAX as usize {
-        return oversized(p.tree.source, p.edition, p.points.is_some());
+        return oversized(p.tree.source, p.edition, grammar, p.points.is_some());
     }
     p.check_delimiters();
     preorder(&mut p.tree.nodes);
@@ -92,10 +93,10 @@ fn parse_tree<'s>(mut p: Parser<'s>, grammar: Grammar, points: Option<&mut Vec<e
         *points = p.points.expect("an editable parse records grammar entries");
         points.shrink_to_fit();
     }
-    p.tree.finish(p.edition, editable)
+    p.tree.finish(p.edition, grammar, editable)
 }
 
-fn oversized(source: &[u8], edition: Edition, editable: bool) -> SyntaxTree<'_> {
+fn oversized(source: &[u8], edition: Edition, grammar: Grammar, editable: bool) -> SyntaxTree<'_> {
     let root = Record {
         first: 0,
         end: 1,
@@ -114,7 +115,7 @@ fn oversized(source: &[u8], edition: Edition, editable: bool) -> SyntaxTree<'_> 
             range: 0..source.len(),
         }],
     }
-    .finish(edition, editable)
+    .finish(edition, grammar, editable)
 }
 
 /// Requests at least 16 more records. Larger buffers grow by one fifth of their length.
@@ -227,11 +228,12 @@ struct Buffers<'s> {
 }
 
 impl<'s> Buffers<'s> {
-    fn finish(self, edition: Edition, editable: bool) -> SyntaxTree<'s> {
+    fn finish(self, edition: Edition, grammar: Grammar, editable: bool) -> SyntaxTree<'s> {
         SyntaxTree {
             source: self.source,
             tables: Tables {
                 edition,
+                grammar,
                 leaves: Table::new(self.leaves, editable),
                 nodes: Table::new(self.nodes, editable),
                 errors: Table::new(self.errors, editable),

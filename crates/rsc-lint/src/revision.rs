@@ -157,7 +157,7 @@ impl<'p, 'rules> CheckedFile<'p, 'rules, '_> {
 
     /// Check a new tree under this result's policy. An unchanged tree shares the original findings.
     /// Across an edit, equal items can reuse findings at their new byte offsets.
-    /// A change of edition requires a clean evaluation.
+    /// A change of edition or grammar entry requires a clean evaluation.
     ///
     /// # Errors
     /// Returns a typed error for an incomplete evaluation. The previous result remains usable.
@@ -167,7 +167,7 @@ impl<'p, 'rules> CheckedFile<'p, 'rules, '_> {
         mut limits: Limits,
     ) -> Result<CheckedFile<'p, 'rules, 't>, CheckError<'rules>> {
         let root = tree.root();
-        if self.tree.edition() != tree.edition() {
+        if !self.tree.same_grammar(tree) {
             return self.rules.check_file(tree, limits);
         }
         if self.rules.unchanged(self.tree, tree, &mut limits.work)? {
@@ -190,7 +190,7 @@ impl<'p, 'rules> CheckedFile<'p, 'rules, '_> {
 }
 
 impl<'a> Rules<'a> {
-    // The caller checks the edition before comparing source bytes.
+    // The caller checks the grammar before comparing source bytes.
     pub(super) fn unchanged(
         &self,
         previous: &SyntaxTree<'_>,

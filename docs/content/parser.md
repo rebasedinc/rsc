@@ -135,6 +135,8 @@ assert_eq!(
 ```
 
 The caller controls access, retention and eviction. Two files with the same bytes can have different imports or lint policies.
+Use `SyntaxTree::same_grammar` to check the edition and grammar entry before you compare source bytes.
+For example, `42` is a valid included expression. A file of Rust items rejects it.
 `buffer_bytes` counts the capacity of each distinct live buffer once across the supplied revisions.
 It excludes handles, vector headers, reference counts and allocator overhead.
 

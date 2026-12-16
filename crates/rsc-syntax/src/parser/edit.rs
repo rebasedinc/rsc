@@ -456,6 +456,7 @@ impl<'s> ParseRevision<'s> {
                 source,
                 tables: Tables {
                     edition: old.edition(),
+                    grammar: old.tables.grammar,
                     leaves,
                     nodes,
                     errors: self.retained_errors(old_end, range.end),

@@ -107,7 +107,7 @@ Give each result to the existing owner that can prove when another request can u
 
 | Consumers | Reuse boundary | Condition for reuse |
 | --- | --- | --- |
-| Format, lint, editor | Borrow one syntax tree for a source revision and edition. Keep formatting output and lint findings separate. | Each consumer checks its own policy and configuration. An unsaved buffer belongs to its client. |
+| Format, lint, editor | Borrow one syntax tree for each source revision, edition and grammar entry. Keep formatting output and lint findings separate. | Each consumer checks its own policy and configuration. An unsaved buffer belongs to its client. |
 | Build, check, agent, CI | Share eligible compiler actions through Subrosa's planner and store. One worker claims an identical action. | Match the required artifact, toolchain, target, profile, features, flags, and observed inputs. A build still needs linkable output. |
 | Tests | Reuse an eligible passing case through `exec::reuse`. | Verify the test identity, executable, arguments, and observed inputs. Reexecute cases with unverified effects. |
 | Docs | Reuse eligible crate pages and index fragments through `exec::doc`. | Verify the inputs and fragment inventory. A public re-export can change another crate's pages or the shared index. |

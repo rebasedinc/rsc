@@ -151,7 +151,7 @@ When every rule is off, the evaluator returns an empty root result without reque
 6. Call `updated.into_prepared()` when you only need the facts. You can then release the tree.
 
 The caller supplies both parsed trees. Each revision borrows its own tree and the original registry.
-Equal source bytes in the same edition share the recorded inputs. An edition change requires fresh preparation.
+Equal bytes share recorded inputs only when both trees use the same [grammar and edition](parser.md#keep-an-open-file-for-several-readers).
 The evaluator compares siblings from both ends of each changed parent. It can reuse an unchanged method inside a changed implementation.
 An item without an aligned match needs a new check.
 
@@ -180,10 +180,10 @@ A completely disabled initial selection captured no syntax. Enabling a rule then
 3. Call `update` with the next tree. Read `work()` for item visits, workspace predicate dispatches, and reused item subtrees.
 4. Call `new_rules.recheck(&previous, limits)` to apply another compiled policy to the same tree.
 
-An identical tree shares the previous findings with zero lint evaluations. Equal bytes under the same edition also allow reuse.
+An identical tree shares the previous findings with zero lint evaluations. Equal bytes also permit reuse within one grammar and edition.
 After an edit, the evaluator compares siblings at the same position from either end of each changed parent.
 It reuses an item only when the original bytes match. It can reuse a method inside a changed implementation or module.
-Each reused subtree counts once. Items that do not align can require a new check. An edition change requires a clean check.
+Each reused subtree counts once. Items that do not align can require a new check. A different grammar or edition requires a clean check.
 
 A retained result records directives, matches, unfulfilled expectations, and external module declarations in evaluation order.
 A reused match keeps its byte range relative to the item. An expectation inside that item still owns its matches.

@@ -365,7 +365,7 @@ impl<'p, 'a> ModuleRevision<'p, 'a, '_> {
         self.module
     }
 
-    /// Compare items under the original policy. A new edition requires fresh preparation.
+    /// Compare items under the original policy. A new edition or grammar entry requires fresh preparation.
     /// Relocate local facts only. The next linked check applies all current enclosing expectations.
     ///
     /// # Errors
@@ -376,7 +376,7 @@ impl<'p, 'a> ModuleRevision<'p, 'a, '_> {
         mut work: usize,
     ) -> Result<ModuleRevision<'p, 'a, 't>, CheckError<'a>> {
         let policy = self.module.policy;
-        if tree.edition() != self.module.edition {
+        if !self.tree.same_grammar(tree) {
             return policy.module_revision(tree, work);
         }
         let module = if policy.unchanged(self.tree, tree, &mut work)? {

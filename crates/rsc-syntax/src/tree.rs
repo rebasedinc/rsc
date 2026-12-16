@@ -148,6 +148,7 @@ pub struct SyntaxTree<'s> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Tables {
     pub(crate) edition: Edition,
+    pub(crate) grammar: crate::parser::Grammar,
     pub(crate) leaves: Table<Leaf>,
     pub(crate) nodes: Table<Record>,
     pub(crate) errors: Table<ParseDiagnostic>,
@@ -193,6 +194,12 @@ impl<'s> SyntaxTree<'s> {
     /// Returns the language edition used to tokenize and parse this source.
     pub fn edition(&self) -> Edition {
         self.tables.edition
+    }
+
+    /// Compare the edition and grammar entry before reusing results across edits.
+    /// A file of items, an included expression and a macro group have different entries.
+    pub fn same_grammar(&self, other: &SyntaxTree<'_>) -> bool {
+        self.edition() == other.edition() && self.tables.grammar == other.tables.grammar
     }
 
     /// Returns the original bytes.

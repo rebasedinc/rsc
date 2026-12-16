@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use rsc_lint::{CheckError, Finding, Level, Limits, RuleFile, RuleLimit, Rules, Work};
-use rsc_syntax::{Edition, Error, OwnedRevision, ParseDiagnostic, ParseError, parse};
+use rsc_syntax::{Edition, Error, OwnedRevision, ParseDiagnostic, ParseError, parse, parse_expression};
 
 const POLICY: RuleFile<'static> = RuleFile {
     name: "team",
@@ -132,6 +132,29 @@ fn changes_in_file_context_require_clean_answers() {
         let clean = rules.check(&tree, Limits::default()).unwrap_err();
         assert!(matches!(clean, CheckError::Syntax(_)));
         assert_eq!(prior.update(&tree, Limits::default()).unwrap_err(), clean);
+    }
+}
+
+/// An include can switch between an expression and a list of items without a byte change.
+/// Reusing the earlier verdict hides the syntax error in the new context.
+#[test]
+fn changing_the_grammar_invalidates_equal_bytes() {
+    let rules = Rules::compile(&[RULE], |_, level| level).unwrap();
+    let limits = Limits::default();
+    let items = |s: &'static [u8]| parse(s, Edition::E2024);
+    let expr = |s: &'static [u8]| parse_expression(s, Edition::E2024);
+    for (old, new, what) in [
+        (expr(b"42"), items(b"42"), "item"),
+        (items(b"fn f() {}"), expr(b"fn f() {}"), "expression"),
+    ] {
+        let expected = CheckError::Syntax(ParseDiagnostic {
+            reason: ParseError::Expected(what),
+            range: 0..2,
+        });
+        let file = rules.check_file(&old, limits).unwrap();
+        let module = rules.module_revision(&old, limits.work).unwrap();
+        assert_eq!(file.update(&new, limits).unwrap_err(), expected);
+        assert_eq!(module.update(&new, limits.work).unwrap_err(), expected);
     }
 }
 
