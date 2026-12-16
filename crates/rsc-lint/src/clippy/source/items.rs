@@ -1,9 +1,11 @@
 //! Only a direct child of an implementation, trait or foreign block is an associated or foreign item.
 
 mod imports;
+mod signatures;
 mod spacing;
 
 pub use imports::{SINGLE_COMPONENT_PATH_IMPORTS, import_deletions};
+pub(super) use signatures::{INLINE_BOUNDS, RECEIVER, SPLIT_BOUNDS};
 pub(super) use spacing::{ATTRIBUTE_GAP, DOC_GAP};
 
 use std::{collections::BTreeMap, ops::Range, path::MAIN_SEPARATOR};
@@ -21,12 +23,14 @@ pub(super) struct Items {
     directory: String,
     // An item's original end delimits the scope of its immediate children in the preorder walk.
     scopes: Vec<(usize, Body)>,
+    derived_until: usize,
     singles: BTreeMap<usize, Vec<(Range<usize>, bool)>>,
 }
 
 #[derive(Debug)]
 enum Body {
     Associated,
+    Foreign,
     Trait,
     Function(usize),
     Module(usize),
@@ -74,13 +78,28 @@ impl Items {
             }
         }
         let parent = self.scopes.last().map(|(_, body)| body);
-        let associated = matches!(parent, Some(Body::Associated | Body::Trait));
+        let associated = matches!(parent, Some(Body::Associated | Body::Foreign | Body::Trait));
         let in_trait = matches!(parent, Some(Body::Trait));
         let has = |word: &[u8]| {
             item.children()
                 .any(|e| matches!(e, Element::Token(Kind::Keyword, r) if &bytes[r.start..r.end] == word))
         };
         let mut body = Body::Other;
+        if run.inline_bounds
+            && start >= self.derived_until
+            && !associated
+            && item
+                .child_nodes()
+                .take_while(|n| n.kind() == N::Attribute)
+                .filter_map(|n| crate::attribute::Meta::cast(n, bytes))
+                .any(|a| a.name == b"automatically_derived")
+        {
+            self.derived_until = end;
+        }
+        let inline = run.inline_bounds && start >= self.derived_until && !matches!(parent, Some(Body::Foreign));
+        if (inline || run.split_bounds || run.receiver) && has(b"fn") {
+            signatures::check(item, inline, run.split_bounds, run.receiver, emit);
+        }
         if &bytes[keyword.clone()] == b"use" && (run.singles || run.self_imports || run.renames) {
             self.imports(item, start, keyword.end, run, emit);
         }
@@ -97,7 +116,13 @@ impl Items {
             b"trait" => body = Body::Trait,
             b"impl" => body = Body::Associated,
             b"unsafe" | b"extern" | b"default" | b"auto" if item.child_nodes().any(|n| n.kind() == N::Item) => {
-                body = if has(b"trait") { Body::Trait } else { Body::Associated };
+                body = if has(b"trait") {
+                    Body::Trait
+                } else if has(b"impl") {
+                    Body::Associated
+                } else {
+                    Body::Foreign
+                };
             }
             b"const" | b"static" if run.static_refs && !associated && !has(b"fn") => {
                 static_refs(item, &bytes[keyword.clone()] == b"const", emit);

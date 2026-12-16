@@ -55,11 +55,12 @@ The pinned driver checks [17 attribute rules](crates/rsc-lint/tests/fixtures/sto
 The [expected results](crates/rsc-lint/tests/fixtures/attributes.rs) include related spans, labels and placeholders.
 Keep the warning when a conditional attribute rewrite would delete a comment. Check the neighboring automatic edit separately.
 
-The pinned driver checks [55 source rules](crates/rsc-lint/tests/fixtures/stock/spelling.rs) in one edition 2024 library invocation.
+The pinned driver checks [58 source rules](crates/rsc-lint/tests/fixtures/stock/spelling.rs) in one edition 2024 library invocation.
 The attribute pass checks `cfg_not_test` and supplies the source policy for the other rules.
 The native tests use Rust 2021 and 2024. They check each rule alone and in the group under the same policy.
 Both implementations use independent expectations for [spelling](crates/rsc-lint/tests/fixtures/spelling.rs) and [structure](crates/rsc-lint/tests/fixtures/structure.rs).
 The comparison includes each formatting note, module path and visibility alternative.
+Check both primary ranges of a split bound. Verify the removal and insertion together for each signature change.
 Module suggestions keep the source directory spelling and use the host separator for each new path component.
 The same invocation checks a forwarded item and a generated module. Check both expansion spans on each generated suggestion.
 The [item tests](crates/rsc-lint/tests/clippy/expansion.rs) also check repeated input, directive offsets and incomplete evidence.

@@ -34,7 +34,7 @@ pub struct SourceMatch<'a> {
     pub note: Option<&'static str>,
     /// The driver level and text of a note or help message.
     pub advice: Option<(&'static str, Cow<'static, str>)>,
-    /// An earlier occurrence or a labeled range that explains the primary warning.
+    /// A related range. A second primary range has an empty label.
     pub related: Option<(Range<usize>, &'static str)>,
     change: Change<'a>,
 }
@@ -46,6 +46,7 @@ enum Change<'a> {
     Proposal(&'static str, Cow<'a, str>),
     Suggest(Range<usize>, &'static str, String),
     Remove(Range<usize>),
+    Multipart(Vec<(Range<usize>, String)>),
     Octal(u8),
     Tabs,
     BlankLines(Vec<Range<usize>>),
@@ -83,6 +84,7 @@ impl<'a> SourceMatch<'a> {
             Change::Proposal(mode, text) => vec![(self.range, mode, text.into_owned())],
             Change::Suggest(range, mode, text) => vec![(range, mode, text)],
             Change::Remove(range) => vec![(range, automatic, String::new())],
+            Change::Multipart(parts) => parts.into_iter().map(|(r, text)| (r, automatic, text)).collect(),
             Change::Tabs => vec![(self.range.clone(), "MaybeIncorrect", "    ".repeat(self.range.len()))],
             Change::BlankLines(gaps) => gaps.into_iter().map(|r| (r, "MaybeIncorrect", String::new())).collect(),
             Change::Octal(value) => {
@@ -145,6 +147,9 @@ struct Passes {
     lifetimes: bool,
     bindings: bool,
     static_refs: bool,
+    inline_bounds: bool,
+    split_bounds: bool,
+    receiver: bool,
     precedence: bool,
     operators: bool,
     adjacent: bool,
@@ -210,6 +215,9 @@ impl Passes {
             lifetimes: include("clippy::single_char_lifetime_names"),
             bindings: include(items::BINDINGS),
             static_refs: include(items::STATIC_REFS),
+            inline_bounds: include(items::INLINE_BOUNDS),
+            split_bounds: include(items::SPLIT_BOUNDS),
+            receiver: include(items::RECEIVER),
             operators: include("clippy::suspicious_assignment_formatting")
                 || include("clippy::suspicious_unary_op_formatting"),
             adjacent: include("clippy::possible_missing_else"),
@@ -342,6 +350,9 @@ impl SourceChecks {
                     || run.fields
                     || run.bindings
                     || run.static_refs
+                    || run.inline_bounds
+                    || run.split_bounds
+                    || run.receiver
                     || run.modules
                     || run.exports
                     || run.singles

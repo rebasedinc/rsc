@@ -216,6 +216,7 @@ fn fixtures() -> [Fixture; 4] {
                 "expansion::nested_forwarding",
                 "expansion::forwarded_comment",
                 "expansion::literal_origins",
+                "expansion::signature_origins",
                 "expansion::environment_identity",
                 "expansion::macro_contexts",
                 "expansion::repeated_input",
@@ -728,11 +729,16 @@ fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
         }
     }
     if !labeled && let Some((range, message)) = &hit.related {
-        let Some(note) = spans.next() else { return false };
-        if !primary.contains(&format!(r#""message":"{message}""#))
-            || !exact_span(note, range)
-            || !note.contains(no_edit)
-        {
+        let Some(other) = spans.next() else { return false };
+        if !exact_span(other, range) || !other.contains(no_edit) {
+            return false;
+        }
+        if message.is_empty() {
+            // Both occurrences of a split bound belong to the primary diagnostic.
+            if primary.contains(r#""children":"#) || !other.contains(r#""label":null"#) {
+                return false;
+            }
+        } else if !primary.contains(&format!(r#""message":"{message}""#)) {
             return false;
         }
     }

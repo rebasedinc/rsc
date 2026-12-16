@@ -1,0 +1,4 @@
+trait Api {
+    fn call<'long: 'short, 'short, T: Clone>(self: &'long mut Self, arg: T) where T: Send, T: Sync;
+    fn keep<U: /* reason */ Copy>(self: /* another */ &Self);
+}

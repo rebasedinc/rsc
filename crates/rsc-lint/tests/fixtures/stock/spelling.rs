@@ -411,6 +411,43 @@ pub fn quiet_bounds(a: i32, b: i32) {
     let _ = 'A'..'Z';
 }
 
+pub fn split<T: Clone + Copy, U: Into<(u8, u16)>, const N: usize>(x: T) -> T
+where T: Send, U: Sync, { x }
+pub fn lifetime<'long: 'short, 'short, 'other>(x: &'long str) where 'long: 'other {}
+pub fn projection<I: Iterator>() where I::Item: Copy {}
+pub fn binder<P: Copy>() where for<'any> P: Fn(&'any str) {}
+pub fn empty_binder<H: Copy>() where for<'any> H: {}
+pub fn guarded<#[cfg(not(feature = "small"))] G: Send>() {}
+pub fn unguarded<#[cfg(not(feature = "small"))] G, Q: Send>() {}
+pub fn no_inline<V>() where V: Copy {}
+pub fn retained<K: /* key */ Clone>() {}
+pub fn interior<X: Send + /* keep */ Sync>() {}
+pub fn trailing<Y: Copy +>() {}
+pub fn empty_colon<Z: >() where Z: Copy {}
+pub struct Wrapper<T: Clone>(T);
+impl<T: Clone> Wrapper<T> {
+    pub fn take(self: Self) {}
+    pub fn change(mut self: Self) {}
+    pub fn read(#[allow(unused)] self: &Self) {}
+    pub fn write<'ctx>(self: &'ctx mut Self) {}
+    pub fn pointer(self: Box<Self>) {}
+    pub fn borrowed(mut self: &Self) {}
+    pub fn comment(self: /* reason */ &mut Self) {}
+    pub fn takes(&self, other: Self) {}
+}
+pub trait Interface {
+    fn extra<A: Send>(self: &mut Self, _: A) -> usize;
+    fn empty_where<B: Clone>(&self) where;
+}
+#[automatically_derived]
+impl<T: Clone> Wrapper<T> {
+    pub fn auto<D: Send>(&self) {}
+}
+#[allow(clippy::inline_trait_bounds, clippy::multiple_bound_locations, reason = "control")]
+pub fn quiet_split<S: Copy>() where S: Send {}
+#[allow(clippy::needless_arbitrary_self_type, reason = "control")]
+impl<T: Clone> Wrapper<T> { fn quiet_self(self: Self) {} }
+
 pub fn units() -> () { () }
 pub fn annotated() -> /* retain */ () { (/* final */) }
 pub fn returning() { return (); }

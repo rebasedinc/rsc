@@ -91,6 +91,10 @@ pub(super) fn input(bytes: &[u8]) {
                         node.range().start <= range.start && range.start <= range.end && range.end <= node.range().end
                     );
                     let rule = hit.rule;
+                    if rule == "clippy::multiple_bound_locations" {
+                        let (other, label) = hit.related.as_ref().expect("second primary range");
+                        assert!(label.is_empty() && range.end <= other.start && other.end <= node.range().end);
+                    }
                     for (edit, _, replacement) in hit.edits() {
                         if rule == "clippy::single_component_path_imports" {
                             assert!(replacement.is_empty());
@@ -100,6 +104,8 @@ pub(super) fn input(bytes: &[u8]) {
                                 assert!(edit.start == 0 || bytes[edit.start - 1] == b'\n');
                                 assert!(matches!(&bytes[range.end..edit.end], b"\n" | b"\r\n"));
                             }
+                        } else if rule == "clippy::inline_trait_bounds" && !replacement.is_empty() {
+                            assert!(edit.is_empty() && range.end < edit.start && edit.start <= node.range().end);
                         } else {
                             assert!(range.start <= edit.start && edit.end <= range.end);
                         }

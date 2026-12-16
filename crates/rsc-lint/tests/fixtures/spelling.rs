@@ -176,6 +176,7 @@ pub(super) fn expected(native: bool) -> Vec<Finding> {
         ));
     }
     bounds(&mut findings, native);
+    signatures(&mut findings, native);
     units(&mut findings, native);
     findings
 }
@@ -221,6 +222,164 @@ fn bounds(out: &mut Vec<Finding>, native: bool) {
     }
 }
 
+fn signatures(out: &mut Vec<Finding>, native: bool) {
+    let split = |name: &str, declaration: &str, predicate: &str| {
+        let at = anchor(declaration);
+        let other = anchor(predicate);
+        Finding {
+            rule: "clippy::multiple_bound_locations",
+            range: at..at + name.len(),
+            message: "bound is defined in more than one place".into(),
+            advice: None,
+            related: Some((other..other + name.len(), String::new())),
+            edits: Vec::new(),
+        }
+    };
+    out.push(split("T", "T: Clone + Copy, U:", "T: Send, U: Sync"));
+    out.push(split("U", "U: Into<(u8, u16)>", "U: Sync, { x }"));
+    out.push(inline(
+        "<T: Clone + Copy, U: Into<(u8, u16)>, const N: usize>",
+        &[": Clone + Copy", ": Into<(u8, u16)>"],
+        "where T: Send, U: Sync",
+        ", T: Clone + Copy, U: Into<(u8, u16)>",
+        true,
+    ));
+    out.push(split("'long", "'long: 'short", "'long: 'other"));
+    out.push(inline(
+        "<'long: 'short, 'short, 'other>",
+        &[": 'short"],
+        "where 'long: 'other",
+        ", 'long: 'short",
+        true,
+    ));
+    out.push(inline(
+        "<I: Iterator>",
+        &[": Iterator"],
+        "where I::Item: Copy",
+        ", I: Iterator",
+        true,
+    ));
+    out.push(split("P", "P: Copy>", "P: Fn(&'any str)"));
+    out.push(inline(
+        "<P: Copy>",
+        &[": Copy"],
+        "where for<'any> P: Fn(&'any str)",
+        ", P: Copy",
+        true,
+    ));
+    out.push(split("H", "H: Copy>", "H: {}"));
+    out.push(inline(
+        "<H: Copy>",
+        &[": Copy"],
+        "where for<'any> H:",
+        ", H: Copy",
+        true,
+    ));
+    out.push(inline(
+        r#"<#[cfg(not(feature = "small"))] G: Send>"#,
+        &[": Send"],
+        "G: Send>()",
+        " where G: Send",
+        !native,
+    ));
+    out.push(inline(
+        r#"<#[cfg(not(feature = "small"))] G, Q: Send>"#,
+        &[": Send"],
+        "G, Q: Send>()",
+        " where Q: Send",
+        true,
+    ));
+    out.push(inline(
+        "<K: /* key */ Clone>",
+        &[": /* key */ Clone"],
+        "retained<K: /* key */ Clone>()",
+        " where K: Clone",
+        !native,
+    ));
+    out.push(inline(
+        "<X: Send + /* keep */ Sync>",
+        &[": Send + /* keep */ Sync"],
+        "interior<X: Send + /* keep */ Sync>()",
+        " where X: Send + /* keep */ Sync",
+        true,
+    ));
+    out.push(inline(
+        "<Y: Copy +>",
+        &[": Copy"],
+        "trailing<Y: Copy +>()",
+        " where Y: Copy",
+        !native,
+    ));
+
+    let receiver = |context: &str, param: &str, prefix: Option<&str>| {
+        let start = anchor(context) + context.find(param).expect("receiver");
+        let end = start + param.len();
+        let mut edits = Vec::new();
+        if let Some(prefix) = prefix {
+            let colon = start + param.find(':').expect("explicit receiver");
+            edits.push((colon..end, "MachineApplicable", String::new()));
+            if !prefix.is_empty() {
+                edits.push((start..start, "MachineApplicable", prefix.to_owned()));
+            }
+        }
+        Finding {
+            range: start..end,
+            rule: "clippy::needless_arbitrary_self_type",
+            message: "the type of the `self` parameter does not need to be arbitrary".into(),
+            advice: prefix.map(|_| ("help", "remove the type".into())),
+            related: None,
+            edits,
+        }
+    };
+    out.push(receiver("take(self: Self)", "self: Self", Some("")));
+    out.push(receiver("change(mut self: Self)", "mut self: Self", Some("")));
+    out.push(receiver("#[allow(unused)] self: &Self", "self: &Self", Some("&")));
+    out.push(receiver(
+        "write<'ctx>(self: &'ctx mut Self)",
+        "self: &'ctx mut Self",
+        Some("&'ctx mut "),
+    ));
+    out.push(receiver(
+        "comment(self: /* reason */ &mut Self)",
+        "self: /* reason */ &mut Self",
+        (!native).then_some("&mut "),
+    ));
+    out.push(inline(
+        "<A: Send>",
+        &[": Send"],
+        "self: &mut Self, _: A) -> usize",
+        " where A: Send",
+        true,
+    ));
+    out.push(receiver(
+        "extra<A: Send>(self: &mut Self",
+        "self: &mut Self",
+        Some("&mut "),
+    ));
+    out.push(inline(
+        "<B: Clone>",
+        &[": Clone"],
+        "empty_where<B: Clone>(&self) where",
+        " B: Clone",
+        true,
+    ));
+}
+
+fn inline(list: &str, remove: &[&str], after: &str, add: &str, safe: bool) -> Finding {
+    let mut hit = simple(list, "clippy::inline_trait_bounds", "inline trait bounds used", None);
+    if safe {
+        hit.advice = Some(("help", "move bounds to a `where` clause".into()));
+        for part in remove {
+            let start = hit.range.start + list.find(part).expect("inline bound");
+            hit.edits
+                .push((start..start + part.len(), "MachineApplicable", String::new()));
+        }
+        let at = anchor(after) + after.len();
+        hit.edits.push((at..at, "MachineApplicable", add.into()));
+    }
+    hit
+}
+
 // The driver checks final expressions before expansion diagnostics and return types after them.
 // The native walk follows source order. The item tests supply verified macro occurrences separately.
 fn units(out: &mut Vec<Finding>, native: bool) {
@@ -252,15 +411,27 @@ fn units(out: &mut Vec<Finding>, native: bool) {
         false,
     );
     let last = unit("(/* final */)", "(/* final */)", tail, "remove the final `()`", false);
+    let callback = || {
+        inline(
+            "<F: Fn(u8) -> ()>",
+            &[": Fn(u8) -> ()"],
+            "consume<F: Fn(u8) -> ()>(f: F)",
+            " where F: Fn(u8) -> ()",
+            true,
+        )
+    };
     if native {
         out.extend([arrow, value, commented, last]);
     } else {
-        out.extend([value, last]);
+        out.extend([value, last, callback()]);
         spacing(out);
         out.extend(super::structure::expanded());
         out.extend([arrow, commented]);
     }
     out.push(unit("return ();", "()", "unneeded `()`", "remove the `()`", true));
+    if native {
+        out.push(callback());
+    }
     out.push(unit("Fn(u8) -> ()", " -> ()", signature, "remove the `-> ()`", true));
     for context in ["// retain this note\n    -> ()", "continued()\n    -> ()"] {
         let mut hit = unit(context, "\n    -> ()", signature, "remove the `-> ()`", true);

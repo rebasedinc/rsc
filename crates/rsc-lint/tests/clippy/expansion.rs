@@ -12,6 +12,58 @@ use rsc_lint::{
 use rsc_syntax::{Edition, parse};
 use std::collections::BTreeSet;
 
+/// Repeated items must keep each distinct predicate for the same parameter.
+/// Relocate all edits to the original file. Only the caller supplies an explicit receiver.
+#[test]
+fn signature_origins() {
+    let src = b"emit!{impl A { fn f<T: Copy>(self: &Self) where T: Send, T: Sync {} }}";
+    let tree = parse(src, Edition::E2024);
+    let item = SourceItem::parse(1, &tree, 6..src.len() - 1).expect("implementation");
+    let split = "clippy::multiple_bound_locations";
+    let inline = "clippy::inline_trait_bounds";
+    let receiver = "clippy::needless_arbitrary_self_type";
+    let hits = item
+        .check(
+            &[Caller("src"), Caller("src"), LocalExpansion],
+            256,
+            |rule| [split, inline, receiver].contains(&rule),
+            |_, _, _| Some(Deny),
+        )
+        .expect("verified occurrences");
+    let actual: Vec<_> = hits
+        .iter()
+        .map(|h| {
+            let m = &h.finding;
+            (h.occurrence, h.level, m.rule, m.range.clone(), m.related.clone())
+        })
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            (0, Deny, split, 20..21, Some((48..49, ""))),
+            (0, Deny, split, 20..21, Some((57..58, ""))),
+            (0, Deny, inline, 19..28, None),
+            (0, Deny, receiver, 29..40, None),
+            (2, Deny, split, 20..21, Some((48..49, ""))),
+            (2, Deny, split, 20..21, Some((57..58, ""))),
+            (2, Deny, inline, 19..28, None),
+        ]
+    );
+    let edits: Vec<_> = hits.into_iter().flat_map(|h| h.finding.edits()).collect();
+    let auto = "MachineApplicable";
+    assert_eq!(
+        edits,
+        [
+            (21..27, auto, String::new()),
+            (64..64, auto, ", T: Copy".into()),
+            (33..40, auto, String::new()),
+            (29..29, auto, "&".into()),
+            (21..27, auto, String::new()),
+            (64..64, auto, ", T: Copy".into()),
+        ]
+    );
+}
+
 /// A forwarded doc comment becomes an outer attribute. Preserve the second CRLF and the declaration label.
 /// A local expansion with the same original bytes must not repeat the warning.
 #[test]

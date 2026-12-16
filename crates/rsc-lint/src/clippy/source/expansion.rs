@@ -200,6 +200,7 @@ impl<'s> SourceItem<'s> {
                             rule,
                             hit.range.start,
                             hit.range.end,
+                            hit.related.as_ref().map(|(r, _)| (r.start, r.end)),
                             level as u8,
                             path,
                             expanded,
@@ -226,6 +227,7 @@ fn in_expansion(rule: &str) -> bool {
     !matches!(
         rule,
         super::items::BINDINGS
+            | super::items::RECEIVER
             | super::items::DOC_GAP
             | super::items::ATTRIBUTE_GAP
             | super::items::STATIC_REFS
@@ -248,6 +250,11 @@ impl SourceMatch<'_> {
         match &mut self.change {
             Change::Remove(range) | Change::Suggest(range, _, _) => *range = start + range.start..start + range.end,
             Change::Raw(_, base) | Change::Precedence(_, base) => *base = start,
+            Change::Multipart(parts) => {
+                for (range, _) in parts {
+                    *range = start + range.start..start + range.end;
+                }
+            }
             Change::BlankLines(gaps) => {
                 for gap in gaps {
                     *gap = start + gap.start..start + gap.end;

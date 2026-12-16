@@ -716,6 +716,9 @@ fn read(s: &&[i32]) {
 /// Group gaps across attributes without deleting comments. Ignore a blank line inside a block comment.
 /// A negated test condition must exclude tests. An alternative can keep both builds active.
 /// A strict comparison can remove an overflow panic. An inclusive range must preserve the comment between its bounds.
+/// Link both occurrences of a split bound. Move only complete bounds and preserve comments and receiver lifetimes.
+/// A predicate outside a conditional parameter can name a type that another configuration removes.
+/// A mutable binding to a reference cannot become a mutable borrow.
 #[test]
 fn source_spellings() {
     for edition in [rsc_syntax::Edition::E2021, rsc_syntax::Edition::E2024] {
@@ -730,7 +733,7 @@ fn compare_source(source: &str, expected: &[spelling::Finding], edition: rsc_syn
     assert_eq!(tree.diagnostics(), &[]);
     let selected: std::collections::BTreeSet<_> = expected.iter().map(|m| m.rule).collect();
     let (policy, conditions) = AttributeChecks::new(|name| selected.contains(name))
-        .check(&tree, 4096, (1, 102), |r| {
+        .check(&tree, src.len(), (1, 102), |r| {
             !src[..r.start].ends_with(b"cfg_attr(any(), ")
         })
         .expect("fixture policy");

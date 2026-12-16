@@ -132,6 +132,9 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `cfg_not_test` | `#[cfg(not(test))]` excludes an item from tests. | `#[cfg(any(test, not(test)))]` includes both modes. |
 | `almost_complete_range` | `'a'..'z'` excludes `'z'`. | `'a'..='z'` includes both bounds. |
 | `int_plus_one` | `low + 1 <= high` uses a one-unit offset. | `low + 2 <= high` has a different boundary. |
+| `inline_trait_bounds` | `fn f<T: Copy>()` declares a bound on the parameter. | `fn f<T>() where T: Copy` uses a separate clause. |
+| `multiple_bound_locations` | `fn f<T: Copy>() where T: Send` splits the bounds on `T`. | A predicate on `T::Item` constrains the associated type. |
+| `needless_arbitrary_self_type` | `self: &'ctx mut Self` can use `&'ctx mut self`. | `self: Box<Self>` needs the explicit type. |
 | `just_underscores_and_digits` | `let _123 = 1;` names a local. | `_name2` includes letters. |
 | `option_env_unwrap` | `option_env!("KEY").unwrap()` can panic when the variable is absent. | `unwrap_or("default")` supplies a value. |
 | `redundant_field_names` | `Data { value: value }` repeats the name. | `Data { value: other.value }` reads a field. |
@@ -315,6 +318,20 @@ Check the iterator origin before offering a change. For example, `s.chars().nth(
 
 Both skip rules report on `skip(0).next()`. Their replacements overlap. Never apply them together.
 A comment inside a replacement withholds that proposal. An independent warning keeps its own level and range.
+
+## Function signatures
+
+The [signature checks](../../crates/rsc-lint/src/clippy/source/items/signatures.rs) compare functions and methods in the shared item walk.
+Each split bound has two primary ranges. The first identifies the declaration. The second identifies the subject in the `where` clause.
+Keep each predicate even when several refer to one declaration.
+
+Move all inline bounds together. Append them before the final comma of an existing clause.
+Withhold the move if it can remove a comment, leave a trailing `+` or refer to a conditional parameter.
+An edit to a nested return type can overlap the move. Check the combination before a write.
+
+An explicit receiver can keep its lifetime and mutability. A mutable binding such as `mut self: &Self` differs from a mutable borrow.
+Keep the warning without an edit if the receiver type contains a comment.
+Exclude receivers from generated code. A forwarded receiver retains its original source range.
 
 ## Generic parameters and patterns
 
