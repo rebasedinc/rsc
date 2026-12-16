@@ -8218,3 +8218,10 @@ fn conditional_body() {
 fn branch_assignment() {
     check_launch!("chain-width/branch-assignment");
 }
+
+/// Rustfmt keeps a statement if a method follows a block with code past the line limit.
+/// The formatter changed the statements inside that block.
+#[test]
+fn wide_block_receiver() {
+    check_launch!("chain-width/wide-block-receiver");
+}

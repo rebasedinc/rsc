@@ -201,6 +201,8 @@ A match guard can move below its pattern. A `for` loop can move its iterator bel
 A record field can break after its colon. Both styles keep raw strings beside the field name.
 Style 2024 also keeps ordinary string literals there.
 When a method call cannot fit a literal, the formatter can retain the enclosing statement. [Examples for both styles](../../crates/rsc-fmt/tests/fixtures/method-literal)
+When a method follows a block that has code past the line limit, the formatter [keeps the statement](../../crates/rsc-fmt/tests/fixtures/chain-width/wide-block-receiver-default.rs).
+A block with only a try operator formats normally.
 A grouped condition counts its closing parentheses even inside a [callback](../../crates/rsc-fmt/tests/fixtures/chain-width/guard-rows-default.rs).
 A [guard](../../crates/rsc-fmt/tests/fixtures/chain-width/guards-default.rs) can move below split alternatives or a pattern followed by a let chain.
 A [match subject](../../crates/rsc-fmt/tests/fixtures/chain-width/match-bindings-default.rs) can fit below a binding even when the brace needs another line.
