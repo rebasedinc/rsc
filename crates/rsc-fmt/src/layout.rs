@@ -1327,7 +1327,10 @@ impl<'s> Parts<'s> {
                             .map_or(Role::Punct(b':'), Role::RecordValue),
                         Kind::Punct(b':') if frame.body == Body::Record && parent == NodeKind::Aggregate => frame
                             .following_node(&mut self.next_child)
-                            .filter(|n| matches!(n.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix))
+                            .filter(|n| {
+                                matches!(n.kind(), NodeKind::Path | NodeKind::Literal | NodeKind::Postfix)
+                                    || n.kind() == NodeKind::Aggregate && n.text().ends_with(b"}")
+                            })
                             .map_or(Role::Punct(b':'), Role::RecordValue),
                         Kind::Punct(b':')
                             if parent == NodeKind::Field
@@ -3801,8 +3804,8 @@ pub(super) fn block_argument(mut value: SyntaxNode<'_>) -> bool {
         return true;
     }
     value = chains::argument_value(value);
-    // A call that contains a multiline tuple needs its own line in the enclosing list.
-    if value.kind() == NodeKind::Postfix
+    // A call or tuple that contains a multiline tuple needs its own line in the enclosing list.
+    if matches!(value.kind(), NodeKind::Postfix | NodeKind::Aggregate)
         && value.children().any(|c| {
             matches!(c, Element::Node(n)
             if n.kind() == NodeKind::Aggregate && chains::multiline_tuple(n))
@@ -4029,7 +4032,7 @@ enum CallFit {
     Range(u8),
     OpaqueGroup,
     LiteralReceiver(u8),
-    Receiver(u8),
+    Receiver { head: u8, full: Option<u8> },
     Method(chains::LastMethod),
     CallbackMethod(u8, u8),
     Packed(chains::MethodHeaders),
@@ -4172,13 +4175,22 @@ fn list_open<'s>(
                     let first_call = arguments == 1 && kind.call();
                     let record = first_call.then(|| shape.record_receiver()).flatten();
                     if let Some(width) = record {
-                        fit = CallFit::Receiver(width);
+                        fit = CallFit::Receiver {
+                            head: width,
+                            full: None,
+                        };
                         wide_receiver = true;
                         nested_chain = true;
                     } else if arguments == 1 && shape.receiver > 60 && !split {
                         wide_receiver = true;
-                        if first_call && shape.receiver_call() && !matches!(fit, CallFit::Closure(..)) {
-                            fit = CallFit::Receiver(chains::line_width(shape.receiver));
+                        if first_call && !matches!(fit, CallFit::Closure(..)) {
+                            let full = shape.block_receiver_width();
+                            if full.is_some() || shape.receiver_call() {
+                                fit = CallFit::Receiver {
+                                    head: chains::line_width(shape.receiver),
+                                    full,
+                                };
+                            }
                         }
                     }
                     if first_call && !split && record.is_none() {
@@ -4275,7 +4287,7 @@ fn list_open<'s>(
     let short_callee = kind.call() && arguments == 1 && closure.is_none() && chains::short_callee(node);
     // A short caller can share the start of the receiver even before a field or `.await`.
     let discard_fit = match fit {
-        CallFit::Receiver(_) => !short_callee,
+        CallFit::Receiver { .. } => !short_callee,
         _ => field,
     };
     if line_comment || discard_fit {
@@ -4370,12 +4382,6 @@ fn list_open<'s>(
         || arguments > 1 && opaque_group && !kind.call()
         || matches!(kind, ListKind::Tuple { packed: false, .. }) && chains::multiline_tuple(node)
         || closure_list.as_ref().is_some_and(|args| args.match_block.unwrap_or(args.required) > 60)
-        || arguments == 1
-            && !short_callee
-            && kind.call()
-            && last.is_some_and(|arg| {
-                arg.text().contains(&b'{') && chains::method_call(arg) && chains::aggregate_chain_breaks(arg)
-            })
         || nested_chain && !short_callee
             && !matches!(kind, ListKind::Array { elements: Elements::Single, .. })
             && !(arguments == 1 && matches!(fit, CallFit::Closure(..) | CallFit::Match(..)))
@@ -4495,6 +4501,7 @@ impl ListStart {
         arm_semicolon: bool,
     ) {
         let end = call.range().end;
+        let single = chains::sole_argument(call);
         let method = chains::method_call(call) || matches!(fit, CallFit::Block(block) if block.method);
         if method {
             statements.method(end, lines);
@@ -4514,7 +4521,7 @@ impl ListStart {
         // A separate argument must fit its path and comma, or its callee and opening parenthesis.
         let indent = (lines.depth + 1) * 4;
         if call.range().len() + indent > 95
-            && let Some(arg) = chains::sole_argument(call)
+            && let Some(arg) = single
             && let Some(statement) = statements.current.as_mut()
             && (arg.kind() == NodeKind::Path && type_width::path_overflows(arg, indent + 1)
                 || !method && chains::path_call_overflows(arg, indent))
@@ -4522,13 +4529,14 @@ impl ListStart {
             statement.retain = true;
             return;
         }
-        // A block argument needs room for its opening brace and both parentheses.
-        if lines.column() + 3 > 100 && chains::sole_argument(call).is_some_and(|arg| arg.kind() == NodeKind::Block) {
+        // A block shares its first line with both parentheses and the caller's closing punctuation.
+        if single.is_some_and(|arg| arg.kind() == NodeKind::Block) && lines.column() + 3 + reserve(&source[end..]) > 100
+        {
             self.vertical = true;
             return;
         }
         // A path used as a value has to fit with the closing punctuation before its type arguments can split.
-        if let Some(arg) = chains::sole_argument(call)
+        if let Some(arg) = single
             && arg.kind() == NodeKind::Path
             && arg.text().ends_with(b">")
             && let Some(width) = chains::operand_width(arg)
@@ -4716,10 +4724,21 @@ impl ListStart {
             }
             return;
         };
+        if !*combine_chain
+            && !self.vertical
+            && !chains::short_callee(call)
+            && let Some(arg) = single
+            && arg.text().contains(&b'{')
+            && chains::method_call(arg)
+            && chains::aggregate_chain_breaks(arg, indent)
+        {
+            self.vertical = true;
+            return;
+        }
         // Split the list first when an index still needs another line at the argument indent.
         if !self.vertical
             && call.range().len() > 100usize.saturating_sub(lines.column()) / 3
-            && let Some(arg) = chains::sole_argument(call)
+            && let Some(arg) = single
             && arg.text().ends_with(b"]")
             && chains::chain_operand(arg).kind() == NodeKind::Postfix
             && chains::operand_width(arg).is_some_and(|width| indent + width + 1 > 100)
@@ -4748,7 +4767,7 @@ impl ListStart {
                         }
                     )
             })
-            && let Some(array) = chains::sole_argument(call)
+            && let Some(array) = single
             && array.kind() == NodeKind::Aggregate
             && array.text().starts_with(b"[")
             && chains::array_chain_breaks(array, indent)
@@ -4762,7 +4781,7 @@ impl ListStart {
             && !self.vertical
             && let Some(tail) = lines.bytes[lines.start..].trim_ascii_start().strip_prefix(b">")
             && (tail.is_empty() || tail.starts_with(b"::"))
-            && let Some(width) = chains::sole_argument(call).and_then(chains::operand_width)
+            && let Some(width) = single.and_then(chains::operand_width)
             && lines.column() + width + 1 > lines.path_room(lists, reserve(&source[end..]))
         {
             self.vertical = true;
@@ -4850,9 +4869,9 @@ impl ListStart {
         let used = lines.column() + 2 + reserve;
         if method
             && !*combine_chain
-            && !matches!(fit, CallFit::Receiver(_))
+            && !matches!(fit, CallFit::Receiver { .. })
             && call.range().len() > 30
-            && let Some((head, tail, width)) = chains::sole_argument(call).and_then(chains::wide_method)
+            && let Some((head, tail, width)) = single.and_then(chains::wide_method)
             && used + width > 100
         {
             self.vertical = head > 60 || used + head > 100 || indent + tail + 1 + reserve <= 100;
@@ -4862,7 +4881,7 @@ impl ListStart {
         if method
             && !self.vertical
             && suffix.trim_ascii_start().starts_with(b"?")
-            && let Some(arg) = chains::sole_argument(call).map(chains::chain_operand)
+            && let Some(arg) = single.map(chains::chain_operand)
             && arg.kind() == NodeKind::Aggregate
             && arg.text().starts_with(b"[")
         {
@@ -4882,7 +4901,7 @@ impl ListStart {
             && !self.vertical
             && (lines.bytes[lines.start..].trim_ascii_start().starts_with(b".")
                 || lists.last().is_some_and(|l| l.vertical()))
-            && let Some(arg) = chains::sole_argument(call)
+            && let Some(arg) = single
             && let Some(left) = binary::cast_operand(arg)
             && let Some(width) = chains::operand_width(arg)
             && used + width > 100
@@ -4900,7 +4919,7 @@ impl ListStart {
         // The left operand of a cast can occupy the entire row. Only its first line counts toward the call limit.
         if !self.vertical
             && matches!(fit, CallFit::Default)
-            && let Some(arg) = chains::sole_argument(call)
+            && let Some(arg) = single
             && let Some(left) = binary::cast_operand(arg)
             && let Some((head, broken)) = chains::cast_head(left)
             && let Some(full) = chains::operand_width(arg)
@@ -5098,12 +5117,14 @@ impl ListStart {
             return;
         }
         // A receiver that breaks inside its own call can share a short callee's line.
-        if let CallFit::Receiver(receiver_call) = fit {
+        if let CallFit::Receiver { head, full } = fit {
             let jump = lines.bytes[lines.start..].trim_ascii_start().starts_with(b"return ");
-            if used + usize::from(receiver_call) + usize::from(jump) > 100 {
+            if used + usize::from(head) + usize::from(jump) > 100 {
                 self.vertical = false;
                 *call_tries = Some(0);
                 *combine_chain = true;
+            } else if let Some(width) = full {
+                self.vertical = used + usize::from(width) > 100;
             }
         }
         if self.vertical || outer_list {
@@ -5143,16 +5164,17 @@ impl ListStart {
         if prefix_room.is_some()
             && !method
             && call_tries.is_none()
-            && chains::sole_argument(call).is_some_and(|arg| chains::chain_operand(arg).text().starts_with(b"["))
+            && single.is_some_and(|arg| chains::chain_operand(arg).text().starts_with(b"["))
         {
             *call_tries = Some(0);
         }
         if call_tries.is_some() {
             let jump = lines.bytes[lines.start..].trim_ascii_start().starts_with(b"return ");
-            if chains::nested_head_overflows(call, room.saturating_sub(usize::from(jump && prefix_room.is_some()))) {
+            let remaining = prefix_room.map_or(room, |left| left.min(room.saturating_sub(usize::from(jump))));
+            if chains::nested_head_overflows(call, remaining) {
                 // A separate macro cannot shorten an overlong literal. Style 2021 keeps that source row.
                 if jump && lines.style == crate::StyleEdition::E2021
-                    && let Some(group) = chains::sole_argument(call).and_then(macro_args::call_group)
+                    && let Some(group) = single.and_then(macro_args::call_group)
                     // The last literal has no comma inside the macro.
                     && !macro_args::literals_fit(group, indent.saturating_sub(1), lines.style)
                 {
@@ -6471,18 +6493,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             Role::RecordValue(value) => {
                 lines.write(b":");
                 let column = lines.column() + 1;
-                // A call can split after its opening parenthesis. A path or literal must also fit the comma.
                 let call = value.kind() == NodeKind::Postfix;
-                let width = || {
-                    if call {
-                        chains::record_value_head(value, 100usize.saturating_sub(column))
-                    } else {
-                        chains::operand_width(value)
-                    }
-                };
+                let delimited = call || value.kind() == NodeKind::Aggregate;
                 if column + value.range().len() + 1 > 100
                     && lists.last().is_some_and(List::vertical)
-                    && let Some(width) = width()
+                    && let Some(width) = chains::record_value_head(value, 100usize.saturating_sub(column))
                     && column + width + usize::from(!call) > 100
                 {
                     let receiver = chains.last().is_some_and(|chain| part.range.start < chain.first_dot);
@@ -6493,9 +6508,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         _ => false,
                     };
                     let indent = (lines.depth + 1) * 4;
-                    if !keep_literal && indent + width + usize::from(receiver) <= 100 + usize::from(call) {
+                    if !keep_literal && indent + width + usize::from(receiver) <= 100 + usize::from(delimited) {
                         lines.line();
-                        if call {
+                        if delimited {
                             lines.depth += 1;
                             continuations.push((value.range(), false));
                         } else {
@@ -7988,9 +8003,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     }
                     // A closure or match arm block puts the enclosing punctuation on the next line.
                     let surrounding = match inserted_blocks.last() {
-                        Some((end, InsertedBlock::Closure | InsertedBlock::Arm { semicolon: false }))
-                            if *end == node.range().end =>
-                        {
+                        Some((end, InsertedBlock::Closure | InsertedBlock::Arm { semicolon: false })) => {
                             &source[..*end]
                         }
                         _ => source,
@@ -8006,6 +8019,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         bodies.last() == Some(&Body::Match),
                         chains.last(),
                     )?;
+                    // A chain cannot shorten an interior line of a macro in its receiver.
+                    if lines.start > at
+                        && lines.start - at > 100
+                        && chains.last().is_some_and(|chain| part.range.end <= chain.first_dot)
+                        && let Some(statement) = statements.current.as_mut()
+                    {
+                        statement.retain |= lines.bytes[at..lines.start]
+                            .split(|&b| b == b'\n')
+                            .skip(1)
+                            .any(|row| row.len() > 100 && chains::row_width(row) > 100);
+                    }
                     // A single opaque receiver has to fit even after moving below the binding.
                     if kept_macro
                         && row == lines.start

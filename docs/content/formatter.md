@@ -47,6 +47,8 @@ Custom attribute arguments keep their punctuation, including a trailing comma. [
 
 Long types can break inside their argument lists. A method chain can break before a method or inside its final call.
 A separate comment before a field or method uses the indentation of that link. [Chain comments](../../crates/rsc-fmt/tests/fixtures/chain-width/comments-default.rs)
+An [attribute above a receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/attributed-chain-default.rs) has its own line. It uses none of the chain width.
+A [chain in a record](../../crates/rsc-fmt/tests/fixtures/chain-width/record-chain-default.rs) starts at the indentation of the field value.
 A call measures all [conditional arguments](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-arguments-default.rs) before it splits a branch.
 A preceding block must fit beside the other arguments. A final block can put its body on a new line.
 A [method](../../crates/rsc-fmt/tests/fixtures/chain-width/path-arguments-default.rs) can break inside a type before the formatter joins its type arguments.
@@ -59,11 +61,14 @@ A [nested method](../../crates/rsc-fmt/tests/fixtures/chain-width/terminal-chain
 A [callback](../../crates/rsc-fmt/tests/fixtures/chain-width/wrapped-closures-default.rs) reserves space for each surrounding delimiter.
 A [binding](../../crates/rsc-fmt/tests/fixtures/chain-width/assignment-links-default.rs) can move if the final method then needs a block that saves two or more breaks.
 The first line reserves space for the [semicolon](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-margin-default.rs).
+The [try operator](../../crates/rsc-fmt/tests/fixtures/chain-width/callback-try-default.rs) can move a method below its receiver.
+A [macro inside a closure](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-callback-default.rs) counts only the closing delimiters inside the block.
 For a multiline [record](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-record-call-default.rs) or [async block](../../crates/rsc-fmt/tests/fixtures/chain-width/method-block-default.rs), only the opening must fit beside the binding.
 A [nested iterator](../../crates/rsc-fmt/tests/fixtures/chain-width/iterator-calls-default.rs) can move with its closure.
 Each enclosing call reserves its own closing parenthesis.
 A [borrowed array](../../crates/rsc-fmt/tests/fixtures/chain-width/array-calls-default.rs) inherits the remaining width of the enclosing argument.
 A field value can start on its own line when the first name of a chain cannot fit beside the field name.
+The same rule applies to the opening of a [nested record](../../crates/rsc-fmt/tests/fixtures/chain-width/record-head-default.rs).
 A [callback list](../../crates/rsc-fmt/tests/fixtures/chain-width/callback-pairs-default.rs) counts the full width of each earlier callback.
 An array type in a qualified path reserves space for the semicolon and its following space.
 A [callback or index receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/guard-list-default.rs) can move with its arguments.

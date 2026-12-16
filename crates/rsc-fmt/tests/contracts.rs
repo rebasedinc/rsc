@@ -7958,3 +7958,144 @@ fn split_path_calls() {
 fn product_path() {
     check_launch!("chain-width/product-path");
 }
+
+/// An attribute has its own line above a chain.
+/// The formatter missed the first dot or counted the attribute against the chain width.
+#[test]
+fn attributed_chain() {
+    check_launch!("chain-width/attributed-chain");
+}
+
+/// A short unsafe predicate can share a line with other methods.
+/// The formatter split the chain before the comparison.
+#[test]
+fn predicate_chain() {
+    let source = b"fn f() {\n    let len = (0..).take_while(|&i| unsafe { *ws.offset(i) != 0 }).count();\n}\n";
+    check_launch_pairs(source, source);
+}
+
+/// A tuple that contains a multiline tuple needs its own argument line.
+/// The formatter stopped at the outer comma.
+#[test]
+fn tuple_branch() {
+    check_launch!("chain-width/tuple-branch");
+}
+
+/// A chain inside a record field uses the field indentation.
+/// The formatter checked its width at column zero.
+#[test]
+fn record_chain() {
+    check_launch!("chain-width/record-chain");
+}
+
+/// A block argument reserves the statement terminator.
+/// The formatter left the opening brace on the last available column.
+#[test]
+fn block_terminator() {
+    check_launch!("chain-width/block-terminator");
+}
+
+/// An inner call inherits the remaining width of its caller.
+/// The formatter ignored the borrow when it measured the record argument.
+#[test]
+fn borrowed_record() {
+    check_launch!("chain-width/borrowed-record");
+}
+
+/// A single array element can start with two nested calls.
+/// The formatter omitted the first callee when it measured the chain.
+#[test]
+fn array_argument() {
+    check_launch!("chain-width/array-argument");
+}
+
+/// A closure method reserves its try operator.
+/// The formatter split the closure parameters instead of moving the method.
+#[test]
+fn callback_try() {
+    check_launch!("chain-width/callback-try");
+}
+
+/// A try operator leaves the inner function's argument limit in effect.
+/// The formatter split the innermost call and moved the binding.
+#[test]
+fn wrapper_try() {
+    check_launch!("chain-width/wrapper-try");
+}
+
+/// A nested call needs room for the match subject.
+/// The formatter split the receiver before it tried the inner argument list.
+#[test]
+fn wrapped_match() {
+    check_launch!("chain-width/wrapped-match");
+}
+
+/// Two closures can force a break inside a receiver.
+/// The formatter charged both closures to the outer method.
+#[test]
+fn receiver_closures() {
+    check_launch!("chain-width/receiver-closures");
+}
+
+/// A wrapper can keep the name of a method with three arguments.
+/// The formatter omitted that name from the chain width.
+#[test]
+fn wrapper_method() {
+    check_launch!("chain-width/wrapper-method");
+}
+
+/// A receiver can split its arguments beside a binding.
+/// The formatter moved it even when the callback then needed a block.
+#[test]
+fn callback_receiver() {
+    check_launch!("chain-width/callback-receiver");
+}
+
+/// A macro inside a new closure block counts only the enclosing call.
+/// The formatter moved its literal again on the second pass.
+#[test]
+fn nested_callback() {
+    check_launch!("chain-width/nested-callback");
+}
+
+/// A binding can move a chain to keep its final callback with the receiver.
+/// The formatter split the chain before that method.
+#[test]
+fn callback_binding() {
+    check_launch!("chain-width/callback-binding");
+}
+
+/// A receiver can share the first line with the last block of a tuple.
+/// The formatter counted the whole block.
+#[test]
+fn tuple_block() {
+    check_launch!("chain-width/tuple-block");
+}
+
+/// A short caller can share the start of a multiline async argument.
+/// The formatter split the caller even when the receiver already wrapped.
+#[test]
+fn async_try_receiver() {
+    check_launch!("chain-width/async-try-receiver");
+}
+
+/// A nested record can start below the field name.
+/// The formatter let its opening brace extend past the margin.
+#[test]
+fn record_head() {
+    check_launch!("chain-width/record-head");
+}
+
+/// A condition can move below a binding to keep both operators together.
+/// The formatter counted only the extra break in the body.
+#[test]
+fn condition_rows() {
+    check_launch!("chain-width/condition-rows");
+}
+
+/// A chain keeps its source when a macro in its receiver has an overlong line.
+/// The formatter moved the trailing method.
+#[test]
+fn macro_margin() {
+    check_launch!("chain-width/macro-margin");
+}
