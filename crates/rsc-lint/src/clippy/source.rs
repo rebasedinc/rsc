@@ -1,10 +1,15 @@
 //! Compare source rules in one preorder walk. The caller supplies active syntax and effective policy.
 
 mod attributes;
+pub mod calls;
+pub mod casts;
+pub mod conversions;
 mod expansion;
 mod expressions;
 mod items;
+pub mod macros;
 mod tokens;
+pub mod types;
 
 pub use attributes::AttributeChecks;
 pub use expansion::{ItemError, ItemMatch, ItemOrigin, SourceItem};
@@ -18,6 +23,29 @@ use super::{
     NEEDLESS_RAW_STRINGS, NumericMatch, NumericOptions, PatternChecks, PrecedenceMatch, REST_PATTERN_ACCESSIBLE_FIELD,
     RawStringMatch, numeric, raw_string,
 };
+
+const MACHINE: &str = "MachineApplicable";
+const REVIEW: &str = "MaybeIncorrect";
+const UNSPECIFIED: &str = "Unspecified";
+const PLACEHOLDERS: &str = "HasPlaceholders";
+
+// Caller-supplied facts cover only complete, active syntax. Never replace invalid bytes with a lossy spelling.
+fn text(node: SyntaxNode<'_>) -> Result<&str, Range<usize>> {
+    str::from_utf8(node.text()).map_err(|_| node.range())
+}
+
+// Rebuilding the expression can erase trivia between the retained operands. Keep the warning.
+fn preserve_comments(node: SyntaxNode<'_>, hits: &mut [SourceMatch<'_>]) {
+    if !hits.is_empty()
+        && node
+            .tokens()
+            .any(|(kind, _)| matches!(kind, Kind::LineComment(_) | Kind::BlockComment(_)))
+    {
+        for hit in hits {
+            hit.change = Change::None;
+        }
+    }
+}
 
 /// One candidate in the original source. Resolve its own policy before requesting replacements.
 #[derive(Debug)]
@@ -47,6 +75,7 @@ enum Change<'a> {
     Suggest(Range<usize>, &'static str, String),
     Remove(Range<usize>),
     Multipart(Vec<(Range<usize>, String)>),
+    Alternatives(Vec<&'static str>),
     Octal(u8),
     Tabs,
     BlankLines(Vec<Range<usize>>),
@@ -74,8 +103,18 @@ impl<'a> SourceMatch<'a> {
         self
     }
 
+    fn suggest(mut self, range: Range<usize>, mode: &'static str, replacement: impl Into<String>) -> Self {
+        self.change = Change::Suggest(range, mode, replacement.into());
+        self
+    }
+
+    fn replace(mut self, mode: &'static str, replacement: impl Into<Cow<'a, str>>) -> Self {
+        self.change = Change::Proposal(mode, replacement.into());
+        self
+    }
+
     /// Return the ordered ranges, driver applicability and replacement text for comparison only.
-    /// Numeric and octal suggestions are alternatives. Each other rule needs all its edits together.
+    /// Numeric, byte-order and octal suggestions are alternatives. Each other rule needs all its edits together.
     pub fn edits(self) -> Vec<(Range<usize>, &'static str, String)> {
         let automatic = "MachineApplicable";
         match self.change {
@@ -87,6 +126,10 @@ impl<'a> SourceMatch<'a> {
             Change::Multipart(parts) => parts.into_iter().map(|(r, text)| (r, automatic, text)).collect(),
             Change::Tabs => vec![(self.range.clone(), "MaybeIncorrect", "    ".repeat(self.range.len()))],
             Change::BlankLines(gaps) => gaps.into_iter().map(|r| (r, "MaybeIncorrect", String::new())).collect(),
+            Change::Alternatives(values) => values
+                .into_iter()
+                .map(|value| (self.range.clone(), REVIEW, value.to_owned()))
+                .collect(),
             Change::Octal(value) => {
                 // A null escape consumes only `\0`. Preserve the exact number of following digits.
                 let width = self.range.len() - 2;

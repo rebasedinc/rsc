@@ -384,6 +384,11 @@ mod packages;
 #[path = "fixtures/spelling.rs"]
 mod spelling;
 
+#[path = "fixtures/batches.rs"]
+mod batches;
+#[path = "clippy/batches.rs"]
+mod resolved;
+
 #[path = "fixtures/structure.rs"]
 mod structure;
 

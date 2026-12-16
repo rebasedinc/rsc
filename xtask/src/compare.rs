@@ -13,6 +13,8 @@ use crate::{command, step, wait};
 
 #[path = "../../crates/rsc-lint/tests/fixtures/attributes.rs"]
 mod attributes;
+#[path = "../../crates/rsc-lint/tests/fixtures/batches.rs"]
+mod batches;
 #[path = "../../crates/rsc-lint/tests/fixtures/methods.rs"]
 mod methods;
 #[path = "../../crates/rsc-lint/tests/fixtures/packages.rs"]
@@ -165,7 +167,7 @@ enum Input {
     },
 }
 
-fn fixtures() -> [Fixture; 4] {
+fn fixtures() -> [Fixture; 9] {
     [
         Fixture {
             name: "Cargo",
@@ -252,6 +254,56 @@ fn fixtures() -> [Fixture; 4] {
             input: Input::Source {
                 path: "crates/rsc-lint/tests/fixtures/stock/methods.rs",
                 source: methods::SOURCE,
+                flags: &["-Aclippy::all"],
+            },
+        },
+        Fixture {
+            name: "numeric and pointer casts",
+            tests: &["resolved::casts", "resolved::comments"],
+            expected: batches::casts,
+            input: Input::Source {
+                path: "crates/rsc-lint/tests/fixtures/stock/casts.rs",
+                source: batches::CASTS,
+                flags: &["-Aclippy::all"],
+            },
+        },
+        Fixture {
+            name: "transmutes",
+            tests: &["resolved::conversions", "resolved::layouts"],
+            expected: batches::conversions,
+            input: Input::Source {
+                path: "crates/rsc-lint/tests/fixtures/stock/conversions.rs",
+                source: batches::CONVERSIONS,
+                flags: &["-Aclippy::all"],
+            },
+        },
+        Fixture {
+            name: "container types",
+            tests: &["resolved::types", "resolved::limits"],
+            expected: batches::types,
+            input: Input::Source {
+                path: "crates/rsc-lint/tests/fixtures/stock/types.rs",
+                source: batches::TYPES,
+                flags: &["-Aclippy::all"],
+            },
+        },
+        Fixture {
+            name: "standard calls",
+            tests: &["resolved::calls", "resolved::comments"],
+            expected: batches::calls,
+            input: Input::Source {
+                path: "crates/rsc-lint/tests/fixtures/stock/calls.rs",
+                source: batches::CALLS,
+                flags: &["-Aclippy::all"],
+            },
+        },
+        Fixture {
+            name: "standard macros",
+            tests: &["resolved::macros", "resolved::comments"],
+            expected: batches::macros,
+            input: Input::Source {
+                path: "crates/rsc-lint/tests/fixtures/stock/macros.rs",
+                source: batches::MACROS,
                 flags: &["-Aclippy::all"],
             },
         },

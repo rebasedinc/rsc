@@ -77,6 +77,12 @@ Check [iterator origins](docs/content/clippy.md#string-and-iterator-calls) befor
 Run `cargo xtask test -p rsc-analysis` for alias changes, reference order, shadowing and stale revisions.
 Keep expected decisions independent of the resolver. Record the selected compiler definitions and adjustments before adding a comparison.
 
+Five [fixtures](crates/rsc-lint/tests/fixtures/batches.rs) cover 125 more rules with one pinned invocation per group.
+The [native tests](crates/rsc-lint/tests/clippy/batches.rs) supply verified facts for casts, transmutes, container types, calls and macros.
+Check the [limits on these comparisons](docs/content/clippy.md#compare-resolved-expressions-and-types) before extending them.
+Check `ref_as_ptr` without `borrow_as_ptr`. Check each byte order alone and all three together.
+These selections can change the diagnostics and suggestions for the same input.
+
 ### Recheck selected rules
 
 1. Pass canonical names to `cargo xtask compare-lint`. Use `--pinned` alone to check every fixture.

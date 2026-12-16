@@ -500,6 +500,34 @@ Distinguish occurrences by compiler syntax context within one invocation. A synt
 Repeated visits to one occurrence count once. Distinct contexts can have identical source and call ranges.
 A conditional attribute can report the payload alone. An inert native expectation never changes Clippy policy.
 
+## Compare resolved expressions and types
+
+These [five private comparisons](../../crates/rsc-lint/tests/clippy/batches.rs) accept facts for active, authored syntax.
+Each [fixture](../../crates/rsc-lint/tests/fixtures/batches.rs) keeps literal warnings and ordered proposals for one group.
+The fixture supplies the facts. Project use still needs verified compiler inputs.
+
+1. Select a rule with `cargo xtask compare-lint clippy::ref_as_ptr` or another canonical name.
+2. Resolve names, types, target layout and enabled rules for the same source revision.
+3. Check the entire group in both editions. Keep the results in driver order, including overlapping findings.
+4. Check each change separately. Keep all proposals private.
+
+| Owner | Inputs | Boundary |
+| --- | --- | --- |
+| [Casts](../../crates/rsc-lint/src/clippy/source/casts.rs) | Resolved operand, target, pointer width, constant facts and all uses of a binding | A second target or an uncast use prevents changing the binding. |
+| [Transmutes](../../crates/rsc-lint/src/clippy/source/conversions.rs) | Standard function identity, parent, types, element layouts and validity ranges | An annotated binding can constrain the result. A lazy closure changes evaluation. |
+| [Types](../../crates/rsc-lint/src/clippy/source/types.rs) | Standard definitions, export policy, element sizes, complexity limit and parameter uses | A boxed element at the size limit stays boxed. |
+| [Calls](../../crates/rsc-lint/src/clippy/source/calls.rs) | Verified standard selections, argument types, adjustments and closure bindings | A same-named local method must stay silent. |
+| [Macros](../../crates/rsc-lint/src/clippy/source/macros.rs) | Resolved standard macros, parsed arguments and original byte offsets | A local macro can shadow a standard name. |
+
+The cast warning for a borrow takes precedence over `ref_as_ptr`. Disabling `borrow_as_ptr` can restore that warning.
+Each byte order check suggests only alternatives that the effective policy permits. Each proposed order is a separate choice.
+An edit can cover less than its warning. For example, `map_or_identity` retains the receiver.
+
+The native comparison withholds a function call in place of an address and a mutable borrow of a shared slice.
+It also withholds an unknown slice count, an unchecked nonzero constructor, a pointer dereference and a change to lazy evaluation.
+For example, replacing a transmute of `std::ptr::null()` with a dereference can lose type inference.
+Compilation alone cannot establish the validity of a reference or the effects of a new closure.
+
 ## Semantic inputs
 
 The semantic comparisons require independent binding, type and constant facts.
