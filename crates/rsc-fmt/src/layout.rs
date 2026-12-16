@@ -315,7 +315,7 @@ impl<'s> Frame<'s> {
             Element::Node(n) if n.kind() == NodeKind::Type => Some(n),
             _ => None,
         })?;
-        if !type_width::result_overflows(result, indent) {
+        if !type_width::type_overflows(result, indent, 3) {
             return None;
         }
         let block = children
@@ -3015,12 +3015,10 @@ impl<'s> Lines<'s> {
         }
     }
 
-    /// List offsets count bytes. Only the padding before a comment needs display columns.
+    /// List offsets count bytes. Fit the rest of the row in display columns.
     fn printed_width(&self, offset: usize) -> usize {
         let text = &self.bytes[self.start..];
-        text.get(offset..)
-            .and_then(chains::token_width)
-            .unwrap_or_else(|| text.len().saturating_sub(offset))
+        text.get(offset..).map_or(0, chains::row_width)
     }
 
     /// Inspect each run once. Stop at a blank line, a separate comment or an item without a comment.
@@ -3041,7 +3039,7 @@ impl<'s> Lines<'s> {
         } else {
             current
         };
-        let reserved = prefix + chains::token_width(first.text).unwrap_or(first.text.len());
+        let reserved = prefix + chains::row_width(first.text);
         let mut fixed = false;
         while let Some(element) = rest.next() {
             let (start, prefix, value) = match element {
@@ -3398,7 +3396,7 @@ impl<'s> Statements<'s> {
             if body == Body::Impl
                 && !node
                     .child_nodes()
-                    .any(|ty| ty.kind() == NodeKind::Type && type_width::path_overflows(ty, indent))
+                    .any(|ty| ty.kind() == NodeKind::Type && type_width::type_overflows(ty, indent, 0))
             {
                 return;
             }
@@ -3489,7 +3487,8 @@ impl<'s> Statements<'s> {
             statement.retain = true;
         }
         // Reserve a comma on the argument row. Style 2024 permits an overlong escaped string.
-        if (depth + usize::from(!list.vertical())) * 4 + first.len() < 100 || !first.is_ascii() {
+        let indent = (depth + usize::from(!list.vertical())) * 4;
+        if indent + first.len() < 100 || chains::token_width(first).is_none_or(|w| indent + w < 100) {
             return;
         }
         if first.len() == text.len() {
@@ -3516,7 +3515,7 @@ impl<'s> Statements<'s> {
             && let Some(output) = lines.bytes.get(start..).filter(|out| out.len() > 100)
         {
             statement.retain |= output.split(|&b| b == b'\n').any(|line| {
-                if line.len() <= 100 || !line.is_ascii() {
+                if line.len() <= 100 || chains::token_width(line).is_none_or(|w| w <= 100) {
                     return false;
                 }
                 let content = line.trim_ascii_start();
@@ -3525,7 +3524,8 @@ impl<'s> Statements<'s> {
                 rsc_syntax::lex(value, edition).any(|t| {
                     matches!(t.kind, Kind::Literal(_))
                         && (t.range.len() == value.len()
-                            || style == crate::StyleEdition::E2021 && indent + 4 + t.range.len() + 1 > 100)
+                            || style == crate::StyleEdition::E2021
+                                && chains::token_width(&value[t.range]).is_some_and(|w| indent + 4 + w + 1 > 100))
                 })
             });
         }
@@ -3542,7 +3542,7 @@ impl<'s> Statements<'s> {
                         .text()
                         .split(|&b| b == b'\n')
                         .skip(1)
-                        .any(|row| row.len() > 100 && row.is_ascii())
+                        .any(|row| row.len() > 100 && chains::token_width(row).is_some_and(|w| w > 100))
                 {
                     parent.retain = true;
                 }
@@ -3983,7 +3983,7 @@ fn packed_literals(array: SyntaxNode<'_>) -> bool {
                     && chains::short_argument(n)
                     && !n.text().contains(&b'\n') =>
             {
-                width = width.saturating_add(n.text().len() + 2);
+                width = width.saturating_add(chains::row_width(n.text()) + 2);
             }
             Element::Token(Kind::Punct(b'[' | b']' | b',') | Kind::Whitespace, _) => {}
             _ => return false,
@@ -4885,28 +4885,8 @@ impl ListStart {
             self.omit_comma = chains::operand_width(left).is_some_and(|w| used + w <= 100);
             return;
         }
-        // A name has no inner break. A cast that fills the argument row still needs space for its comma.
-        if !method
-            && !self.vertical
-            && let Some(arg) = chains::sole_argument(call)
-            && let Some(left) = binary::cast_operand(arg)
-            && left.single_token().is_some()
-            && let Some(full) = chains::operand_width(arg)
-            && used + full > 100
-            && indent + full >= 100
-        {
-            if indent + full > 100
-                && let Some(statement) = statements.current.as_mut()
-            {
-                statement.retain = true;
-            }
-            self.vertical = true;
-            *cast = CastLayout::Split(1);
-            return;
-        }
         // The left operand of a cast can occupy the entire row. Only its first line counts toward the call limit.
-        if !method
-            && !self.vertical
+        if !self.vertical
             && matches!(fit, CallFit::Default)
             && let Some(arg) = chains::sole_argument(call)
             && let Some(left) = binary::cast_operand(arg)
@@ -4914,19 +4894,32 @@ impl ListStart {
             && let Some(full) = chains::operand_width(arg)
         {
             *call_tries = None;
+            // An index or type can move below a name that fits on its own row.
+            if indent + head > 100
+                && let name = chains::before_indices(left)
+                && name.single_token().is_some()
+                && chains::operand_width(name).is_some_and(|width| indent + width > 100)
+                && let Some(statement) = statements.current.as_mut()
+            {
+                statement.retain = true;
+            }
+            let nested = chains::nested_argument(arg);
             if broken {
                 self.vertical = head > 60 || used + head > 100;
-            } else if lines.column() + 1 + head <= 100 || !chains::nested_argument(arg) {
+            } else if lines.column() + 1 + head <= 100
+                || !nested
+                || chains::free_call_head(left, 60).is_some_and(|width| width > 60)
+            {
                 let inline = used + full <= 100;
                 let separate = indent + full < 100;
                 if !inline && separate && head <= 60 {
                     // The second layout reuses the whole cast. Only its operand had to fit the first line.
                     *cast = CastLayout::Reused;
                     self.vertical = used + full > 101;
-                    self.omit_comma = self.vertical && lists.is_empty();
                 } else {
-                    let overflow = !inline || !separate && chains::nested_argument(arg);
-                    self.vertical = overflow && head > 60 || !overflow && !separate;
+                    let overflow = !inline || !separate && nested;
+                    let share = *combine_chain || nested || chains::method_call(left);
+                    self.vertical = overflow && head > 60 || !separate && !(overflow && share);
                     if !separate {
                         *cast = CastLayout::Split(chains::line_width(if self.vertical { 1 } else { 1 + reserve }));
                     }
@@ -5446,10 +5439,10 @@ impl List {
                 ..
             }
         );
-        // The offsets refer to bytes. Fit a horizontal argument list in display columns.
+        // The offsets refer to bytes. Fit a horizontal list in display columns.
         let bytes = end - start;
-        let size = if start >= lines.start && self.kind.call() {
-            chains::token_width(&lines.bytes[start..end]).unwrap_or(bytes)
+        let size = if start >= lines.start {
+            lines.printed_width(start - lines.start)
         } else {
             bytes
         };
@@ -5552,7 +5545,7 @@ impl List {
             for to in ends {
                 let field = fields[from..to].trim_ascii_start();
                 if packed {
-                    lines.packed_separator(field.len());
+                    lines.packed_separator(chains::row_width(field));
                 }
                 lines.write(field);
                 if !(chain || self.omit_comma && to == fields.len()) {
@@ -7011,8 +7004,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                 }
                             )
                         })
-                        && suffix.starts_with(b")")
-                        && !lines.bytes[lines.start..].trim_ascii_start().starts_with(b")")
+                        && matches!(suffix.first(), Some(b')' | b','))
+                        && span.start >= last_line_break
                     || !outer_list
                         && (root.kind() == NodeKind::Binary
                             && binary::breakable(part.text)
@@ -9077,7 +9070,7 @@ fn write_comment(
         && (parameters || matches!(part.role, Role::Comment(Kind::LineComment(Doc::None))))
     {
         let column = lines.printed_width(0);
-        let width = chains::token_width(part.text).unwrap_or(part.text.len());
+        let width = chains::row_width(part.text);
         if column.max(lines.comments.1) + width > 100 {
             // Restart the alignment when padding alone would push the comment past the margin.
             lines.comments.1 = column;
@@ -9329,7 +9322,7 @@ fn write_part(
             for child in array.children() {
                 if let Element::Node(value) = child {
                     let text = value.text();
-                    lines.packed_separator(chains::token_width(text).unwrap_or(text.len()));
+                    lines.packed_separator(chains::row_width(text));
                     lines.write(value.text());
                     lines.write(b",");
                 }
@@ -9995,7 +9988,7 @@ fn write_arguments(
                 macro_args::Layout::Format(fmt) => index == usize::from(fmt) || index == usize::from(fmt) + 1,
                 macro_args::Layout::Array => {
                     // The nested list reserves one column for its separator.
-                    lines.bytes.len() - lines.start + 1 + arg.text.len() + usize::from(arg.comma) > 99
+                    lines.printed_width(0) + 1 + chains::row_width(arg.text) + usize::from(arg.comma) > 99
                 }
                 _ => vertical,
             };

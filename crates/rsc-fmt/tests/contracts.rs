@@ -7790,3 +7790,94 @@ fn continued_argument() {
 fn macro_binding() {
     check_launch!("chain-width/macro-binding");
 }
+
+/// A nested call can stay on one line when the whole argument fits.
+/// A long path stayed beside the caller even when its arguments needed another line.
+#[test]
+fn nested_call_head() {
+    check_launch!("chain-width/nested-call-head");
+}
+
+/// The first line of a borrowed call includes the borrow and the type arguments.
+/// The formatter split the inner list before it checked the space beside the caller.
+#[test]
+fn borrowed_call_head() {
+    check_launch!("chain-width/borrowed-call-head");
+}
+
+/// Arrays use display columns for the list and each row.
+/// The formatter counted UTF-8 bytes and split rows that fit.
+#[test]
+fn array_display_columns() {
+    check_launch!("chain-width/array-display-columns");
+}
+
+/// An array macro uses display columns and reserves room for its comma.
+/// The formatter kept an overlong invocation when its elements contained Braille characters.
+#[test]
+fn macro_cells() {
+    check_launch!("chain-width/macro-cells");
+}
+
+/// A long string can move if it fits on its own line.
+/// A Unicode character prevented the formatter from checking the width of the string.
+#[test]
+fn long_literal_cells() {
+    check_launch!("chain-width/long-literal-cells", by_style);
+}
+
+/// A match expression can move below a binding to keep a short closure on one line.
+/// The formatter kept the braces of the closure and split its body.
+#[test]
+fn match_callback_width() {
+    check_launch!("chain-width/match-callback-width");
+}
+
+/// A method call can break before the method or after a try operator in a cast.
+/// The formatter kept the receiver beside the outer call when it needed a separate line.
+#[test]
+fn cast_method_line() {
+    check_launch!("chain-width/cast-method-line");
+}
+
+/// A cast can put its type below a name or index that fills the row.
+/// The formatter kept the type beside the operand and exceeded the margin.
+#[test]
+fn cast_first_line() {
+    check_launch!("chain-width/cast-first-line");
+}
+
+/// A long receiver can start below the caller before its methods break.
+/// The formatter kept the receiver beside the opening parenthesis of the outer call.
+#[test]
+fn cast_receiver() {
+    check_launch!("chain-width/cast-receiver");
+}
+
+/// A cast to a function pointer can break before the type in a list with a trailing comma.
+/// The formatter kept the entire call on an overlong line.
+#[test]
+fn function_cast_comma() {
+    check_launch!("chain-width/function-cast-comma");
+}
+
+/// A method result can break before the cast when the input has a trailing comma.
+/// The formatter split the type arguments instead.
+#[test]
+fn method_cast_comma() {
+    check_launch!("chain-width/method-cast-comma");
+}
+
+/// An implementation keeps its source layout when a nested path cannot fit.
+/// The formatter measured the innermost path at the first level of indentation.
+#[test]
+fn nested_impl_path() {
+    check_launch!("chain-width/nested-impl-path");
+}
+
+/// A nested return type reserves indentation and a comma at each level.
+/// The formatter split the signature and left an overlong path in the result.
+#[test]
+fn nested_result_path() {
+    check_launch!("chain-width/nested-result-path");
+}

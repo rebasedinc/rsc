@@ -632,16 +632,18 @@ pub(super) fn path_overflows(ty: SyntaxNode<'_>, used: usize) -> bool {
         && flat(ty, ty.range().start).is_some_and(|width| usize::from(width) + used > 100)
 }
 
-/// A vertical result reserves a comma after each separate type argument.
-pub(super) fn result_overflows(ty: SyntaxNode<'_>, indent: usize) -> bool {
-    path_overflows(ty, indent + 3)
-        || ty.range().len() + indent > 95
+/// Each nested list adds one indent and reserves a comma. The margin limits recursion to 25 levels.
+pub(super) fn type_overflows(ty: SyntaxNode<'_>, indent: usize, reserve: usize) -> bool {
+    path_overflows(ty, indent + reserve)
+        || indent < 100
+            && ty.range().len() + indent > 95
             && ty
-                .descendants()
+                .descendants_pruned(|kind| kind == NodeKind::Generics)
+                .flat_map(SyntaxNode::child_nodes)
                 .filter(|n| n.kind() == NodeKind::Generics && n.range().len() + indent > 95)
                 .any(|list| {
                     list.child_nodes()
-                        .any(|arg| arg.kind() == NodeKind::Type && path_overflows(arg, indent + 5))
+                        .any(|arg| arg.kind() == NodeKind::Type && type_overflows(arg, indent + 4, 1))
                 })
 }
 

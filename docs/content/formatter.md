@@ -51,6 +51,8 @@ A call measures all [conditional arguments](../../crates/rsc-fmt/tests/fixtures/
 A preceding block must fit beside the other arguments. A final block can put its body on a new line.
 A [method](../../crates/rsc-fmt/tests/fixtures/chain-width/path-arguments-default.rs) can break inside a type before the formatter joins its type arguments.
 A [function path](../../crates/rsc-fmt/tests/fixtures/chain-width/generic-calls-default.rs) can break after `::<`. A receiver must still fit the call and its try operators.
+A [nested call](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-call-head-default.rs) can use more than 60 columns when the whole argument fits on one line.
+If the arguments wrap, the [borrow and the function path](../../crates/rsc-fmt/tests/fixtures/chain-width/borrowed-call-head-default.rs) must fit within 60 columns.
 A [nested method](../../crates/rsc-fmt/tests/fixtures/chain-width/terminal-chains-default.rs) can start on the next line when its own chain must split.
 A [callback](../../crates/rsc-fmt/tests/fixtures/chain-width/wrapped-closures-default.rs) reserves space for each surrounding delimiter.
 A [binding](../../crates/rsc-fmt/tests/fixtures/chain-width/assignment-links-default.rs) can move if the final method then needs a block that saves two or more breaks.
@@ -91,6 +93,7 @@ Its first call can reach column 100 when the semicolon moves with the second cal
 A multiline first call uses its starting column and its last line to measure the remaining space.
 The second call reserves the argument comma of a vertical list.
 The formatter measures a [joined emoji](../../crates/rsc-fmt/tests/fixtures/chain-width/display-columns-default.rs) as one symbol with two display columns.
+Each row of an [array](../../crates/rsc-fmt/tests/fixtures/chain-width/array-display-columns-default.rs) or [`vec!`](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-cells-default.rs) counts one column per Braille character and two per ideograph.
 The emoji ranges use the single characters and components in Unicode 15.1. See the [Unicode license](../../unicode/LICENSE.txt).
 The reference checks the byte count before the last two operands of a series of alternatives.
 A short first operand can share a row with the next one.
@@ -157,6 +160,7 @@ It counts the spelling that the formatter emits. Counting a removed `for<>` chan
 [Pinned header rule](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/items.rs#L941-L955)
 A function with no parameters can keep `()` together when its return type must break inside its type arguments.
 When a plain [return path](../../crates/rsc-fmt/tests/fixtures/value-layout/long-result-path-default.rs) exceeds a full line, the formatter keeps the source signature and formats the body.
+Each nested type argument in a [return type](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-result-path-default.rs) or [`impl` header](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-impl-path-default.rs) needs four more columns of indentation and room for a comma.
 The formatter keeps an [enum declaration](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/crash-on-enum-generics/issue_6137.rs) unchanged if the default type cannot start beside its bounds.
 An empty trait implementation can place a single `where` predicate on its header line. [Where clauses](../../crates/rsc-fmt/tests/fixtures/where-layout)
 A split [tuple result](../../crates/rsc-fmt/tests/fixtures/chain-width/return-where-default.rs) puts `where` on the next row.
@@ -301,6 +305,7 @@ An [indexed assignment](../../crates/rsc-fmt/tests/fixtures/chain-width/index-as
 
 A [string before a method](../../crates/rsc-fmt/tests/fixtures/chain-width/literal-field-default.rs) can move below the field name to leave room for the comma.
 A [cast](../../crates/rsc-fmt/tests/fixtures/chain-width/cast-columns-default.rs) measures the last line of a split operand against the space at its starting column.
+A [trailing comma](../../crates/rsc-fmt/tests/fixtures/chain-width/function-cast-comma-default.rs) still lets the formatter move the cast type below its operand.
 A [callback inside a cast](../../crates/rsc-fmt/tests/fixtures/chain-width/cast-callback-default.rs) can keep its header together when the type moves below the call.
 
 An attribute before `let` leaves a short condition intact.

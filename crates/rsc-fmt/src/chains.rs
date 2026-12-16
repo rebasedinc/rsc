@@ -3106,24 +3106,16 @@ pub(super) fn wide_argument_head(
     {
         return true;
     }
-    // A function must fit its name and opening delimiter before breaking its arguments.
     if !method_call(call) {
         // A type list on a nested receiver can break when the whole call moves to the next line.
-        if call.text().contains(&b'<')
+        return call.text().contains(&b'<')
             && multiline_call(call)
             && call.children().skip(1).any(|arg| {
                 matches!(arg, Element::Node(n) if n.kind() == NodeKind::Postfix
                     && Shape::measure(n, false).is_some_and(|s| s.receiver + indent >= 100
                         && s.root.text().contains(&b'<')
                         && s.retain_statement(n, indent, indent + 4, 1, false, true)))
-            })
-        {
-            return true;
-        }
-        return sole_argument(call).is_some_and(|inner| crate::layout::record_open(inner).is_some())
-            && function_open(call)
-                .and_then(|open| flat_width(call, open, open, None))
-                .is_some_and(|(prefix, _)| prefix > 60);
+            });
     }
     // A method with a nested method argument must fit both openings before the inner list can split.
     if !short
@@ -4020,11 +4012,21 @@ fn argument_break(argument: SyntaxNode<'_>, as_argument: bool) -> Option<usize> 
 
 /// A cast budgets its left operand through the first unavoidable list break.
 pub(super) fn cast_head(operand: SyntaxNode<'_>) -> Option<(usize, bool)> {
-    if operand.kind() != NodeKind::Postfix || !operand.text().ends_with(b")") {
+    let value = chain_operand(operand);
+    if operand.single_token().is_some()
+        || grouped_operand(operand).is_some_and(crate::binary::flat_value)
+        || value.kind() == NodeKind::Postfix && value.text().ends_with(b"]")
+    {
+        return Some((operand_width(operand)?, false));
+    }
+    if operand.kind() != NodeKind::Postfix || !operand.text().ends_with(b")") && !operand.text().ends_with(b"?") {
         return None;
     }
-    if Shape::read(operand).is_some_and(|shape| shape.links > 1 && shape.wraps(0)) {
-        return None;
+    if let Some(shape) = Shape::read(operand)
+        && shape.links > 1
+        && shape.wraps(0)
+    {
+        return (shape.receiver > 60 && shape.root.kind() == NodeKind::Path).then_some((shape.receiver, true));
     }
     if let Some(inner) = sole_argument(operand)
         && let Some((function, tries)) = before_tries(inner)
@@ -5037,6 +5039,15 @@ fn emoji_presentation(ch: char) -> bool {
         | 0x1faf0..=0x1faf8)
 }
 
+/// Use the byte count when the row contains an unsupported character.
+pub(super) fn row_width(text: &[u8]) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        token_width(text).unwrap_or(text.len())
+    }
+}
+
 /// Count display cells. A joined emoji, a skin tone sequence and a keycap each occupy two cells.
 /// Return no width for characters outside the supported ranges.
 pub(super) fn token_width(text: &[u8]) -> Option<usize> {
@@ -5067,13 +5078,16 @@ pub(super) fn token_width(text: &[u8]) -> Option<usize> {
             ' '..='~'
             | '\u{a0}'..='\u{2ff}'
             | '\u{370}'..='\u{482}'
+            | '\u{1e00}'..='\u{1eff}'
             | '\u{2010}'..='\u{2027}'
-            | '\u{2190}'..='\u{21ff}'
+            | '\u{2030}'..='\u{205e}'
+            | '\u{2190}'..='\u{22ff}'
             | '\u{232b}'..='\u{23df}'
             | '\u{2400}'..='\u{2426}'
-            | '\u{2500}'..='\u{27bf}'
-            | '\u{1f1e6}'..='\u{1f1ff}' => 1,
-            '\u{3001}'..='\u{3002}' | '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30fa}' | '\u{ff01}'..='\u{ff60}' => 2,
+            | '\u{2500}'..='\u{28ff}'
+            | '\u{1f1e6}'..='\u{1f1ff}'
+            | '\u{1f3cb}'..='\u{1f3df}' => 1,
+            '\u{3000}'..='\u{301f}' | '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30fa}' | '\u{ff01}'..='\u{ff60}' => 2,
             '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}' => 2,
             _ => return None,
         };
@@ -5543,7 +5557,13 @@ fn move_control(value: SyntaxNode<'_>, column: usize, indent: usize, style: crat
         }
         (test, operand_width(test).map(|width| binding + 1 + width))
     } else {
-        (operand, operand_width(header))
+        // A method can remove the braces of a single-expression closure below the binding.
+        let width = if prefix == 6 && header.kind() == NodeKind::Postfix && header.text().contains(&b'|') {
+            Shape::read(header).and_then(|s| s.closure_width())
+        } else {
+            None
+        };
+        (operand, width.or_else(|| operand_width(header)))
     };
     let Some(width) = width else { return Some(false) };
     let mut required = prefix + width;
@@ -5791,15 +5811,16 @@ fn path_break(path: SyntaxNode<'_>, limit: usize) -> Option<usize> {
 
 /// A nested path can split its type arguments within 60 columns. Its first row must fit beside the caller.
 pub(super) fn nested_head_overflows(call: SyntaxNode<'_>, room: usize) -> bool {
-    call.range().len() > room
+    let limit = room.min(60);
+    call.range().len() > limit
         && sole_argument(call).is_some_and(|arg| {
             // A borrow stays on the same line as the inner callee, including the space after `mut`.
             let value = chain_operand(arg);
             let prefix = if arg.kind() == NodeKind::Prefix {
-                let Some((full, inner)) = operand_width(arg).zip(operand_width(value)) else {
+                let Some(width) = borrow_width(arg, value) else {
                     return false;
                 };
-                full.saturating_sub(inner)
+                width
             } else {
                 0
             };
@@ -5810,15 +5831,22 @@ pub(super) fn nested_head_overflows(call: SyntaxNode<'_>, room: usize) -> bool {
                 let open = group.range().start;
                 let first = if group.text().contains(&b'\n') && crate::macro_args::Shape::measure(group).is_none() {
                     let row = group.text().split(|&b| b == b'\n').next().expect("first macro row");
-                    token_width(row).unwrap_or(row.len())
+                    row_width(row)
                 } else {
                     1
                 };
-                return flat_width(value, open, open, None)
-                    .is_some_and(|(path, _)| prefix + path + first > room.min(60));
+                return flat_width(value, open, open, None).is_some_and(|(path, _)| prefix + path + first > limit)
+                    && (prefix == 0 || operand_width(arg).is_some());
             }
-            call_head(value, room.min(60).saturating_sub(prefix), true).is_some_and(|head| prefix + head > room)
-                && (prefix != 0 || operand_width(arg).is_some())
+            // A single argument can exceed 60 columns if it fits without a break.
+            // A comment stops the flat measurement. Keep a short commented call on its row.
+            call_head(value, limit.saturating_sub(prefix), true).is_some_and(|head| {
+                prefix + head > limit
+                    && operand_width(arg).map_or_else(
+                        || prefix + head > 60 && (arg.range().len() > room || !commented(arg)),
+                        |width| width > room,
+                    )
+            })
         })
 }
 
@@ -5890,7 +5918,7 @@ fn call_head(value: SyntaxNode<'_>, room: usize, nested: bool) -> Option<usize> 
     call_open(call)?;
     // A nested call reserves its tries before fitting type arguments. The final segment fits before inserting `::`.
     let final_args = path.text().ends_with(b">");
-    let limit = room + 1 + usize::from(final_args);
+    let limit = room + 1 + usize::from(final_args || nested);
     if let Some(head) = path_break(path, if nested { limit.saturating_sub(tries) } else { limit }) {
         return Some(head);
     }
