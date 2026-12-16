@@ -38,24 +38,38 @@ pub(crate) fn file<'s>(
         p.points = Some(Vec::new());
     }
     let mut lexer = lex(source, edition);
+    let mut leaves = Vec::new();
     while let Some((token, range)) = lexer.next_with_range() {
         if let Some(error) = token.error {
+            p.damaged
+                .push(u32::try_from(leaves.len()).expect("each leaf owns at least one byte"));
             p.lexical_error(token.kind, error, range);
         }
-        p.push_token(token);
+        push_syntax(&mut leaves, p.leaf(token));
     }
-    p.tree.leaves.shrink_to_fit();
-    parse_tree(p, grammar, points)
+    leaves.shrink_to_fit();
+    parse_tree(p, Table::new(leaves, points.is_some()), grammar, points)
 }
 
 /// The group already has physical tokens. Its root is the expression inside the temporary tree.
 pub(crate) fn group(source: &[u8], edition: Edition, leaves: Vec<Leaf>) -> SyntaxTree<'_> {
-    let mut p = Parser::new(source, edition);
-    p.tree.leaves = leaves;
-    parse_tree(p, Grammar::Group, None)
+    parse_tree(
+        Parser::new(source, edition),
+        Table::Inline(leaves),
+        Grammar::Group,
+        None,
+    )
 }
 
-fn parse_tree<'s>(mut p: Parser<'s>, grammar: Grammar, points: Option<&mut Vec<edit::Point>>) -> SyntaxTree<'s> {
+fn parse_tree<'s>(
+    parser: Parser<'s>,
+    leaves: Table<Leaf>,
+    grammar: Grammar,
+    points: Option<&mut Vec<edit::Point>>,
+) -> SyntaxTree<'s> {
+    let source = parser.tree.source;
+    let mut p = parser;
+    p.tree.leaves = &leaves;
     p.skip_trivia();
     let root = Mark { token: 0, node: 0 };
     match grammar {
@@ -75,7 +89,7 @@ fn parse_tree<'s>(mut p: Parser<'s>, grammar: Grammar, points: Option<&mut Vec<e
         p.finish(root, N::File);
     }
     if p.overflow || p.tree.nodes.len().saturating_add(p.damaged.len()) >= u32::MAX as usize {
-        return oversized(p.tree.source, p.edition, grammar, p.points.is_some());
+        return oversized(source, p.edition, grammar, p.points.is_some());
     }
     p.check_delimiters();
     preorder(&mut p.tree.nodes);
@@ -93,7 +107,16 @@ fn parse_tree<'s>(mut p: Parser<'s>, grammar: Grammar, points: Option<&mut Vec<e
         *points = p.points.expect("an editable parse records grammar entries");
         points.shrink_to_fit();
     }
-    p.tree.finish(p.edition, grammar, editable)
+    SyntaxTree {
+        source,
+        tables: Tables {
+            edition: p.edition,
+            grammar,
+            nodes: Table::new(p.tree.nodes, editable),
+            errors: Table::new(p.tree.errors, editable),
+            leaves,
+        },
+    }
 }
 
 fn oversized(source: &[u8], edition: Edition, grammar: Grammar, editable: bool) -> SyntaxTree<'_> {
@@ -103,19 +126,24 @@ fn oversized(source: &[u8], edition: Edition, grammar: Grammar, editable: bool) 
         edge: 2,
         kind: N::File,
     };
-    Buffers {
+    let invalid = Leaf {
+        start: 0,
+        kind: Kind::Invalid,
+    };
+    let error = ParseDiagnostic {
+        reason: E::SizeLimit,
+        range: 0..source.len(),
+    };
+    SyntaxTree {
         source,
-        leaves: vec![Leaf {
-            start: 0,
-            kind: Kind::Invalid,
-        }],
-        nodes: vec![root, Record { kind: N::Error, ..root }],
-        errors: vec![ParseDiagnostic {
-            reason: E::SizeLimit,
-            range: 0..source.len(),
-        }],
+        tables: Tables {
+            edition,
+            grammar,
+            leaves: Table::new(vec![invalid], editable),
+            nodes: Table::new(vec![root, Record { kind: N::Error, ..root }], editable),
+            errors: Table::new(vec![error], editable),
+        },
     }
-    .finish(edition, grammar, editable)
 }
 
 /// Requests at least 16 more records. Larger buffers grow by one fifth of their length.
@@ -219,30 +247,17 @@ enum Scope {
     Block,
 }
 
-// The grammar fills these vectors before publishing the immutable syntax tree.
+// The grammar reads a complete token slice and builds the nodes and diagnostics.
 struct Buffers<'s> {
     source: &'s [u8],
-    leaves: Vec<Leaf>,
+    leaves: &'s [Leaf],
     nodes: Vec<Record>,
     errors: Vec<ParseDiagnostic>,
 }
 
-impl<'s> Buffers<'s> {
-    fn finish(self, edition: Edition, grammar: Grammar, editable: bool) -> SyntaxTree<'s> {
-        SyntaxTree {
-            source: self.source,
-            tables: Tables {
-                edition,
-                grammar,
-                leaves: Table::new(self.leaves, editable),
-                nodes: Table::new(self.nodes, editable),
-                errors: Table::new(self.errors, editable),
-            },
-        }
-    }
-
+impl Buffers<'_> {
     fn offset(&self, index: u32) -> usize {
-        offset(&self.leaves, self.source.len(), index)
+        offset(self.leaves, self.source.len(), index)
     }
 }
 
@@ -275,7 +290,7 @@ impl<'s> Parser<'s> {
             damaged: Vec::new(),
             tree: Buffers {
                 source,
-                leaves: Vec::new(),
+                leaves: &[],
                 nodes: Vec::new(),
                 errors: Vec::new(),
             },
@@ -294,7 +309,6 @@ impl<'s> Parser<'s> {
 
     // Token boundaries belong to the lexer. A diagnostic may join or narrow those spans.
     fn lexical_error(&mut self, kind: Kind, mut error: Error, mut range: core::ops::Range<usize>) {
-        self.damaged.push(self.len());
         let source = self.tree.source;
         match error {
             Error::UnknownCharacter => {
@@ -326,15 +340,8 @@ impl<'s> Parser<'s> {
         });
     }
 
-    fn push_token(&mut self, token: crate::Token) {
+    fn leaf(&mut self, token: crate::Token) -> Leaf {
         let start = u32::try_from(token.range.start).expect("source fits in a 32-bit offset");
-        push_syntax(
-            &mut self.tree.leaves,
-            Leaf {
-                start,
-                kind: token.kind,
-            },
-        );
         let feature = match token.kind {
             Kind::ForcedKeyword => Some("forced_keywords"),
             Kind::Frontmatter => Some("frontmatter"),
@@ -345,6 +352,10 @@ impl<'s> Parser<'s> {
                 range: token.range,
                 reason: E::RequiresFeature(feature),
             });
+        }
+        Leaf {
+            start,
+            kind: token.kind,
         }
     }
 

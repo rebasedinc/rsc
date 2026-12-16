@@ -360,13 +360,15 @@ impl<'s> ParseRevision<'s> {
         }
         let mut p = Parser::new(&source[..range.end], old.edition());
         let mut lexer = self.lexer(source, range.start);
+        let mut leaves = Vec::new();
         while lexer.offset < range.end {
             let token = lexer.next()?;
             if token.range.end > range.end || token.error.is_some() {
                 return None;
             }
-            p.push_token(token);
+            super::push_syntax(&mut leaves, p.leaf(token));
         }
+        p.tree.leaves = &leaves;
         if p.current()? != old.tables.leaves[node.first as usize].kind
             || p.word() != &old.source[range.start..old.offset(node.first + 1)]
             || p.tree.leaves.last()?.kind != last
@@ -430,7 +432,7 @@ impl<'s> ParseRevision<'s> {
         let old_end = old.offset(node.end);
         let leaves = old.tables.leaves.replace(
             node.first as usize..end,
-            &fragment.tree.leaves,
+            fragment.tree.leaves,
             old_end != range.end,
             |_, after| {
                 for leaf in after {
