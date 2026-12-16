@@ -690,19 +690,25 @@ fn native_tests(tests: &BTreeSet<&str>) -> Result<(), String> {
     Ok(())
 }
 
+fn library(channel: &str) -> std::process::Command {
+    let mut driver = crate::catalog::driver(channel);
+    driver.args(["--edition=2024", "--crate-type=lib"]);
+    driver
+}
+
 impl Fixture {
     fn compare(&self, channel: &str, expected: &[spelling::Finding]) -> Result<(), String> {
         match self.input {
             Input::Cargo => cargo_findings(channel, expected),
             Input::Resolved(path) => {
                 let label = format!("{channel} {}", self.name);
-                let mut driver = crate::catalog::driver(channel);
+                let mut driver = library(channel);
                 driver.arg("-Aclippy::all");
                 compare_findings(&label, driver, path, expected, |line, hit| resolved(line, path, hit))
             }
             Input::Source { path, source, flags } => {
                 let label = format!("{channel} {}", self.name);
-                let mut driver = crate::catalog::driver(channel);
+                let mut driver = library(channel);
                 driver.args(flags);
                 compare_findings(&label, driver, path, expected, |line, hit| {
                     matches_finding(line, source, hit)
@@ -741,7 +747,7 @@ fn compare_packages(channel: &str, scratch: &Path, expected: &[spelling::Finding
     }
     package("sample", packages::MANIFEST)?;
     let root = scratch.join("sample");
-    let mut driver = crate::catalog::driver(channel);
+    let mut driver = library(channel);
     driver
         .current_dir(&root)
         .env("CARGO_HOME", scratch.join("cargo"))
@@ -778,8 +784,6 @@ fn compare_findings(
     let rules: BTreeSet<_> = expected.iter().map(|hit| hit.rule).collect();
     let mut child = driver
         .args([
-            "--edition=2024",
-            "--crate-type=lib",
             "--emit=metadata=-",
             "--error-format=json",
             "--json=diagnostic-short",
