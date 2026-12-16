@@ -8,6 +8,8 @@ use std::ops::Range;
 use super::{Change, MACHINE, PLACEHOLDERS, REVIEW, SourceMatch, UNSPECIFIED, text};
 use crate::clippy::{binary, iteration::member};
 
+pub mod chains;
+
 type Hit = SourceMatch<'static>;
 
 /// Verified origin of the chain or first argument of a free function.

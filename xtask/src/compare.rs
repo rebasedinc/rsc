@@ -15,6 +15,8 @@ use crate::{command, step, wait};
 mod attributes;
 #[path = "../../crates/rsc-lint/tests/fixtures/batches.rs"]
 mod batches;
+#[path = "../../crates/rsc-lint/tests/fixtures/chains.rs"]
+mod chains;
 #[path = "../../crates/rsc-lint/tests/fixtures/methods.rs"]
 mod methods;
 #[path = "../../crates/rsc-lint/tests/fixtures/packages.rs"]
@@ -167,7 +169,7 @@ enum Input {
     },
 }
 
-fn fixtures() -> [Fixture; 9] {
+fn fixtures() -> [Fixture; 15] {
     [
         Fixture {
             name: "Cargo",
@@ -304,6 +306,70 @@ fn fixtures() -> [Fixture; 9] {
             input: Input::Source {
                 path: "crates/rsc-lint/tests/fixtures/stock/macros.rs",
                 source: batches::MACROS,
+                flags: &["-Aclippy::all"],
+            },
+        },
+        Fixture {
+            name: "options and results",
+            tests: &["method_groups::variants", "method_groups::edits"],
+            expected: chains::variants,
+            input: Input::Source {
+                path: "crates/rsc-lint/tests/fixtures/stock/variants.rs",
+                source: chains::VARIANTS,
+                flags: &["-Aclippy::all"],
+            },
+        },
+        Fixture {
+            name: "iterator adapters",
+            tests: &["method_groups::adapters"],
+            expected: chains::adapters,
+            input: Input::Source {
+                path: "crates/rsc-lint/tests/fixtures/stock/adapters.rs",
+                source: chains::ADAPTERS,
+                flags: &["-Aclippy::all"],
+            },
+        },
+        Fixture {
+            name: "collections",
+            tests: &["method_groups::containers"],
+            expected: chains::containers,
+            input: Input::Source {
+                path: "crates/rsc-lint/tests/fixtures/stock/containers.rs",
+                source: chains::CONTAINERS,
+                flags: &["-Aclippy::all"],
+            },
+        },
+        Fixture {
+            name: "text operations",
+            tests: &[
+                "method_groups::textual",
+                "method_groups::edits",
+                "method_groups::specialization",
+            ],
+            expected: chains::textual,
+            input: Input::Source {
+                path: "crates/rsc-lint/tests/fixtures/stock/textual.rs",
+                source: chains::TEXTUAL,
+                flags: &["-Aclippy::all"],
+            },
+        },
+        Fixture {
+            name: "paths and I/O",
+            tests: &["method_groups::resources", "method_groups::read_origin"],
+            expected: chains::resources,
+            input: Input::Source {
+                path: "crates/rsc-lint/tests/fixtures/stock/resources.rs",
+                source: chains::RESOURCES,
+                flags: &["-Aclippy::all"],
+            },
+        },
+        Fixture {
+            name: "value operations",
+            tests: &["method_groups::values"],
+            expected: chains::values,
+            input: Input::Source {
+                path: "crates/rsc-lint/tests/fixtures/stock/values.rs",
+                source: chains::VALUES,
                 flags: &["-Aclippy::all"],
             },
         },
@@ -794,7 +860,23 @@ fn matches_finding(line: &str, source: &str, hit: &spelling::Finding) -> bool {
             return false;
         }
     }
-    if hit.rule == "clippy::duplicated_attributes" {
+    // The driver anchors the two pieces of format_collect advice to different expressions.
+    if hit.rule == "clippy::format_collect" {
+        let Some(chain) = source.get(hit.range.clone()) else {
+            return false;
+        };
+        let (Some(start), Some(end)) = (chain.find("format!("), chain.rfind(").collect")) else {
+            return false;
+        };
+        let Some(help) = spans.next() else { return false };
+        if !exact_span(help, &(hit.range.start + start..hit.range.start + end)) || !help.contains(no_edit) {
+            return false;
+        }
+    }
+    if matches!(
+        hit.rule,
+        "clippy::duplicated_attributes" | "clippy::chunks_exact_to_as_chunks"
+    ) {
         let Some(help) = spans.next() else { return false };
         if !exact_span(help, &hit.range) || !help.contains(no_edit) {
             return false;

@@ -528,6 +528,32 @@ It also withholds an unknown slice count, an unchecked nonzero constructor, a po
 For example, replacing a transmute of `std::ptr::null()` with a dereference can lose type inference.
 Compilation alone cannot establish the validity of a reference or the effects of a new closure.
 
+## Compare resolved method chains
+
+The [six method groups](../../crates/rsc-lint/tests/clippy/method_groups.rs) cover 116 rules on controlled inputs.
+The [native entry point](../../crates/rsc-lint/src/clippy/source/calls/chains.rs) accepts facts for one expression or method definition.
+Clippy still decides project results. A matching warning gives no permission to write a change.
+
+1. Run `cargo xtask compare-lint clippy::iter_with_drain` to check the collection group.
+2. Supply the verified receiver, selections, closure bindings and expression position for each node.
+3. Use `Input::Unknown` for an unresolved selection or a local implementation.
+4. Visit outer calls first. Check nested calls independently, even when the outer warning is disabled.
+5. Compare each warning and its ordered edits with the [pinned expectations](../../crates/rsc-lint/tests/fixtures/chains.rs).
+
+| Group | Required facts | Example |
+| --- | --- | --- |
+| [Options and results](../../crates/rsc-lint/tests/fixtures/stock/variants.rs) | Payload type, captures, adjustments and return position | A change to `?` needs a compatible function return type. |
+| [Iterator adapters](../../crates/rsc-lint/tests/fixtures/stock/adapters.rs) | Item type, closure result, effects and collection target | Combining `filter` and `map` can change the number of calls. |
+| [Collections](../../crates/rsc-lint/tests/fixtures/stock/containers.rs) | Element type, index, borrow and result use | `v.drain(..);` discards the iterator. A wildcard binding uses a different check. |
+| [Text](../../crates/rsc-lint/tests/fixtures/stock/textual.rs) | Reference depth, minimum Rust version and character boundaries | Rust 1.82 changed the specialization of `to_string` for references. |
+| [Paths and I/O](../../crates/rsc-lint/tests/fixtures/stock/resources.rs) | Target path syntax, builder flags and last buffer mutation | `truncate(false)` supplies an explicit choice. |
+| [Values and signatures](../../crates/rsc-lint/tests/fixtures/stock/values.rs) | Conversion target, layout, guard uses, constant context and export policy | A shared use of a write guard cannot prove that all uses are shared. |
+
+The comparison keeps warnings when a proposed edit could move a borrowed value, drop a comment or change evaluation.
+A missing dependency, a placeholder or an unverified conversion also blocks a proposal.
+The caller must check every suggestion against the original source revision and all affected uses.
+
+
 ## Semantic inputs
 
 The semantic comparisons require independent binding, type and constant facts.
