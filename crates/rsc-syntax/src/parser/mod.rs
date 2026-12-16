@@ -86,6 +86,7 @@ fn parse_tree<'s>(mut p: Parser<'s>, input: Input<'_>) -> SyntaxTree<'s> {
     let editable = p.points.is_some();
     if let Input::Editable(points) = input {
         *points = p.points.expect("an editable parse records grammar entries");
+        points.shrink_to_fit();
     }
     p.tree.finish(p.edition, editable)
 }
