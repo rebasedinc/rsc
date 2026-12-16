@@ -3,18 +3,19 @@ use super::*;
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
     for item in items(root) {
         let Some(block) = child(item, N::Block) else { continue };
-        let body: Vec<_> = block.child_nodes().collect();
-        let mut reserve = None;
-        for (i, &s) in body.iter().enumerate() {
+        let mut body = block.children().filter_map(|part| match part {
+            Element::Node(n) => Some(n),
+            Element::Token(..) => None,
+        });
+        let mut reserve: Option<Report> = None;
+        while let Some(s) = body.next() {
             // A reserve sequence finishes at the next unrelated statement, after its local checks.
-            let pending = reserve.take_if(|r: &mut Span| r.end <= s.range().start);
+            let pending = reserve.take_if(|r| r.finding.range.end <= s.range().start);
             if let Some(init) = s.child_nodes().last()
                 && let Some(p) = child(s, N::Pattern)
             {
-                if let Some(key) = src(p).strip_prefix("mut ")
-                    && let Some(rest) = body.get(i + 1..)
-                {
-                    sequence(s, key, init, rest, &mut reserve, out);
+                if let Some(key) = src(p).strip_prefix("mut ") {
+                    sequence(s, key, init, body.clone(), &mut reserve, out);
                 }
                 if child(s, N::Type).is_some_and(|t| src(t).starts_with("Box<"))
                     && src(init) == "Box::new(String::new())"
@@ -24,7 +25,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 }
             }
             if let Some(r) = pending {
-                report_reserve(r, out);
+                out.0.push(r);
             }
             for n in s.descendants() {
                 match n.kind() {
@@ -45,52 +46,50 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             }
         }
         if let Some(r) = reserve {
-            report_reserve(r, out);
+            out.0.push(r);
         }
     }
 }
 
-fn report_reserve(r: Span, out: &mut Output) {
-    out.add(
-        "clippy::reserve_after_initialization",
-        "call to `reserve` immediately after creation",
-        r,
-    );
-}
-
-fn sequence(s: Node<'_>, key: &str, init: Node<'_>, rest: &[Node<'_>], reserve: &mut Option<Span>, out: &mut Output) {
-    let Some(next) = rest.first().copied() else { return };
+fn sequence<'a>(
+    s: Node<'_>,
+    key: &str,
+    init: Node<'_>,
+    rest: impl Iterator<Item = Node<'a>> + Clone,
+    reserve: &mut Option<Report>,
+    out: &mut Output,
+) {
+    let Some(next) = rest.clone().next() else { return };
     let Some(call) = one(next) else { return };
     if !call.method_receiver().is_some_and(|v| src(v) == key) || !src(init).starts_with("Vec::") {
         return;
     }
     match method_name(call) {
-        Some("push") if src(init).ends_with("::new()") => {
-            let last = rest
-                .iter()
-                .take_while(|n| one(**n).and_then(|v| method(v, "push")).is_some_and(|v| src(v) == key))
-                .last();
-            if let Some(last) = last {
-                out.add(
-                    "clippy::vec_init_then_push",
-                    "calls to `push` immediately after creation",
-                    s.range().start..last.range().end,
-                );
-            }
-        }
-        Some("reserve") if src(init).ends_with("::new()") => {
-            let end = rest
-                .iter()
+        Some(method_name @ ("push" | "reserve")) if src(init).ends_with("::new()") => {
+            let Some(last) = rest
                 .take_while(|n| {
-                    one(**n)
-                        .and_then(|v| method(v, "reserve"))
+                    one(*n)
+                        .and_then(|v| method(v, method_name))
                         .is_some_and(|v| src(v) == key)
                 })
                 .last()
-                .unwrap_or(&next)
-                .range()
-                .end;
-            *reserve = Some(s.range().start..end);
+            else {
+                return;
+            };
+            let span = s.range().start..last.range().end;
+            if method_name == "push" {
+                out.add(
+                    "clippy::vec_init_then_push",
+                    "calls to `push` immediately after creation",
+                    span,
+                );
+            } else {
+                *reserve = Some(Report::new(
+                    "clippy::reserve_after_initialization",
+                    "call to `reserve` immediately after creation",
+                    span,
+                ));
+            }
         }
         Some("resize") if src(init).contains("::with_capacity(") => {
             if let (Some(x), Some(y)) = (arg(init), arg(call))

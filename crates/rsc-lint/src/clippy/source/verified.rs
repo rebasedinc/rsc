@@ -182,6 +182,14 @@ pub struct Report {
 }
 
 impl Report {
+    fn new(rule: &'static str, message: impl Into<Cow<'static, str>>, span: Span) -> Self {
+        Self {
+            finding: SourceMatch::new(rule, span, message),
+            locations: Vec::new(),
+            included: false,
+        }
+    }
+
     fn also(&mut self, span: Span) -> &mut Self {
         self.locations.push(span);
         self
@@ -202,11 +210,7 @@ struct Output(Vec<Report>);
 
 impl Output {
     fn add(&mut self, rule: &'static str, message: impl Into<Cow<'static, str>>, span: Span) -> &mut Report {
-        self.0.push(Report {
-            finding: SourceMatch::new(rule, span, message),
-            locations: Vec::new(),
-            included: false,
-        });
+        self.0.push(Report::new(rule, message, span));
         self.0.last_mut().expect("just inserted a diagnostic")
     }
 }
