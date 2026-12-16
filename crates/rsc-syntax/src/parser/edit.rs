@@ -3,7 +3,7 @@
 use alloc::{collections::BTreeSet, vec::Vec};
 use core::ops::Range;
 
-use super::{E, Grammar, N, Parser, Scope, file, preorder};
+use super::{E, Grammar, N, Parser, Records, Scope, file, preorder};
 use crate::{
     Edition, Kind, Lexer, ParseDiagnostic, SyntaxTree,
     tree::{Record, Shared, Table, Tables},
@@ -32,8 +32,8 @@ pub(crate) struct Point {
 impl Parser<'_> {
     pub(super) fn record(&mut self, entry: Entry) {
         if let Some(points) = &mut self.points {
-            assert!(points.last().is_none_or(|point| point.first <= self.pos));
-            points.push(Point {
+            assert!(points.slice().last().is_none_or(|point| point.first <= self.pos));
+            let point = Point {
                 first: self.pos,
                 entry,
                 scope: self.scope,
@@ -41,7 +41,8 @@ impl Parser<'_> {
                 in_condition: self.in_condition,
                 in_generic_bound: self.in_generic_bound,
                 chain_allowed: self.chain_allowed,
-            });
+            };
+            points.push_with(point, Vec::push);
         }
     }
 }
@@ -141,27 +142,27 @@ impl OwnedRevision {
 #[derive(Debug)]
 pub struct ParseRevision<'s> {
     tree: SyntaxTree<'s>,
-    points: Table<Point>,
+    pub(super) points: Table<Point>,
     reparsed: Option<(N, Range<usize>)>,
 }
 
 impl<'s> ParseRevision<'s> {
     /// Parse a complete revision under the specified Rust edition.
     pub fn new(source: &'s [u8], edition: Edition) -> Self {
-        Self::parse(source, edition, Grammar::Items)
+        Self::parse(source, edition, Grammar::Items, None)
     }
 
     /// Parse a complete expression file. Edits retain the grammar of [`crate::parse_expression`].
     pub fn expression(source: &'s [u8], edition: Edition) -> Self {
-        Self::parse(source, edition, Grammar::Expression)
+        Self::parse(source, edition, Grammar::Expression, None)
     }
 
-    fn parse(source: &'s [u8], edition: Edition, grammar: Grammar) -> Self {
-        let mut points = Vec::new();
-        let tree = file(source, edition, grammar, Some(&mut points));
+    fn parse(source: &'s [u8], edition: Edition, grammar: Grammar, previous: Option<&ParseRevision<'_>>) -> Self {
+        let mut points = Table::Inline(Vec::new());
+        let tree = file(source, edition, grammar, Some(&mut points), previous);
         Self {
             tree,
-            points: Table::new(points, true),
+            points,
             reparsed: Some((N::File, 0..source.len())),
         }
     }
@@ -208,12 +209,10 @@ impl<'s> ParseRevision<'s> {
             }
         }
         // Recovery can require a complete parse even when only the spelling of a token changed.
-        let mut next = ParseRevision::parse(source, old.edition(), old.tables.grammar);
+        let mut next = ParseRevision::parse(source, old.edition(), old.tables.grammar, Some(self));
         let tables = &mut next.tree.tables;
-        tables.leaves.reuse(&old.tables.leaves);
         tables.nodes.reuse(&old.tables.nodes);
         tables.errors.reuse(&old.tables.errors);
-        next.points.reuse(&self.points);
         next
     }
 
@@ -381,7 +380,7 @@ impl<'s> ParseRevision<'s> {
         p.in_condition = point.in_condition;
         p.in_generic_bound = point.in_generic_bound;
         p.chain_allowed = point.chain_allowed;
-        p.points = Some(Vec::new());
+        p.points = Some(Records::New(Vec::new()));
         match point.entry {
             Entry::Declaration(body) => {
                 // Only the enclosing item list can confirm a placement error.
@@ -465,7 +464,7 @@ impl<'s> ParseRevision<'s> {
             },
         );
         let next = self.points.partition_point(|p| p.first < node.end);
-        let mut replaced = fragment.points?;
+        let mut replaced = fragment.points?.into_vec();
         for point in &mut replaced {
             point.first += node.first;
         }

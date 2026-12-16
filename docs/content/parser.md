@@ -152,9 +152,12 @@ Only editable revisions retain the grammar entries for later edits.
 Equal bytes share all syntax tables. A borrowed update uses the new source slice. An owned update keeps the original allocation.
 A local edit can reuse a table when its replacement records and all surrounding coordinates stay equal.
 For example, a longer integer can move later tokens and diagnostics without changing node indices.
-After a complete reparse, the new revision shares each table that still matches the previous revision.
-The parser needs temporary storage to build the new records before it compares them.
 Comparing source buffers and rebuilding changed tables can take time proportional to the file size.
+
+A complete reparse checks every token for errors. The parser compares each token kind and start with the previous revision.
+It also compares each grammar restart point. Each table stays shared until its first difference.
+The parser then copies the matching prefix and appends the new records.
+It builds nodes and diagnostics in temporary storage and shares each table that matches the previous revision.
 
 Source and node indices use 32 bits. An input that exceeds the index space returns a tree with a `SizeLimit` diagnostic.
 The parser bounds native recursion. Deep groups use an explicit stack. You can traverse and drop the tree without recursive calls.

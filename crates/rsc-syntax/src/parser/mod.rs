@@ -9,7 +9,7 @@ use alloc::{vec, vec::Vec};
 
 use crate::{
     Doc, Edition, Error, Kind, NodeKind as N, ParseDiagnostic, ParseError as E, SyntaxTree, lex,
-    tree::{Leaf, Record, Table, Tables, offset},
+    tree::{Leaf, Record, Shared, Table, Tables, offset},
 };
 
 // Start flattening common nesting patterns before the native stack reaches its limit.
@@ -28,48 +28,45 @@ pub(crate) fn file<'s>(
     source: &'s [u8],
     edition: Edition,
     grammar: Grammar,
-    points: Option<&mut Vec<edit::Point>>,
+    points: Option<&mut Table<edit::Point>>,
+    previous: Option<&edit::ParseRevision<'_>>,
 ) -> SyntaxTree<'s> {
     if source.len() >= u32::MAX as usize {
         return oversized(source, edition, grammar, points.is_some());
     }
     let mut p = Parser::new(source, edition);
     if points.is_some() {
-        p.points = Some(Vec::new());
+        p.points = Some(Records::new(previous.map(|r| &r.points)));
     }
+    let mut leaves = Records::new(previous.map(|r| &r.tree().tables.leaves));
     let mut lexer = lex(source, edition);
-    let mut leaves = Vec::new();
     while let Some((token, range)) = lexer.next_with_range() {
         if let Some(error) = token.error {
             p.damaged
-                .push(u32::try_from(leaves.len()).expect("each leaf owns at least one byte"));
+                .push(u32::try_from(leaves.slice().len()).expect("each leaf owns at least one byte"));
             p.lexical_error(token.kind, error, range);
         }
-        push_syntax(&mut leaves, p.leaf(token));
+        leaves.push_with(p.leaf(token), push_syntax);
     }
-    leaves.shrink_to_fit();
-    parse_tree(p, Table::new(leaves, points.is_some()), grammar, points)
+    leaves.compact();
+    parse_tree(p, leaves, grammar, points)
 }
 
 /// The group already has physical tokens. Its root is the expression inside the temporary tree.
 pub(crate) fn group(source: &[u8], edition: Edition, leaves: Vec<Leaf>) -> SyntaxTree<'_> {
-    parse_tree(
-        Parser::new(source, edition),
-        Table::Inline(leaves),
-        Grammar::Group,
-        None,
-    )
+    let p = Parser::new(source, edition);
+    parse_tree(p, Records::New(leaves), Grammar::Group, None)
 }
 
 fn parse_tree<'s>(
     parser: Parser<'s>,
-    leaves: Table<Leaf>,
+    leaves: Records<Leaf>,
     grammar: Grammar,
-    points: Option<&mut Vec<edit::Point>>,
+    points: Option<&mut Table<edit::Point>>,
 ) -> SyntaxTree<'s> {
     let source = parser.tree.source;
     let mut p = parser;
-    p.tree.leaves = &leaves;
+    p.tree.leaves = leaves.slice();
     p.skip_trivia();
     let root = Mark { token: 0, node: 0 };
     match grammar {
@@ -104,8 +101,9 @@ fn parse_tree<'s>(
     p.tree.errors.shrink_to_fit();
     let editable = p.points.is_some();
     if let Some(points) = points {
-        *points = p.points.expect("an editable parse records grammar entries");
-        points.shrink_to_fit();
+        let mut entries = p.points.expect("an editable parse records grammar entries");
+        entries.compact();
+        *points = entries.finish(true);
     }
     SyntaxTree {
         source,
@@ -114,7 +112,7 @@ fn parse_tree<'s>(
             grammar,
             nodes: Table::new(p.tree.nodes, editable),
             errors: Table::new(p.tree.errors, editable),
-            leaves,
+            leaves: leaves.finish(editable),
         },
     }
 }
@@ -143,6 +141,64 @@ fn oversized(source: &[u8], edition: Edition, grammar: Grammar, editable: bool) 
             nodes: Table::new(vec![root, Record { kind: N::Error, ..root }], editable),
             errors: Table::new(vec![error], editable),
         },
+    }
+}
+
+// Tokens and restart points arrive in source order. Keep a matching prefix in its original
+// table until the first difference. A shorter input can also finish inside the old table.
+enum Records<T> {
+    New(Vec<T>),
+    Prefix(Shared<Vec<T>>, usize),
+}
+
+impl<T: Copy + Eq> Records<T> {
+    fn new(previous: Option<&Table<T>>) -> Self {
+        match previous {
+            Some(Table::Editable(records)) => Self::Prefix(records.clone(), 0),
+            _ => Self::New(Vec::new()),
+        }
+    }
+
+    fn slice(&self) -> &[T] {
+        match self {
+            Self::New(data) => data,
+            Self::Prefix(old, len) => &old[..*len],
+        }
+    }
+
+    fn push_with(&mut self, record: T, append: impl Fn(&mut Vec<T>, T)) {
+        match self {
+            Self::New(data) => append(data, record),
+            Self::Prefix(old, len) if old.get(*len) == Some(&record) => *len += 1,
+            Self::Prefix(old, len) => {
+                let mut data = Vec::new();
+                for &previous in &old[..*len] {
+                    append(&mut data, previous);
+                }
+                append(&mut data, record);
+                *self = Self::New(data);
+            }
+        }
+    }
+
+    fn compact(&mut self) {
+        if let Self::New(data) = self {
+            data.shrink_to_fit();
+        }
+    }
+
+    fn into_vec(self) -> Vec<T> {
+        match self {
+            Self::New(data) => data,
+            Self::Prefix(old, len) => old[..len].to_vec(),
+        }
+    }
+
+    fn finish(self, editable: bool) -> Table<T> {
+        match self {
+            Self::Prefix(old, len) if len == old.len() => Table::Editable(old),
+            other => Table::new(other.into_vec(), editable),
+        }
     }
 }
 
@@ -262,7 +318,7 @@ impl Buffers<'_> {
 }
 
 struct Parser<'s> {
-    points: Option<Vec<edit::Point>>,
+    points: Option<Records<edit::Point>>,
     scope: Scope,
     in_condition: bool,
     in_generic_bound: bool,
