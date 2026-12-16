@@ -3,7 +3,7 @@
 use alloc::{collections::BTreeSet, vec::Vec};
 use core::ops::Range;
 
-use super::{E, N, Parser, Scope, file, preorder};
+use super::{E, Grammar, N, Parser, Scope, file, preorder};
 use crate::{
     Edition, Kind, Lexer, ParseDiagnostic, SyntaxTree,
     tree::{Record, Shared, Table, Tables},
@@ -143,8 +143,12 @@ pub struct ParseRevision<'s> {
 impl<'s> ParseRevision<'s> {
     /// Parse a complete revision under the specified Rust edition.
     pub fn new(source: &'s [u8], edition: Edition) -> Self {
+        Self::parse(source, edition, Grammar::Items)
+    }
+
+    fn parse(source: &'s [u8], edition: Edition, grammar: Grammar) -> Self {
         let mut points = Vec::new();
-        let tree = file(source, edition, super::Grammar::Items, Some(&mut points));
+        let tree = file(source, edition, grammar, Some(&mut points));
         Self {
             tree,
             points: Table::new(points, true),
@@ -193,7 +197,7 @@ impl<'s> ParseRevision<'s> {
                 return next;
             }
         }
-        ParseRevision::new(source, old.edition())
+        ParseRevision::parse(source, old.edition(), old.tables.grammar)
     }
 
     fn local<'t>(&self, source: &'t [u8], edit: Range<usize>) -> Option<ParseRevision<'t>> {
