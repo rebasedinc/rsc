@@ -63,11 +63,15 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 if let (Ok(a), Ok(b)) = (value.parse::<f32>(), value.parse::<f64>())
                     && f64::from(a) != b
                 {
-                    out.add(
+                    let hit = out.add(
                         "clippy::lossy_float_literal",
                         "literal cannot be represented as the underlying type without loss of precision",
                         v.range(),
                     );
+                    // Show the exact stored integer. Rounding a second time can change a fractional value.
+                    if a.is_finite() && a.fract() == 0.0 && value.ends_with(".0") {
+                        hit.replace(MACHINE, crate::clippy::numeric::integral_float(a));
+                    }
                 }
             }
             if n.kind() == N::Path

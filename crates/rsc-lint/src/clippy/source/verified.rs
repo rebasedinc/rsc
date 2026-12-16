@@ -39,7 +39,9 @@ mod storage;
 mod strings;
 mod traits;
 
-use super::{Change, Cow, Element, Kind, MACHINE, N, REVIEW, Range, SourceMatch, SyntaxNode, UNSPECIFIED};
+use super::{
+    Change, Cow, Element, Kind, MACHINE, N, PLACEHOLDERS, REVIEW, Range, SourceMatch, SyntaxNode, UNSPECIFIED,
+};
 use crate::clippy::binary;
 use rsc_analysis::method_name;
 
@@ -135,6 +137,7 @@ pub enum Group<'a> {
         limit: u64,
     },
     /// Iterator contracts, item types, control flow, finiteness, method selection and hash traits.
+    /// Verify closure captures and expanded control flow before proposing a loop.
     Iterators,
     /// Compiler layout, alignment, size limits, const evaluation, allocation sites, target and drop behavior.
     Layout {
@@ -150,14 +153,18 @@ pub enum Group<'a> {
         variant: u64,
     },
     /// Call graph, control flow, effects, constants, panic contexts and actual trait dispatch.
+    /// Verify active local functions, exports and test exclusions before counting direct references.
     Flow(&'a [(&'a str, Range<usize>)]),
     /// Use and move analysis, unsizing, type adjustments, interior mutability, captures and binding mode.
+    /// Verify that reusing a string allocation has no observable effect.
     Borrows,
     /// Target, ABI, macro expansion, pointer type, validity, initialization, documentation and safety context.
+    /// Verify library availability and disjoint, valid pointer operands for replacements.
     Platform,
     /// Package identities, features, derives, macro output and regex grammar.
     External,
     /// Standard I/O, target paths, times, strings, adjustment, effect order and process ownership.
+    /// Verify the minimum library version, all static uses and initialization semantics.
     Standard,
     /// External macros in resolution order for one module import. Include implicit references.
     Macros(&'a [&'a str]),
@@ -246,7 +253,7 @@ pub fn check(
             by_value,
             variant,
         } => layout::run(root, &mut out, frames, [array, stack, by_value, variant]),
-        Group::Flow(origins) => flow::run(root, &mut out, origins),
+        Group::Flow(origins) => flow::run(root, &mut out, origins, enabled("clippy::single_call_fn")),
         Group::Borrows => borrows::run(root, &mut out),
         Group::Platform => platform::run(root, &mut out),
         Group::External => external::run(root, &mut out),
@@ -269,7 +276,7 @@ pub fn check(
         Group::Strings => strings::run(root, &mut out, enabled("clippy::string_add_assign")),
     }
     out.0.retain(|r| enabled(r.finding.rule));
-    if !matches!(group, Group::Docs(_)) {
+    if !matches!(group, Group::Docs(_)) && out.0.iter().any(|r| !matches!(r.finding.change, Change::None)) {
         let comments: Vec<_> = root
             .tokens()
             .filter_map(|(k, r)| matches!(k, Kind::LineComment(_) | Kind::BlockComment(_)).then_some(r))
@@ -335,6 +342,30 @@ fn method<'a>(n: Node<'a>, name: &str) -> Option<Node<'a>> {
         None
     }
 }
+fn identifier(n: Node<'_>) -> bool {
+    matches!(n.single_token(), Some(Kind::Ident | Kind::RawIdent))
+}
+
+// Only two unguarded arms can become a binding with an early exit.
+fn option_match<'a>(n: Node<'a>, exit: &str) -> Option<(Node<'a>, Node<'a>, Node<'a>)> {
+    let mut parts = n.child_nodes();
+    let (value, some, body, none, tail) = (
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+    );
+    let bound = child(some, N::Pattern)?;
+    (parts.next().is_none()
+        && word(n, "match")
+        && identifier(bound)
+        && src(some).starts_with("Some(")
+        && src(none) == "None"
+        && src(tail) == exit)
+        .then_some((value, bound, body))
+}
+
 fn ident(n: Node<'_>) -> Option<Span> {
     n.children().find_map(|c| match c {
         Element::Token(Kind::Ident, r) => Some(r),
@@ -414,9 +445,21 @@ fn has_derive(n: Node<'_>, key: &str) -> Option<Span> {
         .filter(|a| a.kind() == N::Attribute && src(*a).starts_with("#[derive("))
         .find_map(|a| token(a, key))
 }
+fn symbol(text: &str) -> &str {
+    text.strip_prefix("r#").unwrap_or(text)
+}
+
 fn occurrences(n: Node<'_>, part: &str) -> impl Iterator<Item = Span> {
-    n.tokens()
-        .filter_map(move |(_, r)| (slice(n, r.clone()) == part).then_some(r))
+    // Raw and ordinary identifiers can name the same binding. Keep their full ranges for edits.
+    let name = symbol(part);
+    n.tokens().filter_map(move |(kind, r)| {
+        let token = slice(n, r.clone());
+        let same = match kind {
+            Kind::Ident | Kind::RawIdent => symbol(token) == name,
+            _ => token == part,
+        };
+        same.then_some(r)
+    })
 }
 
 fn single_use(n: Node<'_>, key: &str) -> Option<Span> {

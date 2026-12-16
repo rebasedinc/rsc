@@ -474,3 +474,116 @@ fn size_limits() {
     .expect("verified layout");
     assert!(hits.is_empty());
 }
+
+fn proposals(input: &str, group: Group<'_>, rule: &str) -> Vec<Option<String>> {
+    let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
+    assert_eq!(tree.diagnostics(), []);
+    check(tree.root(), group, |r| r == rule)
+        .expect("resolved inputs")
+        .into_iter()
+        .map(|hit| {
+            let edits = hit.finding.edits();
+            if edits.is_empty() {
+                return None;
+            }
+            let mut text = input.to_owned();
+            for (range, _, value) in edits.into_iter().rev() {
+                text.replace_range(range, &value);
+            }
+            Some(text)
+        })
+        .collect()
+}
+
+/// A function value counts as a use. Direct calls alone miss `second` and falsely flag `pair`.
+/// Emit the diagnostics in first-use order, even when the declarations have the opposite order.
+#[test]
+fn single_use_order() {
+    let input = "type first = u8; macro_rules! first {()=>{0}} \
+                 fn r#first()->u8{1} pub(crate) fn second()->u8{2} fn pair()->u8{3} pub fn exposed()->u8{4} \
+                 pub fn run()->u8{let call:fn()->u8=r#second;let _backup:fn()->u8=pair; \
+                 let a:first=first!();a+first()+call()+pair()+exposed()}";
+    let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
+    assert_eq!(tree.diagnostics(), []);
+    let hits = check(tree.root(), Group::Flow(&[]), |r| r == "clippy::single_call_fn").expect("resolved functions");
+    let span = |text: &str| {
+        let start = input.rfind(text).expect("expected declaration or reference");
+        start..start + text.len()
+    };
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0].finding.range, span("pub(crate) fn second()->u8{2}"));
+    assert_eq!(hits[0].locations, [span("r#second")]);
+    assert_eq!(hits[1].finding.range, span("fn r#first()->u8{1}"));
+    assert_eq!(hits[1].locations, [span("first")]);
+}
+
+/// A rename must reach the recursive argument. A name collision can redirect that argument to another binding.
+#[test]
+fn recursive_parameter_uses() {
+    let rule = "clippy::only_used_in_recursion";
+    let input = "fn go(v:i32)->i32{go(v+2)}";
+    assert_eq!(
+        proposals(input, Group::Flow(&[]), rule),
+        [Some("fn go(_v:i32)->i32{go(_v+2)}".to_owned())]
+    );
+    assert_eq!(
+        proposals("fn go(v:i32)->i32{let _v=4;go(v+2)}", Group::Flow(&[]), rule),
+        [None]
+    );
+}
+
+/// A closure return must stay in the closure. A conversion in a match arm cannot become a direct binding.
+#[test]
+fn control_flow_edits() {
+    let input = "fn show(a:&[u8]){a.iter().for_each(|n|{if *n==0{return;} println!(\"{n}\");});}";
+    assert_eq!(proposals(input, Group::Iterators, "clippy::needless_for_each"), [None]);
+    let binding = "clippy::manual_let_else";
+    assert_eq!(
+        proposals(
+            "fn set(v:Option<u8>){let n=match v { Some(x) => x+1, None => return };}",
+            Group::Branches,
+            binding
+        ),
+        [None]
+    );
+    let input = "fn set(v:Option<u8>){let r#type=match v { Some(x) => x, None => return };}";
+    assert_eq!(
+        proposals(input, Group::Branches, binding),
+        [Some(
+            "fn set(v:Option<u8>){let Some(r#type) = v else { return };}".to_owned()
+        )]
+    );
+}
+
+/// A raw use can expose the same string capacity or static type as an ordinary use.
+#[test]
+fn observed_storage() {
+    let input = "fn name(mut a:String,b:&String)->usize{a=b.clone(); r#a.capacity()}";
+    assert_eq!(proposals(input, Group::Borrows, "clippy::assigning_clones"), [None]);
+    let input = "static DATA:once_cell::sync::Lazy<String>=once_cell::sync::Lazy::new(String::new);
+        fn cache()->&'static once_cell::sync::Lazy<String>{&r#DATA}";
+    assert_eq!(
+        proposals(input, Group::Standard, "clippy::non_std_lazy_statics"),
+        [None]
+    );
+}
+
+/// The strip binding must be fresh. An escaped prefix has a different byte count from its source spelling.
+#[test]
+fn prefix_edits() {
+    let rule = "clippy::manual_strip";
+    let input = r#"fn keep(s:&str,stripped:&str){if s.starts_with("a"){let _=&s[1..];}}"#;
+    assert_eq!(proposals(input, Group::Standard, rule), [None]);
+    let escaped = r#"fn keep(s:&str){if s.starts_with("\n"){let _=&s[2..];}}"#;
+    assert_eq!(proposals(escaped, Group::Standard, rule), []);
+}
+
+/// The stored integer must keep its value across a rounding carry. Another rounded decimal can change a fraction.
+#[test]
+fn rounded_float() {
+    let input = "fn f(){let n:f32=33_554_435.0;let x:f32=0.1;}";
+    assert_eq!(
+        proposals(input, Group::Arithmetic, "clippy::lossy_float_literal"),
+        [Some("fn f(){let n:f32=33_554_436.0;let x:f32=0.1;}".to_owned()), None]
+    );
+}

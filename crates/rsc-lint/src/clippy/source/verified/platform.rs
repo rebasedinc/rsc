@@ -146,22 +146,31 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 )
                 .also(v.range());
             }
-            if direct_call(n, "std::ptr::NonNull::new_unchecked")
-                .and_then(|v| direct_call(v, "Box::into_raw"))
-                .is_some()
+            if let Some(value) =
+                direct_call(n, "std::ptr::NonNull::new_unchecked").and_then(|v| direct_call(v, "Box::into_raw"))
             {
-                out.add(
+                let hit = out.add(
                     "clippy::nonnull_unchecked_on_box_ptr",
                     "use of `NonNull::new_unchecked` with `Box::into_raw`",
                     n.range(),
                 );
+                if ty(i, src(value)).is_some_and(|t| t.starts_with("Box<")) {
+                    hit.replace(MACHINE, format!("Box::into_non_null({})", src(value)));
+                }
             }
-            if direct_call(n, "std::mem::swap").is_some_and(|x| src(x).starts_with("&mut *")) {
-                out.add(
+            if let Some(left) = direct_call(n, "std::mem::swap").and_then(|x| src(x).strip_prefix("&mut *")) {
+                let hit = out.add(
                     "clippy::swap_ptr_to_ref",
                     "call to `core::mem::swap` with a parameter derived from a raw pointer",
                     n.range(),
                 );
+                if let Some(right) = n.child_nodes().nth(2).and_then(|x| src(x).strip_prefix("&mut *"))
+                    && let Some(t) = ty(i, left)
+                    && t.starts_with("*mut ")
+                    && ty(i, right) == Some(t)
+                {
+                    hit.replace(MACHINE, format!("core::ptr::swap({left}, {right})"));
+                }
             }
             if direct_call(n, "std::ptr::read_volatile").is_some_and(|p| ty(i, src(p)) == Some("*const (u8,u8)")) {
                 out.add(

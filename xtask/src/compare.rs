@@ -503,7 +503,7 @@ fn fixtures() -> [Fixture; 50] {
         },
         Fixture {
             name: "branches",
-            tests: &["remaining::branches"],
+            tests: &["remaining::branches", "remaining::control_flow_edits"],
             expected: cases::branches,
             input: Input::Configured,
         },
@@ -515,7 +515,7 @@ fn fixtures() -> [Fixture; 50] {
         },
         Fixture {
             name: "arithmetic",
-            tests: &["remaining::arithmetic"],
+            tests: &["remaining::arithmetic", "remaining::rounded_float"],
             expected: cases::arithmetic,
             input: Input::Configured,
         },
@@ -551,7 +551,7 @@ fn fixtures() -> [Fixture; 50] {
         },
         Fixture {
             name: "iterators",
-            tests: &["remaining::iterators"],
+            tests: &["remaining::iterators", "remaining::control_flow_edits"],
             expected: cases::iterators,
             input: Input::Configured,
         },
@@ -563,13 +563,17 @@ fn fixtures() -> [Fixture; 50] {
         },
         Fixture {
             name: "flow",
-            tests: &["remaining::flow"],
+            tests: &[
+                "remaining::flow",
+                "remaining::recursive_parameter_uses",
+                "remaining::single_use_order",
+            ],
             expected: cases::flow,
             input: Input::Configured,
         },
         Fixture {
             name: "borrows",
-            tests: &["remaining::borrows"],
+            tests: &["remaining::borrows", "remaining::observed_storage"],
             expected: cases::borrows,
             input: Input::Configured,
         },
@@ -587,7 +591,11 @@ fn fixtures() -> [Fixture; 50] {
         },
         Fixture {
             name: "standard",
-            tests: &["remaining::standard"],
+            tests: &[
+                "remaining::standard",
+                "remaining::observed_storage",
+                "remaining::prefix_edits",
+            ],
             expected: cases::standard,
             input: Input::Configured,
         },

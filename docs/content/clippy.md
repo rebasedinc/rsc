@@ -627,7 +627,7 @@ Each group covers direct forms with verified facts. Use `Group::Unknown` when th
 | [Futures](../../crates/rsc-lint/tests/fixtures/stock/groups/async/lib.rs) | Verify guard lifetimes, live captures, drop order, auto traits and future sizes. The size limit includes equality. |
 | [Iterators](../../crates/rsc-lint/tests/fixtures/stock/groups/iterators/lib.rs) | Check iterator trait selection, termination, hasher identity, receiver types and later iterator uses. |
 | [Layout](../../crates/rsc-lint/tests/fixtures/stock/groups/layout/lib.rs) | Use compiler frame sizes from this revision. Verify byte array sizes, variant layout, representation and argument limits. |
-| [Control flow](../../crates/rsc-lint/tests/fixtures/stock/groups/flow/lib.rs) | Resolve recursive and indirect calls, constant expressions, mutation and panic paths. Supply the original macro definition ranges. |
+| [Control flow](../../crates/rsc-lint/tests/fixtures/stock/groups/flow/lib.rs) | Resolve calls, constant expressions, mutation and panic paths. Supply macro definition ranges. Count direct function values in first-use order. Exclude exports and test functions. |
 | [Borrows](../../crates/rsc-lint/tests/fixtures/stock/groups/borrows/lib.rs) | Verify last uses, adjustment and binding modes, aliasing, mutability and capture. |
 | [Platform](../../crates/rsc-lint/tests/fixtures/stock/groups/platform/lib.rs) | Use x86 Linux. Verify operand types, pointer provenance, ABI, expansion, unsafe operations and safety documentation. |
 | [Dependencies](../../crates/rsc-lint/tests/fixtures/stock/groups/external/lib.rs) | Use the selected regex and Serde definitions. Resolve derive origins, literal contents and the active methods. |
@@ -652,6 +652,29 @@ The gate checks supported driver inputs and reports unavailable targets. Explici
 The [driver records](../../xtask/src/compare/configured.rs) preserve expansion chains, file identities and span roles.
 The native result keeps the primary and related locations. The caller must retain each source identity, including external definition sites.
 These comparisons cannot authorize a project edit.
+
+### Check a proposed replacement
+
+A matching warning does not establish a safe edit. Retain the driver's proposal in the reference even when the native check withholds it.
+Use the original selector and check every caller. Compare Rust 2021 and Rust 2024 separately.
+The [edit controls](../../crates/rsc-lint/tests/clippy/remaining.rs) also check renamed inputs, comments and uncommon spellings.
+
+| Verified input | Proposal boundary |
+| --- | --- |
+| `manual_let_else` and `while_let_loop` | Require two unguarded `Option` arms and a direct exit. Keep the original action after `Vec::pop`. A binding cannot discard a conversion. |
+| `useless_let_if_seq` | Require a Boolean parameter and two integer values. Check that the function returns the binding without another assignment. |
+| `needless_for_each` | Check the iterator, captures and expanded control flow. A return from a closure must not become a return from the function. |
+| `only_used_in_recursion` | Rename both the declaration and the recursive use. Withhold the proposal if the new name exists or a macro can hide a use. |
+| `manual_strip` and `pathbuf_init_then_push` | Check the byte length of a direct prefix and use a fresh binding. Retain the qualified `PathBuf` path. |
+| `manual_is_finite` | Both inequalities hold for NaN. Use `!x.is_infinite()` for the verified primitive value. |
+| `lossy_float_literal` | For a rounded integer written with `.0`, show the exact stored `f32` value. Keep decimal grouping. |
+| `assigning_clones` | Check all uses of the destination string. A caller can observe a change to its capacity or address. |
+| `non_std_lazy_statics` | Verify the minimum version and initializer. Change the type and constructor together only for a private static with no other use. |
+| `nonnull_unchecked_on_box_ptr` and `swap_ptr_to_ref` | Verify the library functions, ownership, pointer types and validity. A swap needs two disjoint operands of the same type. |
+
+Count a raw use such as `r#name.capacity()` against the binding `name`. Keep the authored identifier in retained expressions.
+Recheck each proposal after the previous change. A stale range can select a different expression.
+The [reference cases](../../crates/rsc-lint/tests/fixtures/cases.rs) keep the competing edits and their original applicability.
 
 ## Semantic inputs
 

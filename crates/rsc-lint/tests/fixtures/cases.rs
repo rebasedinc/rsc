@@ -638,11 +638,7 @@ pub(super) fn branches(native: bool) -> Vec<Finding> {
             "clippy::manual_let_else",
             359..403,
             "this could be rewritten as `let...else`",
-            if native {
-                &[]
-            } else {
-                &[(359..403, PLACEHOLDERS, "let Some(value) = v else { return };")]
-            },
+            &[(359..403, PLACEHOLDERS, "let Some(value) = v else { return };")],
         ),
         warning(
             "clippy::manual_range_patterns",
@@ -701,7 +697,7 @@ pub(super) fn branches(native: bool) -> Vec<Finding> {
             1043..1079,
             "`if _ { .. } else { .. }` is an expression",
             if native {
-                &[]
+                &[(1043..1079, REVIEW, "let chosen = if flag { 4 } else { 3 };")]
             } else {
                 &[(1043..1079, PLACEHOLDERS, "let <mut> chosen = if flag { 4 } else { 3 };")]
             },
@@ -938,11 +934,7 @@ pub(super) fn arithmetic(native: bool) -> Vec<Finding> {
             "clippy::lossy_float_literal",
             627..639,
             "literal cannot be represented as the underlying type without loss of precision",
-            if native {
-                &[]
-            } else {
-                &[(627..639, MACHINE, "16_777_216.0")]
-            },
+            &[(627..639, MACHINE, "16_777_216.0")],
         ),
         warning(
             "clippy::imprecise_flops",
@@ -1484,11 +1476,7 @@ pub(super) fn iterators(native: bool) -> Vec<Finding> {
             "clippy::needless_for_each",
             1209..1250,
             "needless use of `for_each`",
-            if native {
-                &[]
-            } else {
-                &[(1209..1250, REVIEW, "for x in v.iter() {println!(\"{x}\");}")]
-            },
+            &[(1209..1250, REVIEW, "for x in v.iter() {println!(\"{x}\");}")],
         ),
     ]
 }
@@ -1592,13 +1580,21 @@ pub(super) fn flow(native: bool) -> Vec<Finding> {
             "clippy::only_used_in_recursion",
             78..83,
             "parameter is only used in recursion",
-            if native { &[] } else { &[(78..83, REVIEW, "_carry")] },
+            if native {
+                &[(78..83, REVIEW, "_carry"), (121..126, REVIEW, "_carry")]
+            } else {
+                &[(78..83, REVIEW, "_carry")]
+            },
         ),
         warning(
             "clippy::only_used_in_recursion",
             140..141,
             "parameter is only used in recursion",
-            if native { &[] } else { &[(140..141, REVIEW, "_n")] },
+            if native {
+                &[(140..141, REVIEW, "_n"), (159..160, REVIEW, "_n")]
+            } else {
+                &[(140..141, REVIEW, "_n")]
+            },
         ),
         warning(
             "clippy::missing_const_for_fn",
@@ -1752,11 +1748,7 @@ pub(super) fn borrows(native: bool) -> Vec<Finding> {
             "clippy::assigning_clones",
             172..190,
             "assigning the result of `Clone::clone()` may be inefficient",
-            if native {
-                &[]
-            } else {
-                &[(172..190, UNSPECIFIED, "name.clone_from(other)")]
-            },
+            &[(172..190, UNSPECIFIED, "name.clone_from(other)")],
         ),
         warning(
             "clippy::borrow_interior_mutable_const",
@@ -1938,21 +1930,13 @@ pub(super) fn platform(native: bool) -> Vec<Finding> {
             "clippy::nonnull_unchecked_on_box_ptr",
             896..946,
             "use of `NonNull::new_unchecked` with `Box::into_raw`",
-            if native {
-                &[]
-            } else {
-                &[(896..946, MACHINE, "Box::into_non_null(b)")]
-            },
+            &[(896..946, MACHINE, "Box::into_non_null(b)")],
         ),
         warning(
             "clippy::swap_ptr_to_ref",
             999..1030,
             "call to `core::mem::swap` with a parameter derived from a raw pointer",
-            if native {
-                &[]
-            } else {
-                &[(999..1030, MACHINE, "core::ptr::swap(p, q)")]
-            },
+            &[(999..1030, MACHINE, "core::ptr::swap(p, q)")],
         ),
         warning(
             "clippy::mut_from_ref",
@@ -2042,7 +2026,10 @@ pub(super) fn standard(native: bool) -> Vec<Finding> {
             354..361,
             "stripping a prefix manually",
             if native {
-                &[]
+                &[
+                    (324..347, REVIEW, "if let Some(stripped) = s.strip_prefix(\"pre\")"),
+                    (354..361, REVIEW, "stripped"),
+                ]
             } else {
                 &[
                     (
@@ -2059,7 +2046,7 @@ pub(super) fn standard(native: bool) -> Vec<Finding> {
             417..478,
             "calls to `push` immediately after creation",
             if native {
-                &[]
+                &[(430..478, REVIEW, "std::path::PathBuf::from(\"dir\");")]
             } else {
                 &[(417..478, PLACEHOLDERS, "let mut path = PathBuf::from(\"dir\");")]
             },
@@ -2161,14 +2148,10 @@ pub(super) fn standard(native: bool) -> Vec<Finding> {
             "clippy::non_std_lazy_statics",
             144..165,
             "this type has been superseded by `LazyLock` in the standard library",
-            if native {
-                &[]
-            } else {
-                &[
-                    (144..165, MACHINE, "std::sync::LazyLock"),
-                    (174..200, MACHINE, "std::sync::LazyLock::new"),
-                ]
-            },
+            &[
+                (144..165, MACHINE, "std::sync::LazyLock"),
+                (174..200, MACHINE, "std::sync::LazyLock::new"),
+            ],
         ),
     ]
 }

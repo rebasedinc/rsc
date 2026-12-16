@@ -1,20 +1,12 @@
 use super::*;
+use std::collections::{BTreeMap, btree_map::Entry};
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, origins: &[(&str, Span)]) {
-    let mut late = Output::default();
+pub(super) fn run(root: Node<'_>, out: &mut Output, origins: &[(&str, Span)], single: bool) {
     let origin = |key: &str| origins.iter().find(|(s, _)| *s == key).map(|(_, r)| r.clone());
     for i in items(root) {
         if function(i)
             && let (Some(k), Some(b)) = (name(i), child(i, N::Block))
         {
-            let calls = nodes(root, N::Postfix)
-                .filter_map(first)
-                .filter(|c| src(*c) == k)
-                .collect::<Vec<_>>();
-            if let [call] = calls.as_slice() {
-                late.add("clippy::single_call_fn", "this function is only used once", i.range())
-                    .also(call.range());
-            }
             if let Some(call) = nodes(b, N::Postfix).find(|x| first(*x).is_some_and(|p| src(p) == k)) {
                 if k == "main"
                     && let Some(p) = first(call)
@@ -25,12 +17,22 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, origins: &[(&str, Span)]) {
                     if let Some(r) = single_use(b, src(p))
                         && call.range().contains(&r.start)
                     {
-                        out.add(
-                            "clippy::only_used_in_recursion",
-                            "parameter is only used in recursion",
-                            p.range(),
-                        )
-                        .also(r);
+                        let hit = out
+                            .add(
+                                "clippy::only_used_in_recursion",
+                                "parameter is only used in recursion",
+                                p.range(),
+                            )
+                            .also(r.clone());
+                        let new = format!("_{}", src(p));
+                        if p.single_token() == Some(Kind::Ident)
+                            && !src(p).starts_with('_')
+                            && !src(root).contains(&new)
+                            && nodes(b, N::TokenTree).next().is_none()
+                            && nodes(b, N::Path).any(|path| path.range() == r)
+                        {
+                            hit.parts(REVIEW, vec![(p.range(), new.clone()), (r, new)]);
+                        }
                     }
                 }
             } else if !word(i, "const")
@@ -188,5 +190,47 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, origins: &[(&str, Span)]) {
             }
         }
     }
-    out.0.extend(late.0);
+    if single {
+        single_calls(root, out);
+    }
+}
+
+// Index local definitions. Drop a function on its second use, including uses as a function value.
+fn single_calls(root: Node<'_>, out: &mut Output) {
+    let mut functions = BTreeMap::new();
+    for item in items(root).filter(|i| function(*i)) {
+        if child(item, N::Visibility).is_none_or(|vis| src(vis) != "pub")
+            && child(item, N::Block).is_some()
+            && let Some(key) = item.children().find_map(|c| match c {
+                Element::Token(Kind::Ident | Kind::RawIdent, r) => Some(symbol(slice(item, r))),
+                _ => None,
+            })
+        {
+            functions.insert(key, (item.range(), None));
+        }
+    }
+    if functions.is_empty() {
+        return;
+    }
+    let skip = |kind| matches!(kind, N::Type | N::Pattern | N::Attribute | N::TokenTree | N::Generics);
+    let paths = root
+        .descendants_pruned(skip)
+        .filter(|n| !matches!(n.kind(), N::Expression | N::Item) || child(*n, N::TokenTree).is_none())
+        .flat_map(Node::child_nodes)
+        .filter(|n| n.kind() == N::Path && identifier(*n));
+    for path in paths {
+        if let Entry::Occupied(mut entry) = functions.entry(symbol(src(path)))
+            && entry.get_mut().1.replace(path.range()).is_some()
+        {
+            entry.remove();
+        }
+    }
+    let start = out.0.len();
+    for (def, site) in functions.into_values() {
+        if let Some(site) = site {
+            out.add("clippy::single_call_fn", "this function is only used once", def)
+                .also(site);
+        }
+    }
+    out.0[start..].sort_unstable_by_key(|hit| hit.locations[0].start);
 }

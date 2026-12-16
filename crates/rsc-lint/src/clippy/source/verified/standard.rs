@@ -8,11 +8,29 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             && src(t).starts_with("once_cell::sync::Lazy<")
             && let Some(r) = sub(t, "once_cell::sync::Lazy")
         {
-            late.add(
+            let hit = late.add(
                 "clippy::non_std_lazy_statics",
                 "this type has been superseded by `LazyLock` in the standard library",
-                r,
+                r.clone(),
             );
+            // An accessor can expose the old type, even for a private static.
+            if child(i, N::Visibility).is_none()
+                && child(i, N::Attribute).is_none()
+                && let Some(key) = name(i)
+                && single_use(root, key).is_some()
+                && let Some(call) = child(i, N::Postfix)
+                && let Some(init) = direct_call(call, "once_cell::sync::Lazy::new")
+                && init.kind() == N::Path
+                && let Some(constructor) = first(call)
+            {
+                hit.parts(
+                    MACHINE,
+                    vec![
+                        (r, "std::sync::LazyLock".into()),
+                        (constructor.range(), "std::sync::LazyLock::new".into()),
+                    ],
+                );
+            }
         }
         if !function(i) {
             continue;
@@ -63,11 +81,31 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                             .map(src)
                             .and_then(|x| x.strip_prefix('"'))
                             .and_then(|x| x.strip_suffix('"'))
+                        && !prefix.contains('\\')
                         && let Some(p) =
                             nodes(body, N::Prefix).find(|s| src(*s) == format!("&{}[{}..]", src(x), prefix.len()))
                     {
-                        out.add("clippy::manual_strip", "stripping a prefix manually", p.range())
-                            .also(n.range().start..c.range().end);
+                        let head = n.range().start..c.range().end;
+                        let hit = out
+                            .add("clippy::manual_strip", "stripping a prefix manually", p.range())
+                            .also(head.clone());
+                        if ty(i, src(x)) == Some("&str")
+                            && !src(root).contains("stripped")
+                            && one(body)
+                                .and_then(binding)
+                                .is_some_and(|(_, init)| init.range() == p.range())
+                        {
+                            hit.parts(
+                                REVIEW,
+                                vec![
+                                    (
+                                        head,
+                                        format!("if let Some(stripped) = {}.strip_prefix(\"{prefix}\")", src(x)),
+                                    ),
+                                    (p.range(), "stripped".into()),
+                                ],
+                            );
+                        }
                     }
                     if ty(i, src(c)) == Some("bool")
                         && src(body) == format!("{{{}=false;true}}", src(c))
@@ -83,13 +121,26 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 && src(v) == "std::path::PathBuf::new()"
                 && let Some(k) = src(p).strip_prefix("mut ")
                 && let Some(next) = b.child_nodes().find(|x| x.range().start >= n.range().end)
-                && one(next).and_then(|x| method(x, "push")).is_some_and(|x| src(x) == k)
+                && let Some(push) = one(next)
+                && method(push, "push").is_some_and(|x| src(x) == k)
             {
-                out.add(
+                let hit = out.add(
                     "clippy::pathbuf_init_then_push",
                     "calls to `push` immediately after creation",
                     n.range().start..next.range().end,
                 );
+                if let Some(value) = arg(push)
+                    && value.kind() == N::Literal
+                    && src(value).starts_with('"')
+                    && nodes(n, N::Attribute).next().is_none()
+                    && nodes(next, N::Attribute).next().is_none()
+                {
+                    hit.edit(
+                        v.range().start..next.range().end,
+                        REVIEW,
+                        format!("std::path::PathBuf::from({});", src(value)),
+                    );
+                }
             }
             if n.kind() == N::Binary
                 && let Some((a, z)) = op(n, "-")

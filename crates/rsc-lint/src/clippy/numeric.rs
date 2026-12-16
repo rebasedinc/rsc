@@ -158,6 +158,11 @@ impl<'a> Number<'a> {
     }
 }
 
+// Keep the decimal grouping rules for a rounded integral float.
+pub(super) fn integral_float(value: f32) -> String {
+    Number::new("", &format!("{value:.1}"), "").format()
+}
+
 fn group(out: &mut String, text: &str, prefix: &str, fraction: bool) {
     let width = if matches!(prefix, "0x" | "0b") { 4 } else { 3 };
     let digits = text.bytes().filter(|&b| b != b'_');

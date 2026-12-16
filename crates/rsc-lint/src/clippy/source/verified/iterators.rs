@@ -152,9 +152,22 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             if n.kind() == N::Statement
                 && let Some(call) = one(n)
                 && let Some(r) = method(call, "for_each")
-                && method(r, "iter").is_some()
+                && let Some(receiver) = method(r, "iter")
             {
-                out.add("clippy::needless_for_each", "needless use of `for_each`", n.range());
+                let hit = out.add("clippy::needless_for_each", "needless use of `for_each`", n.range());
+                if let Some(c) = arg(call)
+                    && src(c).starts_with('|')
+                    && let Some(param) = child(c, N::Parameter)
+                    && identifier(param)
+                    && let Some(body) = child(c, N::Block)
+                    && ty(i, src(receiver)).is_some_and(|t| t.starts_with("Vec<") || t.starts_with("&["))
+                    && nodes(n, N::Attribute).next().is_none()
+                    && !body
+                        .tokens()
+                        .any(|(_, range)| matches!(slice(body, range), "return" | "?" | "break" | "continue"))
+                {
+                    hit.replace(REVIEW, format!("for {} in {} {}", src(param), src(r), src(body)));
+                }
             }
         }
     }

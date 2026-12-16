@@ -12,12 +12,23 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                     )
                     .replace(MACHINE, "()");
                 }
-                if src(v).starts_with("match ") && src(v).contains("Some(") && src(v).ends_with(",None=>return}") {
-                    out.add(
+                if let Some((input, bound, body)) = option_match(v, "return") {
+                    let hit = out.add(
                         "clippy::manual_let_else",
                         "this could be rewritten as `let...else`",
                         n.range(),
                     );
+                    if identifier(pat)
+                        && body.text() == bound.text()
+                        && child(n, N::Type).is_none()
+                        && nodes(n, N::Attribute).next().is_none()
+                        && ty(f, src(input)).is_some_and(|t| t.starts_with("Option<"))
+                    {
+                        hit.replace(
+                            PLACEHOLDERS,
+                            format!("let Some({}) = {} else {{ return }};", src(pat), src(input)),
+                        );
+                    }
                 }
             }
             if n.kind() == N::Expression
@@ -43,16 +54,29 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                     && let Some((pat, v)) = binding(a)
                     && integer(v).is_some()
                     && let Some(key) = src(pat).strip_prefix("mut ")
-                    && let Some((_, body, None)) = one(b).and_then(branches)
+                    && let Some((test, body, None)) = one(b).and_then(branches)
                     && let Some((l, r)) = inner(body).and_then(|v| op(v, "="))
                     && src(l) == key
                     && integer(r).is_some()
                 {
-                    out.add(
+                    let hit = out.add(
                         "clippy::useless_let_if_seq",
                         "`if _ { .. } else { .. }` is an expression",
                         a.range().start..b.range().end,
                     );
+                    if ty(f, src(test)) == Some("bool")
+                        && src(test) != key
+                        && child(a, N::Type).is_none()
+                        && child(a, N::Attribute).is_none()
+                        && child(b, N::Attribute).is_none()
+                        && s.next().is_some_and(|tail| src(tail) == key)
+                        && s.next().is_none()
+                    {
+                        hit.replace(
+                            REVIEW,
+                            format!("let {key} = if {} {{ {} }} else {{ {} }};", src(test), src(r), src(v)),
+                        );
+                    }
                 }
             }
         }

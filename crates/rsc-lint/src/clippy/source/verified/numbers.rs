@@ -252,12 +252,15 @@ fn bounds(n: Node<'_>, a: Node<'_>, b: Node<'_>, out: &mut Output) {
                 .replace(MACHINE, format!("{x}.is_infinite()"));
             }
             if !or && left == "!=" {
-                // The driver gives three alternatives with different NaN behavior.
-                out.add(
+                // Both inequalities hold for NaN. An is_finite call alone would return false.
+                let hit = out.add(
                     "clippy::manual_is_finite",
                     "manually checking if a float is finite",
                     n.range(),
                 );
+                if identifier(v) && matches!(src(lo), "f32::INFINITY" | "f64::INFINITY") {
+                    hit.replace(REVIEW, format!("!{x}.is_infinite()"));
+                }
             }
         }
         _ => {}

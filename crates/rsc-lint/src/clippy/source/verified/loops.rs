@@ -20,11 +20,23 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                     && word(m, "match")
                     && m.child_nodes().last().is_some_and(|v| src(v) == "break")
                 {
-                    out.add(
+                    let hit = out.add(
                         "clippy::while_let_loop",
                         "this loop could be written as a `while let` loop",
                         n.range(),
                     );
+                    if let Some((input, bound, action)) = option_match(m, "break")
+                        && let Some(vector) = method(input, "pop")
+                        && ty(f, src(vector)).is_some_and(|t| t.starts_with("Vec<"))
+                        && action.kind() == N::Postfix
+                        && src(n).starts_with("loop")
+                        && nodes(n, N::Attribute).next().is_none()
+                    {
+                        hit.replace(
+                            REVIEW,
+                            format!("while let Some({}) = {} {{ {}; }}", src(bound), src(input), src(action)),
+                        );
+                    }
                 } else if child(f, N::Type).is_none()
                     && !body
                         .descendants()

@@ -75,14 +75,29 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
         }
         for n in b.descendants() {
             if n.kind() == N::Binary
-                && let Some((_, v)) = op(n, "=")
-                && method(v, "clone").is_some()
+                && let Some((dest, v)) = op(n, "=")
+                && let Some(from) = method(v, "clone")
             {
-                out.add(
+                let hit = out.add(
                     "clippy::assigning_clones",
                     "assigning the result of `Clone::clone()` may be inefficient",
                     n.range(),
                 );
+                // A clone can reuse the old allocation. A later capacity or pointer read could observe that.
+                if ty(i, src(dest)) == Some("String")
+                    && ty(i, src(from)) == Some("&String")
+                    && params(i)
+                        .filter_map(first)
+                        .any(|p| src(p).strip_prefix("mut ") == Some(src(dest)))
+                    && occurrences(b, src(dest))
+                        .filter(|r| *r != dest.range())
+                        .eq(nodes(b, N::Postfix)
+                            .filter_map(|x| method(x, "clone"))
+                            .filter(|receiver| symbol(src(*receiver)) == symbol(src(dest)))
+                            .map(|x| x.range()))
+                {
+                    hit.replace(UNSPECIFIED, format!("{}.clone_from({})", src(dest), src(from)));
+                }
             }
             if let Some(v) = method(n, "get")
                 && items(root).any(|s| word(s, "const") && name(s) == Some(src(v)) && src(s).contains("Cell<"))

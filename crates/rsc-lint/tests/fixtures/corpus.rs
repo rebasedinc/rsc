@@ -791,7 +791,7 @@ pub(super) fn loops(native: bool) -> Vec<Finding> {
             1463..1518,
             "this loop could be written as a `while let` loop",
             if native {
-                &[]
+                &[(1463..1518, REVIEW, "while let Some(x) = a.pop() { see(x); }")]
             } else {
                 &[(1463..1518, PLACEHOLDERS, "while let Some(x) = a.pop() { .. }")]
             },
@@ -1129,7 +1129,7 @@ pub(super) fn numbers(native: bool) -> Vec<Finding> {
             672..716,
             "manually checking if a float is finite",
             if native {
-                &[]
+                &[(672..716, REVIEW, "!a.is_infinite()")]
             } else {
                 &[
                     (672..716, REVIEW, "a.is_finite()"),
