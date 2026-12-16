@@ -93,15 +93,8 @@ pub(super) fn gaps(group: SyntaxNode<'_>, depth: usize, style: StyleEdition) -> 
         let comma = text.get(end) == Some(&b',');
         if let Some(n) = node {
             if !value && let Some(list) = split_predicate(n, column) {
-                if n.children()
-                    .any(|e| matches!(e, Element::Node(n) if n.text().contains(&b'\n')))
-                {
-                    let last = word.rsplit(|&b| b == b'\n').next()?;
-                    column = last.len();
-                } else {
-                    predicate(list, base, &mut out, 1, indent)?;
-                    column = indent + 1 + (n.range().end - list.range().end);
-                }
+                predicate(list, base, &mut out, 1, indent)?;
+                column = indent + 1 + (n.range().end - list.range().end);
                 continue;
             } else if let Some(block) = parsed {
                 let width = column + usize::from(comma);
@@ -153,6 +146,42 @@ fn split_predicate(mut node: SyntaxNode<'_>, column: usize) -> Option<SyntaxNode
     None
 }
 
+/// A nested predicate can return to one line. Keep every comma, including the last one.
+fn compact(node: SyntaxNode<'_>, base: usize, out: &mut Vec<Gap>, column: usize) -> bool {
+    let text = node.text();
+    if !text.contains(&b'\n') || !text.is_ascii() {
+        return false;
+    }
+    let mark = out.len();
+    let offset = node.range().start;
+    let mut width = text.len();
+    for child in node.children() {
+        match child {
+            Element::Token(Kind::Whitespace, r) => {
+                let left = text[r.start - offset - 1];
+                let right = text[r.end - offset];
+                let tight = left == b'(' || right == b')';
+                if !tight && left != b',' {
+                    continue;
+                }
+                width -= r.len() - usize::from(!tight);
+                out.push((r.start - base..r.end - base, if tight { Tight } else { Space }));
+            }
+            Element::Token(Kind::Ident | Kind::Punct(b'(' | b')' | b'=' | b','), _) => {}
+            Element::Token(Kind::Literal(_), r) if !text[r.start - offset..r.end - offset].contains(&b'\n') => {}
+            _ => {
+                out.truncate(mark);
+                return false;
+            }
+        }
+    }
+    if width <= 72 && column + width <= 100 {
+        return true;
+    }
+    out.truncate(mark);
+    false
+}
+
 /// Keep each separator in its original token group.
 fn predicate(node: SyntaxNode<'_>, base: usize, out: &mut Vec<Gap>, level: usize, indent: usize) -> Option<()> {
     if level >= MAX_NESTING {
@@ -180,6 +209,7 @@ fn predicate(node: SyntaxNode<'_>, base: usize, out: &mut Vec<Gap>, level: usize
             out.push((begin - base..start - base, Line(level + 1)));
         }
         if let Element::Node(n) = part
+            && !compact(n, base, out, indent + 5 + (start - item))
             && let Some(child) = split_predicate(n, indent + 5 + (start - item))
         {
             predicate(child, base, out, level + 1, indent + 4)?;

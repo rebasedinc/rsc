@@ -7419,3 +7419,374 @@ fn arm_source() {
 fn braced_arm() {
     check_launch!("chain-width/braced-arm");
 }
+
+/// A match guard keeps its comment and the source of its arm.
+/// The formatter rewrote the arm after a comment at the arrow.
+#[test]
+fn guard_notes() {
+    check_launch!("chain-width/guard-notes");
+}
+
+/// A borrowed result or a type argument can exceed a separate line.
+/// The signature check ignored the borrow and the comma after a type argument.
+#[test]
+fn result_paths() {
+    check_launch!("chain-width/result-paths");
+}
+
+/// An implementation needs room for its self type.
+/// The formatter split a declaration even when the path could not fit below the header.
+#[test]
+fn impl_paths() {
+    check_launch!("chain-width/impl-paths");
+}
+
+/// A separate path needs room for the argument comma or the call opening and try operator.
+/// The formatter put an indivisible path on a line that was too short.
+#[test]
+fn argument_paths() {
+    check_launch!("chain-width/argument-paths");
+}
+
+/// A tuple inside a call shares the argument limit and closing punctuation of its callers.
+/// The formatter split the call around the tuple instead of splitting the tuple.
+#[test]
+fn tuple_budget() {
+    check_launch!("chain-width/tuple-budget");
+}
+
+/// The first line of a method with a block includes the opening brace and the try operator.
+/// The formatter kept the method beside its receiver at the width limit.
+#[test]
+fn block_try() {
+    check_launch!("chain-width/block-try");
+}
+
+/// An attribute in a tuple reserves the element comma.
+/// The formatter let the last parenthesis and bracket use that column.
+#[test]
+fn cfg_tuple() {
+    check_launch!("chain-width/cfg-tuple");
+}
+
+/// A nested predicate can fit on one line inside a vertical predicate list.
+/// The formatter kept every old line break whenever a child occupied several lines.
+#[test]
+fn cfg_predicate() {
+    check_launch!("chain-width/cfg-predicate");
+}
+
+/// A method can follow a macro whose input cannot fit below a binding.
+/// The formatter moved the method and left the receiver beyond the margin.
+#[test]
+fn opaque_span() {
+    check_launch!("chain-width/opaque-span");
+}
+
+/// A bracketed macro at the end of a block can keep the space after its exclamation mark.
+/// The formatter required a semicolon before it preserved that space.
+#[test]
+fn opaque_array() {
+    check_launch!("chain-width/opaque-array");
+}
+
+/// A generic call in a format argument keeps its type arguments together.
+/// The macro reader rejected the angle brackets after a path separator.
+#[test]
+fn format_generics() {
+    check_launch!("chain-width/format-generics", by_style);
+}
+
+/// An argument on its own line still has a method chain limit.
+/// The macro writer treated the complete chain as a single word.
+#[test]
+fn argument_links() {
+    check_launch!("chain-width/argument-links");
+}
+
+/// An assertion can put a record and its methods on separate lines.
+/// The macro writer rejected a multiline record receiver.
+#[test]
+fn assert_record() {
+    check_launch!("chain-width/assert-record", by_style);
+}
+
+/// A format call inside a macro shares the outer argument width.
+/// The formatter ignored a single long message in the inner call.
+#[test]
+fn format_wrapper() {
+    check_launch!("chain-width/format-wrapper");
+}
+
+/// A method followed by a try operator can share the first row of a macro.
+/// The argument reader stopped at the first try operator.
+#[test]
+fn path_macro() {
+    check_launch!("chain-width/path-macro", by_style);
+}
+
+/// Each simple expression in a macro definition has its own width.
+/// A later block of statements prevented an earlier arm from using one line.
+#[test]
+fn arm_blocks() {
+    check_launch!("chain-width/arm-blocks", by_style);
+}
+
+/// A closure header shares the remaining width of all its enclosing calls.
+/// The formatter measured only the nearest caller.
+#[test]
+fn callback_headers() {
+    check_launch!("chain-width/callback-headers");
+}
+
+/// A format macro follows its arm when a nested match loses its braces.
+/// The argument rows kept the indentation of the removed block.
+#[test]
+fn arm_write() {
+    check_launch!("chain-width/arm-write");
+}
+
+/// A macro in a return expression shares the width of each enclosing call.
+/// The formatter gave the inner receiver the entire line.
+#[test]
+fn opaque_chain() {
+    check_launch!("chain-width/opaque-chain", by_style);
+}
+
+/// A nested callback can move below a long constructor.
+/// The outer callback kept its header on the constructor line.
+#[test]
+fn closure_wrapper() {
+    check_launch!("chain-width/closure-wrapper");
+}
+
+/// A trait in an implementation can use the final column before a separate self type.
+/// The formatter counted a separator on both lines.
+#[test]
+fn trait_head() {
+    check_launch!("chain-width/trait-head");
+}
+
+/// A single trait bound can split its generic arguments after a where predicate.
+/// The formatter used the same continuation indentation in both styles.
+#[test]
+fn where_inputs() {
+    check_launch!("chain-width/where-inputs", by_style);
+}
+
+/// Style 2021 measures the arguments of a single supertrait from the declaration.
+/// An extra indent moved every associated type to the right.
+#[test]
+fn supertrait_inputs() {
+    check_launch!("chain-width/supertrait-inputs", by_style);
+}
+
+/// A callback with another bound can keep its return type beside a closing parenthesis.
+/// The formatter used the width before it split the parameters.
+#[test]
+fn bounded_callback() {
+    check_launch!("chain-width/bounded-callback", by_style);
+}
+
+/// A type parameter can move each additional bound to a new line.
+/// The formatter split the arguments of individual traits before it checked the bounds together.
+#[test]
+fn type_parameter_bounds() {
+    check_launch!("chain-width/type-parameter-bounds");
+}
+
+/// A method after a nested closure still leaves the outer callback its own width limit.
+/// The final method hid the nested callback from the caller.
+#[test]
+fn callback_method() {
+    check_launch!("chain-width/callback-method");
+}
+
+/// A line comment in an earlier method can force a chain to break.
+/// The formatter joined the method names when it could not measure the complete chain.
+#[test]
+fn method_comments() {
+    check_launch!("chain-width/method-comments");
+}
+
+/// An index or a second call starts a new receiver inside a macro argument.
+/// The formatter did not distinguish these receivers from a long chain of fields.
+#[test]
+fn macro_indices() {
+    check_launch!("chain-width/macro-indices");
+}
+
+/// A macro literal without a comma can use the last column.
+/// The formatter moved the enclosing call even when the literal exceeded that column.
+#[test]
+fn literal_margins() {
+    check_launch!("chain-width/literal-margins", by_style);
+}
+
+/// A long argument in a macro can split its methods after a short receiver.
+/// The formatter split the macro before it split the chain.
+#[test]
+fn chain_indent() {
+    check_launch!("chain-width/chain-indent", by_style);
+}
+
+/// A borrow leaves less room for a method on a constructor.
+/// The formatter kept the borrowed receiver beside the outer opening parenthesis.
+#[test]
+fn borrowed_chain() {
+    check_launch!("chain-width/borrowed-chain");
+}
+
+/// A method on a constructor can take a separate argument line.
+/// The formatter kept the constructor beside its caller when the inner arguments needed separate lines.
+#[test]
+fn child_method() {
+    check_launch!("chain-width/child-method");
+}
+
+/// A method on a multiline record receiver can move below a short wrapper.
+/// The formatter kept the receiver on the opening line of the wrapper.
+#[test]
+fn record_receiver() {
+    check_launch!("chain-width/record-receiver");
+}
+
+/// Style 2021 aligns consecutive comments across an item boundary.
+/// The second comment returned to the item indentation.
+#[test]
+fn item_comments() {
+    check_launch!("chain-width/item-comments", by_style);
+}
+
+/// Style 2021 gives a trailing comment at the end of a block a shorter line.
+/// The formatter let the comment extend past the style limit.
+#[test]
+fn block_comments_width() {
+    check_launch!("chain-width/block-comments-width", by_style);
+}
+
+/// An aligned comment group ends when the next comment cannot fit.
+/// The formatter extended the alignment beyond the line limit.
+#[test]
+fn list_comments_width() {
+    check_launch!("chain-width/list-comments-width");
+}
+
+/// A comment on its own line between methods follows the next dot.
+/// The formatter aligned the comment with a preceding argument.
+#[test]
+fn method_row_comment() {
+    check_launch!("chain-width/method-row-comment");
+}
+
+/// A final block and an earlier format argument can each take a separate line.
+/// The formatter kept the macro on the line of the outer call.
+#[test]
+fn block_after_macro() {
+    check_launch!("chain-width/block-after-macro");
+}
+
+/// A borrowed array reserves its closing bracket once before a method.
+/// The formatter counted the comma twice and broke the final method away from its receiver.
+#[test]
+fn borrowed_array() {
+    check_launch!("chain-width/borrowed-array");
+}
+
+/// A new closure block closes before the punctuation of the outer call.
+/// The formatter counted that punctuation against the width of the nested call.
+#[test]
+fn nested_callback_tail() {
+    check_launch!("chain-width/nested-callback-tail");
+}
+
+/// An assignment in a callback can move into a block before its right operand breaks.
+/// The formatter split the assignment at the equals sign.
+#[test]
+fn closure_assignment() {
+    check_launch!("chain-width/closure-assignment");
+}
+
+/// The call of a block, match or conditional starts after the closing brace.
+/// The formatter read the opening parenthesis as the start of another statement.
+#[test]
+fn conditional_callee() {
+    check_launch!("chain-width/conditional-callee");
+}
+
+/// Parentheses around a conditional contribute to the first line of the chain.
+/// The formatter stopped measuring at the opening of the outer call.
+#[test]
+fn grouped_callee() {
+    check_launch!("chain-width/grouped-callee");
+}
+
+/// A comma follows the colon directly when a predicate has no bounds.
+/// The formatter inserted a space before the comma.
+#[test]
+fn empty_where_bound() {
+    check_launch!("chain-width/empty-where-bound");
+}
+
+/// A closure with a short conditional can move below the method before the branches split.
+/// The formatter measured the condition without the closure parameters.
+#[test]
+fn conditional_callback() {
+    check_launch!("chain-width/conditional-callback", by_style);
+}
+
+/// A loop can keep its iterator after the keyword when a method fits on the next line.
+/// The formatter moved the constructor and split the method arguments.
+#[test]
+fn iterator_callback() {
+    check_launch!("chain-width/iterator-callback");
+}
+
+/// A long iterator can move after the loop header to fit a nested call.
+/// The formatter ignored the opening parenthesis of the inner function.
+#[test]
+fn iterator_argument() {
+    check_launch!("chain-width/iterator-argument");
+}
+
+/// A closure that compares a block result can move to its own argument line.
+/// Extra braces turned the block into a statement and left the comparison without a left operand.
+#[test]
+fn block_first_operand() {
+    check_launch!("chain-width/block-first-operand");
+}
+
+/// A closure binding must keep the left operand of a comparison.
+/// The formatter added braces when no line could hold the expression and produced invalid syntax.
+#[test]
+fn block_first_binding() {
+    check_launch!("chain-width/block-first-binding");
+}
+
+/// A typed closure must reserve room for its assignment before the enclosing call closes.
+/// The formatter kept a long closure header after the opening parenthesis.
+#[test]
+fn typed_assignment() {
+    check_launch!("chain-width/typed-assignment");
+}
+
+/// An assignment in the final callback can move into a block below other arguments.
+/// The formatter broke the right operand away from its assignment.
+#[test]
+fn callback_list() {
+    check_launch!("chain-width/callback-list");
+}
+
+/// Check the last row of a continued string before a method or an argument comma.
+/// The formatter missed a wide Unicode row and split a method from its receiver.
+#[test]
+fn continued_argument() {
+    check_launch!("chain-width/continued-argument");
+}
+
+/// A single method in a macro can keep its receiver when the argument moves to a new line.
+/// The formatter applied the rule for a second argument on the next pass and moved the method.
+#[test]
+fn macro_binding() {
+    check_launch!("chain-width/macro-binding");
+}

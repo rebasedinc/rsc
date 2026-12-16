@@ -33,6 +33,17 @@ fn multiline_literal(node: SyntaxNode<'_>) -> bool {
         })
 }
 
+/// Braces around this expression would turn its first operand into a statement.
+pub(super) fn starts_with_block(mut value: SyntaxNode<'_>) -> bool {
+    if value.kind() != NodeKind::Binary {
+        return false;
+    }
+    while let Some((left, _, _)) = operands(value) {
+        value = left;
+    }
+    matches!(value.kind(), NodeKind::Block | NodeKind::Expression) && value.text().ends_with(b"}")
+}
+
 /// A comparison or a single boolean operator can break once without moving the binding.
 pub(super) fn single_break(node: SyntaxNode<'_>) -> bool {
     operands(node).is_some_and(|(left, op, _)| {

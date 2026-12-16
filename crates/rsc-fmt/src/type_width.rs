@@ -132,9 +132,13 @@ impl ReturnBounds {
         } else {
             after_params + 1
         };
+        // Exclude the arrow when the capture list moves below the first bound.
+        let bound_indent = if legacy { indent + 2 } else { 2 * indent };
         Some(Self {
             open: Some(open),
-            flat_end: 0,
+            flat_end: plus
+                .filter(|&at| at < open && bound_indent + first_line - 3 <= 100)
+                .unwrap_or(0),
             group: None,
             hanging: if legacy { 7 } else { 0 },
             end: ty.range().end,
@@ -456,16 +460,22 @@ pub(super) fn after_empty_binder(mut children: Children<'_>) -> Option<Children<
 }
 
 /// Measure the first bound and all bounds of one predicate. Stop at its comma.
-pub(super) fn where_bounds(mut children: Children<'_>, source: &[u8], observed: bool) -> Option<WhereBounds> {
+pub(super) fn where_bounds(
+    mut children: Children<'_>,
+    source: &[u8],
+    observed: bool,
+    style: crate::StyleEdition,
+) -> Option<WhereBounds> {
     let mut width = 0u8;
     let mut first = None;
     let mut first_lifetime = None;
+    let mut multiple_inputs = false;
     let mut inputs = None;
     let mut last_trait = 0;
     while let Some(child) = children.next() {
         let size = match child {
             Element::Token(Kind::Whitespace, _) => continue,
-            Element::Token(Kind::Punct(b','), _) => break,
+            Element::Token(Kind::Punct(b',' | b'>'), _) => break,
             Element::Token(Kind::Punct(b'+'), _) => {
                 first.get_or_insert(width);
                 3
@@ -490,6 +500,16 @@ pub(super) fn where_bounds(mut children: Children<'_>, source: &[u8], observed: 
                     && n.kind() == NodeKind::Path
                     && let Some(open) = trait_arguments(n)
                 {
+                    // One generic argument stays at the predicate indentation, even if its own arguments split.
+                    multiple_inputs = style == crate::StyleEdition::E2024
+                        && n.child_nodes().any(|list| {
+                            list.kind() == NodeKind::Generics
+                                && list.range().start == open
+                                && list.children().any(|child| {
+                                    matches!(child, Element::Token(Kind::Punct(b','), r)
+                                if !source[r.end..list.range().end].trim_ascii_start().starts_with(b">"))
+                                })
+                        });
                     inputs = Some((open, width.saturating_add(flat_until(n, last_trait, open + 1)?)));
                 }
                 flat(n, last_trait)?
@@ -500,7 +520,9 @@ pub(super) fn where_bounds(mut children: Children<'_>, source: &[u8], observed: 
     }
     Some(WhereBounds {
         first: inputs.map(|(_, prefix)| prefix).or(first).unwrap_or(width),
-        first_inputs: first.and(inputs).map(|(open, _)| open),
+        first_inputs: inputs
+            .filter(|_| first.is_some() || multiple_inputs)
+            .map(|(open, _)| open),
         width,
         // Only group lifetime bounds when every trait comes before them.
         break_until: first_lifetime.filter(|&at| at > last_trait).unwrap_or(source.len()),
@@ -596,6 +618,31 @@ pub(super) fn compact_variants(item: SyntaxNode<'_>) -> bool {
             });
         *first.get_or_insert(multiline) == multiline
     })
+}
+
+/// A plain path has no internal break. Count a leading borrow with its type.
+pub(super) fn path_overflows(ty: SyntaxNode<'_>, used: usize) -> bool {
+    ty.range().len() + used > 100
+        && ty.tokens().all(|(k, _)| {
+            matches!(
+                k,
+                Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Punct(b':' | b'&')
+            )
+        })
+        && flat(ty, ty.range().start).is_some_and(|width| usize::from(width) + used > 100)
+}
+
+/// A vertical result reserves a comma after each separate type argument.
+pub(super) fn result_overflows(ty: SyntaxNode<'_>, indent: usize) -> bool {
+    path_overflows(ty, indent + 3)
+        || ty.range().len() + indent > 95
+            && ty
+                .descendants()
+                .filter(|n| n.kind() == NodeKind::Generics && n.range().len() + indent > 95)
+                .any(|list| {
+                    list.child_nodes()
+                        .any(|arg| arg.kind() == NodeKind::Type && path_overflows(arg, indent + 5))
+                })
 }
 
 /// Rustfmt retains a declaration if a default type cannot start beside its parameter bounds.

@@ -216,6 +216,15 @@ A [field before a method](../../crates/rsc-fmt/tests/fixtures/chain-width/receiv
 A [borrowed call](../../crates/rsc-fmt/tests/fixtures/chain-width/wrapped-method-try-default.rs) reserves its try operator inside the outer argument list.
 A [closure](../../crates/rsc-fmt/tests/fixtures/chain-width/closure-initializer-default.rs) can stay beside the equals sign when a nested call must split.
 
+A [block result](../../crates/rsc-fmt/tests/fixtures/chain-width/block-first-operand-default.rs) can start a comparison inside a closure.
+Extra braces around the closure body can turn the block into a statement and leave the operator without its first operand.
+The formatter moves the closure to its own argument line when it fits there.
+If the comparison still cannot fit, the formatter keeps the [original binding](../../crates/rsc-fmt/tests/fixtures/chain-width/block-first-binding-default.rs).
+
+A [conditional callee](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-callee-default.rs) keeps the opening parenthesis of its call beside the closing brace.
+A [loop](../../crates/rsc-fmt/tests/fixtures/chain-width/iterator-callback-default.rs) can keep the iterator beside `in` and put its method on a new line.
+A [nested call](../../crates/rsc-fmt/tests/fixtures/chain-width/iterator-argument-default.rs) can move the iterator below `in` when its opening parenthesis needs more room.
+
 ## Extend a layout rule
 
 1. Reduce the failing file to the smallest example that still gives different bytes.

@@ -257,7 +257,7 @@ impl Shape {
         let mut separated = false;
         let mut trailing_comma = false;
         let mut multiline = false;
-        arguments(node, |arg| {
+        arguments(node, false, |arg| {
             let columns = crate::chains::token_width(arg.text).unwrap_or(arg.text.len());
             alternative_prefix = alternative_prefix.max(arg.alternative_prefix());
             width += usize::from(arg.separated) + columns + usize::from(arg.comma);
@@ -293,6 +293,7 @@ pub(super) struct Argument<'s> {
     pub(super) comma: bool,
     pub(super) separated: bool,
     pub(super) bars: &'s [usize],
+    pub(super) dots: Option<&'s crate::layout::Stack<usize, 4>>,
     simple: bool,
     multiline: bool,
 }
@@ -352,8 +353,20 @@ fn simple_index(group: SyntaxNode<'_>) -> bool {
     false
 }
 
+/// Recognize the flat tuple forms supported by the value and type scanners.
+fn simple_tuple(group: SyntaxNode<'_>, types: bool) -> bool {
+    group.range().len() <= 62
+        && group.text().starts_with(b"(")
+        && group.children().all(|part| match part {
+            Element::Token(Kind::Punct(b'(' | b')' | b',') | Kind::Ident | Kind::Whitespace, _) => true,
+            Element::Token(Kind::RawIdent, _) => types,
+            Element::Token(Kind::Literal(_), _) => !types,
+            _ => false,
+        })
+}
+
 /// Visit each value with its original comma. Only named field and method dots can lose surrounding spaces.
-pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)) -> Option<()> {
+pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnMut(Argument<'_>)) -> Option<()> {
     let text = node.text();
     let start = node.range().start;
     let mut children = node
@@ -375,6 +388,10 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
     let mut literal = None;
     let mut compact = Vec::new();
     let mut bars = Vec::new();
+    let mut dots = crate::layout::Stack::default();
+    // Width checks never write a continuation. Only a vertical list needs the positions of the dots.
+    let track = vertical && text.len() > 60;
+    let mut chain = track;
     let mut copied = 0;
     while let Some(child) = children.next() {
         match child {
@@ -449,11 +466,14 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                         comma: p == b',',
                         separated: previous_comma.is_some_and(|end| end < begin),
                         bars: &bars,
+                        dots: (chain && compact.is_empty()).then_some(&dots),
                         simple,
                         multiline: multiline && compact.is_empty(),
                     });
                     compact.clear();
                     bars.clear();
+                    dots.truncate(0);
+                    chain = track;
                 } else if p == b',' || leading.is_some() {
                     return None;
                 }
@@ -478,6 +498,9 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                 need_operand = false;
             }
             Element::Token(Kind::Punct(b'.'), dot) if !need_operand => {
+                if chain && dot.start == end {
+                    dots.push(dot.start - first?);
+                }
                 // Joining a literal to a dot can turn three tokens into a floating-point literal.
                 need_operand = true;
                 if literal.is_none_or(|(_, stop)| stop != end)
@@ -496,8 +519,10 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
             }
             Element::Token(Kind::Punct(b'-' | b'!' | b'&' | b'*'), r) if need_operand => {
                 first.get_or_insert(r.start);
+                chain = false;
             }
             Element::Token(Kind::Punct(b'+' | b'-' | b'*' | b'/' | b'%'), _) if !need_operand => {
+                chain = false;
                 need_operand = true;
                 simple = false;
             }
@@ -532,6 +557,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
             }
             Element::Token(Kind::Punct(p @ (b'&' | b'|' | b'=' | b'!')), r) if !need_operand => {
                 let next = children.next()?;
+                chain = false;
                 // A nested invocation stays one operand when its arguments fit the call limit. Count both delimiters.
                 if p == b'!'
                     && let Element::Node(group) = next
@@ -557,19 +583,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
                     && group.range().len() <= 62
                     && !group.text().contains(&b'\n')
                     && (group.text()[1..].trim_ascii_start().starts_with(b"*")
-                        || group.text().contains(&b',')
-                            && group.children().all(|e| {
-                                matches!(
-                                    e,
-                                    Element::Token(
-                                        Kind::Punct(b'(' | b')' | b',')
-                                            | Kind::Ident
-                                            | Kind::Literal(_)
-                                            | Kind::Whitespace,
-                                        _
-                                    )
-                                )
-                            })) =>
+                        || group.text().contains(&b',') && simple_tuple(group, false)) =>
             {
                 let range = group.range();
                 let begin = *first.get_or_insert(range.start);
@@ -584,6 +598,11 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
             Element::Node(group)
                 if !need_operand && matches!(group.text().first(), Some(b'(' | b'[')) && group.text().is_ascii() =>
             {
+                // An index or a second application starts a new receiver. Closures have their own layout.
+                chain = chain
+                    && group.text().starts_with(b"(")
+                    && !text[..group.range().start - start].ends_with(b")")
+                    && !group.text().contains(&b'|');
                 if group.text().contains(&b'\n') {
                     let from = if compact.is_empty() { first? } else { copied };
                     compact.extend_from_slice(&text[from - start..group.range().start - start]);
@@ -600,6 +619,26 @@ pub(super) fn arguments(node: SyntaxNode<'_>, mut emit: impl FnMut(Argument<'_>)
             Element::Token(Kind::Punct(b':'), r) if !need_operand => {
                 if !matches!(children.next(), Some(Element::Token(Kind::Punct(b':'), s)) if r.end == s.start) {
                     return None;
+                }
+                // A simple type argument in a turbofish belongs to the path, including both angle brackets.
+                if let Some(Element::Token(Kind::Punct(b'<'), left)) = children.clone().next()
+                    && left.start == r.end + 1
+                {
+                    children.next()?;
+                    let ty = match children.next()? {
+                        Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, r) => r,
+                        Element::Node(n) if simple_tuple(n, true) => n.range(),
+                        _ => return None,
+                    };
+                    let Element::Token(Kind::Punct(b'>'), right) = children.next()? else {
+                        return None;
+                    };
+                    if left.end != ty.start || ty.end != right.start {
+                        return None;
+                    }
+                    end = right.end;
+                    simple = false;
+                    continue;
                 }
                 if let Some(Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, name)) =
                     children.clone().next()
@@ -894,6 +933,7 @@ impl<'s> MethodChain<'s> {
                     call = true;
                 }
                 Element::Node(group) if group.text().starts_with(b"[") && !group.text().contains(&b'\n') => {}
+                Element::Token(Kind::Punct(b'?'), _) if call => {}
                 Element::Token(Kind::Punct(b')'), _) => return method && call,
                 _ => return false,
             }
@@ -904,6 +944,7 @@ impl<'s> MethodChain<'s> {
     pub(super) fn read(
         node: SyntaxNode<'s>,
         style: crate::StyleEdition,
+        layout: Layout,
         column: usize,
         indent: usize,
         suffix: usize,
@@ -999,6 +1040,17 @@ impl<'s> MethodChain<'s> {
                         multiline_link = true;
                     }
                 }
+                Element::Node(n)
+                    if !dotted
+                        && n.range().start > start + 1
+                        && !value.starts_with(b"{")
+                        && n.text().starts_with(b"{")
+                        && n.text().contains(&b'\n')
+                        && text[n.range().end - start..].trim_ascii_start().starts_with(b".")
+                        && !multiline_token(*n) =>
+                {
+                    multiline = true;
+                }
                 Element::Node(n) if n.text().contains(&b'\n') => {
                     // An intermediate method can keep its argument rows when the chain changes indentation.
                     let followed = text[n.range().end - start..].trim_ascii_start().starts_with(b".")
@@ -1022,7 +1074,15 @@ impl<'s> MethodChain<'s> {
                 _ => None,
             };
         }
-        if !dotted || angles != 0 || predicate.is_none() && !value.contains(&b'\n') {
+        if !dotted
+            || angles != 0
+            || predicate.is_none()
+                && !value.contains(&b'\n')
+                && !(matches!(layout, Layout::Separate)
+                    && style == crate::StyleEdition::E2021
+                    && column + value.len() + 2 > 100
+                    && Self::plain(node))
+        {
             return None;
         }
         let mut parts = links(node, receiver);
@@ -1174,7 +1234,7 @@ pub(super) fn repeated_tuple(node: SyntaxNode<'_>, indent: usize) -> Option<(Syn
     }
     let mut fits = true;
     let mut first = true;
-    arguments(tuple, |arg| {
+    arguments(tuple, false, |arg| {
         // Measure the comma even when the last element omits it.
         fits &= (first || arg.separated) && indent + 4 + arg.text.len() < 100;
         first = false;
@@ -1187,7 +1247,7 @@ pub(super) fn rows_fit(node: SyntaxNode<'_>, format: usize, available: usize) ->
     let mut before = 0;
     let mut after = 0;
     let mut simple = true;
-    arguments(node, |arg| {
+    arguments(node, false, |arg| {
         if index != format {
             simple &= arg.simple;
             let row = if index < format { &mut before } else { &mut after };
@@ -1334,10 +1394,22 @@ pub(super) fn nested_arguments(
             return None;
         }
         let outer = node.range().len() - call.range().len();
-        if let Some(shape) = Shape::with_prefix(call, outer)
-            && shape.count > 1
-        {
-            return (shape.wraps_arguments && !shape.multiline && !shape.short_values).then_some((call, layout, shape));
+        if let Some(shape) = Shape::with_prefix(call, outer) {
+            if shape.count > 1 {
+                return (shape.wraps_arguments && !shape.multiline && !shape.short_values)
+                    .then_some((call, layout, shape));
+            }
+            // A nested format string can keep its spelling when its delimiters move apart.
+            if matches!(layout, Layout::Format(0))
+                && shape.count == 1
+                && !shape.multiline
+                && outer + shape.width - 2 > 60
+                && call
+                    .children()
+                    .any(|c| matches!(c, Element::Token(Kind::Literal(_), _)))
+            {
+                return Some((call, layout, shape));
+            }
         }
         group = call;
     }
