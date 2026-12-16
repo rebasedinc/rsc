@@ -74,7 +74,7 @@ enum Change<'a> {
     Proposal(&'static str, Cow<'a, str>),
     Suggest(Range<usize>, &'static str, String),
     Remove(Range<usize>),
-    Multipart(Vec<(Range<usize>, String)>),
+    Multipart(&'static str, Vec<(Range<usize>, String)>),
     Alternatives(Vec<&'static str>),
     Octal(u8),
     Tabs,
@@ -123,7 +123,7 @@ impl<'a> SourceMatch<'a> {
             Change::Proposal(mode, text) => vec![(self.range, mode, text.into_owned())],
             Change::Suggest(range, mode, text) => vec![(range, mode, text)],
             Change::Remove(range) => vec![(range, automatic, String::new())],
-            Change::Multipart(parts) => parts.into_iter().map(|(r, text)| (r, automatic, text)).collect(),
+            Change::Multipart(mode, parts) => parts.into_iter().map(|(r, text)| (r, mode, text)).collect(),
             Change::Tabs => vec![(self.range.clone(), "MaybeIncorrect", "    ".repeat(self.range.len()))],
             Change::BlankLines(gaps) => gaps.into_iter().map(|r| (r, "MaybeIncorrect", String::new())).collect(),
             Change::Alternatives(values) => values

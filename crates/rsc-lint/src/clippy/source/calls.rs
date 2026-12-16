@@ -59,16 +59,10 @@ pub fn check(
     if node.kind() == N::Binary && origin == Origin::Str {
         out.extend(chars(node)?);
     } else if node.kind() == N::Postfix && node.text().ends_with(b")") {
-        if let (Some(name), Some(receiver)) = (method_name(node), node.method_receiver()) {
-            let method = Method {
-                node,
-                name,
-                receiver,
-                member: member(node).ok_or_else(|| node.range())?,
-            };
+        if let Some(method) = Method::read(node)? {
             match origin {
                 Origin::Integer => out.extend(method.endian(&enabled)),
-                Origin::FileType if name == "is_file" => out.push(method.hit(
+                Origin::FileType if method.name == "is_file" => out.push(method.hit(
                     "clippy::filetype_is_file",
                     "`FileType::is_file()` only covers regular files",
                 )),
@@ -186,7 +180,19 @@ struct Method<'a> {
     member: Range<usize>,
 }
 
-impl Method<'_> {
+impl<'a> Method<'a> {
+    fn read(node: SyntaxNode<'a>) -> Result<Option<Self>, Range<usize>> {
+        let (Some(name), Some(receiver)) = (method_name(node), node.method_receiver()) else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            node,
+            name,
+            receiver,
+            member: member(node).ok_or_else(|| node.range())?,
+        }))
+    }
+
     fn hit(&self, rule: &'static str, message: &'static str) -> Hit {
         Hit::new(rule, self.node.range(), message)
     }

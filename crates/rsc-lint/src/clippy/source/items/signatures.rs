@@ -125,7 +125,7 @@ fn bounds<'a>(
         let mut hit = SourceMatch::new(INLINE_BOUNDS, params.range(), "inline trait bounds used");
         if safe {
             edits.push((at..at, format!("{separator}{predicates}")));
-            hit.change = Change::Multipart(edits);
+            hit.change = Change::Multipart(super::super::MACHINE, edits);
             hit = hit.advice("move bounds to a `where` clause");
         }
         emit(hit);
@@ -207,7 +207,7 @@ fn explicit_self(param: SyntaxNode<'_>) -> Option<SourceMatch<'_>> {
         if !prefix.is_empty() {
             edits.push((start.start..start.start, prefix));
         }
-        hit.change = Change::Multipart(edits);
+        hit.change = Change::Multipart(super::super::MACHINE, edits);
         hit = hit.advice("remove the type");
     }
     Some(hit)

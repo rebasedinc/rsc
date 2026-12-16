@@ -4,12 +4,12 @@
 use super::spelling::Finding;
 use std::ops::Range;
 
-const MACHINE: &str = "MachineApplicable";
-const REVIEW: &str = "MaybeIncorrect";
-const UNSPECIFIED: &str = "Unspecified";
-const PLACEHOLDERS: &str = "HasPlaceholders";
+pub(super) const MACHINE: &str = "MachineApplicable";
+pub(super) const REVIEW: &str = "MaybeIncorrect";
+pub(super) const UNSPECIFIED: &str = "Unspecified";
+pub(super) const PLACEHOLDERS: &str = "HasPlaceholders";
 
-fn warning(
+pub(super) fn warning(
     source: &str,
     line: usize,
     text: &str,

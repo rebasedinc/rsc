@@ -115,11 +115,14 @@ impl Site<'_> {
                 self.range.clone(),
                 "used `assert_eq!` with a literal bool",
             );
-            hit.change = Change::Multipart(vec![
-                (self.head.clone(), "assert".into()),
-                (self.span(first).end..self.span(rhs).end, String::new()),
-                (self.span(first), format!("{negate}{}", text(first)?)),
-            ]);
+            hit.change = Change::Multipart(
+                MACHINE,
+                vec![
+                    (self.head.clone(), "assert".into()),
+                    (self.span(first).end..self.span(rhs).end, String::new()),
+                    (self.span(first), format!("{negate}{}", text(first)?)),
+                ],
+            );
             out.push(hit);
         }
         if args.len() == if plain { 1 } else { 2 } {
@@ -138,10 +141,13 @@ impl Site<'_> {
                 self.range.clone(),
                 "used `assert!` with an equality comparison",
             );
-            hit.change = Change::Multipart(vec![
-                (self.head.end..self.head.end, "_eq".into()),
-                (self.span(left).end..self.span(right).start, ", ".into()),
-            ]);
+            hit.change = Change::Multipart(
+                MACHINE,
+                vec![
+                    (self.head.end..self.head.end, "_eq".into()),
+                    (self.span(left).end..self.span(right).start, ", ".into()),
+                ],
+            );
             out.push(hit);
         }
         Ok(())
@@ -165,10 +171,13 @@ impl Site<'_> {
                 self.range.clone(),
                 "variables can be used directly in the `format!` string",
             );
-            hit.change = Change::Multipart(vec![
-                (start..start, text(*arg)?.to_owned()),
-                (self.span(*fmt).end..self.span(*arg).end, String::new()),
-            ]);
+            hit.change = Change::Multipart(
+                MACHINE,
+                vec![
+                    (start..start, text(*arg)?.to_owned()),
+                    (self.span(*fmt).end..self.span(*arg).end, String::new()),
+                ],
+            );
             out.push(hit);
         }
         if !write && name != "format" {
@@ -220,10 +229,13 @@ impl Site<'_> {
                 self.range.clone(),
                 format!("using `{name}!()` with a format string that ends in a single newline"),
             );
-            hit.change = Change::Multipart(vec![
-                (self.head.clone(), format!("{name}ln")),
-                (inside.end - 2..inside.end, String::new()),
-            ]);
+            hit.change = Change::Multipart(
+                MACHINE,
+                vec![
+                    (self.head.clone(), format!("{name}ln")),
+                    (inside.end - 2..inside.end, String::new()),
+                ],
+            );
             out.push(hit);
         }
         if body.as_bytes() == b"{:?}" {
@@ -240,10 +252,13 @@ impl Site<'_> {
                 "clippy::print_literal"
             };
             let mut hit = Hit::new(rule, self.span(*arg), "literal with an empty format string");
-            hit.change = Change::Multipart(vec![
-                (inside, value.to_owned()),
-                (span.end..self.span(*arg).end, String::new()),
-            ]);
+            hit.change = Change::Multipart(
+                MACHINE,
+                vec![
+                    (inside, value.to_owned()),
+                    (span.end..self.span(*arg).end, String::new()),
+                ],
+            );
             out.push(hit);
         }
         Ok(())

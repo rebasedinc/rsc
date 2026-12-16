@@ -250,7 +250,7 @@ impl SourceMatch<'_> {
         match &mut self.change {
             Change::Remove(range) | Change::Suggest(range, _, _) => *range = start + range.start..start + range.end,
             Change::Raw(_, base) | Change::Precedence(_, base) => *base = start,
-            Change::Multipart(parts) => {
+            Change::Multipart(_, parts) => {
                 for (range, _) in parts {
                     *range = start + range.start..start + range.end;
                 }
