@@ -7230,3 +7230,192 @@ fn a_borrowed_call_counts_only_its_own_try() {
 fn a_closure_keeps_its_position_when_a_nested_call_must_break() {
     check_launch!("chain-width/closure-initializer");
 }
+
+/// An absolute path can follow a derive separator or restricted visibility.
+/// Both positions lost their leading space.
+#[test]
+fn absolute_paths() {
+    check_launch!("attribute-layout/absolute-paths");
+}
+
+/// The first line sets the width of a continued note.
+/// Counting the full string broke short notes.
+#[test]
+fn continued_note() {
+    check_launch!("attribute-layout/continued-note");
+}
+
+/// Style 2024 can join the braces around one expression.
+/// A nested macro with its own arrow must keep its input.
+#[test]
+fn expansion_blocks() {
+    check_launch!("macro-wrap/expansion-blocks", by_style);
+}
+
+/// An index closes its receiver.
+/// The formatter lost the earlier method breaks and broke a single array element twice.
+#[test]
+fn wrapped_receiver() {
+    check_launch!("chain-width/wrapped-receiver");
+}
+
+/// Outer calls reserve each closing parenthesis.
+/// A third constructor hid the break inside the last argument.
+#[test]
+fn constructor_arguments() {
+    check_launch!("chain-width/constructor-arguments");
+}
+
+/// A macro can wrap its arguments before a method call.
+/// The outer call missed that break.
+#[test]
+fn nested_macro_receiver() {
+    check_launch!("chain-width/nested-macro-receiver");
+}
+
+/// A long closure signature needs its own row.
+/// Moving the body alone left the signature past the margin.
+#[test]
+fn nested_callback_result() {
+    check_launch!("chain-width/nested-callback-result");
+}
+
+/// A method can keep a nested callback together by moving below its receiver.
+/// The outer method broke the callback instead.
+#[test]
+fn closure_argument() {
+    check_launch!("chain-width/closure-argument");
+}
+
+/// The chain width includes the first row of a block.
+/// Counting its body instead moved short method calls.
+#[test]
+fn block_headers() {
+    check_launch!("chain-width/block-headers");
+}
+
+/// A const argument belongs to the record path.
+/// It forced empty fields onto separate lines.
+#[test]
+fn const_record() {
+    check_launch!("value-layout/const-record");
+}
+
+/// A comment in an earlier element needs a vertical list.
+/// A final block can still share the first row.
+#[test]
+fn commented_elements() {
+    check_launch!("value-layout/commented-elements");
+}
+
+/// The call header must reserve a final question mark.
+/// The opening parenthesis used the last available column twice.
+#[test]
+fn try_header() {
+    check_launch!("chain-width/try-header");
+}
+
+/// A short async block fits beside the method after a break.
+/// The formatter expanded the block first.
+#[test]
+fn async_handler() {
+    check_launch!("chain-width/async-handler");
+}
+
+/// A cast can contain a vertical chain.
+/// The formatter split the caller even when moving it saved no lines.
+#[test]
+fn tall_cast() {
+    check_launch!("chain-width/tall-cast");
+}
+
+/// A method on a nested error uses its actual column.
+/// Zero hid the break before the method.
+#[test]
+fn returned_error() {
+    check_launch!("chain-width/returned-error");
+}
+
+/// A return path can exceed a full row.
+/// The formatter split a signature that the reference kept with its body.
+#[test]
+fn long_result_path() {
+    check_launch!("value-layout/long-result-path");
+}
+
+/// A nested binding still reserves its semicolon.
+/// The enclosing list hid the break inside an empty call.
+#[test]
+fn empty_call() {
+    check_launch!("value-layout/empty-call");
+}
+
+/// Only the first row of a literal moves with its binding.
+/// The formatter charged both rows against that line.
+#[test]
+fn continued_warning() {
+    check_launch!("chain-width/continued-warning");
+}
+
+/// A braced macro keeps its spelling inside a call.
+/// The argument measurement missed the space before its brace.
+#[test]
+fn quoted_argument() {
+    check_launch!("chain-width/quoted-argument");
+}
+
+/// A callback can force a list to use five rows.
+/// The formatter only checked the final argument.
+#[test]
+fn middle_callback() {
+    check_launch!("chain-width/middle-callback");
+}
+
+/// A nested return reserves the closing punctuation.
+/// Its macro opening used the last column twice.
+#[test]
+fn nested_macro_opening() {
+    check_launch!("chain-width/nested-macro-opening");
+}
+
+/// A nested call can give a multiline string its own row.
+/// The outer list ignored that string after the first argument.
+#[test]
+fn nested_literal() {
+    check_launch!("chain-width/nested-literal");
+}
+
+/// A match arm can move a block argument below its arrow.
+/// A binding inside the block had no room to close an empty call.
+#[test]
+fn fallback_arm() {
+    check_launch!("chain-width/fallback-arm");
+}
+
+/// Style 2021 keeps a macro in place when its message cannot fit on a separate row.
+/// The nested return moved the macro in both styles.
+#[test]
+fn wide_message() {
+    check_launch!("chain-width/wide-message", by_style);
+}
+
+/// An arm can move a block below a long callee.
+/// The list kept the opening brace beside the callee at the last column.
+#[test]
+fn arm_argument() {
+    check_launch!("chain-width/arm-argument");
+}
+
+/// An oversized callee can force the whole match to keep its source.
+/// The formatter rewrote the other arms after the first one failed to fit.
+#[test]
+fn arm_source() {
+    check_launch!("chain-width/arm-source");
+}
+
+/// An arm with braces still checks the width of its callee.
+/// The formatter skipped the width check when the source supplied a block.
+#[test]
+fn braced_arm() {
+    check_launch!("chain-width/braced-arm");
+}

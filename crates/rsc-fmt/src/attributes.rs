@@ -287,6 +287,11 @@ pub(super) fn write_meta(
                 let group: &mut MetaGroup = &mut groups[i];
                 group.multiple |= after_comma && text != b")";
                 group.has_child |= text == b"(";
+                // A multiline value must fit its first row. A second argument needs a separate line.
+                if text.contains(&b'\n') {
+                    group.vertical |= group.multiple;
+                    group.multiple = true;
+                }
             }
             if text == b"(" {
                 groups.push(MetaGroup {
@@ -311,7 +316,7 @@ pub(super) fn write_meta(
                 }
             }
             after_comma = text == b",";
-            offset += text.len() + usize::from(space);
+            offset += text.iter().position(|&b| b == b'\n').unwrap_or(text.len()) + usize::from(space);
         })
         .expect("the metadata passed validation");
         if groups.is_empty() && column + width > 100 && path != Some(b"doc") {
@@ -488,7 +493,7 @@ fn metadata(
                 }
                 name = !value;
             }
-            Kind::Punct(b':') if name => {
+            Kind::Punct(b':') if name || derive && depth == 1 && matches!(previous, b"(" | b",") => {
                 let (Kind::Punct(b':'), next) = tokens.next()? else {
                     return None;
                 };
@@ -517,7 +522,10 @@ fn metadata(
             }
             _ => return None,
         }
-        if !text.is_ascii() || text.contains(&b'\n') {
+        // A named string keeps its internal line breaks, even when its delimiters move.
+        if !text.is_ascii()
+            || text.contains(&b'\n') && !(depth == 1 && previous == b"=" && matches!(kind, Kind::Literal(_)))
+        {
             return None;
         }
         visit(

@@ -110,6 +110,8 @@ A [macro operand](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-operands
 A long list of alternatives can break before a separate `|`. A bar in a literal stays in the literal.
 A short receiver can keep a field and a method together below an assignment.
 An [indexed field](../../crates/rsc-fmt/tests/fixtures/chain-width/bound-receivers-default.rs) can stay with its index when earlier fields need separate lines.
+A [method before an index](../../crates/rsc-fmt/tests/fixtures/chain-width/wrapped-receiver-default.rs) also counts toward the width of the receiver.
+A [callback inside a list](../../crates/rsc-fmt/tests/fixtures/chain-width/middle-callback-default.rs) can force separate argument lines even when another argument follows it.
 A short [range start](../../crates/rsc-fmt/tests/fixtures/chain-width/chain-ranges-default.rs) can keep `..` beside it when the end of the range spans several lines.
 The formatter counts the [callback header](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-ties-2024.rs) before it moves the chain.
 A [method break](../../crates/rsc-fmt/tests/fixtures/chain-width/record-limit-default.rs) can leave the receiver beside the binding and give a record more room.
@@ -154,6 +156,7 @@ For a single predicate on an empty `impl`, the header measurement excludes the b
 It counts the spelling that the formatter emits. Counting a removed `for<>` changed the second pass.
 [Pinned header rule](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/items.rs#L941-L955)
 A function with no parameters can keep `()` together when its return type must break inside its type arguments.
+When a plain [return path](../../crates/rsc-fmt/tests/fixtures/value-layout/long-result-path-default.rs) exceeds a full line, the formatter keeps the source signature and formats the body.
 The formatter keeps an [enum declaration](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/crash-on-enum-generics/issue_6137.rs) unchanged if the default type cannot start beside its bounds.
 An empty trait implementation can place a single `where` predicate on its header line. [Where clauses](../../crates/rsc-fmt/tests/fixtures/where-layout)
 A split [tuple result](../../crates/rsc-fmt/tests/fixtures/chain-width/return-where-default.rs) puts `where` on the next row.
@@ -681,6 +684,8 @@ It changes only existing whitespace. A macro can forward `* data` to `stringify!
 [Closure example](../../crates/rsc-fmt/tests/fixtures/rustfmt/expected/issue-3234.rs)
 The formatter can put each `const`, `static` or `type` declaration on its own line. It keeps the spacing within each item.
 In a `macro_rules!` definition, the formatter can wrap calls and sequences of calls joined by `&&` or `||`.
+A short expression inside two pairs of braces can share the matcher line in [style 2024](../../crates/rsc-fmt/tests/fixtures/macro-wrap/expansion-blocks-2024.rs).
+[Style 2021](../../crates/rsc-fmt/tests/fixtures/macro-wrap/expansion-blocks-2021.rs) puts the expression on a separate line.
 It preserves the matcher and leaves unsupported expansions, including repetitions, in their original form.
 
 Both default rustfmt styles change `#[error("missing",)]` to `#[error("missing")]`.
