@@ -226,14 +226,20 @@ pub(super) fn wraps(mut group: SyntaxNode<'_>, first: usize, mut room: usize) ->
             // A prefix no wider than one indent can stay with the first operand of a multiline right side.
             if op.range().start == first
                 && arithmetic_or_bitwise(op.text())
-                && right.kind() == NodeKind::Binary
-                && !right.text().starts_with(b"(")
                 && chains::operand_width(left).is_some_and(|w| w + spaces + op.text().len() <= 4)
-                && let Some((head, inner, _)) = operands(right)
-                && breakable(inner.text())
-                && chains::operand_width(head).is_some_and(|w| spaces + op.text().len() + w <= room)
             {
-                return false;
+                let available = room.saturating_sub(spaces + op.text().len());
+                if right.kind() == NodeKind::Postfix {
+                    return chains::free_call_head(right, available).is_none_or(|head| head > available);
+                }
+                if right.kind() == NodeKind::Binary
+                    && !right.text().starts_with(b"(")
+                    && let Some((head, inner, _)) = operands(right)
+                    && breakable(inner.text())
+                    && chains::operand_width(head).is_some_and(|width| width <= available)
+                {
+                    return false;
+                }
             }
             return true;
         };

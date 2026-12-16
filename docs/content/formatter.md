@@ -52,10 +52,14 @@ A preceding block must fit beside the other arguments. A final block can put its
 A [method](../../crates/rsc-fmt/tests/fixtures/chain-width/path-arguments-default.rs) can break inside a type before the formatter joins its type arguments.
 A [function path](../../crates/rsc-fmt/tests/fixtures/chain-width/generic-calls-default.rs) can break after `::<`. A receiver must still fit the call and its try operators.
 A [nested call](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-call-head-default.rs) can use more than 60 columns when the whole argument fits on one line.
-If the arguments wrap, the [borrow and the function path](../../crates/rsc-fmt/tests/fixtures/chain-width/borrowed-call-head-default.rs) must fit within 60 columns.
+If the arguments wrap, the [borrow and the function path](../../crates/rsc-fmt/tests/fixtures/chain-width/borrowed-call-head-default.rs) share 60 columns with the [opening parenthesis](../../crates/rsc-fmt/tests/fixtures/chain-width/method-call-limit-default.rs).
+After a type argument splits, a [nested call](../../crates/rsc-fmt/tests/fixtures/chain-width/split-path-calls-default.rs) still reserves room for its caller's closing parenthesis.
+An [empty call](../../crates/rsc-fmt/tests/fixtures/chain-width/split-empty-call-default.rs) needs room for both parentheses.
 A [nested method](../../crates/rsc-fmt/tests/fixtures/chain-width/terminal-chains-default.rs) can start on the next line when its own chain must split.
 A [callback](../../crates/rsc-fmt/tests/fixtures/chain-width/wrapped-closures-default.rs) reserves space for each surrounding delimiter.
 A [binding](../../crates/rsc-fmt/tests/fixtures/chain-width/assignment-links-default.rs) can move if the final method then needs a block that saves two or more breaks.
+The first line reserves space for the [semicolon](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-margin-default.rs).
+For a multiline [record](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-record-call-default.rs) or [async block](../../crates/rsc-fmt/tests/fixtures/chain-width/method-block-default.rs), only the opening must fit beside the binding.
 A [nested iterator](../../crates/rsc-fmt/tests/fixtures/chain-width/iterator-calls-default.rs) can move with its closure.
 Each enclosing call reserves its own closing parenthesis.
 A [borrowed array](../../crates/rsc-fmt/tests/fixtures/chain-width/array-calls-default.rs) inherits the remaining width of the enclosing argument.

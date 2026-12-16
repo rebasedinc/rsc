@@ -7881,3 +7881,80 @@ fn nested_impl_path() {
 fn nested_result_path() {
     check_launch!("chain-width/nested-result-path");
 }
+
+/// A range with no upper bound can occupy one argument line.
+/// The formatter split the receiver and pushed the lower bound past column 100.
+#[test]
+fn method_range() {
+    check_launch!("chain-width/method-range");
+}
+
+/// A method can keep the opening of a multiline tuple or array beside its receiver.
+/// The formatter split the chain before it checked the individual elements.
+#[test]
+fn method_sequences() {
+    check_launch!("chain-width/method-sequences");
+}
+
+/// A nested constructor can use a separate argument line before a try operator.
+/// The formatter split both the receiver and the constructor arguments.
+#[test]
+fn method_constructor() {
+    check_launch!("chain-width/method-constructor");
+}
+
+/// The 60-column limit includes the opening parenthesis of a nested call.
+/// The formatter counted only the path and chose the same break on both sides of the limit.
+#[test]
+fn method_call_limit() {
+    check_launch!("chain-width/method-call-limit");
+}
+
+/// A call can move below its binding to keep the opening brace of a nested record.
+/// The formatter missed borrowed records and changed a nested receiver again on the second pass.
+#[test]
+fn nested_record_call() {
+    check_launch!("chain-width/nested-record-call");
+}
+
+/// The first line of a chain reserves a column for the statement terminator.
+/// The formatter left the receiver beside its binding at column 100.
+#[test]
+fn receiver_margin() {
+    check_launch!("chain-width/receiver-margin");
+}
+
+/// A callback can keep a macro with one short literal on the same line as its method.
+/// The formatter added a block and changed the layout again for a raw string.
+#[test]
+fn method_literal() {
+    check_launch!("chain-width/method-literal");
+}
+
+/// A chain on a multiline async block measures the opening line beside its binding.
+/// The formatter charged the entire block to that line and missed a shorter layout for a compact block.
+#[test]
+fn method_block() {
+    check_launch!("chain-width/method-block");
+}
+
+/// An empty call after split type arguments reserves both parentheses within the enclosing call.
+/// The formatter put both parentheses on the last line of the type.
+#[test]
+fn split_empty_call() {
+    check_launch!("chain-width/split-empty-call");
+}
+
+/// A nested call can move its argument below the last row of a generic path without adding a comma.
+/// The formatter used the full line width even when its caller had less space.
+#[test]
+fn split_path_calls() {
+    check_launch!("chain-width/split-path-calls");
+}
+
+/// A short operand can share a line with a call that splits inside its type arguments or after the opening parenthesis.
+/// The formatter moved the multiplication operator before it measured the opening of the call.
+#[test]
+fn product_path() {
+    check_launch!("chain-width/product-path");
+}

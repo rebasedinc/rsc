@@ -2554,6 +2554,27 @@ impl<'s> Lines<'s> {
         }
     }
 
+    // A split path charges its final row against the width at the start of the call.
+    fn path_room(&self, lists: &Lists, suffix: usize) -> usize {
+        let mut parents = lists.iter().rev();
+        if let Some(ListLayout::Horizontal { start, .. }) = parents.next().map(|list| &list.layout)
+            && *start < self.start
+        {
+            let line = self.bytes[..*start]
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(0, |i| i + 1);
+            let column = chains::row_width(&self.bytes[line..*start]);
+            let room = 100usize.saturating_sub(column + suffix);
+            // The enclosing call still needs its closing parenthesis inside the argument limit.
+            return parents
+                .next()
+                .and_then(|outer| outer.nested_room(*start, line))
+                .map_or(room, |left| left.saturating_sub(1).min(room));
+        }
+        100usize.saturating_sub(self.depth * 4 + suffix)
+    }
+
     fn extendable(&self) -> bool {
         let tail = self.bytes[self.start..].trim_ascii_start();
         tail.ends_with(b"\"#")
@@ -4736,26 +4757,17 @@ impl ListStart {
             self.vertical = true;
             return;
         }
-        // A split path still charges the original call column against its final row.
         // The argument stays horizontal inside the delimiters, so it does not gain a comma.
-        if !method && !self.vertical && lines.bytes[lines.start..].trim_ascii_start().starts_with(b">::") {
-            let column = match lists.last().map(|list| &list.layout) {
-                Some(ListLayout::Horizontal { start, .. }) if *start < lines.start => lines.bytes[..*start]
-                    .iter()
-                    .rev()
-                    .position(|&b| b == b'\n')
-                    .unwrap_or(*start),
-                _ => lines.depth * 4,
-            };
-            let room = 100usize.saturating_sub(column + lines.column() + 1 + reserve(&source[end..]));
-            if chains::sole_argument(call)
-                .and_then(chains::operand_width)
-                .is_some_and(|w| w > room)
-            {
-                self.vertical = true;
-                self.omit_comma = true;
-                return;
-            }
+        if !method
+            && !self.vertical
+            && let Some(tail) = lines.bytes[lines.start..].trim_ascii_start().strip_prefix(b">")
+            && (tail.is_empty() || tail.starts_with(b"::"))
+            && let Some(width) = chains::sole_argument(call).and_then(chains::operand_width)
+            && lines.column() + width + 1 > lines.path_room(lists, reserve(&source[end..]))
+        {
+            self.vertical = true;
+            self.omit_comma = true;
+            return;
         }
         if let CallFit::LiteralReceiver(width) = fit {
             let width = usize::from(width);
@@ -7184,7 +7196,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         || headers
                             .last()
                             .is_some_and(|&(brace, _, _)| next.as_ref().is_some_and(|p| p.range.start == brace)));
-                if call || split && options.style_edition == crate::StyleEdition::E2021 {
+                let split_path = signature.is_none()
+                    && previous.as_ref().is_some_and(|p| p.text == b">")
+                    && lines.bytes[lines.start..].trim_ascii_start() == b">"
+                    && after
+                        > lines.path_room(
+                            &lists,
+                            usize::from(closing_punctuation(&source[part.range.end..], false, lists.iter().rev()).0),
+                        );
+                if call || split_path || split && options.style_edition == crate::StyleEdition::E2021 {
                     lines.write(b"(");
                     lines.line();
                     lines.write(b")");
