@@ -22,6 +22,14 @@ name = "rsc-lint"
 version = "0.1.0"
 dependencies = [
  "rsc-analysis",
+ "rsc-resolve",
+ "rsc-syntax",
+]
+
+[[package]]
+name = "rsc-resolve"
+version = "0.1.0"
+dependencies = [
  "rsc-syntax",
 ]
 

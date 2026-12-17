@@ -1,0 +1,312 @@
+//! Paths, imports and the fixed point of the import tables.
+
+use crate::Visibility;
+use crate::collect::{DEPTH, Decl, DefKind, Key, Model, Ns, Space, Target};
+
+impl<'t> Model<'t> {
+    /// The nearest module at or above a scope.
+    pub(crate) fn normal(&self, mut scope: usize) -> usize {
+        for _ in 0..DEPTH {
+            let s = &self.scopes[scope];
+            match (s.space, s.parent) {
+                (Space::Module, _) | (_, None) => return scope,
+                (_, Some(parent)) => scope = parent,
+            }
+        }
+        scope
+    }
+
+    /// The module that holds a scope. The crate root has none.
+    pub(crate) fn parent_module(&self, scope: usize) -> Option<usize> {
+        self.scopes[scope].parent.map(|p| self.normal(p))
+    }
+
+    /// The module that a module declares with this name.
+    pub(crate) fn child_module(&self, module: usize, name: &'t str) -> Option<usize> {
+        match self.scopes[module].names.get(&Key { name, ns: Ns::Type, anon: 0 })? {
+            Decl::Def(d) => match self.defs[*d].kind {
+                DefKind::Mod(s) => Some(s),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `a` is `b` or a module above it.
+    fn contains(&self, a: usize, mut b: usize) -> bool {
+        for _ in 0..DEPTH {
+            if a == b {
+                return true;
+            }
+            match self.parent_module(b) {
+                Some(parent) => b = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// `a` reaches strictly more modules than `b`. Two unrelated restrictions are unordered.
+    pub(crate) fn greater(&self, a: Visibility, b: Visibility) -> bool {
+        match (a, b) {
+            (Visibility::Public, Visibility::Restricted(_)) => true,
+            (Visibility::Restricted(x), Visibility::Restricted(y)) => x != y && self.contains(x, y),
+            _ => false,
+        }
+    }
+
+    fn at_least(&self, a: Visibility, b: Visibility) -> bool {
+        a == b || self.greater(a, b)
+    }
+
+    fn accessible(&self, vis: Visibility, scope: usize) -> bool {
+        match vis {
+            Visibility::Public => true,
+            Visibility::Restricted(m) => self.contains(m, self.normal(scope)),
+        }
+    }
+
+    /// A crate in the extern prelude.
+    fn external(&self, name: &str) -> bool {
+        matches!(name, "std" | "core" | "alloc") || self.externs.iter().any(|c| c == name)
+    }
+
+    /// Look a name up in a scope and in each block around it, up to the nearest module.
+    pub(crate) fn first(&self, mut scope: usize, name: &'t str, ns: Ns, skip: Option<usize>) -> Option<Decl<'t>> {
+        for _ in 0..DEPTH {
+            let s = &self.scopes[scope];
+            let found = s.names.get(&Key { name, ns, anon: 0 });
+            if let Some(decl) = found.filter(|d| !matches!(d, Decl::Single(i, _) if Some(*i) == skip)) {
+                return Some(*decl);
+            }
+            match (s.space, s.parent) {
+                (Space::Block, Some(parent)) => scope = parent,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The binding that import `i` names in one namespace.
+    fn lookup(&self, i: usize, name: &'t str, ns: Ns) -> Option<Decl<'t>> {
+        match self.imports[i].target {
+            Target::Scope(s) => self.scopes[s]
+                .names
+                .get(&Key { name, ns, anon: 0 })
+                .copied()
+                .filter(|d| !matches!(d, Decl::Single(j, _) if *j == i)),
+            Target::Lexical => self
+                .first(self.imports[i].scope, name, ns, Some(i))
+                .or_else(|| (ns == Ns::Type && self.external(name)).then_some(Decl::Foreign)),
+            Target::External => (ns == Ns::Type).then_some(Decl::Foreign),
+            Target::Missing | Target::Unknown => None,
+        }
+    }
+
+    /// The binding that an import binding refers to.
+    pub(crate) fn source(&self, decl: Decl<'t>) -> Option<Decl<'t>> {
+        match decl {
+            Decl::Def(_) | Decl::Foreign => None,
+            Decl::Single(i, ns) => self.lookup(i, self.imports[i].name?, ns),
+            Decl::Glob(i, key) => match self.imports[i].target {
+                Target::Scope(s) => self.scopes[s].names.get(&key).copied(),
+                Target::External => Some(Decl::Foreign),
+                _ => None,
+            },
+        }
+    }
+
+    /// The definition or foreign item at the end of an import chain.
+    pub(crate) fn end(&self, mut decl: Decl<'t>) -> Option<Decl<'t>> {
+        for _ in 0..DEPTH {
+            match decl {
+                Decl::Def(_) | Decl::Foreign => return Some(decl),
+                _ => decl = self.source(decl)?,
+            }
+        }
+        None
+    }
+
+    /// The visibility of a binding. An import narrows a wider binding to its own visibility.
+    pub(crate) fn decl_vis(&self, decl: Decl<'t>) -> Visibility {
+        let mut chain = Vec::new();
+        let mut at = decl;
+        let mut vis = Visibility::Public;
+        for _ in 0..DEPTH {
+            match at {
+                Decl::Def(d) => {
+                    vis = self.defs[d].nominal;
+                    break;
+                }
+                Decl::Foreign => break,
+                Decl::Single(i, _) | Decl::Glob(i, _) => {
+                    chain.push(i);
+                    match self.source(at) {
+                        Some(next) => at = next,
+                        None => break,
+                    }
+                }
+            }
+        }
+        for i in chain.into_iter().rev() {
+            let import = self.imports[i].nominal;
+            if self.at_least(vis, import) {
+                vis = import;
+            }
+        }
+        vis
+    }
+
+    /// The scope that holds a binding.
+    pub(crate) fn holder(&self, decl: Decl<'t>) -> usize {
+        match decl {
+            Decl::Def(d) => self.defs[d].scope,
+            Decl::Single(i, _) | Decl::Glob(i, _) => self.imports[i].scope,
+            Decl::Foreign => 0,
+        }
+    }
+
+    /// The scope that a binding opens for the next path segment.
+    fn follow(&self, decl: Decl<'t>) -> Target {
+        match self.end(decl) {
+            Some(Decl::Def(d)) => match self.defs[d].kind {
+                DefKind::Mod(s) | DefKind::Enum(s) | DefKind::Trait(s) => Target::Scope(s),
+                DefKind::ExternCrate => Target::External,
+                _ => Target::Missing,
+            },
+            Some(_) => Target::External,
+            None => Target::Missing,
+        }
+    }
+
+    /// The scope that a path of modules names. A `use` path in Rust 2015 starts at the crate root.
+    fn module_path(&self, scope: usize, path: &[&'t str], global: bool, import: bool) -> Target {
+        let Some((first, rest)) = path.split_first() else { return Target::Missing };
+        let root = |name: &'t str| match self.scopes[0].names.get(&Key { name, ns: Ns::Type, anon: 0 }) {
+            Some(decl) => self.follow(*decl),
+            None if self.external(name) => Target::External,
+            None => Target::Missing,
+        };
+        let mut at = match *first {
+            "crate" => Target::Scope(0),
+            "self" => Target::Scope(self.normal(scope)),
+            "super" => self.parent_module(self.normal(scope)).map_or(Target::Missing, Target::Scope),
+            _ if global && self.modern => Target::External,
+            name if global || (import && !self.modern) => root(name),
+            name => match self.first(scope, name, Ns::Type, None) {
+                Some(decl) => self.follow(decl),
+                None if self.external(name) => Target::External,
+                None => Target::Missing,
+            },
+        };
+        for &name in rest {
+            at = match at {
+                Target::Scope(s) if name == "super" => self.parent_module(self.normal(s)).map_or(Target::Missing, Target::Scope),
+                Target::Scope(s) if name == "self" => Target::Scope(s),
+                Target::Scope(s) => match self.scopes[s].names.get(&Key { name, ns: Ns::Type, anon: 0 }) {
+                    Some(decl) => self.follow(*decl),
+                    None => Target::Missing,
+                },
+                other => other,
+            };
+        }
+        at
+    }
+
+    /// The definition that a type path names. The caller removes generic parameters and `Self`.
+    pub(crate) fn type_def(&self, scope: usize, path: &[&'t str], global: bool) -> Option<usize> {
+        let (&last, prefix) = path.split_last()?;
+        let decl = if prefix.is_empty() {
+            if global || matches!(last, "crate" | "self" | "super") {
+                return None;
+            }
+            self.first(scope, last, Ns::Type, None)?
+        } else {
+            match self.module_path(scope, prefix, global, false) {
+                Target::Scope(s) => *self.scopes[s].names.get(&Key { name: last, ns: Ns::Type, anon: 0 })?,
+                _ => return None,
+            }
+        };
+        match self.end(decl)? {
+            Decl::Def(d) => Some(d),
+            Decl::Foreign | Decl::Single(..) | Decl::Glob(..) => None,
+        }
+    }
+
+    /// Resolve the imports to a fixed point. A round that changes no table ends the work.
+    pub(crate) fn resolve_imports(&mut self) {
+        for _ in 0..self.imports.len() + 2 {
+            let mut changed = false;
+            for i in 0..self.imports.len() {
+                changed |= self.import(i);
+            }
+            if !changed {
+                return;
+            }
+        }
+        self.partial.get_or_insert("import fixed point");
+    }
+
+    /// Resolve one import with the current tables. Return whether a table or a target changed.
+    fn import(&mut self, i: usize) -> bool {
+        let import = &self.imports[i];
+        let (scope, name, binding, anon, types) = (import.scope, import.name, import.binding, import.anon, import.types);
+        let target = if import.path.is_empty() {
+            match (import.global, self.modern) {
+                (true, true) => Target::External,
+                (_, false) => Target::Scope(0),
+                (false, true) => Target::Lexical,
+            }
+        } else {
+            self.module_path(scope, &import.path, import.global, true)
+        };
+        let mut changed = self.imports[i].target != target;
+        self.imports[i].target = target;
+        let mut add = Vec::new();
+        match name {
+            Some(name) => {
+                for ns in [Ns::Type, Ns::Value, Ns::Macro] {
+                    if types && ns != Ns::Type {
+                        continue;
+                    }
+                    if let Some(source) = self.lookup(i, name, ns)
+                        && self.accessible(self.decl_vis(source), scope)
+                    {
+                        add.push((Key { name: binding, ns, anon }, Decl::Single(i, ns)));
+                    }
+                }
+            }
+            None => match target {
+                Target::Scope(t) if t != scope => {
+                    for (key, decl) in &self.scopes[t].names {
+                        if self.accessible(self.decl_vis(*decl), scope) {
+                            add.push((*key, Decl::Glob(i, *key)));
+                        }
+                    }
+                }
+                Target::External => {
+                    let key = Key {
+                        name: "*",
+                        ns: Ns::Type,
+                        anon: i + 1,
+                    };
+                    add.push((key, Decl::Glob(i, key)));
+                }
+                _ => {}
+            },
+        }
+        self.imports[i].resolved = !add.is_empty();
+        let names = &mut self.scopes[scope].names;
+        for (key, decl) in add {
+            let free = match names.get(&key) {
+                None => true,
+                Some(Decl::Glob(..)) => matches!(decl, Decl::Single(..)),
+                Some(_) => false,
+            };
+            if free && names.insert(key, decl) != Some(decl) {
+                changed = true;
+            }
+        }
+        changed
+    }
+}

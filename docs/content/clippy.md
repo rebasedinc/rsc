@@ -399,6 +399,23 @@ Resolve the policy for each match. `pub(self)` can trigger both a removal and a 
 Never combine overlapping edits. The comparison gives no edit when the visibility includes a comment.
 For example, replacing `pub(/* reason */ in super)` with `pub(super)` would delete the reason.
 
+## Unreachable public items
+
+`verified::unreachable_pub` compares the rustc lint `unreachable_pub` on one crate. It reads the module facts of `rsc-resolve`.
+The host supplies the crate root, a file loader, the edition, the external crate names and a decision for each `cfg` option.
+Each report has the message, the definition range and the edit of rustc. The edit replaces `pub` with `pub(crate)`.
+The edit is `pub(super)` when the reachable scope is the parent of the module of the item, and that parent is not the crate root.
+
+The facts follow the two passes of rustc. The first pass follows modules and import chains. The second pass follows the types of reachable interfaces.
+A type alias in an interface expands to its target. Partial facts give no report.
+An unexpanded macro can add items, imports and implementations. Each name in its tokens can be reachable, so such a name gives no report.
+The check gives an edit only when the macros cannot change the reachable scope.
+
+On 17 December 2026 the check gave the findings, ranges and edits of rustc for 49 item forms of a probe crate and for 10 of 12 findings in bindgen 0.73.2.
+tracing-opentelemetry 0.34.0 has no finding in either check.
+The two other bindgen findings are methods of `BindgenOptions`, which the `options!` macro defines. The native check stays silent for them.
+The expansion of local `macro_rules!` macros would supply these two findings. That producer needs a decision of the owner.
+
 ## Numeric literals
 
 1. Pass each eligible `LiteralExpr` to `numeric_literal` once. Exclude inactive sources and generated tokens.

@@ -19,7 +19,7 @@ allow = ["Apache-2.0", "ISC"]
 ignore = true
 
 [bans]
-allow = [{ crate = "rsc-analysis" }, { crate = "rsc-fmt" }, { crate = "rsc-lint" }, { crate = "rsc-syntax" }, { crate = "xtask" }, { crate = "rscrypto" }]
+allow = [{ crate = "rsc-analysis" }, { crate = "rsc-fmt" }, { crate = "rsc-lint" }, { crate = "rsc-resolve" }, { crate = "rsc-syntax" }, { crate = "xtask" }, { crate = "rscrypto" }]
 wildcards = "deny"
 # Private crates can use an owned Git branch without a version. Only the listed Git source can supply it.
 allow-wildcard-paths = true

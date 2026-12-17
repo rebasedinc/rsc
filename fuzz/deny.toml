@@ -24,6 +24,7 @@ allow = [
   { crate = "rsc-analysis" },
   { crate = "rsc-fmt" },
   { crate = "rsc-lint" },
+  { crate = "rsc-resolve" },
   { crate = "rsc-syntax" },
   # Only the fuzz workspace builds libFuzzer and its dependencies.
   { crate = "libfuzzer-sys@0.4.13" },

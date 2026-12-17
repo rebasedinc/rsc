@@ -1,0 +1,1036 @@
+//! Collect the scopes, definitions, imports and macro names of one crate from its syntax trees.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rsc_syntax::{Edition, Element, Kind, NodeKind as N, SyntaxNode, SyntaxTree};
+
+use crate::{Input, Visibility, join};
+
+/// The bound of each walk along a chain of scopes, imports or aliases.
+pub(crate) const DEPTH: usize = 256;
+
+/// The standard derives. Their implementations reach no type that the item does not name.
+const DERIVES: &[&str] = &[
+    "Clone",
+    "Copy",
+    "Debug",
+    "Default",
+    "Eq",
+    "Hash",
+    "Ord",
+    "PartialEq",
+    "PartialOrd",
+];
+
+/// The built-in attributes that add no item. Each other single-segment attribute can be a macro.
+const INERT: &[&str] = &[
+    "allow",
+    "automatically_derived",
+    "cold",
+    "collapse_debuginfo",
+    "crate_name",
+    "crate_type",
+    "debugger_visualizer",
+    "deny",
+    "deprecated",
+    "doc",
+    "expect",
+    "export_name",
+    "forbid",
+    "global_allocator",
+    "ignore",
+    "inline",
+    "instruction_set",
+    "link",
+    "link_name",
+    "link_ordinal",
+    "link_section",
+    "macro_use",
+    "must_use",
+    "naked",
+    "no_implicit_prelude",
+    "no_main",
+    "no_mangle",
+    "no_std",
+    "non_exhaustive",
+    "path",
+    "proc_macro",
+    "proc_macro_attribute",
+    "proc_macro_derive",
+    "recursion_limit",
+    "repr",
+    "should_panic",
+    "target_feature",
+    "track_caller",
+    "type_length_limit",
+    "used",
+    "warn",
+    "windows_subsystem",
+];
+
+/// The tools whose attributes add no item.
+const TOOLS: &[&str] = &["clippy", "diagnostic", "rust_analyzer", "rustdoc", "rustfmt"];
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Ns {
+    Type,
+    Value,
+    Macro,
+}
+
+/// The key of a binding. An underscore import has a unique non-zero `anon`.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct Key<'t> {
+    pub(crate) name: &'t str,
+    pub(crate) ns: Ns,
+    pub(crate) anon: usize,
+}
+
+/// A binding: a definition, a single import in one namespace, one name of a glob import, or an item of another crate.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum Decl<'t> {
+    Def(usize),
+    Single(usize, Ns),
+    Glob(usize, Key<'t>),
+    Foreign,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Space {
+    Module,
+    Block,
+    Enum,
+    Trait,
+}
+
+pub(crate) struct Scope<'t> {
+    /// The scope that holds this one. The crate root has none.
+    pub(crate) parent: Option<usize>,
+    pub(crate) space: Space,
+    /// The definition of a module, an enum or a trait. A block has the definition of the root.
+    pub(crate) def: usize,
+    pub(crate) names: BTreeMap<Key<'t>, Decl<'t>>,
+    /// The item definitions of the scope in source order.
+    pub(crate) items: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DefKind {
+    Mod(usize),
+    Struct,
+    Enum(usize),
+    Union,
+    Trait(usize),
+    Alias,
+    Fn,
+    Const,
+    Static,
+    ExternCrate,
+    Use,
+    Impl(bool),
+    Variant,
+    Field,
+    AssocFn,
+    AssocConst,
+    AssocTy,
+    ForeignTy,
+    Macro,
+}
+
+pub(crate) struct Def<'t> {
+    pub(crate) node: SyntaxNode<'t>,
+    pub(crate) file: usize,
+    pub(crate) kind: DefKind,
+    /// The scope that binds the definition, or that holds it when it has no binding.
+    pub(crate) scope: usize,
+    /// The scope that resolves the paths in its syntax.
+    pub(crate) at: usize,
+    /// The nearest module that holds the definition.
+    pub(crate) module: usize,
+    /// The visibility of its binding.
+    pub(crate) nominal: Visibility,
+    /// The enum, struct, variant, trait or implementation that holds a variant, field or associated item.
+    pub(crate) owner: Option<usize>,
+    pub(crate) children: Vec<usize>,
+    /// Its own generic type and const parameters.
+    pub(crate) params: Vec<&'t str>,
+    /// rustc's `unreachable_pub` reads it.
+    pub(crate) checked: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Target {
+    Unknown,
+    Lexical,
+    Scope(usize),
+    External,
+    Missing,
+}
+
+pub(crate) struct Import<'t> {
+    pub(crate) scope: usize,
+    /// The `use` item.
+    pub(crate) def: usize,
+    pub(crate) path: Vec<&'t str>,
+    /// The path starts with `::`.
+    pub(crate) global: bool,
+    /// The imported name. A glob has none.
+    pub(crate) name: Option<&'t str>,
+    pub(crate) binding: &'t str,
+    pub(crate) anon: usize,
+    /// A `self` import binds the type namespace only.
+    pub(crate) types: bool,
+    pub(crate) nominal: Visibility,
+    pub(crate) target: Target,
+    /// The import found an accessible name.
+    pub(crate) resolved: bool,
+}
+
+pub(crate) struct Model<'t> {
+    pub(crate) scopes: Vec<Scope<'t>>,
+    pub(crate) defs: Vec<Def<'t>>,
+    pub(crate) imports: Vec<Import<'t>>,
+    /// The names that the output of an unexpanded macro can write.
+    pub(crate) seeds: BTreeSet<&'t str>,
+    pub(crate) externs: Vec<String>,
+    /// Rust 2018 or later.
+    pub(crate) modern: bool,
+    pub(crate) partial: Option<&'static str>,
+}
+
+/// The facts of the attributes of one item.
+struct Attrs<'t> {
+    active: Option<bool>,
+    path: Option<&'t str>,
+    export: bool,
+    /// An attribute macro or a derive outside the standard library can add items.
+    unknown: bool,
+}
+
+type Cfg<'c> = &'c dyn Fn(&str, Option<&str>) -> Option<bool>;
+type Token<'t> = (&'t str, Kind);
+
+fn trivia(kind: Kind) -> bool {
+    matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_))
+}
+
+fn word(kind: Kind) -> bool {
+    matches!(kind, Kind::Ident | Kind::RawIdent | Kind::Keyword)
+}
+
+fn name(kind: Kind) -> bool {
+    matches!(kind, Kind::Ident | Kind::RawIdent)
+}
+
+fn text(node: SyntaxNode<'_>, range: std::ops::Range<usize>) -> &str {
+    let text = node.source().get(range).and_then(|b| str::from_utf8(b).ok()).unwrap_or_default();
+    text.strip_prefix("r#").unwrap_or(text)
+}
+
+/// The tokens of a node and its descendants without trivia.
+pub(crate) fn tokens(node: SyntaxNode<'_>) -> Vec<Token<'_>> {
+    node.tokens()
+        .filter(|(kind, _)| !trivia(*kind))
+        .map(|(kind, range)| (text(node, range), kind))
+        .collect()
+}
+
+/// The direct tokens of a node without trivia.
+pub(crate) fn direct(node: SyntaxNode<'_>) -> Vec<Token<'_>> {
+    node.children()
+        .filter_map(|element| match element {
+            Element::Token(kind, range) if !trivia(kind) => Some((text(node, range), kind)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The last name of a path.
+fn last(path: SyntaxNode<'_>) -> &str {
+    direct(path).into_iter().rev().find(|(_, k)| word(*k)).map_or("", |t| t.0)
+}
+
+fn child(node: SyntaxNode<'_>, kind: N) -> Option<SyntaxNode<'_>> {
+    node.child_nodes().find(|c| c.kind() == kind)
+}
+
+/// Split tokens at each comma outside a group.
+fn commas<'a, 't>(tokens: &'a [Token<'t>]) -> Vec<&'a [Token<'t>]> {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0usize, 0);
+    for (i, (t, _)) in tokens.iter().enumerate() {
+        match *t {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => depth = depth.saturating_sub(1),
+            "," if depth == 0 => {
+                parts.extend(tokens.get(start..i));
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.extend(tokens.get(start..).filter(|rest| !rest.is_empty()));
+    parts
+}
+
+/// The tokens inside the parentheses that follow the first token.
+fn group<'a, 't>(tokens: &'a [Token<'t>]) -> Option<&'a [Token<'t>]> {
+    if tokens.first()?.0 != "(" || tokens.last()?.0 != ")" {
+        return None;
+    }
+    tokens.get(1..tokens.len() - 1)
+}
+
+/// The value of a string literal.
+fn unquote(literal: &str) -> &str {
+    let raw = literal.trim_start_matches('r').trim_start_matches('#').trim_end_matches('#');
+    raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(raw)
+}
+
+/// Evaluate a `cfg` predicate with the decisions of the host.
+fn evaluate(tokens: &[Token<'_>], cfg: Cfg<'_>, depth: usize) -> Option<bool> {
+    let ((name, _), rest) = tokens.split_first()?;
+    if depth > DEPTH {
+        return None;
+    }
+    match rest.first().map(|t| t.0) {
+        None => cfg(*name, None),
+        Some("=") if rest.len() == 2 => cfg(*name, Some(unquote(rest.get(1)?.0))),
+        Some("(") => {
+            let parts = commas(group(rest)?);
+            let mut values = parts.iter().map(|p| evaluate(p, cfg, depth + 1));
+            // A decided operand ends `all` when false and `any` when true. An undecided one leaves the result open.
+            match *name {
+                "all" => values
+                    .try_fold(Some(true), |all, v| match v {
+                        Some(false) => None,
+                        Some(true) => Some(all),
+                        None => Some(None),
+                    })
+                    .unwrap_or(Some(false)),
+                "any" => values
+                    .try_fold(Some(false), |any, v| match v {
+                        Some(true) => None,
+                        Some(false) => Some(any),
+                        None => Some(None),
+                    })
+                    .unwrap_or(Some(true)),
+                "not" if parts.len() == 1 => values.next().flatten().map(|b| !b),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Both conditions hold. An undecided condition stays undecided unless the other one fails.
+fn both(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
+impl<'t> Attrs<'t> {
+    /// Read the outer attributes of an item, or the inner attributes of a module body.
+    fn read(node: SyntaxNode<'t>, cfg: Cfg<'_>, inner: bool) -> Self {
+        let mut attrs = Self {
+            active: Some(true),
+            path: None,
+            export: false,
+            unknown: false,
+        };
+        for attribute in node.child_nodes().filter(|c| c.kind() == N::Attribute) {
+            let all = tokens(attribute);
+            let is_inner = all.get(1).is_some_and(|t| t.0 == "!");
+            if is_inner != inner {
+                continue;
+            }
+            let Some(body) = all.get(if is_inner { 3 } else { 2 }..all.len().saturating_sub(1)) else {
+                continue;
+            };
+            let body = match body {
+                [("unsafe", _), ("(", _), rest @ .., (")", _)] => rest,
+                _ => body,
+            };
+            attrs.meta(body, cfg);
+        }
+        attrs
+    }
+
+    fn meta(&mut self, body: &[Token<'t>], cfg: Cfg<'_>) {
+        let length = body.iter().take_while(|(t, kind)| word(*kind) || *t == ":").count();
+        let path: Vec<&str> = body.iter().take(length).filter(|(t, _)| *t != ":").map(|t| t.0).collect();
+        let rest = body.get(length..).unwrap_or_default();
+        match path.as_slice() {
+            ["cfg"] => self.active = both(self.active, group(rest).and_then(|p| evaluate(p, cfg, 0))),
+            ["cfg_attr"] => {
+                let parts = group(rest).map(commas).unwrap_or_default();
+                match parts.split_first().map(|(predicate, attrs)| (evaluate(predicate, cfg, 0), attrs)) {
+                    Some((Some(true), attrs)) => {
+                        for attr in attrs {
+                            self.meta(attr, cfg);
+                        }
+                    }
+                    Some((Some(false), _)) => {}
+                    _ => self.active = both(self.active, None),
+                }
+            }
+            ["test" | "bench"] => self.active = Some(false),
+            ["path"] => self.path = rest.get(1).filter(|_| rest.first().is_some_and(|t| t.0 == "=")).map(|t| unquote(t.0)),
+            ["derive"] => {
+                for derive in group(rest).map(commas).unwrap_or_default() {
+                    let name = derive.iter().rev().find(|(_, kind)| word(*kind)).map(|t| t.0);
+                    self.unknown |= !name.is_some_and(|n| DERIVES.contains(&n));
+                }
+            }
+            ["macro_export"] => self.export = true,
+            [tool, _, ..] if TOOLS.contains(tool) => {}
+            [one] if INERT.contains(one) => {}
+            _ => self.unknown = true,
+        }
+    }
+}
+
+/// Find the active external module declarations of one module body with their candidate paths.
+/// `dirs` holds the directory of the file and the directory of its child modules. Inline modules extend the second.
+pub(crate) fn declarations(
+    body: SyntaxNode<'_>,
+    cfg: Cfg<'_>,
+    dirs: [&str; 2],
+    inline: bool,
+    found: &mut Vec<(usize, Vec<String>, bool)>,
+    partial: &mut Option<&'static str>,
+) {
+    let [own, base] = dirs;
+    for item in body.child_nodes().filter(|c| c.kind() == N::Item) {
+        let words = direct(item);
+        if words.first().map(|t| t.0) != Some("mod") {
+            continue;
+        }
+        let attrs = Attrs::read(item, cfg, false);
+        match attrs.active {
+            Some(true) => {}
+            Some(false) => continue,
+            None => {
+                *partial = Some("cfg");
+                continue;
+            }
+        }
+        let Some(name) = words.get(1).map(|t| t.0) else { continue };
+        if words.iter().any(|t| t.0 == "{") {
+            let dir = join(base, attrs.path.unwrap_or(name));
+            declarations(item, cfg, [own, &dir], true, found, partial);
+        } else {
+            let candidates = match attrs.path {
+                Some(path) => vec![join(if inline { base } else { own }, path)],
+                None => vec![join(base, &format!("{name}.rs")), join(base, &format!("{name}/mod.rs"))],
+            };
+            found.push((item.range().start, candidates, attrs.path.is_some()));
+        }
+    }
+}
+
+struct Collector<'t, 'c> {
+    files: &'t [(String, SyntaxTree<'t>)],
+    links: &'c BTreeMap<(usize, usize), usize>,
+    cfg: Cfg<'c>,
+    model: Model<'t>,
+    /// Each item-level macro call: the macro name and its tokens.
+    calls: Vec<(&'t str, SyntaxNode<'t>)>,
+    /// The body of each local `macro_rules!` by name.
+    bodies: BTreeMap<&'t str, Vec<SyntaxNode<'t>>>,
+}
+
+/// Collect the scopes, definitions and imports of the crate. Index 0 is the root file, its scope and its definition.
+pub(crate) fn collect<'t>(
+    files: &'t [(String, SyntaxTree<'_>)],
+    links: &BTreeMap<(usize, usize), usize>,
+    input: &Input<'_>,
+) -> Model<'t> {
+    let mut collector = Collector {
+        files,
+        links,
+        cfg: input.cfg,
+        model: Model {
+            scopes: Vec::new(),
+            defs: Vec::new(),
+            imports: Vec::new(),
+            seeds: BTreeSet::new(),
+            externs: input.crates.iter().map(|c| (*c).to_owned()).collect(),
+            modern: input.edition >= Edition::E2018,
+            partial: None,
+        },
+        calls: Vec::new(),
+        bodies: BTreeMap::new(),
+    };
+    let Some((_, tree)) = files.first() else {
+        collector.model.partial = Some("module file");
+        return collector.model;
+    };
+    let root = tree.root();
+    collector.scope(None, Space::Module, 0);
+    collector.add(
+        Def {
+            node: root,
+            file: 0,
+            kind: DefKind::Mod(0),
+            scope: 0,
+            at: 0,
+            module: 0,
+            nominal: Visibility::Public,
+            owner: None,
+            children: Vec::new(),
+            params: Vec::new(),
+            checked: false,
+        },
+        None,
+    );
+    collector.module(0, root, 0);
+    collector.finish()
+}
+
+impl<'t> Collector<'t, '_> {
+    fn scope(&mut self, parent: Option<usize>, space: Space, def: usize) -> usize {
+        self.model.scopes.push(Scope {
+            parent,
+            space,
+            def,
+            names: BTreeMap::new(),
+            items: Vec::new(),
+        });
+        self.model.scopes.len() - 1
+    }
+
+    /// Add a definition and bind its name in its scope.
+    fn add(&mut self, def: Def<'t>, binding: Option<(&'t str, Ns)>) -> usize {
+        let d = self.model.defs.len();
+        if let Some((name, ns)) = binding.filter(|(name, _)| *name != "_") {
+            self.model.scopes[def.scope].names.insert(Key { name, ns, anon: 0 }, Decl::Def(d));
+        }
+        if let Some(owner) = def.owner {
+            self.model.defs[owner].children.push(d);
+        }
+        self.model.defs.push(def);
+        d
+    }
+
+    fn partial(&mut self, reason: &'static str) {
+        self.model.partial.get_or_insert(reason);
+    }
+
+    /// Add each name in the tokens of a node to the seeds. A glob path in macro tokens can re-export any name.
+    fn seed(&mut self, node: SyntaxNode<'t>) {
+        let all = tokens(node);
+        if all.windows(3).any(|w| matches!(w, [(":", _), (":", _), ("*", _)])) {
+            self.partial("macro glob");
+        }
+        self.model.seeds.extend(all.iter().filter(|(_, kind)| word(*kind)).map(|t| t.0));
+    }
+
+    /// Record an item-level macro call: a path, `!` and a token tree. Its output can name each word in its tokens.
+    fn call(&mut self, node: SyntaxNode<'t>, words: &[Token<'t>]) -> bool {
+        if words.first().is_none_or(|t| t.0 != "!") {
+            return false;
+        }
+        if let (Some(path), Some(tokens)) = (child(node, N::Path), child(node, N::TokenTree)) {
+            self.calls.push((last(path), tokens));
+        }
+        true
+    }
+
+    fn finish(mut self) -> Model<'t> {
+        for (name, tokens) in std::mem::take(&mut self.calls) {
+            self.seed(tokens);
+            for body in self.bodies.get(name).cloned().unwrap_or_default() {
+                self.seed(body);
+            }
+        }
+        self.model
+    }
+
+    /// The written visibility of a node, or its module.
+    fn visibility(&mut self, node: SyntaxNode<'t>, module: usize) -> Visibility {
+        let Some(vis) = child(node, N::Visibility) else { return Visibility::Restricted(module) };
+        let words: Vec<&str> = tokens(vis).into_iter().filter(|(_, k)| word(*k)).map(|t| t.0).collect();
+        let found = match words.as_slice() {
+            ["pub"] => return Visibility::Public,
+            ["pub", "crate"] => Some(0),
+            ["pub", "self"] => Some(module),
+            ["pub", "super"] => self.model.parent_module(module),
+            ["pub", "in", path @ ..] => self.ancestor(module, path),
+            _ => None,
+        };
+        found.map_or_else(
+            || {
+                self.partial("visibility path");
+                Visibility::Restricted(module)
+            },
+            Visibility::Restricted,
+        )
+    }
+
+    /// The module that a `pub(in path)` names.
+    fn ancestor(&self, module: usize, path: &[&'t str]) -> Option<usize> {
+        let (first, rest) = path.split_first()?;
+        let mut at = match *first {
+            "crate" => 0,
+            "self" => module,
+            "super" => self.model.parent_module(module)?,
+            name if !self.model.modern => self.model.child_module(0, name)?,
+            _ => return None,
+        };
+        for name in rest {
+            at = match *name {
+                "super" => self.model.parent_module(at)?,
+                "self" => at,
+                _ => self.model.child_module(at, name)?,
+            };
+        }
+        Some(at)
+    }
+
+    /// The type and const parameter names of a declaration.
+    fn params(node: SyntaxNode<'t>) -> Vec<&'t str> {
+        let Some(generics) = child(node, N::Generics) else { return Vec::new() };
+        let mut names: Vec<&'t str> = generics
+            .child_nodes()
+            .filter(|c| c.kind() == N::TypeParameter)
+            .map(|c| text(c, c.range()))
+            .collect();
+        let words = direct(generics);
+        names.extend(words.windows(2).filter(|w| w[0].0 == "const").map(|w| w[1].0));
+        names
+    }
+
+    fn module(&mut self, file: usize, body: SyntaxNode<'t>, scope: usize) {
+        match Attrs::read(body, self.cfg, true).active {
+            Some(true) => {}
+            Some(false) => return,
+            None => return self.partial("cfg"),
+        }
+        for item in body.child_nodes().filter(|c| c.kind() == N::Item) {
+            self.item(file, item, scope);
+        }
+    }
+
+    /// Walk a body for blocks that hold items. Such a block is a scope.
+    fn body(&mut self, file: usize, node: SyntaxNode<'t>, scope: usize) {
+        for c in node.child_nodes() {
+            match c.kind() {
+                N::Item => self.item(file, c, scope),
+                N::Block if c.child_nodes().any(|i| i.kind() == N::Item) => {
+                    let def = self.model.scopes[scope].def;
+                    let inner = self.scope(Some(scope), Space::Block, def);
+                    self.body(file, c, inner);
+                }
+                N::TokenTree | N::Attribute => {}
+                _ => self.body(file, c, scope),
+            }
+        }
+    }
+
+    fn item(&mut self, file: usize, node: SyntaxNode<'t>, scope: usize) {
+        let attrs = Attrs::read(node, self.cfg, false);
+        match attrs.active {
+            Some(true) => {}
+            Some(false) => return,
+            None => return self.partial("cfg"),
+        }
+        let words = direct(node);
+        if self.call(node, &words) {
+            if child(node, N::Path).is_some_and(|p| last(p) == "include") {
+                self.partial("include");
+            }
+            return;
+        }
+        if attrs.unknown {
+            self.seed(node);
+        }
+        let kind = if words.iter().any(|t| t.0 == "fn") {
+            "fn"
+        } else {
+            words
+                .iter()
+                .map(|t| t.0)
+                .find(|w| {
+                    matches!(
+                        *w,
+                        "mod"
+                            | "struct"
+                            | "enum"
+                            | "union"
+                            | "trait"
+                            | "type"
+                            | "use"
+                            | "impl"
+                            | "const"
+                            | "static"
+                            | "extern"
+                            | "macro_rules"
+                    )
+                })
+                .unwrap_or_default()
+        };
+        let name = words
+            .iter()
+            .skip_while(|t| t.0 != kind)
+            .skip(1)
+            .find(|(_, k)| name(*k))
+            .map_or("_", |t| t.0);
+        let module = self.model.normal(scope);
+        let nominal = self.visibility(node, module);
+        let def = Def {
+            node,
+            file,
+            kind: DefKind::Fn,
+            scope,
+            at: scope,
+            module,
+            nominal,
+            owner: None,
+            children: Vec::new(),
+            params: Self::params(node),
+            checked: true,
+        };
+        let (kind, binding) = match kind {
+            "fn" => (DefKind::Fn, Some((name, Ns::Value))),
+            "struct" => (DefKind::Struct, Some((name, Ns::Type))),
+            "union" => (DefKind::Union, Some((name, Ns::Type))),
+            "type" => (DefKind::Alias, Some((name, Ns::Type))),
+            "const" => (DefKind::Const, Some((name, Ns::Value))),
+            "static" => (DefKind::Static, Some((name, Ns::Value))),
+            "mod" => {
+                let inner = self.scope(Some(scope), Space::Module, self.model.defs.len());
+                (DefKind::Mod(inner), Some((name, Ns::Type)))
+            }
+            "enum" => {
+                let inner = self.scope(Some(scope), Space::Enum, self.model.defs.len());
+                (DefKind::Enum(inner), Some((name, Ns::Type)))
+            }
+            "trait" if words.iter().any(|t| t.0 == "{") => {
+                let inner = self.scope(Some(scope), Space::Trait, self.model.defs.len());
+                (DefKind::Trait(inner), Some((name, Ns::Type)))
+            }
+            "impl" => (DefKind::Impl(words.iter().any(|t| t.0 == "for")), None),
+            "use" => (DefKind::Use, None),
+            "extern" if words.get(1).is_some_and(|t| t.0 == "crate") => {
+                let named = words.iter().rev().map(|t| t.0).find(|t| *t != ";").unwrap_or("_");
+                (DefKind::ExternCrate, Some((named, Ns::Type)))
+            }
+            "extern" => return self.foreign(file, node, scope, module),
+            "macro_rules" => {
+                if let Some(tokens) = child(node, N::TokenTree) {
+                    self.bodies.entry(name).or_default().push(tokens);
+                }
+                if attrs.export {
+                    self.add(
+                        Def {
+                            kind: DefKind::Macro,
+                            scope: 0,
+                            nominal: Visibility::Public,
+                            checked: false,
+                            ..def
+                        },
+                        Some((name, Ns::Macro)),
+                    );
+                }
+                return;
+            }
+            _ => return,
+        };
+        let checked = !matches!(kind, DefKind::Impl(_));
+        let d = self.add(Def { kind, checked, ..def }, binding);
+        self.model.scopes[scope].items.push(d);
+        match kind {
+            DefKind::Mod(inner) if words.iter().any(|t| t.0 == "{") => self.module(file, node, inner),
+            DefKind::Mod(inner) => match self.links.get(&(file, node.range().start)) {
+                Some(&linked) => {
+                    let files = self.files;
+                    self.module(linked, files[linked].1.root(), inner);
+                }
+                None => self.partial("module file"),
+            },
+            DefKind::Struct | DefKind::Union => self.fields(file, node, d, None),
+            DefKind::Enum(inner) => self.variants(file, node, d, inner),
+            DefKind::Trait(inner) => self.members(file, node, d, Some(inner)),
+            DefKind::Impl(_) => self.members(file, node, d, None),
+            DefKind::Use => self.imports(node, scope, d, nominal),
+            DefKind::Fn | DefKind::Const | DefKind::Static => self.body(file, node, scope),
+            _ => {}
+        }
+    }
+
+    fn fields(&mut self, file: usize, node: SyntaxNode<'t>, owner: usize, inherited: Option<Visibility>) {
+        let (at, module) = (self.model.defs[owner].at, self.model.defs[owner].module);
+        for field in node.child_nodes().filter(|c| c.kind() == N::Field) {
+            match Attrs::read(field, self.cfg, false).active {
+                Some(true) => {}
+                Some(false) => continue,
+                None => {
+                    self.partial("cfg");
+                    continue;
+                }
+            }
+            let nominal = match inherited {
+                Some(vis) => vis,
+                None => self.visibility(field, module),
+            };
+            self.add(
+                Def {
+                    node: field,
+                    file,
+                    kind: DefKind::Field,
+                    scope: at,
+                    at,
+                    module,
+                    nominal,
+                    owner: Some(owner),
+                    children: Vec::new(),
+                    params: Vec::new(),
+                    checked: false,
+                },
+                None,
+            );
+        }
+    }
+
+    fn variants(&mut self, file: usize, node: SyntaxNode<'t>, owner: usize, scope: usize) {
+        let (at, module, nominal) = {
+            let def = &self.model.defs[owner];
+            (def.at, def.module, def.nominal)
+        };
+        for variant in node.child_nodes().filter(|c| c.kind() == N::Field) {
+            match Attrs::read(variant, self.cfg, false).active {
+                Some(true) => {}
+                Some(false) => continue,
+                None => {
+                    self.partial("cfg");
+                    continue;
+                }
+            }
+            let name = direct(variant).into_iter().find(|(_, k)| word(*k)).map_or("_", |t| t.0);
+            let v = self.add(
+                Def {
+                    node: variant,
+                    file,
+                    kind: DefKind::Variant,
+                    scope,
+                    at,
+                    module,
+                    nominal,
+                    owner: Some(owner),
+                    children: Vec::new(),
+                    params: Vec::new(),
+                    checked: false,
+                },
+                Some((name, Ns::Type)),
+            );
+            self.fields(file, variant, v, Some(nominal));
+        }
+    }
+
+    /// The associated items of a trait or an implementation. A trait binds them in its own scope.
+    fn members(&mut self, file: usize, node: SyntaxNode<'t>, owner: usize, space: Option<usize>) {
+        let (at, module, inherited, inherent) = {
+            let def = &self.model.defs[owner];
+            (def.at, def.module, def.nominal, def.kind == DefKind::Impl(false))
+        };
+        for member in node.child_nodes().filter(|c| c.kind() == N::Item) {
+            let attrs = Attrs::read(member, self.cfg, false);
+            match attrs.active {
+                Some(true) => {}
+                Some(false) => continue,
+                None => {
+                    self.partial("cfg");
+                    continue;
+                }
+            }
+            let words = direct(member);
+            if self.call(member, &words) {
+                continue;
+            }
+            if attrs.unknown {
+                self.seed(member);
+            }
+            let (kind, ns, keyword) = if words.iter().any(|t| t.0 == "fn") {
+                (DefKind::AssocFn, Ns::Value, "fn")
+            } else if words.iter().any(|t| t.0 == "type") {
+                (DefKind::AssocTy, Ns::Type, "type")
+            } else if words.iter().any(|t| t.0 == "const") {
+                (DefKind::AssocConst, Ns::Value, "const")
+            } else {
+                continue;
+            };
+            let name = words
+                .iter()
+                .skip_while(|t| t.0 != keyword)
+                .skip(1)
+                .find(|(_, k)| name(*k))
+                .map_or("_", |t| t.0);
+            let nominal = match space {
+                Some(_) => inherited,
+                None => self.visibility(member, module),
+            };
+            self.add(
+                Def {
+                    node: member,
+                    file,
+                    kind,
+                    scope: space.unwrap_or(at),
+                    at,
+                    module,
+                    nominal,
+                    owner: Some(owner),
+                    children: Vec::new(),
+                    params: Self::params(member),
+                    checked: inherent,
+                },
+                space.map(|_| (name, ns)),
+            );
+            self.body(file, member, at);
+        }
+    }
+
+    /// The items of an `extern` block. Each one is bound in the scope that holds the block.
+    fn foreign(&mut self, file: usize, node: SyntaxNode<'t>, scope: usize, module: usize) {
+        for member in node.child_nodes().filter(|c| c.kind() == N::Item) {
+            match Attrs::read(member, self.cfg, false).active {
+                Some(true) => {}
+                Some(false) => continue,
+                None => {
+                    self.partial("cfg");
+                    continue;
+                }
+            }
+            let words = direct(member);
+            let (kind, ns, keyword) = match words.iter().map(|t| t.0).find(|w| matches!(*w, "fn" | "static" | "type")) {
+                Some("fn") => (DefKind::Fn, Ns::Value, "fn"),
+                Some("static") => (DefKind::Static, Ns::Value, "static"),
+                Some(_) => (DefKind::ForeignTy, Ns::Type, "type"),
+                None => continue,
+            };
+            let name = words
+                .iter()
+                .skip_while(|t| t.0 != keyword)
+                .skip(1)
+                .find(|(_, k)| name(*k))
+                .map_or("_", |t| t.0);
+            let nominal = self.visibility(member, module);
+            let d = self.add(
+                Def {
+                    node: member,
+                    file,
+                    kind,
+                    scope,
+                    at: scope,
+                    module,
+                    nominal,
+                    owner: None,
+                    children: Vec::new(),
+                    params: Self::params(member),
+                    checked: true,
+                },
+                Some((name, ns)),
+            );
+            self.model.scopes[scope].items.push(d);
+        }
+    }
+
+    /// Record each import of a `use` item.
+    fn imports(&mut self, node: SyntaxNode<'t>, scope: usize, def: usize, nominal: Visibility) {
+        let mut words: Vec<&'t str> = Vec::new();
+        let all = direct(node);
+        let mut i = all.iter().position(|t| t.0 == "use").map_or(all.len(), |p| p + 1);
+        while let Some((t, _)) = all.get(i) {
+            if *t == ":" && all.get(i + 1).is_some_and(|n| n.0 == ":") {
+                words.push("::");
+                i += 2;
+            } else {
+                words.push(*t);
+                i += 1;
+            }
+        }
+        let mut at = 0;
+        let tree = Tree {
+            scope,
+            def,
+            nominal,
+        };
+        self.tree(&words, &mut at, &tree, Vec::new(), false);
+    }
+
+    fn tree(&mut self, words: &[&'t str], at: &mut usize, tree: &Tree, mut prefix: Vec<&'t str>, mut global: bool) {
+        if words.get(*at) == Some(&"::") {
+            global |= prefix.is_empty();
+            *at += 1;
+        }
+        // Each step consumes at least one word.
+        while let Some(&w) = words.get(*at) {
+            *at += 1;
+            match w {
+                "{" => {
+                    while words.get(*at).is_some_and(|w| *w != "}") {
+                        let before = *at;
+                        self.tree(words, at, tree, prefix.clone(), global);
+                        if words.get(*at) == Some(&",") {
+                            *at += 1;
+                        } else if *at == before {
+                            return;
+                        }
+                    }
+                    *at += 1;
+                    return;
+                }
+                "*" => return self.import(tree, prefix, global, None, ("_", 0)),
+                _ if words.get(*at) == Some(&"::") => {
+                    prefix.push(w);
+                    *at += 1;
+                }
+                _ => {
+                    let renamed = if words.get(*at) == Some(&"as") { words.get(*at + 1).copied() } else { None };
+                    if renamed.is_some() {
+                        *at += 2;
+                    }
+                    let anon = if renamed == Some("_") { self.model.imports.len() + 1 } else { 0 };
+                    if w == "self" {
+                        let Some(module) = prefix.pop() else { return };
+                        return self.import(tree, prefix, global, Some((module, true)), (renamed.unwrap_or(module), anon));
+                    }
+                    return self.import(tree, prefix, global, Some((w, false)), (renamed.unwrap_or(w), anon));
+                }
+            }
+        }
+    }
+
+    fn import(
+        &mut self,
+        tree: &Tree,
+        path: Vec<&'t str>,
+        global: bool,
+        name: Option<(&'t str, bool)>,
+        binding: (&'t str, usize),
+    ) {
+        self.model.imports.push(Import {
+            scope: tree.scope,
+            def: tree.def,
+            path,
+            global,
+            name: name.map(|(n, _)| n),
+            binding: binding.0,
+            anon: binding.1,
+            types: name.is_some_and(|(_, types)| types),
+            nominal: tree.nominal,
+            target: Target::Unknown,
+            resolved: false,
+        });
+    }
+}
+
+/// The `use` item that the leaves of a tree share.
+struct Tree {
+    scope: usize,
+    def: usize,
+    nominal: Visibility,
+}

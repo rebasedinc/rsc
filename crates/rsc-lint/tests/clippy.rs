@@ -394,6 +394,8 @@ mod chains;
 mod corpus;
 #[path = "clippy/method_groups.rs"]
 mod method_groups;
+#[path = "clippy/reachability.rs"]
+mod reachability;
 #[path = "clippy/remaining.rs"]
 mod remaining;
 #[path = "clippy/batches.rs"]

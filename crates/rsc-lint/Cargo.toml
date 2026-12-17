@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 rsc-analysis = { version = "0.1.0", path = "../rsc-analysis" }
+rsc-resolve = { version = "0.1.0", path = "../rsc-resolve" }
 rsc-syntax = { version = "0.1.0", path = "../rsc-syntax" }
 
 [lints]

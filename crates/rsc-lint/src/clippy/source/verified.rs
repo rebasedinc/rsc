@@ -29,6 +29,7 @@ mod operators;
 mod options;
 mod patterns;
 mod platform;
+mod reachability;
 mod settings;
 mod signatures;
 mod spans;
@@ -320,6 +321,12 @@ pub fn check(
         }
     }
     Ok(out.0)
+}
+
+/// Compare rustc `unreachable_pub` on one crate. Each report holds the index of its file in the facts.
+/// Partial facts give no report.
+pub fn unreachable_pub(facts: &rsc_resolve::Crate<'_>) -> Vec<(usize, Report)> {
+    reachability::run(facts)
 }
 
 fn src(node: Node<'_>) -> &str {

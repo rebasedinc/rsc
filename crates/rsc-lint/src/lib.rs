@@ -34,6 +34,8 @@ pub use definition::{DefinitionError, DefinitionProblem, RuleFile};
 pub use revision::{CheckedFile, ExampleError, Work};
 /// Shared language facts for semantic comparisons.
 pub use rsc_analysis as analysis;
+/// Module facts for crate-level comparisons.
+pub use rsc_resolve as resolve;
 
 /// The built-in finding for an expectation that matched nothing in its scope.
 pub const UNFULFILLED_EXPECTATION: &str = "sr::unfulfilled_expectation";
