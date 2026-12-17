@@ -8219,8 +8219,8 @@ fn branch_assignment() {
     check_launch!("chain-width/branch-assignment");
 }
 
-/// Rustfmt keeps a statement if a method follows a block with code past the line limit.
-/// The formatter changed the statements inside that block.
+/// The formatter formats a statement in which a method follows a block with a line past the limit.
+/// Rustfmt returns that statement unchanged. Copying that result keeps a line of 123 columns.
 #[test]
 fn wide_block_receiver() {
     check_launch!("chain-width/wide-block-receiver");

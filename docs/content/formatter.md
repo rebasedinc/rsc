@@ -201,8 +201,6 @@ A match guard can move below its pattern. A `for` loop can move its iterator bel
 A record field can break after its colon. Both styles keep raw strings beside the field name.
 Style 2024 also keeps ordinary string literals there.
 When a method call cannot fit a literal, the formatter can retain the enclosing statement. [Examples for both styles](../../crates/rsc-fmt/tests/fixtures/method-literal)
-When a method follows a block that has code past the line limit, the formatter [keeps the statement](../../crates/rsc-fmt/tests/fixtures/chain-width/wide-block-receiver-default.rs).
-A block with only a try operator formats normally.
 A grouped condition counts its closing parentheses even inside a [callback](../../crates/rsc-fmt/tests/fixtures/chain-width/guard-rows-default.rs).
 A [guard](../../crates/rsc-fmt/tests/fixtures/chain-width/guards-default.rs) can move below split alternatives or a pattern followed by a let chain.
 A [match subject](../../crates/rsc-fmt/tests/fixtures/chain-width/match-bindings-default.rs) can fit below a binding even when the brace needs another line.
@@ -1151,6 +1149,18 @@ The comparison records the byte difference. This case has no exception.
 
 Both styles also drop the comment from `use library::item /* inline */;` at the end of a file.
 The native formatter keeps the comment after the semicolon.
+
+## When rustfmt leaves a statement unformatted
+
+Rustfmt checks every line of a method chain against the line limit. A block can start a chain, as in `async { ... }.fuse()`.
+If one line inside that block passes the limit, rustfmt returns the whole statement unchanged. [Rustfmt issue 3863](https://github.com/rust-lang/rustfmt/issues/3863) is open.
+With `nightly-2026-12-05`, both default styles keep a line of 123 columns in the first statement of the [example](../../crates/rsc-fmt/tests/fixtures/chain-width/wide-block-receiver.rs).
+The cause is a string of 129 columns in another statement of the same block.
+The second statement is the control. It has no method after the block, and rustfmt wraps the same line.
+The native formatter formats both statements in the same way. Only the string stays past the limit. [Expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/wide-block-receiver-default.rs)
+
+This result differs from the pinned rustfmt bytes on purpose. A project that changes from rustfmt sees a diff in such a statement.
+The project comparison counts such a profile as a difference from the reference. It is not a native defect.
 
 ## Stable output when the reference changes twice
 

@@ -3172,29 +3172,6 @@ pub(super) fn chain_operand(mut value: SyntaxNode<'_>) -> SyntaxNode<'_> {
     value
 }
 
-/// Return the end of a multiline block that starts a chain. A try operator alone starts no chain.
-/// Rustfmt formats the arms of `cfg_select!`, so the source lines of that macro do not show their final width.
-pub(super) fn block_receiver(mut chain: SyntaxNode<'_>, style: crate::StyleEdition) -> Option<usize> {
-    let mut linked = false;
-    while chain.kind() == NodeKind::Postfix {
-        linked |= !chain.text().ends_with(b"?");
-        let Element::Node(inner) = chain.children().next()? else {
-            return None;
-        };
-        chain = inner;
-    }
-    let text = chain.text();
-    (linked
-        && matches!(chain.kind(), NodeKind::Block | NodeKind::Expression)
-        && !matches!(
-            crate::macro_args::layout(chain, style),
-            crate::macro_args::Layout::CfgSelect
-        )
-        && text.ends_with(b"}")
-        && text.contains(&b'\n'))
-    .then_some(chain.range().end)
-}
-
 pub(super) fn method_call(call: SyntaxNode<'_>) -> bool {
     matches!(call.children().next(), Some(Element::Node(callee)) if method_suffix(callee).is_some())
 }

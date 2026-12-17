@@ -3404,7 +3404,6 @@ struct Statements<'s> {
     current: Option<Statement<'s>>,
     enclosing: Stack<Statement<'s>, 2>,
     method: Option<(usize, usize)>,
-    block_receiver: Option<(usize, usize)>,
 }
 
 impl<'s> Statements<'s> {
@@ -3575,40 +3574,8 @@ impl<'s> Statements<'s> {
                 scope.restore(lines, &[]);
             }
         }
-        // Rustfmt keeps the statement if a method follows a block that has code past the line limit.
-        if self.block_receiver.is_some_and(|(end, _)| end <= next)
-            && let Some((_, start)) = self.block_receiver.take()
-            && let Some(statement) = self.current.as_mut()
-            && let Some(output) = lines.bytes.get(start..)
-        {
-            statement.retain |= code_overflows(output, edition);
-        }
         restored
     }
-}
-
-/// Measure each line without its comments, as rustfmt does. One pass reads the tokens and the lines.
-fn code_overflows(output: &[u8], edition: Edition) -> bool {
-    let mut tokens = rsc_syntax::lex(output, edition)
-        .filter(|t| !matches!(t.kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
-        .peekable();
-    let mut start = 0;
-    output.split_inclusive(|&b| b == b'\n').any(|line| {
-        let row = start..start + line.trim_ascii_end().len();
-        start += line.len();
-        if row.len() <= 100 {
-            return false;
-        }
-        let mut end = row.start;
-        while let Some(token) = tokens.next_if(|t| t.range.end <= row.end) {
-            end = end.max(token.range.end);
-        }
-        // A literal can continue on the next line.
-        if tokens.peek().is_some_and(|t| t.range.start < row.end) {
-            end = row.end;
-        }
-        chains::token_width(&output[row.start..end]).is_some_and(|w| w > 100)
-    })
 }
 
 /// Only a sole function or macro call inherits the element width.
@@ -5814,11 +5781,6 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 .filter(|s| s.span == node.range())
                 .or_else(|| chains::Shape::read(chains::before_indices(node)))
         });
-        if statements.current.is_some()
-            && let Some(end) = chain.and_then(|node| chains::block_receiver(node, options.style_edition))
-        {
-            statements.block_receiver.get_or_insert((end, lines.bytes.len()));
-        }
         // Closing punctuation cannot shorten an opaque macro's last line.
         kept_macro &= matches!(part.text, b"?" | b")" | b"]" | b";" | b"(");
         // The next read can enter another field. Take the iterator while the comment still owns it.
