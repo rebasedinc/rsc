@@ -1327,7 +1327,7 @@ fn replacements(input: &[u8], group: Group<'_>, prefix: &str) -> Vec<String> {
 
 /// Clippy proposes `v.map_or(default, |x| body)`. It adds `as_ref` or `as_mut` when the tested value is a reference.
 /// An edit without `as_ref` moves the value out of a reference and does not compile.
-/// The syntax does not hold the type of a field, so the check withholds the edit for `self.a`.
+/// A struct of the file shows the type of its field. The file does not show the type of a method result.
 #[test]
 fn option_edits() {
     let input = b"struct S { a: Option<u8>, b: u8, n: Option<String> }
@@ -1344,7 +1344,9 @@ impl S { fn p36(&mut self) -> usize { if let Some(x) = &mut self.n { x.push('a')
 fn p52(o: Option<u8>) -> u8 { if let Some(x) = o { x } else { let y = g(); y } }
 fn p53(o: Option<u8>) -> u8 { if let Some(x) = o { x } else { { 5 } } }
 fn p70(o: &mut Option<u8>) -> u8 { if let Some(x) = o { *x += 1; *x } else { 5 } }
-fn h(v: Option<u8>) -> u8 { if let Some(x) = v { (x + 1) } else { (5) } }";
+fn h(v: Option<u8>) -> u8 { if let Some(x) = v { (x + 1) } else { (5) } }
+fn r02(s: S) -> usize { if let Some(x) = s.n { x.len() } else { 0 } }
+impl S { fn shared(&self, k: u8) -> u8 { match self.m.get(&k) { None => 0, Some(r) => self.sum(*r) } } }";
     let expected = [
         "o.map_or(5, |x| x)",
         "o.map_or_else(g, |x| x)",
@@ -1353,12 +1355,14 @@ fn h(v: Option<u8>) -> u8 { if let Some(x) = v { (x + 1) } else { (5) } }";
         "o.as_ref().map_or(0, |x| x.len())",
         "r.map_or_else(|_| g(), |x| x)",
         "o.map_or(5, |x| x + 1)",
-        "",
+        "self.a.map_or(self.b, |x| x)",
         "self.n.as_mut().map_or(0, |x| { x.push('a'); 1 })",
         "o.map_or_else(|| { let y = g(); y }, |x| x)",
         "o.map_or(5, |x| x)",
         "o.as_mut().map_or(5, |x| { *x += 1; *x })",
         "v.map_or((5), |x| x + 1)",
+        "s.n.map_or(0, |x| x.len())",
+        "",
     ];
     assert_eq!(
         replacements(input, Group::Options, "clippy::option_if_let_else"),

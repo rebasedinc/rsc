@@ -115,7 +115,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                     )
                     .replace(MACHINE, format!("{k}.unwrap()"));
                 }
-                if_let_else(f, n, &chained, out);
+                if_let_else(root, f, n, &chained, out);
                 if let Some((c, body, _)) = branches(n) {
                     if c.kind() == N::Let
                         && let Some(p) = child(c, N::Pattern)
@@ -362,7 +362,7 @@ fn wrapped<'a>(outer: Node<'a>, wrapper: &str, value: bool, found: &mut Vec<(Spa
 // The pinned rule reports `if let Some(x) = v { a } else { b }` and the `match` with the same two cases.
 // Each value must move into a closure. The check stays silent where the syntax does not show a fact:
 // how a branch captures a local, whether a field access moves a part of it, and how Clippy evaluates the default.
-fn if_let_else<'a>(f: Node<'a>, n: Node<'a>, chained: &[usize], out: &mut Output) {
+fn if_let_else<'a>(root: Node<'a>, f: Node<'a>, n: Node<'a>, chained: &[usize], out: &mut Output) {
     let kids: Vec<_> = n.child_nodes().collect();
     let absent = |p: Node<'_>| p.kind() == N::Pattern && matches!(src(p), "None" | "_" | "Err(_)");
     let (pattern, value, some, none) = if word(n, "match") {
@@ -499,7 +499,8 @@ fn if_let_else<'a>(f: Node<'a>, n: Node<'a>, chained: &[usize], out: &mut Output
         range,
     );
     // Clippy adds `as_ref` or `as_mut` for a reference, so the edit needs the type of the tested value.
-    // The file shows it for `&v`, for `&mut v` and for a parameter with an option, a result or a reference type.
+    // The file shows it for `&v`, for `&mut v`, and for a parameter or a field with an option, a result or a
+    // reference type.
     let adapter = |exclusive: bool| if exclusive { ".as_mut()" } else { ".as_ref()" };
     let own = if word(inner, "ref") {
         adapter(word(inner, "mut"))
@@ -513,7 +514,7 @@ fn if_let_else<'a>(f: Node<'a>, n: Node<'a>, chained: &[usize], out: &mut Output
         N::Prefix if operator == "*" => operand
             .filter(|v| declared(src(*v)).and_then(target).is_some_and(|(t, _)| wrapper(t)))
             .map(|v| (v, own)),
-        N::Path => declared(src(value)).and_then(|t| {
+        N::Path | N::Postfix => place_type(root, f, value, &declared).and_then(|t| {
             if wrapper(t) {
                 Some((value, own))
             } else {
@@ -553,6 +554,37 @@ fn if_let_else<'a>(f: Node<'a>, n: Node<'a>, chained: &[usize], out: &mut Output
             shown(then)
         ),
     );
+}
+
+// The declared type of a place when the file shows it: a parameter, `self`, or a field of a struct of this file.
+// `self` and a reference to a struct give the type of the struct, because a field access reads through both.
+fn place_type<'a>(
+    root: Node<'a>,
+    f: Node<'a>,
+    place: Node<'a>,
+    declared: &dyn Fn(&str) -> Option<&'a str>,
+) -> Option<&'a str> {
+    if place.kind() == N::Path {
+        if src(place) != "self" {
+            return declared(src(place));
+        }
+        let owner = nodes(root, N::Item)
+            .filter(|i| word(*i, "impl"))
+            .find(|i| i.range().start < f.range().start && f.range().end <= i.range().end)?;
+        return owner.child_nodes().filter(|t| t.kind() == N::Type).last().map(src);
+    }
+    let member =
+        place.kind() == N::Postfix && arg(place).is_some_and(|o| src(o) == ".") && place.child_nodes().nth(2).is_none();
+    let holder = place_type(root, f, first(place).filter(|_| member)?, declared)?;
+    let key = target(holder).map_or(holder, |(t, _)| t).split('<').next()?;
+    let field = src(place).rsplit('.').next()?.trim();
+    // Another module of the file can declare a struct with the same name.
+    let mut found = nodes(root, N::Item).filter(|d| word(*d, "struct") && name(*d) == Some(key));
+    let def = found.next().filter(|_| found.next().is_none())?;
+    fields(def)
+        .find(|x| name(*x) == Some(field))
+        .and_then(|x| child(x, N::Type))
+        .map(src)
 }
 
 // The target of a reference type, and whether the reference is `&mut`.

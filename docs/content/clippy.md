@@ -791,8 +791,8 @@ A macro in a branch needs its expansion. The check assumes that it holds no `ret
 
 The edit is `v.map_or(default, |x| body)`, as the driver writes it. A default with a call gives `map_or_else`. A function without arguments goes by its name.
 A reference adds `as_ref` or `as_mut`, so the edit needs the type of the tested value.
-The file shows that type for `&v`, for `&mut v` and for a parameter with an option, a result or a reference type.
-The check withholds the edit for a field, a local and a call result. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `option_edits`.
+The file shows that type for `&v`, for `&mut v`, and for a parameter or a field with an option, a result or a reference type.
+The field must belong to a struct of the file. The check withholds the edit for a local, a call result and a field of another file. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `option_edits`.
 
 A restricted item such as `pub(crate)` is not exported. The checks for exported items report only plain `pub`.
 An item of an inline module without `pub` is not exported, unless a `pub use` of the file names that module.
