@@ -1864,3 +1864,18 @@ fn items(a: &mut [i32], n: usize, t: &str) {
         );
     }
 }
+
+/// A literal false alternative cannot keep code in a test build. A raw flag named false can.
+#[test]
+fn exclusion_with_literal_predicates() {
+    use rsc_lint::clippy::AttributeChecks;
+    let src = "#[cfg(any(not(test), false))] fn a(){} #[cfg(any(not(test), r#false))] fn b(){} #[cfg(not(all(test, true)))] fn c(){}";
+    let tree = rsc_syntax::parse(src.as_bytes(), rsc_syntax::Edition::E2024);
+    let checks = AttributeChecks::new(|name| name == "clippy::cfg_not_test");
+    let (_, reports) = checks.check(&tree, 4096, (1, 102), |_| true).expect("valid predicates");
+    let attrs = reports
+        .iter()
+        .map(|m| src.get(m.range.clone()).expect("attribute boundaries"))
+        .collect::<Vec<_>>();
+    assert_eq!(attrs, ["#[cfg(any(not(test), false))]", "#[cfg(not(all(test, true)))]"]);
+}

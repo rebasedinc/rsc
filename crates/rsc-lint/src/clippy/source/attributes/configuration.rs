@@ -15,7 +15,14 @@ pub(super) fn excludes_tests(meta: Meta<'_>) -> bool {
     fn proves(arg: Argument<'_>, value: bool) -> bool {
         let name = arg.name.strip_prefix(b"r#").unwrap_or(arg.name);
         let Some(list) = arg.list else {
-            return value && name == b"test" && arg.bare() && arg.tool.is_none();
+            // A raw identifier such as r#false names a build flag, not a Boolean literal.
+            return arg.bare()
+                && arg.tool.is_none()
+                && match arg.name {
+                    b"true" | b"test" | b"r#test" => value,
+                    b"false" => !value,
+                    _ => false,
+                };
         };
         let mut terms = arguments(list);
         match name {
