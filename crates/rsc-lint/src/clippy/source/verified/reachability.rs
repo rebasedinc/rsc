@@ -2,7 +2,7 @@
 
 use rsc_resolve::{Crate, Effective, Item, Owner, Visibility};
 
-use super::{Element, MACHINE, N, Node, Report, Span, child, declared, slice};
+use super::{Element, Kind, MACHINE, N, Node, Report, Span, child, declared, slice};
 use crate::attribute::trivia;
 
 /// The keywords that stand before the name of an item.
@@ -91,9 +91,23 @@ fn definition(node: Node<'_>) -> Span {
     } else {
         tokens.iter().skip_while(|t| !NAMED.contains(&t.0)).nth(1)
     };
-    let bounds = has("trait")
-        .then(|| node.child_nodes().filter(|c| c.kind() == N::Path).last())
-        .flatten();
-    let close = bounds.map(|p| p.range().end).or_else(|| end(N::Generics));
+    let close = if has("trait") { bounds(node) } else { None }.or_else(|| end(N::Generics));
     start..close.unwrap_or_else(|| name.map_or(full, |t| t.1.end))
+}
+
+// The end of the last bound of a trait before its `where` clause or its body. A lifetime is a bound.
+fn bounds(node: Node<'_>) -> Option<usize> {
+    let mut after = false;
+    let mut last = None;
+    for c in node.children() {
+        match c {
+            Element::Token(_, r) if slice(node, r.clone()) == ":" => after = true,
+            Element::Token(_, r) if slice(node, r.clone()) == "{" => break,
+            Element::Node(n) if n.kind() == N::Where => break,
+            Element::Node(n) if after && n.kind() == N::Path => last = Some(n.range().end),
+            Element::Token(Kind::Lifetime, r) if after => last = Some(r.end),
+            Element::Token(..) | Element::Node(_) => {}
+        }
+    }
+    last
 }

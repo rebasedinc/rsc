@@ -136,9 +136,12 @@ impl<'t> Model<'t> {
     pub(crate) fn first(&self, mut scope: usize, name: &'t str, ns: Ns, skip: Option<usize>) -> Option<Decl<'t>> {
         for _ in 0..DEPTH {
             let s = &self.scopes[scope];
-            let found = s.names.get(&Key { name, ns, anon: 0 });
-            if let Some(decl) = found.filter(|d| !matches!(d, Decl::Single(i, _) if Some(*i) == skip)) {
-                return Some(*decl);
+            let key = Key { name, ns, anon: 0 };
+            match s.names.get(&key) {
+                // An import does not name itself. It can name the glob binding that it shadows.
+                Some(Decl::Single(i, _)) if Some(*i) == skip => return s.shadowed.get(&key).copied(),
+                Some(decl) => return Some(*decl),
+                None => {}
             }
             match (s.space, s.parent) {
                 (Space::Block, Some(parent)) => scope = parent,
@@ -151,11 +154,13 @@ impl<'t> Model<'t> {
     /// The binding that import `i` names in one namespace.
     fn lookup(&self, i: usize, name: &'t str, ns: Ns) -> Option<Decl<'t>> {
         match self.imports[i].target {
-            Target::Scope(s) => self.scopes[s]
-                .names
-                .get(&Key { name, ns, anon: 0 })
-                .copied()
-                .filter(|d| !matches!(d, Decl::Single(j, _) if *j == i)),
+            Target::Scope(s) => {
+                let key = Key { name, ns, anon: 0 };
+                match self.scopes[s].names.get(&key) {
+                    Some(Decl::Single(j, _)) if *j == i => self.scopes[s].shadowed.get(&key).copied(),
+                    other => other.copied(),
+                }
+            }
             Target::Lexical => self
                 .first(self.imports[i].scope, name, ns, Some(i))
                 .or_else(|| (ns == Ns::Type && self.external(name)).then_some(Decl::Foreign)),
@@ -350,16 +355,35 @@ impl<'t> Model<'t> {
 
     /// Resolve the imports to a fixed point. A round that changes no table ends the work.
     pub(crate) fn resolve_imports(&mut self) {
+        let mut done = false;
         for _ in 0..self.imports.len() + 2 {
             let mut changed = false;
             for i in 0..self.imports.len() {
                 changed |= self.import(i);
             }
             if !changed {
-                return;
+                done = true;
+                break;
             }
         }
-        self.partial.get_or_insert("import fixed point");
+        if !done {
+            self.partial.get_or_insert("import fixed point");
+        }
+        // An import is resolved when a table holds one of its bindings.
+        let mut bound = std::collections::BTreeSet::new();
+        for decl in self.scopes.iter().flat_map(|s| s.names.values()) {
+            if let Decl::Single(i, _) | Decl::Glob(i, _) = decl {
+                bound.insert(*i);
+            }
+        }
+        for (i, import) in self.imports.iter_mut().enumerate() {
+            import.resolved = bound.contains(&i);
+        }
+    }
+
+    /// The chain of a binding ends at an item of another crate.
+    fn foreign(&self, decl: Decl<'t>) -> bool {
+        self.source(decl).and_then(|d| self.end(d)) == Some(Decl::Foreign)
     }
 
     /// Resolve one import with the current tables. Return whether a table or a target changed.
@@ -388,6 +412,7 @@ impl<'t> Model<'t> {
                     if let Some(source) = self.lookup(i, name, ns)
                         && self.accessible(self.decl_vis(source), scope)
                     {
+                        let foreign = self.end(source) == Some(Decl::Foreign);
                         add.push((
                             Key {
                                 name: binding,
@@ -395,6 +420,7 @@ impl<'t> Model<'t> {
                                 anon,
                             },
                             Decl::Single(i, ns),
+                            foreign,
                         ));
                     }
                 }
@@ -403,7 +429,7 @@ impl<'t> Model<'t> {
                 Target::Scope(t) if t != scope => {
                     for (key, decl) in &self.scopes[t].names {
                         if self.accessible(self.decl_vis(*decl), scope) {
-                            add.push((*key, Decl::Glob(i, *key)));
+                            add.push((*key, Decl::Glob(i, *key), false));
                         }
                     }
                 }
@@ -413,22 +439,33 @@ impl<'t> Model<'t> {
                         ns: Ns::Type,
                         anon: i + 1,
                     };
-                    add.push((key, Decl::Glob(i, key)));
+                    add.push((key, Decl::Glob(i, key), true));
                 }
                 _ => {}
             },
         }
-        self.imports[i].resolved = !add.is_empty();
-        let names = &mut self.scopes[scope].names;
-        for (key, decl) in add {
-            let free = match names.get(&key) {
+        for (key, decl, foreign) in add {
+            let free = match self.scopes[scope].names.get(&key).copied() {
                 None => true,
                 Some(Decl::Glob(..)) => matches!(decl, Decl::Single(..)),
+                // An item of another crate can live in another namespace. A local import of the name wins.
+                Some(old @ Decl::Single(j, _)) => {
+                    j != i && !foreign && matches!(decl, Decl::Single(..)) && self.foreign(old)
+                }
                 Some(_) => false,
             };
-            if free && names.insert(key, decl) != Some(decl) {
-                changed = true;
+            let s = &mut self.scopes[scope];
+            if !free {
+                if matches!(decl, Decl::Glob(..)) && matches!(s.names.get(&key), Some(Decl::Single(..))) {
+                    s.shadowed.entry(key).or_insert(decl);
+                }
+                continue;
             }
+            let old = s.names.insert(key, decl);
+            if let Some(glob @ Decl::Glob(..)) = old {
+                s.shadowed.insert(key, glob);
+            }
+            changed |= old != Some(decl);
         }
         changed
     }

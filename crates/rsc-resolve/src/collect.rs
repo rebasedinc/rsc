@@ -110,6 +110,8 @@ pub(crate) struct Scope<'t> {
     /// The definition of a module, an enum or a trait. A block has the definition of the root.
     pub(crate) def: usize,
     pub(crate) names: BTreeMap<Key<'t>, Decl<'t>>,
+    /// The glob bindings that a single import shadows. The single import can still name them.
+    pub(crate) shadowed: BTreeMap<Key<'t>, Decl<'t>>,
     /// The item definitions of the scope in source order.
     pub(crate) items: Vec<usize>,
 }
@@ -521,6 +523,7 @@ impl<'t> Collector<'t, '_> {
             space,
             def,
             names: BTreeMap::new(),
+            shadowed: BTreeMap::new(),
             items: Vec::new(),
         });
         self.model.scopes.len() - 1
@@ -546,10 +549,17 @@ impl<'t> Collector<'t, '_> {
     }
 
     /// Add each name in the tokens of a node to the seeds. A glob path in macro tokens can re-export any name.
+    /// A module declaration in macro tokens can load a file whose names no token shows.
     fn seed(&mut self, node: SyntaxNode<'t>) {
         let all = tokens(node);
         if all.windows(3).any(|w| matches!(w, [(":", _), (":", _), ("*", _)])) {
             self.partial("macro glob");
+        }
+        if all
+            .windows(4)
+            .any(|w| w[0].0 == "mod" && w.iter().skip(2).any(|t| t.0 == ";"))
+        {
+            self.partial("macro module");
         }
         self.model
             .seeds
@@ -567,11 +577,23 @@ impl<'t> Collector<'t, '_> {
         true
     }
 
+    /// Seed the tokens of each call and the body of each local macro that a call reaches, also through other bodies.
     fn finish(mut self) -> Model<'t> {
-        for (name, tokens) in std::mem::take(&mut self.calls) {
+        let mut pending = Vec::new();
+        for (called, tokens) in std::mem::take(&mut self.calls) {
             self.seed(tokens);
-            for body in self.bodies.get(name).cloned().unwrap_or_default() {
+            pending.push(called);
+        }
+        let mut seen = BTreeSet::new();
+        // Each local macro name enters the list once.
+        while let Some(called) = pending.pop() {
+            if !seen.insert(called) {
+                continue;
+            }
+            for body in self.bodies.get(called).cloned().unwrap_or_default() {
                 self.seed(body);
+                let all = tokens(body);
+                pending.extend(all.windows(2).filter(|w| name(w[0].1) && w[1].0 == "!").map(|w| w[0].0));
             }
         }
         self.model
@@ -711,6 +733,20 @@ impl<'t> Collector<'t, '_> {
             .find(|(_, k)| name(*k))
             .map_or("_", |t| t.0);
         let module = self.model.normal(scope);
+        // An inner `cfg` of a module body removes the whole module item.
+        if kind == "mod" {
+            let files = self.files;
+            let body = if words.iter().any(|t| t.0 == "{") {
+                Some(node)
+            } else {
+                self.links.get(&(file, node.range().start)).map(|&f| files[f].1.root())
+            };
+            match body.map(|b| Attrs::read(b, self.cfg, true).active) {
+                Some(Some(false)) => return,
+                Some(None) => return self.partial("cfg"),
+                _ => {}
+            }
+        }
         let nominal = self.visibility(node, module);
         let def = Def {
             node,
@@ -838,6 +874,17 @@ impl<'t> Collector<'t, '_> {
                 }
             }
             let name = direct(variant).into_iter().find(|(_, k)| word(*k)).map_or("_", |t| t.0);
+            // A unit or tuple variant is also a value: its constructor.
+            if !direct(variant).iter().any(|t| t.0 == "{") && name != "_" {
+                let key = Key {
+                    name,
+                    ns: Ns::Value,
+                    anon: 0,
+                };
+                self.model.scopes[scope]
+                    .names
+                    .insert(key, Decl::Def(self.model.defs.len()));
+            }
             let v = self.add(
                 Def {
                     node: variant,

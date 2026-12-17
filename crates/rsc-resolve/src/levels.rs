@@ -66,6 +66,10 @@ fn raise(model: &Model<'_>, current: &mut Levels, max: Option<Visibility>, inher
 /// Compute the levels of each definition. With `seeded`, each name in an unexpanded macro counts as re-exported
 /// from the crate root, and each unresolved `use` item counts as public. Return whether the queue finished.
 pub(crate) fn compute(model: &Model<'_>, seeded: bool) -> (BTreeMap<usize, Levels>, bool) {
+    // Without a root file the crate has no module and no level.
+    if model.scopes.is_empty() {
+        return (BTreeMap::new(), true);
+    }
     let mut pass = Pass {
         model,
         defs: BTreeMap::new(),

@@ -83,6 +83,54 @@ mod glob_cycle_b {
     pub use super::glob_cycle_a::*;
     pub struct B;
 }
+
+mod bounded {
+    pub trait Static: Clone + 'static {}
+}
+
+mod holder {
+    pub mod gone;
+}
+
+mod shadow {
+    pub const V: u8 = 0;
+}
+pub use shadow::*;
+pub use V;
+
+mod ghost {
+    pub enum E {
+        W,
+    }
+}
+mod values {
+    pub use crate::ghost::E::W;
+}
+pub type W = u8;
+pub use values::*;
+
+mod traits {
+    pub trait Assert {}
+}
+pub use core::assert as Assert;
+pub use traits::Assert;
+
+mod seen {
+    pub struct Seen;
+}
+macro_rules! inner_items {
+    () => {
+        pub fn seen() -> seen::Seen {
+            seen::Seen
+        }
+    };
+}
+macro_rules! outer_items {
+    () => {
+        inner_items!();
+    };
+}
+outer_items!();
 "#;
 
 const OPEN: &str = "pub struct OpenItem;
@@ -101,9 +149,17 @@ pub struct NotExported;
 /// rustc reports each `pub` item that no other crate can reach. It proposes `pub(super)` when the reachable scope is
 /// the grandparent module, and help to export only for items outside implementations.
 /// A defect in the module tree, an import chain, a glob cycle or the reachable level of an interface changes a row.
+/// The last forms came from the corpus: a lifetime bound ends a trait range, an inner `cfg` removes a module file,
+/// an import can name the glob binding that it shadows, a unit variant is a value, and a local import wins its name.
+/// A macro body that another macro body calls can name an item, so `Seen` gives no report.
 #[test]
 fn unreachable_items() {
-    let files = [("lib.rs", LIB), ("open.rs", OPEN), ("closed.rs", CLOSED)];
+    let files = [
+        ("lib.rs", LIB),
+        ("open.rs", OPEN),
+        ("closed.rs", CLOSED),
+        ("holder/gone.rs", "#![cfg(any())]\npub fn hidden() {}\n"),
+    ];
     let crates: [&str; 0] = [];
     let input = Input {
         edition: Edition::E2021,
@@ -167,7 +223,38 @@ fn unreachable_items() {
         row("lib.rs", "pub struct InBody", "pub(crate)", true),
         row("lib.rs", "pub struct A", "pub(crate)", true),
         row("lib.rs", "super::glob_cycle_a", "pub(crate)", true),
+        row("lib.rs", "pub trait Static: Clone + 'static", "pub(crate)", true),
         row("open.rs", "pub fn x()", "pub(super)", true),
     ];
     assert_eq!(found, expected);
+}
+
+fn read(files: &[(&str, &'static str)]) -> Crate<'static> {
+    let input = Input {
+        edition: Edition::E2021,
+        crates: &[],
+        cfg: &|_: &str, _: Option<&str>| Some(false),
+    };
+    Crate::read("lib.rs", &input, &mut |p: &str| {
+        files.iter().find(|f| f.0 == p).map(|f| f.1.as_bytes())
+    })
+}
+
+/// The facts of a crate whose root file the loader cannot supply are partial and give no report.
+/// Before, the facts read the module table of a crate without a root and panicked.
+#[test]
+fn missing_root() {
+    let facts = read(&[]);
+    assert_eq!(facts.partial(), Some("module file"));
+    assert!(unreachable_pub(&facts).is_empty());
+}
+
+/// A macro can declare a module file whose `pub use` exports an item that no macro token names.
+/// rustc then reaches `f`, so the facts are partial and give no report. Before, the check reported `pub fn f()`.
+#[test]
+fn macro_module() {
+    let lib = "macro_rules! load {\n    ($m:ident) => {\n        pub mod $m;\n    };\n}\nload!(hidden);\nmod private {\n    pub fn f() {}\n}\n";
+    let facts = read(&[("lib.rs", lib), ("hidden.rs", "pub use crate::private::f;\n")]);
+    assert_eq!(facts.partial(), Some("macro module"));
+    assert!(unreachable_pub(&facts).is_empty());
 }
