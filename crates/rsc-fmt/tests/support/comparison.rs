@@ -23,14 +23,18 @@ pub(crate) struct Check {
 }
 
 pub(crate) fn check<'a>(tree: &'a SyntaxTree<'_>, options: Options, expected: &[u8]) -> Result<Check, FormatError<'a>> {
-    let output = format(tree, options)?;
-    let candidate = parse(&output, tree.edition());
-    Ok(Check {
-        difference: difference(&output, expected),
+    Ok(judge(tree, options, &format(tree, options)?, expected))
+}
+
+/// Judge an output of the formatter. A caller that needs the bytes formats the tree itself.
+pub(crate) fn judge(tree: &SyntaxTree<'_>, options: Options, output: &[u8], expected: &[u8]) -> Check {
+    let candidate = parse(output, tree.edition());
+    Check {
+        difference: difference(output, expected),
         tree: format_tree::equivalent(tree, &candidate),
         macros: macro_tokens::preserved(tree, &candidate, tree.edition()),
         stable: matches!(format(&candidate, options), Ok(second) if second == output),
-    })
+    }
 }
 
 /// Return the first changed byte, including the end of a shorter file.

@@ -22,7 +22,16 @@ fn processors() {
     >>(output::CompressedImageSaver.into());
     if ready {
         if enabled {
-            app.earlier(x).register_asset_processor::<LoadTransformAndSave<CoolTextLoader, CoolTextTransformer, CoolTextSaver>>(LoadTransformAndSave::new(CoolTextTransformer, CoolTextSaver)).run();
+            app.earlier(x)
+                .register_asset_processor::<LoadTransformAndSave<
+                    CoolTextLoader,
+                    CoolTextTransformer,
+                    CoolTextSaver,
+                >>(LoadTransformAndSave::new(
+                    CoolTextTransformer,
+                    CoolTextSaver,
+                ))
+                .run();
             batches.each(window, |app, cx| {
                 let package_json = serde_json_lenient::from_str::<
                     HashMap<String, serde_json_lenient::Value>,

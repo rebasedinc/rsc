@@ -933,6 +933,26 @@ fn match_arm_uses_the_width_inside_the_block() {
     check_default_styles!("chain-width/arm-margin");
 }
 
+/// Rustfmt leaves a formatted file with `\r\n` line ends unchanged, and its check passes.
+/// The formatter returned every such file with `\n` line ends between tokens. A check then reported a clean file.
+#[test]
+fn a_formatted_file_keeps_its_line_ends() {
+    let clean = b"fn main() {\r\n    let a = 1;\r\n    let s = \"x\r\ny\";\r\n}\r\n";
+    for style_edition in STYLES {
+        let tree = parse(clean, Edition::E2021);
+        assert!(matches!(format(&tree, Options { style_edition }), Ok(Cow::Borrowed(b)) if b == clean));
+    }
+}
+
+/// A block around a lone match leaves when the match header and the arm comma fit beside the arrow, as in rustfmt.
+/// A flat match with a call in its subject takes a block when its header needs column 100.
+/// A comment keeps the block. A tuple wider than 60 columns breaks in each position and changes neither form.
+/// A kept source block left an arm of `uv-pep508` for rustfmt to edit. A flat header past the limit split its call.
+#[test]
+fn a_lone_match_shares_the_arm_line_when_its_header_fits() {
+    check_default_styles!("control-layout/arm-match");
+}
+
 /// A short receiver can keep its method at the start of a line.
 /// Ignoring its column breaks the argument after `return` or a match arrow.
 #[test]
@@ -1781,6 +1801,7 @@ let segment_size=segment_size.map_or(very_long_module::DEFAULT_SEGMENT_SIZE,|seg
 }
 
 /// A long path can overflow before a call or record breaks. An array can also break before its only record.
+/// Rustfmt returns one binding unchanged at 109 columns. Its layout fits with the path below the binding.
 #[test]
 fn assignments_fit_the_first_line_of_a_multiline_value() {
     let source = include_bytes!("fixtures/assignment-calls/heads.rs");
@@ -2170,7 +2191,7 @@ fn a_range_uses_the_width_before_its_operator() {
 }
 
 /// A method can split inside a type. A function path can split at its type list.
-/// The outer call hid both breaks inside a callback.
+/// The outer call hid both breaks inside a callback. Rustfmt returns one chain unchanged at 197 columns. Its layout fits.
 #[test]
 fn method_types_and_function_paths_choose_their_own_breaks() {
     check_launch!("chain-width/path-arguments");
@@ -2300,6 +2321,7 @@ fn an_async_argument_uses_its_actual_first_line() {
 
 /// A list can put a block and its method on separate lines. Its comma belongs outside the block.
 /// The formatter counted that comma inside the block and split a call that fit exactly.
+/// Rustfmt returns one async block unchanged at 127 columns. Its layout has 101 columns.
 #[test]
 fn an_async_receiver_can_break_before_its_method() {
     check_launch!("chain-width/block-methods");
@@ -2900,13 +2922,18 @@ fn nested_callback_can_break_before_its_parameters() {
     }
 }
 
-/// The method name and opening parenthesis need one line. A failed split must leave the statement intact.
+/// The method name and opening parenthesis need one line. Rustfmt returns the statement unchanged at 131 columns.
+/// The layout has 103 columns. Keeping the source left the statement unformatted.
 #[test]
-fn overflowing_method_keeps_the_original_statement() {
+fn an_overflowing_method_takes_its_own_line() {
     let source = br##"fn f(){picker.delegate.remove_worktree_from_window_with_pending_changes_and_save_the_current_workspace_configuration(&path,window,cx); next( );}
 "##;
     let expected = br##"fn f() {
-    picker.delegate.remove_worktree_from_window_with_pending_changes_and_save_the_current_workspace_configuration(&path,window,cx);
+    picker
+        .delegate
+        .remove_worktree_from_window_with_pending_changes_and_save_the_current_workspace_configuration(
+            &path, window, cx,
+        );
     next();
 }
 "##;
@@ -4629,10 +4656,12 @@ let value  = {{ ( {v91} ) }};
     let v =
         &mut {v86};
     let v  =  &mut  {v87} ;
-    let v  =  & & {v90} ;
+    let v = &&{v90};
     let value =
         get(({v84}));
-    let value  = get(( {v90} ));
+    let value = get(
+        ({v90}),
+    );
     let value = {{
         ({v90})
     }};
@@ -4683,6 +4712,7 @@ let result=finish( );
 }
 
 /// Only one pair of parentheses prints. Losing the source range declined long operands on either side of a binary operator.
+/// Rustfmt returns the last four statements unchanged. Each layout has fewer columns past the line limit than its source.
 #[test]
 fn a_collapsed_group_keeps_the_operand_boundary() {
     let v87 = "x".repeat(87);
@@ -4704,13 +4734,15 @@ return ( ( {v87} ) ) ;
         r#"fn f() {{
     let value = before
         + ({v87});
-    let value  =  before + ((( {v88} ))) ;
+    let value = before
+        + ({v88});
     let value =
         ({v88})
             + after;
-    let value  =  ( ( {v91} ) ) + after ;
-    let value  =  ( ( {v90} ) ) ;
-    return ( ( {v87} ) ) ;
+    let value = ({v91})
+        + after;
+    let value = ({v90});
+    return ({v87});
 }}
 "#
     );
@@ -5352,7 +5384,8 @@ fn multiline_macro_strings() {
     check_default_styles!("chain-width/multiline-strings");
 }
 
-/// A field type can fit below its name. An indivisible name that exceeds this line must preserve only its declaration.
+/// A field type can fit below its name. A type argument that cannot fit breaks its list at 101 columns.
+/// Rustfmt returns that declaration unchanged at 135 columns. Keeping the source left it on one line.
 #[test]
 fn field_types_keep_their_own_budget() {
     check_default_styles!("chain-width/field-types");
@@ -5421,7 +5454,8 @@ fn opaque_assignments_and_long_tail_strings() {
     check_default_styles!("chain-width/opaque-assign");
 }
 
-/// A qualified call can exhaust the line before its arguments. Preserve the affected statement and format its siblings.
+/// A qualified call can exhaust the line before its arguments. The arguments then move below the path.
+/// Rustfmt returns that statement unchanged at 113 columns. Keeping the source left its arguments unformatted.
 #[test]
 fn qualified_calls_measure_the_full_path() {
     check_default_styles!("chain-width/path-calls");
@@ -7398,8 +7432,9 @@ fn nested_literal() {
     check_launch!("chain-width/nested-literal");
 }
 
-/// A match arm can move a block argument below its arrow.
-/// A binding inside the block had no room to close an empty call.
+/// A block argument shares the arm line. The binding inside the block then ends at column 99.
+/// Rustfmt moves the call below the arrow and returns the binding unchanged at 114 columns.
+/// A copy of that layout kept the unformatted binding.
 #[test]
 fn fallback_arm() {
     check_launch!("chain-width/fallback-arm");

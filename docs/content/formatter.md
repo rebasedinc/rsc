@@ -599,6 +599,19 @@ The `SHA256SUMS` file covers those copies, the manifest, configuration, toolchai
 Keep this file with the capture. These checks detect changed bytes. They do not authenticate the author.
 
 A difference reports the first differing byte, starting at zero. A difference fails qualification and leaves the complete capture available for review.
+The comparison gives each differing native output to the pinned rustfmt, with the same language edition, style and empty configuration.
+
+| Outcome | Meaning |
+| --- | --- |
+| `exact` | The native output equals the reference. |
+| `correction` | The native output equals the approved target of a [recorded reference defect](#stable-output-when-the-reference-changes-twice). |
+| `rustfmt accepts` | Rustfmt returns the native output unchanged. Rustfmt has no layout of its own for that code. |
+| `rustfmt edits to the reference` | Rustfmt changes the native output back to the reference. |
+| `rustfmt edits to a third layout` | Rustfmt changes the native output to other bytes. |
+
+The last line counts `accepted` and `edited` profiles. Only an edited profile shows a layout that the two tools write differently.
+A capture and a replay classify each difference in the same way. A replay starts rustfmt only for a difference.
+It first requires that `rustfmt --version` equals the version in the capture.
 A failed reference command or an incomplete write stops capture. A new run requires a new directory.
 Each input file, reference file and manifest can contain up to 8 MiB. A manifest can contain up to 32,768 rows.
 The checksum list has a 32 MiB limit. Capture and replay use the same 570-second comparison budget.
@@ -1151,6 +1164,14 @@ The comparison records the byte difference. This case has no exception.
 Both styles also drop the comment from `use library::item /* inline */;` at the end of a file.
 The native formatter keeps the comment after the semicolon.
 
+## Line ends
+
+Rustfmt compares its result with the source after each `\r\n` becomes `\n`. It leaves a formatted file with `\r\n` line ends unchanged.
+Its check also passes. The native formatter returns the same bytes for such a file.
+When rustfmt edits a file, it writes `\n` at each line end, also inside a string or a comment.
+The native formatter writes `\n` between tokens for that file. It keeps a `\r\n` inside a token. This difference is open.
+The package comparison found the unchanged case in 136 files of seven packages, such as `crossterm` 0.29.0.
+
 ## When rustfmt leaves a statement unformatted
 
 Rustfmt returns a whole statement unchanged when it finds no layout inside the line limit. [Rustfmt issue 3863](https://github.com/rust-lang/rustfmt/issues/3863) is open.
@@ -1159,8 +1180,7 @@ It writes its own layout when that layout has fewer columns past the line limit 
 An equal count keeps the source. A preference alone does not change the launch style.
 
 In the [method examples](../../crates/rsc-fmt/tests/fixtures/method-literal/source.rs), rustfmt keeps one line of 234 columns in both styles.
-In style 2024, the [native result](../../crates/rsc-fmt/tests/fixtures/method-literal/2024.rs) breaks the record and the callback. In that statement only a string of 113 columns stays past the limit.
-Style 2021 still keeps that line, because one of the seven rules below applies.
+The [native result](../../crates/rsc-fmt/tests/fixtures/method-literal/2024.rs) breaks the record and the callback in both styles. In that statement only a string of 113 columns stays past the limit.
 A [name that cannot fit](../../crates/rsc-fmt/tests/fixtures/chain-width/await-limit-default.rs) falls from 110 columns to 102.
 
 A block can start a method chain, as in `async { ... }.fuse()`. One long line inside that block makes rustfmt return the statement unchanged.
@@ -1171,10 +1191,12 @@ The native formatter formats both statements in the same way. Only the string st
 
 These results differ from the pinned rustfmt bytes on purpose. Pinned rustfmt accepts each result without an edit, so a project can run both tools during a migration.
 A project that changes from rustfmt sees a diff in such a statement once.
-The project comparison counts such a profile as a difference from the reference. It is not a native defect.
+The [project comparison](#capture-and-replay-project-files) reports such a profile as `rustfmt accepts`. It is not a native defect.
 
-Seven rules always keep the source. In those places the native layout still differs from the layout that rustfmt writes.
-They cover a name that cannot fit beside a list or a binding, a typed binding, a call head, a grouped receiver, a closure argument, an indivisible string and an item whose type cannot fit.
+One rule always keeps the source. It covers an item or an implementation whose type cannot fit.
+The pinned rustfmt suite has such an item in `crash-on-enum-generics/issue_6571.rs`. Its target is the unchanged source.
+When no layout fits, the formatter does not yet search for the layout with the fewest columns past the limit.
+For example, `let value = (NAME);` stays on one line at 109 columns. A break after `=` needs 101 columns.
 
 ## Stable output when the reference changes twice
 

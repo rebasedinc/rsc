@@ -91,10 +91,21 @@ impl<'s> Output<'s> {
         match self {
             Self::Source(_, end) if end == source.len() => Cow::Borrowed(source),
             Self::Source(_, end) => Cow::Owned(source[..end].to_vec()),
-            Self::Edited(out) if out == source => Cow::Borrowed(source),
+            Self::Edited(out) if out == source || same_lines(&out, source) => Cow::Borrowed(source),
             Self::Edited(out) => Cow::Owned(out),
         }
     }
+}
+
+/// Rustfmt compares its result with the source after each `\r\n` becomes `\n`. A file with no other change keeps its bytes.
+fn same_lines(out: &[u8], source: &[u8]) -> bool {
+    fn unix(text: &[u8]) -> impl Iterator<Item = &u8> {
+        text.iter()
+            .enumerate()
+            .filter(|&(at, &byte)| byte != b'\r' || text.get(at + 1) != Some(&b'\n'))
+            .map(|(_, byte)| byte)
+    }
+    source.contains(&b'\r') && unix(out).eq(unix(source))
 }
 
 impl Deref for Output<'_> {

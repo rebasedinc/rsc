@@ -87,9 +87,9 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn compare_projects(&mut self, root: &Path, rows: &str) -> Result<Counts> {
+    fn compare_projects(&mut self, root: &Path, rows: &str, scratch: &Path) -> Result<Counts> {
         self.header(root, PROJECTS, rows)?;
-        let counts = compare(self, &projects(rows, false)?)?;
+        let counts = compare(self, scratch, &projects(rows, false)?)?;
         self.finish(root)?;
         Ok(counts)
     }
@@ -159,17 +159,8 @@ impl Run<'_> {
 pub(super) fn capture(path: &Path, destination: &Path) -> Result<()> {
     let rows = manifest(path)?;
     if rows.lines().next().is_some_and(|line| line.split('\t').count() == 2) {
-        let counts = capture_into(destination, None, |work| {
-            save_manifest(destination, PROJECTS, &rows)?;
-            Run::Capture {
-                work,
-                root: destination,
-                sums: String::new(),
-            }
-            .compare_projects(destination, &rows)
-        })?;
         // A complete capture remains useful when a native result differs.
-        return counts.report();
+        return capture_projects(destination, &rows)?.report();
     }
     let mut suite = Suite::load(path)?;
     capture_into(destination, None, |work| {
@@ -177,6 +168,45 @@ pub(super) fn capture(path: &Path, destination: &Path) -> Result<()> {
         suite.save(destination)?;
         replay(&destination.join("cases.tsv"))
     })
+}
+
+fn capture_projects(destination: &Path, rows: &str) -> Result<Counts> {
+    capture_into(destination, None, |work| {
+        save_manifest(destination, PROJECTS, rows)?;
+        Run::Capture {
+            work,
+            root: destination,
+            sums: String::new(),
+        }
+        .compare_projects(destination, rows, work)
+    })
+}
+
+fn replay_projects(root: &Path, rows: &str) -> Result<Counts> {
+    let sums = String::from_utf8(read_limited(&root.join(SUMS), 32768)?)?;
+    with_workspace(|work| {
+        fs::write(work.join("rustfmt.toml"), [])?;
+        Run::Replay { root, sums: &sums }.compare_projects(root, rows, work)
+    })
+}
+
+/// A replay classifies a difference with the installed rustfmt. Require the version that wrote the capture.
+pub(super) fn installed(scratch: &Path, root: &Path) -> Result<()> {
+    let version = scratch.join("rustfmt.txt");
+    let status = run_tool(
+        tool("rustfmt", None)
+            .arg("--version")
+            .stdout(fs::File::create(&version)?),
+    )?;
+    if !status.success() {
+        return Err(format!("rustfmt --version failed ({status})").into());
+    }
+    identical(
+        "the installed rustfmt",
+        &read(&version)?,
+        &read(&root.join("rustfmt.txt"))?,
+    )?;
+    Ok(())
 }
 
 pub(super) fn save_manifest(root: &Path, name: &str, rows: &str) -> Result<()> {
@@ -288,10 +318,7 @@ pub(super) fn replay(path: &Path) -> Result<()> {
     let root = path.parent().ok_or("missing snapshot directory")?;
     identity(root)?;
     if path.file_name().is_some_and(|name| name == PROJECTS) {
-        let sums = String::from_utf8(read_limited(&root.join(SUMS), 32768)?)?;
-        return Run::Replay { root, sums: &sums }
-            .compare_projects(root, &manifest(path)?)?
-            .report();
+        return replay_projects(root, &manifest(path)?)?.report();
     }
     let suite = Suite::load(path)?;
     let Totals {
@@ -336,6 +363,33 @@ fn replay_protects_the_original_reference() -> Result<()> {
             error.to_string(),
             format!("{} (2021): SHA256SUMS mismatch for 1-2024-first.rs", source.display())
         );
+        Ok(())
+    })
+}
+
+/// A comparison must separate a difference that rustfmt returns unchanged from a difference that rustfmt edits.
+/// Rustfmt keeps a line of 123 columns in the block receiver example and accepts the native layout of that line.
+/// It merges the adjacent derives that the native output keeps apart. One count for both hid which profiles need work.
+#[test]
+fn rustfmt_classifies_each_difference() -> Result<()> {
+    with_workspace(|dir| {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let rows = format!(
+            "2021\t{}\n2021\t{}\n",
+            fixtures.join("chain-width/wide-block-receiver.rs").display(),
+            fixtures.join("rustfmt/source/configs/merge_derives/true.rs").display()
+        );
+        let saved = dir.join("saved");
+        for counts in [capture_projects(&saved, &rows)?, replay_projects(&saved, &rows)?] {
+            assert_eq!(
+                [counts.files, counts.exact, counts.accepted, counts.edited],
+                [4, 0, 2, 2]
+            );
+        }
+        // A replay must not classify with a rustfmt version that differs from the capture.
+        fs::write(saved.join("rustfmt.txt"), "rustfmt 0.0.0\n")?;
+        let error = installed(dir, &saved).expect_err("accepted another rustfmt version");
+        assert_eq!(error.to_string(), "the installed rustfmt differs at byte 8");
         Ok(())
     })
 }

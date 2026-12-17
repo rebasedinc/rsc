@@ -32,7 +32,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 struct Counts {
     files: usize,
     exact: usize,
-    different: usize,
+    accepted: usize,
+    edited: usize,
     declined: usize,
     unstable: usize,
     structure: usize,
@@ -75,7 +76,7 @@ fn run() -> Result<()> {
     let inputs = projects(&rows, false)?;
     with_workspace(|work| {
         fs::write(work.join("rustfmt.toml"), [])?;
-        compare(&mut Run::Live(work), &inputs)
+        compare(&mut Run::Live(work), work, &inputs)
     })?
     .report()
 }
@@ -211,8 +212,11 @@ fn references(
     Ok(())
 }
 
-fn compare(run: &mut Run<'_>, inputs: &[Project<'_>]) -> Result<Counts> {
+/// The scratch directory holds an empty rustfmt configuration. Rustfmt formats each differing native output there.
+fn compare(run: &mut Run<'_>, scratch: &Path, inputs: &[Project<'_>]) -> Result<Counts> {
     let mut counts = Counts::default();
+    // A capture already recorded its tools. A replay checks the installed rustfmt before the first use.
+    let mut verified = run.work().is_some();
     references(run, inputs, None, |run, case, tree| {
         let Reference {
             project,
@@ -249,7 +253,17 @@ fn compare(run: &mut Run<'_>, inputs: &[Project<'_>]) -> Result<Counts> {
             return Ok(());
         };
         let correction = once != expected;
-        let failure = counts.check(tree, Options { style_edition }, expected);
+        let failure = counts
+            .check(tree, Options { style_edition }, expected, |native| {
+                if !std::mem::replace(&mut verified, true) {
+                    snapshot::installed(scratch, run.directory())?;
+                }
+                let name = scratch.join("native.rs");
+                fs::write(&name, native)?;
+                reference(scratch, None, year, style, &[&name])?;
+                Ok(pinned::read_limited(&name, 8192)?)
+            })
+            .map_err(|e| format!("{} ({year}, {style}): {e}", project.path.display()))?;
         if let Some(reason) = failure {
             run.outcome(project, style, &reason);
             if counts.files - counts.exact - counts.corrections <= 10 {
@@ -287,27 +301,43 @@ impl Project<'_> {
 }
 
 impl Counts {
-    fn check(&mut self, tree: &SyntaxTree<'_>, options: Options, expected: &[u8]) -> Option<String> {
-        match comparison::check(tree, options, expected) {
-            Err(_) => {
-                self.declined += 1;
-                Some("declined".into())
-            }
-            Ok(check) => {
-                if !check.stable {
-                    self.unstable += 1;
-                    Some("unstable".into())
-                } else if !check.tree || !check.macros {
-                    self.structure += 1;
-                    Some("structure".into())
-                } else if let Some(offset) = check.difference {
-                    self.different += 1;
-                    Some(format!("different at byte {offset}"))
+    /// Classify a difference by what the pinned rustfmt writes for the native output.
+    fn check(
+        &mut self,
+        tree: &SyntaxTree<'_>,
+        options: Options,
+        expected: &[u8],
+        reformat: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
+    ) -> Result<Option<String>> {
+        let Ok(native) = rsc_fmt::format(tree, options) else {
+            self.declined += 1;
+            return Ok(Some("declined".into()));
+        };
+        let check = comparison::judge(tree, options, &native, expected);
+        Ok(if !check.stable {
+            self.unstable += 1;
+            Some("unstable".into())
+        } else if !check.tree || !check.macros {
+            self.structure += 1;
+            Some("structure".into())
+        } else if let Some(offset) = check.difference {
+            // Rustfmt has no layout of its own for an output that it returns unchanged.
+            let edited = reformat(&native)?;
+            let verdict = if edited == native {
+                self.accepted += 1;
+                "rustfmt accepts"
+            } else {
+                self.edited += 1;
+                if edited == expected {
+                    "rustfmt edits to the reference"
                 } else {
-                    None
+                    "rustfmt edits to a third layout"
                 }
-            }
-        }
+            };
+            Some(format!("{verdict}, different at byte {offset}"))
+        } else {
+            None
+        })
     }
 
     fn report(self) -> Result<()> {

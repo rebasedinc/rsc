@@ -42,7 +42,15 @@ fn f3() {
             if guard {
                 if guard {
                     if guard {
-                        Some(async move{read(vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv).await}.boxed());
+                        Some(
+                            async move {
+                                read(
+                                    vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv,
+                                )
+                                .await
+                            }
+                            .boxed(),
+                        );
                     }
                 }
             }

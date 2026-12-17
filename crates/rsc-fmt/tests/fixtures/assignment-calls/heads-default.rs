@@ -54,5 +54,8 @@ async fn receiver() {
         a, b,
     )
     .await?;
-    let x=configuration::project::validate_and_update_default_editor_and_workspace_settings_xxxxxxxxx(a,b)??;
+    let x =
+        configuration::project::validate_and_update_default_editor_and_workspace_settings_xxxxxxxxx(
+            a, b,
+        )??;
 }

@@ -3123,6 +3123,16 @@ fn match_header_width(subject: SyntaxNode<'_>) -> Option<usize> {
     Some(b"match  {".len() + operand_width(subject)?)
 }
 
+/// A call or a tuple gives the subject a parenthesis where it can break.
+fn grouped_subject(subject: SyntaxNode<'_>) -> bool {
+    subject.text().contains(&b'(')
+}
+
+/// Rustfmt moves a flat match below the arrow when its subject would break at a parenthesis beside the arrow.
+pub(super) fn grouped_match(tail: SyntaxNode<'_>) -> bool {
+    is_match(tail) && match_subject(tail).is_some_and(grouped_subject)
+}
+
 fn match_subject(body: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     let tail = if body.kind() == NodeKind::Block {
         block_tail(body)?
@@ -3820,26 +3830,12 @@ pub(super) struct ArmWidth {
 }
 
 /// A block argument shares its opening brace with the arm. Its callee must fit below the arrow.
-pub(super) fn block_arm_width(call: SyntaxNode<'_>, indent: usize) -> Option<ArmWidth> {
+pub(super) fn block_arm_width(call: SyntaxNode<'_>) -> Option<ArmWidth> {
     let open = function_open(call)?;
-    let block = sole_argument(call).filter(|arg| arg.kind() == NodeKind::Block)?;
+    sole_argument(call).filter(|arg| arg.kind() == NodeKind::Block)?;
     let head = flat_width(call, call.range().start, open, None)?.0;
-    // The argument, its inner block and the binding continuation each add one level.
-    let column = indent + 12;
-    let room = 100usize.saturating_sub(column + 2);
-    let split = block
-        .child_nodes()
-        .filter_map(|n| n.child_nodes().last())
-        .filter(|n| n.kind() == NodeKind::Block)
-        .flat_map(|n| n.child_nodes())
-        .filter(|n| n.kind() == NodeKind::Statement && n.range().len() + column > 100)
-        .filter_map(|n| n.child_nodes().last())
-        .any(|value| {
-            value.text().ends_with(b"()")
-                && binding_call_head(value, room).is_some_and(|width| width > room && column + width <= 100)
-        });
     Some(ArmWidth {
-        inline: if split { 101 } else { line_width(head + 1) },
+        inline: line_width(head + 1),
         block: head.saturating_sub(1),
     })
 }
@@ -3869,12 +3865,12 @@ pub(super) fn arm_tail_width(tail: SyntaxNode<'_>) -> Option<ArmWidth> {
         });
     }
     if is_match(tail) {
-        // A call in the subject can break independently when the match moves beside the pattern.
         let subject = match_subject(tail)?;
-        if subject.text().contains(&b'(') {
+        let block = match_header_width(subject)?;
+        // A call, a tuple or a record in the subject can break at its own width limit before the line limit.
+        if grouped_subject(subject) && (block > b"match  {".len() + 60 || subject.text().contains(&b'{')) {
             return None;
         }
-        let block = match_header_width(subject)?;
         return Some(ArmWidth {
             inline: line_width(block),
             block,
@@ -6467,14 +6463,6 @@ impl BlockArgument {
             return indent + usize::from(width) >= 100 + self.prefix.omitted();
         }
         !self.extend || needed <= room + self.prefix.omitted()
-    }
-
-    /// A method call must keep its source when a flat block and its comma exceed the line.
-    pub(super) fn retain(self, indent: usize) -> bool {
-        self.width.is_some_and(|width| {
-            let end = indent + usize::from(width);
-            end >= 100 && end < 100 + self.prefix.omitted()
-        })
     }
 }
 
