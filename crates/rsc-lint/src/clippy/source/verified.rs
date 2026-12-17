@@ -88,6 +88,8 @@ pub enum Group<'a> {
         limit: usize,
         /// Resolved import path and required local name.
         rename: (&'a str, &'a str),
+        /// The external crates of the package, by the names that the code uses. `std`, `core` and `alloc` always count.
+        crates: &'a [&'a str],
     },
     /// Token origin, character boundaries, escape spelling, scripts, package thresholds and module ownership.
     Spelling {
@@ -237,7 +239,7 @@ pub fn check(
     str::from_utf8(root.source()).map_err(|_| 0..root.source().len())?;
     let mut out = Output::default();
     match group {
-        Group::Imports { limit, rename } => imports::run(root, &mut out, limit, rename),
+        Group::Imports { limit, rename, crates } => imports::run(root, &mut out, limit, rename, crates),
         Group::Spelling {
             minimum,
             nesting,

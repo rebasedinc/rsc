@@ -53,6 +53,7 @@ fn imports() {
         Group::Imports {
             limit: 3,
             rename: ("std::collections::BTreeMap", "Map"),
+            crates: &[],
         },
         cases::imports,
     );
@@ -386,6 +387,7 @@ fn import_alias() {
     let group = Group::Imports {
         limit: 3,
         rename: ("std::collections::BTreeMap", "Map"),
+        crates: &[],
     };
     for (alias, count) in [("Map", 1), ("Other", 2)] {
         let input = format!("use std::collections::BTreeMap as {alias};");
@@ -596,8 +598,49 @@ fn d(v: Vec<u8>) { for x in v { info!(\"{x}\"); } }";
     );
 }
 
+/// `absolute_paths` counts the segments of a path through the root of a crate, as the pinned rule does.
+/// The variant of an enum and the item of a trait add no segment. Before an associated function, Clippy reports the
+/// path of the type. A local module and a `use` keep their paths. The package names its external crates.
+#[test]
+fn absolute_path_forms() {
+    let input = b"mod m { pub mod n { pub fn f() {} } }
+fn a() { std::fs::remove_file(\"x\").ok(); }
+fn b() -> std::cmp::Ordering { std::cmp::Ordering::Less }
+fn c() -> String { std::string::String::new() }
+fn d() -> String { std::default::Default::default() }
+fn e() { m::n::f(); crate::m::n::f(); }
+fn g() -> ::std::convert::Infallible { loop {} }
+fn h() -> cexpr::token::Token { todo!() }
+use std::collections::HashMap;";
+    let group = Group::Imports {
+        limit: 2,
+        rename: ("", ""),
+        crates: &["cexpr"],
+    };
+    let tree = rsc_syntax::parse(input, Edition::E2021);
+    let found = check(tree.root(), group, |r| r == "clippy::absolute_paths").expect("valid source");
+    let texts: Vec<_> = found
+        .iter()
+        .map(|h| String::from_utf8_lossy(&input[h.finding.range.clone()]).into_owned())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "std::fs::remove_file",
+            "std::cmp::Ordering",
+            "std::cmp::Ordering::Less",
+            "std::string::String",
+            "std::default::Default::default",
+            "crate::m::n::f",
+            "::std::convert::Infallible",
+            "cexpr::token::Token"
+        ]
+    );
+}
+
 /// `use_self` reports the name of the implemented type in each member of an implementation without generics.
-/// A generic argument and an inner item keep the name. The trait of a trait implementation is no self type.
+/// The name in a generic argument counts too. An inner item keeps the name. The trait of a trait implementation is no
+/// self type.
 /// A trait of the file that names the type in a signature fixes that signature in the implementation.
 #[test]
 fn use_self_paths() {
@@ -613,11 +656,12 @@ impl P { fn g() { struct Q; impl Q { fn q() -> Q { Q } } } }";
     let group = Group::Imports {
         limit: 2,
         rename: ("", ""),
+        crates: &[],
     };
     let found = by_line(input, group, "clippy::use_self");
     assert_eq!(
         found.into_iter().map(|(line, _)| line).collect::<Vec<_>>(),
-        [3, 3, 3, 3, 4, 4, 5, 7, 8, 8]
+        [3, 3, 3, 3, 3, 4, 4, 5, 7, 8, 8]
     );
 }
 

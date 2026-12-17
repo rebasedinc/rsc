@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, limit: usize, rename: (&str, &str)) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, limit: usize, rename: (&str, &str), crates: &[&str]) {
     let mut late = Output::default();
     for i in items(root) {
         if let Some(path) = src(i).strip_prefix("use ").and_then(|s| s.strip_suffix(';'))
@@ -95,15 +95,28 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, limit: usize, rename: (&str,
         for imp in nodes(i, N::Item).filter(|n| word(*n, "impl")) {
             use_self(root, imp, &mut late);
         }
-        for p in nodes(i, N::Path) {
-            if let Some(base) = src(p).strip_suffix("::new")
-                && base.starts_with("std::")
-                && base.split("::").count() > limit
-            {
+        // A `use`, a visibility and the name of a macro hold no path that Clippy checks.
+        let skipped: Vec<Span> = nodes(i, N::Item)
+            .filter(|u| word(*u, "use"))
+            .chain(nodes(i, N::Visibility))
+            .map(|n| n.range())
+            .chain(
+                nodes(i, N::Expression)
+                    .filter(|e| child(*e, N::TokenTree).is_some())
+                    .filter_map(first)
+                    .map(|n| n.range()),
+            )
+            .collect();
+        for p in nodes(i, N::Path).filter(|p| {
+            !skipped
+                .iter()
+                .any(|r| r.start <= p.range().start && p.range().end <= r.end)
+        }) {
+            if let Some(span) = absolute(root, p, limit, crates) {
                 late.add(
                     "clippy::absolute_paths",
                     "consider bringing this path into scope with the `use` keyword",
-                    p.range().start..p.range().start + base.len(),
+                    span,
                 );
             }
         }
@@ -112,8 +125,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, limit: usize, rename: (&str,
 }
 
 // `use_self` as the pinned rule reads the file: in an implementation without generics for a struct, an enum or a
-// union of the file, each type and each path that names that type. A generic argument, an inner item and a macro
-// keep the name. A trait of the file can name the type in a signature, so the check leaves those signatures alone.
+// union of the file, each type and each path that names that type, also in a generic argument. An inner item and a
+// macro keep the name. A trait of the file can name the type in a signature, so the check leaves those signatures alone.
 fn use_self(root: Node<'_>, i: Node<'_>, out: &mut Output) {
     let types: Vec<_> = i.child_nodes().filter(|t| t.kind() == N::Type).collect();
     let trait_impl = word(i, "for");
@@ -147,11 +160,7 @@ fn use_self(root: Node<'_>, i: Node<'_>, out: &mut Output) {
         let head = signature(m);
         for p in nodes(m, N::Path) {
             let r = p.range();
-            let generic = ancestors(m, p).into_iter().any(|a| {
-                matches!(a.kind(), N::Type | N::Path) && slice(a, a.range().start..r.start).contains(['<', '('])
-            });
-            if generic
-                || inner.iter().any(|x| x.start <= r.start && r.end <= x.end)
+            if inner.iter().any(|x| x.start <= r.start && r.end <= x.end)
                 || fixed && word(m, "fn") && head.start <= r.start && r.end <= head.end
                 || seen.contains(&r.start)
             {
@@ -169,4 +178,112 @@ fn use_self(root: Node<'_>, i: Node<'_>, out: &mut Output) {
                 .replace(MACHINE, "Self");
         }
     }
+}
+
+// Traits of the standard library. A path through one of them names a trait item. `Error` is also a type of `io`.
+const TRAITS: &[&str] = &[
+    "From",
+    "Into",
+    "TryFrom",
+    "TryInto",
+    "Default",
+    "Clone",
+    "Display",
+    "Debug",
+    "Write",
+    "Read",
+    "BufRead",
+    "Seek",
+    "Iterator",
+    "IntoIterator",
+    "DoubleEndedIterator",
+    "ExactSizeIterator",
+    "Extend",
+    "FromIterator",
+    "FromStr",
+    "ToString",
+    "ToOwned",
+    "AsRef",
+    "AsMut",
+    "Borrow",
+    "BorrowMut",
+    "Hash",
+    "Hasher",
+    "BuildHasher",
+    "PartialEq",
+    "PartialOrd",
+    "Ord",
+    "Add",
+    "Sub",
+    "Mul",
+    "Div",
+    "Rem",
+    "Neg",
+    "Not",
+    "Deref",
+    "DerefMut",
+    "Drop",
+    "Any",
+    "Future",
+];
+
+// The range of a path through the root of a crate with more segments than `limit`, as the pinned `absolute_paths`
+// counts them. The variant of an enum and the item of a trait add no segment. Before an associated function or
+// constant, the type is the path that rustc resolves, so Clippy reports the type alone.
+fn absolute(root: Node<'_>, p: Node<'_>, limit: usize, crates: &[&str]) -> Option<Span> {
+    let text = src(p);
+    if text.starts_with('<') || text.contains("::<") {
+        return None;
+    }
+    // Each segment, split at `::` outside generic arguments. A leading `::` names the root.
+    let (mut parts, mut depth, mut start, mut prev) = (Vec::new(), 0_usize, 0, ' ');
+    for (k, c) in text.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' if prev != '-' => depth = depth.saturating_sub(1),
+            ':' if depth == 0 && prev == ':' => {
+                parts.push(start..k - 1);
+                start = k + 1;
+            }
+            _ => {}
+        }
+        prev = c;
+    }
+    parts.push(start..text.len());
+    let name = |r: &Span| text.get(r.clone()).map(|s| s.split('<').next().unwrap_or(s).trim());
+    let rooted = parts.first().is_some_and(Span::is_empty);
+    let segments: Vec<&str> = parts.iter().skip(usize::from(rooted)).filter_map(name).collect();
+    let [first, .., before, last] = segments[..] else {
+        return None;
+    };
+    // A module of the file or an import can have the name of a crate.
+    let shadowed = nodes(root, N::Item).any(|d| {
+        let text = src(d).trim_end_matches(';');
+        word(d, "mod") && name_of(d) == Some(first)
+            || word(d, "use") && (text.ends_with(&format!("::{first}")) || text.ends_with(&format!(" as {first}")))
+    });
+    let external = ["std", "core", "alloc"].contains(&first) || crates.contains(&first);
+    if !(rooted || first == "crate" || external && !shadowed) {
+        return None;
+    }
+    let camel = |s: &str| s.starts_with(|c: char| c.is_ascii_uppercase());
+    let upper = |s: &str| {
+        s.chars()
+            .all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit())
+    };
+    let named = nodes(root, N::Item).any(|d| word(d, "trait") && name_of(d) == Some(before));
+    let (count, span) =
+        if camel(before) && !upper(before) && (camel(last) && !upper(last) || TRAITS.contains(&before) || named) {
+            (segments.len() - 1, p.range())
+        } else if camel(before) && !upper(before) {
+            // A type before an associated item: rustc resolves the path of the type.
+            let end = p.range().start + parts.get(parts.len() - 2)?.end;
+            (segments.len() - 1, p.range().start..end)
+        } else {
+            (segments.len(), p.range())
+        };
+    (count > limit).then_some(span)
+}
+fn name_of(n: Node<'_>) -> Option<&str> {
+    title(n).map(|r| slice(n, r))
 }

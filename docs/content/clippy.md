@@ -820,8 +820,13 @@ A macro call can make items. The check leaves out a list of members that holds o
 The build can leave out an item under `cfg`. The check compares neither that item nor the next one. The activation decision of the host can close that gap.
 The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `item_order`.
 
+`absolute_paths` counts the segments of each path through the root of a crate, as the pinned driver does. The variant of an enum and the item of a trait add no segment.
+Before an associated function or constant, Clippy reports the path of the type, because rustc resolves that path. The check tells a trait from a type by the traits of the standard library and of the file.
+A path through another crate needs the names of the external crates of the package. The group takes them as an input. A local module and an import with the name of a crate keep their paths.
+The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `absolute_path_forms`.
+
 `use_self` reads an implementation without generics for a struct, an enum or a union of the file. It reports each type and each path that names that type, as the pinned driver does.
-A generic argument, an inner item and a macro keep the name. In an implementation of a trait of the file that names the type in a signature, the check leaves that signature alone.
+The name in a generic argument counts too. An inner item and a macro keep the name. In an implementation of a trait of the file that names the type in a signature, the check leaves that signature alone.
 A generic implementation needs the type facts of the host. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `use_self_paths`.
 
 Nine more rules that are on by default follow the conditions of the pinned driver. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `default_rule_conditions`.
