@@ -154,6 +154,8 @@ The formatter keeps the original [let binding](../../crates/rsc-fmt/tests/fixtur
 A comment beside a binary operator preserves the operands that share that operator.
 A [comment after `=`](../../crates/rsc-fmt/tests/fixtures/chain-width/operator-comments-default.rs) can move a constant, static or conditional initializer to the next line.
 Style 2021 aligns a continued comment with the first trailing comment after a statement. Style 2024 uses the block indentation.
+After an import, style 2021 aligns only the line comments that follow a trailing line comment. They end the import group, so the imports keep their order.
+A trailing block comment starts the next comment at the block indentation in both styles. [Style 2021](../../crates/rsc-fmt/tests/fixtures/statement-layout/import-comments-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/statement-layout/import-comments-2024.rs)
 [Style 2021](../../crates/rsc-fmt/tests/fixtures/attribute-layout/comments-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/attribute-layout/comments-2024.rs)
 The tests cover one-element tuples, borrowed arguments, and closures under both default styles. [Type examples](../../crates/rsc-fmt/tests/fixtures/type-width) · [Method examples](../../crates/rsc-fmt/tests/fixtures/closure-chains)
 
@@ -731,6 +733,11 @@ When each element is an expression and not each element is simple, rustfmt forma
 The formatter does the same with a layout of the parsed group at the column of the macro. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/expression-groups.rs)
 It keeps each token, the joint spacing of punctuation and the comma before each closing delimiter, as rustfmt does inside a macro.
 The rule applies to a macro that starts its row, and to a value after `=` or `return` that cannot fit on the next row. Rustfmt moves a value that fits there.
+It also applies to the sole argument of a call and to the value of a vertical field. Rustfmt lets that macro overflow, as in `fold(vec![`. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/in-place-groups.rs)
+A line comment inside the group keeps its line end. Any other line end in the source keeps the source of the group.
+`stringify!` prints no space after punctuation that touches the next token. A layout that adds or removes such a gap keeps the source of the group.
+For example, `vec![(a, b, c);n]` keeps `;n`, and `assert_eq!(a,"b")` keeps `,"b"`. Rustfmt puts `n` and `"b"` on the next row.
+The pinned compiler returns `a,"b"` from `stringify!(a,"b")` and `a, "b"` after that change. [Example](../../crates/rsc-fmt/tests/contracts.rs)
 A row that cannot fit keeps the source of the call. Style 2021 reserves a column for the comma after the last argument, also when the macro has no comma there.
 Style 2024 lets a continued string pass the line limit in a macro argument. A method on that macro makes rustfmt return the statement unchanged.
 The formatter then keeps the source, unless its layout has fewer columns past the limit. [Example](../../crates/rsc-fmt/tests/fixtures/macro-wrap/continued-receiver.rs)
@@ -768,7 +775,9 @@ The [built-in attributes](../../crates/rsc-fmt/tests/fixtures/attribute-layout/b
 A qualified attribute with the same final name can do so. The formatter still protects the input of a macro definition.
 An attribute macro can inspect its entire item. A derive macro can inspect all fields of its input type.
 For a changed item with a possible procedural macro, the formatter checks the candidate against the tree's original tokens.
-It restores observable punctuation spacing. When a rewrite changes a token or delimiter, the item keeps its original spelling.
+It restores observable punctuation spacing. When a rewrite changes a token or delimiter, the statement that holds it keeps its original spelling.
+The rest of the item keeps its layout only if the item then has fewer columns past the line limit than its source. Otherwise the item keeps its source.
+Formatted code therefore keeps such an item. Code without line breaks gets the layout, and only the changed statement stays on one row. [Example](../../crates/rsc-fmt/tests/contracts.rs)
 The formatter works from syntax alone. It cannot resolve an attribute name to a particular macro.
 For example, it protects a function marked `#[test]` when formatting a long call would add a comma.
 This can leave a difference from rustfmt even when the project uses the built-in test attribute.

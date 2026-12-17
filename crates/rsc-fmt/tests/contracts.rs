@@ -2267,6 +2267,13 @@ fn check_launch_styles(source: &[u8], older: &[u8], newer: &[u8]) {
     formatter_check::input(source);
 }
 
+/// Style 2021 aligns the line comments after the trailing line comment of an import with it. They end the import group.
+/// Style 2024 and a trailing block comment put the next comment at the block indentation. Both styles used that indentation.
+#[test]
+fn import_comment_continuations() {
+    check_launch!("statement-layout/import-comments", by_style);
+}
+
 /// A callback can start below its call. The formatter missed the return type or the first line of the body.
 /// Inserting braces around a record also moved the callback back on the second pass.
 /// A nested tuple type reserved space for the closure pipes twice.
@@ -7520,6 +7527,112 @@ fn expansion_blocks() {
 #[test]
 fn expression_groups() {
     check_launch!("macro-wrap/expression-groups", by_style);
+}
+
+/// A long macro keeps its column as the sole argument of a call or as the value of a vertical field. Rustfmt lets it overflow.
+/// A line comment inside a one-row group needs its line end, and the group still gets the layout of an array.
+/// The formatter kept each group as one row past the limit, made the enclosing call vertical, or kept the source rows of a comment.
+#[test]
+fn in_place_groups() {
+    check_launch!("macro-wrap/in-place-groups");
+}
+
+/// `stringify!` prints no space after punctuation that touches the next token. A long group keeps `;n` and `a,"b"` intact.
+/// The call layout put `n` on the row after its semicolon and the string on the row after its comma. Pinned rustfmt does the same.
+#[test]
+fn long_macro_groups_keep_punctuation_contacts() {
+    let source = br#"fn f() {
+    let text = vec![(input.first_channel(), input.second_channel(), input.third_channel(), input.fourth());n];
+    if ok {
+        assert_eq!(patch.hunks[1].header_string(),"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    }
+}
+"#;
+    let expected = br#"fn f() {
+    let text = vec![(input.first_channel(), input.second_channel(), input.third_channel(), input.fourth());n];
+    if ok {
+        assert_eq!(
+            patch.hunks[1].header_string(),"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+    }
+}
+"#;
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
+    }
+}
+
+/// A statement that changes a comma in an attributed item keeps its source. The rest of the item gets its layout.
+/// The whole item kept its source, which joined input left as one row. Pinned rustfmt also removes the comma.
+/// An item whose source has no row past the limit keeps its source, so formatted input does not change.
+#[test]
+fn attributed_items_keep_only_the_changed_statement() {
+    let source = br#"#[gpui::test]
+async fn trust_defaults(cx: &mut TestAppContext) { init_test(cx); let fs = FakeFs::new(cx.background_executor.clone()); fs.insert_tree( path!("/project"), json!({ ".git": {}, "a.txt": "hello", }), ) .await; let project = Project::test(fs, [path!("/project").as_ref()], cx).await; cx.executor().run_until_parked(); }
+#[gpui::test]
+async fn formatted(cx: &mut TestAppContext) {
+    fs.insert_tree(
+        path!("/project"),
+        json!({ ".git": {}, "a.txt": "hello", }),
+    )
+    .await;
+}
+"#;
+    let expected = br#"#[gpui::test]
+async fn trust_defaults(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.background_executor.clone());
+    fs.insert_tree( path!("/project"), json!({ ".git": {}, "a.txt": "hello", }), ) .await;
+    let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
+    cx.executor().run_until_parked();
+}
+#[gpui::test]
+async fn formatted(cx: &mut TestAppContext) {
+    fs.insert_tree(
+        path!("/project"),
+        json!({ ".git": {}, "a.txt": "hello", }),
+    )
+    .await;
+}
+"#;
+    // A retain rule keeps the `Err` statement, whose layout also adds a comma. The chain above it still gets its layout.
+    let retained = br#"#[dyn_dispatch_hint]
+impl Intercept for SigV4PresigningInterceptor {
+    fn modify_before_signing(&self, cfg: &mut ConfigBag) -> Result<(), BoxError> {
+        if let Some(mut config) = cfg.load::<SigV4OperationSigningConfig>().cloned() {
+            cfg.interceptor_state().store_put::<SigV4OperationSigningConfig>(config);
+            Ok(())
+        } else {
+            Err("SigV4 presigning requires the SigV4OperationSigningConfig to be in the config bag. \
+                This is a bug. Please file an issue."
+                .into())
+        }
+    }
+}
+"#;
+    let retained_target = br#"#[dyn_dispatch_hint]
+impl Intercept for SigV4PresigningInterceptor {
+    fn modify_before_signing(&self, cfg: &mut ConfigBag) -> Result<(), BoxError> {
+        if let Some(mut config) = cfg.load::<SigV4OperationSigningConfig>().cloned() {
+            cfg.interceptor_state()
+                .store_put::<SigV4OperationSigningConfig>(config);
+            Ok(())
+        } else {
+            Err("SigV4 presigning requires the SigV4OperationSigningConfig to be in the config bag. \
+                This is a bug. Please file an issue."
+                .into())
+        }
+    }
+}
+"#;
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+            check(retained, retained_target, edition, style);
+        }
+    }
 }
 
 /// Style 2024 lets a continued string pass the line limit in a macro argument.

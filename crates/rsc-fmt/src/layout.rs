@@ -3288,8 +3288,9 @@ impl<'s> Lines<'s> {
     }
 
     /// Lay out a one-row macro group as the arguments of a function call or as an array, when each element is an expression.
+    /// The group can also break after each line comment.
     /// A prefix of `!` puts the callee at its column and reserves the closing punctuation. Tokens and joint punctuation stay.
-    fn macro_call(&self, group: SyntaxNode<'_>, source: &[u8], closing: usize) -> Option<Vec<u8>> {
+    fn macro_call(&self, group: SyntaxNode<'_>, source: &[u8], closing: usize, in_place: bool) -> Option<Vec<u8>> {
         let text = group.text();
         let path = source[..group.range().start].strip_suffix(b"!")?;
         let path = &path[path
@@ -3298,17 +3299,28 @@ impl<'s> Lines<'s> {
             .map_or(0, |at| at + 1)..];
         let column = self.printed_width(0).max(self.depth * 4);
         let width = chains::row_width(text);
-        if text.starts_with(b"{") || text.contains(&b'\n') || column + width + closing <= 100 {
+        if text.starts_with(b"{") || !text.contains(&b'\n') && column + width + closing <= 100 {
             return None;
         }
-        // Only a call that starts its row, or a value that cannot fit on the next row, keeps its column.
+        // A line comment needs its line end. Any other line end shows a layout of the source.
+        let mut after_comment = false;
+        for (kind, range) in group.tokens() {
+            if source[range].contains(&b'\n') && !(after_comment && kind == Kind::Whitespace) {
+                return None;
+            }
+            after_comment = matches!(kind, Kind::LineComment(_));
+        }
+        // A call that starts its row, a sole argument, a field value or a value that cannot fit on the next row keeps its column.
         // Rustfmt moves a value that fits on the next row, and a condition can move with its whole expression.
         let before = self.bytes[self.start..]
             .strip_suffix(b"!")?
             .strip_suffix(path)?
             .trim_ascii();
         let value = before.ends_with(b" =") && !before.ends_with(b"= =") || before.ends_with(b"return");
-        if !before.is_empty() && !(value && (self.depth + 1) * 4 + path.len() + 1 + width + closing > 100) {
+        if !before.is_empty()
+            && !(in_place && (before.ends_with(b"(") || before.ends_with(b":")))
+            && !(value && (self.depth + 1) * 4 + path.len() + 1 + width + closing > 100)
+        {
             return None;
         }
         // Rustfmt formats parentheses as a call and brackets as an array.
@@ -3341,6 +3353,9 @@ impl<'s> Lines<'s> {
             return None;
         }
         let argument = macro_input::source_commas(group, layout, self.edition);
+        if !macro_input::same_contacts(group, &argument, self.edition) {
+            return None;
+        }
         match macro_input::compare(group, source, &argument, self.edition) {
             macro_input::Edit::Keep => Some(argument),
             macro_input::Edit::Spacing(bytes) => Some(bytes),
@@ -3493,21 +3508,30 @@ impl<'s> SourceScope<'s> {
         layout < source || tie && layout == 0 && source == 0
     }
 
+    /// After a statement kept its source for a changed token, the layout stands only if it has fewer columns past the limit.
     fn check_macro(
         self,
         lines: &mut Lines<'_>,
         source: &[u8],
         edition: Edition,
         groups: &[(Range<usize>, Vec<u8>)],
+        partial: bool,
     ) -> bool {
         match macro_input::compare(self.node, source, &lines.bytes[self.output..], edition) {
-            macro_input::Edit::Keep => return false,
+            macro_input::Edit::Keep if !partial => return false,
+            macro_input::Edit::Keep => {}
             macro_input::Edit::Spacing(bytes) => {
                 lines.bytes.truncate(self.output);
                 lines.start = self.line_start;
                 lines.raw(&bytes);
             }
-            macro_input::Edit::Original => self.restore(lines, groups),
+            macro_input::Edit::Original => {
+                self.restore(lines, groups);
+                return true;
+            }
+        }
+        if partial && !self.improved(lines, false) {
+            self.restore(lines, groups);
         }
         true
     }
@@ -3576,6 +3600,8 @@ struct Statements<'s> {
     current: Option<Statement<'s>>,
     enclosing: Stack<Statement<'s>, 2>,
     method: Option<(usize, usize)>,
+    // A statement in an attributed item kept its source because its layout changed a token.
+    tokens: bool,
 }
 
 impl<'s> Statements<'s> {
@@ -3697,6 +3723,8 @@ impl<'s> Statements<'s> {
         &mut self,
         next: usize,
         lines: &mut Lines<'_>,
+        source: &[u8],
+        observed: Option<Range<usize>>,
         edition: Edition,
         style: crate::StyleEdition,
     ) -> Option<Range<usize>> {
@@ -3721,27 +3749,39 @@ impl<'s> Statements<'s> {
             });
         }
         let mut restored = None;
-        while self.current.as_ref().is_some_and(|s| s.scope.end <= next) {
-            if let Some(Statement {
+        while self.current.as_ref().is_some_and(|s| s.scope.end <= next)
+            && let Some(Statement {
                 scope, retain, keep, ..
             }) = core::mem::replace(&mut self.current, self.enclosing.pop())
-                && (retain.set || keep)
+        {
+            // A procedural macro can read each token of an attributed item. A statement that changes one keeps its source.
+            let tokens = observed
+                .as_ref()
+                .is_some_and(|r| r.start <= scope.node.range().start && scope.end <= r.end)
+                && matches!(
+                    macro_input::compare(scope.node, source, &lines.bytes[scope.output..], edition),
+                    macro_input::Edit::Original
+                );
+            if !(retain.set || keep || tokens) {
+                continue;
+            }
+            if self.method.is_some()
+                && let Some(parent) = self.current.as_mut()
+                && scope
+                    .node
+                    .text()
+                    .split(|&b| b == b'\n')
+                    .skip(1)
+                    .any(|row| row.len() > 100 && chains::token_width(row).is_some_and(|w| w > 100))
             {
-                if self.method.is_some()
-                    && let Some(parent) = self.current.as_mut()
-                    && scope
-                        .node
-                        .text()
-                        .split(|&b| b == b'\n')
-                        .skip(1)
-                        .any(|row| row.len() > 100 && chains::token_width(row).is_some_and(|w| w > 100))
-                {
-                    parent.retain |= true;
-                }
-                if keep || !scope.improved(lines, !retain.source) {
-                    restored = Some(scope.node.range());
-                    scope.restore(lines, &[]);
-                }
+                parent.retain |= true;
+            }
+            // Only a statement that keeps its source for a token alone makes the item compare both layouts.
+            let retained = keep || retain.set && !scope.improved(lines, !retain.source);
+            if retained || tokens {
+                self.tokens |= !retained;
+                restored = Some(scope.node.range());
+                scope.restore(lines, &[]);
             }
         }
         restored
@@ -8267,11 +8307,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     }) {
                         part = next.take().expect("the following part is the import comment");
                         next = parts.read()?;
-                        Some(part.text.trim_ascii_end())
+                        // Style 2021 aligns the following line comments with the first one. They end the group.
+                        if options.style_edition == crate::StyleEdition::E2021 {
+                            parts.group_comments(&mut part, &mut next, false, false, false)?;
+                        }
+                        Some(source[part.range.clone()].trim_ascii_end())
                     } else {
                         None
                     };
-                    let more = next.as_ref().is_some_and(|p| {
+                    let more = comment.is_none_or(|c| !c.contains(&b'\n')) && next.as_ref().is_some_and(|p| {
                         matches!(p.role, Role::Import(_, kind) if matches!(kind, ImportKind::ExternCrate) == external)
                             && !blank_line(&source[part.range.end..p.range.start])
                     });
@@ -8311,7 +8355,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     import.write_path(&mut lines.bytes, lines.depth);
                     if let Some(comment) = comment {
                         lines.bytes.push(b' ');
-                        lines.bytes.extend_from_slice(comment);
+                        let column = lines.printed_width(0);
+                        for (row, text) in comment.split(|&b| b == b'\n').enumerate() {
+                            if row != 0 {
+                                lines.bytes.push(b'\n');
+                                lines.bytes.spaces(column);
+                            }
+                            lines.bytes.extend_from_slice(text.trim_ascii());
+                        }
                     }
                     let empty_statement =
                         external && comment.is_none() && next.as_ref().is_some_and(|p| p.text == b";");
@@ -8917,6 +8968,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
         let restored = statements.finish(
             next.as_ref().map_or(usize::MAX, |n| n.range.start),
             &mut lines,
+            source,
+            scope.as_ref().map(|s| s.node.range()),
             parts.edition,
             options.style_edition,
         );
@@ -8928,12 +8981,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             if parts.observed.is_some_and(|n| n.range().end == finished.end) {
                 parts.observed = None;
             }
+            let partial = core::mem::take(&mut statements.tokens);
             if !restored
                 .as_ref()
                 .is_some_and(|r| r.start <= finished.node.range().start && finished.end <= r.end)
             {
                 // The macro can require an original line that exceeds the layout budget.
-                kept_macro |= finished.check_macro(&mut lines, source, parts.edition, &assertions);
+                kept_macro |= finished.check_macro(&mut lines, source, parts.edition, &assertions, partial);
             }
             assertions.clear();
         }
@@ -9819,14 +9873,17 @@ fn write_macro_group(
         && shape.as_ref().is_some_and(|s| s.count == 1)
         && suffix.trim_ascii_start().starts_with(b";")
         && macro_args::MethodChain::plain(node);
+    // Rustfmt formats the sole argument of a call and the value of a vertical field at their column.
+    let next = suffix.trim_ascii_start();
+    let (in_place, closing) = match lists.last() {
+        Some(l) if matches!(l.kind, ListKind::SingleArgument { .. }) => (next.starts_with(b")"), closing_width(suffix)),
+        Some(l) if l.kind == ListKind::Record && l.vertical() => (matches!(next.first(), Some(b',' | b'}')), 1),
+        _ => (false, closing_width(suffix)),
+    };
     if file
         && shape.as_ref().is_none_or(|s| !s.simple)
-        && lists.last().is_none_or(List::vertical)
-        && let Some(argument) = lines.macro_call(
-            node,
-            source,
-            usize::from(closing_width(suffix)) - usize::from(semicolon),
-        )
+        && (in_place || lists.last().is_none_or(List::vertical))
+        && let Some(argument) = lines.macro_call(node, source, usize::from(closing) - usize::from(semicolon), in_place)
     {
         lines.write(&argument);
         return Ok(false);
