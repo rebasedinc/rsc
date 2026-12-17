@@ -1248,3 +1248,48 @@ fn implicit_returns() {
         [("ref a".to_owned(), false)]
     );
 }
+
+/// Clippy reports each item, field and variant without documentation that the crate does not export.
+/// A missed `pub(crate)` item or module hides most findings of a project. A receiver makes a function a method.
+#[test]
+fn undocumented_private_items() {
+    let rule = "clippy::missing_docs_in_private_items";
+    let input = "pub(crate) fn a() {}\nmod n;\nmod o {\n//! Text.\n}\nmod m { fn b() {} }\nenum E { V }\npub struct S { x: u8, pub y: u8 }\nimpl S { fn c(&mut self) {} fn d() {} pub fn e(&self) {} }\nconst K: u8 = 1;\n#[macro_export]\nmacro_rules! shared { () => {}; }";
+    let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
+    let found: Vec<_> = check(tree.root(), Group::Members, |r| r == rule)
+        .expect("resolved input")
+        .into_iter()
+        .map(|hit| (input.get(hit.finding.range.clone()), hit.finding.message.to_string()))
+        .collect();
+    let expected = [
+        ("a", "a function"),
+        ("m", "a module"),
+        ("b", "a function"),
+        ("E", "an enum"),
+        ("V", "a variant"),
+        ("x", "a field"),
+        ("c", "a method"),
+        ("d", "an associated function"),
+        ("K", "a constant"),
+    ]
+    .map(|(name, what)| (Some(name), format!("missing documentation for {what}")));
+    assert_eq!(found, expected);
+}
+
+/// Clippy counts each line with code in a function body, also a closing brace. A comment and a blank line do not count.
+/// A function with 101 such lines is too long. One with 99 code lines and comments is not.
+#[test]
+fn function_line_count() {
+    let rule = "clippy::too_many_lines";
+    let block = "if a {\n}\n".repeat(50);
+    let long = format!("fn f(a: bool) {{\nlet _ = a;\n{block}}}");
+    assert_eq!(
+        reported(&long, Group::Signatures, rule),
+        [("fn f(a: bool)".to_owned(), false)]
+    );
+    let short = format!(
+        "fn f(a: bool) {{\n// Text.\n\n/* Text. */\n{}}}",
+        "let _ = a;\n".repeat(99)
+    );
+    assert!(reported(&short, Group::Signatures, rule).is_empty());
+}

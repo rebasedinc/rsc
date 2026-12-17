@@ -36,10 +36,35 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
                 span.clone(),
             );
         }
-        let lines = src(body)
+        // Clippy counts each line of the body that has code outside a comment.
+        let inner = src(body)
+            .strip_prefix('{')
+            .and_then(|s| s.strip_suffix('}'))
+            .unwrap_or_default();
+        let mut comment = false;
+        let lines = inner
+            .trim()
             .lines()
-            .skip(1)
-            .filter(|line| !matches!(line.trim(), "" | "}") && !line.trim().starts_with("//"))
+            .filter(|line| {
+                let (mut rest, mut code) = (line.trim_start(), false);
+                while !rest.is_empty() {
+                    let skip = if comment {
+                        let Some(end) = rest.find("*/") else { break };
+                        comment = false;
+                        end
+                    } else {
+                        let (block, single) = (rest.find("/*"), rest.find("//"));
+                        code |= block != Some(0) && single != Some(0);
+                        let Some(start) = block.filter(|b| single.is_none_or(|s| *b < s)) else {
+                            break;
+                        };
+                        comment = true;
+                        start
+                    };
+                    rest = rest.get(skip + 2..).unwrap_or_default().trim_start();
+                }
+                code
+            })
             .count();
         if lines > 100 {
             out.add(

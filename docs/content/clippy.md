@@ -764,6 +764,10 @@ They use its default `doc-valid-idents` list. An item under an inactive `cfg` ne
 `undocumented_unsafe_blocks` follows the pinned driver. A safety comment counts above the block, above its statement or at its start.
 The rule groups for statements, operators, options, branches, collections, expressions, arithmetic and platform checks visit methods as well as free functions.
 
+`missing_docs_in_private_items` reports each item, field and variant that the crate does not export, also in an inline module.
+A module declaration such as `mod name;` needs the file of the module, because that file can hold the documentation.
+`too_many_lines` counts each line of a body with code outside a comment, as the pinned driver does.
+
 A restricted item such as `pub(crate)` is not exported. The checks for exported items report only plain `pub`.
 A `pub` item in a private module needs the module facts of the host.
 

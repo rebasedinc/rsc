@@ -3,7 +3,11 @@ use super::*;
 pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static str) -> bool) {
     for f in functions(root) {
         let Some(b) = child(f, N::Block) else { continue };
-        let result = child(f, N::Type).filter(|t| src(*t).starts_with("Result<"));
+        // An alias such as `io::Result` names the same type.
+        let result = child(f, N::Type).filter(|t| {
+            let path = src(*t).split('<').next().unwrap_or_default();
+            path == "Result" || path.ends_with("::Result")
+        });
         let forbid =
             enabled("clippy::question_mark_used") && !src(f).starts_with("#[allow(clippy::question_mark_used)]");
         if let Some(ret) = result {
@@ -21,11 +25,16 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                     signature(f),
                 );
             }
-            if let Some(p) = nodes(b, N::Expression).find(|x| src(*x).starts_with("panic!(")) {
+            let panics = |x: &Node<'_>| {
+                ["panic!", "assert!", "assert_eq!", "assert_ne!"]
+                    .iter()
+                    .any(|name| src(*x).starts_with(*name))
+            };
+            if let Some(p) = nodes(b, N::Expression).find(panics) {
                 out.add(
                     "clippy::panic_in_result_fn",
                     "used `panic!()` or assertion in a function that returns `Result`",
-                    f.range(),
+                    declared(f),
                 )
                 .also(p.range());
             }

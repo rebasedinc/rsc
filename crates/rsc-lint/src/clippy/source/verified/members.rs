@@ -1,13 +1,27 @@
 use super::*;
 
-fn docs(out: &mut Output, n: Node<'_>, what: &str) {
-    // Clippy omits a test function and a hidden item.
-    if child(n, N::Visibility).is_none()
-        && !n
-            .child_nodes()
-            .any(|a| a.kind() == N::Attribute && matches!(src(a), "#[test]" | "#[doc(hidden)]"))
-        && !src(n).starts_with("///")
-        && let Some(r) = ident(n)
+// Clippy reports an item, a field or a variant without documentation that the crate does not export.
+// It omits a test function and a hidden item. The compiler reports an exported item.
+fn docs(out: &mut Output, n: Node<'_>, what: &str, private: bool) {
+    let marked = |start: &str| {
+        n.child_nodes()
+            .any(|a| a.kind() == N::Attribute && src(a).starts_with(start))
+    };
+    let mut names = n.children().filter_map(|c| match c {
+        Element::Token(Kind::Ident, r) => Some(r),
+        _ => None,
+    });
+    // `macro_rules` and `union` stand before the name.
+    let name = names.next().and_then(|r| {
+        if matches!(slice(n, r.clone()), "macro_rules" | "union") {
+            names.next()
+        } else {
+            Some(r)
+        }
+    });
+    if private
+        && !["///", "/**", "#[doc", "#[test]"].into_iter().any(marked)
+        && let Some(r) = name.filter(|r| slice(n, r.clone()) != "_")
     {
         out.add(
             "clippy::missing_docs_in_private_items",
@@ -19,9 +33,23 @@ fn docs(out: &mut Output, n: Node<'_>, what: &str) {
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
     let mut late = Output::default();
     let hidden = hidden(root);
-    for i in items(root) {
-        if word(i, "struct") {
-            docs(out, i, "a struct");
+    // Each item of the file and of its inline modules, in source order.
+    let mut all = Vec::new();
+    let mut next: Vec<_> = items(root).collect();
+    next.reverse();
+    while let Some(i) = next.pop() {
+        all.push(i);
+        if word(i, "mod") {
+            let inner: Vec<_> = items(i).collect();
+            next.extend(inner.into_iter().rev());
+        }
+    }
+    for i in all {
+        let private = exported(i).is_none();
+        if function(i) {
+            method_item(root, i, None, &hidden, out);
+        } else if word(i, "struct") || word(i, "union") {
+            docs(out, i, if word(i, "union") { "a union" } else { "a struct" }, private);
             if child(i, N::Visibility).is_some()
                 && fields(i).any(|f| child(f, N::Visibility).is_some())
                 && let Some(f) = fields(i).find(|f| child(*f, N::Visibility).is_none() && src(*f).ends_with(":()"))
@@ -34,18 +62,36 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 .also(f.range());
             }
             for f in fields(i) {
-                docs(out, f, "a field");
+                docs(out, f, "a field", private || exported(f).is_none());
+            }
+        } else if word(i, "enum") {
+            docs(out, i, "an enum", private);
+            for v in fields(i) {
+                docs(out, v, "a variant", private);
+                for f in fields(v) {
+                    docs(out, f, "a field", private);
+                }
             }
         } else if word(i, "trait") {
-            docs(out, i, "a trait");
+            docs(out, i, "a trait", private);
             for m in items(i) {
-                docs(out, m, "a method");
+                docs(out, m, member(m), private);
+            }
+        } else if word(i, "mod") {
+            // The file of a module can hold its documentation. A declaration alone does not show it.
+            let body = src(i).split_once('{').map(|(_, body)| body.trim_start());
+            if body.is_some_and(|b| !["//!", "/*!", "#![doc"].iter().any(|start| b.starts_with(start))) {
+                docs(out, i, "a module", private);
             }
         } else if word(i, "impl") {
             let Some(t) = child(i, N::Type) else { continue };
             if !word(i, "for") {
-                for m in items(i).filter(|m| function(*m)) {
-                    method_item(root, m, Some(src(t)), &hidden, out);
+                for m in items(i) {
+                    if function(m) {
+                        method_item(root, m, Some(src(t)), &hidden, out);
+                    } else {
+                        docs(out, m, member(m), open(m, &hidden).is_none());
+                    }
                 }
             } else if let Some(ty) = i.child_nodes().filter(|x| x.kind() == N::Type).nth(1) {
                 if src(t) == "std::fmt::Debug"
@@ -76,22 +122,44 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                     }
                 }
             }
-        } else if function(i) {
-            method_item(root, i, None, &hidden, out);
+        } else if let Some(what) = [
+            ("const", "a constant"),
+            ("static", "a static"),
+            ("type", "a type alias"),
+            ("macro_rules", "a macro"),
+        ]
+        .into_iter()
+        .find_map(|(key, what)| word(i, key).then_some(what))
+        {
+            // `#[macro_export]` exports a macro.
+            let exported = i
+                .child_nodes()
+                .any(|a| a.kind() == N::Attribute && src(a).starts_with("#[macro_export"));
+            docs(out, i, what, private && !exported);
         }
     }
     out.0.extend(late.0);
+}
+
+// The name that Clippy gives a member of a trait or of an implementation.
+fn member(m: Node<'_>) -> &'static str {
+    let receiver = params(m)
+        .next()
+        .is_some_and(|p| p.tokens().any(|(_, r)| slice(p, r) == "self"));
+    match (function(m), word(m, "const"), receiver) {
+        (true, _, true) => "a method",
+        (true, ..) => "an associated function",
+        (_, true, _) => "an associated constant",
+        _ => "an associated type",
+    }
 }
 fn method_item(root: Node<'_>, m: Node<'_>, owner: Option<&str>, hidden: &[Span], out: &mut Output) {
     let receiver = params(m).find(|p| src(*p) == "&self");
     docs(
         out,
         m,
-        match (owner, receiver) {
-            (None, _) => "a function",
-            (_, Some(_)) => "a method",
-            _ => "an associated function",
-        },
+        if owner.is_some() { member(m) } else { "a function" },
+        open(m, hidden).is_none(),
     );
     let returns = child(m, N::Type).is_some_and(|t| src(t) == "Self");
     if open(m, hidden).is_some() {
