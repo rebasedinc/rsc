@@ -416,6 +416,14 @@ tracing-opentelemetry 0.34.0 has no finding in either check.
 The two other bindgen findings are methods of `BindgenOptions`, which the `options!` macro defines. The native check stays silent for them.
 The expansion of local `macro_rules!` macros would supply these two findings. That producer needs a decision of the owner.
 
+The corpus check of 17 December 2026 compared the native check with rustc on 868 packages from crates.io.
+rustc ran with `--force-warn unreachable_pub`. The native check read the edition, the root, the `cfg` values and the external crates of the same rustc command.
+776 packages have complete facts. All 5,552 native findings equal those of rustc, with equal ranges and edits. The native check gives no finding that rustc does not give.
+rustc gives 497 more findings in these packages. 496 are on items that the tokens of an unexpanded macro name. One is on an item inside the input of a macro call.
+79 packages have partial facts and give no report. 33 declare a module file in a macro, such as `cfg_if!`. 27 have a glob path in macro tokens. 17 include a file at item level. 2 lack a module file.
+12 packages did not build their library on Linux AArch64, and one had a compiler error. The native check took 36 seconds for all packages, and at most 2.0 seconds and 118 MB for one package.
+The expansion of macros, including the module declarations of `cfg_if!`, would supply the silent findings. That producer needs a decision of the owner.
+
 The rules that depend on exports read the same facts through `verified::check_with`. Supply `Exports::new` for each file of the crate.
 These rules are `redundant_pub_crate`, `missing_docs_in_private_items`, `missing_inline_in_public_items`, `must_use_candidate`, `return_self_not_must_use`, `unnecessary_wraps`, `exhaustive_enums`, `exhaustive_structs`, `missing_errors_doc`, `missing_panics_doc` and `too_long_first_doc_paragraph`.
 A rule for an exported item reports only when the source proves the export. A rule for a private item reports only when no macro output can export the item.
