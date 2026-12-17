@@ -121,6 +121,8 @@ pub enum Group<'a> {
         files: &'a [(&'a str, &'a str)],
         /// Largest permitted include size in bytes.
         limit: usize,
+        /// The package value of `standard-macro-braces`: a macro name and its opening delimiter.
+        braces: &'a [(&'a str, char)],
     },
     /// Verified configuration, minimum Rust version, allow lists, reachable declarations and limits.
     Settings {
@@ -245,7 +247,7 @@ pub fn check(
         Group::Arithmetic => arithmetic::run(root, &mut out),
         Group::Expressions => expressions::run(root, &mut out),
         Group::Collections => collections::run(root, &mut out),
-        Group::Modules { files, limit } => modules::run(root, &mut out, files, limit),
+        Group::Modules { files, limit, braces } => modules::run(root, &mut out, files, limit, braces),
         Group::Settings {
             disallowed,
             minor,

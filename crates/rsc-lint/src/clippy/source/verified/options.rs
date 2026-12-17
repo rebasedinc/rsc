@@ -102,6 +102,17 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
             .filter(|e| e.kind() == N::Expression)
             .map(|e| e.range().start)
             .collect();
+        // Clippy reads `Some(v?)` as the value of `return` and as the last value of a body.
+        let returned: Vec<_> = std::iter::once(ending(b))
+            .chain(
+                b.descendants()
+                    .filter(|c| closure(*c))
+                    .filter_map(|c| c.child_nodes().last())
+                    .map(ending),
+            )
+            .chain(nodes(b, N::Expression).filter(|r| word(*r, "return")).filter_map(first))
+            .map(|v| v.range())
+            .collect();
         for n in b.descendants() {
             let s = src(n);
             if n.kind() == N::Expression {
@@ -193,6 +204,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
             }
             if let Some(v) = direct_call(n, "Some")
                 && src(v).ends_with('?')
+                && returned.contains(&n.range())
             {
                 out.add(
                     "clippy::needless_question_mark",
@@ -584,6 +596,16 @@ fn place_type<'a>(
         .find(|x| name(*x) == Some(field))
         .and_then(|x| child(x, N::Type))
         .map(src)
+}
+
+// The last value of a body, through each inner block. Statements can stand before it.
+fn ending(mut n: Node<'_>) -> Node<'_> {
+    while n.kind() == N::Block
+        && let Some(v) = result(n)
+    {
+        n = v;
+    }
+    n
 }
 
 // The value of a block without statements, as Clippy shows a branch in an edit.

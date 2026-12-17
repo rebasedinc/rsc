@@ -327,13 +327,29 @@ fn while_loop(f: Node<'_>, n: Node<'_>, test: Node<'_>, body: Node<'_>, out: &mu
         && let (Some(p), Some(it)) = (first(test), arg(test).and_then(|v| method(v, "next")))
         && first(p).map(src) == Some("Some")
         && let Some(v) = arg(p)
+        // A body that uses the iterator cannot stand in a `for` loop, which holds the iterator.
+        && it
+            .tokens()
+            .next()
+            .is_some_and(|(_, r)| occurrences(body, slice(it, r)).next().is_none())
     {
-        out.add(
+        let hit = out.add(
             "clippy::while_let_on_iterator",
             "this loop could be written as a `for` loop",
             header,
-        )
-        .replace(MACHINE, format!("for {} in {}", src(v), src(it)));
+        );
+        // Clippy borrows an iterator that is a field, that has a `&mut` type or that the function uses after
+        // the loop. Inside another loop that use depends on the flow, so the edit stays withheld there.
+        let key = it.tokens().next().map_or("", |(_, r)| slice(it, r));
+        let outer = ancestors(f, n)
+            .into_iter()
+            .any(|a| closure(a) || a.kind() == N::Expression && ["loop", "while", "for"].iter().any(|w| word(a, w)));
+        if !outer {
+            let later = occurrences(f, key).any(|r| r.start >= n.range().end);
+            let borrowed = later || !identifier(it) || ty(f, key).is_some_and(|t| t.starts_with("&mut"));
+            let by_ref = if borrowed { ".by_ref()" } else { "" };
+            hit.replace(MACHINE, format!("for {} in {}{by_ref}", src(v), src(it)));
+        }
     } else if test.kind() == N::Path
         && ty(f, src(test)) == Some("bool")
         && !body

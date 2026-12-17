@@ -197,7 +197,18 @@ fn check_impl(root: Node<'_>, i: Node<'_>, out: &mut Output) {
                     .edit(b.range(), UNSPECIFIED, format!("{{ Some(self.cmp({})) }}", src(p)));
                 }
             }
-            ("", Some("to_string")) if child(m, N::Type).is_some_and(|t| src(t) == "String") => {
+            // Clippy reads `to_string(&self) -> String` only: one parameter, no type parameter, a safe Rust function.
+            ("", Some("to_string"))
+                if child(m, N::Type).is_some_and(|t| src(t) == "String")
+                    && params(m).count() == 1
+                    && !word(m, "unsafe")
+                    && !word(m, "extern")
+                    && child(m, N::Generics).is_none_or(|g| {
+                        let list = src(g).trim_start_matches('<').trim_end_matches('>');
+                        list.split(',')
+                            .all(|p| p.trim().is_empty() || p.trim().starts_with('\''))
+                    }) =>
+            {
                 if items(root).any(|x| implementation(x, "Display", def)) {
                     out.add("clippy::inherent_to_string_shadow_display",format!("type `{key}` implements inherent method `to_string(&self) -> String` which shadows the implementation of `Display`"),m.range());
                 } else {

@@ -555,6 +555,12 @@ fn tail(block: Node<'_>, s: Node<'_>, n: Node<'_>, prev: Option<Node<'_>>, retur
             && first(p).is_some_and(|k| k.text() == n.text())
             && let Some(v) = arg(p)
             && v.kind() != N::Type
+            // Before Rust 2024 Clippy omits a value with a call whose result holds a borrow.
+            // The signature of the call shows that. The syntax does not, so each call counts.
+            && (n.edition() >= rsc_syntax::Edition::E2024
+                || !v
+                    .descendants()
+                    .any(|c| c.kind() == N::Postfix && src(c).ends_with(')') || called(c).is_some()))
         {
             out.add(
                 "clippy::let_and_return",

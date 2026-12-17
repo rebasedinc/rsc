@@ -229,6 +229,7 @@ fn modules() {
                 ("tiny.txt", include_str!("../fixtures/stock/groups/modules/tiny.txt")),
             ],
             limit: 16,
+            braces: &[("print", '{')],
         },
         cases::modules,
     );
@@ -448,6 +449,55 @@ fn short_names() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].finding.rule, "clippy::extra_unused_lifetimes");
     assert_eq!(hits[0].finding.range, 26..28);
+}
+
+/// Six rules that are on by default gave a finding in bindgen 0.73.2 where Clippy gives none.
+/// Each first line holds a form that Clippy reports. Each other line holds the form of bindgen.
+/// A finding on such a line fails a build that passes with Clippy.
+#[test]
+fn default_rule_forms() {
+    let lines = |input: &[u8], group: Group<'_>, rule: &str| {
+        let found = by_line(input, group, rule);
+        found.into_iter().map(|(line, _)| line).collect::<Vec<_>>()
+    };
+    // `to_string` with a second parameter is no replacement for `Display`.
+    let input = b"struct A;\nimpl A { fn to_string(&self) -> String { String::new() } }
+struct B;\nimpl B { fn to_string(&self, n: u8) -> String { n.to_string() } }";
+    assert_eq!(lines(input, Group::Traits, "clippy::inherent_to_string"), [1]);
+    // An assignment is no returned value. The function still needs `?` there.
+    let input = b"fn a(v: Option<u8>) -> Option<u8> { Some(v?) }
+fn b(v: Option<u8>) -> Option<u8> { return Some(v?); }
+fn c(v: Option<u8>, w: &mut Option<u8>) -> Option<u8> { *w = Some(v?); None }
+fn d(v: Option<u8>) -> Option<u8> { let _ = 1; Some(v?) }";
+    assert_eq!(
+        lines(input, Group::Options, "clippy::needless_question_mark"),
+        [0, 1, 3]
+    );
+    // A `for` loop holds its iterator, so the body cannot call `next` on it.
+    // A use after the loop needs `by_ref`. The edit without it moves the iterator.
+    let input = b"fn a(v: Vec<u8>) { let mut it = v.into_iter(); while let Some(x) = it.next() { drop(x); } }
+fn b(v: Vec<u8>) { let mut it = v.into_iter(); while let Some(x) = it.next() { drop((x, it.next())); } }
+fn c(v: Vec<u8>) -> usize { let mut it = v.into_iter(); while let Some(x) = it.next() { if x > 1 { break; } } it.count() }";
+    assert_eq!(lines(input, Group::Loops, "clippy::while_let_on_iterator"), [0, 2]);
+    assert_eq!(
+        replacements(input, Group::Loops, "clippy::while_let_on_iterator"),
+        ["for x in it", "for x in it.by_ref()"]
+    );
+    // Before Rust 2024 the value of a call can hold a borrow that the `let` keeps alive.
+    let input = b"fn a(a: u8) -> u8 { let x = a + 1; x }
+fn b(v: &[u8]) -> Option<&u8> { let x = v.first(); x }";
+    assert_eq!(lines(input, Group::Statements, "clippy::let_and_return"), [0]);
+    // Only an exported macro reaches another crate. `print!(..)` has the standard delimiter of Clippy.
+    let input = b"#[macro_export]\nmacro_rules! a { () => { crate::A }; }
+macro_rules! b { () => { crate::A }; }
+struct A;\nimpl A { fn f(&self) { print!(\"a\"); } }";
+    let group = Group::Modules {
+        files: &[],
+        limit: 16,
+        braces: &[],
+    };
+    assert_eq!(lines(input, group, "clippy::crate_in_macro_def"), [1]);
+    assert!(lines(input, group, "clippy::nonstandard_macro_braces").is_empty());
 }
 
 /// Clippy gives no `must_use_candidate` finding when a parameter can change: a type parameter, `impl Trait`,

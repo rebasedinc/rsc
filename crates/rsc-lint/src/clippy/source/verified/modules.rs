@@ -1,15 +1,54 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, files: &[(&str, &str)], limit: usize) {
+// The opening delimiter that Clippy takes as standard for each of these macros.
+const DELIMITERS: [(&str, char); 13] = [
+    ("assert_matches", '('),
+    ("cfg_select", '{'),
+    ("debug_assert_matches", '('),
+    ("eprint", '('),
+    ("eprintln", '('),
+    ("format", '('),
+    ("format_args", '('),
+    ("matches", '('),
+    ("print", '('),
+    ("println", '('),
+    ("vec", '['),
+    ("write", '('),
+    ("writeln", '('),
+];
+
+pub(super) fn run(root: Node<'_>, out: &mut Output, files: &[(&str, &str)], limit: usize, braces: &[(&str, char)]) {
     let top = items(root).collect::<Vec<_>>();
+    // A macro statement with braces has no semicolon. Another delimiter needs one, unless the statement is last.
+    let unclosed: Vec<_> = nodes(root, N::Block)
+        .flat_map(|b| {
+            let mut statements: Vec<_> = b.child_nodes().collect();
+            statements.pop();
+            statements
+        })
+        .filter(|s| !src(*s).ends_with(';'))
+        .filter_map(one)
+        .map(|e| e.range())
+        .collect();
     for e in nodes(root, N::Expression) {
-        if let Some(args) = src(e).strip_prefix("print!(").and_then(|s| s.strip_suffix(')')) {
+        // A setting of the package replaces the standard delimiter of a macro.
+        if let (Some(key), Some(tokens)) = (called(e), child(e, N::TokenTree))
+            && let Some(&(_, wanted)) = braces.iter().chain(&DELIMITERS).find(|(k, _)| *k == key)
+            && !src(tokens).starts_with(wanted)
+            && let Some(inner) = src(tokens).get(1..src(tokens).len().saturating_sub(1))
+        {
+            let close = match wanted {
+                '(' => ')',
+                '[' => ']',
+                _ => '}',
+            };
+            let end = if unclosed.contains(&e.range()) { ";" } else { "" };
             out.add(
                 "clippy::nonstandard_macro_braces",
-                "use of irregular braces for `print!` macro",
+                format!("use of irregular braces for `{key}!` macro"),
                 e.range(),
             )
-            .replace(MACHINE, format!("print!{{{args}}}"));
+            .replace(MACHINE, format!("{key}!{wanted}{inner}{close}{end}"));
         }
     }
     for &(file, text) in files {
@@ -34,16 +73,24 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, files: &[(&str, &str)], limi
             .included = true;
         }
     }
-    for &i in &top {
-        if src(i).contains("macro_rules!")
-            && src(i).contains("crate::")
-            && !src(i).contains("$crate::")
-            && let Some(r) = token(i, "crate")
+    // Clippy reads each exported `macro_rules!` item for the first `crate::` without `$`.
+    for i in nodes(root, N::Item).filter(|i| name(*i) == Some("macro_rules")) {
+        let tokens: Vec<_> = i
+            .tokens()
+            .filter(|(k, _)| !matches!(k, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
+            .map(|(_, r)| r)
+            .collect();
+        let text = |r: &Span| slice(i, r.clone());
+        if i.child_nodes()
+            .any(|a| a.kind() == N::Attribute && src(a).starts_with("#[macro_export"))
+            && let Some(found) = tokens
+                .windows(4)
+                .find(|w| text(&w[0]) != "$" && text(&w[1]) == "crate" && text(&w[2]) == ":" && text(&w[3]) == ":")
         {
             out.add(
                 "clippy::crate_in_macro_def",
                 "`crate` references the macro call's crate",
-                r,
+                found[1].clone(),
             )
             .replace(MACHINE, "$crate");
         }

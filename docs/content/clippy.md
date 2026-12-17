@@ -771,6 +771,14 @@ The rule groups for statements, operators, options, branches, collections, expre
 A module declaration such as `mod name;` needs the file of the module, because that file can hold the documentation.
 `too_many_lines` counts each line of a body with code outside a comment, as the pinned driver does.
 
+Six rules that are on by default follow the pinned driver more closely.
+`inherent_to_string` needs `self` as the only parameter. `needless_question_mark` reads the value of `return` and the last value of a body.
+`while_let_on_iterator` omits a loop whose body uses the iterator. Its edit adds `by_ref` when the function uses the iterator after the loop.
+`crate_in_macro_def` reads each exported macro.
+`nonstandard_macro_braces` uses the default delimiters of Clippy, and the package setting is an input.
+`let_and_return` before Rust 2024 needs the signature of each call in the value, so the check reports a value without a call only.
+The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `default_rule_forms`.
+
 `must_use_candidate` omits a function with a parameter that the function can change, as the pinned driver does.
 The file shows a type parameter, `impl Trait`, a trait object and a function pointer, and `self` of a struct with a field of a type parameter.
 A struct with a cell in a field needs the type facts of the host. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `changing_parameters`.
