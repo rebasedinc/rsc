@@ -64,6 +64,7 @@ fn spelling() {
             minimum: 2,
             nesting: 2,
             module: Some(("part", include_str!("../fixtures/stock/groups/spelling/part/mod.rs"))),
+            allowed: &[],
         },
         cases::spelling,
     );
@@ -78,6 +79,7 @@ fn literal_edits() {
         minimum: 0,
         nesting: 0,
         module: None,
+        allowed: &[],
     };
     let ascii = "clippy::non_ascii_literal";
     let hidden = "clippy::invisible_characters";
@@ -405,6 +407,7 @@ fn import_alias() {
 }
 
 /// The character count determines the message. A lifetime prefix cannot count as a use.
+/// The package list of permitted short names removes a finding. The default list of Clippy holds `x`.
 #[test]
 fn short_names() {
     let input = b"#![allow(unused)]\nfn check(){let x=1;let xy=2;let xyz=3;}\n";
@@ -413,6 +416,7 @@ fn short_names() {
         minimum: 2,
         nesting: 4,
         module: None,
+        allowed: &[],
     };
     let hits = check(tree.root(), group, |_| true).expect("valid names");
     let rows = hits
@@ -426,6 +430,18 @@ fn short_names() {
             (41..43, "this identifier is 1 character too short")
         ]
     );
+    let group = Group::Spelling {
+        minimum: 2,
+        nesting: 4,
+        module: None,
+        allowed: &["i", "j", "x", "y", "z", "w", "n"],
+    };
+    let hits = check(tree.root(), group, |_| true).expect("valid names");
+    let rows = hits
+        .iter()
+        .map(|h| (h.finding.range.clone(), h.finding.message.as_ref()))
+        .collect::<Vec<_>>();
+    assert_eq!(rows, [(41..43, "this identifier is 1 character too short")]);
     let input = b"#![allow(unused)]\nfn keep<'a,'ab>(x:&'ab str,y:&'ab str)->&'ab str{if x.is_empty(){y}else{x}}\n";
     let tree = rsc_syntax::parse(input, Edition::E2024);
     let hits = check(tree.root(), Group::Lifetimes, |_| true).expect("valid lifetime names");
@@ -1286,6 +1302,65 @@ fn function_line_count() {
         "let _ = a;\n".repeat(99)
     );
     assert!(reported(&short, Group::Signatures, rule).is_empty());
+}
+
+/// Clippy reports the value of a closure when that value has a type other than the unit type.
+/// The syntax shows that type for a declared result type, a literal, a comparison, a reference, a cast, a tuple,
+/// a struct value, `Some(..)` and a closure. A check of functions only misses each closure of a project.
+/// A call of the unit type, a block without a value, a macro body and a range body give no finding.
+#[test]
+fn closure_returns() {
+    let input = b"pub struct S { pub a: u8 }
+pub fn g() -> u8 { 1 }
+pub fn h() {}
+pub fn c01() { let _ = |x: u8| x == 1; }
+pub fn c02() { let _ = || 1; }
+pub fn c03() { let _ = || \"a\"; }
+pub fn c06() { let _ = |x: &'static S| &x.a; }
+pub fn c08() { let _ = || h(); }
+pub fn c09() { let _ = || { h(); }; }
+pub fn c10() { let _ = || { h(); 1 }; }
+pub fn c11() { let _ = |a: bool| if a { 1 } else { 2 }; }
+pub fn c12() { let _ = |a: bool| if a { h() }; }
+pub fn c13() { let _ = || -> u8 { g() }; }
+pub fn c14() { let _ = || (1, 2); }
+pub fn c16() { let _ = || S { a: 1 }; }
+pub fn c17() { let _ = || Some(1); }
+pub fn c18() { let _ = || format!(\"a\"); }
+pub fn c20() { let _ = || println!(\"a\"); }
+pub fn c22() { let _ = |x: u8| x as u16; }
+pub fn c25() { let _ = || || 1; }
+pub fn c26() { let _ = || 0..1; }
+pub fn c33() { let _ = async { 1 }; }
+pub fn c34() { let _ = |a: u8| match a { 0 => 1, _ => return 2 }; }
+pub fn c35() { let _ = || { return 1; }; }
+pub fn c38() { let _ = || (); }";
+    let lines = [1, 3, 4, 5, 6, 9, 10, 10, 12, 13, 14, 15, 18, 19, 19, 21, 22];
+    let message = "missing `return` statement";
+    assert_eq!(
+        by_line(input, Group::Statements, "clippy::implicit_return"),
+        lines.map(|line| (line, message.to_owned()))
+    );
+    // A byte string keeps the braces of a struct value out of a format check.
+    let texts = b"return 1
+return x == 1
+return 1
+return \"a\"
+return &x.a
+return 1
+return 1
+return 2
+return g()
+return (1, 2)
+return S { a: 1 }
+return Some(1)
+return x as u16
+return || 1
+return 1
+return 1
+return 1";
+    let texts: Vec<_> = texts.split(|b| *b == b'\n').map(String::from_utf8_lossy).collect();
+    assert_eq!(replacements(input, Group::Statements, "clippy::implicit_return"), texts);
 }
 
 // Each finding of the selected rules as the line of its start and its message, in line order.

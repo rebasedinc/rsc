@@ -206,7 +206,8 @@ fn single_calls(root: Node<'_>, out: &mut Output) {
                 _ => None,
             })
         {
-            functions.insert(key, (item.range(), None));
+            // Clippy reports the function without its attributes and documentation.
+            functions.insert(key, (declared(item), None));
         }
     }
     if functions.is_empty() {

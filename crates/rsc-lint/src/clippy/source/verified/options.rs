@@ -316,8 +316,7 @@ fn wrapped<'a>(outer: Node<'a>, wrapper: &str, value: bool, found: &mut Vec<(Spa
     if n.kind() == N::Postfix && src(n).ends_with('?') {
         return false;
     }
-    if let Some(tokens) = child(n, N::TokenTree).filter(|_| n.kind() == N::Expression) {
-        let name = first(n).map_or("", |p| src(p).rsplit("::").next().unwrap_or_default());
+    if let (Some(name), Some(tokens)) = (called(n), child(n, N::TokenTree)) {
         return !value
             && PLAIN.contains(&name)
             && !tokens.tokens().any(|(_, r)| matches!(slice(tokens, r), "?" | "return"));
@@ -648,14 +647,6 @@ fn mentions(n: Node<'_>, key: &str) -> bool {
             _ => false,
         }
     })
-}
-
-// A closure or an async block. Its exits stay inside it.
-fn closure(n: Node<'_>) -> bool {
-    n.kind() == N::Expression
-        && n.tokens()
-            .next()
-            .is_some_and(|(_, r)| matches!(slice(n, r), "|" | "move" | "async"))
 }
 
 // A path whose last name has the form of a type or a constructor, such as `None` or `Kind::Empty`.

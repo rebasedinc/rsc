@@ -5,6 +5,16 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
     // These rules read the statements of one body. A function inside another function needs its own visit.
     for item in root.descendants().filter(|n| function(*n)) {
         let Some(block) = child(item, N::Block) else { continue };
+        // Clippy reports the value of a closure that has a type other than the unit type. A declared result type
+        // or the form of the value shows that type. Clippy gives no finding when the body is a macro call or a range.
+        for c in block.descendants_pruned(|k| k == N::Item).filter(|c| closure(*c)) {
+            let Some(value) = c.child_nodes().last() else { continue };
+            let returns =
+                child(c, N::Type).map_or_else(|| valued(value) == Some(true), |t| !matches!(src(t), "()" | "!"));
+            if returns && value.kind() != N::Range && called(value).is_none() {
+                implicit(value, out);
+            }
+        }
         let body: Vec<_> = block.child_nodes().collect();
         let mut locals: BTreeMap<_, _> = params(item)
             .filter_map(first)
@@ -367,8 +377,68 @@ fn discarded(root: Node<'_>, s: Node<'_>, n: Node<'_>, out: &mut Output) {
     }
 }
 
+// Whether the value of `n` certainly has a type other than the unit type: `Some(true)`.
+// `Some(false)` when `n` gives the unit type or no value. `None` when only a type shows it:
+// a name, a field, a call, or an operator that a type can define.
+fn valued(n: Node<'_>) -> Option<bool> {
+    let n = bare(n);
+    // The branches of one value have one type. A branch that leaves gives no type.
+    let each = |parts: Vec<Option<bool>>| {
+        if parts.contains(&Some(true)) {
+            Some(true)
+        } else if parts.iter().all(|p| *p == Some(false)) {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    match n.kind() {
+        N::Literal => Some(true),
+        N::Aggregate => Some(src(n) != "()"),
+        N::Prefix if src(n).starts_with('&') => Some(true),
+        N::Prefix => n.child_nodes().last().filter(|v| v.kind() == N::Literal).map(|_| true),
+        N::Binary => match binary(n) {
+            Some([_, op, _]) if matches!(src(op), "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||") => Some(true),
+            Some([_, op, t]) if src(op) == "as" => Some(src(t) != "()"),
+            Some([_, op, _]) if src(op).ends_with('=') => Some(false),
+            _ => None,
+        },
+        N::Path => (src(n) == "None" || src(n).starts_with("None::")).then_some(true),
+        N::Postfix => ["Some", "Ok", "Err"]
+            .iter()
+            .find_map(|c| direct_call(n, c))
+            .map(|_| true),
+        N::Block => {
+            let last = n.child_nodes().last();
+            match last.filter(|s| s.kind() == N::Statement && !src(*s).ends_with(';') && !word(*s, "let")) {
+                Some(s) => s.child_nodes().find(|v| v.kind() != N::Attribute).and_then(valued),
+                None => Some(false),
+            }
+        }
+        N::Expression if closure(n) => Some(true),
+        N::Expression if word(n, "match") => {
+            let arms = n
+                .child_nodes()
+                .skip(1)
+                .filter(|c| !matches!(c.kind(), N::Pattern | N::Condition));
+            each(arms.map(valued).collect())
+        }
+        N::Expression if word(n, "if") => match branches(n) {
+            Some((_, yes, Some(no))) => each(vec![valued(yes), valued(no)]),
+            _ => Some(false),
+        },
+        N::Expression if word(n, "unsafe") => first(n).and_then(valued),
+        N::Expression if word(n, "while") || word(n, "for") => Some(false),
+        N::Expression => match called(n) {
+            Some("format" | "matches" | "vec") => Some(true),
+            Some("eprint" | "eprintln" | "print" | "println") => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 // Clippy follows a block, each branch of `if` and each arm of `match` to the values that a function returns.
-// The result type of a closure is not in the syntax, so a closure gets no finding.
 fn implicit(n: Node<'_>, out: &mut Output) {
     const RULE: &str = "clippy::implicit_return";
     let block = match n.kind() {

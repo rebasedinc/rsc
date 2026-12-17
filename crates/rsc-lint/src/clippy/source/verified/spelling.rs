@@ -4,9 +4,9 @@ use rsc_syntax::Literal;
 pub(super) fn run(
     root: Node<'_>,
     out: &mut Output,
-    minimum: usize,
-    nesting: usize,
+    [minimum, nesting]: [usize; 2],
     module: Option<(&str, &str)>,
+    allowed: &[&str],
     enabled: &impl Fn(&'static str) -> bool,
 ) {
     for (k, r) in root.tokens() {
@@ -118,6 +118,7 @@ pub(super) fn run(
             if n.kind() == N::Pattern
                 && n.single_token() == Some(Kind::Ident)
                 && !text.starts_with('_')
+                && !allowed.contains(&text)
                 && let Some(shortfall) = minimum.checked_sub(text.chars().count())
             {
                 out.add(

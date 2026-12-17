@@ -96,6 +96,8 @@ pub enum Group<'a> {
         nesting: usize,
         /// Resolved module name and active module root source.
         module: Option<(&'a str, &'a str)>,
+        /// The package value of `allowed-idents-below-min-chars`. Clippy has a default list.
+        allowed: &'a [&'a str],
     },
     /// Generic declarations, use sites, lifetime elision, where predicates, local trait bounds and capture.
     Lifetimes,
@@ -233,7 +235,8 @@ pub fn check(
             minimum,
             nesting,
             module,
-        } => spelling::run(root, &mut out, minimum, nesting, module, &enabled),
+            allowed,
+        } => spelling::run(root, &mut out, [minimum, nesting], module, allowed, &enabled),
         Group::Lifetimes => lifetimes::run(root, &mut out),
         Group::Traits => traits::run(root, &mut out),
         Group::Members => members::run(root, &mut out),
@@ -595,6 +598,18 @@ fn two_uses(n: Node<'_>, key: &str) -> Option<(Span, Span)> {
 
 fn function(n: Node<'_>) -> bool {
     n.kind() == N::Item && word(n, "fn")
+}
+// A closure or an async block. Its exits stay inside it.
+fn closure(n: Node<'_>) -> bool {
+    n.kind() == N::Expression
+        && n.tokens()
+            .next()
+            .is_some_and(|(_, r)| matches!(slice(n, r), "|" | "move" | "async"))
+}
+// The last name of the path of the macro that `n` calls.
+fn called(n: Node<'_>) -> Option<&str> {
+    let path = first(n).filter(|_| n.kind() == N::Expression && child(n, N::TokenTree).is_some())?;
+    src(path).rsplit("::").next()
 }
 fn end_of(n: Node<'_>) -> Span {
     n.range().end..n.range().end

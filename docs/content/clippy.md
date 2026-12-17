@@ -815,10 +815,13 @@ An alias other than `io::Result` does not show the order of its type arguments, 
 The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `wrapped_results`.
 
 Four comparisons stay incomplete until the host supplies a fact.
-`implicit_return` in a closure needs the result type of the closure. The check reports functions and methods only.
 `a != b` inside a closure needs the operand types. The check proposes `!(a != b)` without them.
 A method call or a dereference in the value of `if_then_some_else_none` needs the receiver type. The check proposes the closure without it.
 A let chain for `collapsible_if` in Rust 2024 needs the minimum Rust version. The check withholds that edit.
+
+The fourth is `implicit_return` in a closure. It needs the type of the value. The check reports a closure when the syntax shows that type.
+The forms are a declared result type, a literal, a comparison, a reference, a cast, a tuple, an array, a struct value, `Some`, `Ok`, `Err`, `None` and a closure.
+A name, a field, a call and an arithmetic operator need the type facts of the host. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `closure_returns`.
 
 ## Release condition
 

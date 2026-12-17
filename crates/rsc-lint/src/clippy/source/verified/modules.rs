@@ -102,13 +102,16 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, files: &[(&str, &str)], limi
         }
         if word(i, "enum") {
             for p in fields(i).collect::<Vec<_>>().windows(2) {
-                if name(p[0]) > name(p[1]) {
+                // Clippy reports the name of the variant and points to the name before it.
+                if name(p[0]) > name(p[1])
+                    && let (Some(at), Some(before)) = (ident(p[1]), ident(p[0]))
+                {
                     out.add(
                         "clippy::arbitrary_source_item_ordering",
                         "incorrect ordering of items (must be alphabetically ordered)",
-                        p[1].range(),
+                        at,
                     )
-                    .also(p[0].range());
+                    .also(before);
                 }
             }
         }
