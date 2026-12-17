@@ -385,6 +385,20 @@ fn word(n: Node<'_>, w: &str) -> bool {
         Element::Node(_) => false,
     })
 }
+// A restricted form such as `pub(crate)` never exports the item.
+fn exported(n: Node<'_>) -> Option<Node<'_>> {
+    child(n, N::Visibility).filter(|v| src(*v) == "pub")
+}
+// Clippy reports an item without its attributes and documentation.
+fn declared(n: Node<'_>) -> Span {
+    let r = n.range();
+    let start = n.children().find_map(|c| match c {
+        Element::Node(v) if v.kind() != N::Attribute => Some(v.range().start),
+        Element::Token(Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_), _) | Element::Node(_) => None,
+        Element::Token(_, t) => Some(t.start),
+    });
+    start.unwrap_or(r.start)..r.end
+}
 fn items(n: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     n.child_nodes().filter(|c| c.kind() == N::Item)
 }

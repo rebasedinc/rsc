@@ -98,7 +98,7 @@ fn declaration(i: Node<'_>, out: &mut Output, empty: &mut Vec<Span>) {
     if enumeration && fields.is_empty() {
         out.add("clippy::empty_enums", "enum with no variants", i.range());
     }
-    if let Some(public) = child(i, N::Visibility) {
+    if let Some(public) = exported(i) {
         let start = public.range().start;
         if !i
             .child_nodes()
@@ -148,7 +148,7 @@ fn declaration(i: Node<'_>, out: &mut Output, empty: &mut Vec<Span>) {
             out.add(
                 "clippy::struct_excessive_bools",
                 "more than 3 bools in a struct",
-                i.range(),
+                declared(i),
             );
         }
     }
@@ -243,7 +243,7 @@ fn implementation(root: Node<'_>, i: Node<'_>, out: &mut Output) {
         }
         return;
     }
-    for m in items(i).filter(|m| child(*m, N::Visibility).is_some()) {
+    for m in items(i).filter(|m| exported(*m).is_some()) {
         let Some(body) = child(m, N::Block) else { continue };
         match name(m) {
             Some("len")

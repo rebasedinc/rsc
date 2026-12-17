@@ -199,7 +199,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, origins: &[(&str, Span)], si
 fn single_calls(root: Node<'_>, out: &mut Output) {
     let mut functions = BTreeMap::new();
     for item in items(root).filter(|i| function(*i)) {
-        if child(item, N::Visibility).is_none_or(|vis| src(vis) != "pub")
+        if exported(item).is_none()
             && child(item, N::Block).is_some()
             && let Some(key) = item.children().find_map(|c| match c {
                 Element::Token(Kind::Ident | Kind::RawIdent, r) => Some(symbol(slice(item, r))),

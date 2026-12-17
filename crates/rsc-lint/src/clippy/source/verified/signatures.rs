@@ -11,14 +11,24 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
             }
         }
     }
+    // A trait fixes the signature of each method in its implementation.
+    let impls: Vec<_> = root
+        .descendants()
+        .filter(|n| n.kind() == N::Item && word(*n, "impl"))
+        .map(|n| (n.range(), word(n, "for")))
+        .collect();
     for f in functions() {
         let (Some(id), Some(body)) = (ident(f), child(f, N::Block)) else {
             continue;
         };
-        let start = child(f, N::Visibility).unwrap_or(f).range().start;
+        let start = declared(f).start;
         let span = start..start + slice(f, start..body.range().start).trim_end().len();
+        let owner = impls
+            .iter()
+            .find(|(r, _)| r.start < start && f.range().end < r.end)
+            .map(|(_, fixed)| *fixed);
         let count = params(f).count();
-        if count > 7 {
+        if count > 7 && owner != Some(true) {
             out.add(
                 "clippy::too_many_arguments",
                 format!("this function has too many arguments ({count}/7)"),
@@ -38,16 +48,22 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
             );
         }
         let result = child(f, N::Type).map_or("()", src);
-        if let Some(a) = child(f, N::Attribute).filter(|a| src(*a) == "#[must_use]") {
+        let must_use = f
+            .child_nodes()
+            .find(|a| a.kind() == N::Attribute && src(*a).starts_with("#[must_use"));
+        if let Some(a) = must_use.filter(|a| src(*a) == "#[must_use]") {
+            // Another attribute or documentation can follow. Remove only this attribute and its line break.
+            let rest = slice(f, a.range().end..f.range().end);
+            let cut = a.range().start..a.range().end + rest.len() - rest.trim_start().len();
             if result == "()" {
                 out.add(
                     "clippy::must_use_unit",
                     "this unit-returning function has a `#[must_use]` attribute",
                     span,
                 )
-                .edit(a.range().start..start, MACHINE, "");
+                .edit(cut, MACHINE, "");
             } else if result.starts_with("Result<") {
-                out.add("clippy::double_must_use", "this function has a `#[must_use]` attribute with no message, but returns a type already considered as `#[must_use]`",span).edit(a.range().start..start,MACHINE,"");
+                out.add("clippy::double_must_use", "this function has a `#[must_use]` attribute with no message, but returns a type already considered as `#[must_use]`",span).edit(cut,MACHINE,"");
             } else {
                 out.add(
                     "clippy::must_use_without_reason",
@@ -55,15 +71,16 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
                     a.range(),
                 );
             }
-        } else if child(f, N::Visibility).is_some()
-            && child(f, N::Attribute).is_none()
+        } else if must_use.is_none()
+            && exported(f).is_some()
             && result != "()"
             && !result.starts_with("Result<")
             && !params(f).any(|p| src(p).contains("&mut "))
         {
+            let kind = if owner.is_some() { "method" } else { "function" };
             let hit = out.add(
                 "clippy::must_use_candidate",
-                "this function could have a `#[must_use]` attribute",
+                format!("this {kind} could have a `#[must_use]` attribute"),
                 id.clone(),
             );
             if !reason {
@@ -86,7 +103,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
         }
         for p in params(f) {
             let Some(t) = child(p, N::Type) else { continue };
-            if src(t).starts_with("impl ") {
+            if src(t).starts_with("impl ") && exported(f).is_some() {
                 out.add(
                     "clippy::impl_trait_in_params",
                     "`impl Trait` used as a function parameter",
@@ -94,7 +111,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
                 );
             }
             if src(t).starts_with('*')
-                && child(f, N::Visibility).is_some()
+                && exported(f).is_some()
                 && !word(f, "unsafe")
                 && let Some(key) = first(p)
             {

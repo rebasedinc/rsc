@@ -160,7 +160,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
 }
 
 fn signature(item: Node<'_>, out: &mut Output) {
-    let (Some(vis), Some(body)) = (child(item, N::Visibility), child(item, N::Block)) else {
+    let (Some(vis), Some(body)) = (exported(item), child(item, N::Block)) else {
         return;
     };
     let start = vis.range().start;

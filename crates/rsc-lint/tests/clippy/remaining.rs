@@ -943,3 +943,80 @@ fn boolean_nested_conditions() {
         [None]
     );
 }
+
+/// A restricted item such as `pub(crate)` is not exported. Clippy reports an item without its documentation.
+/// A finding on a restricted item fails a build that denies warnings. A range with documentation selects other text.
+#[test]
+fn exported_items() {
+    for (group, rule, item, reported) in [
+        (Group::Definitions, "exhaustive_enums", "enum E{A}", "pub enum E{A}"),
+        (
+            Group::Definitions,
+            "exhaustive_structs",
+            "struct S{pub a:u8}",
+            "pub struct S{pub a:u8}",
+        ),
+        (
+            Group::Members,
+            "missing_inline_in_public_items",
+            "fn f()->u8{1}",
+            "pub fn f()->u8{1}",
+        ),
+        (Group::Signatures, "must_use_candidate", "fn f()->u8{1}", "f"),
+        (
+            Group::Signatures,
+            "impl_trait_in_params",
+            "fn f(x:impl Copy){}",
+            "impl Copy",
+        ),
+        (
+            Group::Signatures,
+            "not_unsafe_ptr_arg_deref",
+            "fn f(p:*const u8)->u8{unsafe{*p}}",
+            "p",
+        ),
+        (
+            Group::Docs(None),
+            "missing_errors_doc",
+            "fn f()->Result<u8,u8>{Ok(1)}",
+            "pub fn f()->Result<u8,u8>",
+        ),
+    ] {
+        let spans = |visibility: &str| {
+            let input = format!("/// Text.\n{visibility} {item}");
+            let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
+            check(tree.root(), group, |r| r.strip_prefix("clippy::") == Some(rule))
+                .expect("resolved input")
+                .into_iter()
+                .map(|r| input.get(r.finding.range).expect("item boundaries").to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spans("pub"), [reported], "{rule}");
+        assert!(spans("pub(crate)").is_empty(), "{rule}");
+    }
+}
+
+/// Another attribute can stand beside `#[must_use]`. Removing the text up to the function also removes that attribute.
+/// A function with documentation or another attribute is still a candidate. A trait fixes the arguments of its implementation.
+#[test]
+fn function_attributes() {
+    assert_eq!(
+        proposals(
+            "#[must_use]\n#[inline]\npub fn f(){}",
+            Group::Signatures,
+            "clippy::must_use_unit"
+        ),
+        [Some("#[inline]\npub fn f(){}".to_owned())]
+    );
+    let input = "/// Text.\n#[inline]\npub fn f()->u8{1}";
+    assert_eq!(
+        proposals(input, Group::Signatures, "clippy::must_use_candidate"),
+        [Some(input.replace("pub", "#[must_use]\npub"))]
+    );
+    let args = "a:u8,b:u8,c:u8,d:u8,e:u8,f:u8,g:u8,h:u8";
+    let input = format!("struct S;impl T for S{{fn t({args}){{}}}}impl S{{fn s({args}){{}}}}");
+    let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
+    let found = check(tree.root(), Group::Signatures, |r| r == "clippy::too_many_arguments").expect("resolved input");
+    let spans: Vec<_> = found.iter().map(|r| input.get(r.finding.range.clone())).collect();
+    assert_eq!(spans, [Some(format!("fn s({args})").as_str())]);
+}

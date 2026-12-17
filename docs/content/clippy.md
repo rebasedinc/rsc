@@ -751,10 +751,14 @@ The native result differs from the pinned driver in the cases below. The [Boolea
 | `if_then_some_else_none` for `if x.valid() { Some(x) } else { None }` | Proposes `x.valid().then(\|\| x)`. | Proposes `x.valid().then_some(x)`. | The value has no call or operator. `unnecessary_lazy_evaluations` rejects the driver's closure and proposes the native form. |
 | A condition on several lines in `needless_bool` and the other condition edits | Joins the operands of the last operator on one line. | Keeps the source text of the condition. | The formatter owns line breaks. The edit changes only the reported construct. |
 | `collapsible_if` with a comment after the inner `if` or before the outer block | Proposes an edit that removes the comment. | Keeps the warning. Withholds the edit. | An edit must not remove a comment. |
+| `must_use_unit` when another attribute follows `#[must_use]` | Gives help without an edit. | Removes `#[must_use]` and its line break. | The other attributes stay. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `function_attributes`. |
 
 The native check follows the driver in four cases and reports none of them.
 They are a sequence of return guards, a comment inside a return guard, an `else if` branch for `if_then_some_else_none`, and an inner `if let` before Rust 2024.
 A value with a call, an index or an operator on a value gets `then(|| value)`. The call must run only when the condition holds.
+
+A restricted item such as `pub(crate)` is not exported. The checks for exported items report only plain `pub`.
+A `pub` item in a private module needs the module facts of the host.
 
 Three comparisons stay incomplete until the host supplies a fact.
 `a != b` inside a closure needs the operand types. The check proposes `!(a != b)` without them.

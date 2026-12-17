@@ -89,19 +89,22 @@ fn method_item(root: Node<'_>, m: Node<'_>, owner: Option<&str>, out: &mut Outpu
         },
     );
     let returns = child(m, N::Type).is_some_and(|t| src(t) == "Self");
-    if child(m, N::Visibility).is_some() {
+    if exported(m).is_some() {
         if !src(m).contains("#[inline") {
             out.add(
                 "clippy::missing_inline_in_public_items",
                 "missing `#[inline]` on a publicly callable function",
-                m.range(),
+                declared(m),
             );
         }
-        if returns && receiver.is_some() && !src(m).contains("#[must_use") {
+        let consumes = params(m)
+            .next()
+            .is_some_and(|p| p.tokens().any(|(_, r)| slice(p, r) == "self"));
+        if returns && consumes && !src(m).contains("#[must_use") {
             out.add(
                 "clippy::return_self_not_must_use",
                 "missing `#[must_use]` attribute on a method returning `Self`",
-                m.range(),
+                declared(m),
             );
         }
     }
