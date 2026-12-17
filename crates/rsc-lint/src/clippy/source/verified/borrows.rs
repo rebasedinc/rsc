@@ -1,9 +1,19 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, patterns: bool) {
     let mut late = Output::default();
     // A method and a function of an inline module have bodies too.
     for (i, top) in units(root) {
+        for p in params(i)
+            .filter_map(first)
+            .filter(|p| src(*p).starts_with("ref ") && !patterns)
+        {
+            out.add(
+                "clippy::toplevel_ref_arg",
+                "`ref` directly on a function parameter does not prevent taking ownership of the passed argument. Consider using a reference type instead",
+                p.range(),
+            );
+        }
         if word(i, "const")
             && !function(i)
             && child(i, N::Type).is_some_and(|t| src(t).starts_with("Cell<"))
@@ -131,13 +141,24 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                         v.range(),
                     );
                 }
-                if let Some(k) = src(p).strip_prefix("ref ") {
+                // The pinned edit moves `mut` to the reference, keeps a declared type and puts an operation in
+                // parentheses. Clippy leaves the pattern to `ref_patterns` when that rule is on.
+                if let Some(k) = src(p).strip_prefix("ref ")
+                    && !patterns
+                {
+                    let (key, unique) = k.strip_prefix("mut ").map_or((k, ""), |key| (key, "mut "));
+                    let typed = child(n, N::Type).map_or_else(String::new, |t| format!(": &{unique}{}", src(t)));
+                    let value = if matches!(v.kind(), N::Binary | N::Range) || closure(v) {
+                        format!("({})", src(v))
+                    } else {
+                        src(v).to_owned()
+                    };
                     out.add(
                         "clippy::toplevel_ref_arg",
                         "`ref` on an entire `let` pattern is discouraged, take a reference with `&` instead",
                         p.range(),
                     )
-                    .edit(n.range(), MACHINE, format!("let {k} = &{};", src(v)));
+                    .edit(n.range(), MACHINE, format!("let {key}{typed} = &{unique}{value};"));
                 }
             }
             if n.kind() == N::Prefix

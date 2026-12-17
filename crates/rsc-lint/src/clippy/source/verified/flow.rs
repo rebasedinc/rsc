@@ -131,6 +131,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, origins: &[(&str, Span)], si
                 )
                 .also(b);
             }
+            if word(i, "for") {
+                suspicious(src(t), m, out);
+            }
             match src(t) {
                 "std::fmt::Display" => {
                     for x in nodes(m, N::Expression) {
@@ -152,24 +155,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, origins: &[(&str, Span)], si
                             )
                             .included = true;
                         }
-                    }
-                }
-                "std::ops::Add" => {
-                    if let Some(r) = nodes(m, N::Operator).find(|o| src(*o) == "-") {
-                        out.add(
-                            "clippy::suspicious_arithmetic_impl",
-                            "suspicious use of `-` in `Add` impl",
-                            r.range(),
-                        );
-                    }
-                }
-                "std::ops::AddAssign" => {
-                    if let Some(r) = nodes(m, N::Operator).find(|o| src(*o) == "-=") {
-                        out.add(
-                            "clippy::suspicious_op_assign_impl",
-                            "suspicious use of `-` in `AddAssign` impl",
-                            r.range(),
-                        );
                     }
                 }
                 "PartialEq" if name(m) == Some("eq") => {
@@ -234,4 +219,63 @@ fn single_calls(root: Node<'_>, out: &mut Output) {
         }
     }
     out.0[start..].sort_unstable_by_key(|hit| hit.locations[0].start);
+}
+
+// The pinned rule reports the one operator of a method of an operator trait when the operator belongs to another
+// trait. It counts each binary operator, each compound assignment, `-` and `!` outside closures.
+fn suspicious(path: &str, m: Node<'_>, out: &mut Output) {
+    const TRAITS: [(&str, &str); 10] = [
+        ("+", "Add"),
+        ("-", "Sub"),
+        ("*", "Mul"),
+        ("/", "Div"),
+        ("%", "Rem"),
+        ("&", "BitAnd"),
+        ("|", "BitOr"),
+        ("^", "BitXor"),
+        ("<<", "Shl"),
+        (">>", "Shr"),
+    ];
+    let name = path
+        .rsplit("::")
+        .next()
+        .unwrap_or(path)
+        .split('<')
+        .next()
+        .unwrap_or_default();
+    let (base, rule) = name
+        .strip_suffix("Assign")
+        .map_or((name, "clippy::suspicious_arithmetic_impl"), |b| {
+            (b, "clippy::suspicious_op_assign_impl")
+        });
+    let Some(body) = child(m, N::Block).filter(|_| TRAITS.iter().any(|(_, t)| *t == base)) else {
+        return;
+    };
+    let closures: Vec<Span> = body.descendants().filter(|n| closure(*n)).map(|n| n.range()).collect();
+    // The flag tells a binary operator. Clippy reports no `-` or `!` before a value.
+    let operators: Vec<(Node<'_>, bool)> = body
+        .descendants()
+        .filter(|n| {
+            !closures
+                .iter()
+                .any(|r| r.start < n.range().start && n.range().end <= r.end)
+        })
+        .filter_map(|n| match n.kind() {
+            N::Binary => binary(n)
+                .map(|[_, o, _]| (o, true))
+                .filter(|(o, _)| !matches!(src(*o), "=" | "as")),
+            N::Prefix => first(n).filter(|o| matches!(src(*o), "-" | "!")).map(|o| (o, false)),
+            _ => None,
+        })
+        .collect();
+    if let [(o, true)] = operators[..]
+        && let Some((symbol, owner)) = TRAITS.iter().find(|(s, _)| *s == src(o).trim_end_matches('='))
+        && *owner != base
+    {
+        out.add(
+            rule,
+            format!("suspicious use of `{symbol}` in `{name}` impl"),
+            o.range(),
+        );
+    }
 }

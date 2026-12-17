@@ -820,6 +820,16 @@ A macro call can make items. The check leaves out a list of members that holds o
 The build can leave out an item under `cfg`. The check compares neither that item nor the next one. The activation decision of the host can close that gap.
 The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `item_order`.
 
+Nine more rules that are on by default follow the conditions of the pinned driver. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `default_rule_conditions`.
+`toplevel_ref_arg` writes `let x = &mut v;` for `let ref mut x = v;`, keeps a declared type and puts an operation in parentheses after `&`.
+It also reports a `ref` parameter, and it leaves each pattern to `ref_patterns` when that rule is on.
+`unused_io_amount` needs a call with a buffer, so the guard of an `RwLock` gives no finding. `zombie_processes` reports a child that the statement drops at once, and its edit adds `.wait()`.
+A bound child needs the uses of the binding, so the check stays silent for it.
+`let_underscore_lock` reports a lock of `parking_lot` only. rustc reports the lock of `std` with its own lint, and `File::lock` is no guard.
+`await_holding_refcell_ref` needs a `RefCell` receiver. `await_holding_invalid_type` reads the package setting `await-holding-invalid-types`, which is empty by default.
+`manual_pattern_char_comparison` needs the parameter of the closure as the compared value.
+`suspicious_arithmetic_impl` and `suspicious_op_assign_impl` read each operator trait. They report the one binary operator of a method when it belongs to another trait.
+
 The standard, borrow, iterator, future and settings groups apply their body rules to methods and to the functions of inline modules.
 Their rules for parameters and signatures read top-level functions only. Clippy skips a method of a trait implementation for several of them.
 

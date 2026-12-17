@@ -21,6 +21,9 @@ fn compare(source: &str, group: Group<'_>, expected: fn(bool) -> Vec<Finding>) {
             if let Some(rule) = selected {
                 rows.retain(|h| h.rule == rule);
                 isolated(rule, &mut rows);
+            } else {
+                // With each rule on, Clippy leaves a `ref` pattern to `ref_patterns`.
+                rows.retain(|h| h.rule != "clippy::toplevel_ref_arg");
             }
             let mut actual = hits.into_iter();
             for row in rows {
@@ -263,6 +266,7 @@ fn futures() {
         Group::Futures {
             sizes: &[("big", 2050)],
             limit: 128,
+            held: &["std::string::String"],
         },
         cases::futures,
     );
@@ -592,6 +596,77 @@ fn d(v: Vec<u8>) { for x in v { info!(\"{x}\"); } }";
     );
 }
 
+/// Nine rules that are on by default follow the conditions of the pinned driver. A finding on a form that Clippy
+/// accepts would fail a build that passes with Clippy. A wrong edit would change the meaning of the code.
+#[test]
+fn default_rule_conditions() {
+    let lines = |input: &[u8], group: Group<'_>, rule: &str| {
+        let found = by_line(input, group, rule);
+        found.into_iter().map(|(line, _)| line).collect::<Vec<_>>()
+    };
+    // `ref mut` gives `&mut`, a declared type stays, and an operation needs parentheses after `&`.
+    let input = b"fn a(v: u8) -> u8 { let ref x = v; *x }
+fn b(mut v: u8) -> u8 { let ref mut x = v; *x += 1; *x }
+fn c(v: u8) -> u8 { let ref x: u8 = v; *x }
+fn d(a: u8, b: u8) -> u8 { let ref x = a + b; *x }
+fn e(ref x: u8) -> u8 { *x }";
+    assert_eq!(
+        replacements(input, Group::Borrows, "clippy::toplevel_ref_arg"),
+        [
+            "let x = &v;",
+            "let x = &mut v;",
+            "let x: &u8 = &v;",
+            "let x = &(a + b);",
+            ""
+        ]
+    );
+    // The guard of a lock takes no buffer. A child that a binding keeps can still be waited for.
+    // The compared value of a pattern must be the parameter of the closure.
+    let input = b"fn a(l: &RwLock<u8>) { l.read().unwrap(); }
+fn b(mut f: File, buf: &mut [u8]) { f.read(buf).unwrap(); }
+fn c() { std::process::Command::new(\"true\").spawn().unwrap(); }
+fn d() { let mut c = std::process::Command::new(\"true\").spawn().unwrap(); c.wait().unwrap(); }
+fn e(s: &str, x: char) -> usize { s.split(|c: char| x == 'a' || x == 'b').count() }
+fn f(s: &str) -> usize { s.split(|c| c == 'a' || c == 'b').count() }";
+    assert_eq!(lines(input, Group::Standard, "clippy::unused_io_amount"), [1]);
+    assert_eq!(lines(input, Group::Standard, "clippy::zombie_processes"), [2]);
+    assert_eq!(
+        lines(input, Group::Standard, "clippy::manual_pattern_char_comparison"),
+        [5]
+    );
+    // Clippy reports a guard of `parking_lot`, a `RefCell` guard and a type of the package setting only.
+    let input = b"fn a(m: &std::sync::Mutex<u8>) { let _ = m.lock(); }
+fn b(f: &std::fs::File) { let _ = f.lock(); }
+fn c() { let m = parking_lot::Mutex::new(1); let _ = m.lock(); }
+async fn y() {}
+async fn d(c: &String) -> usize { let r: &str = c.borrow(); y().await; r.len() }
+async fn e(c: &RefCell<u8>) -> u8 { let r = c.borrow(); y().await; *r }
+async fn f() -> usize { let s = String::new(); y().await; s.len() }";
+    let group = Group::Futures {
+        sizes: &[],
+        limit: 16_384,
+        held: &[],
+    };
+    assert_eq!(lines(input, group, "clippy::let_underscore_lock"), [2]);
+    assert_eq!(lines(input, group, "clippy::await_holding_"), [5]);
+    // An operator trait with one binary operator of another trait. A second operator, also `-` before a value,
+    // makes the method too complex for the rule.
+    let input = b"impl Add for V { type Output = V; fn add(self, o: V) -> V { V(self.0 - o.0) } }
+impl Sub for V { type Output = V; fn sub(self, o: V) -> V { V(self.0 - o.0 + 0) } }
+impl Mul for V { type Output = V; fn mul(self, o: V) -> V { V(-self.0 * o.0) } }
+impl AddAssign for V { fn add_assign(&mut self, o: V) { self.0 -= o.0; } }
+impl std::ops::Div for V { type Output = V; fn div(self, o: V) -> V { V(self.0 * o.0) } }";
+    assert_eq!(
+        by_line(input, Group::Flow(&[]), "clippy::suspicious_"),
+        [
+            (0, "suspicious use of `-` in `Add` impl"),
+            (3, "suspicious use of `-` in `AddAssign` impl"),
+            (4, "suspicious use of `*` in `Div` impl")
+        ]
+        .map(|(line, message)| (line, message.to_owned()))
+    );
+}
+
 /// `arbitrary_source_item_ordering` follows the pinned rule with the default settings of Clippy.
 /// A module holds modules, `use`, macros, constants and statics, types and implementations, then functions.
 /// The members of an item stand in alphabetical order, and associated items as `const`, `type` and `fn`.
@@ -792,6 +867,7 @@ fn size_limits() {
     let group = Group::Futures {
         sizes: &[("big", 2050)],
         limit: 2050,
+        held: &[],
     };
     let hits = check(tree.root(), group, |r| r == "clippy::large_futures").expect("verified size");
     assert_eq!(hits.len(), 1);

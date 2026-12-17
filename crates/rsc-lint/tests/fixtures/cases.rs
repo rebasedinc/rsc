@@ -2106,11 +2106,7 @@ pub(super) fn standard(native: bool) -> Vec<Finding> {
             "clippy::zombie_processes",
             1153..1207,
             "spawned process is never `wait()`ed on",
-            if native {
-                &[]
-            } else {
-                &[(1207..1207, REVIEW, ".wait()")]
-            },
+            &[(1207..1207, REVIEW, ".wait()")],
         ),
         warning(
             "clippy::duration_suboptimal_units",

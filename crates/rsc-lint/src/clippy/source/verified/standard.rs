@@ -38,7 +38,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
         }
         let Some(b) = child(i, N::Block) else { continue };
         for n in b.child_nodes().filter_map(one) {
-            if let Some(call) = method(n, "unwrap") {
+            // `read` and `write` of `std::io` take a buffer. The guards of a lock take no argument.
+            if let Some(call) = method(n, "unwrap").filter(|c| arg(*c).is_some()) {
                 if method(call, "read").is_some() {
                     out.add("clippy::unused_io_amount", "read amount is not handled", n.range());
                 }
@@ -172,13 +173,13 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 .replace(MACHINE, "std::path::MAIN_SEPARATOR_STR");
             }
             if n.kind() == N::Postfix {
-                call(n, out);
+                call(n, ancestors(b, n).last().copied(), out);
             }
         }
     }
     out.0.extend(late.0);
 }
-fn call(n: Node<'_>, out: &mut Output) {
+fn call(n: Node<'_>, parent: Option<Node<'_>>, out: &mut Output) {
     if method(n, "set_mode").is_some()
         && let Some(v) = arg(n)
         && !src(v).starts_with('0')
@@ -229,12 +230,19 @@ fn call(n: Node<'_>, out: &mut Output) {
             )
             .replace(MACHINE, format!("println!({args})"));
         }
-        if method(v, "spawn").is_some() && src(v).starts_with("std::process::Command::new(") {
+        // Clippy reports a child that the statement drops at once. A bound child needs its uses.
+        let dropped = parent.is_some_and(|s| {
+            s.kind() == N::Statement
+                && (src(s).ends_with(';') && !word(s, "let") || binding(s).is_some_and(|(p, _)| src(p) == "_"))
+        });
+        if method(v, "spawn").is_some() && src(v).starts_with("std::process::Command::new(") && dropped {
+            let end = n.range().end;
             out.add(
                 "clippy::zombie_processes",
                 "spawned process is never `wait()`ed on",
                 n.range(),
-            );
+            )
+            .edit(end..end, REVIEW, ".wait()");
         }
     }
     if let Some(x) = direct_call(n, "Duration::from_secs")
@@ -260,6 +268,8 @@ fn call(n: Node<'_>, out: &mut Output) {
         && let Some((l, r)) = op(body, "||")
         && let (Some((a, x)), Some((b, y))) = (op(l, "=="), op(r, "=="))
         && src(a) == src(b)
+        // The compared value must be the parameter of the closure, as in the pinned driver.
+        && child(fun, N::Parameter).is_some_and(|p| src(p) == src(a) || first(p).is_some_and(|q| src(q) == src(a)))
         && src(x).starts_with('\'')
         && src(y).starts_with('\'')
     {

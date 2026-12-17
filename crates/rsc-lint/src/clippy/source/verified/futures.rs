@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, sizes: &[(&str, u64)], limit: u64) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, sizes: &[(&str, u64)], limit: u64, held: &[&str]) {
     let mut late = Output::default();
     // A method and a function of an inline module have bodies too.
     for (i, top) in units(root) {
@@ -66,7 +66,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, sizes: &[(&str, u64)], limit
                         )
                         .also(suspend.clone());
                     }
-                    if method(v, "borrow").is_some() {
+                    // `borrow` of another type, such as the `Borrow` trait, gives no guard.
+                    if method(v, "borrow").is_some_and(|r| ty(i, src(r)).is_some_and(|t| t.contains("RefCell<"))) {
                         out.add(
                             "clippy::await_holding_refcell_ref",
                             "this `RefCell` reference is held across an await point",
@@ -74,7 +75,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, sizes: &[(&str, u64)], limit
                         )
                         .also(suspend.clone());
                     }
-                    if src(v) == "String::new()" {
+                    if src(v) == "String::new()" && held.contains(&"std::string::String") {
                         out.add(
                             "clippy::await_holding_invalid_type",
                             "holding a disallowed type across an await point `std::string::String`",
@@ -141,7 +142,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, sizes: &[(&str, u64)], limit
                             n.range(),
                         );
                     }
-                    if method(v, "lock").is_some() {
+                    // Clippy reports a guard of `parking_lot`. rustc reports the guard of `std` with its own lint.
+                    if method(v, "lock").is_some_and(|r| parking(root, b, i, src(r))) {
                         out.add(
                             "clippy::let_underscore_lock",
                             "non-binding `let` on a synchronization lock",
@@ -227,4 +229,26 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, sizes: &[(&str, u64)], limit
     late.0
         .sort_by_key(|r| r.finding.rule != "clippy::unused_async_trait_impl");
     out.0.extend(late.0);
+}
+
+// Whether the receiver of `lock` is a `parking_lot` lock: a parameter of that type, or a local that a constructor
+// of `parking_lot` makes. A name that a `use` of `parking_lot` brings counts too.
+fn parking(root: Node<'_>, body: Node<'_>, f: Node<'_>, key: &str) -> bool {
+    let imported = nodes(root, N::Item).any(|u| word(u, "use") && src(u).contains("parking_lot"));
+    let lock = |t: &str| {
+        let t = t
+            .trim_start_matches('&')
+            .trim_start_matches("std::sync::Arc<")
+            .trim_start_matches("Arc<");
+        t.starts_with("parking_lot::")
+            || imported
+                && ["Mutex", "RwLock", "ReentrantMutex", "FairMutex"]
+                    .iter()
+                    .any(|k| t.starts_with(k))
+    };
+    ty(f, key).is_some_and(lock)
+        || body
+            .child_nodes()
+            .filter_map(binding)
+            .any(|(p, v)| src(p).trim_start_matches("mut ") == key && lock(src(v)))
 }

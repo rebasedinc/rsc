@@ -142,6 +142,8 @@ pub enum Group<'a> {
         sizes: &'a [(&'a str, u64)],
         /// Smallest reported future size in bytes.
         limit: u64,
+        /// The package value of `await-holding-invalid-types`. Clippy has none by default.
+        held: &'a [&'a str],
     },
     /// Iterator contracts, item types, control flow, finiteness, method selection and hash traits.
     /// Verify closure captures and expanded control flow before proposing a loop.
@@ -261,7 +263,7 @@ pub fn check(
             minor,
             complexity,
         } => settings::run(root, &mut out, disallowed, minor, complexity),
-        Group::Futures { sizes, limit } => futures::run(root, &mut out, sizes, limit),
+        Group::Futures { sizes, limit, held } => futures::run(root, &mut out, sizes, limit, held),
         Group::Iterators => iterators::run(root, &mut out),
         Group::Layout {
             frames,
@@ -271,7 +273,7 @@ pub fn check(
             variant,
         } => layout::run(root, &mut out, frames, [array, stack, by_value, variant]),
         Group::Flow(origins) => flow::run(root, &mut out, origins, enabled("clippy::single_call_fn")),
-        Group::Borrows => borrows::run(root, &mut out),
+        Group::Borrows => borrows::run(root, &mut out, enabled("clippy::ref_patterns")),
         Group::Platform => platform::run(root, &mut out),
         Group::External => external::run(root, &mut out),
         Group::Standard => standard::run(root, &mut out),
