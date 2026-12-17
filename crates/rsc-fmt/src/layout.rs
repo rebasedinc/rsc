@@ -833,7 +833,9 @@ impl<'s> Parts<'s> {
                         NodeKind::Item => {
                             let (item_body, role) = item_layout(node, self.source, &mut self.observed);
                             body = item_body;
-                            if matches!(body, Body::Fields | Body::Enum | Body::LiteralItem | Body::Impl) {
+                            if matches!(body, Body::Fields | Body::Enum | Body::LiteralItem | Body::Impl)
+                                || commented_constant(node, self.source)
+                            {
                                 self.statement = Some((node, body));
                             }
                             role
@@ -1918,6 +1920,37 @@ fn commented_closure(node: SyntaxNode<'_>) -> bool {
         }
     }
     false
+}
+
+/// Rustfmt returns a constant with a value unchanged when a comment stands before its semicolon.
+/// It formats the other items and can lose their comment.
+fn commented_constant(node: SyntaxNode<'_>, source: &[u8]) -> bool {
+    let (mut before, mut last, mut value) = (None, None, false);
+    for child in node.children() {
+        let kind = match child {
+            Element::Token(Kind::Whitespace, _) => continue,
+            Element::Token(kind, _) => Some(kind),
+            Element::Node(_) => None,
+        };
+        value |= kind == Some(Kind::Punct(b'='));
+        before = core::mem::replace(&mut last, kind);
+    }
+    value
+        && last == Some(Kind::Punct(b';'))
+        && matches!(before, Some(Kind::LineComment(_) | Kind::BlockComment(_)))
+        && matches!(item_head(node, source), b"const" | b"static")
+}
+
+/// Rustfmt also returns a binding or an expression statement with such a comment unchanged. It formats a macro statement.
+fn keeps_semicolon_comment(node: SyntaxNode<'_>, source: &[u8]) -> bool {
+    match node.kind() {
+        NodeKind::Item => commented_constant(node, source),
+        NodeKind::Statement => !node
+            .child_nodes()
+            .next()
+            .is_some_and(|value| macro_args::call_group(value).is_some()),
+        _ => false,
+    }
 }
 
 /// A comment at the binding operator belongs to the statement, outside the pattern and the value.
@@ -3348,9 +3381,15 @@ impl<'s> SourceScope<'s> {
 
     /// Compare the layout with the source as `restore` would write it. Return whether the layout has fewer columns past the line limit.
     fn improved(&self, lines: &Lines<'_>) -> bool {
-        let prefix = &lines.bytes[self.line_start..self.output];
-        let column = chains::token_width(prefix).unwrap_or(prefix.len());
-        overflow(&lines.bytes[self.line_start..], 0) < overflow(self.node.text(), column)
+        let native = &lines.bytes[self.line_start..];
+        let prefix = &native[..self.output - self.line_start];
+        // `restore` indents a statement that starts its line by the same amount as the layout.
+        let column = if prefix.is_empty() {
+            native.iter().take_while(|&&b| b == b' ').count()
+        } else {
+            chains::token_width(prefix).unwrap_or(prefix.len())
+        };
+        overflow(native, 0) < overflow(self.node.text(), column)
     }
 
     fn check_macro(
@@ -5920,6 +5959,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             part.role = Role::Brace(Body::Block);
         }
         let mut next = parts.read()?;
+        // Rustfmt returns a statement unchanged when a comment stands before its semicolon.
+        if matches!(part.role, Role::Comment(_))
+            && let Some(end) = next.as_ref().filter(|p| p.text == b";").map(|p| p.range.end)
+            && let Some(statement) = statements.current.as_mut()
+            && statement.scope.end == end
+            && keeps_semicolon_comment(statement.scope.node, source)
+        {
+            statement.retain = true;
+        }
         let mut split_empty = false;
         let mut control_open = false;
         while headers.last().is_some_and(|&(at, _, _)| {

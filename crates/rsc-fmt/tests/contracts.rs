@@ -743,6 +743,38 @@ fn chain_width_includes_macros_and_closures() {
     check_default_styles!("chain-width/macro-arguments");
 }
 
+/// A macro with readable arguments has one layout for each spelling of its source.
+/// A line break inside its parentheses kept the receiver beside the caller. A second pass then changed an exact result.
+#[test]
+fn macro_receiver_ignores_its_source_rows() {
+    check_default_styles!("chain-width/macro-receiver-rows");
+}
+
+/// Rustfmt returns a binding, an expression statement or a constant with a value unchanged when a comment stands before its semicolon.
+/// The formatter joined the value and moved the comment to the indentation of the statement.
+/// The last two statements pass the line limit. Each layout has fewer columns past the limit, and rustfmt accepts it.
+/// The constant with two registers reduces `pulley_shared/abi.rs` in Cranelift.
+#[test]
+fn a_comment_before_the_semicolon_keeps_its_statement() {
+    check_launch!("statement-layout/semicolon-comments");
+}
+
+/// A sole argument moves below its caller with each prefix operator, as it does with a borrow or without a prefix.
+/// After `-`, `!` or `*` the receiver stayed beside the caller, and its method moved below the argument list.
+/// The first two arms are the controls. The first case comes from `pulley_shared/abi.rs` in Cranelift.
+#[test]
+fn a_prefixed_chain_moves_below_its_caller() {
+    check_default_styles!("chain-width/prefixed-arguments");
+}
+
+/// Rustfmt returns this jump unchanged at 143 columns. Each layout has fewer columns past the line limit.
+/// The layout read the line break that the first pass wrote inside the macro. The second pass then changed the result.
+/// The case comes from `src/login/cache.rs` in `aws-config` 1.13.4.
+#[test]
+fn a_retained_macro_receiver_keeps_its_first_layout() {
+    check_launch!("chain-width/retained-macro-receiver", by_style);
+}
+
 /// A packed argument list ends the first line at its opening parenthesis.
 /// Ignoring the intermediate calls can overflow the line or miss a break before the entire argument.
 #[test]
@@ -3545,8 +3577,9 @@ fn bind() {
 }
 
 /// An argument needs space for its comma. Splitting an unbreakable name changed the enclosing block or lost its layout.
+/// Rustfmt returns the second and third calls unchanged. Each layout has fewer columns past the line limit.
 #[test]
-fn an_unbreakable_name_keeps_only_its_statement() {
+fn an_unbreakable_name_takes_its_own_line() {
     let v87 = "x".repeat(87);
     let v88 = "x".repeat(88);
     let v97 = "x".repeat(97);
@@ -3568,10 +3601,14 @@ let five=read(thing);
         )
     }};
     let two = {{
-        read (  {v88}  )
+        read(
+            {v88},
+        )
     }};
     let three = {{
-        read! (  {v88}  )
+        read!(
+            {v88}
+        )
     }};
     let four = {{
         {v97}
@@ -3889,8 +3926,9 @@ let task = ||loop{tick();};
 }
 
 /// An assignment can end a short block. The formatter split short assignments and declined a long right operand.
+/// Rustfmt returns the long assignment unchanged. Its layout removes two spaces past the line limit.
 #[test]
-fn block_assignments_fit_the_line_or_keep_the_original_tail() {
+fn block_assignments_fit_the_line_or_overflow_alone() {
     let v54 = "x".repeat(54);
     let v62 = "x".repeat(62);
     let v78 = "x".repeat(78);
@@ -3915,7 +3953,7 @@ let f=after();
     let c = || -> () {{ state.value = {v54} }};
     let d = run(async {{ v = read({v62}) }});
     let e = {{
-        v  =  {v97}
+        v = {v97}
     }};
     let f = after();
 }}
@@ -4652,10 +4690,10 @@ let value  = {{ ( {v91} ) }};
         r#"fn f() {{
     let value =
         ({v89});
-    let value  = ( {v90} ) ;
+    let value = ({v90});
     let v =
         &mut {v86};
-    let v  =  &mut  {v87} ;
+    let v = &mut {v87};
     let v = &&{v90};
     let value =
         get(({v84}));
@@ -4666,7 +4704,7 @@ let value  = {{ ( {v91} ) }};
         ({v90})
     }};
     let value = {{
-        ( {v91} )
+        ({v91})
     }};
 }}
 "#
@@ -4677,8 +4715,10 @@ let value  = {{ ( {v91} ) }};
 }
 
 /// A jump can keep an overlong operand. Measuring only the name declined the file and left other statements untouched.
+/// Rustfmt returns the last four jumps unchanged. Each layout removes the extra spaces past the line limit.
+/// The measure of the source omitted its indentation, so the source won the comparison.
 #[test]
-fn an_unbreakable_return_preserves_only_its_statement() {
+fn an_unbreakable_return_loses_its_extra_spaces() {
     let v82 = "x".repeat(82);
     let v83 = "x".repeat(83);
     let v86 = "x".repeat(86);
@@ -4698,10 +4738,10 @@ let result=finish( );
     let expected = format!(
         r#"fn f() {{
     return &mut {v82};
-    return &mut  {v83} ;
-    return ( {v86} ) ;
-    return & {v87} ;
-    return {v88} ;
+    return &mut {v83};
+    return ({v86});
+    return &{v87};
+    return {v88};
     let result = finish();
 }}
 "#
@@ -4799,6 +4839,7 @@ let value = get([ ( {v81}, ) ]) ;
 }
 
 /// Each list adds an indentation level. Counting only one list changed the source when its name could not fit.
+/// Rustfmt returns two of these statements unchanged. Each layout removes the extra spaces past the line limit.
 #[test]
 fn nested_element_indentation_follows_the_statement() {
     let v83 = "x".repeat(83);
@@ -4818,12 +4859,12 @@ let other = [ ( {v88}, ) ] ;
     let expected = format!(
         r#"fn f() {{
     [({v87},)];
-    [ ( {v88}, ) ] ;
+    [({v88},)];
     let item = {{
         (({v83},),)
     }};
     let item = {{
-        ( ( {v84}, ), )
+        (({v84},),)
     }};
     let other = [(
         {v88},

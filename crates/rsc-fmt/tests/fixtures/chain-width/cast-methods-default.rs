@@ -2,7 +2,11 @@ fn update() {
     if active {
         if ready {
             if selected {
-                window.resolution.set_scale_factor_and_apply_to_physical_size(winit_window.scale_factor() as f32);
+                window
+                    .resolution
+                    .set_scale_factor_and_apply_to_physical_size(
+                        winit_window.scale_factor() as f32
+                    );
                 window
                     .resolution
                     .set_scale_factor_and_apply_to_physical_sizes(

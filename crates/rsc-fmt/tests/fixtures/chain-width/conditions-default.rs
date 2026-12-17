@@ -28,7 +28,9 @@ fn run() {
     {
     }
     if ready {
-        if request_listener_has_unprocessed_events_for_the_current_workspace_and_all_of_its_dependents{}
+        if request_listener_has_unprocessed_events_for_the_current_workspace_and_all_of_its_dependents
+        {
+        }
     }
 }
 fn load() {

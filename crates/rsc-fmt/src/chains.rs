@@ -5426,8 +5426,12 @@ fn inline_chain(node: SyntaxNode<'_>, width: usize, budget: usize, wide_methods:
                     && crate::type_width::flat(part, part.range().start).is_some() => {}
             NodeKind::Expression
                 if (is_closure(part)
-                    || crate::macro_args::call_group(part)
-                        .is_some_and(|g| !g.text().starts_with(b"{") && !g.text().contains(&b'\n')))
+                    // The renderer joins the arguments of a receiver that it can read. Only a copied group keeps its rows.
+                    || crate::macro_args::call_group(part).is_some_and(|g| {
+                        !g.text().starts_with(b"{")
+                            && (!g.text().contains(&b'\n')
+                                || part.range().start == start && crate::macro_args::Shape::read(g).is_some())
+                    }))
                     && (operand_width(part).is_some_and(|w| w <= 60)
                         || wide_methods
                             && part.range().start == start
@@ -5572,10 +5576,9 @@ pub(super) fn move_argument(
     if grouped_operand(arg).is_some_and(|inner| inner.kind() == NodeKind::Binary) {
         return operand_width(arg).is_some_and(|width| width > room);
     }
-    // A borrowed receiver can move with its method or leave the method on a continuation.
+    // A receiver after a borrow, `-`, `!` or `*` can move with its method or leave the method on a continuation.
     if !short
         && arg.kind() == NodeKind::Prefix
-        && arg.text().starts_with(b"&")
         && let method = chain_operand(arg)
         && let Some(receiver) = method.method_receiver()
         && let Some(width) = operand_width(arg).filter(|&width| width > room)

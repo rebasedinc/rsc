@@ -478,6 +478,9 @@ A [short prefix](../../crates/rsc-fmt/tests/fixtures/chain-width/product-default
 
 The [macro examples](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-arguments.rs) include a repeated array element, a pattern and an interpolation.
 When the formatter copies a macro group, the chain and the list both count its original spelling.
+A [macro receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-receiver-rows.rs) with readable arguments has one layout for each spelling of its source.
+A line break inside its parentheses does not keep the receiver beside the caller. [Expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-receiver-rows-default.rs)
+A [chain after `-`, `!` or `*`](../../crates/rsc-fmt/tests/fixtures/chain-width/prefixed-arguments-default.rs) moves below its caller as a borrowed chain does.
 The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-arguments-default.rs) keeps the macro tokens intact.
 
 The [record examples](../../crates/rsc-fmt/tests/fixtures/chain-width/record-arguments.rs) show where to stop measuring a multiline argument.
@@ -1169,6 +1172,7 @@ The native formatter keeps the comment after the semicolon.
 Rustfmt compares its result with the source after each `\r\n` becomes `\n`. It leaves a formatted file with `\r\n` line ends unchanged.
 Its check also passes. The native formatter returns the same bytes for such a file.
 When rustfmt edits a file, it writes `\n` at each line end, also inside a string or a comment.
+Pinned rustfmt reads the line end style from text in which the compiler already replaced each `\r\n`. It therefore never finds the `\r\n` style.
 The native formatter writes `\n` between tokens for that file. It keeps a `\r\n` inside a token. This difference is open.
 The package comparison found the unchanged case in 136 files of seven packages, such as `crossterm` 0.29.0.
 
@@ -1177,11 +1181,19 @@ The package comparison found the unchanged case in 136 files of seven packages, 
 Rustfmt returns a whole statement unchanged when it finds no layout inside the line limit. [Rustfmt issue 3863](https://github.com/rust-lang/rustfmt/issues/3863) is open.
 The statement can then hold unformatted text of any width. The native formatter detects these statements.
 It writes its own layout when that layout has fewer columns past the line limit than the source has. Otherwise it keeps the source, as rustfmt does.
+The count for the source starts at the indentation that the formatter gives the statement.
 An equal count keeps the source. A preference alone does not change the launch style.
 
 In the [method examples](../../crates/rsc-fmt/tests/fixtures/method-literal/source.rs), rustfmt keeps one line of 234 columns in both styles.
 The [native result](../../crates/rsc-fmt/tests/fixtures/method-literal/2024.rs) breaks the record and the callback in both styles. In that statement only a string of 113 columns stays past the limit.
 A [name that cannot fit](../../crates/rsc-fmt/tests/fixtures/chain-width/await-limit-default.rs) falls from 110 columns to 102.
+A [jump with a macro receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/retained-macro-receiver.rs) falls from 143 columns to 110 in [style 2021](../../crates/rsc-fmt/tests/fixtures/chain-width/retained-macro-receiver-2021.rs) and to 105 in [style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/retained-macro-receiver-2024.rs).
+A second pass returns the same bytes.
+
+A comment before the semicolon also makes rustfmt return a binding, an expression statement or a constant with a value unchanged, at any width.
+The native formatter keeps such a statement inside the line limit. Past the limit it applies the same count. [Examples](../../crates/rsc-fmt/tests/fixtures/statement-layout/semicolon-comments.rs) · [Expected output](../../crates/rsc-fmt/tests/fixtures/statement-layout/semicolon-comments-default.rs)
+Rustfmt formats a macro statement and the other items with such a comment. It deletes the comment of a type alias, a module declaration and a tuple struct.
+The native formatter formats these too and keeps each comment.
 
 A block can start a method chain, as in `async { ... }.fuse()`. One long line inside that block makes rustfmt return the statement unchanged.
 With `nightly-2026-12-05`, both default styles keep a line of 123 columns in the first statement of the [example](../../crates/rsc-fmt/tests/fixtures/chain-width/wide-block-receiver.rs).
