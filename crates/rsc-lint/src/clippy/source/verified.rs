@@ -272,7 +272,7 @@ pub fn check(
         Group::Format => format::run(root, &mut out),
         Group::Docs(include) => docs::run(root, &mut out, include),
         Group::Numbers => numbers::run(root, &mut out),
-        Group::Booleans => booleans::run(root, &mut out),
+        Group::Booleans => booleans::run(root, &mut out, &enabled),
         Group::Spans => spans::run(root, &mut out),
         Group::Statements => statements::run(root, &mut out),
         Group::Storage => storage::run(root, &mut out),

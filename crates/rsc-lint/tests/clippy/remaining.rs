@@ -476,16 +476,22 @@ fn size_limits() {
 }
 
 fn proposals(input: &str, group: Group<'_>, rule: &str) -> Vec<Option<String>> {
-    let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
+    proposals_in(input, group, rule, Edition::E2024)
+}
+
+fn proposals_in(input: &str, group: Group<'_>, rule: &str, edition: Edition) -> Vec<Option<String>> {
+    let tree = rsc_syntax::parse(input.as_bytes(), edition);
     assert_eq!(tree.diagnostics(), []);
     check(tree.root(), group, |r| r == rule)
         .expect("resolved inputs")
         .into_iter()
         .map(|hit| {
-            let edits = hit.finding.edits();
+            let mut edits = hit.finding.edits();
             if edits.is_empty() {
                 return None;
             }
+            // All parts use original offsets. At the same start, replace before inserting.
+            edits.sort_by_key(|(range, _, _)| (range.start, range.end));
             let mut text = input.to_owned();
             for (range, _, value) in edits.into_iter().rev() {
                 text.replace_range(range, &value);
@@ -641,4 +647,280 @@ fn rounded_float() {
         proposals(input, Group::Arithmetic, "clippy::lossy_float_literal"),
         [Some("fn f(){let n:f32=33_554_436.0;let x:f32=0.1;}".to_owned()), None]
     );
+}
+
+/// Moving a condition under a new operator must preserve the entire operand and both branches.
+#[test]
+fn boolean_operands() {
+    let check = |rule: &str, before: &str, after: &str| {
+        let wrap = |body: &str| format!("fn f(a:bool,b:bool,c:bool){{{body}}}");
+        assert_eq!(
+            proposals(&wrap(before), Group::Booleans, &format!("clippy::{rule}")),
+            [Some(wrap(after))],
+            "{rule}"
+        );
+    };
+    check(
+        "manual_assert",
+        r#"if a && b { panic!("bad"); }"#,
+        r#"assert!(!(a && b), "bad");"#,
+    );
+    check("manual_assert", r#"if !a { panic!("bad"); }"#, r#"assert!(a, "bad");"#);
+    check(
+        "manual_assert",
+        r#"if a == b { panic!("bad"); }"#,
+        r#"assert!(a != b, "bad");"#,
+    );
+    check(
+        "collapsible_if",
+        "if a || b { if b || c { return; } }",
+        "if (a || b) && (b || c) { return; }",
+    );
+    check(
+        "if_then_some_else_none",
+        "let _=if !a { Some(3) } else { None };",
+        "let _=(!a).then_some(3);",
+    );
+    check(
+        "ifs_as_logical_ops",
+        "let _=if a || b { c } else { false };",
+        "let _=(a || b) && c;",
+    );
+    check(
+        "ifs_as_logical_ops",
+        "let _=if !a { c } else { false };",
+        "let _=!a && c;",
+    );
+    check(
+        "needless_bool",
+        "let _=!if a || b { true } else { false };",
+        "let _=!(a || b);",
+    );
+}
+
+/// The dereference belongs to the value. A method on the reference would return a bool before the dereference.
+#[test]
+fn boolean_receivers() {
+    let input = "fn f(s:&&str,v:&Option<u8>)->bool{*s == \"\" && *v == None}";
+    for (rule, before, after) in [
+        ("clippy::comparison_to_empty", "*s == \"\"", "(*s).is_empty()"),
+        ("clippy::partialeq_to_none", "*v == None", "(*v).is_none()"),
+    ] {
+        assert_eq!(
+            proposals(input, Group::Booleans, rule),
+            [Some(input.replace(before, after))]
+        );
+    }
+}
+
+/// A leading negation can apply to only one part of the condition. Swapping the branches would invert both parts.
+#[test]
+fn boolean_branch_order() {
+    let rule = "clippy::if_not_else";
+    let input = "fn f(a:bool,b:bool)->u8{if !a && b { 1 } else { 2 }}";
+    assert!(proposals(input, Group::Booleans, rule).is_empty());
+    let input = "fn f(a:bool,b:bool)->u8{if a != b { 1 } else { 2 }}";
+    assert_eq!(
+        proposals(input, Group::Booleans, rule),
+        [Some(
+            input.replace("a != b { 1 } else { 2 }", "a == b { 2 } else { 1 }")
+        )]
+    );
+    assert!(proposals(&input.replace("bool", "Custom"), Group::Booleans, rule).is_empty());
+    let input = "fn f(a:bool,b:bool)->u8{if !(a && b) { 1 } else { 2 }}";
+    assert_eq!(
+        proposals(input, Group::Booleans, rule),
+        [Some("fn f(a:bool,b:bool)->u8{if (a && b) { 2 } else { 1 }}".to_owned())]
+    );
+}
+
+/// A conditional binding cannot become a Boolean expression or a receiver.
+#[test]
+fn boolean_patterns() {
+    for (rule, branches) in [
+        ("clippy::needless_bool", "{true}else{false}"),
+        ("clippy::bool_to_int_with_if", "{1}else{0}"),
+        ("clippy::if_then_some_else_none", "{Some(2)}else{None}"),
+        ("clippy::ifs_as_logical_ops", "{a}else{false}"),
+        ("clippy::needless_bool_assign", "{a=true;}else{a=false;}"),
+    ] {
+        let input = format!("fn f(v:Option<u8>,mut a:bool){{let _=if let Some(_) = v {branches};}}");
+        assert!(proposals(&input, Group::Booleans, rule).is_empty(), "{rule}");
+    }
+}
+
+/// A replacement must stay inside an outer operator. Rust requires a block after `else`.
+#[test]
+fn boolean_context() {
+    for (rule, before, after) in [
+        ("ifs_as_logical_ops", "!if a { b } else { false }", "!(a && b)"),
+        (
+            "needless_bool",
+            "if c { false } else if a || b { true } else { false }",
+            "if c { false } else { a || b }",
+        ),
+        (
+            "bool_to_int_with_if",
+            "if c { 2 } else if a { 1 } else { 0 }",
+            "if c { 2 } else { i32::from(a) }",
+        ),
+        ("needless_ifs", "if a {}", "{}"),
+    ] {
+        let wrap = |s: &str| format!("fn f(a:bool,b:bool,c:bool){{let _={s};}}");
+        assert_eq!(
+            proposals(&wrap(before), Group::Booleans, &format!("clippy::{rule}")),
+            [Some(wrap(after))],
+            "{rule}"
+        );
+    }
+}
+
+/// Only the final pair in a function, closure or async block can replace an early return with the condition.
+/// Clippy keeps a sequence of guards and a guard with a comment. A finding there fails a build that denies warnings.
+#[test]
+fn boolean_return_guards() {
+    let rule = "clippy::needless_bool";
+    let input = "fn f(a:bool,b:bool)->bool{let g=|x:bool|{if x||b{return false;} true};if g(a){return true;}false}";
+    assert_eq!(
+        proposals(input, Group::Booleans, rule),
+        [
+            Some(input.replace("if x||b{return false;} true", "!(x||b)")),
+            Some(input.replace("if g(a){return true;}false", "g(a)")),
+        ]
+    );
+    for input in [
+        "fn f(v:Option<u8>,b:bool)->bool{if let Some(_)=v{return true;}if b{return true;}false}",
+        "fn f(b:bool)->impl Future<Output=bool>{async move{if b{return true;}false}}",
+    ] {
+        assert_eq!(
+            proposals(input, Group::Booleans, rule),
+            [Some(input.replace("if b{return true;}false", "b"))]
+        );
+    }
+    for other in [
+        "fn f(a:bool)->bool{!{if a{return true;}false}}",
+        "fn f(a:bool)->bool{if a{return true;}true}",
+        "fn f(a:bool)->bool{if a{return true;}let _=a;false}",
+        "fn f(v:Option<bool>)->bool{if let Some(_)=v{return true;}false}",
+        "fn f(a:bool,b:bool)->bool{if a{return false;}if b{return false;}true}",
+        "fn f(a:bool)->bool{if a{return false;}/* why */true}",
+    ] {
+        assert!(proposals(other, Group::Booleans, rule).is_empty(), "{other}");
+    }
+}
+
+/// Before Rust 2024 a tail expression can keep a borrow alive beyond the local it borrows.
+/// A parameter outlives that borrow. Withholding its edit loses a safe correction. A macro can declare the local.
+#[test]
+fn boolean_guard_temporary() {
+    for (rule, ty, branches, value) in [
+        ("clippy::needless_bool", "bool", "{return true;}false", "*n.borrow()"),
+        ("clippy::needless_bool", "bool", "{true}else{false}", "*n.borrow()"),
+        (
+            "clippy::bool_to_int_with_if",
+            "i32",
+            "{1}else{0}",
+            "i32::from(*n.borrow())",
+        ),
+        (
+            "clippy::if_then_some_else_none",
+            "Option<i32>",
+            "{Some(1)}else{None}",
+            "(*n.borrow()).then_some(1)",
+        ),
+    ] {
+        let wrap = |expr: &str| format!("fn f()->{ty}{{let n=std::cell::RefCell::new(true);{expr}}}");
+        let input = wrap(&format!("if *n.borrow(){branches}"));
+        assert_eq!(proposals_in(&input, Group::Booleans, rule, Edition::E2021), [None]);
+        assert_eq!(proposals(&input, Group::Booleans, rule), [Some(wrap(value))]);
+    }
+    let guard = |input| proposals_in(input, Group::Booleans, "clippy::needless_bool", Edition::E2021);
+    assert_eq!(
+        guard("fn f(n:std::cell::RefCell<bool>)->bool{if *n.borrow(){return false;}true}"),
+        [Some("fn f(n:std::cell::RefCell<bool>)->bool{!*n.borrow()}".to_owned())]
+    );
+    assert_eq!(
+        guard("fn f()->bool{local!(n);if *n.borrow(){return true;}false}"),
+        [None]
+    );
+}
+
+/// A call in the first branch must still run only when the full condition holds.
+#[test]
+fn boolean_method_branch() {
+    let input = "fn f(a:bool,b:bool,s:&str)->bool{if a||b {s.is_empty()}else{false}}";
+    assert_eq!(
+        proposals(input, Group::Booleans, "clippy::ifs_as_logical_ops"),
+        [Some("fn f(a:bool,b:bool,s:&str)->bool{(a||b) && s.is_empty()}".into())]
+    );
+}
+
+/// Logic errors precede the other checks in each function. A global sort would move the last error too early.
+#[test]
+fn boolean_item_order() {
+    let input = b"pub fn first(a:bool,b:bool){let _=a==true;let _=a||(a&&b);let _=b||(b&&a);}
+pub fn last(c:bool,d:bool){let _=d==true;let _=c||(c&&d);}";
+    let tree = rsc_syntax::parse(input, Edition::E2024);
+    let reports = check(tree.root(), Group::Booleans, |_| true).expect("resolved bools");
+    let spans: Vec<_> = reports.into_iter().map(|r| r.finding.range).collect();
+    assert_eq!(spans, [48..57, 64..73, 34..41, 123..132, 109..116]);
+}
+
+/// A semicolon discards the branch value. Returning it instead can change the function's result type.
+#[test]
+fn boolean_discarded_values() {
+    for (rule, branches) in [
+        ("clippy::needless_bool", "{true;}else{false;}"),
+        ("clippy::bool_to_int_with_if", "{1;}else{0;}"),
+        ("clippy::ifs_as_logical_ops", "{b;}else{false;}"),
+        ("clippy::collapsible_else_if", "{()}else{if b {2}else{3};}"),
+    ] {
+        let input = format!("fn f(a:bool,b:bool){{if a {branches}}}");
+        assert!(proposals(&input, Group::Booleans, rule).is_empty(), "{rule}");
+    }
+}
+
+/// A binding still permits structural checks on the two blocks.
+#[test]
+fn boolean_pattern_branches() {
+    let input = "fn f(v:Option<u8>,b:bool)->i32{if let Some(_)=v {1}else{if b {2}else{3}}}";
+    assert_eq!(
+        proposals(input, Group::Booleans, "clippy::collapsible_else_if"),
+        [Some(
+            "fn f(v:Option<u8>,b:bool)->i32{if let Some(_)=v {1}else if b {2}else{3}}".to_owned()
+        )]
+    );
+}
+
+/// A call in the value must run only when the condition holds. An eager call changes behavior.
+/// Clippy reports only the first `if` of a chain. A closure cannot contain `?`.
+#[test]
+fn boolean_lazy_values() {
+    let rule = "clippy::if_then_some_else_none";
+    for (before, after) in [
+        ("if a { Some(g()) } else { None }", "a.then(|| g())"),
+        ("if a { Some(&x.0) } else { None }", "a.then_some(&x.0)"),
+    ] {
+        let wrap = |s: &str| format!("fn f(a:bool,x:(u8,u8)){{let _={s};}}");
+        assert_eq!(proposals(&wrap(before), Group::Booleans, rule), [Some(wrap(after))]);
+    }
+    for other in [
+        "fn f(a:bool,c:bool)->Option<u8>{if c { None } else if a { Some(1) } else { None }}",
+        "fn f(a:bool)->Option<u8>{if a { Some(g()?) } else { None }}",
+    ] {
+        assert!(proposals(other, Group::Booleans, rule).is_empty(), "{other}");
+    }
+}
+
+/// Before Rust 2024 a condition cannot join a binding. Clippy keeps the nesting below a comment.
+/// A finding there fails a build that denies warnings.
+#[test]
+fn boolean_nested_conditions() {
+    for input in [
+        "fn f(a:bool,v:Option<u8>){if a { if let Some(_)=v { return; } }}",
+        "fn f(a:bool,b:bool){if a { /* why */ if b { return; } }}",
+    ] {
+        let found = proposals_in(input, Group::Booleans, "clippy::collapsible_if", Edition::E2021);
+        assert!(found.is_empty(), "{input}");
+    }
 }
