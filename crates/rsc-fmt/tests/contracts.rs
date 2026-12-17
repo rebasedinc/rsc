@@ -50,7 +50,7 @@ macro_rules! check_launch {
 }
 
 /// A long one-row macro call wraps its arguments when each argument is an expression.
-/// A comparison, a shift, a try, a cast or a mutable borrow kept the row past the line limit.
+/// A comparison, a shift, a try, a cast, a mutable borrow or a path in a turbofish kept the row past the limit or beside its caller.
 /// A cast and a try keep a format argument simple, so short arguments can share a row.
 #[test]
 fn wrap_macro_arguments_with_comparisons_casts_and_tries() {
@@ -60,7 +60,8 @@ fn wrap_macro_arguments_with_comparisons_casts_and_tries() {
     println!("{} {} {}", first_value_with_a_long_name, second_value as u32, third_value_with_a_long_name?);
     assert!(buf.len() >= usize::try_from(total_bytes).unwrap_or(usize::MAX), "output buffer too short", total_bytes);
     assert!(first_value_with_a_long_name << 2 <= second_value_with_a_long_name >> 1, "shifted values must be ordered");
-    Ok(())
+    let _ = write!(&mut text.0, "{rendered_object_count}/{total_mesh_count} meshes rendered");
+    Err(format!("Loaded {}:{}", core::any::type_name::<Self::Asset>(), N))
 }
 "#;
     let expected = br#"fn f() -> Result<()> {
@@ -86,7 +87,15 @@ fn wrap_macro_arguments_with_comparisons_casts_and_tries() {
         first_value_with_a_long_name << 2 <= second_value_with_a_long_name >> 1,
         "shifted values must be ordered"
     );
-    Ok(())
+    let _ = write!(
+        &mut text.0,
+        "{rendered_object_count}/{total_mesh_count} meshes rendered"
+    );
+    Err(format!(
+        "Loaded {}:{}",
+        core::any::type_name::<Self::Asset>(),
+        N
+    ))
 }
 "#;
     for edition in EDITIONS {
@@ -7503,6 +7512,21 @@ fn continued_note() {
 #[test]
 fn expansion_blocks() {
     check_launch!("macro-wrap/expansion-blocks", by_style);
+}
+
+/// A long one-row macro group gets the layout of a call or an array when each element is an expression.
+/// The argument reader copied a struct literal, a closure chain or an `if` as text and kept the row past the limit.
+/// Style 2021 reserves the comma after the last argument, so a call with a row of exactly 100 columns keeps its source.
+#[test]
+fn expression_groups() {
+    check_launch!("macro-wrap/expression-groups", by_style);
+}
+
+/// Style 2024 lets a continued string pass the line limit in a macro argument.
+/// A method on that macro makes rustfmt return the statement unchanged, and the formatter keeps the source.
+#[test]
+fn continued_receiver() {
+    check_launch!("macro-wrap/continued-receiver", by_style);
 }
 
 /// An index closes its receiver.

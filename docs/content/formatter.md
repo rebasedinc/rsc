@@ -722,9 +722,18 @@ Changing `a+-b` to `a + -b` can change the punctuation spacing visible to a proc
 The native formatter preserves both token sequences while formatting the caller.
 For supported comma-separated macro arguments, the formatter can break the line inside the macro call.
 It keeps the original delimiters, literal spellings, and trailing comma. [Nested macro examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap)
-A supported argument can hold a comparison, a shift, a cast, a `?` or a `&mut` borrow. [Examples](../../crates/rsc-fmt/tests/contracts.rs)
+A supported argument can hold a comparison, a shift, a cast, a `?`, a `&mut` borrow or a path type in a turbofish. [Examples](../../crates/rsc-fmt/tests/contracts.rs)
 Rust rejects a second comparison without parentheses. A call such as `arg!(-c --config <FILE> "...")` therefore holds no expression, and the formatter keeps it as rustfmt does.
 A `quote!` interpolation such as `#name` also keeps the call.
+
+A long macro group on one row can hold a struct literal, a closure, an `if` or a method chain.
+When each element is an expression and not each element is simple, rustfmt formats the group as the arguments of a function call, or as an array for brackets.
+The formatter does the same with a layout of the parsed group at the column of the macro. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/expression-groups.rs)
+It keeps each token, the joint spacing of punctuation and the comma before each closing delimiter, as rustfmt does inside a macro.
+The rule applies to a macro that starts its row, and to a value after `=` or `return` that cannot fit on the next row. Rustfmt moves a value that fits there.
+A row that cannot fit keeps the source of the call. Style 2021 reserves a column for the comma after the last argument, also when the macro has no comma there.
+Style 2024 lets a continued string pass the line limit in a macro argument. A method on that macro makes rustfmt return the statement unchanged.
+The formatter then keeps the source, unless its layout has fewer columns past the limit. [Example](../../crates/rsc-fmt/tests/fixtures/macro-wrap/continued-receiver.rs)
 For a multiline closure argument, the formatter can wrap a condition at the indentation of the caller.
 It changes only existing whitespace. A macro can forward `* data` to `stringify!`, which distinguishes it from `*data`.
 [Closure example](../../crates/rsc-fmt/tests/fixtures/rustfmt/expected/issue-3234.rs)

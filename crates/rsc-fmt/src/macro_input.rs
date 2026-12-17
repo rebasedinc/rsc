@@ -76,6 +76,32 @@ pub(super) fn same_gaps(node: SyntaxNode<'_>, candidate: &[u8], edition: Edition
     after.next().is_none()
 }
 
+/// Give back the comma of the source before each closing delimiter. A list layout adds or removes that comma, and a macro can read it.
+pub(super) fn source_commas(node: SyntaxNode<'_>, candidate: &[u8], edition: Edition) -> Vec<u8> {
+    let closer = |kind| matches!(kind, Kind::Punct(b')' | b']' | b'}'));
+    let old: Vec<_> = node.tokens().filter(|&(kind, _)| !trivia(kind)).collect();
+    let new: Vec<_> = lex(candidate, edition).filter(|t| !trivia(t.kind)).collect();
+    let mut out = Vec::with_capacity(candidate.len());
+    let (mut i, mut copied) = (0, 0);
+    for (j, token) in new.iter().enumerate() {
+        let Some(&(kind, _)) = old.get(i) else { break };
+        if token.kind == Kind::Punct(b',') && kind != token.kind && new.get(j + 1).is_some_and(|t| closer(t.kind)) {
+            out.extend_from_slice(&candidate[copied..token.range.start]);
+            copied = token.range.end;
+            continue;
+        }
+        if kind == Kind::Punct(b',') && token.kind != kind && closer(token.kind) && j > 0 {
+            out.extend_from_slice(&candidate[copied..new[j - 1].range.end]);
+            out.push(b',');
+            copied = new[j - 1].range.end;
+            i += 1;
+        }
+        i += 1;
+    }
+    out.extend_from_slice(&candidate[copied..]);
+    out
+}
+
 fn trivia(kind: Kind) -> bool {
     matches!(
         kind,

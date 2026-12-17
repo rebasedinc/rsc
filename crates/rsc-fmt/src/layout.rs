@@ -2513,7 +2513,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
     // A range without a layout keeps the source of its innermost statement or item. The other code gets its layout.
     let mut kept = Vec::new();
     loop {
-        match layout(tree, options, 0, kept.clone()) {
+        match layout(tree, options, 0, kept.clone(), false) {
             Ok(out) => return Ok(crate::output::line_ends(out, tree.source(), tree.edition())),
             Err(range) if kept.len() < 8 => {
                 kept.push(holder(tree.root(), &range).filter(|r| !kept.contains(r)).ok_or(range)?)
@@ -2543,11 +2543,13 @@ fn layout<'s>(
     options: Options,
     depth: usize,
     kept: Vec<Range<usize>>,
+    // A closure argument protects every token. A call argument only keeps its commas, which `macro_call` restores.
+    observe: bool,
 ) -> LayoutResult<Cow<'s, [u8]>> {
     let source = tree.source();
     let root = tree.root();
     let next_hash = source.iter().position(|&b| b == b'#').unwrap_or(source.len());
-    let mut observed = (root.kind() != NodeKind::File).then_some(root);
+    let mut observed = observe.then_some(root);
     if observed.is_none() && next_hash < source.len() {
         for child in root.children() {
             if let Element::Node(n) = child
@@ -3274,7 +3276,7 @@ impl<'s> Lines<'s> {
         if !chains::grouped_operand(tree.root()).is_some_and(chains::is_closure) {
             return false;
         }
-        let Ok(output) = layout(&tree, options, self.depth, Vec::new()) else {
+        let Ok(output) = layout(&tree, options, self.depth, Vec::new(), true) else {
             return false;
         };
         let argument = output.trim_ascii();
@@ -3283,6 +3285,67 @@ impl<'s> Lines<'s> {
         }
         self.write(argument);
         true
+    }
+
+    /// Lay out a one-row macro group as the arguments of a function call or as an array, when each element is an expression.
+    /// A prefix of `!` puts the callee at its column and reserves the closing punctuation. Tokens and joint punctuation stay.
+    fn macro_call(&self, group: SyntaxNode<'_>, source: &[u8], closing: usize) -> Option<Vec<u8>> {
+        let text = group.text();
+        let path = source[..group.range().start].strip_suffix(b"!")?;
+        let path = &path[path
+            .iter()
+            .rposition(|&b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b':'))
+            .map_or(0, |at| at + 1)..];
+        let column = self.printed_width(0).max(self.depth * 4);
+        let width = chains::row_width(text);
+        if text.starts_with(b"{") || text.contains(&b'\n') || column + width + closing <= 100 {
+            return None;
+        }
+        // Only a call that starts its row, or a value that cannot fit on the next row, keeps its column.
+        // Rustfmt moves a value that fits on the next row, and a condition can move with its whole expression.
+        let before = self.bytes[self.start..]
+            .strip_suffix(b"!")?
+            .strip_suffix(path)?
+            .trim_ascii();
+        let value = before.ends_with(b" =") && !before.ends_with(b"= =") || before.ends_with(b"return");
+        if !before.is_empty() && !(value && (self.depth + 1) * 4 + path.len() + 1 + width + closing > 100) {
+            return None;
+        }
+        // Rustfmt formats parentheses as a call and brackets as an array.
+        let callee = if text.starts_with(b"(") { path.len() + 1 } else { 0 };
+        let pad = (column + closing).checked_sub(self.depth * 4 + callee)?;
+        let mut call = Vec::with_capacity(pad + callee + text.len());
+        call.resize(pad, b'!');
+        if callee != 0 {
+            call.extend_from_slice(path);
+            call.push(b'_');
+        }
+        call.extend_from_slice(text);
+        let tree = rsc_syntax::parse_expression(&call, self.edition);
+        if tree.diagnostics().iter().any(|d| d.rejects_parse()) {
+            return None;
+        }
+        let output = layout(
+            &tree,
+            Options {
+                style_edition: self.style,
+            },
+            self.depth,
+            Vec::new(),
+            false,
+        )
+        .ok()?;
+        let layout = output.trim_ascii().get(pad + callee..)?;
+        // Rustfmt keeps a call with a row that cannot fit. A vertical argument reserves its comma, also the last one.
+        if overflow(layout, column) != 0 {
+            return None;
+        }
+        let argument = macro_input::source_commas(group, layout, self.edition);
+        match macro_input::compare(group, source, &argument, self.edition) {
+            macro_input::Edit::Keep => Some(argument),
+            macro_input::Edit::Spacing(bytes) => Some(bytes),
+            macro_input::Edit::Original => None,
+        }
     }
 
     /// Return whether the continuation rows fit at the new indentation.
@@ -8067,11 +8130,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         layout,
                         bodies.last() == Some(&Body::Match),
                         chains.last(),
+                        file,
                     )?;
-                    // A chain cannot shorten an interior line of a macro in its receiver.
+                    // A chain cannot shorten an interior line of a macro in its receiver, also before the chain breaks.
                     if lines.start > at
                         && lines.start - at > 100
-                        && chains.last().is_some_and(|chain| part.range.end <= chain.first_dot)
+                        && (chains.last().is_some_and(|chain| part.range.end <= chain.first_dot)
+                            || next
+                                .as_ref()
+                                .is_some_and(|p| p.text == b"." && matches!(p.role, Role::Postfix(_))))
                         && let Some(statement) = statements.current.as_mut()
                     {
                         statement.retain |= lines.bytes[at..lines.start]
@@ -9688,6 +9755,7 @@ fn write_part(
     Ok(())
 }
 
+#[expect(clippy::too_many_arguments, reason = "the renderer state of one macro group")]
 fn write_macro_group(
     lines: &mut Lines<'_>,
     node: SyntaxNode<'_>,
@@ -9696,6 +9764,7 @@ fn write_macro_group(
     layout: macro_args::Layout,
     in_match: bool,
     receiver: Option<&BrokenChain>,
+    file: bool,
 ) -> LayoutResult<bool> {
     let style = lines.style;
     let text = node.text();
@@ -9744,6 +9813,24 @@ fn write_macro_group(
         return Ok(false);
     }
     let shape = macro_args::Shape::measure(node);
+    // Style 2021 measures a single method of an assertion before the statement semicolon.
+    let semicolon = style == crate::StyleEdition::E2021
+        && matches!(layout, macro_args::Layout::Assertion)
+        && shape.as_ref().is_some_and(|s| s.count == 1)
+        && suffix.trim_ascii_start().starts_with(b";")
+        && macro_args::MethodChain::plain(node);
+    if file
+        && shape.as_ref().is_none_or(|s| !s.simple)
+        && lists.last().is_none_or(List::vertical)
+        && let Some(argument) = lines.macro_call(
+            node,
+            source,
+            usize::from(closing_width(suffix)) - usize::from(semicolon),
+        )
+    {
+        lines.write(&argument);
+        return Ok(false);
+    }
     let mut chain_column = lines.column();
     if style == crate::StyleEdition::E2021 && matches!(layout, macro_args::Layout::Separate) && text.contains(&b'\n') {
         for (closers, list) in lists.iter().rev().enumerate() {

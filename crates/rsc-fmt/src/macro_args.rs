@@ -102,6 +102,8 @@ pub(super) struct Shape {
     pub(super) width: usize,
     pub(super) count: usize,
     pub(super) short_values: bool,
+    // Rustfmt uses the special layouts of a macro only when each argument is simple.
+    pub(super) simple: bool,
     pub(super) wraps_arguments: bool,
     pub(super) alternative_prefix: usize,
     multiline: bool,
@@ -253,6 +255,7 @@ impl Shape {
         let mut width = 2;
         let mut count = 0;
         let mut short_values = true;
+        let mut simple = true;
         let mut alternative_prefix = 0;
         let mut separated = false;
         let mut trailing_comma = false;
@@ -268,12 +271,14 @@ impl Shape {
             separated |= arg.separated;
             trailing_comma = arg.comma;
             short_values &= arg.simple && arg.text.len() <= 10;
+            simple &= arg.simple;
             count += 1;
         })?;
         Some(Self {
             width,
             count,
             short_values,
+            simple,
             multiline,
             alternative_prefix,
             wraps_arguments: multiline || separated && prefix + width - 2 - usize::from(trailing_comma) > 60,
@@ -487,6 +492,11 @@ pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnM
                 compared = false;
                 simple = true;
             }
+            // `mut` belongs to the borrow before its operand.
+            Element::Token(Kind::Keyword, r) if need_operand && &text[r.start - start..r.end - start] == b"mut" => {
+                first.get_or_insert(r.start);
+                chain = false;
+            }
             Element::Token(kind @ (Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_)), r)
                 if need_operand =>
             {
@@ -521,10 +531,6 @@ pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnM
                 }
             }
             Element::Token(Kind::Punct(b'-' | b'!' | b'&' | b'*'), r) if need_operand => {
-                first.get_or_insert(r.start);
-                chain = false;
-            }
-            Element::Token(Kind::Keyword, r) if need_operand && &text[r.start - start..r.end - start] == b"mut" => {
                 first.get_or_insert(r.start);
                 chain = false;
             }
@@ -661,11 +667,28 @@ pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnM
                     && left.start == r.end + 1
                 {
                     children.next()?;
-                    let ty = match children.next()? {
+                    let mut ty = match children.next()? {
                         Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, r) => r,
                         Element::Node(n) if simple_tuple(n, true) => n.range(),
                         _ => return None,
                     };
+                    // A path type such as `Self::Asset` keeps its joint separators.
+                    while let Some(Element::Token(Kind::Punct(b':'), first)) = children.clone().next()
+                        && first.start == ty.end
+                    {
+                        children.next();
+                        let Element::Token(Kind::Punct(b':'), second) = children.next()? else {
+                            return None;
+                        };
+                        let Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, name) = children.next()?
+                        else {
+                            return None;
+                        };
+                        if second.start != first.end || name.start != second.end {
+                            return None;
+                        }
+                        ty.end = name.end;
+                    }
                     let Element::Token(Kind::Punct(b'>'), right) = children.next()? else {
                         return None;
                     };
