@@ -2,7 +2,7 @@ use super::*;
 use std::collections::BTreeMap;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
-    for item in items(root).filter(|i| word(*i, "fn")) {
+    for item in functions(root) {
         let Some(block) = child(item, N::Block) else { continue };
         let body: Vec<_> = block.child_nodes().collect();
         let mut locals: BTreeMap<_, _> = params(item)
@@ -18,13 +18,15 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             out.add(
                 "clippy::items_after_statements",
                 "adding items after statements is confusing, since items exist from the start of the scope",
-                n.range(),
+                declared(*n),
             );
         }
         for (i, &s) in body.iter().enumerate().filter(|(_, s)| s.kind() == N::Statement) {
             let Some(head) = first(s) else { continue };
             if i + 1 == body.len() && !word(s, "let") {
-                tail(block, s, head, body.iter().rev().nth(1).copied(), out);
+                // A function without a result type returns no value.
+                let returns = child(item, N::Type).is_some_and(|t| !matches!(src(t), "()" | "!"));
+                tail(block, s, head, body.iter().rev().nth(1).copied(), returns, out);
             }
             if head.kind() == N::Pattern {
                 let key = src(head);
@@ -129,7 +131,15 @@ fn shadow(s: Node<'_>, head: Node<'_>, prior: Node<'_>, value: Node<'_>, out: &m
             head.range(),
         )
         .also(prior.range());
-    } else if value.descendants().any(|v| v.kind() == N::Path && src(v) == key) {
+    } else if value.tokens().any(|(kind, r)| {
+        // A macro argument and an inline format argument also read the earlier binding.
+        let text = slice(value, r);
+        match kind {
+            Kind::Ident | Kind::RawIdent => symbol(text) == key,
+            Kind::Literal(_) => text.contains(&format!("{{{key}}}")) || text.contains(&format!("{{{key}:")),
+            _ => false,
+        }
+    }) {
         out.add("clippy::shadow_reuse", format!("`{key}` is shadowed"), head.range())
             .also(prior.range());
     } else {
@@ -170,7 +180,78 @@ fn discarded(root: Node<'_>, s: Node<'_>, n: Node<'_>, out: &mut Output) {
     }
 }
 
-fn tail(block: Node<'_>, s: Node<'_>, n: Node<'_>, prev: Option<Node<'_>>, out: &mut Output) {
+// Clippy follows a block, each branch of `if` and each arm of `match` to the values that a function returns.
+// The result type of a closure is not in the syntax, so a closure gets no finding.
+fn implicit(n: Node<'_>, out: &mut Output) {
+    const RULE: &str = "clippy::implicit_return";
+    let block = match n.kind() {
+        N::Block => Some(n),
+        N::Expression if word(n, "unsafe") => child(n, N::Block),
+        _ => None,
+    };
+    if let Some(block) = block {
+        let last = block.child_nodes().last();
+        if let Some(value) = last
+            .filter(|s| s.kind() == N::Statement && !src(*s).ends_with(';') && !word(*s, "let"))
+            .and_then(first)
+        {
+            implicit(value, out);
+        }
+        return;
+    }
+    if let Some((_, yes, no)) = branches(n) {
+        if let Some(no) = no {
+            implicit(yes, out);
+            implicit(no, out);
+        }
+        return;
+    }
+    if n.kind() == N::Expression {
+        if word(n, "match") {
+            let arms = n.child_nodes().skip(1);
+            for value in arms.filter(|c| !matches!(c.kind(), N::Pattern | N::Condition)) {
+                implicit(value, out);
+            }
+            return;
+        }
+        if word(n, "loop") {
+            // A `break` with a value leaves the nearest loop.
+            let inner: Vec<_> = n
+                .descendants()
+                .skip(1)
+                .filter(|l| l.kind() == N::Expression && (word(*l, "loop") || word(*l, "|")))
+                .map(|l| l.range())
+                .collect();
+            for exit in n
+                .descendants()
+                .filter(|b| b.kind() == N::Expression && word(*b, "break"))
+            {
+                let at = exit.range();
+                if let Some(value) = one(exit)
+                    && !inner.iter().any(|r| r.start <= at.start && at.end <= r.end)
+                {
+                    out.add(RULE, "missing `return` statement", at)
+                        .replace(MACHINE, format!("return {}", src(value)));
+                }
+            }
+            return;
+        }
+        // These macros never give a value.
+        let never = src(n).split_once('!').is_some_and(|(path, _)| {
+            matches!(
+                path.rsplit("::").next().map(str::trim),
+                Some("panic" | "todo" | "unreachable" | "unimplemented")
+            )
+        });
+        if never || ["return", "while", "for"].iter().any(|k| word(n, k)) {
+            return;
+        }
+    }
+    out.add(RULE, "missing `return` statement", n.range())
+        .replace(MACHINE, format!("return {}", src(n)));
+}
+
+fn tail(block: Node<'_>, s: Node<'_>, n: Node<'_>, prev: Option<Node<'_>>, returns: bool, out: &mut Output) {
     if word(n, "return")
         && let Some(v) = one(n)
     {
@@ -180,10 +261,11 @@ fn tail(block: Node<'_>, s: Node<'_>, n: Node<'_>, prev: Option<Node<'_>>, out: 
                 MACHINE,
                 vec![(n.range(), src(v).into()), (n.range().end..end, String::new())],
             );
-    } else if !src(s).ends_with(';') && !word(n, "if") {
-        out.add("clippy::implicit_return", "missing `return` statement", n.range())
-            .replace(MACHINE, format!("return {}", src(n)));
-        if let Some(p) = prev
+    } else if !src(s).ends_with(';') {
+        if returns {
+            implicit(n, out);
+        }
+        if let Some(p) = prev.filter(|_| !word(n, "if"))
             && word(p, "let")
             && first(p).is_some_and(|k| k.text() == n.text())
             && let Some(v) = arg(p)

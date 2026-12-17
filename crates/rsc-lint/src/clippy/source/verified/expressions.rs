@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
-    for f in items(root).filter(|f| function(*f)) {
+    for f in functions(root) {
         let Some(block) = child(f, N::Block) else { continue };
         let statements: Vec<_> = block.child_nodes().collect();
         let assign = |s| one(s).and_then(|n| op(n, "="));

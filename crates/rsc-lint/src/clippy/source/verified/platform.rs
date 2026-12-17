@@ -8,6 +8,93 @@ fn safety(n: Node<'_>) -> Option<Span> {
     }
     Some(prefix.len() - last.len() + 3..prefix.len())
 }
+// A safety comment above the line of `at`, below the line that opens the body.
+// Clippy accepts blank lines and attributes between the comment and the code.
+fn documented(source: &str, floor: usize, at: usize) -> bool {
+    let line = source.get(..at).and_then(|s| s.rfind('\n')).map_or(0, |i| i + 1);
+    let Some((_, text)) = source.get(floor..line).and_then(|s| s.split_once('\n')) else {
+        return false;
+    };
+    let attribute = |l: &str| (l.starts_with("#[") || l.starts_with("#![")) && l.trim_end().ends_with(']');
+    let marked = |s: &str| s.to_ascii_uppercase().contains("SAFETY:");
+    let mut lines = text
+        .lines()
+        .rev()
+        .map(str::trim_start)
+        .filter(|l| !(l.is_empty() || attribute(l)));
+    let Some(last) = lines.next() else { return false };
+    if last.starts_with("//") {
+        return std::iter::once(last)
+            .chain(lines)
+            .take_while(|l| l.starts_with("//"))
+            .any(marked);
+    }
+    // A comment after code on the line above.
+    let trailing = [last.find("//"), last.find("/*")].into_iter().flatten().min();
+    if trailing.and_then(|i| last.get(i + 2..)).is_some_and(|rest| {
+        rest.trim_start()
+            .get(..7)
+            .is_some_and(|s| s.eq_ignore_ascii_case("SAFETY:"))
+    }) {
+        return true;
+    }
+    // A block comment that starts a line and ends the text above.
+    text.rmatch_indices("/*")
+        .find(|(i, _)| {
+            text.get(..*i)
+                .is_some_and(|before| before.rsplit('\n').next().is_some_and(|l| l.trim().is_empty()))
+        })
+        .and_then(|(i, _)| text.get(i..)?.split_once("*/"))
+        .is_some_and(|(comment, after)| marked(comment) && after.trim().is_empty())
+}
+
+// Clippy reports an unsafe block without a safety comment above it, above its statement or at its start.
+fn undocumented(function: Node<'_>, block: Node<'_>, out: &mut Output) {
+    let Ok(source) = str::from_utf8(block.source()) else {
+        return;
+    };
+    let branchy = |n: Node<'_>| ["if", "match", "loop", "while", "for"].iter().any(|k| word(n, k));
+    let at = block.range();
+    let around = |n: &Node<'_>| n.range().start <= at.start && at.end <= n.range().end && n.range() != at;
+    let inner = src(block)
+        .strip_prefix("unsafe")
+        .and_then(|s| s.trim_start().strip_prefix('{'))
+        .map(str::trim_start)
+        .and_then(|s| s.strip_prefix("//").or_else(|| s.strip_prefix("/*")))
+        .is_some_and(|s| s.trim_start().to_ascii_uppercase().starts_with("SAFETY:"));
+    // The search starts below the line that opens the nearest function body.
+    let owner = function
+        .descendants()
+        .filter(|n| n.kind() == N::Item && around(n))
+        .last()
+        .unwrap_or(function);
+    let floor = child(owner, N::Block).unwrap_or(owner).range().start;
+    // The comment can stand above the statement. A match arm, a struct field and a branch keep it at the block.
+    let statement = owner
+        .descendants()
+        .filter(|n| n.kind() == N::Statement && around(n))
+        .last()
+        .filter(|s| {
+            (word(*s, "let") || !one(*s).is_some_and(branchy))
+                && !s.descendants().skip(1).filter(around).any(|n| {
+                    n.kind() == N::Aggregate && src(n).ends_with('}')
+                        || word(n, "match") && !first(n).is_some_and(|scrutinee| around(&scrutinee))
+                })
+        });
+    if inner
+        || documented(source, floor, at.start)
+        || statement.is_some_and(|s| documented(source, floor, s.range().start))
+    {
+        return;
+    }
+    let end = src(block).find('\n').map_or(at.end, |i| at.start + i);
+    out.add(
+        "clippy::undocumented_unsafe_blocks",
+        "unsafe block missing a safety comment",
+        at.start..end,
+    );
+}
+
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
     for n in nodes(root, N::Expression).filter(|x| src(*x).starts_with("asm!(")) {
         if token(n, "att_syntax").is_some() {
@@ -33,10 +120,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 macros.push((key, block.range().start + 1..block.range().end - 1));
             }
         }
+    }
+    // Each function, also a method. A scan of its body reaches the functions inside it.
+    for i in functions(root) {
         let Some(b) = child(i, N::Block) else { continue };
-        if !function(i) {
-            continue;
-        }
         if src(i).starts_with("#[unsafe(no_mangle)]")
             && !word(i, "extern")
             && let Some(v) = child(i, N::Visibility)
@@ -89,6 +176,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
         for n in b.descendants() {
             if n.kind() == N::Expression {
                 if word(n, "unsafe") {
+                    if child(n, N::Block).is_some() {
+                        undocumented(i, n, out);
+                    }
                     unsafe_block(i, n, out);
                     sole_call = child(n, N::Block)
                         .and_then(inner)
@@ -190,13 +280,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
     }
 }
 fn unsafe_block(f: Node<'_>, n: Node<'_>, out: &mut Output) {
-    if safety(n).is_none() {
-        out.add(
-            "clippy::undocumented_unsafe_blocks",
-            "unsafe block missing a safety comment",
-            n.range(),
-        );
-    }
     let reads = nodes(n, N::Postfix)
         .filter(|c| method(*c, "read").is_some_and(|v| ty(f, src(v)).is_some_and(|t| t.starts_with('*'))))
         .map(|v| v.range())

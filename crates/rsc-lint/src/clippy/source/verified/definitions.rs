@@ -329,16 +329,44 @@ fn constructor(root: Node<'_>, n: Node<'_>, out: &mut Output) {
             )
             .replace(MACHINE, format!("{t}({})", values.join(", ")));
         }
-    } else if let Some(names) = fields.iter().copied().map(name).collect::<Option<Vec<_>>>()
-        && names.iter().all(|key| body.split(',').any(|k| k.trim() == *key))
-        && names.iter().copied().ne(body.split(',').map(str::trim))
-    {
-        let start = n.range().end - rest.trim_start().len();
+    } else if let Some(names) = fields.iter().copied().map(name).collect::<Option<Vec<_>>>() {
+        // Each shorthand field with its file offset and its place in the declaration.
+        let mut at = n.range().end - rest.len();
+        let mut given = Vec::new();
+        for part in rest.strip_suffix('}').unwrap_or(rest).split(',') {
+            let key = part.trim();
+            let start = at + part.len() - part.trim_start().len();
+            at += part.len() + 1;
+            // A final comma adds no field. Clippy leaves the base of a struct update in place.
+            if key.is_empty() || key.starts_with("..") {
+                continue;
+            }
+            let Some(order) = names.iter().position(|declared| *declared == key) else {
+                return;
+            };
+            given.push((order, start..start + key.len()));
+        }
+        let (Some((_, head)), Some((_, last))) = (given.first(), given.last()) else {
+            return;
+        };
+        if given.is_sorted_by_key(|(order, _)| *order) {
+            return;
+        }
+        // Clippy keeps the text between the fields and moves only the names.
+        let mut sorted = given.clone();
+        sorted.sort_by_key(|(order, _)| *order);
+        let mut proposal = String::new();
+        for (i, (_, moved)) in sorted.iter().enumerate() {
+            proposal.push_str(slice(n, moved.clone()));
+            if let (Some((_, this)), Some((_, next))) = (given.get(i), given.get(i + 1)) {
+                proposal.push_str(slice(n, this.end..next.start));
+            }
+        }
         out.add(
             "clippy::inconsistent_struct_constructor",
             "struct constructor field order is inconsistent with struct definition field order",
-            start..start + body.len(),
+            head.start..last.end,
         )
-        .replace(MACHINE, names.join(","));
+        .replace(MACHINE, proposal);
     }
 }

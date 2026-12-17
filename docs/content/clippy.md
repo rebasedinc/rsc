@@ -761,10 +761,14 @@ A value with a call, an index or an operator on a value gets `then(|| value)`. T
 `doc_markdown` and `doc_paragraphs_missing_punctuation` follow the pinned driver on each documented item, field and file.
 They use its default `doc-valid-idents` list. An item under an inactive `cfg` needs the activation decision of the host.
 
+`undocumented_unsafe_blocks` follows the pinned driver. A safety comment counts above the block, above its statement or at its start.
+The rule groups for statements, operators, options, branches, collections, expressions, arithmetic and platform checks visit methods as well as free functions.
+
 A restricted item such as `pub(crate)` is not exported. The checks for exported items report only plain `pub`.
 A `pub` item in a private module needs the module facts of the host.
 
-Three comparisons stay incomplete until the host supplies a fact.
+Four comparisons stay incomplete until the host supplies a fact.
+`implicit_return` in a closure needs the result type of the closure. The check reports functions and methods only.
 `a != b` inside a closure needs the operand types. The check proposes `!(a != b)` without them.
 A method call or a dereference in the value of `if_then_some_else_none` needs the receiver type. The check proposes the closure without it.
 A let chain for `collapsible_if` in Rust 2024 needs the minimum Rust version. The check withholds that edit.

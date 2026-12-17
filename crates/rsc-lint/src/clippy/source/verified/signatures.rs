@@ -165,17 +165,68 @@ fn implementation(root: Node<'_>, owner: Node<'_>, f: Node<'_>, key: &str, body:
                 }
             }
         }
-    } else if let Some(expr) = inner(body)
-        && let Some(field) = src(expr).strip_prefix("self.")
-        && field != key
-        && items(root)
-            .any(|n| name(n) == Some(t) && n.child_nodes().any(|v| v.kind() == N::Field && name(v) == Some(key)))
+    } else {
+        getter(root, t, f, key, body, out);
+    }
+}
+
+// The value of a block with one expression and no statement.
+fn result(block: Node<'_>) -> Option<Node<'_>> {
+    one(block).filter(|s| !s.text().ends_with(b";")).and_then(one)
+}
+
+// A getter has only a receiver and returns one field of its type. Clippy compares the types of both fields.
+fn getter(root: Node<'_>, owner: &str, f: Node<'_>, key: &str, body: Node<'_>, out: &mut Output) {
+    let mut receivers = params(f).map(src);
+    let (Some(receiver), None, Some(mut value)) = (receivers.next(), receivers.next(), result(body)) else {
+        return;
+    };
+    // `a_mut` and `a_unchecked` name the field `a`.
+    let exclusive = receiver.starts_with('&') && receiver.contains("mut ");
+    let Some(field) =
+        (if exclusive { key.strip_suffix("_mut") } else { Some(key) }).filter(|_| receiver.ends_with("self"))
+    else {
+        return;
+    };
+    let field = field
+        .strip_suffix("_unchecked")
+        .filter(|_| word(f, "unsafe"))
+        .unwrap_or(field);
+    if word(value, "unsafe")
+        && let Some(nested) = child(value, N::Block).and_then(result)
+    {
+        value = nested;
+    }
+    let text = src(value);
+    let access = text
+        .strip_prefix("&mut ")
+        .or_else(|| text.strip_prefix('&'))
+        .unwrap_or(text);
+    let Some(used) = access
+        .strip_prefix("self.")
+        .filter(|used| *used != field && used.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    else {
+        return;
+    };
+    let owner = owner.split('<').next().unwrap_or(owner);
+    let kind = |key: &str| {
+        let definition = items(root).find(|n| name(*n) == Some(owner))?;
+        fields(definition)
+            .find(|v| name(*v) == Some(key))
+            .map(|v| child(v, N::Type).map(src))
+    };
+    if let (Some(wanted), Some(given)) = (kind(field), kind(used))
+        && wanted == given
     {
         out.add(
             "clippy::misnamed_getters",
             "getter function appears to return the wrong field",
-            f.range(),
+            declared(f),
         )
-        .edit(expr.range(), REVIEW, format!("self.{key}"));
+        .edit(
+            value.range(),
+            REVIEW,
+            format!("{}{field}", text.strip_suffix(used).unwrap_or(text)),
+        );
     }
 }

@@ -429,6 +429,18 @@ fn declared(n: Node<'_>) -> Span {
 fn items(n: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     n.child_nodes().filter(|c| c.kind() == N::Item)
 }
+// Each function that no other function contains: free functions, methods and functions of inline modules.
+// A scan of a function also reaches each function inside it.
+fn functions(root: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    let mut end = 0;
+    root.descendants().filter(move |n| {
+        let outer = function(*n) && n.range().start >= end;
+        if outer {
+            end = n.range().end;
+        }
+        outer
+    })
+}
 fn params(n: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     n.child_nodes().filter(|c| c.kind() == N::Parameter)
 }

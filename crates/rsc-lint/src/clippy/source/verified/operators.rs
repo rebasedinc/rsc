@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
-    for f in items(root).filter(|i| word(*i, "fn")) {
+    for f in functions(root) {
         let mut grouped = None;
         let mut compound = None;
         let mut test = None;

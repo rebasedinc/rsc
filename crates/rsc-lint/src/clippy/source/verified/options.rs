@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static str) -> bool) {
-    for f in items(root).filter(|n| function(*n)) {
+    for f in functions(root) {
         let Some(b) = child(f, N::Block) else { continue };
         let result = child(f, N::Type).filter(|t| src(*t).starts_with("Result<"));
         let forbid =

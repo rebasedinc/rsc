@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
-    for f in items(root).filter(|f| function(*f)) {
+    for f in functions(root) {
         for s in nodes(f, N::Statement) {
             if let Some((p, v)) = binding(s)
                 && src(p) == "_"

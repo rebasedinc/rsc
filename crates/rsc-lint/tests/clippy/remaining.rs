@@ -1173,3 +1173,65 @@ fn attributes_and_result_aliases() {
         assert!(reported(other, Group::Signatures, rule).is_empty(), "{other}");
     }
 }
+
+/// A getter that returns another field of the same type is a probable defect. A method call on a field is no getter.
+/// A constructor with a final comma keeps the declared order. A finding on either form fails a build that denies warnings.
+#[test]
+fn getters_and_constructors() {
+    let input = "pub struct A{a:u8,b:u8,d:Vec<u8>}\nimpl A{\npub fn a(&self)->&u8{&self.b}\npub fn d(&self)->usize{self.d.len()}\n}";
+    assert_eq!(
+        proposals(input, Group::Signatures, "clippy::misnamed_getters"),
+        [Some(input.replace("&self.b", "&self.a"))]
+    );
+    let rule = "clippy::inconsistent_struct_constructor";
+    let input = "pub struct S{x:u8,y:u8}\nfn f(x:u8,y:u8)->S{S {\n    y,\n    x,\n}}";
+    assert_eq!(
+        proposals(input, Group::Definitions, rule),
+        [Some(input.replace("y,\n    x", "x,\n    y"))]
+    );
+    let ordered = "pub struct S{x:u8,y:u8}\nfn f(x:u8,y:u8)->S{S { x, y, }}";
+    assert!(proposals(ordered, Group::Definitions, rule).is_empty());
+}
+
+/// Clippy accepts a safety comment above the block, above its statement or at its start. A method needs one too.
+/// It keeps the comment at the block for a struct field. A missed block hides an unchecked claim.
+#[test]
+fn unsafe_block_comments() {
+    let wrap = |body: &str| format!("unsafe fn f()->u8{{1}}\nstruct S{{x:u8}}\nimpl S{{fn m()->u8{{\n{body}\n}}}}");
+    for (body, blocks) in [
+        ("unsafe { f() }", &["unsafe { f() }"][..]),
+        ("// SAFETY: text.\nunsafe { f() }", &[]),
+        ("// SAFETY: text.\nu8::max(\n1,\nunsafe { f() },\n)", &[]),
+        ("unsafe {\n// SAFETY: text.\nf()\n}", &[]),
+        ("// SAFETY: text.\nS {\nx: unsafe { f() },\n}.x", &["unsafe { f() }"]),
+        ("unsafe {\nf();\nf()\n}", &["unsafe {"]),
+    ] {
+        let found = reported(&wrap(body), Group::Platform, "clippy::undocumented_unsafe_blocks");
+        let found: Vec<_> = found.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(found, blocks, "{body}");
+    }
+}
+
+/// Clippy follows a block, each branch and each arm to the returned values. A function without a result returns none.
+/// A finding on the whole `match` gives an edit that returns from no arm. A macro that panics gives no value.
+#[test]
+fn implicit_returns() {
+    let rule = "clippy::implicit_return";
+    let found = |body: &str, result: &str| {
+        let input = format!("struct S;\nimpl S{{fn m(a:u8){result}{{{body}}}}}");
+        let hits = reported(&input, Group::Statements, rule);
+        hits.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+    };
+    assert_eq!(found("unsafe { g() }", "->u8"), ["g()"]);
+    assert_eq!(
+        found("match a { 0 => 1, 1 => { g() } _ => panic!() }", "->u8"),
+        ["1", "g()"]
+    );
+    assert_eq!(
+        found("if a > 1 { 1 } else if a > 0 { 2 } else { 3 }", "->u8"),
+        ["1", "2", "3"]
+    );
+    assert_eq!(found("loop { if g() == 1 { break 2; } }", "->u8"), ["break 2"]);
+    assert_eq!(found("vec![1]", "->Vec<u8>"), ["vec![1]"]);
+    assert!(found("g()", "").is_empty());
+}

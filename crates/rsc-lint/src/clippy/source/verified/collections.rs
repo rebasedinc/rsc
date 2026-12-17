@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
-    for f in items(root).filter(|n| function(*n)) {
+    for f in functions(root) {
         for n in f.descendants() {
             if let Some((c, b, None)) = branches(n)
                 && let Some(call) = inner(b)
