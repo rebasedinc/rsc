@@ -1,16 +1,15 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static str) -> bool) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static str) -> bool, exports: Exports<'_>) {
     // A trait fixes the signature of each method that it declares.
     let fixed: Vec<_> = nodes(root, N::Item)
         .filter(|n| word(*n, "trait") || word(*n, "impl") && word(*n, "for"))
         .map(|n| n.range())
         .collect();
-    let hidden = hidden(root);
     for f in functions(root) {
         let Some(b) = child(f, N::Block) else { continue };
         // Clippy keeps the signature of an exported function and of a method that a trait declares.
-        if open(f, &hidden).is_none()
+        if exports.private(f)
             && !fixed
                 .iter()
                 .any(|r| r.start < f.range().start && f.range().end <= r.end)

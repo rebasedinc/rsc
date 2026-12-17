@@ -227,8 +227,42 @@ impl Output {
     }
 }
 
+/// The module facts of one file of a crate. The rules that read exports use them.
+#[derive(Clone, Copy, Debug)]
+pub struct Exports<'a> {
+    facts: &'a rsc_resolve::Crate<'a>,
+    file: usize,
+}
+
+impl<'a> Exports<'a> {
+    /// The facts of the file with this index in `facts`.
+    pub fn new(facts: &'a rsc_resolve::Crate<'a>, file: usize) -> Self {
+        Self { facts, file }
+    }
+
+    fn item(self, n: Node<'_>) -> Option<rsc_resolve::Item> {
+        self.facts.item(self.file, n)
+    }
+
+    // The source of the crate exports the definition at the re-exported level.
+    fn public(self, n: Node<'_>) -> bool {
+        self.item(n)
+            .and_then(|i| i.effective)
+            .is_some_and(|e| e.reexported == rsc_resolve::Visibility::Public)
+    }
+
+    // No source and no macro output can export the definition. Partial facts prove no absence.
+    fn private(self, n: Node<'_>) -> bool {
+        self.facts.partial().is_none()
+            && self.item(n).is_some_and(|i| {
+                i.largest
+                    .is_none_or(|e| e.reexported != rsc_resolve::Visibility::Public)
+            })
+    }
+}
+
 /// Compare one resolved group. The caller supplies uniform effective levels for this input.
-/// Resolve policy before choosing between competing diagnostics.
+/// The file counts as the root of a crate. Resolve policy before choosing between competing diagnostics.
 ///
 /// # Errors
 /// Return the source range for invalid UTF-8.
@@ -237,10 +271,32 @@ pub fn check(
     group: Group<'_>,
     enabled: impl Fn(&'static str) -> bool,
 ) -> Result<Vec<Report>, Range<usize>> {
+    check_with(root, group, enabled, None)
+}
+
+/// Compare one resolved group with the module facts of the file. Without them, the file counts as a crate root,
+/// and each module file that it declares counts as empty.
+///
+/// # Errors
+/// Return the source range for invalid UTF-8.
+pub fn check_with(
+    root: SyntaxNode<'_>,
+    group: Group<'_>,
+    enabled: impl Fn(&'static str) -> bool,
+    exports: Option<Exports<'_>>,
+) -> Result<Vec<Report>, Range<usize>> {
     str::from_utf8(root.source()).map_err(|_| 0..root.source().len())?;
+    let own;
+    let exports = match exports {
+        Some(exports) => exports,
+        None => {
+            own = alone(root);
+            Exports::new(&own, 0)
+        }
+    };
     let mut out = Output::default();
     match group {
-        Group::Imports { limit, rename, crates } => imports::run(root, &mut out, limit, rename, crates),
+        Group::Imports { limit, rename, crates } => imports::run(root, &mut out, limit, rename, crates, exports),
         Group::Spelling {
             minimum,
             nesting,
@@ -249,9 +305,9 @@ pub fn check(
         } => spelling::run(root, &mut out, [minimum, nesting], module, allowed, &enabled),
         Group::Lifetimes => lifetimes::run(root, &mut out),
         Group::Traits => traits::run(root, &mut out),
-        Group::Members => members::run(root, &mut out),
+        Group::Members => members::run(root, &mut out, exports),
         Group::Branches => branches::run(root, &mut out),
-        Group::Options => options::run(root, &mut out, &enabled),
+        Group::Options => options::run(root, &mut out, &enabled, exports),
         Group::Arithmetic => arithmetic::run(root, &mut out),
         Group::Expressions => expressions::run(root, &mut out),
         Group::Collections => collections::run(root, &mut out),
@@ -282,19 +338,19 @@ pub fn check(
         Group::Standard => standard::run(root, &mut out),
         Group::Macros(names) => macros::run(root, &mut out, names),
         Group::Unknown => return Ok(Vec::new()),
-        Group::Signatures => signatures::run(root, &mut out, enabled("clippy::must_use_without_reason")),
+        Group::Signatures => signatures::run(root, &mut out, enabled("clippy::must_use_without_reason"), exports),
         Group::Bindings(limit) => bindings::run(root, limit, &mut out),
         Group::Operators(minor) => operators::run(root, &mut out, minor),
         Group::Patterns => patterns::run(root, &mut out, enabled("clippy::manual_unwrap_or_default")),
         Group::Loops => loops::run(root, &mut out),
         Group::Format => format::run(root, &mut out),
-        Group::Docs(include) => docs::run(root, &mut out, include),
+        Group::Docs(include) => docs::run(root, &mut out, include, exports),
         Group::Numbers => numbers::run(root, &mut out),
         Group::Booleans => booleans::run(root, &mut out, &enabled),
         Group::Spans => spans::run(root, &mut out),
         Group::Statements => statements::run(root, &mut out),
         Group::Storage => storage::run(root, &mut out),
-        Group::Definitions => definitions::run(root, &mut out),
+        Group::Definitions => definitions::run(root, &mut out, exports),
         Group::Strings => strings::run(root, &mut out, enabled("clippy::string_add_assign")),
     }
     out.0.retain(|r| enabled(r.finding.rule));
@@ -321,6 +377,19 @@ pub fn check(
         }
     }
     Ok(out.0)
+}
+
+// The file alone as the root of a crate: no external crate and no active `cfg` option. Each other module file is empty.
+fn alone(root: Node<'_>) -> rsc_resolve::Crate<'_> {
+    let source = root.source();
+    let input = rsc_resolve::Input {
+        edition: root.edition(),
+        crates: &[],
+        cfg: &|_: &str, _: Option<&str>| Some(false),
+    };
+    rsc_resolve::Crate::read("lib.rs", &input, &mut |path: &str| {
+        Some(if path == "lib.rs" { source } else { b"".as_slice() })
+    })
 }
 
 /// Compare rustc `unreachable_pub` on one crate. Each report holds the index of its file in the facts.
@@ -427,46 +496,9 @@ fn word(n: Node<'_>, w: &str) -> bool {
 fn exported(n: Node<'_>) -> Option<Node<'_>> {
     child(n, N::Visibility).filter(|v| src(*v) == "pub")
 }
-// The ranges whose `pub` items the crate does not export: each inline module without `pub` that no `pub use` of
-// this file names, and the inherent implementations of each type that is not exported.
-// A re-export from another file needs the module facts of the host.
-fn hidden(root: Node<'_>) -> Vec<Span> {
-    let item = |n: &Node<'_>, kinds: &[&str]| n.kind() == N::Item && kinds.iter().any(|k| word(*n, k));
-    let uses: Vec<_> = root
-        .descendants()
-        .filter(|n| item(n, &["use"]) && exported(*n).is_some())
-        .collect();
-    let mut ranges: Vec<_> = root
-        .descendants()
-        .filter(|n| item(n, &["mod"]) && exported(*n).is_none())
-        .filter(|n| !name(*n).is_some_and(|key| uses.iter().any(|u| occurrences(*u, key).next().is_some())))
-        .map(|n| n.range())
-        .collect();
-    let private: Vec<_> = root
-        .descendants()
-        .filter(|n| item(n, &["struct", "enum"]) && open(*n, &ranges).is_none())
-        .filter_map(name)
-        .collect();
-    let owned = root
-        .descendants()
-        .filter(|n| item(n, &["impl"]) && !word(*n, "for"))
-        .filter(|n| {
-            child(*n, N::Type).is_some_and(|t| {
-                let path = src(t).split('<').next().unwrap_or_default();
-                private.contains(&path.rsplit("::").next().unwrap_or(path).trim())
-            })
-        })
-        .map(|n| n.range());
-    ranges.extend(owned);
-    ranges
-}
-// An item inside a hidden range is not exported.
-fn open<'a>(n: Node<'a>, hidden: &[Span]) -> Option<Node<'a>> {
-    exported(n).filter(|_| {
-        !hidden
-            .iter()
-            .any(|r| r.start < n.range().start && n.range().end <= r.end)
-    })
+// The visibility of a `pub` item that the crate exports.
+fn open<'a>(n: Node<'a>, exports: Exports<'_>) -> Option<Node<'a>> {
+    exported(n).filter(|_| exports.public(n))
 }
 // Clippy reports an item without its attributes and documentation.
 fn declared(n: Node<'_>) -> Span {

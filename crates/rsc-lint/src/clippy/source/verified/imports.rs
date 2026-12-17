@@ -1,6 +1,13 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, limit: usize, rename: (&str, &str), crates: &[&str]) {
+pub(super) fn run(
+    root: Node<'_>,
+    out: &mut Output,
+    limit: usize,
+    rename: (&str, &str),
+    crates: &[&str],
+    exports: Exports<'_>,
+) {
     let mut late = Output::default();
     for i in items(root) {
         if let Some(path) = src(i).strip_prefix("use ").and_then(|s| s.strip_suffix(';'))
@@ -77,18 +84,36 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, limit: usize, rename: (&str,
                 }
             }
         }
-        if word(i, "mod") && child(i, N::Visibility).is_none() {
-            for item in items(i) {
-                if let Some(v) = child(item, N::Visibility)
-                    && src(v) == "pub(crate)"
-                {
-                    late.add(
-                        "clippy::redundant_pub_crate",
-                        "pub(crate) struct inside private module",
-                        item.range().start..item.range().end - usize::from(src(item).ends_with(';')),
-                    )
-                    .edit(v.range(), MACHINE, "pub");
-                }
+        // Clippy reports an item with the scope of the crate root in a module that the crate does not export.
+        for item in nodes(i, N::Item) {
+            let (Some(v), Some(facts)) = (child(item, N::Visibility), exports.item(item)) else {
+                continue;
+            };
+            let module = exports.facts.module(facts.module);
+            if facts.nominal == rsc_resolve::Visibility::Restricted(0)
+                && facts.owner == rsc_resolve::Owner::Module
+                && !facts.macros
+                && exports.private(item)
+                && module.is_some_and(|m| {
+                    m.largest
+                        .is_none_or(|e| e.reexported != rsc_resolve::Visibility::Public)
+                })
+            {
+                // An item ends with its name. A `use` item with a group or a glob has no name and ends with `;`.
+                let full = item.range().end;
+                let end = if word(item, "use") {
+                    full - usize::from(src(item).ends_with(';') && !word(item, "{") && !word(item, "*"))
+                } else if word(item, "crate") {
+                    ident_last(item)
+                } else {
+                    title(item).map_or(full, |r| r.end)
+                };
+                late.add(
+                    "clippy::redundant_pub_crate",
+                    format!("pub(crate) {} inside private module", kind_name(item)),
+                    declared(item).start..end,
+                )
+                .edit(v.range(), MACHINE, "pub");
             }
         }
         // An implementation in a module or a function belongs to the item that holds it.
@@ -286,4 +311,37 @@ fn absolute(root: Node<'_>, p: Node<'_>, limit: usize, crates: &[&str]) -> Optio
 }
 fn name_of(n: Node<'_>) -> Option<&str> {
     title(n).map(|r| slice(n, r))
+}
+
+// The end of the last name of an item, such as the new name of an external crate.
+fn ident_last(n: Node<'_>) -> usize {
+    let full = n.range().end;
+    n.children()
+        .filter_map(|c| match c {
+            Element::Token(Kind::Ident | Kind::RawIdent, r) => Some(r.end),
+            _ => None,
+        })
+        .last()
+        .unwrap_or(full)
+}
+
+// The description of the kind of an item that rustc gives.
+fn kind_name(n: Node<'_>) -> &'static str {
+    let names = [
+        ("fn", "function"),
+        ("use", "import"),
+        ("mod", "module"),
+        ("struct", "struct"),
+        ("enum", "enum"),
+        ("union", "union"),
+        ("trait", "trait"),
+        ("type", "type alias"),
+        ("const", "constant"),
+    ];
+    match names.into_iter().find(|(w, _)| word(n, w)) {
+        Some((_, name)) => name,
+        None if word(n, "static") && word(n, "mut") => "mutable static",
+        None if word(n, "static") => "static",
+        None => "extern crate",
+    }
 }

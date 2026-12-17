@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)>) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)>, exports: Exports<'_>) {
     for attr in root
         .descendants()
         .filter(|a| a.kind() == N::Attribute && src(*a).starts_with("#[doc = include_str!("))
@@ -14,7 +14,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
             .replace(MACHINE, format!("#[cfg_attr(doc, {inner})]"));
         }
     }
-    let hidden = hidden(root);
     // Clippy checks the first paragraph of a free item only.
     let owners: Vec<_> = root
         .descendants()
@@ -63,7 +62,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
             && let Some(next) = lines.get(1)
             && let Some(third) = lines.get(2)
             && src(head).ends_with('.')
-            && open(item, &hidden).is_some()
+            && open(item, exports).is_some()
             && !owners
                 .iter()
                 .any(|r| r.start < item.range().start && item.range().end < r.end)
@@ -155,7 +154,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
         words.line(0, "", "", out);
         out.0.splice(first..first, words.early);
         out.0.append(&mut late);
-        signature(item, &hidden, out);
+        signature(item, exports, out);
     }
 }
 
@@ -164,8 +163,8 @@ fn content<'a>(line: Option<&Node<'a>>) -> &'a str {
         .unwrap_or_default()
 }
 
-fn signature(item: Node<'_>, hidden: &[Span], out: &mut Output) {
-    let (Some(vis), Some(body)) = (open(item, hidden), child(item, N::Block)) else {
+fn signature(item: Node<'_>, exports: Exports<'_>, out: &mut Output) {
+    let (Some(vis), Some(body)) = (open(item, exports), child(item, N::Block)) else {
         return;
     };
     let start = vis.range().start;

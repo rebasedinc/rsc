@@ -1,6 +1,6 @@
 //! rustc `unreachable_pub`: an item written `pub` that no other crate can reach.
 
-use rsc_resolve::{Crate, Effective, Item, Visibility};
+use rsc_resolve::{Crate, Effective, Item, Owner, Visibility};
 
 use super::{Element, MACHINE, N, Node, Report, Span, child, declared, slice};
 use crate::attribute::trivia;
@@ -15,9 +15,14 @@ pub(super) fn run(facts: &Crate<'_>) -> Vec<(usize, Report)> {
     }
     for (file, (_, tree)) in facts.files().enumerate() {
         for node in tree.root().descendants().filter(|n| n.kind() == N::Item) {
-            let (Some(item), Some(vis)) = (facts.item(file, node), child(node, N::Visibility)) else { continue };
-            // The bound of unexpanded macros must leave the item unreachable.
-            if item.nominal != Visibility::Public || item.largest.is_some_and(|e| e.reachable == Visibility::Public) {
+            let (Some(item), Some(vis)) = (facts.item(file, node), child(node, N::Visibility)) else {
+                continue;
+            };
+            // rustc reads items, foreign items and inherent members. The bound of the macros must leave them unreachable.
+            if !matches!(item.owner, Owner::Module | Owner::Inherent)
+                || item.nominal != Visibility::Public
+                || item.largest.is_some_and(|e| e.reachable == Visibility::Public)
+            {
                 continue;
             }
             let mut report = Report::new("unreachable_pub", "unreachable `pub` item", definition(node));
@@ -25,7 +30,7 @@ pub(super) fn run(facts: &Crate<'_>) -> Vec<(usize, Report)> {
             if scope(item.effective) == scope(item.largest) {
                 report.edit(vis.range(), MACHINE, scope(item.effective));
             }
-            if !item.associated {
+            if item.owner == Owner::Module {
                 report.finding.advice = Some(("help", "or consider exporting it for use by other crates".into()));
             }
             out.push((file, report));
@@ -86,7 +91,9 @@ fn definition(node: Node<'_>) -> Span {
     } else {
         tokens.iter().skip_while(|t| !NAMED.contains(&t.0)).nth(1)
     };
-    let bounds = has("trait").then(|| node.child_nodes().filter(|c| c.kind() == N::Path).last()).flatten();
+    let bounds = has("trait")
+        .then(|| node.child_nodes().filter(|c| c.kind() == N::Path).last())
+        .flatten();
     let close = bounds.map(|p| p.range().end).or_else(|| end(N::Generics));
     start..close.unwrap_or_else(|| name.map_or(full, |t| t.1.end))
 }

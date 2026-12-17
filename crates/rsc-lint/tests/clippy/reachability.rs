@@ -127,7 +127,13 @@ fn unreachable_items() {
                 .into_iter()
                 .map(|(r, mode, text)| (source.get(r).unwrap_or_default(), mode, text))
                 .collect();
-            (paths[file], range.start, source.get(range).unwrap_or_default(), edits, help)
+            (
+                paths[file],
+                range.start,
+                source.get(range).unwrap_or_default(),
+                edits,
+                help,
+            )
         })
         .collect();
     rows.sort_by_key(|row| (row.0, row.1));
@@ -144,7 +150,12 @@ fn unreachable_items() {
         row("lib.rs", "self::inner::h", "pub(crate)", true),
         row("lib.rs", "pub fn method(&self)", "pub(crate)", false),
         row("lib.rs", "pub fn ext(x: i32) -> i32;", "pub(crate)", true),
-        row("lib.rs", "pub fn generic<T: Clone>(x: T) -> T\n    where\n        T: Copy,", "pub(crate)", true),
+        row(
+            "lib.rs",
+            "pub fn generic<T: Clone>(x: T) -> T\n    where\n        T: Copy,",
+            "pub(crate)",
+            true,
+        ),
         row("lib.rs", "pub const C: u8", "pub(crate)", true),
         row("lib.rs", "pub trait Bounded: Clone", "pub(crate)", true),
         row("lib.rs", "crate::inline", "pub(crate)", true),

@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool, exports: Exports<'_>) {
     let functions = || root.descendants().filter(|n| n.kind() == N::Item && word(*n, "fn"));
     for f in functions() {
         for p in params(f).filter_map(first) {
@@ -17,7 +17,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
         .filter(|n| n.kind() == N::Item && word(*n, "impl"))
         .map(|n| (n.range(), word(n, "for"), n))
         .collect();
-    let hidden = hidden(root);
     for f in functions() {
         let (Some(id), Some(body)) = (ident(f), child(f, N::Block)) else {
             continue;
@@ -101,7 +100,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
                 );
             }
         } else if must_use.is_none()
-            && open(f, &hidden).is_some()
+            && open(f, exports).is_some()
             && result != "()"
             && !fallible
             && !params(f).any(|p| src(p).contains("&mut "))
@@ -142,7 +141,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
                 );
             }
             if src(t).starts_with('*')
-                && open(f, &hidden).is_some()
+                && open(f, exports).is_some()
                 && !word(f, "unsafe")
                 && let Some(key) = first(p)
             {

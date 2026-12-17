@@ -154,8 +154,6 @@ pub(crate) struct Def<'t> {
     pub(crate) children: Vec<usize>,
     /// Its own generic type and const parameters.
     pub(crate) params: Vec<&'t str>,
-    /// rustc's `unreachable_pub` reads it.
-    pub(crate) checked: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -223,7 +221,11 @@ fn name(kind: Kind) -> bool {
 }
 
 fn text(node: SyntaxNode<'_>, range: std::ops::Range<usize>) -> &str {
-    let text = node.source().get(range).and_then(|b| str::from_utf8(b).ok()).unwrap_or_default();
+    let text = node
+        .source()
+        .get(range)
+        .and_then(|b| str::from_utf8(b).ok())
+        .unwrap_or_default();
     text.strip_prefix("r#").unwrap_or(text)
 }
 
@@ -247,7 +249,11 @@ pub(crate) fn direct(node: SyntaxNode<'_>) -> Vec<Token<'_>> {
 
 /// The last name of a path.
 fn last(path: SyntaxNode<'_>) -> &str {
-    direct(path).into_iter().rev().find(|(_, k)| word(*k)).map_or("", |t| t.0)
+    direct(path)
+        .into_iter()
+        .rev()
+        .find(|(_, k)| word(*k))
+        .map_or("", |t| t.0)
 }
 
 fn child(node: SyntaxNode<'_>, kind: N) -> Option<SyntaxNode<'_>> {
@@ -283,7 +289,10 @@ fn group<'a, 't>(tokens: &'a [Token<'t>]) -> Option<&'a [Token<'t>]> {
 
 /// The value of a string literal.
 fn unquote(literal: &str) -> &str {
-    let raw = literal.trim_start_matches('r').trim_start_matches('#').trim_end_matches('#');
+    let raw = literal
+        .trim_start_matches('r')
+        .trim_start_matches('#')
+        .trim_end_matches('#');
     raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(raw)
 }
 
@@ -294,8 +303,8 @@ fn evaluate(tokens: &[Token<'_>], cfg: Cfg<'_>, depth: usize) -> Option<bool> {
         return None;
     }
     match rest.first().map(|t| t.0) {
-        None => cfg(*name, None),
-        Some("=") if rest.len() == 2 => cfg(*name, Some(unquote(rest.get(1)?.0))),
+        None => cfg(name, None),
+        Some("=") if rest.len() == 2 => cfg(name, Some(unquote(rest.get(1)?.0))),
         Some("(") => {
             let parts = commas(group(rest)?);
             let mut values = parts.iter().map(|p| evaluate(p, cfg, depth + 1));
@@ -361,13 +370,21 @@ impl<'t> Attrs<'t> {
 
     fn meta(&mut self, body: &[Token<'t>], cfg: Cfg<'_>) {
         let length = body.iter().take_while(|(t, kind)| word(*kind) || *t == ":").count();
-        let path: Vec<&str> = body.iter().take(length).filter(|(t, _)| *t != ":").map(|t| t.0).collect();
+        let path: Vec<&str> = body
+            .iter()
+            .take(length)
+            .filter(|(t, _)| *t != ":")
+            .map(|t| t.0)
+            .collect();
         let rest = body.get(length..).unwrap_or_default();
         match path.as_slice() {
             ["cfg"] => self.active = both(self.active, group(rest).and_then(|p| evaluate(p, cfg, 0))),
             ["cfg_attr"] => {
                 let parts = group(rest).map(commas).unwrap_or_default();
-                match parts.split_first().map(|(predicate, attrs)| (evaluate(predicate, cfg, 0), attrs)) {
+                match parts
+                    .split_first()
+                    .map(|(predicate, attrs)| (evaluate(predicate, cfg, 0), attrs))
+                {
                     Some((Some(true), attrs)) => {
                         for attr in attrs {
                             self.meta(attr, cfg);
@@ -378,7 +395,12 @@ impl<'t> Attrs<'t> {
                 }
             }
             ["test" | "bench"] => self.active = Some(false),
-            ["path"] => self.path = rest.get(1).filter(|_| rest.first().is_some_and(|t| t.0 == "=")).map(|t| unquote(t.0)),
+            ["path"] => {
+                self.path = rest
+                    .get(1)
+                    .filter(|_| rest.first().is_some_and(|t| t.0 == "="))
+                    .map(|t| unquote(t.0))
+            }
             ["derive"] => {
                 for derive in group(rest).map(commas).unwrap_or_default() {
                     let name = derive.iter().rev().find(|(_, kind)| word(*kind)).map(|t| t.0);
@@ -418,7 +440,9 @@ pub(crate) fn declarations(
                 continue;
             }
         }
-        let Some(name) = words.get(1).map(|t| t.0) else { continue };
+        let Some(name) = words.get(1).map(|t| t.0) else {
+            continue;
+        };
         if words.iter().any(|t| t.0 == "{") {
             let dir = join(base, attrs.path.unwrap_or(name));
             declarations(item, cfg, [own, &dir], true, found, partial);
@@ -483,7 +507,6 @@ pub(crate) fn collect<'t>(
             owner: None,
             children: Vec::new(),
             params: Vec::new(),
-            checked: false,
         },
         None,
     );
@@ -507,7 +530,9 @@ impl<'t> Collector<'t, '_> {
     fn add(&mut self, def: Def<'t>, binding: Option<(&'t str, Ns)>) -> usize {
         let d = self.model.defs.len();
         if let Some((name, ns)) = binding.filter(|(name, _)| *name != "_") {
-            self.model.scopes[def.scope].names.insert(Key { name, ns, anon: 0 }, Decl::Def(d));
+            self.model.scopes[def.scope]
+                .names
+                .insert(Key { name, ns, anon: 0 }, Decl::Def(d));
         }
         if let Some(owner) = def.owner {
             self.model.defs[owner].children.push(d);
@@ -526,7 +551,9 @@ impl<'t> Collector<'t, '_> {
         if all.windows(3).any(|w| matches!(w, [(":", _), (":", _), ("*", _)])) {
             self.partial("macro glob");
         }
-        self.model.seeds.extend(all.iter().filter(|(_, kind)| word(*kind)).map(|t| t.0));
+        self.model
+            .seeds
+            .extend(all.iter().filter(|(_, kind)| word(*kind)).map(|t| t.0));
     }
 
     /// Record an item-level macro call: a path, `!` and a token tree. Its output can name each word in its tokens.
@@ -552,7 +579,9 @@ impl<'t> Collector<'t, '_> {
 
     /// The written visibility of a node, or its module.
     fn visibility(&mut self, node: SyntaxNode<'t>, module: usize) -> Visibility {
-        let Some(vis) = child(node, N::Visibility) else { return Visibility::Restricted(module) };
+        let Some(vis) = child(node, N::Visibility) else {
+            return Visibility::Restricted(module);
+        };
         let words: Vec<&str> = tokens(vis).into_iter().filter(|(_, k)| word(*k)).map(|t| t.0).collect();
         let found = match words.as_slice() {
             ["pub"] => return Visibility::Public,
@@ -593,7 +622,9 @@ impl<'t> Collector<'t, '_> {
 
     /// The type and const parameter names of a declaration.
     fn params(node: SyntaxNode<'t>) -> Vec<&'t str> {
-        let Some(generics) = child(node, N::Generics) else { return Vec::new() };
+        let Some(generics) = child(node, N::Generics) else {
+            return Vec::new();
+        };
         let mut names: Vec<&'t str> = generics
             .child_nodes()
             .filter(|c| c.kind() == N::TypeParameter)
@@ -692,7 +723,6 @@ impl<'t> Collector<'t, '_> {
             owner: None,
             children: Vec::new(),
             params: Self::params(node),
-            checked: true,
         };
         let (kind, binding) = match kind {
             "fn" => (DefKind::Fn, Some((name, Ns::Value))),
@@ -730,7 +760,6 @@ impl<'t> Collector<'t, '_> {
                             kind: DefKind::Macro,
                             scope: 0,
                             nominal: Visibility::Public,
-                            checked: false,
                             ..def
                         },
                         Some((name, Ns::Macro)),
@@ -740,8 +769,7 @@ impl<'t> Collector<'t, '_> {
             }
             _ => return,
         };
-        let checked = !matches!(kind, DefKind::Impl(_));
-        let d = self.add(Def { kind, checked, ..def }, binding);
+        let d = self.add(Def { kind, ..def }, binding);
         self.model.scopes[scope].items.push(d);
         match kind {
             DefKind::Mod(inner) if words.iter().any(|t| t.0 == "{") => self.module(file, node, inner),
@@ -789,7 +817,6 @@ impl<'t> Collector<'t, '_> {
                     owner: Some(owner),
                     children: Vec::new(),
                     params: Vec::new(),
-                    checked: false,
                 },
                 None,
             );
@@ -823,7 +850,6 @@ impl<'t> Collector<'t, '_> {
                     owner: Some(owner),
                     children: Vec::new(),
                     params: Vec::new(),
-                    checked: false,
                 },
                 Some((name, Ns::Type)),
             );
@@ -833,9 +859,9 @@ impl<'t> Collector<'t, '_> {
 
     /// The associated items of a trait or an implementation. A trait binds them in its own scope.
     fn members(&mut self, file: usize, node: SyntaxNode<'t>, owner: usize, space: Option<usize>) {
-        let (at, module, inherited, inherent) = {
+        let (at, module, inherited) = {
             let def = &self.model.defs[owner];
-            (def.at, def.module, def.nominal, def.kind == DefKind::Impl(false))
+            (def.at, def.module, def.nominal)
         };
         for member in node.child_nodes().filter(|c| c.kind() == N::Item) {
             let attrs = Attrs::read(member, self.cfg, false);
@@ -885,7 +911,6 @@ impl<'t> Collector<'t, '_> {
                     owner: Some(owner),
                     children: Vec::new(),
                     params: Self::params(member),
-                    checked: inherent,
                 },
                 space.map(|_| (name, ns)),
             );
@@ -905,7 +930,11 @@ impl<'t> Collector<'t, '_> {
                 }
             }
             let words = direct(member);
-            let (kind, ns, keyword) = match words.iter().map(|t| t.0).find(|w| matches!(*w, "fn" | "static" | "type")) {
+            let (kind, ns, keyword) = match words
+                .iter()
+                .map(|t| t.0)
+                .find(|w| matches!(*w, "fn" | "static" | "type"))
+            {
                 Some("fn") => (DefKind::Fn, Ns::Value, "fn"),
                 Some("static") => (DefKind::Static, Ns::Value, "static"),
                 Some(_) => (DefKind::ForeignTy, Ns::Type, "type"),
@@ -930,7 +959,6 @@ impl<'t> Collector<'t, '_> {
                     owner: None,
                     children: Vec::new(),
                     params: Self::params(member),
-                    checked: true,
                 },
                 Some((name, ns)),
             );
@@ -953,11 +981,7 @@ impl<'t> Collector<'t, '_> {
             }
         }
         let mut at = 0;
-        let tree = Tree {
-            scope,
-            def,
-            nominal,
-        };
+        let tree = Tree { scope, def, nominal };
         self.tree(&words, &mut at, &tree, Vec::new(), false);
     }
 
@@ -989,14 +1013,28 @@ impl<'t> Collector<'t, '_> {
                     *at += 1;
                 }
                 _ => {
-                    let renamed = if words.get(*at) == Some(&"as") { words.get(*at + 1).copied() } else { None };
+                    let renamed = if words.get(*at) == Some(&"as") {
+                        words.get(*at + 1).copied()
+                    } else {
+                        None
+                    };
                     if renamed.is_some() {
                         *at += 2;
                     }
-                    let anon = if renamed == Some("_") { self.model.imports.len() + 1 } else { 0 };
+                    let anon = if renamed == Some("_") {
+                        self.model.imports.len() + 1
+                    } else {
+                        0
+                    };
                     if w == "self" {
                         let Some(module) = prefix.pop() else { return };
-                        return self.import(tree, prefix, global, Some((module, true)), (renamed.unwrap_or(module), anon));
+                        return self.import(
+                            tree,
+                            prefix,
+                            global,
+                            Some((module, true)),
+                            (renamed.unwrap_or(module), anon),
+                        );
                     }
                     return self.import(tree, prefix, global, Some((w, false)), (renamed.unwrap_or(w), anon));
                 }

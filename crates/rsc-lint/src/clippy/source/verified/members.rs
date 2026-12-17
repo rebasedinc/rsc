@@ -18,9 +18,8 @@ fn docs(out: &mut Output, n: Node<'_>, what: &str, private: bool) {
         );
     }
 }
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
     let mut late = Output::default();
-    let hidden = hidden(root);
     // Each item of the file and of its inline modules, in source order.
     let mut all = Vec::new();
     let mut next: Vec<_> = items(root).collect();
@@ -33,9 +32,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
         }
     }
     for i in all {
-        let private = open(i, &hidden).is_none();
+        let private = exports.private(i);
         if function(i) {
-            method_item(root, i, None, &hidden, out);
+            method_item(root, i, None, exports, out);
         } else if word(i, "struct") || word(i, "union") {
             docs(out, i, if word(i, "union") { "a union" } else { "a struct" }, private);
             if child(i, N::Visibility).is_some()
@@ -50,22 +49,22 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 .also(f.range());
             }
             for f in fields(i) {
-                docs(out, f, "a field", private || exported(f).is_none());
+                docs(out, f, "a field", exports.private(f));
             }
         } else if word(i, "enum") {
             docs(out, i, "an enum", private);
             for v in fields(i) {
-                docs(out, v, "a variant", private);
+                docs(out, v, "a variant", exports.private(v));
                 for f in fields(v) {
-                    docs(out, f, "a field", private);
+                    docs(out, f, "a field", exports.private(f));
                 }
             }
         } else if word(i, "trait") {
             docs(out, i, "a trait", private);
             for m in items(i) {
-                docs(out, m, member(m), private);
-                // Clippy reports a method with a body in an exported trait.
-                if !private && function(m) && child(m, N::Block).is_some() {
+                docs(out, m, member(m), exports.private(m));
+                // Clippy reports an exported method with a body.
+                if exports.public(m) && function(m) && child(m, N::Block).is_some() {
                     inline(m, out);
                 }
             }
@@ -80,17 +79,15 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             if !word(i, "for") {
                 for m in items(i) {
                     if function(m) {
-                        method_item(root, m, Some(src(t)), &hidden, out);
+                        method_item(root, m, Some(src(t)), exports, out);
                     } else {
-                        docs(out, m, member(m), open(m, &hidden).is_none());
+                        docs(out, m, member(m), exports.private(m));
                     }
                 }
             } else if let Some(ty) = i.child_nodes().filter(|x| x.kind() == N::Type).nth(1) {
                 // The crate exports a method of a trait implementation when it exports the trait and the type.
-                if public(root, &hidden, src(t)) && (unnamed(i, src(ty)) || public(root, &hidden, src(ty))) {
-                    for m in items(i).filter(|m| function(*m)) {
-                        inline(m, out);
-                    }
+                for m in items(i).filter(|m| function(*m) && exports.public(*m)) {
+                    inline(m, out);
                 }
                 if src(t) == "std::fmt::Debug"
                     && let Some(def) = items(root).find(|m| name(*m) == Some(src(ty)))
@@ -129,11 +126,11 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
         .into_iter()
         .find_map(|(key, what)| word(i, key).then_some(what))
         {
-            // `#[macro_export]` exports a macro.
+            // Only `#[macro_export]` exports a macro. The module facts hold no other macro.
             let exported = i
                 .child_nodes()
                 .any(|a| a.kind() == N::Attribute && src(a).starts_with("#[macro_export"));
-            docs(out, i, what, private && !exported);
+            docs(out, i, what, (private || word(i, "macro_rules")) && !exported);
         }
     }
     out.0.extend(late.0);
@@ -149,89 +146,6 @@ fn inline(m: Node<'_>, out: &mut Output) {
     }
 }
 
-// The traits and types that each module names without an import, and the primitive types.
-const PRELUDE: &[&str] = &[
-    "AsMut",
-    "AsRef",
-    "Box",
-    "Clone",
-    "Copy",
-    "Default",
-    "DoubleEndedIterator",
-    "Drop",
-    "Eq",
-    "ExactSizeIterator",
-    "Extend",
-    "Fn",
-    "FnMut",
-    "FnOnce",
-    "From",
-    "FromIterator",
-    "Into",
-    "IntoIterator",
-    "Iterator",
-    "Option",
-    "Ord",
-    "PartialEq",
-    "PartialOrd",
-    "Result",
-    "Send",
-    "Sized",
-    "String",
-    "Sync",
-    "ToOwned",
-    "ToString",
-    "TryFrom",
-    "TryInto",
-    "Unpin",
-    "Vec",
-    "bool",
-    "char",
-    "f32",
-    "f64",
-    "str",
-];
-
-// Whether the type of the implementation `i` has no name of its own: a type parameter, a reference, a slice,
-// an array, a pointer or a tuple. rustc then reads the trait alone. It never reads a generic argument.
-fn unnamed(i: Node<'_>, ty: &str) -> bool {
-    ty.starts_with(['&', '[', '*'])
-        || ty.starts_with('(') && (ty == "()" || ty.contains(','))
-        || child(i, N::Generics).is_some_and(|g| nodes(g, N::TypeParameter).any(|p| src(p) == ty))
-}
-
-// Whether the crate exports the trait or the type that `path` names. The first name of the path decides it.
-// The result is `false` when another file decides it: a path through `crate`, `self`, `super` or a module of this file.
-// A `pub` item in a private module of another file needs the module facts of the host.
-fn public(root: Node<'_>, hidden: &[Span], path: &str) -> bool {
-    let whole = path.split('<').next().unwrap_or_default();
-    let head = whole.split("::").find(|s| !s.is_empty()).unwrap_or_default().trim();
-    let kinds = ["struct", "enum", "union", "trait", "type"];
-    if let Some(item) = nodes(root, N::Item).find(|n| name(*n) == Some(head) && kinds.iter().any(|k| word(*n, k))) {
-        return open(item, hidden).is_some();
-    }
-    let local = |key: &str| {
-        matches!(key, "crate" | "self" | "super")
-            || nodes(root, N::Item).any(|m| word(m, "mod") && name(m) == Some(key))
-    };
-    // A `use` gives the origin of an imported name.
-    let origin = nodes(root, N::Item).filter(|u| word(*u, "use")).find_map(|u| {
-        let mut names = u
-            .tokens()
-            .filter(|(kind, _)| matches!(kind, Kind::Ident | Kind::RawIdent | Kind::Keyword))
-            .map(|(_, r)| slice(u, r))
-            .skip_while(|t| *t != "use")
-            .skip(1);
-        let first = names.next()?;
-        names.any(|t| t == head).then_some(first)
-    });
-    match origin {
-        Some(first) => !local(first),
-        // A path starts with its crate. A single name is a primitive type or a name of the prelude.
-        None => !local(head) && (whole.contains("::") || integer_type(head) || PRELUDE.contains(&head)),
-    }
-}
-
 // The name that Clippy gives a member of a trait or of an implementation.
 fn member(m: Node<'_>) -> &'static str {
     let receiver = params(m)
@@ -244,16 +158,16 @@ fn member(m: Node<'_>) -> &'static str {
         _ => "an associated type",
     }
 }
-fn method_item(root: Node<'_>, m: Node<'_>, owner: Option<&str>, hidden: &[Span], out: &mut Output) {
+fn method_item(root: Node<'_>, m: Node<'_>, owner: Option<&str>, exports: Exports<'_>, out: &mut Output) {
     let receiver = params(m).find(|p| src(*p) == "&self");
     docs(
         out,
         m,
         if owner.is_some() { member(m) } else { "a function" },
-        open(m, hidden).is_none(),
+        exports.private(m),
     );
     let returns = child(m, N::Type).is_some_and(|t| src(t) == "Self");
-    if open(m, hidden).is_some() {
+    if open(m, exports).is_some() {
         inline(m, out);
         let consumes = params(m)
             .next()

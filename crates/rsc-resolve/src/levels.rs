@@ -44,6 +44,7 @@ struct Pass<'m, 't> {
     queued: BTreeSet<usize>,
     /// The implementations of each type or trait at the head of their self type or trait.
     impls: BTreeMap<usize, Vec<usize>>,
+    seeded: bool,
 }
 
 /// Raise each level at or below `level` to the inherited level, limited to `max`. Return whether one rose.
@@ -74,6 +75,7 @@ pub(crate) fn compute(model: &Model<'_>, seeded: bool) -> (BTreeMap<usize, Level
         queue: Vec::new(),
         queued: BTreeSet::new(),
         impls: BTreeMap::new(),
+        seeded,
     };
     pass.defs.insert(0, [Visibility::Public; 3]);
     pass.bindings(0);
@@ -113,7 +115,7 @@ pub(crate) fn compute(model: &Model<'_>, seeded: bool) -> (BTreeMap<usize, Level
     }
     for (d, def) in model.defs.iter().enumerate() {
         if matches!(def.kind, DefKind::Impl(_)) {
-            for head in pass.heads(d) {
+            for head in pass.heads(d).into_iter().flatten() {
                 pass.impls.entry(head).or_default().push(d);
             }
         }
@@ -312,7 +314,12 @@ impl<'t> Pass<'_, 't> {
                 }
             }
             DefKind::Impl(of_trait) => {
-                let levels = self.implementation(d);
+                // A self type or trait that a macro defines can have any levels. The upper bound takes public ones.
+                let levels = match self.implementation(d) {
+                    Some(levels) => levels,
+                    None if self.seeded => [Visibility::Public; 3],
+                    None => return,
+                };
                 self.update(d, levels, None, DIRECT);
                 self.reach(d, levels);
                 for &a in &def.children {
@@ -364,10 +371,15 @@ impl<'t> Pass<'_, 't> {
         let def = &model.defs[d];
         let mut found = Vec::new();
         // A constant or a field ends its interface at `=`. A function body, a field list and members are not in it.
-        let bounded = matches!(def.kind, DefKind::Const | DefKind::Static | DefKind::AssocConst | DefKind::Field);
+        let bounded = matches!(
+            def.kind,
+            DefKind::Const | DefKind::Static | DefKind::AssocConst | DefKind::Field
+        );
         for element in def.node.children() {
             match element {
-                Element::Token(_, range) if bounded && def.node.source().get(range.clone()).is_some_and(|t| t == b"=") => {
+                Element::Token(_, range)
+                    if bounded && def.node.source().get(range.clone()).is_some_and(|t| t == b"=") =>
+                {
                     break;
                 }
                 Element::Node(node) if interface(node.kind()) => self.walk_type(node, d, &mut found, 0),
@@ -393,7 +405,7 @@ impl<'t> Pass<'_, 't> {
     fn param(&self, mut d: usize, name: &str) -> bool {
         for _ in 0..DEPTH {
             let def = &self.model.defs[d];
-            if def.params.iter().any(|p| *p == name) {
+            if def.params.contains(&name) {
                 return true;
             }
             match def.owner {
@@ -447,7 +459,11 @@ impl<'t> Pass<'_, 't> {
             Some(first) if self.param(d, first) => None,
             Some(_) => model.type_def(model.defs[d].at, &segments, global),
         };
-        let args = || node.child_nodes().filter(|c| c.kind() == N::Generics).flat_map(arguments);
+        let args = || {
+            node.child_nodes()
+                .filter(|c| c.kind() == N::Generics)
+                .flat_map(arguments)
+        };
         match resolved.map(|r| (r, model.defs[r].kind)) {
             Some((alias, DefKind::Alias)) => return self.alias(alias, args().collect(), d, found, depth),
             Some((r, DefKind::Struct | DefKind::Enum(_) | DefKind::Union | DefKind::Trait(_) | DefKind::ForeignTy)) => {
@@ -471,7 +487,9 @@ impl<'t> Pass<'_, 't> {
     /// Expand a type alias: its target in its own scope, and each argument for a parameter that the target uses.
     fn alias(&self, alias: usize, arguments: Vec<SyntaxNode<'t>>, d: usize, found: &mut Vec<usize>, depth: usize) {
         let def = &self.model.defs[alias];
-        let Some(target) = def.node.child_nodes().find(|c| c.kind() == N::Type) else { return };
+        let Some(target) = def.node.child_nodes().find(|c| c.kind() == N::Type) else {
+            return;
+        };
         self.walk_type(target, alias, found, depth + 1);
         let used: BTreeSet<&str> = tokens(target).into_iter().map(|t| t.0).collect();
         for (param, argument) in def.params.iter().zip(arguments) {
@@ -482,27 +500,35 @@ impl<'t> Pass<'_, 't> {
     }
 
     /// The shallow heads of an implementation: the type or traits of its self type and its trait.
-    fn heads(&self, d: usize) -> Vec<usize> {
+    /// `None` when a head names no definition that the source shows.
+    fn heads(&self, d: usize) -> Option<Vec<usize>> {
         let model = self.model;
         let def = &model.defs[d];
         let mut heads = Vec::new();
         let types: Vec<SyntaxNode<'t>> = def.node.child_nodes().filter(|c| c.kind() == N::Type).collect();
         if def.kind == DefKind::Impl(true)
-            && let Some(path) = types.first().and_then(|t| t.child_nodes().find(|c| c.kind() == N::Path))
+            && let Some(path) = types
+                .first()
+                .and_then(|t| t.child_nodes().find(|c| c.kind() == N::Path))
         {
-            heads.extend(self.head(path, d).filter(|h| matches!(model.defs[*h].kind, DefKind::Trait(_))));
+            heads.extend(
+                self.head(path, d)
+                    .ok()?
+                    .filter(|h| matches!(model.defs[*h].kind, DefKind::Trait(_))),
+            );
         }
         if let Some(ty) = self_type(model, d) {
-            self.shallow(ty, d, &mut heads, 0);
+            self.shallow(ty, d, &mut heads, 0).ok()?;
         }
-        heads
+        Some(heads)
     }
 
-    /// The definition at the head of a path, without its arguments.
-    fn head(&self, path: SyntaxNode<'t>, d: usize) -> Option<usize> {
+    /// The definition at the head of a path, without its arguments. `Err` when the path names nothing that the
+    /// source shows.
+    fn head(&self, path: SyntaxNode<'t>, d: usize) -> Result<Option<usize>, ()> {
         let words = direct(path);
         if words.first().is_some_and(|t| t.0 == "<") {
-            return None;
+            return Ok(None);
         }
         let global = words.first().is_some_and(|t| t.0 == ":");
         let segments: Vec<&'t str> = words
@@ -510,47 +536,58 @@ impl<'t> Pass<'_, 't> {
             .filter(|(_, k)| matches!(k, Kind::Ident | Kind::RawIdent | Kind::Keyword))
             .map(|t| t.0)
             .collect();
+        let at = self.model.defs[d].at;
         match segments.first() {
-            None | Some(&"Self") => None,
-            Some(first) if self.param(d, first) => None,
-            Some(_) => self.model.type_def(self.model.defs[d].at, &segments, global),
+            None | Some(&"Self") => Ok(None),
+            Some(first) if self.param(d, first) => Ok(None),
+            Some(_) => match self.model.type_def(at, &segments, global) {
+                Some(h) => Ok(Some(h)),
+                None if self.model.unresolved(at, &segments, global) => Err(()),
+                None => Ok(None),
+            },
         }
     }
 
     /// The heads of a type: a local type, each local trait of a trait object, or the head of an alias target.
-    fn shallow(&self, ty: SyntaxNode<'t>, d: usize, heads: &mut Vec<usize>, depth: usize) {
+    fn shallow(&self, ty: SyntaxNode<'t>, d: usize, heads: &mut Vec<usize>, depth: usize) -> Result<(), ()> {
         let model = self.model;
         let words = direct(ty);
         let paths: Vec<SyntaxNode<'t>> = ty.child_nodes().filter(|c| c.kind() == N::Path).collect();
         let object = words.first().is_some_and(|t| t.0 == "dyn");
         if depth > DEPTH || !(object || (words.is_empty() && paths.len() == 1)) {
-            return;
+            return Ok(());
         }
         for path in paths {
-            match self.head(path, d) {
+            match self.head(path, d)? {
                 Some(alias) if model.defs[alias].kind == DefKind::Alias => {
                     if let Some(target) = model.defs[alias].node.child_nodes().find(|c| c.kind() == N::Type) {
-                        self.shallow(target, alias, heads, depth + 1);
+                        self.shallow(target, alias, heads, depth + 1)?;
                     }
                 }
-                Some(h) if matches!(
-                    model.defs[h].kind,
-                    DefKind::Struct | DefKind::Enum(_) | DefKind::Union | DefKind::Trait(_) | DefKind::ForeignTy
-                ) =>
+                Some(h)
+                    if matches!(
+                        model.defs[h].kind,
+                        DefKind::Struct | DefKind::Enum(_) | DefKind::Union | DefKind::Trait(_) | DefKind::ForeignTy
+                    ) =>
                 {
                     heads.push(h);
                 }
                 _ => {}
             }
         }
+        Ok(())
     }
 
     /// The levels of an implementation: the lowest levels of the heads of its self type and its trait.
-    fn implementation(&self, d: usize) -> Levels {
+    fn implementation(&self, d: usize) -> Option<Levels> {
         let model = self.model;
         let mut lowest = [Visibility::Public; 3];
-        for head in self.heads(d) {
-            let mut levels = self.defs.get(&head).copied().unwrap_or_else(|| [self.private_def(head); 3]);
+        for head in self.heads(d)? {
+            let mut levels = self
+                .defs
+                .get(&head)
+                .copied()
+                .unwrap_or_else(|| [self.private_def(head); 3]);
             for (level, low) in levels.iter_mut().zip(lowest) {
                 if model.greater(*level, low) {
                     *level = low;
@@ -558,7 +595,7 @@ impl<'t> Pass<'_, 't> {
             }
             lowest = levels;
         }
-        lowest
+        Some(lowest)
     }
 }
 
@@ -579,7 +616,9 @@ fn arguments(generics: SyntaxNode<'_>) -> Vec<SyntaxNode<'_>> {
                     pending = Some(node);
                 }
             }
-            Element::Token(kind, range) if !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)) => {
+            Element::Token(kind, range)
+                if !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)) =>
+            {
                 let text = generics.source().get(range).unwrap_or_default();
                 if text == b"=" || text == b":" {
                     pending = None;

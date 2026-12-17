@@ -69,7 +69,20 @@ impl fmt::Debug for Input<'_> {
     }
 }
 
-/// The facts of one item, foreign item or inherent associated item. rustc's `unreachable_pub` reads these items.
+/// The item, member, field or variant that holds a definition.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Owner {
+    /// A module or a block holds an item or a foreign item.
+    Module,
+    /// An inherent implementation.
+    Inherent,
+    /// A trait or a trait implementation.
+    Trait,
+    /// A struct, an enum, a union or a variant holds a field or a variant.
+    Type,
+}
+
+/// The facts of one definition: an item, a foreign item, a member, a field or a variant.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Item {
     /// The nearest module that holds the item.
@@ -77,12 +90,13 @@ pub struct Item {
     /// The written visibility. An item without one is restricted to its module.
     pub nominal: Visibility,
     /// The effective visibility from the source of the crate. `None` when no module or interface raises it.
-    /// An implementation whose self type the crate does not define in its source counts as public.
     pub effective: Option<Effective>,
     /// The effective visibility when each name in an unexpanded macro is re-exported from the crate root.
     pub largest: Option<Effective>,
-    /// The item belongs to an inherent implementation.
-    pub associated: bool,
+    /// The item, member, field or variant that holds the definition.
+    pub owner: Owner,
+    /// A `use` item can import a macro: a local macro, or an item of another crate, which can also be a macro.
+    pub macros: bool,
 }
 
 /// The module facts of one crate.
@@ -91,6 +105,8 @@ pub struct Crate<'s> {
     files: Vec<(String, SyntaxTree<'s>)>,
     parents: Vec<Option<usize>>,
     items: BTreeMap<(usize, usize), Item>,
+    /// The key of the `mod` item of each module.
+    modules: BTreeMap<usize, (usize, usize)>,
     partial: Option<&'static str>,
 }
 
@@ -136,7 +152,7 @@ impl<'s> Crate<'s> {
                 files.push((path.clone(), parse(source, input.edition)));
             }
         }
-        let (parents, items, incomplete) = {
+        let (parents, items, modules, incomplete) = {
             let mut model = collect::collect(&files, &links, input);
             model.resolve_imports();
             let (lower, done) = levels::compute(&model, false);
@@ -145,28 +161,49 @@ impl<'s> Crate<'s> {
                 model.partial.get_or_insert("visibility fixed point");
             }
             let parents = (0..model.scopes.len()).map(|s| model.parent_module(s)).collect();
+            let macros: std::collections::BTreeSet<usize> = (0..model.imports.len())
+                .filter(|&i| model.macros(i))
+                .map(|i| model.imports[i].def)
+                .collect();
+            let modules = model
+                .defs
+                .iter()
+                .skip(1)
+                .filter_map(|def| match def.kind {
+                    collect::DefKind::Mod(s) => Some((s, (def.file, def.node.range().start))),
+                    _ => None,
+                })
+                .collect();
             let items = model
                 .defs
                 .iter()
                 .enumerate()
-                .filter(|(_, def)| def.checked)
+                .filter(|(d, def)| *d != 0 && def.kind != collect::DefKind::Macro)
                 .map(|(d, def)| {
+                    let owner = match def.owner.map(|o| model.defs[o].kind) {
+                        None => Owner::Module,
+                        Some(collect::DefKind::Impl(false)) => Owner::Inherent,
+                        Some(collect::DefKind::Impl(true) | collect::DefKind::Trait(_)) => Owner::Trait,
+                        Some(_) => Owner::Type,
+                    };
                     let item = Item {
                         module: def.module,
                         nominal: def.nominal,
                         effective: lower.get(&d).copied().map(Effective::new),
                         largest: upper.get(&d).copied().map(Effective::new),
-                        associated: def.owner.is_some(),
+                        owner,
+                        macros: macros.contains(&d),
                     };
                     ((def.file, def.node.range().start), item)
                 })
                 .collect();
-            (parents, items, model.partial)
+            (parents, items, modules, model.partial)
         };
         Self {
             files,
             parents,
             items,
+            modules,
             partial: partial.or(incomplete),
         }
     }
@@ -176,9 +213,14 @@ impl<'s> Crate<'s> {
         self.files.iter().map(|(path, tree)| (path.as_str(), tree))
     }
 
-    /// The facts of an item node in the file with this index. Inactive items and other nodes have none.
+    /// The facts of an item, member, field or variant node in the file with this index. Inactive code has none.
     pub fn item(&self, file: usize, node: SyntaxNode<'_>) -> Option<Item> {
         self.items.get(&(file, node.range().start)).copied()
+    }
+
+    /// The facts of the `mod` item that declares a module. The crate root has none.
+    pub fn module(&self, module: usize) -> Option<Item> {
+        self.modules.get(&module).and_then(|key| self.items.get(key)).copied()
     }
 
     /// The parent of a module. The crate root has none.

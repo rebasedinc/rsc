@@ -416,6 +416,12 @@ tracing-opentelemetry 0.34.0 has no finding in either check.
 The two other bindgen findings are methods of `BindgenOptions`, which the `options!` macro defines. The native check stays silent for them.
 The expansion of local `macro_rules!` macros would supply these two findings. That producer needs a decision of the owner.
 
+The rules that depend on exports read the same facts through `verified::check_with`. Supply `Exports::new` for each file of the crate.
+These rules are `redundant_pub_crate`, `missing_docs_in_private_items`, `missing_inline_in_public_items`, `must_use_candidate`, `return_self_not_must_use`, `unnecessary_wraps`, `exhaustive_enums`, `exhaustive_structs`, `missing_errors_doc`, `missing_panics_doc` and `too_long_first_doc_paragraph`.
+A rule for an exported item reports only when the source proves the export. A rule for a private item reports only when no macro output can export the item.
+`verified::check` reads the file alone as the root of a crate. Each module file that it declares then counts as empty.
+A method of a type that an unexpanded macro defines, such as a `bitflags!` type, gives no report. Its levels need the expansion.
+
 ## Numeric literals
 
 1. Pass each eligible `LiteralExpr` to `numeric_literal` once. Exclude inactive sources and generated tokens.

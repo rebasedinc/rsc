@@ -1,13 +1,12 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
     let mut impls = std::collections::BTreeMap::new();
     let mut late = Output::default();
     let mut empty = Vec::new();
-    let hidden = hidden(root);
     for i in root.descendants().filter(|n| n.kind() == N::Item) {
         if word(i, "struct") || word(i, "enum") {
-            declaration(i, &hidden, out, &mut empty);
+            declaration(i, exports, out, &mut empty);
         } else if word(i, "mod") {
             for nested in items(i).filter(|m| word(*m, "mod") && name(*m) == name(i)) {
                 out.add(
@@ -17,7 +16,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 );
             }
         } else if word(i, "impl") {
-            implementation(root, i, &hidden, out);
+            implementation(root, i, exports, out);
             if !word(i, "for")
                 && let Some(t) = child(i, N::Type)
                 && let Some(first) = impls.insert(src(t), i)
@@ -91,7 +90,7 @@ fn is_bool(n: &Node<'_>) -> bool {
     child(*n, N::Type).is_some_and(|t| src(t) == "bool")
 }
 
-fn declaration(i: Node<'_>, hidden: &[Span], out: &mut Output, empty: &mut Vec<Span>) {
+fn declaration(i: Node<'_>, exports: Exports<'_>, out: &mut Output, empty: &mut Vec<Span>) {
     let Some(id) = ident(i) else { return };
     let key = slice(i, id.clone());
     let fields: Vec<_> = i.child_nodes().filter(|f| f.kind() == N::Field).collect();
@@ -99,7 +98,7 @@ fn declaration(i: Node<'_>, hidden: &[Span], out: &mut Output, empty: &mut Vec<S
     if enumeration && fields.is_empty() {
         out.add("clippy::empty_enums", "enum with no variants", i.range());
     }
-    if let Some(public) = open(i, hidden) {
+    if let Some(public) = open(i, exports) {
         let start = public.range().start;
         if !i
             .child_nodes()
@@ -207,7 +206,7 @@ fn declaration(i: Node<'_>, hidden: &[Span], out: &mut Output, empty: &mut Vec<S
     }
 }
 
-fn implementation(root: Node<'_>, i: Node<'_>, hidden: &[Span], out: &mut Output) {
+fn implementation(root: Node<'_>, i: Node<'_>, exports: Exports<'_>, out: &mut Output) {
     let Some(t) = i.child_nodes().filter(|n| n.kind() == N::Type).last().map(src) else {
         return;
     };
@@ -244,7 +243,7 @@ fn implementation(root: Node<'_>, i: Node<'_>, hidden: &[Span], out: &mut Output
         }
         return;
     }
-    for m in items(i).filter(|m| open(*m, hidden).is_some()) {
+    for m in items(i).filter(|m| open(*m, exports).is_some()) {
         let Some(body) = child(m, N::Block) else { continue };
         match name(m) {
             Some("len")

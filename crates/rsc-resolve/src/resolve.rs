@@ -3,6 +3,63 @@
 use crate::Visibility;
 use crate::collect::{DEPTH, Decl, DefKind, Key, Model, Ns, Space, Target};
 
+/// The primitive types and the types and traits of the standard prelude. None of them is a local definition.
+const PRELUDE: &[&str] = &[
+    "AsMut",
+    "AsRef",
+    "Box",
+    "Clone",
+    "Copy",
+    "Default",
+    "DoubleEndedIterator",
+    "Drop",
+    "Eq",
+    "ExactSizeIterator",
+    "Extend",
+    "Fn",
+    "FnMut",
+    "FnOnce",
+    "From",
+    "FromIterator",
+    "Into",
+    "IntoIterator",
+    "Iterator",
+    "Option",
+    "Ord",
+    "PartialEq",
+    "PartialOrd",
+    "Result",
+    "Send",
+    "Sized",
+    "String",
+    "Sync",
+    "ToOwned",
+    "ToString",
+    "TryFrom",
+    "TryInto",
+    "Unpin",
+    "Vec",
+    "bool",
+    "char",
+    "f16",
+    "f32",
+    "f64",
+    "f128",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "i128",
+    "isize",
+    "str",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "u128",
+    "usize",
+];
+
 impl<'t> Model<'t> {
     /// The nearest module at or above a scope.
     pub(crate) fn normal(&self, mut scope: usize) -> usize {
@@ -23,7 +80,11 @@ impl<'t> Model<'t> {
 
     /// The module that a module declares with this name.
     pub(crate) fn child_module(&self, module: usize, name: &'t str) -> Option<usize> {
-        match self.scopes[module].names.get(&Key { name, ns: Ns::Type, anon: 0 })? {
+        match self.scopes[module].names.get(&Key {
+            name,
+            ns: Ns::Type,
+            anon: 0,
+        })? {
             Decl::Def(d) => match self.defs[*d].kind {
                 DefKind::Mod(s) => Some(s),
                 _ => None,
@@ -181,8 +242,14 @@ impl<'t> Model<'t> {
 
     /// The scope that a path of modules names. A `use` path in Rust 2015 starts at the crate root.
     fn module_path(&self, scope: usize, path: &[&'t str], global: bool, import: bool) -> Target {
-        let Some((first, rest)) = path.split_first() else { return Target::Missing };
-        let root = |name: &'t str| match self.scopes[0].names.get(&Key { name, ns: Ns::Type, anon: 0 }) {
+        let Some((first, rest)) = path.split_first() else {
+            return Target::Missing;
+        };
+        let root = |name: &'t str| match self.scopes[0].names.get(&Key {
+            name,
+            ns: Ns::Type,
+            anon: 0,
+        }) {
             Some(decl) => self.follow(*decl),
             None if self.external(name) => Target::External,
             None => Target::Missing,
@@ -190,7 +257,9 @@ impl<'t> Model<'t> {
         let mut at = match *first {
             "crate" => Target::Scope(0),
             "self" => Target::Scope(self.normal(scope)),
-            "super" => self.parent_module(self.normal(scope)).map_or(Target::Missing, Target::Scope),
+            "super" => self
+                .parent_module(self.normal(scope))
+                .map_or(Target::Missing, Target::Scope),
             _ if global && self.modern => Target::External,
             name if global || (import && !self.modern) => root(name),
             name => match self.first(scope, name, Ns::Type, None) {
@@ -201,9 +270,15 @@ impl<'t> Model<'t> {
         };
         for &name in rest {
             at = match at {
-                Target::Scope(s) if name == "super" => self.parent_module(self.normal(s)).map_or(Target::Missing, Target::Scope),
+                Target::Scope(s) if name == "super" => self
+                    .parent_module(self.normal(s))
+                    .map_or(Target::Missing, Target::Scope),
                 Target::Scope(s) if name == "self" => Target::Scope(s),
-                Target::Scope(s) => match self.scopes[s].names.get(&Key { name, ns: Ns::Type, anon: 0 }) {
+                Target::Scope(s) => match self.scopes[s].names.get(&Key {
+                    name,
+                    ns: Ns::Type,
+                    anon: 0,
+                }) {
                     Some(decl) => self.follow(*decl),
                     None => Target::Missing,
                 },
@@ -223,13 +298,53 @@ impl<'t> Model<'t> {
             self.first(scope, last, Ns::Type, None)?
         } else {
             match self.module_path(scope, prefix, global, false) {
-                Target::Scope(s) => *self.scopes[s].names.get(&Key { name: last, ns: Ns::Type, anon: 0 })?,
+                Target::Scope(s) => *self.scopes[s].names.get(&Key {
+                    name: last,
+                    ns: Ns::Type,
+                    anon: 0,
+                })?,
                 _ => return None,
             }
         };
         match self.end(decl)? {
             Decl::Def(d) => Some(d),
             Decl::Foreign | Decl::Single(..) | Decl::Glob(..) => None,
+        }
+    }
+
+    /// An import that can name a macro: a local macro, or an item of another crate, which can also be a macro.
+    pub(crate) fn macros(&self, i: usize) -> bool {
+        let Some(name) = self.imports[i].name else {
+            return self.imports[i].target == Target::External;
+        };
+        [Ns::Type, Ns::Value, Ns::Macro].into_iter().any(|ns| {
+            match self.lookup(i, name, ns).and_then(|decl| self.end(decl)) {
+                Some(Decl::Foreign) => true,
+                Some(Decl::Def(d)) => self.defs[d].kind == DefKind::Macro,
+                _ => false,
+            }
+        })
+    }
+
+    /// A type path that names no definition of the crate, its external crates or the prelude. A macro can define it.
+    pub(crate) fn unresolved(&self, scope: usize, path: &[&'t str], global: bool) -> bool {
+        let Some((&last, prefix)) = path.split_last() else {
+            return false;
+        };
+        if prefix.is_empty() {
+            return !global
+                && self.first(scope, last, Ns::Type, None).is_none()
+                && !self.external(last)
+                && !PRELUDE.contains(&last);
+        }
+        match self.module_path(scope, prefix, global, false) {
+            Target::Scope(s) => !self.scopes[s].names.contains_key(&Key {
+                name: last,
+                ns: Ns::Type,
+                anon: 0,
+            }),
+            Target::Missing => true,
+            Target::External | Target::Lexical | Target::Unknown => false,
         }
     }
 
@@ -250,7 +365,8 @@ impl<'t> Model<'t> {
     /// Resolve one import with the current tables. Return whether a table or a target changed.
     fn import(&mut self, i: usize) -> bool {
         let import = &self.imports[i];
-        let (scope, name, binding, anon, types) = (import.scope, import.name, import.binding, import.anon, import.types);
+        let (scope, name, binding, anon, types) =
+            (import.scope, import.name, import.binding, import.anon, import.types);
         let target = if import.path.is_empty() {
             match (import.global, self.modern) {
                 (true, true) => Target::External,
@@ -272,7 +388,14 @@ impl<'t> Model<'t> {
                     if let Some(source) = self.lookup(i, name, ns)
                         && self.accessible(self.decl_vis(source), scope)
                     {
-                        add.push((Key { name: binding, ns, anon }, Decl::Single(i, ns)));
+                        add.push((
+                            Key {
+                                name: binding,
+                                ns,
+                                anon,
+                            },
+                            Decl::Single(i, ns),
+                        ));
                     }
                 }
             }
