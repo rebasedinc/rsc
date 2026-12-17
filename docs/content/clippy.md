@@ -3,6 +3,13 @@
 Clippy still supplies every Clippy diagnostic. The [comparison API](../../crates/rsc-lint/src/clippy.rs) has no entry in the active registry.
 The comparison API starts no process. It cannot fail a project check, claim an expectation or authorize an edit.
 
+## Compatibility rule
+
+Match Clippy where its result is correct and gives the best form of the Rust code (owner, 2026-12-16).
+Differ only where the native result is correct and the Clippy result is not, or where the native result is provably better.
+Each [difference](#differences-from-clippy) names the pinned driver result, a counterexample and a control.
+A missing fact, such as a type or the minimum Rust version, makes a comparison incomplete. It makes no difference.
+
 ## Discover rules
 
 `Rules::catalog` lists the built-ins, project definitions and pinned Clippy rules. It includes rules with level `allow`.
@@ -731,11 +738,34 @@ For `integer_checks`, keep literal, negation, reference and other constant forms
 For example, `0 / x` can trigger both `erasing_op` and `integer_division`. Apply their levels independently.
 Clippy supplies the final diagnostics, suggestions and edits.
 
+## Differences from Clippy
+
+The native result differs from the pinned driver in the cases below. The [Boolean controls](../../crates/rsc-lint/tests/clippy/remaining.rs) have names that start with `boolean_`.
+
+| Rule and input | Pinned driver | Native result | Reason |
+| --- | --- | --- | --- |
+| `needless_bool`, `bool_to_int_with_if` and `if_then_some_else_none` before Rust 2024, with a condition such as `*n.borrow()` on a local `n` | Proposes the condition as the tail expression. | Keeps the warning. Withholds the edit. | The tail temporary outlives `n`. Rust reports E0597. A local with a destructor can change its drop order. |
+| `needless_bool` for `if a { return true; } false` in a block that is not the tail of the body, such as `!{ .. }` | Proposes `a`. | No finding. | The value then stays inside the block. `!{ a }` gives the opposite result. |
+| `ifs_as_logical_ops` for `!if a { b } else { false }` | Proposes `!a && b`. | Proposes `!(a && b)`. | With `a` and `b` false, the original gives true. The driver's edit gives false. |
+| `collapsible_else_if` for `else { if c { 2 } else { 3 }; }` | Proposes `else if c { 2 } else { 3 }`. | No finding. | The semicolon discards the value. The edit changes the type of the branch. Rust reports E0308. |
+| `if_then_some_else_none` for `if x.valid() { Some(x) } else { None }` | Proposes `x.valid().then(\|\| x)`. | Proposes `x.valid().then_some(x)`. | The value has no call or operator. `unnecessary_lazy_evaluations` rejects the driver's closure and proposes the native form. |
+| A condition on several lines in `needless_bool` and the other condition edits | Joins the operands of the last operator on one line. | Keeps the source text of the condition. | The formatter owns line breaks. The edit changes only the reported construct. |
+| `collapsible_if` with a comment after the inner `if` or before the outer block | Proposes an edit that removes the comment. | Keeps the warning. Withholds the edit. | An edit must not remove a comment. |
+
+The native check follows the driver in four cases and reports none of them.
+They are a sequence of return guards, a comment inside a return guard, an `else if` branch for `if_then_some_else_none`, and an inner `if let` before Rust 2024.
+A value with a call, an index or an operator on a value gets `then(|| value)`. The call must run only when the condition holds.
+
+Three comparisons stay incomplete until the host supplies a fact.
+`a != b` inside a closure needs the operand types. The check proposes `!(a != b)` without them.
+A method call or a dereference in the value of `if_then_some_else_none` needs the receiver type. The check proposes the closure without it.
+A let chain for `collapsible_if` in Rust 2024 needs the minimum Rust version. The check withholds that edit.
+
 ## Release condition
 
 A comparison on extracted inputs cannot establish complete project equivalence.
 Compare each rule on the corpus and top 1,000 crates under the same configuration, levels and suppressions.
-Correctness takes precedence over compatibility. Document each difference with a pinned driver result, a counterexample and a control.
+Apply the [compatibility rule](#compatibility-rule). Document each difference with a pinned driver result, a counterexample and a control.
 All other findings must agree.
 A semantic rule also needs qualified analysis. The host must report each owned finding once.
 The [literal tests](../../crates/rsc-lint/tests/clippy.rs) and `cargo xtask compare-lint` protect the controls during development.

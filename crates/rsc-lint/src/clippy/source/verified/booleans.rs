@@ -240,6 +240,52 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
     }
 }
 
+// `Some(value)` ends the first block. The second block is `None`.
+fn optional(n: Node<'_>, test: Node<'_>, yes: Node<'_>, other: Node<'_>, out: &mut Output) {
+    let (Some(last), Some((none, true))) = (yes.child_nodes().last(), branch(other)) else {
+        return;
+    };
+    let Some((some, v)) = one(last).and_then(|e| Some((e, arg(e)?))) else {
+        return;
+    };
+    // A closure cannot contain the exit of its caller.
+    if last.text().ends_with(b";")
+        || src(none) != "None"
+        || !first(some).is_some_and(|p| src(p) == "Some")
+        || yes
+            .tokens()
+            .any(|(_, r)| matches!(slice(yes, r), "?" | "return" | "break" | "continue" | "await" | "yield"))
+    {
+        return;
+    }
+    // A statement, a call, an index or an operator on a value can have an effect.
+    // It must run only when the condition holds.
+    let single = one(yes).is_some();
+    let eager = single
+        && v.descendants().all(|x| match x.kind() {
+            N::Path | N::Literal | N::Aggregate | N::Operator | N::Type => true,
+            N::Prefix => x.text().starts_with(b"&") || arg(x).is_some_and(|v| v.kind() == N::Literal),
+            N::Binary => binary(x).is_some_and(|[_, op, _]| op.text() == b"as"),
+            N::Postfix => !x.text().ends_with(b")") && !x.text().ends_with(b"]"),
+            _ => false,
+        });
+    let (name, lazy) = if eager { ("then_some", "") } else { ("then", "|| ") };
+    let hit = out.add(
+        "clippy::if_then_some_else_none",
+        format!("this could be simplified with `bool::{name}`"),
+        n.range(),
+    );
+    let (block, call) = (yes.range(), some.range());
+    let (open, close) = if single {
+        ("", "")
+    } else {
+        (slice(yes, block.start..call.start), slice(yes, call.end..block.end))
+    };
+    replace_value(hit, test, || {
+        format!("{}.{name}({lazy}{open}{}{close})", operand(test), src(v))
+    });
+}
+
 // A semicolon discards the expression's value. Assignments still take effect.
 fn branch(block: Node<'_>) -> Option<(Node<'_>, bool)> {
     let stmt = one(block)?;
@@ -367,6 +413,10 @@ fn conditional(
     } else if let Some((a, b)) = bool_comparison(item, test, "!=") {
         invert("unnecessary `!=` operation", &format!("{} == {}", src(a), src(b)));
     }
+    // Clippy reports only the first `if` of a chain.
+    if !binding && !matches!(place, Place::Else) {
+        optional(n, test, yes, other, out);
+    }
     let (Some((a, then_value)), Some((b, else_value))) = (branch(yes), branch(other)) else {
         return;
     };
@@ -421,31 +471,6 @@ fn conditional(
                 n.range(),
             )
             .replace(MACHINE, text);
-        }
-        (true, _, "None") if first(a).is_some_and(|v| src(v) == "Some") => {
-            // Clippy reports only the first `if` of a chain. A closure cannot contain the exit of its caller.
-            if let Some(v) = arg(a)
-                && !matches!(place, Place::Else)
-                && !v
-                    .tokens()
-                    .any(|(_, r)| matches!(slice(v, r), "?" | "return" | "break" | "continue" | "await" | "yield"))
-            {
-                // A call, an index or an operator on a value can have an effect. It must run only when the condition holds.
-                let eager = v.descendants().all(|x| match x.kind() {
-                    N::Path | N::Literal | N::Aggregate | N::Operator | N::Type => true,
-                    N::Prefix => x.text().starts_with(b"&") || arg(x).is_some_and(|v| v.kind() == N::Literal),
-                    N::Binary => binary(x).is_some_and(|[_, op, _]| op.text() == b"as"),
-                    N::Postfix => !x.text().ends_with(b")") && !x.text().ends_with(b"]"),
-                    _ => false,
-                });
-                let (name, lazy) = if eager { ("then_some", "") } else { ("then", "|| ") };
-                let hit = out.add(
-                    "clippy::if_then_some_else_none",
-                    format!("this could be simplified with `bool::{name}`"),
-                    n.range(),
-                );
-                replace_value(hit, test, || format!("{}.{name}({lazy}{})", operand(test), src(v)));
-            }
         }
         _ => {
             if let (Some((x, v)), Some((y, w))) = (op(a, "="), op(b, "="))

@@ -797,6 +797,15 @@ fn boolean_return_guards() {
             [Some(input.replace("if b{return true;}false", "b"))]
         );
     }
+    // The formatter owns the line breaks of the condition.
+    assert_eq!(
+        proposals(
+            "fn f(a:bool,b:bool)->bool{if a ||\n b{return true;}false}",
+            Group::Booleans,
+            rule
+        ),
+        [Some("fn f(a:bool,b:bool)->bool{a ||\n b}".to_owned())]
+    );
     for other in [
         "fn f(a:bool)->bool{!{if a{return true;}false}}",
         "fn f(a:bool)->bool{if a{return true;}true}",
@@ -892,14 +901,20 @@ fn boolean_pattern_branches() {
     );
 }
 
-/// A call in the value must run only when the condition holds. An eager call changes behavior.
+/// A call or a statement in the first block must run only when the condition holds. An eager call changes behavior.
+/// A plain value needs no closure, even after a call in the condition. Clippy rejects its own closure there.
 /// Clippy reports only the first `if` of a chain. A closure cannot contain `?`.
 #[test]
 fn boolean_lazy_values() {
     let rule = "clippy::if_then_some_else_none";
     for (before, after) in [
         ("if a { Some(g()) } else { None }", "a.then(|| g())"),
+        ("if a { g(); Some(x.0) } else { None }", "a.then(|| { g(); x.0 })"),
         ("if a { Some(&x.0) } else { None }", "a.then_some(&x.0)"),
+        (
+            "if x.0.is_power_of_two() { Some(x) } else { None }",
+            "x.0.is_power_of_two().then_some(x)",
+        ),
     ] {
         let wrap = |s: &str| format!("fn f(a:bool,x:(u8,u8)){{let _={s};}}");
         assert_eq!(proposals(&wrap(before), Group::Booleans, rule), [Some(wrap(after))]);
@@ -913,14 +928,18 @@ fn boolean_lazy_values() {
 }
 
 /// Before Rust 2024 a condition cannot join a binding. Clippy keeps the nesting below a comment.
-/// A finding there fails a build that denies warnings.
+/// A finding there fails a build that denies warnings. An edit must not remove a comment after the inner `if`.
 #[test]
 fn boolean_nested_conditions() {
+    let found = |input| proposals_in(input, Group::Booleans, "clippy::collapsible_if", Edition::E2021);
     for input in [
         "fn f(a:bool,v:Option<u8>){if a { if let Some(_)=v { return; } }}",
         "fn f(a:bool,b:bool){if a { /* why */ if b { return; } }}",
     ] {
-        let found = proposals_in(input, Group::Booleans, "clippy::collapsible_if", Edition::E2021);
-        assert!(found.is_empty(), "{input}");
+        assert!(found(input).is_empty(), "{input}");
     }
+    assert_eq!(
+        found("fn f(a:bool,b:bool){if a { if b { return; } /* why */ }}"),
+        [None]
+    );
 }
