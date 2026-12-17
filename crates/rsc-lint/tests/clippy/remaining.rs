@@ -1020,3 +1020,117 @@ fn function_attributes() {
     let spans: Vec<_> = found.iter().map(|r| input.get(r.finding.range.clone())).collect();
     assert_eq!(spans, [Some(format!("fn s({args})").as_str())]);
 }
+
+fn documented(input: &str, rule: &str) -> Vec<(String, bool)> {
+    let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
+    assert_eq!(tree.diagnostics(), []);
+    check(tree.root(), Group::Docs(None), |r| r == rule)
+        .expect("resolved input")
+        .into_iter()
+        .map(|hit| {
+            let range = hit.finding.range.clone();
+            let text = if range.is_empty() {
+                input.get(..range.end)
+            } else {
+                input.get(range)
+            };
+            (
+                text.expect("line boundaries").to_owned(),
+                !hit.finding.edits().is_empty(),
+            )
+        })
+        .collect()
+}
+
+/// Clippy checks each documented word outside code, quotes and link targets. It accepts its default identifiers.
+/// A finding on `OpenTelemetry`, a link target or a code span fails a build that denies warnings.
+/// A link in brackets has its text without the brackets. Clippy omits the words of a table at the end of the text.
+#[test]
+fn documentation_words() {
+    for (docs, words) in [
+        (
+            "/// Uses OpenTelemetry, Objective-C, CLI/Builder and '_' here.",
+            &[][..],
+        ),
+        (
+            "/// See <https://example.com/a_b> and [FooBar](https://example.com/a_b) here.",
+            &[],
+        ),
+        ("/// See [FooBar] here.\n///\n/// [FooBar]: https://example.com", &[]),
+        ("/// See [crate::FooBar] here.", &["crate::FooBar"]),
+        (
+            "/// Uses `a b foo_bar`, FooBar<T> and foo_bar(x) here.",
+            &["FooBar", "foo_bar(x)"],
+        ),
+        (
+            "/// > Uses foo_bar and https://example.com/x here.",
+            &["https://example.com/x"],
+        ),
+        ("/// Uses foo_bar` here.", &["Uses foo_bar` here."]),
+        ("/// | a | foo_bar |\n/// |---|---|\n/// | c | d |", &["foo_bar"]),
+        (
+            "/// | a | foo_bar |\n/// |---|---|\n/// | c | d |\n///\n/// After.",
+            &["foo_bar"],
+        ),
+    ] {
+        let found = documented(&format!("{docs}\npub fn f() {{}}"), "clippy::doc_markdown");
+        assert_eq!(
+            found.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(),
+            words,
+            "{docs}"
+        );
+    }
+    let field = documented(
+        "pub struct S {\n    /// Holds FooBar here.\n    pub a: u8,\n}",
+        "clippy::doc_markdown",
+    );
+    assert_eq!(field, [("FooBar".to_owned(), true)]);
+}
+
+/// Clippy reports each paragraph without a final mark, also the last one, on each documented item and field.
+/// It accepts a list item, a paragraph before a list, and a link definition. A miss hides most findings of a project.
+/// The mark belongs before the end of an emphasis. Clippy proposes no mark after a parenthesis.
+#[test]
+fn documentation_paragraph_ends() {
+    let rule = "clippy::doc_paragraphs_missing_punctuation";
+    for (docs, ends) in [
+        ("/// No end", &[("/// No end", true)][..]),
+        ("//! No end", &[("//! No end", true)]),
+        ("/// One.\n///\n/// Two", &[("/// One.\n///\n/// Two", true)]),
+        ("/// Intro to a list\n///\n/// - item one\n/// - item two", &[]),
+        (
+            "/// See [text]\n///\n/// [text]: https://example.com",
+            &[("/// See [text]", true)],
+        ),
+        ("/// Ends with *emphasis*", &[("/// Ends with *emphasis", true)]),
+        (
+            "/// Ends with `data_length`_",
+            &[("/// Ends with `data_length`_", true)],
+        ),
+        ("/// Ends with (text)", &[("/// Ends with (text)", false)]),
+    ] {
+        let found = documented(&format!("{docs}\npub fn f() {{}}"), rule);
+        let found: Vec<_> = found.iter().map(|(text, edit)| (text.as_str(), *edit)).collect();
+        assert_eq!(found, ends, "{docs}");
+    }
+}
+
+/// Clippy checks the first paragraph of an exported free item only. A method keeps its long paragraph.
+#[test]
+fn documentation_first_paragraph() {
+    let docs = "/// This paragraph describes how the caller supplies an input value and receives the result after the operation finishes.
+/// It includes a second sentence to show the cost of keeping unrelated details in the same long opening paragraph.
+/// The remaining text covers error handling for empty inputs and cases in which the caller has to stop.\n";
+    let rule = "clippy::too_long_first_doc_paragraph";
+    let (first, _) = docs.rsplit_once("/// The remaining").expect("three lines");
+    assert_eq!(
+        documented(&format!("{docs}pub fn f() {{}}"), rule),
+        [(first.to_owned(), true)]
+    );
+    for other in [
+        format!("{docs}fn f() {{}}"),
+        format!("pub struct S;\nimpl S {{\n{docs}pub fn f(&self) {{}}\n}}"),
+    ] {
+        assert!(documented(&other, rule).is_empty(), "{other}");
+    }
+}
