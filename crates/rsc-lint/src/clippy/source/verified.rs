@@ -124,6 +124,8 @@ pub enum Group<'a> {
         limit: usize,
         /// The package value of `standard-macro-braces`: a macro name and its opening delimiter.
         braces: &'a [(&'a str, char)],
+        /// The package value of `source-item-ordering`. Clippy checks `enum`, `impl`, `module`, `struct` and `trait`.
+        ordering: &'a [&'a str],
     },
     /// Verified configuration, minimum Rust version, allow lists, reachable declarations and limits.
     Settings {
@@ -248,7 +250,12 @@ pub fn check(
         Group::Arithmetic => arithmetic::run(root, &mut out),
         Group::Expressions => expressions::run(root, &mut out),
         Group::Collections => collections::run(root, &mut out),
-        Group::Modules { files, limit, braces } => modules::run(root, &mut out, files, limit, braces),
+        Group::Modules {
+            files,
+            limit,
+            braces,
+            ordering,
+        } => modules::run(root, &mut out, files, limit, braces, ordering),
         Group::Settings {
             disallowed,
             minor,
@@ -514,6 +521,19 @@ fn functions(root: Node<'_>) -> impl Iterator<Item = Node<'_>> {
         }
         outer
     })
+}
+// Each top-level item and each function that another item holds, in the order of the source.
+// The flag tells a top-level item. Clippy skips a method of a trait implementation for several signature rules.
+fn units(root: Node<'_>) -> Vec<(Node<'_>, bool)> {
+    let top: Vec<Span> = items(root).map(|i| i.range()).collect();
+    let mut all: Vec<_> = items(root).map(|i| (i, true)).collect();
+    all.extend(
+        functions(root)
+            .filter(|f| !top.contains(&f.range()))
+            .map(|f| (f, false)),
+    );
+    all.sort_by_key(|(n, _)| n.range().start);
+    all
 }
 fn params(n: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     n.child_nodes().filter(|c| c.kind() == N::Parameter)

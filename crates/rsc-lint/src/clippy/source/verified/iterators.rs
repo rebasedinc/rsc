@@ -1,7 +1,8 @@
 use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
-    for i in items(root) {
+    // A method and a function of an inline module have bodies too.
+    for (i, top) in units(root) {
         if let Some(r) = has_derive(i, "Hash")
             && let Some(key) = name(i)
             && ["str", "[u8]"]
@@ -62,7 +63,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
         if !function(i) {
             continue;
         }
-        for p in params(i) {
+        for p in params(i).filter(|_| top) {
             if let Some(t) =
                 nodes(p, N::Type).find(|x| src(*x).starts_with("HashMap<") && src(*x).matches(',').count() == 1)
             {
@@ -153,6 +154,12 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 && let Some(call) = one(n)
                 && let Some(r) = method(call, "for_each")
                 && let Some(receiver) = method(r, "iter")
+                // The pinned driver skips a longer chain such as `v.field.iter()` or `v.f().iter()`.
+                && (receiver.kind() == N::Path
+                    || receiver.kind() == N::Aggregate && src(receiver).starts_with('[')
+                    || receiver.kind() == N::Postfix
+                        && src(receiver).ends_with(')')
+                        && first(receiver).is_some_and(|p| p.kind() == N::Path))
             {
                 let hit = out.add("clippy::needless_for_each", "needless use of `for_each`", n.range());
                 if let Some(c) = arg(call)

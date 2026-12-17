@@ -239,11 +239,23 @@ fn call(root: Node<'_>, item: Node<'_>, n: Node<'_>, out: &mut Output) {
                 }
             }
         }
-        "drop" | "mem::forget" => {
+        _ if matches!(
+            path.trim_start_matches("std::").trim_start_matches("core::"),
+            "drop" | "mem::drop" | "mem::forget"
+        ) =>
+        {
+            // The pinned driver needs a struct that is not `Copy`, has no destructor and no field with one.
+            // `drop` also needs a struct without `#[must_use]`, and a call that is not the body of a match arm.
+            let plain = |t: &str| integer_type(t) || t.starts_with('&') || matches!(t, "f32" | "f64" | "bool" | "char");
+            let arm = ancestors(item, n).last().is_some_and(|m| word(*m, "match")) && v.kind() == N::Postfix;
             if let Some(ctor) = first(v)
-                && items(root).any(|i| word(i, "struct") && name(i) == Some(src(ctor)))
+                && let Some(def) = items(root).find(|i| word(*i, "struct") && name(*i) == Some(src(ctor)))
+                && has_derive(def, "Copy").is_none()
+                && !items(root).any(|i| word(i, "impl") && token(i, "Drop").is_some() && token(i, src(ctor)).is_some())
+                && nodes(def, N::Type).all(|t| plain(src(t)))
+                && (path.ends_with("forget") || !(arm || src(def).contains("#[must_use")))
             {
-                let report = if path == "drop" {
+                let report = if !path.ends_with("forget") {
                     out.add("clippy::drop_non_drop", "call to `std::mem::drop` with a value that does not implement `Drop`. Dropping such a type only extends its contained lifetimes",n.range())
                 } else {
                     out.add("clippy::forget_non_drop", "call to `std::mem::forget` with a value that does not implement `Drop`. Forgetting such a type is the same as dropping it",n.range())

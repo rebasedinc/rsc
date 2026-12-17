@@ -230,6 +230,7 @@ fn modules() {
             ],
             limit: 16,
             braces: &[("print", '{')],
+            ordering: &["enum"],
         },
         cases::modules,
     );
@@ -467,6 +468,169 @@ fn d(a: &[u8], b: &mut Vec<u8>, d: &Vec<u8>) { for x in a.iter() { drop(x); } fo
     );
 }
 
+/// Four loop rules that are on by default need the exits of the loop body.
+/// `never_loop` and `explicit_counter_loop` stay silent when a `continue` starts the next pass.
+/// `for_unbounded_range` stays silent when a `break` or a `return` can leave the loop.
+/// `explicit_counter_loop` also needs the `let` in the block of the loop and no use of the counter after it.
+/// `for_kv_map` needs a reference to a `HashMap` or a `BTreeMap`. The pinned driver gives an owned map no finding.
+#[test]
+fn loop_exits() {
+    let input = b"fn a(v: Vec<u8>) { for x in v { drop(x); break; } }
+fn b(v: Vec<u8>) { for x in v { if x > 1 { continue; } drop(x); break; } }
+fn c() { for i in 0.. { drop(i); } }
+fn d() { for i in 0.. { if i > 9 { break; } } }
+fn e(n: u8) { for i in n.. { drop(i); } }
+fn f(v: Vec<u8>) { let mut n = 0; for x in v { drop((x, n)); n += 1; } }
+fn g(v: Vec<u8>) -> usize { let mut n = 0; for x in v { drop(x); n += 1; } n }
+fn h(v: Vec<u8>) { let mut n = 0; for x in v { if x > 1 { continue; } drop((x, n)); n += 1; } }
+fn i(m: &HashMap<u8, u8>) { for (k, _) in m { drop(k); } }
+fn j(m: HashMap<u8, u8>) { for (k, _) in m { drop(k); } }
+fn k(m: &mut BTreeMap<u8, u8>) { for (_, v) in m { *v = 1; } }
+fn l(v: Vec<u8>) { for x in v { for y in 0..x { if y > 1 { continue; } } break; } }
+fn m() { for i in 0.. { for j in 0..i { if j > 1 { break; } } } }";
+    let lines = |rule: &str| {
+        let found = by_line(input, Group::Loops, rule);
+        found.into_iter().map(|(line, _)| line).collect::<Vec<_>>()
+    };
+    assert_eq!(lines("clippy::never_loop"), [0, 11]);
+    assert_eq!(lines("clippy::for_unbounded_range"), [2, 4, 12]);
+    assert_eq!(lines("clippy::explicit_counter_loop"), [5]);
+    // An owned vector parameter gives `into_iter`, as in the pinned driver.
+    assert_eq!(
+        replacements(input, Group::Loops, "clippy::never_loop"),
+        ["if let Some(x) = v.into_iter().next() ; "; 2]
+    );
+    assert_eq!(
+        replacements(input, Group::Loops, "clippy::explicit_counter_loop"),
+        ["for (n, x) in v.into_iter().enumerate()"]
+    );
+    assert_eq!(
+        replacements(input, Group::Loops, "clippy::for_kv_map"),
+        ["k ; m.keys()", "v ; m.values_mut()"]
+    );
+    assert_eq!(
+        replacements(input, Group::Loops, "clippy::for_unbounded_range"),
+        ["", "=u8::MAX", ""]
+    );
+}
+
+/// Four more loop rules that are on by default follow the conditions of the pinned driver.
+/// `while_let_loop` needs two arms without a guard, and a `break` arm that matches each other value.
+/// A `Result` gives no finding, because `Err(_)` does not match each other value.
+/// `single_element_loop` needs a body that is not empty and has no `break` or `continue`.
+/// `manual_flatten` needs an inner pattern that matches each value and no use of the element in the body.
+/// `needless_range_loop` gives no finding when the body also uses the container without the index.
+#[test]
+fn loop_conditions() {
+    let input = b"fn a(mut v: Vec<u8>) { loop { match v.pop() { Some(x) => drop(x), None => break } } }
+fn b(mut v: Vec<Result<u8, u8>>) { loop { match v.pop().unwrap() { Ok(x) => drop(x), Err(_) => break } } }
+fn c(mut v: Vec<u8>) { loop { match v.pop() { Some(x) if x > 1 => drop(x), _ => break } } }
+fn d(x: u8) { for y in [x] { drop(y); } }
+fn e(x: u8) { for y in [x] { if y > 1 { break; } } }
+fn f(x: u8) { for y in [x] {} }
+fn g(v: Vec<Option<u8>>) { for x in v { if let Some(y) = x { drop(y); } } }
+fn h(v: Vec<Option<u8>>) { for x in v { if let Some(y) = x { drop((y, x)); } } }
+fn i(v: Vec<Option<u8>>) { for x in v { if let Some(1) = x { drop(x); } } }
+fn j(v: &[u8]) { for i in 0..v.len() { drop(v[i]); } }
+fn k(v: &[u8]) { for i in 0..v.len() { drop((v[i], v.len())); } }";
+    let lines = |rule: &str| {
+        let found = by_line(input, Group::Loops, rule);
+        found.into_iter().map(|(line, _)| line).collect::<Vec<_>>()
+    };
+    assert_eq!(lines("clippy::while_let_loop"), [0]);
+    assert_eq!(lines("clippy::single_element_loop"), [3]);
+    assert_eq!(lines("clippy::manual_flatten"), [6]);
+    assert_eq!(lines("clippy::needless_range_loop"), [9]);
+}
+
+/// `drop_non_drop` and `forget_non_drop` need a struct that is not `Copy` and has no destructor and no field with one.
+/// `drop` also needs a struct without `#[must_use]` and a call that is not the body of a match arm.
+/// A finding on `B` would tell the user that dropping a `String` does nothing.
+#[test]
+fn drop_types() {
+    let input = b"struct A { a: u8 }
+struct B { b: String }
+#[derive(Clone, Copy)]
+struct C { c: u8 }
+struct D { d: u8 }
+impl Drop for D { fn drop(&mut self) {} }
+struct F(u8);
+fn a() { drop(A { a: 1 }); }
+fn b() { drop(B { b: String::new() }); }
+fn c() { drop(C { c: 1 }); }
+fn d() { drop(D { d: 1 }); }
+fn f(x: u8) { match x { 0 => drop(F(1)), _ => {} } }
+fn g() { drop(F(1)); }
+fn h() { std::mem::forget(A { a: 1 }); }
+fn i() { std::mem::forget(B { b: String::new() }); }";
+    let lines = |rule: &str| {
+        let found = by_line(input, Group::Storage, rule);
+        found.into_iter().map(|(line, _)| line).collect::<Vec<_>>()
+    };
+    assert_eq!(lines("clippy::drop_non_drop"), [7, 12]);
+    assert_eq!(lines("clippy::forget_non_drop"), [13]);
+}
+
+/// `cognitive_complexity` follows the score of the pinned rule. A `?` adds a branch and a return.
+/// A function that returns a `Result` takes each return off the score. Each other function takes off half of them.
+/// The score counts a `match` with two or more arms once, and each guard once.
+#[test]
+fn complexity_scores() {
+    let input = b"fn a(x: Option<u8>) -> Option<u8> { let y = x?; if y > 1 { return None; } Some(y) }
+fn b(x: Result<u8, ()>) -> Result<u8, ()> { let y = x?; if y > 1 { return Err(()); } Ok(y) }
+fn c(v: Vec<u8>) { for x in v { match x { 0 => {} 1 if x > 0 => {} _ => {} } } }
+fn d(v: Vec<u8>) { for x in v { info!(\"{x}\"); } }";
+    let group = Group::Settings {
+        disallowed: &[],
+        minor: u32::MAX,
+        complexity: 0,
+    };
+    let score = |n: u8| format!("the function has a cognitive complexity of ({n}/0)");
+    assert_eq!(
+        by_line(input, group, "clippy::cognitive_complexity"),
+        [(0, score(2)), (1, score(1)), (2, score(4))]
+    );
+}
+
+/// `arbitrary_source_item_ordering` follows the pinned rule with the default settings of Clippy.
+/// A module holds modules, `use`, macros, constants and statics, types and implementations, then functions.
+/// The members of an item stand in alphabetical order, and associated items as `const`, `type` and `fn`.
+/// `#[repr]` keeps the order of the fields. A test item is not part of the build.
+#[test]
+fn item_order() {
+    let input = b"fn f() {}
+struct A { b: u8, a: u8 }
+#[repr(C)]
+struct R { b: u8, a: u8 }
+trait Tr { fn b(&self); fn a(&self); const C: u8; }
+impl A { fn new() {} fn get(&self) {} }
+const Z: u8 = 1;
+#[cfg(test)]
+fn t() {}
+fn h() {}";
+    let group = Group::Modules {
+        files: &[],
+        limit: 16,
+        braces: &[],
+        ordering: &["enum", "impl", "module", "struct", "trait"],
+    };
+    let grouping = "incorrect ordering of items (module item groupings specify another order)";
+    let alphabetical = "incorrect ordering of items (must be alphabetically ordered)";
+    let kinds = "incorrect ordering of trait items (defined order: [Const, Type, Fn])";
+    assert_eq!(
+        by_line(input, group, "clippy::arbitrary_source_item_ordering"),
+        [
+            (1, grouping),
+            (1, alphabetical),
+            (4, alphabetical),
+            (4, kinds),
+            (5, alphabetical),
+            (6, grouping)
+        ]
+        .map(|(line, message)| (line, message.to_owned()))
+    );
+}
+
 /// Four operator rules propose a method that a minimum Rust version below 1.87, 1.73, 1.85 and 1.97 lacks.
 /// The edit then fails to compile. bindgen 0.73.2 states Rust 1.71 and has `size % next_align == 0`.
 /// The pinned driver needs unsigned operands for `is_multiple_of` and `div_ceil`, and a divisor that is no literal.
@@ -481,7 +645,10 @@ fn f(a: u32) -> u32 { (a + 7) / 8 }
 fn g(a: i32) -> i32 { (a + 7) / 8 }
 fn h(a: u32) -> u32 { a & a.wrapping_neg() }
 fn i(a: u32, b: u32) -> u32 { (a + b) / 2 }
-fn j(a: i32, b: i32) -> i32 { (a + b) / 2 }";
+fn j(a: i32, b: i32) -> i32 { (a + b) / 2 }
+fn k(a: usize, b: usize) -> bool { (a + 1) % b == 0 }
+fn l(a: u32) -> u32 { (7 + a) / 8 }
+fn m(a: u32, b: u32) -> bool { a % b == 0u32 }";
     let edits = |minor| replacements(input, Group::Operators(minor), "clippy::manual_");
     assert_eq!(
         edits(u32::MAX),
@@ -492,10 +659,13 @@ fn j(a: i32, b: i32) -> i32 { (a + b) / 2 }";
             "a.div_ceil(8)",
             "a.isolate_lowest_one()",
             "u32::midpoint(a, b)",
-            "i32::midpoint(a, b)"
+            "i32::midpoint(a, b)",
+            "(a + 1).is_multiple_of(b)",
+            "a.div_ceil(8)",
+            "a.is_multiple_of(b)"
         ]
     );
-    assert_eq!(edits(86), ["a.div_ceil(8)", "u32::midpoint(a, b)"]);
+    assert_eq!(edits(86), ["a.div_ceil(8)", "u32::midpoint(a, b)", "a.div_ceil(8)"]);
     assert!(edits(72).is_empty());
 }
 
@@ -546,6 +716,7 @@ struct A;\nimpl A { fn f(&self) { print!(\"a\"); } }";
         files: &[],
         limit: 16,
         braces: &[],
+        ordering: &[],
     };
     assert_eq!(lines(input, group, "clippy::crate_in_macro_def"), [1]);
     assert!(lines(input, group, "clippy::nonstandard_macro_braces").is_empty());

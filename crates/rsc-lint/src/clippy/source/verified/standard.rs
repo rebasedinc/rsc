@@ -2,7 +2,8 @@ use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
     let mut late = Output::default();
-    for i in items(root) {
+    // A method and a function of an inline module have bodies too.
+    for (i, _) in units(root) {
         if word(i, "static")
             && let Some(t) = child(i, N::Type)
             && src(t).starts_with("once_cell::sync::Lazy<")

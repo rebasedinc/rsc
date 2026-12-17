@@ -19,7 +19,13 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                     out.add("clippy::empty_loop", "empty `loop {}` wastes CPU cycles", n.range());
                 } else if let Some(m) = inner(body)
                     && word(m, "match")
-                    && m.child_nodes().last().is_some_and(|v| src(v) == "break")
+                    && let [_, _, _, other, exit] = m.child_nodes().collect::<Vec<_>>()[..]
+                    && src(exit) == "break"
+                    // The pinned driver needs two arms without a guard. The pattern of the `break` arm must match
+                    // each value that the other arm leaves: `_`, a binding, `None` or `Poll::Pending`.
+                    && token(m, "if").is_none()
+                    && (matches!(src(other), "_" | "None" | "Poll::Pending" | "std::task::Poll::Pending")
+                        || identifier(other) && src(other).starts_with(|c: char| c.is_lowercase()))
                 {
                     let hit = out.add(
                         "clippy::while_let_loop",
@@ -60,6 +66,12 @@ fn for_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, 
         if let Some((counter, amount)) = one(last).and_then(|s| op(s, "+="))
             && src(amount) == "1"
             && let Some(parent) = child(f, N::Block)
+            // The pinned driver needs the `let` in the block of the loop, no `continue` and no use after the loop.
+            && standalone(f, n)
+            && !body.descendants().any(|c| c.kind() == N::Expression && word(c, "continue"))
+            && !parent
+                .child_nodes()
+                .any(|s| s.range().start >= n.range().end && super::options::mentions(s, src(counter)))
             && parent
                 .child_nodes()
                 .take_while(|s| s.range().start < n.range().start)
@@ -68,21 +80,28 @@ fn for_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, 
                         && arg(s).map(src) == Some("0")
                 })
         {
-            out.add(
+            let hit = out.add(
                 "clippy::explicit_counter_loop",
                 format!("the variable `{}` is used as a loop counter", src(counter)),
                 header.clone(),
             );
+            // A counter without a declared type that starts at zero becomes the index of `enumerate`.
+            if let Some(items) = iterated(f, v) {
+                hit.replace(REVIEW, format!("for ({}, {key}) in {items}.enumerate()", src(counter)));
+            }
         }
-        if src(last) == "break;" {
-            out.add("clippy::never_loop", "this loop never actually loops", n.range())
-                .parts(
+        // A `continue` starts the next pass, so the loop can loop.
+        if src(last) == "break;" && !continues(body) {
+            let hit = out.add("clippy::never_loop", "this loop never actually loops", n.range());
+            if let Some(items) = iterated(f, v) {
+                hit.parts(
                     UNSPECIFIED,
                     vec![
-                        (header, format!("if let Some({key}) = {x}.iter().next()")),
+                        (header, format!("if let Some({key}) = {items}.next()")),
                         (last.range(), String::new()),
                     ],
                 );
+            }
         }
     }
     // Clippy needs the type of the receiver: a loop over it must give the same items.
@@ -122,27 +141,45 @@ fn for_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, 
         Some("enumerate") => enumerate(p, v, body, out),
         _ => {}
     }
-    if let (Some(k), Some(value)) = (first(p), arg(p))
-        && src(value) == "_"
-        && ty(f, x).is_some_and(|t| t.contains("Map<"))
+    // The pinned driver needs a reference to a `HashMap` or a `BTreeMap`. The pattern `(_, v)` keeps the values.
+    let kept = match (first(p), arg(p)) {
+        (Some(k), Some(value)) if src(k) == "_" => Some((value, "value")),
+        (Some(k), Some(value)) if src(value) == "_" => Some((k, "key")),
+        _ => None,
+    };
+    if let Some((kept, kind)) = kept
+        && let Some((map, unique)) = ty(f, x).and_then(target)
+        && ["HashMap<", "BTreeMap<"]
+            .iter()
+            .any(|m| map.trim_start_matches("std::collections::").starts_with(m))
     {
+        let suffix = if unique && kind == "value" { "_mut" } else { "" };
         out.add(
             "clippy::for_kv_map",
-            "you seem to want to iterate on a map's keys",
+            format!("you seem to want to iterate on a map's {kind}s"),
             v.range(),
         )
         .parts(
             MACHINE,
-            vec![(p.range(), src(k).into()), (v.range(), format!("{x}.keys()"))],
+            vec![
+                (p.range(), src(kept).into()),
+                (v.range(), format!("{x}.{kind}s{suffix}()")),
+            ],
         );
     }
     if v.kind() == N::Range {
         range_loop(f, n, p, v, body, out);
     }
+    // The pinned driver needs Rust 2021 for a bare array, a body that is not empty and no `break` or `continue`.
     if v.kind() == N::Aggregate
         && x.starts_with('[')
         && let Some(val) = one(v)
         && !word(v, ";")
+        && v.edition() >= rsc_syntax::Edition::E2021
+        && first(body).is_some()
+        && !body
+            .descendants()
+            .any(|c| c.kind() == N::Expression && (word(c, "break") || word(c, "continue")))
     {
         out.add(
             "clippy::single_element_loop",
@@ -167,6 +204,9 @@ fn for_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, 
             && let Some(pattern) = first(test)
             && first(pattern).map(src) == Some("Some")
             && let Some(y) = arg(pattern)
+            // The pinned driver needs an inner pattern that matches each value and no use of the element in the body.
+            && (src(y) == "_" || identifier(y) && src(y).starts_with(|c: char| c.is_lowercase() || c == '_'))
+            && !super::options::mentions(yes, key)
         {
             out.add(
                 "clippy::manual_flatten",
@@ -242,10 +282,21 @@ fn enumerate(p: Node<'_>, v: Node<'_>, body: Node<'_>, out: &mut Output) {
 }
 
 fn range_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, out: &mut Output) {
-    if src(v).ends_with("..") {
-        let end = v.range().end;
-        out.add("clippy::for_unbounded_range", "for loop on unbounded range", n.range())
-            .edit(end..end, REVIEW, "=i32::MAX");
+    if let Some(start) = src(v).strip_suffix("..") {
+        // The pinned driver takes a loop that a pass can leave as finite. The edit names the type of the start.
+        if !finite(body) {
+            let hit = out.add("clippy::for_unbounded_range", "for loop on unbounded range", n.range());
+            let suffix = start.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_');
+            let typ = if start.starts_with('\'') {
+                Some("char")
+            } else {
+                Some(suffix).filter(|t| integer_type(t))
+            };
+            if let Some(typ) = typ.or_else(|| ty(f, start).filter(|t| integer_type(t) || *t == "char")) {
+                let end = v.range().end;
+                hit.edit(end..end, REVIEW, format!("={typ}::MAX"));
+            }
+        }
         return;
     }
     let Some((start, end)) = op(v, "..") else { return };
@@ -312,6 +363,8 @@ fn range_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>
             .filter(|v| v.kind() == N::Path && v.text() == p.text())
             .count()
             == 1
+        // The pinned driver gives no finding when the body also uses the container without the index.
+        && occurrences(s, src(base)).count() <= 1
     {
         let hit = out.add(
             "clippy::needless_range_loop",
@@ -357,9 +410,7 @@ fn while_loop(f: Node<'_>, n: Node<'_>, test: Node<'_>, body: Node<'_>, out: &mu
         // Clippy borrows an iterator that is a field, that has a `&mut` type or that the function uses after
         // the loop. Inside another loop that use depends on the flow, so the edit stays withheld there.
         let key = it.tokens().next().map_or("", |(_, r)| slice(it, r));
-        let outer = ancestors(f, n)
-            .into_iter()
-            .any(|a| closure(a) || a.kind() == N::Expression && ["loop", "while", "for"].iter().any(|w| word(a, w)));
+        let outer = ancestors(f, n).into_iter().any(|a| closure(a) || looping(a));
         if !outer {
             let later = occurrences(f, key).any(|r| r.start >= n.range().end);
             let borrowed = later || !identifier(it) || ty(f, key).is_some_and(|t| t.starts_with("&mut"));
@@ -413,5 +464,73 @@ fn while_loop(f: Node<'_>, n: Node<'_>, test: Node<'_>, body: Node<'_>, out: &mu
             body.range(),
         )
         .replace(MACHINE, "{ std::hint::spin_loop() }");
+    }
+}
+
+fn looping(n: Node<'_>) -> bool {
+    n.kind() == N::Expression && ["loop", "while", "for"].iter().any(|w| word(n, w))
+}
+fn labeled(n: Node<'_>) -> bool {
+    n.tokens().any(|(k, _)| matches!(k, Kind::Lifetime | Kind::RawLifetime))
+}
+fn within(spans: &[Span], n: Node<'_>) -> bool {
+    spans
+        .iter()
+        .any(|r| r.start < n.range().start && n.range().end <= r.end)
+}
+// The ranges of each closure and each inner loop of a loop body.
+fn nested(body: Node<'_>) -> (Vec<Span>, Vec<Span>) {
+    let ranges = |keep: fn(Node<'_>) -> bool| body.descendants().filter(|n| keep(*n)).map(|n| n.range()).collect();
+    (ranges(closure), ranges(looping))
+}
+// Whether a pass can start the next one: a `continue` outside each inner loop and closure, or a labeled one.
+fn continues(body: Node<'_>) -> bool {
+    let (closures, loops) = nested(body);
+    body.descendants()
+        .filter(|c| c.kind() == N::Expression && word(*c, "continue") && !within(&closures, *c))
+        .any(|c| labeled(c) || !within(&loops, c))
+}
+// The pinned `LoopVisitor` takes a loop as finite when a pass can leave it: a `break` outside each inner loop,
+// a labeled `break` or `continue`, a `return`, a `?` or a call that never returns. A closure keeps its exits.
+// A macro other than a print or a format can hold each of them, so the check takes it as an exit too.
+fn finite(body: Node<'_>) -> bool {
+    let (closures, loops) = nested(body);
+    let plain = [
+        "print", "println", "eprint", "eprintln", "format", "write", "writeln", "vec", "dbg", "matches",
+    ];
+    let diverging = ["exit", "abort", "panic_any", "resume_unwind"];
+    body.descendants()
+        .filter(|c| !within(&closures, *c))
+        .any(|c| match c.kind() {
+            N::Expression if word(c, "break") => labeled(c) || !within(&loops, c),
+            N::Expression if word(c, "continue") => labeled(c),
+            N::Expression if word(c, "return") => true,
+            N::Expression => called(c).is_some_and(|m| !plain.contains(&m)),
+            N::Postfix => {
+                src(c).ends_with('?')
+                    || first(c).is_some_and(|p| {
+                        p.kind() == N::Path && src(p).rsplit("::").next().is_some_and(|f| diverging.contains(&f))
+                    })
+            }
+            _ => false,
+        })
+}
+// The iterator that a loop makes of a parameter, as the pinned `make_iterator_snippet` writes it.
+// A reference to a standard collection gives `iter` or `iter_mut`, and an owned vector or array gives `into_iter`.
+// Each other value needs its type.
+fn iterated(f: Node<'_>, v: Node<'_>) -> Option<String> {
+    let (x, t) = (src(v), ty(f, src(v))?);
+    let collection = |t: &str| {
+        t.starts_with('[')
+            || ["Vec<", "VecDeque<", "HashMap<", "HashSet<", "BTreeMap<", "BTreeSet<"]
+                .iter()
+                .any(|c| t.trim_start_matches("std::collections::").starts_with(c))
+    };
+    match target(t) {
+        Some((inner, unique)) if collection(inner) => {
+            Some(format!("{x}.{}()", if unique { "iter_mut" } else { "iter" }))
+        }
+        None if t.starts_with("Vec<") || t.starts_with('[') => Some(format!("{x}.into_iter()")),
+        _ => None,
     }
 }

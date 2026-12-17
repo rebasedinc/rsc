@@ -128,7 +128,7 @@ fn arithmetic(f: Node<'_>, n: Node<'_>, span: Span, minor: u32, out: &mut Output
     let sum = op(a, "+").filter(|_| s == "/");
     // The pinned rule needs a primitive number: Rust 1.85, and 1.87 for a signed integer.
     if let Some((l, r)) = sum
-        && y == "2"
+        && matches!(y, "2" | "2.0")
         && let Some(typ) = ty(f, src(l))
         && ty(f, src(r)) == Some(typ)
         && (integer_type(typ) || matches!(typ, "f32" | "f64"))
@@ -147,6 +147,8 @@ fn arithmetic(f: Node<'_>, n: Node<'_>, span: Span, minor: u32, out: &mut Output
         span.clone(),
     );
     // The pinned rule needs Rust 1.73 and an unsigned dividend. A signed one needs an unstable feature.
+    // The constant can stand on either side of the sum.
+    let sum = sum.map(|(l, r)| if integer(l).is_some() { (r, l) } else { (l, r) });
     if let Some((l, r)) = sum
         && minor >= 73
         && ty(f, src(l)).is_some_and(|t| unsigned(referent(t).0))
@@ -244,14 +246,21 @@ fn comparison(f: Node<'_>, n: Node<'_>, minor: u32, out: &mut Output) {
     }
     // The pinned rule compares `x % d` with zero by `==`, `!=` or `>`, also with zero on the left.
     // It needs Rust 1.87, unsigned operands and a divisor that is no literal.
+    // A zero can have a suffix such as `0u32`. An operation on an unsigned parameter has its type.
+    let zero = |v: Node<'_>| {
+        integer(v) == Some(0)
+            || src(v)
+                .strip_prefix('0')
+                .is_some_and(|t| integer_type(t.trim_start_matches('_')))
+    };
     let rem = match s {
-        "==" | "!=" | ">" if integer(b) == Some(0) => op(a, "%"),
-        "==" | "!=" | "<" if integer(a) == Some(0) => op(b, "%"),
+        "==" | "!=" | ">" if zero(b) => op(a, "%"),
+        "==" | "!=" | "<" if zero(a) => op(b, "%"),
         _ => None,
     };
     if let Some((v, d)) = rem.map(|(v, d)| (v, bare(d)))
         && minor >= 87
-        && ty(f, src(v)).is_some_and(|t| unsigned(referent(t).0))
+        && ty(f, operand(v)).is_some_and(|t| unsigned(referent(t).0))
         && d.kind() != N::Literal
     {
         let hit = out.add(
@@ -338,4 +347,11 @@ fn referent(mut t: &str) -> (&str, usize) {
         refs += 1;
     }
     (t, refs)
+}
+// The parameter that gives an operand its type: the operand itself, or the left side of a parenthesized operation.
+fn operand(v: Node<'_>) -> &str {
+    match binary(bare(v)) {
+        Some([l, o, _]) if matches!(src(o), "+" | "-" | "*" | "/" | "%") && src(v).starts_with('(') => src(l),
+        _ => src(v),
+    }
 }

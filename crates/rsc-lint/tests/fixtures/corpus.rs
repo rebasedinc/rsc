@@ -648,11 +648,7 @@ pub(super) fn loops(native: bool) -> Vec<Finding> {
             "clippy::explicit_counter_loop",
             252..262,
             "the variable `index` is used as a loop counter",
-            if native {
-                &[]
-            } else {
-                &[(252..262, REVIEW, "for (index, x) in a.iter().enumerate()")]
-            },
+            &[(252..262, REVIEW, "for (index, x) in a.iter().enumerate()")],
         ),
         warning(
             "clippy::explicit_iter_loop",
@@ -810,7 +806,12 @@ pub(super) fn loops(native: bool) -> Vec<Finding> {
             "clippy::for_unbounded_range",
             1582..1612,
             "for loop on unbounded range",
-            &[(1594..1594, REVIEW, "=i32::MAX")],
+            // The start `0` has the type that inference gives it. The native check withholds the edit without it.
+            if native {
+                &[]
+            } else {
+                &[(1594..1594, REVIEW, "=i32::MAX")]
+            },
         ),
         warning(
             "clippy::manual_slice_fill",

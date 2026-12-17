@@ -2,7 +2,8 @@ use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output, sizes: &[(&str, u64)], limit: u64) {
     let mut late = Output::default();
-    for i in items(root) {
+    // A method and a function of an inline module have bodies too.
+    for (i, top) in units(root) {
         if word(i, "impl")
             && let Some(t) = child(i, N::Type)
         {
@@ -81,14 +82,16 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, sizes: &[(&str, u64)], limit
                         );
                     }
                 }
-            } else {
+            } else if top {
+                // A method of a trait implementation keeps the `async` of the trait. Clippy skips each method here.
                 late.add(
                     "clippy::unused_async",
                     "unused `async` for function with no await statements",
                     i.range(),
                 );
             }
-        } else if let Some(t) = child(i, N::Type)
+        } else if top
+            && let Some(t) = child(i, N::Type)
             && let Some(output) = src(t)
                 .strip_prefix("impl std::future::Future<Output=")
                 .and_then(|s| s.strip_suffix('>'))

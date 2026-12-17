@@ -785,10 +785,48 @@ The loop rules and the storage rules visit methods and the functions of inline m
 The edit borrows an owned receiver and keeps a shared reference as it is. A `&mut` receiver gets no finding, as in the pinned driver.
 The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `loop_receivers`.
 
+Four loop rules that are on by default read the exits of the loop body, as the pinned driver does.
+`never_loop` gives no finding when a `continue` starts the next pass. A `continue` in an inner loop or a closure does not count.
+`for_unbounded_range` gives no finding when a pass can leave the loop by `break`, `return`, `?`, a labeled `continue` or a call that never returns.
+A macro other than a print or a format can hold such an exit, so the check takes it as an exit too.
+The edit names the type of the start: a suffix, a character or a parameter. An unsuffixed literal needs the inferred type, so the check withholds that edit.
+`explicit_counter_loop` needs the `let` of the counter in the block of the loop, no `continue` in the body and no use of the counter after the loop.
+`for_kv_map` needs a shared or unique reference to a `HashMap` or a `BTreeMap`. The pattern `(_, v)` gives `values` or `values_mut`.
+The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `loop_exits`.
+
+Four more loop rules follow the conditions of the pinned driver. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `loop_conditions`.
+`while_let_loop` needs two arms without a guard. The `break` arm must match each other value: `_`, a binding, `None` or `Poll::Pending`.
+`single_element_loop` needs Rust 2021 for a bare array, a body that is not empty and no `break` or `continue`.
+`manual_flatten` needs an inner pattern that matches each value and no use of the element in the body.
+`needless_range_loop` gives no finding when the body also uses the container without the index.
+
+`drop_non_drop` and `forget_non_drop` need a struct of the file that is not `Copy` and has no destructor and no field with one.
+The check accepts a field of a primitive type or a reference. Each other field type needs the type facts of the host.
+`drop_non_drop` also needs a struct without `#[must_use]` and a call that is not the body of a match arm.
+The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `drop_types`.
+
+`cognitive_complexity` follows the score of the pinned rule. Each `if`, `while`, `for`, `?` and `.await` adds one, and so does each `match` with two or more arms and each guard.
+Each `return` and each `?` lowers the score: by one in a function that returns a `Result`, else by one half.
+A closure and an inner item keep their own score. A macro adds what its expansion holds, so the check knows the standard macros only.
+A function with another macro needs its expansion, and an `async` function needs the score of its body. The check stays silent for both.
+The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `complexity_scores`.
+`needless_for_each` reads a receiver that is a name, an array or a call by path, as the pinned driver does.
+
+`arbitrary_source_item_ordering` follows the pinned rule. The package setting `source-item-ordering` selects the kinds of items. Clippy checks all five by default.
+The other settings keep the defaults of Clippy: the seven module groupings without an order inside a grouping, `const`, `type` and `fn` for associated items, and the alphabetical order in each implementation.
+A setting other than the default needs an input of the group. An item with `#[repr]` keeps the order of its fields.
+A test item, a `use` list, a `use` with `*` and a name that starts with `_` do not count, as in the pinned driver.
+A macro call can make items. The check leaves out a list of members that holds one.
+The build can leave out an item under `cfg`. The check compares neither that item nor the next one. The activation decision of the host can close that gap.
+The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `item_order`.
+
+The standard, borrow, iterator, future and settings groups apply their body rules to methods and to the functions of inline modules.
+Their rules for parameters and signatures read top-level functions only. Clippy skips a method of a trait implementation for several of them.
+
 `manual_is_multiple_of`, `manual_div_ceil`, `manual_midpoint` and `manual_isolate_lowest_one` propose a method of the standard library.
 The method needs Rust 1.87, 1.73, 1.85 and 1.97. `i32::midpoint` and the other signed forms need Rust 1.87.
 The operator group takes the minimum Rust version of the package as an input. Below that version the check gives no finding.
-The check reads the type of each operand from a parameter. `is_multiple_of` and `div_ceil` need unsigned operands, as in the pinned driver.
+The check reads the type of each operand from a parameter or from a parenthesized operation on one. `is_multiple_of` and `div_ceil` need unsigned operands, as in the pinned driver.
 A reference divisor needs a dereference in the edit. A divisor that is a local, a constant or a call needs its type, so the check withholds that edit.
 The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `operator_versions`.
 

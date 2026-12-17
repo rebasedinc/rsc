@@ -642,7 +642,7 @@ fn result(body: Node<'_>) -> Option<Node<'_>> {
 }
 
 // Whether `n` names the local `key`: a name that follows no dot, or an inline format argument.
-fn mentions(n: Node<'_>, key: &str) -> bool {
+pub(super) fn mentions(n: Node<'_>, key: &str) -> bool {
     n.tokens().any(|(kind, r)| {
         let text = slice(n, r.clone());
         match kind {

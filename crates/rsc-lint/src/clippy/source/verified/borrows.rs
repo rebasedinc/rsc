@@ -2,8 +2,10 @@ use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
     let mut late = Output::default();
-    for i in items(root) {
+    // A method and a function of an inline module have bodies too.
+    for (i, top) in units(root) {
         if word(i, "const")
+            && !function(i)
             && child(i, N::Type).is_some_and(|t| src(t).starts_with("Cell<"))
             && let Some(r) = ident(i)
         {
@@ -17,7 +19,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             continue;
         }
         let Some(b) = child(i, N::Block) else { continue };
-        for p in params(i) {
+        for p in params(i).filter(|_| top) {
             let (Some(k), Some(t)) = (first(p).map(src), child(p, N::Type)) else {
                 continue;
             };
