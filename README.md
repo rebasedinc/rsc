@@ -10,3 +10,7 @@ The iterator borrows its input and allocates no token buffer.
 - [Write and evaluate a workspace lint](docs/content/workspace-lints.md)
 - [Test the experimental formatter](docs/content/formatter.md)
 - [Build and check rsc](CONTRIBUTING.md)
+
+## License
+
+We license rsc under [Apache-2.0](LICENSE). Third-party files keep their original licenses.
