@@ -753,6 +753,9 @@ The native result differs from the pinned driver in the cases below. The [Boolea
 | `collapsible_if` with a comment after the inner `if` or before the outer block | Proposes an edit that removes the comment. | Keeps the warning. Withholds the edit. | An edit must not remove a comment. |
 | `doc_markdown` for a word in a table at the end of the documentation | No finding. It reports the word when a paragraph follows the table. | Reports the word in both cases. | The later paragraph does not change the word. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `documentation_words`. |
 | `must_use_unit` when another attribute follows `#[must_use]` | Gives help without an edit. | Removes `#[must_use]` and its line break. | The other attributes stay. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `function_attributes`. |
+| `shadow_unrelated` for `for x in x` | Reports `shadow_unrelated`: `x` shadows a previous, unrelated binding. | Reports `shadow_reuse`: `x` is shadowed. | The loop binds an item of the earlier `x`. Clippy documents `shadow_unrelated` for a binding that does not use the original value. It reports `shadow_reuse` for `let x = x.into_iter().next();`. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `shadowed_bindings`. |
+| `option_if_let_else` for `match self.m.get(&k) { None => 0, Some(r) => self.put(*r) }` in a method with `&mut self` | Proposes `self.m.get(&k).map_or(0, \|r\| self.put(*r))`. | No finding. | The closure needs unique access to `*self` while the result of `get` borrows it. Rust reports E0500. The pinned source names this check as open work. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `option_branches`. |
+| `unnecessary_wraps` edit for `Option<Vec<u8>>`, and for `Option<F>` below `use super::m1::F` | Proposes the types `std::vec::Vec<u8>` and `m1::F`. | Proposes `Vec<u8>` and `F`, as the source writes them. | The driver prints the path of the definition. `m1::F` does not resolve in the module of the function, so that edit does not compile. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `wrapped_results`. |
 
 The native check follows the driver in four cases and reports none of them.
 They are a sequence of return guards, a comment inside a return guard, an `else if` branch for `if_then_some_else_none`, and an inner `if let` before Rust 2024.
@@ -768,7 +771,7 @@ The rule groups for statements, operators, options, branches, collections, expre
 A module declaration such as `mod name;` needs the file of the module, because that file can hold the documentation.
 `too_many_lines` counts each line of a body with code outside a comment, as the pinned driver does.
 
-`shadow_same`, `shadow_reuse` and `shadow_unrelated` follow the pinned driver in each scope of a body.
+`shadow_same`, `shadow_reuse` and `shadow_unrelated` follow the pinned driver in each scope of a body. The table gives the one difference.
 The check compares a binding with the nearest earlier binding of its name in a block, a branch, an arm, a loop or a closure.
 A binding of a completed block or of another branch is no earlier binding. A name in a macro argument counts as a use.
 A pattern in a macro argument needs the expansion of the host. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `shadowed_bindings`.
@@ -782,18 +785,34 @@ The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `option_branch
 - **Capture.** The driver omits a local that both branches use unless each use is a shared borrow. The check knows a parameter with a shared reference type or a primitive type.
 - **Field.** The driver omits a field access on a local whose type can lose one field by a move. The check knows a shared reference.
 - **Default value.** The driver names `map_or_else` for a constructed value with a destructor. `len`, `is_empty`, `as_ref` and each operator need the operand types.
+- **Receiver.** The tested value is a method result, and a branch changes or moves the receiver. The signature of the method tells whether the result borrows the receiver.
 
 A macro in a branch needs its expansion. The check assumes that it holds no `return`.
-The edit needs the type of the tested value, because a reference adds `as_ref` or `as_mut`. The check proposes the edit only for an integer option with literal operands.
+
+The edit is `v.map_or(default, |x| body)`, as the driver writes it. A default with a call gives `map_or_else`. A function without arguments goes by its name.
+A reference adds `as_ref` or `as_mut`, so the edit needs the type of the tested value.
+The file shows that type for `&v`, for `&mut v` and for a parameter with an option, a result or a reference type.
+The check withholds the edit for a field, a local and a call result. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `option_edits`.
 
 A restricted item such as `pub(crate)` is not exported. The checks for exported items report only plain `pub`.
-A `pub` item in a private module needs the module facts of the host.
+An item of an inline module without `pub` is not exported, unless a `pub use` of the file names that module.
+A `pub` item in a private module of another file needs the module facts of the host. So does a re-export from another file.
 
 `missing_inline_in_public_items` also reports a method with a body in an exported trait.
 It reports a method of a trait implementation when the file shows that the crate exports the trait and the type.
+rustc reads only the outer name of that type. A generic argument does not count.
+A reference, a slice, an array, a tuple, a pointer and a type parameter have no name, so the trait alone decides.
+
 A name from `std`, from another crate or from the prelude is exported. A path through `crate`, `self` or `super` needs the module facts of the host.
+A type alias needs its target. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `exported_trait_methods`.
+
 `unnecessary_wraps` omits an exported function and a method that a trait declares, as the pinned driver does.
-The [controls](../../crates/rsc-lint/tests/clippy/remaining.rs) are `exported_trait_methods` and `wrapped_results`.
+It reports `Option` with `Some` and `Result` with `Ok`. It reads the last value of the body, of each branch and of each arm, and the value of each `return`.
+The edit removes the wrapper from the result type and from each returned value.
+
+The check stays silent when the body holds a `?` or a macro that the standard library does not define. The expansion of such a macro can hold a `return`, as `bail!` does.
+An alias other than `io::Result` does not show the order of its type arguments, so the check withholds the edit. An alias without type arguments needs its definition.
+The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `wrapped_results`.
 
 Four comparisons stay incomplete until the host supplies a fact.
 `implicit_return` in a closure needs the result type of the closure. The check reports functions and methods only.

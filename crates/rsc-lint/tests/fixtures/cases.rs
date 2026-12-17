@@ -801,11 +801,7 @@ pub(super) fn options(native: bool) -> Vec<Finding> {
             "clippy::unnecessary_wraps",
             678..715,
             "this function's return value is unnecessarily wrapped by `Result`",
-            if native {
-                &[]
-            } else {
-                &[(701..715, REVIEW, "u32"), (751..765, REVIEW, "v.unwrap()")]
-            },
+            &[(701..715, REVIEW, "u32"), (751..765, REVIEW, "v.unwrap()")],
         ),
         warning(
             "clippy::panic_in_result_fn",
@@ -817,11 +813,7 @@ pub(super) fn options(native: bool) -> Vec<Finding> {
             "clippy::unnecessary_wraps",
             767..797,
             "this function's return value is unnecessarily wrapped by `Result`",
-            if native {
-                &[]
-            } else {
-                &[(783..797, REVIEW, "u32"), (798..805, REVIEW, "n+2")]
-            },
+            &[(783..797, REVIEW, "u32"), (798..805, REVIEW, "n+2")],
         ),
         warning(
             "clippy::single_option_map",

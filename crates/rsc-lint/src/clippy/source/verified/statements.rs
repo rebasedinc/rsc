@@ -150,7 +150,8 @@ impl<'a> Scope<'a> {
     }
 
     // Clippy compares a binding with the nearest earlier binding of its name that is in scope.
-    // `value` is the initializer, the `match` value or the call that takes the closure. `skip` is that closure.
+    // `value` is the initializer, the `match` value, the call that takes the closure or the `for` loop.
+    // `skip` is that closure or the body of that loop.
     fn bind(&mut self, pattern: Node<'a>, value: Option<Node<'a>>, skip: Span, out: &mut Output) {
         let start = self.names.len();
         let mut top = pattern;
@@ -259,12 +260,14 @@ impl<'a> Scope<'a> {
                 }
             }
             N::Expression if word(n, "for") => {
-                // The loop reads its iterator before it binds the pattern. Its hidden `next` call reads no binding.
+                // The loop reads its iterator before it binds the pattern. An item of the earlier value reuses it.
+                // Clippy reads the hidden `next` call instead and reports an unrelated binding.
                 if let Some(v) = kids.get(1) {
                     self.walk(*v, out);
                 }
                 if let Some(p) = kids.first() {
-                    self.bind(*p, None, 0..0, out);
+                    let body = kids.get(2).map_or(0..0, |b| b.range());
+                    self.bind(*p, Some(n), body, out);
                 }
                 for c in kids.into_iter().skip(2) {
                     self.walk(c, out);

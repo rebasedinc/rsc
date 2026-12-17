@@ -6,8 +6,17 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
         .filter(|n| word(*n, "trait") || word(*n, "impl") && word(*n, "for"))
         .map(|n| n.range())
         .collect();
+    let hidden = hidden(root);
     for f in functions(root) {
         let Some(b) = child(f, N::Block) else { continue };
+        // Clippy keeps the signature of an exported function and of a method that a trait declares.
+        if open(f, &hidden).is_none()
+            && !fixed
+                .iter()
+                .any(|r| r.start < f.range().start && f.range().end <= r.end)
+        {
+            wraps(f, b, out);
+        }
         // An alias such as `io::Result` names the same type.
         let result = child(f, N::Type).filter(|t| {
             let path = src(*t).split('<').next().unwrap_or_default();
@@ -16,32 +25,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
         let forbid =
             enabled("clippy::question_mark_used") && !src(f).starts_with("#[allow(clippy::question_mark_used)]");
         if let Some(ret) = result {
-            // Clippy keeps the signature of an exported function and of a method that a trait declares.
-            if exported(f).is_none()
-                && !fixed
-                    .iter()
-                    .any(|r| r.start < f.range().start && f.range().end <= r.end)
-                && b.child_nodes()
-                    .last()
-                    .and_then(one)
-                    .and_then(|n| direct_call(n, "Ok"))
-                    .is_some()
-                && !src(b).contains("return ")
-                && !src(b).contains('?')
-            {
-                let unit = src(ret)
-                    .split_once('<')
-                    .is_some_and(|(_, inner)| inner.starts_with("()"));
-                out.add(
-                    "clippy::unnecessary_wraps",
-                    if unit {
-                        "this function's return value is unnecessary"
-                    } else {
-                        "this function's return value is unnecessarily wrapped by `Result`"
-                    },
-                    signature(f),
-                );
-            }
             let panics = |x: &Node<'_>| {
                 ["panic!", "assert!", "assert_eq!", "assert_ne!"]
                     .iter()
@@ -242,6 +225,140 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
     }
 }
 
+// The macros of the standard library whose expansion holds no `return` and no `?`.
+const PLAIN: [&str; 20] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "dbg",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "eprint",
+    "eprintln",
+    "format",
+    "matches",
+    "panic",
+    "print",
+    "println",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "vec",
+    "write",
+    "writeln",
+];
+
+// Clippy reports a function when each value that it returns is `Some(..)` or `Ok(..)`.
+// The edit removes the wrapper from the result type and from each returned value.
+fn wraps(f: Node<'_>, body: Node<'_>, out: &mut Output) {
+    let Some(ret) = child(f, N::Type) else { return };
+    let path = src(ret).split('<').next().unwrap_or_default();
+    // An alias such as `io::Result` names the same type.
+    let (label, call) = if path == "Option" || path.ends_with("::Option") {
+        ("Option", "Some")
+    } else if path == "Result" || path.ends_with("::Result") {
+        ("Result", "Ok")
+    } else {
+        return;
+    };
+    let mut values = Vec::new();
+    if !wrapped(body, call, true, &mut values) || values.is_empty() {
+        return;
+    }
+    // The first type argument is the wrapped type. An alias without arguments shows it only in a returned `()`.
+    let inner = nodes(ret, N::Generics).next().and_then(first);
+    let unit = inner.map_or_else(|| values.iter().all(|(_, v)| src(*v) == "()"), |t| src(t) == "()");
+    if inner.is_none() && !unit {
+        return;
+    }
+    let hit = out.add(
+        "clippy::unnecessary_wraps",
+        if unit {
+            "this function's return value is unnecessary".to_owned()
+        } else {
+            format!("this function's return value is unnecessarily wrapped by `{label}`")
+        },
+        signature(f),
+    );
+    // Another alias can put its arguments in another order. Its definition needs the module facts of the host.
+    let named = matches!(
+        path,
+        "Option" | "Result" | "std::option::Option" | "std::result::Result" | "io::Result" | "std::io::Result"
+    );
+    let text = match inner {
+        _ if unit => Some("()"),
+        Some(t) if named => Some(src(t)),
+        _ => None,
+    };
+    if let Some(text) = text {
+        let mut parts = vec![(ret.range(), text.to_owned())];
+        parts.extend(
+            values
+                .into_iter()
+                .map(|(r, v)| (r, if unit { String::new() } else { src(v).to_owned() })),
+        );
+        hit.parts(REVIEW, parts);
+    }
+}
+
+// Whether each value that `n` can return is a call of `wrapper` with one argument, as Clippy reads a body:
+// the last value of a block, of each branch and of each arm, and the value of each `return`.
+// `value` tells whether `n` stands at such a place. Each call goes to `found` with its range and its argument.
+// A `?` gives `false`. So does a macro that the standard library does not define: only its expansion shows a `return`.
+fn wrapped<'a>(outer: Node<'a>, wrapper: &str, value: bool, found: &mut Vec<(Span, Node<'a>)>) -> bool {
+    let n = if value { bare(outer) } else { outer };
+    let is = |w: &str| n.kind() == N::Expression && word(n, w);
+    if n.kind() == N::Item || closure(n) {
+        // An item and a closure have their own returned values.
+        return !value;
+    }
+    if n.kind() == N::Postfix && src(n).ends_with('?') {
+        return false;
+    }
+    if let Some(tokens) = child(n, N::TokenTree).filter(|_| n.kind() == N::Expression) {
+        let name = first(n).map_or("", |p| src(p).rsplit("::").next().unwrap_or_default());
+        return !value
+            && PLAIN.contains(&name)
+            && !tokens.tokens().any(|(_, r)| matches!(slice(tokens, r), "?" | "return"));
+    }
+    if is("return") {
+        return first(n).is_some_and(|v| wrapped(v, wrapper, true, found));
+    }
+    if !value {
+        return n.child_nodes().all(|c| wrapped(c, wrapper, false, found));
+    }
+    if n.kind() == N::Block {
+        let last = result(n);
+        let mut parts: Vec<_> = n.child_nodes().collect();
+        if last.is_some() {
+            parts.pop();
+        }
+        return parts.into_iter().all(|s| wrapped(s, wrapper, false, found))
+            && last.is_none_or(|v| wrapped(v, wrapper, true, found));
+    }
+    if is("match") || is("if") {
+        // The tested value and a guard are no returned values.
+        return n
+            .child_nodes()
+            .enumerate()
+            .all(|(i, c)| c.kind() == N::Pattern || wrapped(c, wrapper, i > 0 && c.kind() != N::Condition, found));
+    }
+    if is("unsafe") {
+        return first(n).is_some_and(|b| wrapped(b, wrapper, true, found));
+    }
+    let Some(v) = direct_call(n, wrapper) else {
+        return false;
+    };
+    let plain = n.child_nodes().nth(2).is_none()
+        && occurrences(v, "return").next().is_none()
+        && wrapped(v, wrapper, false, found);
+    if plain {
+        found.push((outer.range(), v));
+    }
+    plain
+}
+
 // The pinned rule reports `if let Some(x) = v { a } else { b }` and the `match` with the same two cases.
 // Each value must move into a closure. The check stays silent where the syntax does not show a fact:
 // how a branch captures a local, whether a field access moves a part of it, and how Clippy evaluates the default.
@@ -318,8 +435,16 @@ fn if_let_else<'a>(f: Node<'a>, n: Node<'a>, chained: &[usize], out: &mut Output
         _ => value,
     };
     let placed = place.kind() == N::Path || place.kind() == N::Postfix && !src(place).ends_with([')', '?']);
+    // The result of a method call can borrow the receiver. A closure that changes the receiver then fails the
+    // borrow check (E0500). Clippy reports that form, and its edit does not compile.
+    // The signature of the method tells whether the result borrows. The syntax does not hold it.
+    let mut receiver = place;
+    while let Some(next) = receiver.method_receiver() {
+        receiver = next;
+    }
+    let called = receiver.range() != place.range();
     for key in all.iter().copied().chain(["self"]) {
-        let tested = placed && mentions(place, key);
+        let tested = (placed || called) && mentions(receiver, key);
         // A name that a branch binds is no capture of that branch.
         let [left, right] =
             [(some, &inside[0]), (none, &inside[1])].map(|(body, own)| !own.contains(&key) && mentions(body, key));
@@ -373,33 +498,90 @@ fn if_let_else<'a>(f: Node<'a>, n: Node<'a>, chained: &[usize], out: &mut Output
         },
         range,
     );
-    // A literal default has no effects. The closure must capture nothing.
-    if now
-        && src(ctor) == "Some"
-        && src(inner) == name
-        && ty(owner, src(value))
-            .and_then(|s| s.strip_prefix("Option<"))
-            .and_then(|s| s.strip_suffix('>'))
-            .is_some_and(|t| super::super::casts::integer(t).is_some())
-        && integer(no).is_some()
-        && let Some([a, op, b]) = binary(yes)
-        && matches!(src(op), "+" | "-" | "*")
-        && src(a) == name
-        && integer(b).is_some()
-        && [(some, yes), (none, no)]
-            .iter()
-            .all(|(body, v)| body.range() == v.range() || one(*body).is_some())
-    {
-        hit.replace(
-            REVIEW,
-            format!(
-                "{}.map_or({}, |{name}| {name} {} {})",
-                src(value),
-                src(no),
-                src(op),
-                src(b)
-            ),
-        );
+    // Clippy adds `as_ref` or `as_mut` for a reference, so the edit needs the type of the tested value.
+    // The file shows it for `&v`, for `&mut v` and for a parameter with an option, a result or a reference type.
+    let adapter = |exclusive: bool| if exclusive { ".as_mut()" } else { ".as_ref()" };
+    let own = if word(inner, "ref") {
+        adapter(word(inner, "mut"))
+    } else {
+        ""
+    };
+    let wrapper = |t: &str| t.starts_with("Option<") || t.starts_with("Result<");
+    let (operator, operand) = (first(value).map_or("", src), value.child_nodes().last());
+    let tested = match value.kind() {
+        N::Prefix if operator.starts_with('&') => operand.map(|v| (v, adapter(operator.ends_with("mut")))),
+        N::Prefix if operator == "*" => operand
+            .filter(|v| declared(src(*v)).and_then(target).is_some_and(|(t, _)| wrapper(t)))
+            .map(|v| (v, own)),
+        N::Path => declared(src(value)).and_then(|t| {
+            if wrapper(t) {
+                Some((value, own))
+            } else {
+                target(t).map(|(_, exclusive)| (value, adapter(exclusive)))
+            }
+        }),
+        _ => None,
+    };
+    let Some((subject, suffix)) = tested.filter(|(v, _)| matches!(v.kind(), N::Path | N::Postfix)) else {
+        return;
+    };
+    let (then, default) = (peeled(some), peeled(none));
+    // Clippy passes a function without arguments by its name. The closure of a result takes the error.
+    let named = default.kind() == N::Postfix
+        && src(default).ends_with(')')
+        && arg(default).is_none()
+        && method_name(default).is_none()
+        && src(ctor) == "Some";
+    let fallback = match first(default).filter(|_| named && !now) {
+        Some(callee) => src(callee).to_owned(),
+        None if now => shown(default),
+        None if src(ctor) == "Ok" => format!("|_| {}", shown(default)),
+        None => format!("|| {}", shown(default)),
+    };
+    let binder = if word(inner, "mut") && !word(inner, "ref") {
+        "mut "
+    } else {
+        ""
+    };
+    hit.replace(
+        REVIEW,
+        format!(
+            "{}{suffix}.{}({fallback}, |{binder}{}| {})",
+            src(subject),
+            if now { "map_or" } else { "map_or_else" },
+            slice(inner, token.clone()),
+            shown(then)
+        ),
+    );
+}
+
+// The target of a reference type, and whether the reference is `&mut`.
+fn target(t: &str) -> Option<(&str, bool)> {
+    let rest = t.strip_prefix('&')?.trim_start();
+    let rest = rest.strip_prefix('\'').map_or(rest, |l| {
+        l.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
+            .trim_start()
+    });
+    Some(
+        rest.strip_prefix("mut ")
+            .map_or((rest, false), |p| (p.trim_start(), true)),
+    )
+}
+
+// The value of a block without statements, as Clippy shows a branch in an edit.
+fn peeled(n: Node<'_>) -> Node<'_> {
+    match one(n).filter(|_| n.kind() == N::Block).and_then(|_| result(n)) {
+        Some(v) => peeled(v),
+        None => n,
+    }
+}
+
+// The text of a value in an edit of Clippy: the two operands of a binary value with single spaces around the
+// operator and without parentheses around the value, else the source.
+fn shown(n: Node<'_>) -> String {
+    match binary(bare(n)).filter(|_| bare(n).kind() == N::Binary) {
+        Some([a, op, b]) => format!("{} {} {}", src(a), src(op), src(b)),
+        None => src(n).to_owned(),
     }
 }
 

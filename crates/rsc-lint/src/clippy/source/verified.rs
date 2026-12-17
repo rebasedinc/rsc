@@ -389,15 +389,28 @@ fn word(n: Node<'_>, w: &str) -> bool {
 fn exported(n: Node<'_>) -> Option<Node<'_>> {
     child(n, N::Visibility).filter(|v| src(*v) == "pub")
 }
-// The inherent implementations of each type that this file declares without `pub`.
+// The ranges whose `pub` items the crate does not export: each inline module without `pub` that no `pub use` of
+// this file names, and the inherent implementations of each type that is not exported.
+// A re-export from another file needs the module facts of the host.
 fn hidden(root: Node<'_>) -> Vec<Span> {
     let item = |n: &Node<'_>, kinds: &[&str]| n.kind() == N::Item && kinds.iter().any(|k| word(*n, k));
+    let uses: Vec<_> = root
+        .descendants()
+        .filter(|n| item(n, &["use"]) && exported(*n).is_some())
+        .collect();
+    let mut ranges: Vec<_> = root
+        .descendants()
+        .filter(|n| item(n, &["mod"]) && exported(*n).is_none())
+        .filter(|n| !name(*n).is_some_and(|key| uses.iter().any(|u| occurrences(*u, key).next().is_some())))
+        .map(|n| n.range())
+        .collect();
     let private: Vec<_> = root
         .descendants()
-        .filter(|n| item(n, &["struct", "enum"]) && exported(*n).is_none())
+        .filter(|n| item(n, &["struct", "enum"]) && open(*n, &ranges).is_none())
         .filter_map(name)
         .collect();
-    root.descendants()
+    let owned = root
+        .descendants()
         .filter(|n| item(n, &["impl"]) && !word(*n, "for"))
         .filter(|n| {
             child(*n, N::Type).is_some_and(|t| {
@@ -405,10 +418,11 @@ fn hidden(root: Node<'_>) -> Vec<Span> {
                 private.contains(&path.rsplit("::").next().unwrap_or(path).trim())
             })
         })
-        .map(|n| n.range())
-        .collect()
+        .map(|n| n.range());
+    ranges.extend(owned);
+    ranges
 }
-// A method of a hidden implementation is not exported.
+// An item inside a hidden range is not exported.
 fn open<'a>(n: Node<'a>, hidden: &[Span]) -> Option<Node<'a>> {
     exported(n).filter(|_| {
         !hidden
@@ -529,9 +543,11 @@ fn sub(n: Node<'_>, part: &str) -> Option<Span> {
 fn token(n: Node<'_>, text: &str) -> Option<Span> {
     n.tokens().find_map(|(_, r)| (slice(n, r.clone()) == text).then_some(r))
 }
+// Clippy reports the signature of an item without its attributes and documentation.
 fn signature(n: Node<'_>) -> Span {
-    let r = n.range();
-    let end = child(n, N::Block).map_or_else(|| src(n).find('{').map_or(r.end, |i| r.start + i), |b| b.range().start);
+    let r = declared(n);
+    let brace = || slice(n, r.clone()).find('{').map_or(r.end, |i| r.start + i);
+    let end = child(n, N::Block).map_or_else(brace, |b| b.range().start);
     r.start..r.start + slice(n, r.start..end).trim_end().len()
 }
 fn tail(n: Node<'_>) -> Option<Node<'_>> {

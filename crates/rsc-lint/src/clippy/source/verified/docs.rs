@@ -63,7 +63,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
             && let Some(next) = lines.get(1)
             && let Some(third) = lines.get(2)
             && src(head).ends_with('.')
-            && exported(item).is_some()
+            && open(item, &hidden).is_some()
             && !owners
                 .iter()
                 .any(|r| r.start < item.range().start && item.range().end < r.end)

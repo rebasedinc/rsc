@@ -45,7 +45,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
         }
     }
     for i in all {
-        let private = exported(i).is_none();
+        let private = open(i, &hidden).is_none();
         if function(i) {
             method_item(root, i, None, &hidden, out);
         } else if word(i, "struct") || word(i, "union") {
@@ -99,7 +99,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 }
             } else if let Some(ty) = i.child_nodes().filter(|x| x.kind() == N::Type).nth(1) {
                 // The crate exports a method of a trait implementation when it exports the trait and the type.
-                if public(root, src(t)) && public(root, src(ty)) {
+                if public(root, &hidden, src(t)) && (unnamed(i, src(ty)) || public(root, &hidden, src(ty))) {
                     for m in items(i).filter(|m| function(*m)) {
                         inline(m, out);
                     }
@@ -204,15 +204,23 @@ const PRELUDE: &[&str] = &[
     "str",
 ];
 
+// Whether the type of the implementation `i` has no name of its own: a type parameter, a reference, a slice,
+// an array, a pointer or a tuple. rustc then reads the trait alone. It never reads a generic argument.
+fn unnamed(i: Node<'_>, ty: &str) -> bool {
+    ty.starts_with(['&', '[', '*'])
+        || ty.starts_with('(') && (ty == "()" || ty.contains(','))
+        || child(i, N::Generics).is_some_and(|g| nodes(g, N::TypeParameter).any(|p| src(p) == ty))
+}
+
 // Whether the crate exports the trait or the type that `path` names. The first name of the path decides it.
 // The result is `false` when another file decides it: a path through `crate`, `self`, `super` or a module of this file.
-// A `pub` item in a private module needs the module facts of the host.
-fn public(root: Node<'_>, path: &str) -> bool {
+// A `pub` item in a private module of another file needs the module facts of the host.
+fn public(root: Node<'_>, hidden: &[Span], path: &str) -> bool {
     let whole = path.split('<').next().unwrap_or_default();
     let head = whole.split("::").find(|s| !s.is_empty()).unwrap_or_default().trim();
     let kinds = ["struct", "enum", "union", "trait", "type"];
     if let Some(item) = nodes(root, N::Item).find(|n| name(*n) == Some(head) && kinds.iter().any(|k| word(*n, k))) {
-        return exported(item).is_some();
+        return open(item, hidden).is_some();
     }
     let local = |key: &str| {
         matches!(key, "crate" | "self" | "super")

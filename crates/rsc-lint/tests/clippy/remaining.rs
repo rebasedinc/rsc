@@ -152,27 +152,20 @@ fn branches() {
     );
 }
 
-/// An eager default must not introduce a call. A closure can extend a borrow of an outer binding.
+/// Clippy proposes `map_or_else` with the function name for a default that is a call, and `map_or` for a literal.
+/// A call in `map_or` runs when the option holds a value. The edit puts single spaces around a binary operator.
 #[test]
 fn option_captures() {
     let input = b"fn fallback()->u32{1}
 fn a(v:Option<u32>)->u32{if let Some(n)=v{n+2}else{fallback()}}
 fn b(v:Option<u32>,x:u32)->u32{if let Some(n)=v{n+x}else{3}}
 fn c(v:Option<u32>)->u32{if let Some(n)=v{n*2}else{3}}";
-    let tree = rsc_syntax::parse(input, Edition::E2024);
-    let hits = check(tree.root(), Group::Options, |r| r == "clippy::option_if_let_else").expect("resolved options");
-    let edits = hits.into_iter().map(|h| h.finding.edits()).collect::<Vec<_>>();
-    let start = input.len() - 1 - b"if let Some(n)=v{n*2}else{3}".len();
     assert_eq!(
-        edits,
+        replacements(input, Group::Options, "clippy::option_if_let_else"),
         [
-            vec![],
-            vec![],
-            vec![(
-                start..input.len() - 1,
-                "MaybeIncorrect",
-                "v.map_or(3, |n| n * 2)".to_owned()
-            )]
+            "v.map_or_else(fallback, |n| n + 2)",
+            "v.map_or(3, |n| n + x)",
+            "v.map_or(3, |n| n * 2)"
         ]
     );
 }
@@ -1254,7 +1247,7 @@ fn implicit_returns() {
 #[test]
 fn undocumented_private_items() {
     let rule = "clippy::missing_docs_in_private_items";
-    let input = "pub(crate) fn a() {}\nmod n;\nmod o {\n//! Text.\n}\nmod m { fn b() {} }\nenum E { V }\npub struct S { x: u8, pub y: u8 }\nimpl S { fn c(&mut self) {} fn d() {} pub fn e(&self) {} }\nconst K: u8 = 1;\n#[macro_export]\nmacro_rules! shared { () => {}; }";
+    let input = "pub(crate) fn a() {}\nmod n;\nmod o {\n//! Text.\n}\nmod m { fn b() {} pub fn p() {} }\nenum E { V }\npub struct S { x: u8, pub y: u8 }\nimpl S { fn c(&mut self) {} fn d() {} pub fn e(&self) {} }\nconst K: u8 = 1;\n#[macro_export]\nmacro_rules! shared { () => {}; }";
     let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
     let found: Vec<_> = check(tree.root(), Group::Members, |r| r == rule)
         .expect("resolved input")
@@ -1265,6 +1258,7 @@ fn undocumented_private_items() {
         ("a", "a function"),
         ("m", "a module"),
         ("b", "a function"),
+        ("p", "a function"),
         ("E", "an enum"),
         ("V", "a variant"),
         ("x", "a field"),
@@ -1314,9 +1308,69 @@ fn by_line(input: &[u8], group: Group<'_>, prefix: &str) -> Vec<(usize, String)>
     rows
 }
 
+// The replacement texts of each finding of the selected rules, in source order. ` ; ` separates the parts of one edit.
+fn replacements(input: &[u8], group: Group<'_>, prefix: &str) -> Vec<String> {
+    let tree = rsc_syntax::parse(input, Edition::E2021);
+    assert_eq!(tree.diagnostics(), []);
+    let mut rows: Vec<_> = check(tree.root(), group, |r| r.starts_with(prefix))
+        .expect("resolved input")
+        .into_iter()
+        .map(|hit| {
+            let start = hit.finding.range.start;
+            let texts: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, text)| text).collect();
+            (start, texts.join(" ; "))
+        })
+        .collect();
+    rows.sort();
+    rows.into_iter().map(|(_, text)| text).collect()
+}
+
+/// Clippy proposes `v.map_or(default, |x| body)`. It adds `as_ref` or `as_mut` when the tested value is a reference.
+/// An edit without `as_ref` moves the value out of a reference and does not compile.
+/// The syntax does not hold the type of a field, so the check withholds the edit for `self.a`.
+#[test]
+fn option_edits() {
+    let input = b"struct S { a: Option<u8>, b: u8, n: Option<String> }
+fn g() -> u8 { 1 }
+fn p00(o: Option<u8>) -> u8 { if let Some(x) = o { x } else { 5 } }
+fn p01(o: Option<u8>) -> u8 { if let Some(x) = o { x } else { g() } }
+fn p10(o: Option<u8>) -> u8 { if let Some(mut x) = o { x += 1; x } else { 5 } }
+fn p11(o: &Option<String>) -> usize { if let Some(ref x) = *o { x.len() } else { 0 } }
+fn p12(o: &Option<String>) -> usize { if let Some(x) = o { x.len() } else { 0 } }
+fn p16(r: Result<u8, u8>) -> u8 { if let Ok(x) = r { x } else { g() } }
+fn p18(o: Option<u8>) -> u8 { match o { None => 5, Some(x) => x + 1 } }
+impl S { fn p33(&self) -> u8 { if let Some(x) = self.a { x } else { self.b } } }
+impl S { fn p36(&mut self) -> usize { if let Some(x) = &mut self.n { x.push('a'); 1 } else { 0 } } }
+fn p52(o: Option<u8>) -> u8 { if let Some(x) = o { x } else { let y = g(); y } }
+fn p53(o: Option<u8>) -> u8 { if let Some(x) = o { x } else { { 5 } } }
+fn p70(o: &mut Option<u8>) -> u8 { if let Some(x) = o { *x += 1; *x } else { 5 } }
+fn h(v: Option<u8>) -> u8 { if let Some(x) = v { (x + 1) } else { (5) } }";
+    let expected = [
+        "o.map_or(5, |x| x)",
+        "o.map_or_else(g, |x| x)",
+        "o.map_or(5, |mut x| { x += 1; x })",
+        "o.as_ref().map_or(0, |x| x.len())",
+        "o.as_ref().map_or(0, |x| x.len())",
+        "r.map_or_else(|_| g(), |x| x)",
+        "o.map_or(5, |x| x + 1)",
+        "",
+        "self.n.as_mut().map_or(0, |x| { x.push('a'); 1 })",
+        "o.map_or_else(|| { let y = g(); y }, |x| x)",
+        "o.map_or(5, |x| x)",
+        "o.as_mut().map_or(5, |x| { *x += 1; *x })",
+        "v.map_or((5), |x| x + 1)",
+    ];
+    assert_eq!(
+        replacements(input, Group::Options, "clippy::option_if_let_else"),
+        expected
+    );
+}
+
 /// Clippy reports `if let Some(x) = v { a } else { b }` and the same `match` when both values can move into closures.
 /// A finding on an `else if` branch, a unit statement or a branch with `return` fails a build that denies warnings.
 /// The message names `map_or_else` when the default value has a call or a statement.
+/// The last line tests a method result and changes the receiver in a branch. The closure of Clippy's edit fails
+/// the borrow check there (E0500), so the check gives no finding.
 #[test]
 fn option_branches() {
     let input = b"struct S{a:Option<u8>,b:u8}
@@ -1345,7 +1399,8 @@ impl S{fn w(&mut self)->u8{if let Some(x)=self.a{x}else{self.b}}}
 fn x(o:Option<S>)->u8{if let Some(s)=o{s.b}else{5}}
 const fn y(o:Option<u8>)->u8{if let Some(x)=o{x}else{5}}
 fn z(r:Result<u8,u8>)->u8{match r{Ok(x)=>x,Err(e)=>e}}
-fn aa(o:Option<u8>)->u8{match o{Some(x) if x>1=>x,_=>5}}";
+fn aa(o:Option<u8>)->u8{match o{Some(x) if x>1=>x,_=>5}}
+impl S{fn ab(&mut self,k:u8)->u8{match self.m.get(&k){None=>0,Some(r)=>self.put(*r)}}}";
     let (eager, lazy) = (
         "use Option::map_or instead of an if let/else",
         "use Option::map_or_else instead of an if let/else",
@@ -1360,6 +1415,7 @@ fn aa(o:Option<u8>)->u8{match o{Some(x) if x>1=>x,_=>5}}";
 /// Clippy compares a binding with the nearest earlier binding of its name in scope: in a block, a branch, an arm,
 /// a loop or a closure. A check of the first statements of a body misses most findings of a project.
 /// A binding of a completed block, of another branch or of another function is no earlier binding.
+/// `for x in x` binds an item of the earlier value. That is a reuse. Clippy reports an unrelated binding there.
 #[test]
 fn shadowed_bindings() {
     let input = b"struct P{a:u8,b:u8}
@@ -1380,7 +1436,8 @@ fn n(x:u8,o:Option<u8>)->u8{if let Some(y)=o{y}else{let y=x;y}}
 fn o(x:u8)->u8{fn inner(x:u8)->u8{x}inner(x)}
 fn q(x:u8)->u8{let y=x;let y=match y{0=>1,y=>y+1};y}
 fn r(a:u8)->u8{let a=P{a,b:0}.a;a}
-fn s(a:u8)->u8{let s=P{a:1,b:0};let a=s.a;a}";
+fn s(a:u8)->u8{let s=P{a:1,b:0};let a=s.a;a}
+fn t(x:u8,v:Vec<u8>)->u8{let mut n=x;for x in v{n+=x;}n}";
     let (reuse, unrelated) = ("is shadowed", "shadows a previous, unrelated binding");
     let expected = [
         (2, format!("`x` {reuse}")),
@@ -1388,7 +1445,7 @@ fn s(a:u8)->u8{let s=P{a:1,b:0};let a=s.a;a}";
         (4, format!("`x` {unrelated}")),
         (5, format!("`x` {reuse}")),
         (6, format!("`x` {unrelated}")),
-        (7, format!("`x` {unrelated}")),
+        (7, format!("`x` {reuse}")),
         (8, "`mut x` is shadowed by itself in `x`".to_owned()),
         (9, "`x` is shadowed by itself in `&x`".to_owned()),
         (10, format!("`x` {unrelated}")),
@@ -1399,13 +1456,15 @@ fn s(a:u8)->u8{let s=P{a:1,b:0};let a=s.a;a}";
         (16, "`y` is shadowed by itself in `y`".to_owned()),
         (17, format!("`a` {reuse}")),
         (18, format!("`a` {unrelated}")),
+        (19, format!("`x` {unrelated}")),
     ];
     assert_eq!(by_line(input, Group::Statements, "clippy::shadow_"), expected);
 }
 
 /// Clippy reports a method with a body in an exported trait. It reports a method of a trait implementation
 /// when the crate exports the trait and the type. A check of inherent methods misses both.
-/// A private type, a private trait and `#[inline]` give no finding.
+/// A private type, a private trait and `#[inline]` give no finding. Neither does an item of a private inline module.
+/// rustc reads the outer name of the type only, so a reference, a slice and a tuple take the visibility of the trait.
 #[test]
 fn exported_trait_methods() {
     let input = b"use std::fmt;
@@ -1420,16 +1479,24 @@ impl fmt::Display for B { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Resu
 impl Default for A { fn default() -> Self { A } }
 impl Clone for A { #[inline] fn clone(&self) -> Self { A } }
 impl From<B> for A { fn from(_: B) -> Self { A } }
-impl Q for A {}";
+impl Q for A {}
+mod inner { pub struct D; impl Default for D { fn default() -> Self { D } } pub trait S { fn t(&self) {} } }
+impl P for &A { fn q(&self) {} }
+impl P for [A] { fn q(&self) {} }
+impl P for (A, B) { fn q(&self) {} }";
     let message = "missing `#[inline]` on a publicly callable function";
     assert_eq!(
         by_line(input, Group::Members, "clippy::missing_inline_in_public_items"),
-        [3, 5, 7, 9, 11].map(|line| (line, message.to_owned()))
+        [3, 5, 7, 9, 11, 14, 15, 16].map(|line| (line, message.to_owned()))
     );
 }
 
 /// Clippy keeps the result type of an exported function and of a method that a trait declares.
 /// A finding there proposes a signature that other code cannot accept. A unit value has its own message.
+/// Clippy reads each returned value: the last value of each branch and the value of each `return`.
+/// A macro such as `bail!` can return an error. A finding on that function proposes a type that loses the error.
+/// The range starts at the visibility or at `fn`. Documentation above the function is no part of it.
+/// The edit keeps the type as the source writes it. Clippy prints `std::vec::Vec<u8>` for the last line.
 #[test]
 fn wrapped_results() {
     let input = b"pub struct A;
@@ -1439,16 +1506,52 @@ impl A { fn i(&self) -> Result<u8, ()> { Ok(1) } }
 fn f() -> Result<u8, ()> { Ok(1) }
 pub fn g() -> Result<u8, ()> { Ok(1) }
 pub(crate) fn h() -> Result<u8, ()> { Ok(1) }
-fn u() -> Result<(), ()> { Ok(()) }";
-    let wrapped = "this function's return value is unnecessarily wrapped by `Result`";
+fn u() -> Result<(), ()> { Ok(()) }
+impl A { pub fn e(&self) -> Result<u8, ()> { Ok(1) } }
+fn o() -> Option<u8> { Some(1) }
+fn m(a: bool) -> Result<u8, ()> { if a { Ok(1) } else { Ok(2) } }
+fn r(a: bool) -> Result<u8, ()> { if a { return Ok(1); } Ok(2) }
+struct B;
+impl B { pub fn e(&self) -> Result<u8, ()> { Ok(1) } }
+mod inner { pub fn f() -> Option<u8> { Some(1) } }
+macro_rules! bail { () => { return Err(()) }; }
+fn b(a: bool) -> Result<u8, ()> { if a { bail!(); } Ok(1) }
+/// Text.
+fn d() -> Option<u8> { Some(1) }
+fn v() -> Option<Vec<u8>> { Some(Vec::new()) }";
+    let result = "this function's return value is unnecessarily wrapped by `Result`";
+    let option = "this function's return value is unnecessarily wrapped by `Option`";
     let expected = [
-        (3, wrapped),
-        (4, wrapped),
-        (6, wrapped),
+        (3, result),
+        (4, result),
+        (6, result),
         (7, "this function's return value is unnecessary"),
+        (9, option),
+        (10, result),
+        (11, result),
+        (13, result),
+        (14, option),
+        (18, option),
+        (19, option),
     ];
     assert_eq!(
         by_line(input, Group::Options, "clippy::unnecessary_wraps"),
         expected.map(|(line, message)| (line, message.to_owned()))
+    );
+    assert_eq!(
+        replacements(input, Group::Options, "clippy::unnecessary_wraps"),
+        [
+            "u8 ; 1",
+            "u8 ; 1",
+            "u8 ; 1",
+            "() ; ",
+            "u8 ; 1",
+            "u8 ; 1 ; 2",
+            "u8 ; 1 ; 2",
+            "u8 ; 1",
+            "u8 ; 1",
+            "u8 ; 1",
+            "Vec<u8> ; Vec::new()"
+        ]
     );
 }
