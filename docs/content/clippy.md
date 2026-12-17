@@ -780,8 +780,17 @@ Six rules that are on by default follow the pinned driver more closely.
 The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `default_rule_forms`.
 
 The loop rules and the storage rules visit methods and the functions of inline modules as well as free functions.
-`explicit_iter_loop` and `explicit_into_iter_loop` need the type of the receiver. The check reports a vector or array parameter only.
+`explicit_iter_loop` and `explicit_into_iter_loop` need the type of the receiver. The check reads the type of a parameter.
+`explicit_iter_loop` reports a vector or an array, and a shared reference to a vector, an array or a slice.
+The edit borrows an owned receiver and keeps a shared reference as it is. A `&mut` receiver gets no finding, as in the pinned driver.
 The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `loop_receivers`.
+
+`manual_is_multiple_of`, `manual_div_ceil`, `manual_midpoint` and `manual_isolate_lowest_one` propose a method of the standard library.
+The method needs Rust 1.87, 1.73, 1.85 and 1.97. `i32::midpoint` and the other signed forms need Rust 1.87.
+The operator group takes the minimum Rust version of the package as an input. Below that version the check gives no finding.
+The check reads the type of each operand from a parameter. `is_multiple_of` and `div_ceil` need unsigned operands, as in the pinned driver.
+A reference divisor needs a dereference in the edit. A divisor that is a local, a constant or a call needs its type, so the check withholds that edit.
+The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `operator_versions`.
 
 `must_use_candidate` omits a function with a parameter that the function can change, as the pinned driver does.
 The file shows a type parameter, `impl Trait`, a trait object and a function pointer, and `self` of a struct with a field of a type parameter.

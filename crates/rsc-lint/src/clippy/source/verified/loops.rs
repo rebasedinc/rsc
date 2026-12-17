@@ -86,18 +86,28 @@ fn for_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, 
         }
     }
     // Clippy needs the type of the receiver: a loop over it must give the same items.
-    // The file shows that type for a parameter that is a vector or an array. Each other receiver needs a type.
-    let listed = |base: &Node<'_>| {
-        identifier(*base) && ty(f, src(*base)).is_some_and(|t| t.starts_with("Vec<") || t.starts_with('['))
-    };
+    // The file shows that type for a parameter that is a vector or an array, or a shared reference to one or to a slice.
+    // A shared reference is `Copy`, so the loop takes it as it is. Clippy gives a `&mut` receiver no finding.
+    let owned = |t: &str| t.starts_with("Vec<") || t.starts_with('[');
+    let receiver = v
+        .method_receiver()
+        .filter(|b| identifier(*b))
+        .and_then(|b| Some((b, ty(f, src(b))?)));
     match method_name(v) {
         Some("iter") => {
-            if let Some(base) = v.method_receiver().filter(listed) {
-                out.add("clippy::explicit_iter_loop", "it is more concise to loop over references to containers instead of using explicit iteration methods",v.range()).replace(MACHINE,format!("&{}",src(base)));
+            let prefix = receiver.and_then(|(_, t)| {
+                if owned(t) {
+                    Some("&")
+                } else {
+                    target(t).filter(|&(r, m)| !m && owned(r)).map(|_| "")
+                }
+            });
+            if let (Some((base, _)), Some(prefix)) = (receiver, prefix) {
+                out.add("clippy::explicit_iter_loop", "it is more concise to loop over references to containers instead of using explicit iteration methods",v.range()).replace(MACHINE,format!("{prefix}{}",src(base)));
             }
         }
         Some("into_iter") => {
-            if let Some(base) = v.method_receiver().filter(listed) {
+            if let Some((base, _)) = receiver.filter(|(_, t)| owned(t)) {
                 out.add(
                     "clippy::explicit_into_iter_loop",
                     "it is more concise to loop over containers instead of using explicit iteration methods",

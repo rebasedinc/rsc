@@ -96,7 +96,7 @@ fn bindings() {
 fn operators() {
     compare(
         include_str!("../fixtures/stock/operators.rs"),
-        Group::Operators,
+        Group::Operators(u32::MAX),
         corpus::operators,
     );
 }

@@ -57,8 +57,9 @@ pub enum Group<'a> {
     Signatures,
     /// Direct bindings and the package value of `single-char-binding-names-threshold`.
     Bindings(u64),
-    /// Scalar parameters, named constants and standard collections.
-    Operators,
+    /// Scalar parameters, named constants, standard collections and the minimum Rust 1.x minor version.
+    /// Use `u32::MAX` when the package states no version.
+    Operators(u32),
     /// Closed local enums, irrefutable bindings and standard guards.
     Patterns,
     /// Standard iterators, slices and simple local control flow.
@@ -271,7 +272,7 @@ pub fn check(
         Group::Unknown => return Ok(Vec::new()),
         Group::Signatures => signatures::run(root, &mut out, enabled("clippy::must_use_without_reason")),
         Group::Bindings(limit) => bindings::run(root, limit, &mut out),
-        Group::Operators => operators::run(root, &mut out),
+        Group::Operators(minor) => operators::run(root, &mut out, minor),
         Group::Patterns => patterns::run(root, &mut out, enabled("clippy::manual_unwrap_or_default")),
         Group::Loops => loops::run(root, &mut out),
         Group::Format => format::run(root, &mut out),

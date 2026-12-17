@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
     for f in functions(root) {
         let mut grouped = None;
         let mut compound = None;
@@ -56,7 +56,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                                 );
                             }
                         }
-                        "+" | "-" | "/" | "%" if compound != Some(n.range()) => arithmetic(f, n, span, out),
+                        "+" | "-" | "/" | "%" if compound != Some(n.range()) => arithmetic(f, n, span, minor, out),
                         "&" | "|" => {
                             if integer(b).is_some_and(|i| i >= 16) && !y.starts_with("0x") {
                                 out.add(
@@ -65,7 +65,12 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                                     b.range(),
                                 );
                             }
-                            if s == "&" && method(b, "wrapping_neg").is_some_and(|v| src(v) == x) {
+                            // The pinned rule needs Rust 1.97 and a primitive integer that is no reference.
+                            if s == "&"
+                                && method(b, "wrapping_neg").is_some_and(|v| src(v) == x)
+                                && minor >= 97
+                                && ty(f, x).is_some_and(integer_type)
+                            {
                                 out.add(
                                     "clippy::manual_isolate_lowest_one",
                                     "manual implementation of `isolate_lowest_one`",
@@ -81,7 +86,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                                 .replace(MACHINE, format!("{x} && {y}"));
                             }
                         }
-                        "==" | ">" | ">=" | "<" | "&&" => comparison(f, n, out),
+                        "==" | "!=" | ">" | ">=" | "<" | "&&" => comparison(f, n, minor, out),
                         _ => {}
                     }
                 }
@@ -91,7 +96,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
     }
 }
 
-fn arithmetic(f: Node<'_>, n: Node<'_>, span: Span, out: &mut Output) {
+fn arithmetic(f: Node<'_>, n: Node<'_>, span: Span, minor: u32, out: &mut Output) {
     let Some([a, o, b]) = binary(n) else { return };
     let (s, y) = (src(o), src(b));
     let t = ty(f, src(a));
@@ -121,10 +126,13 @@ fn arithmetic(f: Node<'_>, n: Node<'_>, span: Span, out: &mut Output) {
         .replace(MACHINE, format!("{}.subsec_millis()", src(d)));
     }
     let sum = op(a, "+").filter(|_| s == "/");
+    // The pinned rule needs a primitive number: Rust 1.85, and 1.87 for a signed integer.
     if let Some((l, r)) = sum
         && y == "2"
         && let Some(typ) = ty(f, src(l))
         && ty(f, src(r)) == Some(typ)
+        && (integer_type(typ) || matches!(typ, "f32" | "f64"))
+        && (minor >= 87 || (minor >= 85 && !typ.starts_with('i')))
     {
         out.add(
             "clippy::manual_midpoint",
@@ -138,7 +146,10 @@ fn arithmetic(f: Node<'_>, n: Node<'_>, span: Span, out: &mut Output) {
         format!("use of `{s}` has been disallowed in this context"),
         span.clone(),
     );
+    // The pinned rule needs Rust 1.73 and an unsigned dividend. A signed one needs an unstable feature.
     if let Some((l, r)) = sum
+        && minor >= 73
+        && ty(f, src(l)).is_some_and(|t| unsigned(referent(t).0))
         && integer(r)
             .and_then(|v| v.checked_add(1))
             .is_some_and(|v| Some(v) == integer(b))
@@ -159,7 +170,7 @@ fn arithmetic(f: Node<'_>, n: Node<'_>, span: Span, out: &mut Output) {
     }
 }
 
-fn comparison(f: Node<'_>, n: Node<'_>, out: &mut Output) {
+fn comparison(f: Node<'_>, n: Node<'_>, minor: u32, out: &mut Output) {
     let Some([a, o, b]) = binary(n) else { return };
     let (x, s, y) = (src(a), src(o), src(b));
     if s == "&&" {
@@ -230,17 +241,37 @@ fn comparison(f: Node<'_>, n: Node<'_>, out: &mut Output) {
                 );
             }
         }
-        if y == "0"
-            && let Some((v, d)) = op(a, "%")
-            && d.kind() == N::Path
-            && ty(f, src(v)).is_some_and(|t| t.starts_with('u'))
-        {
-            out.add(
-                "clippy::manual_is_multiple_of",
-                "manual implementation of `.is_multiple_of()`",
-                n.range(),
-            )
-            .replace(MACHINE, format!("{}.is_multiple_of({})", src(v), src(d)));
+    }
+    // The pinned rule compares `x % d` with zero by `==`, `!=` or `>`, also with zero on the left.
+    // It needs Rust 1.87, unsigned operands and a divisor that is no literal.
+    let rem = match s {
+        "==" | "!=" | ">" if integer(b) == Some(0) => op(a, "%"),
+        "==" | "!=" | "<" if integer(a) == Some(0) => op(b, "%"),
+        _ => None,
+    };
+    if let Some((v, d)) = rem.map(|(v, d)| (v, bare(d)))
+        && minor >= 87
+        && ty(f, src(v)).is_some_and(|t| unsigned(referent(t).0))
+        && d.kind() != N::Literal
+    {
+        let hit = out.add(
+            "clippy::manual_is_multiple_of",
+            "manual implementation of `.is_multiple_of()`",
+            n.range(),
+        );
+        // A reference divisor needs a dereference. The file shows the type of a parameter and of an operation.
+        // A local, a constant and a call need their type, so the edit waits for it.
+        let refs = if d.kind() == N::Binary {
+            Some(0)
+        } else {
+            ty(f, src(d)).map(|t| referent(t).1)
+        };
+        if let Some(refs) = refs {
+            let not = if s == "==" { "" } else { "!" };
+            hit.replace(
+                MACHINE,
+                format!("{not}{}.is_multiple_of({}{})", src(v), "*".repeat(refs), src(d)),
+            );
         }
     }
     if let Some([v, sign, r]) = binary(bare(a))
@@ -294,4 +325,17 @@ fn comparison(f: Node<'_>, n: Node<'_>, out: &mut Output) {
             }
         }
     }
+}
+
+fn unsigned(t: &str) -> bool {
+    integer_type(t) && t.starts_with('u')
+}
+// The type after each reference, and the number of references.
+fn referent(mut t: &str) -> (&str, usize) {
+    let mut refs = 0;
+    while let Some((inner, _)) = target(t) {
+        t = inner;
+        refs += 1;
+    }
+    (t, refs)
 }

@@ -454,12 +454,49 @@ fn short_names() {
 /// Clippy reports `v.iter()` in a loop when a loop over `&v` gives the same items. That needs the type of `v`.
 /// The file shows it for a vector parameter. bindgen calls `iter` on a method result of its own type.
 /// A finding there proposes `&c.tokens()`, which is no iterator.
+/// A shared reference is `Copy`, so the pinned driver proposes the bare name. It gives `&mut Vec<u8>` no finding.
 #[test]
 fn loop_receivers() {
     let input = b"fn a(v: Vec<u8>) { for x in v.iter() { drop(x); } }
 struct C;
-impl C { fn b(&self, c: &C) { for t in c.tokens().iter() { drop(t); } } }";
-    assert_eq!(replacements(input, Group::Loops, "clippy::explicit_iter_loop"), ["&v"]);
+impl C { fn b(&self, c: &C) { for t in c.tokens().iter() { drop(t); } } }
+fn d(a: &[u8], b: &mut Vec<u8>, d: &Vec<u8>) { for x in a.iter() { drop(x); } for x in b.iter() { drop(x); } for x in d.iter() { drop(x); } }";
+    assert_eq!(
+        replacements(input, Group::Loops, "clippy::explicit_iter_loop"),
+        ["&v", "a", "d"]
+    );
+}
+
+/// Four operator rules propose a method that a minimum Rust version below 1.87, 1.73, 1.85 and 1.97 lacks.
+/// The edit then fails to compile. bindgen 0.73.2 states Rust 1.71 and has `size % next_align == 0`.
+/// The pinned driver needs unsigned operands for `is_multiple_of` and `div_ceil`, and a divisor that is no literal.
+#[test]
+fn operator_versions() {
+    let input = b"fn a(a: u32, b: u32) -> bool { a % b == 0 }
+fn b(a: u32, b: &u32) -> bool { 0 < a % b }
+fn c(a: u32, b: u32) -> bool { a % (b + 1) != 0 }
+fn d(a: i32, b: i32) -> bool { a % b == 0 }
+fn e(a: u32) -> bool { a % 4 == 0 }
+fn f(a: u32) -> u32 { (a + 7) / 8 }
+fn g(a: i32) -> i32 { (a + 7) / 8 }
+fn h(a: u32) -> u32 { a & a.wrapping_neg() }
+fn i(a: u32, b: u32) -> u32 { (a + b) / 2 }
+fn j(a: i32, b: i32) -> i32 { (a + b) / 2 }";
+    let edits = |minor| replacements(input, Group::Operators(minor), "clippy::manual_");
+    assert_eq!(
+        edits(u32::MAX),
+        [
+            "a.is_multiple_of(b)",
+            "!a.is_multiple_of(*b)",
+            "!a.is_multiple_of(b + 1)",
+            "a.div_ceil(8)",
+            "a.isolate_lowest_one()",
+            "u32::midpoint(a, b)",
+            "i32::midpoint(a, b)"
+        ]
+    );
+    assert_eq!(edits(86), ["a.div_ceil(8)", "u32::midpoint(a, b)"]);
+    assert!(edits(72).is_empty());
 }
 
 /// Six rules that are on by default gave a finding in bindgen 0.73.2 where Clippy gives none.
