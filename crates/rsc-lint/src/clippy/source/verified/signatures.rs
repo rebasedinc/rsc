@@ -17,6 +17,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
         .filter(|n| n.kind() == N::Item && word(*n, "impl"))
         .map(|n| (n.range(), word(n, "for")))
         .collect();
+    let hidden = hidden(root);
     for f in functions() {
         let (Some(id), Some(body)) = (ident(f), child(f, N::Block)) else {
             continue;
@@ -77,7 +78,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
                 );
             }
         } else if must_use.is_none()
-            && exported(f).is_some()
+            && open(f, &hidden).is_some()
             && result != "()"
             && !fallible
             && !params(f).any(|p| src(p).contains("&mut "))
@@ -108,6 +109,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
         }
         for p in params(f) {
             let Some(t) = child(p, N::Type) else { continue };
+            // Clippy reads the visibility of the function alone for this rule.
             if src(t).starts_with("impl ") && exported(f).is_some() {
                 out.add(
                     "clippy::impl_trait_in_params",
@@ -116,7 +118,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
                 );
             }
             if src(t).starts_with('*')
-                && exported(f).is_some()
+                && open(f, &hidden).is_some()
                 && !word(f, "unsafe")
                 && let Some(key) = first(p)
             {

@@ -389,6 +389,33 @@ fn word(n: Node<'_>, w: &str) -> bool {
 fn exported(n: Node<'_>) -> Option<Node<'_>> {
     child(n, N::Visibility).filter(|v| src(*v) == "pub")
 }
+// The inherent implementations of each type that this file declares without `pub`.
+fn hidden(root: Node<'_>) -> Vec<Span> {
+    let item = |n: &Node<'_>, kinds: &[&str]| n.kind() == N::Item && kinds.iter().any(|k| word(*n, k));
+    let private: Vec<_> = root
+        .descendants()
+        .filter(|n| item(n, &["struct", "enum"]) && exported(*n).is_none())
+        .filter_map(name)
+        .collect();
+    root.descendants()
+        .filter(|n| item(n, &["impl"]) && !word(*n, "for"))
+        .filter(|n| {
+            child(*n, N::Type).is_some_and(|t| {
+                let path = src(t).split('<').next().unwrap_or_default();
+                private.contains(&path.rsplit("::").next().unwrap_or(path).trim())
+            })
+        })
+        .map(|n| n.range())
+        .collect()
+}
+// A method of a hidden implementation is not exported.
+fn open<'a>(n: Node<'a>, hidden: &[Span]) -> Option<Node<'a>> {
+    exported(n).filter(|_| {
+        !hidden
+            .iter()
+            .any(|r| r.start < n.range().start && n.range().end <= r.end)
+    })
+}
 // Clippy reports an item without its attributes and documentation.
 fn declared(n: Node<'_>) -> Span {
     let r = n.range();

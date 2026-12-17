@@ -243,7 +243,8 @@ fn implementation(root: Node<'_>, i: Node<'_>, out: &mut Output) {
         }
         return;
     }
-    for m in items(i).filter(|m| exported(*m).is_some()) {
+    let hidden = hidden(root);
+    for m in items(i).filter(|m| open(*m, &hidden).is_some()) {
         let Some(body) = child(m, N::Block) else { continue };
         match name(m) {
             Some("len")

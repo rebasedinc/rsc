@@ -14,6 +14,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
             .replace(MACHINE, format!("#[cfg_attr(doc, {inner})]"));
         }
     }
+    let hidden = hidden(root);
     // Clippy checks the first paragraph of a free item only.
     let owners: Vec<_> = root
         .descendants()
@@ -154,7 +155,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
         words.line(0, "", "", out);
         out.0.splice(first..first, words.early);
         out.0.append(&mut late);
-        signature(item, out);
+        signature(item, &hidden, out);
     }
 }
 
@@ -163,8 +164,8 @@ fn content<'a>(line: Option<&Node<'a>>) -> &'a str {
         .unwrap_or_default()
 }
 
-fn signature(item: Node<'_>, out: &mut Output) {
-    let (Some(vis), Some(body)) = (exported(item), child(item, N::Block)) else {
+fn signature(item: Node<'_>, hidden: &[Span], out: &mut Output) {
+    let (Some(vis), Some(body)) = (open(item, hidden), child(item, N::Block)) else {
         return;
     };
     let start = vis.range().start;

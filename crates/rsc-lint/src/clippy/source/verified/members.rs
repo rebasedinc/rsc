@@ -18,6 +18,7 @@ fn docs(out: &mut Output, n: Node<'_>, what: &str) {
 }
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
     let mut late = Output::default();
+    let hidden = hidden(root);
     for i in items(root) {
         if word(i, "struct") {
             docs(out, i, "a struct");
@@ -44,7 +45,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             let Some(t) = child(i, N::Type) else { continue };
             if !word(i, "for") {
                 for m in items(i).filter(|m| function(*m)) {
-                    method_item(root, m, Some(src(t)), out);
+                    method_item(root, m, Some(src(t)), &hidden, out);
                 }
             } else if let Some(ty) = i.child_nodes().filter(|x| x.kind() == N::Type).nth(1) {
                 if src(t) == "std::fmt::Debug"
@@ -76,12 +77,12 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 }
             }
         } else if function(i) {
-            method_item(root, i, None, out);
+            method_item(root, i, None, &hidden, out);
         }
     }
     out.0.extend(late.0);
 }
-fn method_item(root: Node<'_>, m: Node<'_>, owner: Option<&str>, out: &mut Output) {
+fn method_item(root: Node<'_>, m: Node<'_>, owner: Option<&str>, hidden: &[Span], out: &mut Output) {
     let receiver = params(m).find(|p| src(*p) == "&self");
     docs(
         out,
@@ -93,7 +94,7 @@ fn method_item(root: Node<'_>, m: Node<'_>, owner: Option<&str>, out: &mut Outpu
         },
     );
     let returns = child(m, N::Type).is_some_and(|t| src(t) == "Self");
-    if exported(m).is_some() {
+    if open(m, hidden).is_some() {
         if !src(m).contains("#[inline") {
             out.add(
                 "clippy::missing_inline_in_public_items",

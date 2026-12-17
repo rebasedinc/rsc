@@ -994,6 +994,19 @@ fn exported_items() {
         assert_eq!(spans("pub"), [reported], "{rule}");
         assert!(spans("pub(crate)").is_empty(), "{rule}");
     }
+    // A method of a type without `pub` is not exported. Clippy reads only the function for an `impl Trait` parameter.
+    let method = |owner: &str, rule: &str| {
+        let input = format!(
+            "{owner} struct S;\nimpl S {{\npub fn f(&self) -> u8 {{ 1 }}\npub fn g(&self, x: impl Copy) {{}}\n}}"
+        );
+        reported(&input, Group::Signatures, rule)
+    };
+    assert_eq!(method("pub", "clippy::must_use_candidate"), [("f".to_owned(), true)]);
+    assert!(method("pub(crate)", "clippy::must_use_candidate").is_empty());
+    assert_eq!(
+        method("pub(crate)", "clippy::impl_trait_in_params"),
+        [("impl Copy".to_owned(), false)]
+    );
 }
 
 /// Another attribute can stand beside `#[must_use]`. Removing the text up to the function also removes that attribute.
