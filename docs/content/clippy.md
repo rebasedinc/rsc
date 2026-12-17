@@ -789,6 +789,12 @@ The edit needs the type of the tested value, because a reference adds `as_ref` o
 A restricted item such as `pub(crate)` is not exported. The checks for exported items report only plain `pub`.
 A `pub` item in a private module needs the module facts of the host.
 
+`missing_inline_in_public_items` also reports a method with a body in an exported trait.
+It reports a method of a trait implementation when the file shows that the crate exports the trait and the type.
+A name from `std`, from another crate or from the prelude is exported. A path through `crate`, `self` or `super` needs the module facts of the host.
+`unnecessary_wraps` omits an exported function and a method that a trait declares, as the pinned driver does.
+The [controls](../../crates/rsc-lint/tests/clippy/remaining.rs) are `exported_trait_methods` and `wrapped_results`.
+
 Four comparisons stay incomplete until the host supplies a fact.
 `implicit_return` in a closure needs the result type of the closure. The check reports functions and methods only.
 `a != b` inside a closure needs the operand types. The check proposes `!(a != b)` without them.

@@ -1402,3 +1402,53 @@ fn s(a:u8)->u8{let s=P{a:1,b:0};let a=s.a;a}";
     ];
     assert_eq!(by_line(input, Group::Statements, "clippy::shadow_"), expected);
 }
+
+/// Clippy reports a method with a body in an exported trait. It reports a method of a trait implementation
+/// when the crate exports the trait and the type. A check of inherent methods misses both.
+/// A private type, a private trait and `#[inline]` give no finding.
+#[test]
+fn exported_trait_methods() {
+    let input = b"use std::fmt;
+pub struct A;
+struct B;
+pub trait P { fn p(&self) -> u8 { 1 } fn q(&self); }
+trait Q { fn r(&self) -> u8 { 1 } }
+impl P for A { fn q(&self) {} }
+impl P for B { fn q(&self) {} }
+impl fmt::Display for A { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(\"a\") } }
+impl fmt::Display for B { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(\"b\") } }
+impl Default for A { fn default() -> Self { A } }
+impl Clone for A { #[inline] fn clone(&self) -> Self { A } }
+impl From<B> for A { fn from(_: B) -> Self { A } }
+impl Q for A {}";
+    let message = "missing `#[inline]` on a publicly callable function";
+    assert_eq!(
+        by_line(input, Group::Members, "clippy::missing_inline_in_public_items"),
+        [3, 5, 7, 9, 11].map(|line| (line, message.to_owned()))
+    );
+}
+
+/// Clippy keeps the result type of an exported function and of a method that a trait declares.
+/// A finding there proposes a signature that other code cannot accept. A unit value has its own message.
+#[test]
+fn wrapped_results() {
+    let input = b"pub struct A;
+pub trait T { fn d(&self) -> Result<u8, ()> { Ok(1) } }
+impl T for A { fn d(&self) -> Result<u8, ()> { Ok(2) } }
+impl A { fn i(&self) -> Result<u8, ()> { Ok(1) } }
+fn f() -> Result<u8, ()> { Ok(1) }
+pub fn g() -> Result<u8, ()> { Ok(1) }
+pub(crate) fn h() -> Result<u8, ()> { Ok(1) }
+fn u() -> Result<(), ()> { Ok(()) }";
+    let wrapped = "this function's return value is unnecessarily wrapped by `Result`";
+    let expected = [
+        (3, wrapped),
+        (4, wrapped),
+        (6, wrapped),
+        (7, "this function's return value is unnecessary"),
+    ];
+    assert_eq!(
+        by_line(input, Group::Options, "clippy::unnecessary_wraps"),
+        expected.map(|(line, message)| (line, message.to_owned()))
+    );
+}

@@ -1,6 +1,11 @@
 use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static str) -> bool) {
+    // A trait fixes the signature of each method that it declares.
+    let fixed: Vec<_> = nodes(root, N::Item)
+        .filter(|n| word(*n, "trait") || word(*n, "impl") && word(*n, "for"))
+        .map(|n| n.range())
+        .collect();
     for f in functions(root) {
         let Some(b) = child(f, N::Block) else { continue };
         // An alias such as `io::Result` names the same type.
@@ -11,17 +16,29 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
         let forbid =
             enabled("clippy::question_mark_used") && !src(f).starts_with("#[allow(clippy::question_mark_used)]");
         if let Some(ret) = result {
-            if b.child_nodes()
-                .last()
-                .and_then(one)
-                .and_then(|n| direct_call(n, "Ok"))
-                .is_some()
+            // Clippy keeps the signature of an exported function and of a method that a trait declares.
+            if exported(f).is_none()
+                && !fixed
+                    .iter()
+                    .any(|r| r.start < f.range().start && f.range().end <= r.end)
+                && b.child_nodes()
+                    .last()
+                    .and_then(one)
+                    .and_then(|n| direct_call(n, "Ok"))
+                    .is_some()
                 && !src(b).contains("return ")
                 && !src(b).contains('?')
             {
+                let unit = src(ret)
+                    .split_once('<')
+                    .is_some_and(|(_, inner)| inner.starts_with("()"));
                 out.add(
                     "clippy::unnecessary_wraps",
-                    "this function's return value is unnecessarily wrapped by `Result`",
+                    if unit {
+                        "this function's return value is unnecessary"
+                    } else {
+                        "this function's return value is unnecessarily wrapped by `Result`"
+                    },
                     signature(f),
                 );
             }
@@ -341,6 +358,12 @@ fn if_let_else<'a>(f: Node<'a>, n: Node<'a>, chained: &[usize], out: &mut Output
         }
     }
     let Some(now) = eager(none) else { return };
+    // The range of the driver holds the parentheses around the expression.
+    let range = chain
+        .last()
+        .filter(|p| p.kind() == N::Aggregate && src(**p).starts_with('(') && !src(**p).ends_with(",)"))
+        .filter(|p| one(**p).is_some())
+        .map_or_else(|| n.range(), |p| p.range());
     let hit = out.add(
         "clippy::option_if_let_else",
         if now {
@@ -348,7 +371,7 @@ fn if_let_else<'a>(f: Node<'a>, n: Node<'a>, chained: &[usize], out: &mut Output
         } else {
             "use Option::map_or_else instead of an if let/else"
         },
-        n.range(),
+        range,
     );
     // A literal default has no effects. The closure must capture nothing.
     if now

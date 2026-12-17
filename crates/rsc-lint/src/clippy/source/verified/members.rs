@@ -76,6 +76,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             docs(out, i, "a trait", private);
             for m in items(i) {
                 docs(out, m, member(m), private);
+                // Clippy reports a method with a body in an exported trait.
+                if !private && function(m) && child(m, N::Block).is_some() {
+                    inline(m, out);
+                }
             }
         } else if word(i, "mod") {
             // The file of a module can hold its documentation. A declaration alone does not show it.
@@ -94,6 +98,12 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                     }
                 }
             } else if let Some(ty) = i.child_nodes().filter(|x| x.kind() == N::Type).nth(1) {
+                // The crate exports a method of a trait implementation when it exports the trait and the type.
+                if public(root, src(t)) && public(root, src(ty)) {
+                    for m in items(i).filter(|m| function(*m)) {
+                        inline(m, out);
+                    }
+                }
                 if src(t) == "std::fmt::Debug"
                     && let Some(def) = items(root).find(|m| name(*m) == Some(src(ty)))
                 {
@@ -141,6 +151,91 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
     out.0.extend(late.0);
 }
 
+fn inline(m: Node<'_>, out: &mut Output) {
+    if !src(m).contains("#[inline") {
+        out.add(
+            "clippy::missing_inline_in_public_items",
+            "missing `#[inline]` on a publicly callable function",
+            declared(m),
+        );
+    }
+}
+
+// The traits and types that each module names without an import, and the primitive types.
+const PRELUDE: &[&str] = &[
+    "AsMut",
+    "AsRef",
+    "Box",
+    "Clone",
+    "Copy",
+    "Default",
+    "DoubleEndedIterator",
+    "Drop",
+    "Eq",
+    "ExactSizeIterator",
+    "Extend",
+    "Fn",
+    "FnMut",
+    "FnOnce",
+    "From",
+    "FromIterator",
+    "Into",
+    "IntoIterator",
+    "Iterator",
+    "Option",
+    "Ord",
+    "PartialEq",
+    "PartialOrd",
+    "Result",
+    "Send",
+    "Sized",
+    "String",
+    "Sync",
+    "ToOwned",
+    "ToString",
+    "TryFrom",
+    "TryInto",
+    "Unpin",
+    "Vec",
+    "bool",
+    "char",
+    "f32",
+    "f64",
+    "str",
+];
+
+// Whether the crate exports the trait or the type that `path` names. The first name of the path decides it.
+// The result is `false` when another file decides it: a path through `crate`, `self`, `super` or a module of this file.
+// A `pub` item in a private module needs the module facts of the host.
+fn public(root: Node<'_>, path: &str) -> bool {
+    let whole = path.split('<').next().unwrap_or_default();
+    let head = whole.split("::").find(|s| !s.is_empty()).unwrap_or_default().trim();
+    let kinds = ["struct", "enum", "union", "trait", "type"];
+    if let Some(item) = nodes(root, N::Item).find(|n| name(*n) == Some(head) && kinds.iter().any(|k| word(*n, k))) {
+        return exported(item).is_some();
+    }
+    let local = |key: &str| {
+        matches!(key, "crate" | "self" | "super")
+            || nodes(root, N::Item).any(|m| word(m, "mod") && name(m) == Some(key))
+    };
+    // A `use` gives the origin of an imported name.
+    let origin = nodes(root, N::Item).filter(|u| word(*u, "use")).find_map(|u| {
+        let mut names = u
+            .tokens()
+            .filter(|(kind, _)| matches!(kind, Kind::Ident | Kind::RawIdent | Kind::Keyword))
+            .map(|(_, r)| slice(u, r))
+            .skip_while(|t| *t != "use")
+            .skip(1);
+        let first = names.next()?;
+        names.any(|t| t == head).then_some(first)
+    });
+    match origin {
+        Some(first) => !local(first),
+        // A path starts with its crate. A single name is a primitive type or a name of the prelude.
+        None => !local(head) && (whole.contains("::") || integer_type(head) || PRELUDE.contains(&head)),
+    }
+}
+
 // The name that Clippy gives a member of a trait or of an implementation.
 fn member(m: Node<'_>) -> &'static str {
     let receiver = params(m)
@@ -163,13 +258,7 @@ fn method_item(root: Node<'_>, m: Node<'_>, owner: Option<&str>, hidden: &[Span]
     );
     let returns = child(m, N::Type).is_some_and(|t| src(t) == "Self");
     if open(m, hidden).is_some() {
-        if !src(m).contains("#[inline") {
-            out.add(
-                "clippy::missing_inline_in_public_items",
-                "missing `#[inline]` on a publicly callable function",
-                declared(m),
-            );
-        }
+        inline(m, out);
         let consumes = params(m)
             .next()
             .is_some_and(|p| p.tokens().any(|(_, r)| slice(p, r) == "self"));
