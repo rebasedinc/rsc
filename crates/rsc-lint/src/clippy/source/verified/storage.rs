@@ -2,7 +2,8 @@ use super::*;
 use std::collections::HashMap;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
-    for item in items(root) {
+    // A method and a function of an inline module hold values too.
+    for item in functions(root) {
         let Some(block) = child(item, N::Block) else { continue };
         let mut body = block.children().filter_map(|part| match part {
             Element::Node(n) => Some(n),

@@ -779,6 +779,10 @@ Six rules that are on by default follow the pinned driver more closely.
 `let_and_return` before Rust 2024 needs the signature of each call in the value, so the check reports a value without a call only.
 The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `default_rule_forms`.
 
+The loop rules and the storage rules visit methods and the functions of inline modules as well as free functions.
+`explicit_iter_loop` and `explicit_into_iter_loop` need the type of the receiver. The check reports a vector or array parameter only.
+The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `loop_receivers`.
+
 `must_use_candidate` omits a function with a parameter that the function can change, as the pinned driver does.
 The file shows a type parameter, `impl Trait`, a trait object and a function pointer, and `self` of a struct with a field of a type parameter.
 A struct with a cell in a field needs the type facts of the host. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `changing_parameters`.

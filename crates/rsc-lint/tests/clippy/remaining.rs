@@ -451,6 +451,17 @@ fn short_names() {
     assert_eq!(hits[0].finding.range, 26..28);
 }
 
+/// Clippy reports `v.iter()` in a loop when a loop over `&v` gives the same items. That needs the type of `v`.
+/// The file shows it for a vector parameter. bindgen calls `iter` on a method result of its own type.
+/// A finding there proposes `&c.tokens()`, which is no iterator.
+#[test]
+fn loop_receivers() {
+    let input = b"fn a(v: Vec<u8>) { for x in v.iter() { drop(x); } }
+struct C;
+impl C { fn b(&self, c: &C) { for t in c.tokens().iter() { drop(t); } } }";
+    assert_eq!(replacements(input, Group::Loops, "clippy::explicit_iter_loop"), ["&v"]);
+}
+
 /// Six rules that are on by default gave a finding in bindgen 0.73.2 where Clippy gives none.
 /// Each first line holds a form that Clippy reports. Each other line holds the form of bindgen.
 /// A finding on such a line fails a build that passes with Clippy.
@@ -475,13 +486,16 @@ fn d(v: Option<u8>) -> Option<u8> { let _ = 1; Some(v?) }";
     );
     // A `for` loop holds its iterator, so the body cannot call `next` on it.
     // A use after the loop needs `by_ref`. The edit without it moves the iterator.
+    // The last line holds a loop in a method. A check of free functions only misses it.
     let input = b"fn a(v: Vec<u8>) { let mut it = v.into_iter(); while let Some(x) = it.next() { drop(x); } }
 fn b(v: Vec<u8>) { let mut it = v.into_iter(); while let Some(x) = it.next() { drop((x, it.next())); } }
-fn c(v: Vec<u8>) -> usize { let mut it = v.into_iter(); while let Some(x) = it.next() { if x > 1 { break; } } it.count() }";
-    assert_eq!(lines(input, Group::Loops, "clippy::while_let_on_iterator"), [0, 2]);
+fn c(v: Vec<u8>) -> usize { let mut it = v.into_iter(); while let Some(x) = it.next() { if x > 1 { break; } } it.count() }
+struct W { it: std::vec::IntoIter<u8> }
+impl W { fn d(&mut self) { while let Some(x) = self.it.next() { drop(x); } } }";
+    assert_eq!(lines(input, Group::Loops, "clippy::while_let_on_iterator"), [0, 2, 4]);
     assert_eq!(
         replacements(input, Group::Loops, "clippy::while_let_on_iterator"),
-        ["for x in it", "for x in it.by_ref()"]
+        ["for x in it", "for x in it.by_ref()", "for x in self.it.by_ref()"]
     );
     // Before Rust 2024 the value of a call can hold a borrow that the `let` keeps alive.
     let input = b"fn a(a: u8) -> u8 { let x = a + 1; x }

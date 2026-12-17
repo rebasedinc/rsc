@@ -1,7 +1,8 @@
 use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
-    for f in items(root) {
+    // A method and a function of an inline module have loops too.
+    for f in functions(root) {
         let Some(block) = child(f, N::Block) else { continue };
         for n in block.descendants().filter(|n| n.kind() == N::Expression) {
             let Some(body) = child(n, N::Block) else { continue };
@@ -84,14 +85,19 @@ fn for_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, 
                 );
         }
     }
+    // Clippy needs the type of the receiver: a loop over it must give the same items.
+    // The file shows that type for a parameter that is a vector or an array. Each other receiver needs a type.
+    let listed = |base: &Node<'_>| {
+        identifier(*base) && ty(f, src(*base)).is_some_and(|t| t.starts_with("Vec<") || t.starts_with('['))
+    };
     match method_name(v) {
         Some("iter") => {
-            if let Some(base) = v.method_receiver() {
+            if let Some(base) = v.method_receiver().filter(listed) {
                 out.add("clippy::explicit_iter_loop", "it is more concise to loop over references to containers instead of using explicit iteration methods",v.range()).replace(MACHINE,format!("&{}",src(base)));
             }
         }
         Some("into_iter") => {
-            if let Some(base) = v.method_receiver() {
+            if let Some(base) = v.method_receiver().filter(listed) {
                 out.add(
                     "clippy::explicit_into_iter_loop",
                     "it is more concise to loop over containers instead of using explicit iteration methods",
