@@ -426,6 +426,46 @@ fn declared(n: Node<'_>) -> Span {
     });
     start.unwrap_or(r.start)..r.end
 }
+// Each name that a pattern binds: the name token and the binding with its `ref` or `mut`.
+// A name that starts with an uppercase letter is a constant or a constructor.
+fn bound(pattern: Node<'_>) -> Vec<(Span, Node<'_>)> {
+    let last = |p: Node<'_>| {
+        p.children()
+            .filter_map(|c| match c {
+                Element::Token(Kind::Ident | Kind::RawIdent, r) => Some(r),
+                _ => None,
+            })
+            .last()
+    };
+    pattern
+        .descendants()
+        .filter_map(|p| {
+            let head = first(p).filter(|path| path.kind() == N::Path && identifier(*path));
+            let token = match p.kind() {
+                N::Pattern if first(p).is_none() => last(p).filter(|_| word(p, "mut") || word(p, "ref")),
+                N::PatternField if first(p).is_none() => last(p),
+                N::Pattern | N::PatternField if arg(p).is_none() || word(p, "@") => head.map(|path| path.range()),
+                _ => None,
+            }?;
+            (!slice(p, token.clone()).starts_with(char::is_uppercase)).then_some((token, p))
+        })
+        .collect()
+}
+// The nodes from `root` down to the parent of `n`. The list is empty when `root` does not hold `n`.
+fn ancestors<'a>(root: Node<'a>, n: Node<'a>) -> Vec<Node<'a>> {
+    let (mut chain, mut at) = (Vec::new(), root);
+    while (at.kind(), at.range()) != (n.kind(), n.range()) {
+        chain.push(at);
+        let Some(next) = at
+            .child_nodes()
+            .find(|c| c.range().start <= n.range().start && n.range().end <= c.range().end)
+        else {
+            return Vec::new();
+        };
+        at = next;
+    }
+    chain
+}
 fn items(n: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     n.child_nodes().filter(|c| c.kind() == N::Item)
 }

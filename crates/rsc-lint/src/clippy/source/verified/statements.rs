@@ -11,6 +11,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             .map(|p| (src(p).trim_start_matches("mut "), p))
             .collect();
         let mut unused = Vec::new();
+        let mut scope = Scope::default();
+        for p in params(item).filter_map(|p| child(p, N::Pattern)) {
+            scope.bind(p, None, 0..0, out);
+        }
         for n in body
             .iter()
             .skip_while(|s| s.kind() != N::Statement)
@@ -31,6 +35,21 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 let returns = child(item, N::Type).is_some_and(|t| !matches!(src(t), "()" | "!"));
                 tail(block, s, head, body.iter().rev().nth(1).copied(), returns, out);
             }
+            // `let x = x;` repeats a binding of the same form.
+            if head.kind() == N::Pattern
+                && let Some(prior) = locals.get(src(head)).filter(|prior| src(**prior) == src(head))
+                && s.child_nodes()
+                    .last()
+                    .is_some_and(|v| v.kind() == N::Path && src(v) == src(head))
+            {
+                out.add(
+                    "clippy::redundant_locals",
+                    format!("redundant redefinition of a binding `{}`", src(head)),
+                    s.range(),
+                )
+                .also(prior.range());
+            }
+            scope.walk(s, out);
             if head.kind() == N::Pattern {
                 let key = src(head);
                 let Some(value) = s.child_nodes().skip(1).find(|n| n.kind() != N::Type) else {
@@ -58,9 +77,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                         .also(head.range().end..head.range().end + 1);
                     }
                 } else {
-                    if let Some(prior) = locals.insert(key, head) {
-                        shadow(s, head, prior, value, out);
-                    }
+                    locals.insert(key, head);
                     if key.starts_with('_') && value.kind() == N::Literal {
                         unused.push(head);
                     }
@@ -117,42 +134,205 @@ fn unit(root: Node<'_>, n: Node<'_>) -> bool {
     call(root, n).is_some_and(|f| child(f, N::Type).is_none_or(|t| src(t) == "()"))
 }
 
-fn shadow(s: Node<'_>, head: Node<'_>, prior: Node<'_>, value: Node<'_>, out: &mut Output) {
-    let key = src(head);
-    if src(value) == key {
-        if src(prior) == key {
-            out.add(
-                "clippy::redundant_locals",
-                format!("redundant redefinition of a binding `{key}`"),
-                s.range(),
-            )
-            .also(prior.range());
+// The bindings in scope, innermost last: the name, the binding and the offset of its name.
+// Each read holds the offset of the binding that it names and its own offset.
+#[derive(Default)]
+struct Scope<'a> {
+    names: Vec<(&'a str, Node<'a>, usize)>,
+    reads: Vec<(usize, usize)>,
+}
+
+impl<'a> Scope<'a> {
+    fn read(&mut self, name: &str, at: usize) {
+        if let Some(found) = self.names.iter().rev().find(|b| b.0 == symbol(name)) {
+            self.reads.push((found.2, at));
         }
-        out.add(
-            "clippy::shadow_same",
-            format!("`{key}` is shadowed by itself in `{key}`"),
-            head.range(),
-        )
-        .also(prior.range());
-    } else if value.tokens().any(|(kind, r)| {
-        // A macro argument and an inline format argument also read the earlier binding.
-        let text = slice(value, r.clone());
-        match kind {
-            // A name after a dot is a field or a method.
-            Kind::Ident | Kind::RawIdent => symbol(text) == key && !slice(value, 0..r.start).trim_end().ends_with('.'),
-            Kind::Literal(_) => text.contains(&format!("{{{key}}}")) || text.contains(&format!("{{{key}:")),
-            _ => false,
+    }
+
+    // Clippy compares a binding with the nearest earlier binding of its name that is in scope.
+    // `value` is the initializer, the `match` value or the call that takes the closure. `skip` is that closure.
+    fn bind(&mut self, pattern: Node<'a>, value: Option<Node<'a>>, skip: Span, out: &mut Output) {
+        let start = self.names.len();
+        let mut top = pattern;
+        while src(top).starts_with('&')
+            && let Some(inner) = one(top)
+        {
+            top = inner;
         }
-    }) {
-        out.add("clippy::shadow_reuse", format!("`{key}` is shadowed"), head.range())
-            .also(prior.range());
-    } else {
-        out.add(
-            "clippy::shadow_unrelated",
-            format!("`{key}` shadows a previous, unrelated binding"),
-            head.range(),
-        )
-        .also(prior.range());
+        for (token, binding) in bound(pattern) {
+            let name = symbol(slice(pattern, token.clone()));
+            // Each alternative of an or-pattern binds the same name.
+            if self.names.iter().skip(start).any(|b| b.0 == name) {
+                continue;
+            }
+            if let Some(&(_, prior, id)) = self.names.iter().take(start).rev().find(|b| b.0 == name) {
+                let text = src(binding);
+                let read = |v: Node<'_>| {
+                    self.reads
+                        .iter()
+                        .any(|&(b, at)| b == id && v.range().contains(&at) && !skip.contains(&at))
+                };
+                let (rule, message) = match value {
+                    Some(v) if top.range() == binding.range() && itself(v, name) => (
+                        "clippy::shadow_same",
+                        format!("`{text}` is shadowed by itself in `{}`", src(v)),
+                    ),
+                    Some(v) if read(v) => ("clippy::shadow_reuse", format!("`{text}` is shadowed")),
+                    _ => (
+                        "clippy::shadow_unrelated",
+                        format!("`{text}` shadows a previous, unrelated binding"),
+                    ),
+                };
+                out.add(rule, message, token.clone()).also(prior.range());
+            }
+            self.names.push((name, binding, token.start));
+        }
+    }
+
+    // A closure parameter lives in the closure. Clippy reads the call that takes the closure for the earlier binding.
+    fn closure(&mut self, n: Node<'a>, call: Option<Node<'a>>, out: &mut Output) {
+        let base = self.names.len();
+        for c in n.child_nodes() {
+            match child(c, N::Pattern).filter(|_| c.kind() == N::Parameter) {
+                Some(p) => self.bind(p, call, n.range(), out),
+                None => self.walk(c, out),
+            }
+        }
+        self.names.truncate(base);
+    }
+
+    // Visit each binding of one body in scope order. A `let` statement keeps its bindings for the rest of its block.
+    fn walk(&mut self, n: Node<'a>, out: &mut Output) {
+        let base = self.names.len();
+        let kids: Vec<_> = n.child_nodes().filter(|c| c.kind() != N::Attribute).collect();
+        let takes = |c: &Node<'_>| c.kind() == N::Expression && child(*c, N::Parameter).is_some();
+        match n.kind() {
+            // An item has its own bodies. A pattern and a type read no binding.
+            N::Item | N::Pattern | N::Type | N::Attribute => {}
+            N::Statement if word(n, "let") => {
+                // The initializer and the `else` block do not see the new bindings.
+                let rest: Vec<_> = kids.iter().skip(1).filter(|c| c.kind() != N::Type).collect();
+                for c in &rest {
+                    self.walk(**c, out);
+                }
+                if let Some(p) = kids.first() {
+                    self.bind(*p, rest.first().map(|c| **c), 0..0, out);
+                }
+                return;
+            }
+            N::Let => {
+                if let Some(v) = kids.get(1) {
+                    self.walk(*v, out);
+                }
+                if let Some(p) = kids.first() {
+                    self.bind(*p, kids.get(1).copied(), 0..0, out);
+                }
+                return;
+            }
+            N::Condition | N::LetChain => {
+                for c in kids {
+                    self.walk(c, out);
+                }
+                return;
+            }
+            // A guard puts `if` in a `match`. Read the `match` first.
+            N::Expression if word(n, "match") => {
+                let value = kids.first().copied();
+                for (i, c) in kids.into_iter().enumerate() {
+                    if i > 0 && c.kind() == N::Pattern {
+                        self.names.truncate(base);
+                        self.bind(c, value, 0..0, out);
+                    } else {
+                        self.walk(c, out);
+                    }
+                }
+            }
+            N::Expression if word(n, "if") || word(n, "while") => {
+                // A binding of the condition lives in the first block only.
+                let mut parts = kids.into_iter();
+                for c in parts.by_ref().take(2) {
+                    self.walk(c, out);
+                }
+                self.names.truncate(base);
+                for c in parts {
+                    self.walk(c, out);
+                }
+            }
+            N::Expression if word(n, "for") => {
+                // The loop reads its iterator before it binds the pattern. Its hidden `next` call reads no binding.
+                if let Some(v) = kids.get(1) {
+                    self.walk(*v, out);
+                }
+                if let Some(p) = kids.first() {
+                    self.bind(*p, None, 0..0, out);
+                }
+                for c in kids.into_iter().skip(2) {
+                    self.walk(c, out);
+                }
+            }
+            N::Expression if takes(&n) => self.closure(n, None, out),
+            N::Postfix => {
+                for c in kids.iter().filter(|c| !takes(c)) {
+                    self.walk(*c, out);
+                }
+                for c in kids.iter().filter(|c| takes(c)) {
+                    self.closure(*c, Some(n), out);
+                }
+            }
+            _ => {
+                for c in n.children() {
+                    match c {
+                        Element::Node(c) => self.walk(c, out),
+                        Element::Token(Kind::Ident | Kind::RawIdent, r) => {
+                            // A path of one name, a field shorthand and a macro argument can read a binding.
+                            let reads = match n.kind() {
+                                N::Path => identifier(n),
+                                N::Aggregate => !slice(n, r.end..n.range().end).trim_start().starts_with(':'),
+                                N::TokenTree => !slice(n, n.range().start..r.start).trim_end().ends_with('.'),
+                                _ => false,
+                            };
+                            if reads {
+                                self.read(slice(n, r.clone()), r.start);
+                            }
+                        }
+                        Element::Token(Kind::Literal(_), r) if n.kind() == N::TokenTree => {
+                            // An inline format argument reads a binding.
+                            let text = slice(n, r.clone());
+                            if !text.contains('{') {
+                                continue;
+                            }
+                            let inline: Vec<_> = self
+                                .names
+                                .iter()
+                                .map(|b| b.0)
+                                .filter(|k| text.contains(&format!("{{{k}}}")) || text.contains(&format!("{{{k}:")))
+                                .collect();
+                            for name in inline {
+                                self.read(name, r.start);
+                            }
+                        }
+                        Element::Token(..) => {}
+                    }
+                }
+            }
+        }
+        self.names.truncate(base);
+    }
+}
+
+// `&x`, `*x`, `(x)` and `{ x }` still name the binding `x`.
+fn itself(mut v: Node<'_>, name: &str) -> bool {
+    loop {
+        let inner = match v.kind() {
+            N::Prefix if src(v).starts_with(['&', '*']) => v.child_nodes().last(),
+            N::Aggregate if src(v).starts_with('(') && !src(v).contains(',') => one(v),
+            N::Block => one(v).filter(|s| !src(*s).ends_with(';')).and_then(one),
+            _ => return identifier(v) && symbol(src(v)) == name,
+        };
+        match inner {
+            Some(inner) => v = inner,
+            None => return false,
+        }
     }
 }
 

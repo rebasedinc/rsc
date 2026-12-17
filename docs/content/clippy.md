@@ -768,6 +768,24 @@ The rule groups for statements, operators, options, branches, collections, expre
 A module declaration such as `mod name;` needs the file of the module, because that file can hold the documentation.
 `too_many_lines` counts each line of a body with code outside a comment, as the pinned driver does.
 
+`shadow_same`, `shadow_reuse` and `shadow_unrelated` follow the pinned driver in each scope of a body.
+The check compares a binding with the nearest earlier binding of its name in a block, a branch, an arm, a loop or a closure.
+A binding of a completed block or of another branch is no earlier binding. A name in a macro argument counts as a use.
+A pattern in a macro argument needs the expansion of the host. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `shadowed_bindings`.
+
+`option_if_let_else` follows the pinned driver for `if let` and for `match`, and for `Some` and for `Ok`.
+It reports no `else if` branch, no value of the unit type and no `const fn`.
+It reports no branch that leaves with `return`, `?`, `break`, `continue` or `.await`.
+The message names `map_or_else` when the default value has a call, an index, a macro or a statement.
+The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `option_branches`. The check stays silent where a comparison needs one of these types:
+
+- **Capture.** The driver omits a local that both branches use unless each use is a shared borrow. The check knows a parameter with a shared reference type or a primitive type.
+- **Field.** The driver omits a field access on a local whose type can lose one field by a move. The check knows a shared reference.
+- **Default value.** The driver names `map_or_else` for a constructed value with a destructor. `len`, `is_empty`, `as_ref` and each operator need the operand types.
+
+A macro in a branch needs its expansion. The check assumes that it holds no `return`.
+The edit needs the type of the tested value, because a reference adds `as_ref` or `as_mut`. The check proposes the edit only for an integer option with literal operands.
+
 A restricted item such as `pub(crate)` is not exported. The checks for exported items report only plain `pub`.
 A `pub` item in a private module needs the module facts of the host.
 

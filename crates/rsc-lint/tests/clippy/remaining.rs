@@ -1293,3 +1293,112 @@ fn function_line_count() {
     );
     assert!(reported(&short, Group::Signatures, rule).is_empty());
 }
+
+// Each finding of the selected rules as the line of its start and its message, in line order.
+fn by_line(input: &[u8], group: Group<'_>, prefix: &str) -> Vec<(usize, String)> {
+    let tree = rsc_syntax::parse(input, Edition::E2021);
+    assert_eq!(tree.diagnostics(), []);
+    let mut rows: Vec<_> = check(tree.root(), group, |r| r.starts_with(prefix))
+        .expect("resolved input")
+        .into_iter()
+        .map(|hit| {
+            let line = input
+                .iter()
+                .take(hit.finding.range.start)
+                .filter(|b| **b == b'\n')
+                .count();
+            (line, hit.finding.message.to_string())
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// Clippy reports `if let Some(x) = v { a } else { b }` and the same `match` when both values can move into closures.
+/// A finding on an `else if` branch, a unit statement or a branch with `return` fails a build that denies warnings.
+/// The message names `map_or_else` when the default value has a call or a statement.
+#[test]
+fn option_branches() {
+    let input = b"struct S{a:Option<u8>,b:u8}
+fn g()->u8{1}
+fn h(_:u8){}
+fn a(o:Option<u8>)->u8{if let Some(x)=o{x}else{5}}
+fn b(o:Option<u8>)->u8{if let Some(x)=o{x}else{g()}}
+fn c(o:Option<u8>)->u8{match o{None=>5,Some(x)=>x+1}}
+fn d(r:Result<u8,u8>)->u8{match r{Ok(x)=>x,Err(_)=>5}}
+fn e(o:Option<u8>)->u8{if let Some(mut x)=o{x+=1;x}else{5}}
+fn f(o:Option<u8>,s:&S)->u8{if let Some(x)=o{x+s.b}else{s.b}}
+impl S{fn i(&self)->u8{if let Some(x)=self.a{x}else{self.b}}}
+fn j(o:Option<u8>)->u8{if let Some(x)=o{x}else{let y=g();y}}
+fn k(o:Option<u8>)->u8{let f=||if let Some(x)=o{x}else{5};f()}
+fn l(o:Option<u8>)->u8{if let Some(x)=o{let f=|y:u8|->u8{return y+1;};f(x)}else{5}}
+fn m(o:Option<u8>,c:bool)->u8{if c{1}else if let Some(x)=o{x}else{5}}
+fn n(o:Option<(u8,u8)>)->u8{if let Some((a,b))=o{a+b}else{5}}
+fn p(o:Option<u8>){if let Some(x)=o{h(x)}else{h(0)}}
+fn q(o:Option<u8>)->u8{if let Some(x)=o{h(x)}else{h(0)};1}
+fn r(o:Option<u8>)->Option<u8>{Some(if let Some(x)=o{x}else{return None})}
+fn s(o:Option<u8>,r:Result<u8,()>)->Result<u8,()>{Ok(if let Some(x)=o{x}else{r?})}
+fn t(o:Option<u8>)->u8{loop{let v=if let Some(x)=o{x}else{break 3};return v;}}
+fn u(o:Option<u8>,mut v:Vec<u8>)->usize{if let Some(x)=o{v.push(x);v.len()}else{v.push(0);0}}
+fn v(o:Option<u8>,s:&mut S)->u8{if let Some(x)=o{x+s.b}else{5}}
+impl S{fn w(&mut self)->u8{if let Some(x)=self.a{x}else{self.b}}}
+fn x(o:Option<S>)->u8{if let Some(s)=o{s.b}else{5}}
+const fn y(o:Option<u8>)->u8{if let Some(x)=o{x}else{5}}
+fn z(r:Result<u8,u8>)->u8{match r{Ok(x)=>x,Err(e)=>e}}
+fn aa(o:Option<u8>)->u8{match o{Some(x) if x>1=>x,_=>5}}";
+    let (eager, lazy) = (
+        "use Option::map_or instead of an if let/else",
+        "use Option::map_or_else instead of an if let/else",
+    );
+    let expected = [eager, lazy, eager, eager, eager, eager, eager, lazy, eager, eager];
+    assert_eq!(
+        by_line(input, Group::Options, "clippy::option_if_let_else"),
+        (3..).zip(expected.map(str::to_owned)).collect::<Vec<_>>()
+    );
+}
+
+/// Clippy compares a binding with the nearest earlier binding of its name in scope: in a block, a branch, an arm,
+/// a loop or a closure. A check of the first statements of a body misses most findings of a project.
+/// A binding of a completed block, of another branch or of another function is no earlier binding.
+#[test]
+fn shadowed_bindings() {
+    let input = b"struct P{a:u8,b:u8}
+fn g(x:u8)->u8{x}
+fn a(x:u8)->u8{{let x=x+1;g(x)}}
+fn b(x:Option<u8>)->u8{if let Some(x)=x{x}else{0}}
+fn c(x:u8,o:Option<u8>)->u8{match o{Some(x)=>x,None=>x}}
+fn d(x:Vec<u8>)->Vec<u8>{x.iter().map(|x|x+1).collect()}
+fn e(x:u8,v:Vec<u8>)->Vec<u8>{v.iter().map(|x|x+1).collect()}
+fn f(x:Vec<u8>)->u8{let mut n=0;for x in x{n+=x;}n}
+fn h(x:u8)->u8{let mut x=x;x+=1;x}
+fn i(x:u8)->u8{let x=&x;*x}
+fn j(x:u8,o:Option<u8>)->u8{let x=o.map_or(0,|y|{let x=y;x});x}
+fn k(x:u8)->u8{let x={let y=x;y};let y=1;x+y}
+fn l(p:P)->u8{let a=1;let P{a,b}=p;a+b}
+fn m(x:u8)->u8{{let y=x+1;g(y);}let y=2;x+y}
+fn n(x:u8,o:Option<u8>)->u8{if let Some(y)=o{y}else{let y=x;y}}
+fn o(x:u8)->u8{fn inner(x:u8)->u8{x}inner(x)}
+fn q(x:u8)->u8{let y=x;let y=match y{0=>1,y=>y+1};y}
+fn r(a:u8)->u8{let a=P{a,b:0}.a;a}
+fn s(a:u8)->u8{let s=P{a:1,b:0};let a=s.a;a}";
+    let (reuse, unrelated) = ("is shadowed", "shadows a previous, unrelated binding");
+    let expected = [
+        (2, format!("`x` {reuse}")),
+        (3, format!("`x` {reuse}")),
+        (4, format!("`x` {unrelated}")),
+        (5, format!("`x` {reuse}")),
+        (6, format!("`x` {unrelated}")),
+        (7, format!("`x` {unrelated}")),
+        (8, "`mut x` is shadowed by itself in `x`".to_owned()),
+        (9, "`x` is shadowed by itself in `&x`".to_owned()),
+        (10, format!("`x` {unrelated}")),
+        (10, format!("`x` {unrelated}")),
+        (11, format!("`x` {reuse}")),
+        (12, format!("`a` {unrelated}")),
+        (16, format!("`y` {reuse}")),
+        (16, "`y` is shadowed by itself in `y`".to_owned()),
+        (17, format!("`a` {reuse}")),
+        (18, format!("`a` {unrelated}")),
+    ];
+    assert_eq!(by_line(input, Group::Statements, "clippy::shadow_"), expected);
+}
