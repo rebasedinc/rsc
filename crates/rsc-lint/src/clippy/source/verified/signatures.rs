@@ -153,8 +153,10 @@ fn implementation(root: Node<'_>, owner: Node<'_>, f: Node<'_>, key: &str, body:
             && let Some(decl) = items(tr).find(|m| name(*m) == Some(key))
         {
             for (p, q) in params(f).zip(params(decl)) {
+                // Clippy leaves a parameter that the implementation marks as unused.
                 if let (Some(a), Some(b)) = (first(p), first(q))
                     && a.text() != b.text()
+                    && !a.text().starts_with(b"_")
                 {
                     out.add(
                         "clippy::renamed_function_params",

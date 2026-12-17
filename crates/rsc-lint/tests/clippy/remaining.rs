@@ -1233,5 +1233,18 @@ fn implicit_returns() {
     );
     assert_eq!(found("loop { if g() == 1 { break 2; } }", "->u8"), ["break 2"]);
     assert_eq!(found("vec![1]", "->Vec<u8>"), ["vec![1]"]);
+    assert_eq!(
+        found("match a { 0 | 1 => 2, _ => { #[allow(unused)] g() } }", "->u8"),
+        ["2", "g()"]
+    );
+    assert_eq!(found("'a: loop { loop { break 'a 1; } }", "->u8"), ["break 'a 1"]);
+    assert_eq!(found("fn inner()->u8{ 2 } inner()", "->u8"), ["inner()", "2"]);
     assert!(found("g()", "").is_empty());
+    // Clippy reports a shared `ref` binding, also in a field pattern. It leaves `ref mut`.
+    let input =
+        "struct P{a:u8,z:u8}\nfn f(p:&mut P,o:&mut Option<u8>){let P{ref a,..}=*p;if let Some(ref mut b)=*o{*b=*a;}}";
+    assert_eq!(
+        reported(input, Group::Branches, "clippy::ref_patterns"),
+        [("ref a".to_owned(), false)]
+    );
 }

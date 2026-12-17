@@ -48,6 +48,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             if n.kind() == N::Pattern {
                 pattern(root, n, out);
             }
+            // A field pattern such as `S { ref a, .. }` binds by reference too.
+            if n.kind() == N::PatternField && src(n).starts_with("ref ") && !src(n).starts_with("ref mut ") {
+                out.add("clippy::ref_patterns", "usage of ref pattern", n.range());
+            }
             if n.kind() == N::Block {
                 let mut s = n.child_nodes();
                 if let (Some(a), Some(b)) = (s.next(), s.next())
@@ -212,7 +216,8 @@ fn pattern(root: Node<'_>, n: Node<'_>, out: &mut Output) {
         )
         .edit(n.range().start..n.range().start + 5, MACHINE, "");
     }
-    if s.starts_with("ref ") {
+    // Clippy reports a shared `ref` binding only.
+    if s.starts_with("ref ") && !s.starts_with("ref mut ") {
         out.add("clippy::ref_patterns", "usage of ref pattern", n.range());
     }
     if s.contains('|')
