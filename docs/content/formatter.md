@@ -135,6 +135,8 @@ A [wide tuple](../../crates/rsc-fmt/tests/fixtures/chain-width/method-types-defa
 Nested calls reserve the closing parentheses that share their line. An argument on its own line reserves space for its comma.
 An [empty argument](../../crates/rsc-fmt/tests/fixtures/chain-width/unit-results-default.rs) still needs both delimiters in the last callback.
 A [parenthesized receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/receiver-rows-default.rs) can end on a separate line before the next method.
+A parenthesized argument can overflow its call only after a callee of fewer than four characters, as rustfmt allows.
+Otherwise it gets its own row when it passes 60 columns or the row. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/call-width-2021.rs)
 The formatter counts arguments through the opening brace of a [final block](../../crates/rsc-fmt/tests/fixtures/chain-width/chained-blocks-default.rs) against the 60-column chain limit.
 A [nested callback](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-callbacks-default.rs) can move its body below the header.
 A [short method](../../crates/rsc-fmt/tests/fixtures/chain-width/borrowed-method-default.rs) can keep its receiver when its arguments need separate lines.
@@ -153,7 +155,8 @@ When a trailing comment exceeds 100 columns, the next short comment can align wi
 The formatter keeps the original [let binding](../../crates/rsc-fmt/tests/fixtures/chain-width/let-contract.rs) when a comment touches the assignment operator.
 A comment beside a binary operator preserves the operands that share that operator.
 A [comment after `=`](../../crates/rsc-fmt/tests/fixtures/chain-width/operator-comments-default.rs) can move a constant, static or conditional initializer to the next line.
-Style 2021 aligns a continued comment with the first trailing comment after a statement. Style 2024 uses the block indentation.
+Style 2021 aligns a continued comment with the first trailing comment after a statement, also in a match arm block. Style 2024 uses the block indentation.
+A comment between a closing brace and `else` gets its own rows at the indentation of the brace. [Style 2021](../../crates/rsc-fmt/tests/fixtures/statement-layout/else-comments-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/statement-layout/else-comments-2024.rs)
 After an import, style 2021 aligns only the line comments that follow a trailing line comment. They end the import group, so the imports keep their order.
 A trailing block comment starts the next comment at the block indentation in both styles. [Style 2021](../../crates/rsc-fmt/tests/fixtures/statement-layout/import-comments-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/statement-layout/import-comments-2024.rs)
 [Style 2021](../../crates/rsc-fmt/tests/fixtures/attribute-layout/comments-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/attribute-layout/comments-2024.rs)
@@ -734,6 +737,11 @@ The formatter does the same with a layout of the parsed group at the column of t
 It keeps each token, the joint spacing of punctuation and the comma before each closing delimiter, as rustfmt does inside a macro.
 The rule applies to a macro that starts its row, and to a value after `=` or `return` that cannot fit on the next row. Rustfmt moves a value that fits there.
 It also applies to the sole argument of a call and to the value of a vertical field. Rustfmt lets that macro overflow, as in `fold(vec![`. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/in-place-groups.rs)
+A group that fits its row gets the same layout when its arguments pass the call width of 60 columns, as in `assert!(matches!(`.
+This applies to a group that starts its row or is the value of a vertical field. A group with other text than ASCII keeps the measure of the argument reader.
+Style 2021 keeps such a group when its sole argument is in parentheses, as rustfmt does. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/call-width.rs)
+Rustfmt reads a tracing argument such as `?kind` as a type, and formats the call. The formatter parses that argument as a borrow of the same width and gives back the `?`.
+A call with `%kind` or `?self.kind` keeps its source, as in rustfmt. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/tracing-arguments.rs)
 A line comment inside the group keeps its line end. Any other line end in the source keeps the source of the group.
 `stringify!` prints no space after punctuation that touches the next token. A layout that adds or removes such a gap keeps the source of the group.
 For example, `vec![(a, b, c);n]` keeps `;n`, and `assert_eq!(a,"b")` keeps `,"b"`. Rustfmt puts `n` and `"b"` on the next row.

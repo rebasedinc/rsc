@@ -3299,7 +3299,19 @@ impl<'s> Lines<'s> {
             .map_or(0, |at| at + 1)..];
         let column = self.printed_width(0).max(self.depth * 4);
         let width = chains::row_width(text);
-        if text.starts_with(b"{") || !text.contains(&b'\n') && column + width + closing <= 100 {
+        // Rustfmt can break a group that fits when its arguments pass the call width of 60 columns.
+        // Other text than ASCII keeps the measure of the argument reader.
+        // Style 2021 keeps such a group when its sole argument is in parentheses.
+        let fits = !text.contains(&b'\n') && column + width + closing <= 100;
+        let grouped = text[1..text.len() - 1].trim_ascii();
+        if text.starts_with(b"{")
+            || fits
+                && (width <= 62
+                    || !text.is_ascii()
+                    || self.style == crate::StyleEdition::E2021
+                        && grouped.starts_with(b"(")
+                        && group.child_nodes().any(|n| n.text() == grouped))
+        {
             return None;
         }
         // A line comment needs its line end. Any other line end shows a layout of the source.
@@ -3320,6 +3332,8 @@ impl<'s> Lines<'s> {
         if !before.is_empty()
             && !(in_place && (before.ends_with(b"(") || before.ends_with(b":")))
             && !(value && (self.depth + 1) * 4 + path.len() + 1 + width + closing > 100)
+            // A sole argument or a value that fits can also break for an enclosing call. The argument reader keeps it.
+            || fits && !(before.is_empty() || in_place && before.ends_with(b":"))
         {
             return None;
         }
@@ -3332,7 +3346,8 @@ impl<'s> Lines<'s> {
             call.extend_from_slice(path);
             call.push(b'_');
         }
-        call.extend_from_slice(text);
+        let (arguments, sigils) = macro_input::sigils(text, self.edition);
+        call.extend_from_slice(&arguments);
         let tree = rsc_syntax::parse_expression(&call, self.edition);
         if tree.diagnostics().iter().any(|d| d.rejects_parse()) {
             return None;
@@ -3347,12 +3362,13 @@ impl<'s> Lines<'s> {
             false,
         )
         .ok()?;
-        let layout = output.trim_ascii().get(pad + callee..)?;
+        let layout = macro_input::restore_sigils(output.trim_ascii().get(pad + callee..)?, &sigils, self.edition);
         // Rustfmt keeps a call with a row that cannot fit. A vertical argument reserves its comma, also the last one.
-        if overflow(layout, column) != 0 {
+        // A group that stays on one row keeps the layout of the argument reader.
+        if overflow(&layout, column) != 0 || fits && !layout.contains(&b'\n') {
             return None;
         }
-        let argument = macro_input::source_commas(group, layout, self.edition);
+        let argument = macro_input::source_commas(group, &layout, self.edition);
         if !macro_input::same_contacts(group, &argument, self.edition) {
             return None;
         }
@@ -4755,6 +4771,17 @@ impl ListStart {
         }
         // A block shares its first line with both parentheses and the caller's closing punctuation.
         if single.is_some_and(|arg| arg.kind() == NodeKind::Block) && lines.column() + 3 + reserve(&source[end..]) > 100
+        {
+            self.vertical = true;
+            return;
+        }
+        // Rustfmt lets a parenthesized argument overflow only after a callee of fewer than four characters.
+        // Otherwise the argument needs its own row when it passes the call width of 60 columns.
+        if let Some(arg) = single
+            && chains::grouped_operand(arg).is_some()
+            && !chains::short_callee(call)
+            && chains::operand_width(arg)
+                .is_none_or(|width| width > 60 || lines.column() + 2 + width + reserve(&source[end..]) > 100)
         {
             self.vertical = true;
             return;
@@ -9195,7 +9222,8 @@ fn write_comment(
             || previous.is_some_and(|p| p.shares_line(part, source)))
         && !lines.at_start()
         && !previous.is_some_and(|p| p.text == b"else")
-        && !next.is_some_and(|p| matches!(p.role, Role::WhereStart(_)));
+        // Rustfmt puts a comment between a closing brace and `else` on its own row.
+        && !next.is_some_and(|p| matches!(p.role, Role::WhereStart(_)) || p.text == b"else");
     // A comment can start the continuation before the first plus sign.
     let before_bound = next.is_some_and(|p| matches!(p.role, Role::AssociatedBound(_)));
     // A comment aligned with the closing brace before `else` stays at the brace indentation.
@@ -9297,7 +9325,10 @@ fn write_comment(
         && (closing_list.is_some()
             || closing_body && matches!(body, Some(Body::Fields | Body::Match))
             || parts.style == crate::StyleEdition::E2021
-                && matches!(body, None | Some(Body::Module | Body::Block | Body::FunctionBlock))
+                && matches!(
+                    body,
+                    None | Some(Body::Module | Body::Block | Body::FunctionBlock | Body::MatchArm)
+                )
                 && (closing_body || previous.is_some_and(|p| matches!(p.text, b";" | b"}"))))
     {
         // A continuation aligns by display cells. A character without a known width has no column.

@@ -2267,6 +2267,13 @@ fn check_launch_styles(source: &[u8], older: &[u8], newer: &[u8]) {
     formatter_check::input(source);
 }
 
+/// A comment between a closing brace and `else` gets its own rows. Style 2021 aligns a continued comment in a match arm block.
+/// The comment stayed after the brace, and the continuation started at the block indentation.
+#[test]
+fn else_comments() {
+    check_launch!("statement-layout/else-comments", by_style);
+}
+
 /// Style 2021 aligns the line comments after the trailing line comment of an import with it. They end the import group.
 /// Style 2024 and a trailing block comment put the next comment at the block indentation. Both styles used that indentation.
 #[test]
@@ -7527,6 +7534,21 @@ fn expansion_blocks() {
 #[test]
 fn expression_groups() {
     check_launch!("macro-wrap/expression-groups", by_style);
+}
+
+/// A macro group that fits its row still breaks when its arguments pass the call width of 60 columns, as in `assert!(matches!(`.
+/// Rustfmt never lets a parenthesized argument overflow after a callee of four or more characters. Style 2021 keeps such a macro.
+/// The formatter kept each macro on one row and let a parenthesized argument overflow its call.
+#[test]
+fn call_width() {
+    check_launch!("macro-wrap/call-width", by_style);
+}
+
+/// Rustfmt reads a tracing argument such as `?kind` as a type, so it formats the call. It keeps `%kind` and `?self.kind` unchanged.
+/// The formatter could not parse `?kind` and kept each such call on one row past the limit.
+#[test]
+fn tracing_arguments() {
+    check_launch!("macro-wrap/tracing-arguments");
 }
 
 /// A long macro keeps its column as the sole argument of a call or as the value of a vertical field. Rustfmt lets it overflow.

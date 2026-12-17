@@ -1,5 +1,6 @@
 //! Retain the delimiters, spellings, and punctuation spacing visible to a procedural macro.
 
+use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use rsc_syntax::{Doc, Edition, Kind, SyntaxNode, lex};
 
@@ -133,4 +134,57 @@ fn trivia(kind: Kind) -> bool {
 
 fn punctuation(kind: Kind) -> bool {
     matches!(kind, Kind::Punct(b) if !matches!(b, b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'_'))
+}
+
+/// Rustfmt reads a tracing argument such as `?value` as a type with a `?` bound. A borrow has the same width and parses as an expression.
+/// Return the group with each such `?` replaced by `&`, and the position of each replacement among the `&` tokens.
+pub(super) fn sigils(text: &[u8], edition: Edition) -> (Cow<'_, [u8]>, Vec<usize>) {
+    let tokens: Vec<_> = lex(text, edition).filter(|t| !trivia(t.kind)).collect();
+    let (mut depth, mut amps, mut found) = (0usize, 0, Vec::new());
+    for (i, token) in tokens.iter().enumerate() {
+        match token.kind {
+            Kind::Punct(b'(' | b'[' | b'{') => depth += 1,
+            Kind::Punct(b')' | b']' | b'}') => depth = depth.saturating_sub(1),
+            Kind::Punct(b'&') => amps += 1,
+            Kind::Punct(b'?') if depth == 1 && i > 0 && matches!(tokens[i - 1].kind, Kind::Punct(b'(' | b',')) => {
+                let path = tokens[i + 1..]
+                    .iter()
+                    .take_while(|t| matches!(t.kind, Kind::Ident | Kind::Punct(b':')))
+                    .count();
+                if path > 0
+                    && tokens[i + 1].range.start == token.range.end
+                    && tokens
+                        .get(i + 1 + path)
+                        .is_some_and(|t| matches!(t.kind, Kind::Punct(b',' | b')')))
+                {
+                    found.push((token.range.start, amps));
+                    amps += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    if found.is_empty() {
+        return (Cow::Borrowed(text), found.into_iter().map(|(_, n)| n).collect());
+    }
+    let mut out = text.to_vec();
+    for &(at, _) in &found {
+        out[at] = b'&';
+    }
+    (Cow::Owned(out), found.into_iter().map(|(_, n)| n).collect())
+}
+
+/// Give back each `?` that `sigils` replaced.
+pub(super) fn restore_sigils<'a>(layout: &'a [u8], ordinals: &[usize], edition: Edition) -> Cow<'a, [u8]> {
+    if ordinals.is_empty() {
+        return Cow::Borrowed(layout);
+    }
+    let mut out = layout.to_vec();
+    let amps = lex(layout, edition).filter(|t| t.kind == Kind::Punct(b'&'));
+    for (n, token) in amps.enumerate() {
+        if ordinals.contains(&n) {
+            out[token.range.start] = b'?';
+        }
+    }
+    Cow::Owned(out)
 }
