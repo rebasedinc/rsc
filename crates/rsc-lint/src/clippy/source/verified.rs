@@ -382,6 +382,20 @@ fn ident(n: Node<'_>) -> Option<Span> {
 fn name(n: Node<'_>) -> Option<&str> {
     Some(slice(n, ident(n)?))
 }
+// The name of an item, a field or a variant. `macro_rules` and `union` stand before the name.
+fn title(n: Node<'_>) -> Option<Span> {
+    let mut names = n.children().filter_map(|c| match c {
+        Element::Token(Kind::Ident, r) => Some(r),
+        _ => None,
+    });
+    names.next().and_then(|r| {
+        if matches!(slice(n, r.clone()), "macro_rules" | "union") {
+            names.next()
+        } else {
+            Some(r)
+        }
+    })
+}
 fn word(n: Node<'_>, w: &str) -> bool {
     n.children().any(|c| match c {
         Element::Token(_, r) => slice(n, r) == w,
@@ -504,6 +518,18 @@ fn params(n: Node<'_>) -> impl Iterator<Item = Node<'_>> {
 fn ty<'a>(item: Node<'a>, key: &str) -> Option<&'a str> {
     let p = params(item).find(|p| first(*p).is_some_and(|v| src(v).trim_start_matches("mut ") == key))?;
     child(p, N::Type).map(src)
+}
+// The target of a reference type, and whether the reference is `&mut`.
+fn target(t: &str) -> Option<(&str, bool)> {
+    let rest = t.strip_prefix('&')?.trim_start();
+    let rest = rest.strip_prefix('\'').map_or(rest, |l| {
+        l.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
+            .trim_start()
+    });
+    Some(
+        rest.strip_prefix("mut ")
+            .map_or((rest, false), |p| (p.trim_start(), true)),
+    )
 }
 fn integer_type(t: &str) -> bool {
     matches!(t, "usize" | "isize") || super::casts::integer(t).is_some()

@@ -7,21 +7,9 @@ fn docs(out: &mut Output, n: Node<'_>, what: &str, private: bool) {
         n.child_nodes()
             .any(|a| a.kind() == N::Attribute && src(a).starts_with(start))
     };
-    let mut names = n.children().filter_map(|c| match c {
-        Element::Token(Kind::Ident, r) => Some(r),
-        _ => None,
-    });
-    // `macro_rules` and `union` stand before the name.
-    let name = names.next().and_then(|r| {
-        if matches!(slice(n, r.clone()), "macro_rules" | "union") {
-            names.next()
-        } else {
-            Some(r)
-        }
-    });
     if private
         && !["///", "/**", "#[doc", "#[test]"].into_iter().any(marked)
-        && let Some(r) = name.filter(|r| slice(n, r.clone()) != "_")
+        && let Some(r) = title(n).filter(|r| slice(n, r.clone()) != "_")
     {
         out.add(
             "clippy::missing_docs_in_private_items",

@@ -586,19 +586,6 @@ fn place_type<'a>(
         .map(src)
 }
 
-// The target of a reference type, and whether the reference is `&mut`.
-fn target(t: &str) -> Option<(&str, bool)> {
-    let rest = t.strip_prefix('&')?.trim_start();
-    let rest = rest.strip_prefix('\'').map_or(rest, |l| {
-        l.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
-            .trim_start()
-    });
-    Some(
-        rest.strip_prefix("mut ")
-            .map_or((rest, false), |p| (p.trim_start(), true)),
-    )
-}
-
 // The value of a block without statements, as Clippy shows a branch in an edit.
 fn peeled(n: Node<'_>) -> Node<'_> {
     match one(n).filter(|_| n.kind() == N::Block).and_then(|_| result(n)) {
