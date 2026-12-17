@@ -596,6 +596,31 @@ fn d(v: Vec<u8>) { for x in v { info!(\"{x}\"); } }";
     );
 }
 
+/// `use_self` reports the name of the implemented type in each member of an implementation without generics.
+/// A generic argument and an inner item keep the name. The trait of a trait implementation is no self type.
+/// A trait of the file that names the type in a signature fixes that signature in the implementation.
+#[test]
+fn use_self_paths() {
+    let input = b"struct P { x: u8 }
+enum E { A, B }
+trait T { fn t(&self) -> P; }
+impl P { fn new() -> P { P { x: 0 } } fn v() -> Vec<P> { Vec::new() } fn d() -> P { P::new() } }
+impl E { fn f(&self) -> u8 { match self { E::A => 1, E::B => 2 } } }
+impl Default for P { fn default() -> P { Self::new() } }
+impl std::fmt::Display for P { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::fmt::Display::fmt(&self.x, f) } }
+impl T for P { fn t(&self) -> P { P::new() } }
+impl P { fn g() { struct Q; impl Q { fn q() -> Q { Q } } } }";
+    let group = Group::Imports {
+        limit: 2,
+        rename: ("", ""),
+    };
+    let found = by_line(input, group, "clippy::use_self");
+    assert_eq!(
+        found.into_iter().map(|(line, _)| line).collect::<Vec<_>>(),
+        [3, 3, 3, 3, 4, 4, 5, 7, 8, 8]
+    );
+}
+
 /// Nine rules that are on by default follow the conditions of the pinned driver. A finding on a form that Clippy
 /// accepts would fail a build that passes with Clippy. A wrong edit would change the meaning of the code.
 #[test]

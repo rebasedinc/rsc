@@ -820,6 +820,10 @@ A macro call can make items. The check leaves out a list of members that holds o
 The build can leave out an item under `cfg`. The check compares neither that item nor the next one. The activation decision of the host can close that gap.
 The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `item_order`.
 
+`use_self` reads an implementation without generics for a struct, an enum or a union of the file. It reports each type and each path that names that type, as the pinned driver does.
+A generic argument, an inner item and a macro keep the name. In an implementation of a trait of the file that names the type in a signature, the check leaves that signature alone.
+A generic implementation needs the type facts of the host. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `use_self_paths`.
+
 Nine more rules that are on by default follow the conditions of the pinned driver. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `default_rule_conditions`.
 `toplevel_ref_arg` writes `let x = &mut v;` for `let ref mut x = v;`, keeps a declared type and puts an operation in parentheses after `&`.
 It also reports a `ref` parameter, and it leaves each pattern to `ref_patterns` when that rule is on.

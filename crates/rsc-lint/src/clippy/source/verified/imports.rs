@@ -91,19 +91,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, limit: usize, rename: (&str,
                 }
             }
         }
-        if word(i, "impl")
-            && let Some(t) = child(i, N::Type)
-        {
-            for m in items(i) {
-                for path in nodes(m, N::Path).filter(|p| src(*p) == src(t)) {
-                    late.add(
-                        "clippy::use_self",
-                        "unnecessary structure name repetition",
-                        path.range(),
-                    )
-                    .replace(MACHINE, "Self");
-                }
-            }
+        // An implementation in a module or a function belongs to the item that holds it.
+        for imp in nodes(i, N::Item).filter(|n| word(*n, "impl")) {
+            use_self(root, imp, &mut late);
         }
         for p in nodes(i, N::Path) {
             if let Some(base) = src(p).strip_suffix("::new")
@@ -119,4 +109,64 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, limit: usize, rename: (&str,
         }
     }
     out.0.extend(late.0);
+}
+
+// `use_self` as the pinned rule reads the file: in an implementation without generics for a struct, an enum or a
+// union of the file, each type and each path that names that type. A generic argument, an inner item and a macro
+// keep the name. A trait of the file can name the type in a signature, so the check leaves those signatures alone.
+fn use_self(root: Node<'_>, i: Node<'_>, out: &mut Output) {
+    let types: Vec<_> = i.child_nodes().filter(|t| t.kind() == N::Type).collect();
+    let trait_impl = word(i, "for");
+    let Some(&own) = types.get(usize::from(trait_impl)) else {
+        return;
+    };
+    let key = src(own);
+    let named =
+        |d: Node<'_>, kinds: &[&str]| kinds.iter().any(|k| word(d, k)) && title(d).is_some_and(|r| slice(d, r) == key);
+    if child(i, N::Generics).is_some()
+        || !identifier(own)
+        || !nodes(root, N::Item).any(|d| named(d, &["struct", "enum", "union"]))
+    {
+        return;
+    }
+    let local = types
+        .first()
+        .filter(|_| trait_impl)
+        .map(|t| src(*t).rsplit("::").next().unwrap_or_default());
+    let fixed = local.is_some_and(|t| {
+        nodes(root, N::Item).any(|d| {
+            word(d, "trait") && title(d).is_some_and(|r| slice(d, r) == t) && occurrences(d, key).next().is_some()
+        })
+    });
+    let mut seen = Vec::new();
+    for m in items(i) {
+        let inner: Vec<Span> = nodes(m, N::Item)
+            .filter(|x| x.range() != m.range())
+            .map(|x| x.range())
+            .collect();
+        let head = signature(m);
+        for p in nodes(m, N::Path) {
+            let r = p.range();
+            let generic = ancestors(m, p).into_iter().any(|a| {
+                matches!(a.kind(), N::Type | N::Path) && slice(a, a.range().start..r.start).contains(['<', '('])
+            });
+            if generic
+                || inner.iter().any(|x| x.start <= r.start && r.end <= x.end)
+                || fixed && word(m, "fn") && head.start <= r.start && r.end <= head.end
+                || seen.contains(&r.start)
+            {
+                continue;
+            }
+            let at = if src(p) == key {
+                r.clone()
+            } else if src(p).strip_prefix(key).is_some_and(|rest| rest.starts_with("::")) {
+                r.start..r.start + key.len()
+            } else {
+                continue;
+            };
+            seen.push(r.start);
+            out.add("clippy::use_self", "unnecessary structure name repetition", at)
+                .replace(MACHINE, "Self");
+        }
+    }
 }
