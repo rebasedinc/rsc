@@ -1282,10 +1282,11 @@ fn boolean_groups_break_at_their_operators() {
     }
 }
 
-/// An overwide literal in a method can preserve its statement. Free calls use a different width.
-/// A field path can break after the colon. Treating every literal as a string misplaces byte strings.
+/// An overwide literal in a method keeps its statement only if no layout has fewer columns past the limit.
+/// Free calls use a different width. A field path can break after the colon.
+/// Treating every literal as a string misplaces byte strings. Rustfmt returns each of these statements unchanged.
 #[test]
-fn a_method_retains_its_statement_when_a_literal_cannot_fit() {
+fn a_method_keeps_its_statement_only_without_a_better_layout() {
     let source = include_bytes!("fixtures/method-literal/source.rs");
     check(
         source,
@@ -1366,9 +1367,10 @@ fn qualified_paths_and_field_types_keep_their_spaces() {
 }
 
 /// A long name must stay beside the control keyword. A method or closing parenthesis can move down.
-/// When even the name cannot fit, keep the original statement and format the next one.
+/// When even the name cannot fit, rustfmt returns the statement unchanged.
+/// The formatter still breaks the header, because that layout has fewer columns past the limit.
 #[test]
-fn control_headers_retain_only_the_unbreakable_statement() {
+fn control_headers_format_a_name_that_cannot_fit() {
     check_default_styles!("control-layout/long-names");
 }
 
@@ -1529,10 +1531,10 @@ fn calls_and_bindings_share_the_line_budget() {
     formatter_check::input(source);
 }
 
-/// A call at the width limit must retain its original spelling. A longer argument can move to its own line.
+/// An argument that fits only without its comma moves to its own line. A longer argument can also move.
 /// A skipped statement must keep its bytes while neighboring statements take their final layout.
 #[test]
-fn statement_layout_preserves_calls_at_the_width_limit() {
+fn statement_layout_formats_calls_at_the_width_limit() {
     let source = include_bytes!("fixtures/statement-layout/source.rs");
     let expected = include_bytes!("fixtures/statement-layout/default.rs");
     for edition in EDITIONS {
@@ -1557,6 +1559,7 @@ fn control_layout_fits_each_header() {
 
 /// A wrapped method argument must keep the receiver and closure body at their final indentation.
 /// Measuring through an entire tuple type or indexed receiver can move a method twice.
+/// A literal that cannot fit still splits its operands, because that layout has fewer columns past the limit.
 #[test]
 fn methods_fit_multiline_arguments_and_indexed_receivers() {
     let source = include_bytes!("fixtures/method-layout/source.rs");
@@ -1893,7 +1896,8 @@ fn nested_calls_count_the_printed_argument_header() {
     formatter_check::input(source);
 }
 
-/// A slice can move with its method or onto a line with a comma. A range that cannot fit keeps its statement.
+/// A slice can move with its method or onto a line with a comma.
+/// A range that cannot fit breaks at its operator, because that layout has fewer columns past the limit.
 /// Breaking at the range first split short bounds and caused a refusal on a long bound.
 #[test]
 fn slice_arguments_fit_the_method_before_the_range_breaks() {
@@ -1951,9 +1955,10 @@ fn long_closure_parameters_break_at_the_comma() {
     check_launch!("chain-width/long-parameter");
 }
 
-/// If neither signature layout fits, rustfmt keeps the statement. The formatter declined the whole file.
+/// If neither signature layout fits, rustfmt returns the statement unchanged.
+/// The formatter breaks the parameters, because that layout has fewer columns past the limit.
 #[test]
-fn a_signature_without_a_valid_break_keeps_the_statement() {
+fn a_signature_without_a_valid_break_still_formats() {
     check_launch!("chain-width/retained-signature");
 }
 
@@ -2330,6 +2335,7 @@ fn multiline_right_operands_split_before_the_operator() {
 
 /// An else-if condition uses the indentation of the whole branch.
 /// The formatter kept the brace after a split comparison or rejected a name at the closing parenthesis.
+/// A name that cannot fit still breaks at its operator, because that layout has fewer columns past the limit.
 #[test]
 fn conditions_reserve_the_group_and_the_opening_brace() {
     check_launch!("chain-width/comparison-ends");
@@ -2955,18 +2961,13 @@ fn long_string_initializers_keep_the_style_margin() {
     );
 }
 
-/// Style 2021 keeps the statement if a string cannot fit on its own argument line.
-/// Style 2024 still formats the list. Applying one rule to both styles changed the wrong call.
+/// Rustfmt in style 2021 returns the statement unchanged if a string cannot fit on its own argument line.
+/// Both native styles format the list, because that layout has fewer columns past the limit.
 #[test]
-fn free_call_literal_respects_the_style_margin() {
+fn a_free_call_formats_around_an_overlong_literal() {
     let source = br##"fn f(){let x=fetch(1,"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",2);next( );}
 "##;
-    let legacy = br##"fn f() {
-    let x=fetch(1,"vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",2);
-    next();
-}
-"##;
-    let modern = br##"fn f() {
+    let expected = br##"fn f() {
     let x = fetch(
         1,
         "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
@@ -2975,8 +2976,9 @@ fn free_call_literal_respects_the_style_margin() {
     next();
 }
 "##;
-    check(source, legacy, Edition::E2021, StyleEdition::E2021);
-    check(source, modern, Edition::E2021, StyleEdition::E2024);
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
 }
 
 /// The last method exceeds the margin at normal continuation depth.
@@ -3939,9 +3941,10 @@ let value=&  {v90};
     }
 }
 
-/// The statement owns the semicolon. Preserving the whole statement left spaces after the macro delimiter.
+/// A macro input past the limit moves below the opening delimiter. The statement owns the semicolon.
+/// Rustfmt returns both statements unchanged and keeps the spaces after the delimiter.
 #[test]
-fn a_wide_macro_keeps_its_input_but_the_statement_owns_the_semicolon() {
+fn a_wide_macro_input_moves_below_its_delimiter() {
     let v85 = "x".repeat(85);
     let v89 = "x".repeat(89);
     let v92 = "x".repeat(92);
@@ -3956,8 +3959,12 @@ return ({v85},);
     );
     let expected = format!(
         r#"fn f() {{
-    read! (  {v92}  );
-    let v  =  read! (  {v92}  ) ;
+    read!(
+        {v92}
+    );
+    let v = read!(
+        {v92}
+    );
     read(
         {v89},
     )?;
@@ -4184,7 +4191,8 @@ let value=receiver.check({{read({v73})}});
     }
 }
 
-/// A vertical block ends with a comma. Counting the caller suffix split the block or changed a retained method statement.
+/// A vertical block ends with a comma. Counting the caller suffix split the block.
+/// A block of 101 columns also moves below its method, because that layout has fewer columns past the limit.
 #[test]
 fn a_vertical_block_counts_only_the_argument_comma() {
     let v66 = "x".repeat(66);
@@ -4214,7 +4222,9 @@ let value=f(async {{read({v72})}});
     let value = obj.get(
         const {{ read({v75}) }},
     );
-    let value=obj.get(const {{read({v76})}});
+    let value = obj.get(
+        const {{ read({v76}) }},
+    );
     let value =
         f(
             async {{
@@ -6151,9 +6161,10 @@ fn tuple_type_comments_stay_with_their_elements() {
     check_launch!("chain-width/tuple-notes");
 }
 
-/// A long path can exceed the margin after the operator breaks. The formatter declined the file when it saw a path separator.
+/// A long path can exceed the margin after the operator breaks. Rustfmt returns the statement unchanged.
+/// The formatter breaks the condition, because that layout has fewer columns past the limit.
 #[test]
-fn an_indivisible_condition_path_preserves_only_its_statement() {
+fn an_indivisible_condition_path_formats_its_statement() {
     check_launch!("chain-width/condition-path");
 }
 
@@ -6409,16 +6420,18 @@ fn a_call_on_a_method_result_resets_indentation() {
     check_launch!("chain-width/result-invocation");
 }
 
-/// A literal must fit after the return keyword. The formatter counted only indentation and rejected Unicode when it checked the width.
+/// A literal must fit after the return keyword. Rustfmt returns the statement unchanged.
+/// The formatter moves the method below the literal, because that layout has fewer columns past the limit.
 #[test]
-fn an_overlong_literal_preserves_its_statement() {
+fn an_overlong_literal_moves_its_method() {
     check_launch!("chain-width/indivisible-string");
 }
 
-/// A literal inside a macro must fit on its own row. The formatter still split methods after an overlong literal.
+/// A literal inside a macro must fit on its own row. Rustfmt returns the statement unchanged at 137 columns.
+/// Both styles move the method. Style 2024 also moves the literal. Each layout has fewer columns past the limit.
 #[test]
-fn an_opaque_macro_can_prevent_a_chain_rewrite() {
-    check_launch!("chain-width/opaque-receiver");
+fn an_opaque_macro_moves_its_method_to_reduce_overflow() {
+    check_launch!("chain-width/opaque-receiver", by_style);
 }
 
 /// Only the first link can use a short receiver. The formatter kept the next link beside a closing quote.
@@ -6894,24 +6907,24 @@ fn a_short_method_can_break_before_a_borrow() {
     check_launch!("chain-width/borrowed-method");
 }
 
-/// An inline callback must fit below the method.
-/// Counting that indentation twice restored a binding that could wrap.
+/// An inline callback must fit below the method. Counting that indentation twice restored a binding that could wrap.
+/// A method name that cannot fit still formats, because that layout has fewer columns past the limit.
 #[test]
 fn an_async_method_uses_the_callback_column() {
     check_launch!("chain-width/async-methods");
 }
 
-/// The chain needs space for its semicolon.
-/// Omitting that column kept an empty call together at the margin.
+/// The chain needs space for its semicolon. Omitting that column kept an empty call together at the margin.
+/// A name that cannot fit splits its empty call, because that layout has fewer columns past the limit.
 #[test]
 fn await_reserves_the_statement_terminator() {
     check_launch!("chain-width/await-margin");
 }
 
-/// A method name needs room for the opening parenthesis.
-/// Splitting after an overlong name made the formatter decline the file.
+/// A method name needs room for the opening parenthesis. Rustfmt returns the statement unchanged at 110 columns.
+/// The formatter splits the empty call and reaches 102 columns.
 #[test]
-fn an_indivisible_async_method_keeps_its_statement() {
+fn an_indivisible_async_method_splits_its_empty_call() {
     check_launch!("chain-width/await-limit");
 }
 
@@ -7415,6 +7428,7 @@ fn arm_source() {
 
 /// An arm with braces still checks the width of its callee.
 /// The formatter skipped the width check when the source supplied a block.
+/// A callee that cannot fit moves its block argument, because that layout has fewer columns past the limit.
 #[test]
 fn braced_arm() {
     check_launch!("chain-width/braced-arm");
@@ -7443,6 +7457,7 @@ fn impl_paths() {
 
 /// A separate path needs room for the argument comma or the call opening and try operator.
 /// The formatter put an indivisible path on a line that was too short.
+/// A path that cannot fit still moves, because that layout has fewer columns past the limit.
 #[test]
 fn argument_paths() {
     check_launch!("chain-width/argument-paths");
@@ -7476,8 +7491,8 @@ fn cfg_predicate() {
     check_launch!("chain-width/cfg-predicate");
 }
 
-/// A method can follow a macro whose input cannot fit below a binding.
-/// The formatter moved the method and left the receiver beyond the margin.
+/// A method follows a macro whose input cannot fit below a binding. Rustfmt returns the statement unchanged at 124 columns.
+/// The formatter moves the method. The macro then ends at 113 columns.
 #[test]
 fn opaque_span() {
     check_launch!("chain-width/opaque-span");
@@ -7779,6 +7794,7 @@ fn callback_list() {
 
 /// Check the last row of a continued string before a method or an argument comma.
 /// The formatter missed a wide Unicode row and split a method from its receiver.
+/// A callback or a method moves when that leaves fewer columns past the limit.
 #[test]
 fn continued_argument() {
     check_launch!("chain-width/continued-argument");
@@ -7821,6 +7837,7 @@ fn macro_cells() {
 
 /// A long string can move if it fits on its own line.
 /// A Unicode character prevented the formatter from checking the width of the string.
+/// A string that cannot fit still moves, because that layout has fewer columns past the limit.
 #[test]
 fn long_literal_cells() {
     check_launch!("chain-width/long-literal-cells", by_style);

@@ -23,7 +23,9 @@ struct Config {
 impl Config {
     const ENTITY_COUNT: usize = 9;
     fn emit(&self, data: &mut Sink) {
-        data . r ( Diagnostic :: new (Self::ENTITY_COUNT).with_max_history_length(self.max_history_length) ) ;
+        data.r(
+            Diagnostic::new(Self::ENTITY_COUNT).with_max_history_length(self.max_history_length)
+        );
         data.r(
             Diagnostic::new(Self::ENTITY_COUNT).with_max_history_length(self.max_history_length_oo)
         );

@@ -26,7 +26,13 @@ fn f1() {
 fn f2() {
     if guard {
         if guard {
-            if yanked.is_yanked()&&(matches!(item,State::A)||item==vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv){act();}
+            if yanked.is_yanked()
+                && (matches!(item,State::A)
+                    || item
+                        == vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv)
+            {
+                act();
+            }
         }
     }
 }
@@ -35,7 +41,10 @@ fn f3() {
         if guard {
             if guard {
                 if guard {
-                    let result=ok||(matches!(item,State::A)||item==vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv);
+                    let result = ok
+                        || (matches!(item,State::A)
+                            || item
+                                == vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv);
                 }
             }
         }

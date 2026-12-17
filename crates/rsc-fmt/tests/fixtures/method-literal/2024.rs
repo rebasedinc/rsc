@@ -5,7 +5,14 @@ fn setup() {
             println!("This is a short message.");
         }),
     };
-    let ordinary=Callback{system_id:commands.register_system(|query:Query<&Callback>|{let n_callbacks=query.iter().len();println!("This is the ordinary callback system. There are currently {n_callbacks} callbacks in the world.");}),};
+    let ordinary = Callback {
+        system_id: commands.register_system(|query: Query<&Callback>| {
+            let n_callbacks = query.iter().len();
+            println!(
+                "This is the ordinary callback system. There are currently {n_callbacks} callbacks in the world."
+            );
+        }),
+    };
     let next = 0;
 }
 fn controls() {
@@ -17,7 +24,14 @@ fn controls() {
             );
         }),
     };
-    let val=R{field:obj.method(||{let a=0;println!("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");}),};
+    let val = R {
+        field: obj.method(|| {
+            let a = 0;
+            println!(
+                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            );
+        }),
+    };
     let val = R {
         field: free_function(|| {
             let a = 0;
@@ -50,5 +64,9 @@ fn field_width() {
         description_code:
             errors::CONNECTION_POOL_CANNOT_CREATE_A_CONNECTION_BEFORE_THE_CONFIGURED_DEADLINE,
     };
-    Ok(decode(Record { description:"the configured retry limit is smaller than the minimum required for this operation", extra: value }).into())
+    Ok(decode(Record {
+        description: "the configured retry limit is smaller than the minimum required for this operation",
+        extra: value,
+    })
+    .into())
 }

@@ -64,7 +64,10 @@ fn main() {
                 .to_string()
                 + ": "
                 + "name";
-        let retained = "The diagnostic includes the complete original receiver and identifies each missing field in the response".to_string() + ": " + "name";
+        let retained = "The diagnostic includes the complete original receiver and identifies each missing field in the response"
+            .to_string()
+            + ": "
+            + "name";
         println!("{} {}", expected.len(), retained.len());
     }
     let detail = Some(11).map(|value| {

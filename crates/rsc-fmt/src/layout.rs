@@ -3348,6 +3348,13 @@ impl<'s> SourceScope<'s> {
         }
     }
 
+    /// Compare the layout with the source as `restore` would write it. Return whether the layout has fewer columns past the line limit.
+    fn improved(&self, lines: &Lines<'_>) -> bool {
+        let prefix = &lines.bytes[self.line_start..self.output];
+        let column = chains::token_width(prefix).unwrap_or(prefix.len());
+        overflow(&lines.bytes[self.line_start..], 0) < overflow(self.node.text(), column)
+    }
+
     fn check_macro(
         self,
         lines: &mut Lines<'_>,
@@ -3395,7 +3402,10 @@ fn blank_line(gap: &[u8]) -> bool {
 
 struct Statement<'s> {
     scope: SourceScope<'s>,
+    // Rustfmt returns this statement unchanged. The layout replaces the source only if it has fewer columns past the line limit.
     retain: bool,
+    // No layout of this statement agrees with rustfmt yet. The source always returns.
+    keep: bool,
     wrapped_pattern: bool,
 }
 
@@ -3426,7 +3436,8 @@ impl<'s> Statements<'s> {
             }
             let statement = Statement {
                 scope: SourceScope::start(node, lines),
-                retain: body == Body::Impl
+                retain: false,
+                keep: body == Body::Impl
                     || node.kind() == NodeKind::Item && type_width::default_overflows(node, indent),
                 wrapped_pattern: false,
             };
@@ -3556,8 +3567,9 @@ impl<'s> Statements<'s> {
         let mut restored = None;
         while self.current.as_ref().is_some_and(|s| s.scope.end <= next) {
             if let Some(Statement {
-                scope, retain: true, ..
+                scope, retain, keep, ..
             }) = core::mem::replace(&mut self.current, self.enclosing.pop())
+                && (retain || keep)
             {
                 if self.method.is_some()
                     && let Some(parent) = self.current.as_mut()
@@ -3570,12 +3582,25 @@ impl<'s> Statements<'s> {
                 {
                     parent.retain = true;
                 }
-                restored = Some(scope.node.range());
-                scope.restore(lines, &[]);
+                if keep || !scope.improved(lines) {
+                    restored = Some(scope.node.range());
+                    scope.restore(lines, &[]);
+                }
             }
         }
         restored
     }
+}
+
+/// Count the columns past the line limit in all rows. The first row starts at the given column.
+fn overflow(text: &[u8], column: usize) -> usize {
+    let mut rows = text.split(|&b| b == b'\n');
+    let first = rows
+        .next()
+        .map_or(0, |row| column + chains::token_width(row).unwrap_or(row.len()));
+    rows.filter(|row| row.len() > 100)
+        .map(|row| chains::token_width(row).unwrap_or(row.len()))
+        .fold(first.saturating_sub(100), |sum, width| sum + width.saturating_sub(100))
 }
 
 /// Only a sole function or macro call inherits the element width.
@@ -5835,7 +5860,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             if let Some(statement) = statements.current.as_mut()
                 && parts.wide_name(&part, &lines, &lists, statement.scope.node)
             {
-                statement.retain = true;
+                statement.keep = true;
             } else if !lists.is_empty() && lines.depth * 4 + part.text.len() + 6 > 100 {
                 statements.check_literal(part.text, &lists, lines.depth, options.style_edition, chain.is_some());
             }
@@ -6014,7 +6039,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     }
                     _ => None,
                 }) {
-                    statement.retain |= used + 4 + usize::from(width) > 100;
+                    statement.keep |= used + 4 + usize::from(width) > 100;
                 }
             } else {
                 if prefix != b"let" {
@@ -6743,7 +6768,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     None
                 };
                 if let Some(statement) = statements.current.as_mut() {
-                    statement.retain |= call.is_some_and(|head| indent + head > 100);
+                    statement.keep |= call.is_some_and(|head| indent + head > 100);
                     // A literal needs room for the semicolon. Raw strings and style 2024 strings can exceed the margin.
                     if semicolon
                         && part.text == b"="
@@ -7598,7 +7623,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         && dot + usize::from(inner) + reserve <= 100
                         && let Some(statement) = statements.current.as_mut()
                     {
-                        statement.retain = true;
+                        statement.keep = true;
                     }
                 }
                 let record = matches!(kind, ListKind::Record | ListKind::Variant);
@@ -8115,7 +8140,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         .any(|list| matches!(list.kind, ListKind::ClosureArgument(_)))
                     && let Some(statement) = statements.current.as_mut()
                 {
-                    statement.retain = true;
+                    statement.keep = true;
                 }
                 if kept_macro
                     && bodies.last() == Some(&Body::Match)
@@ -8872,7 +8897,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 || part.text == b":" && next.as_ref().is_some_and(|p| p.text == b"<") { 102 } else if reused_cast == Some(lines.start) { 101 } else { 100 }
             // A trailing comment delays the newline. The semicolon still ends the statement.
             && !(part.text == b";" && part.has_trailing_comment(next.as_ref(), source))
-            && !statements.current.iter().chain(statements.enclosing.iter()).any(|s| s.retain)
+            && !statements.current.iter().chain(statements.enclosing.iter()).any(|s| s.retain || s.keep)
             && !empty_impl_where.is_some_and(|(end, used)| used <= 100 && part.range.start <= end)
         {
             let final_bound = matches!(part.role, Role::ReturnBound)
@@ -8909,7 +8934,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             || previous.as_ref().is_some_and(|p| matches!(p.role, Role::Alternative { .. }))))
                     && let Some(statement) = statements.current.as_mut()
                 {
-                    statement.retain = true;
+                    statement.keep = true;
                 }
             } else if !final_bound && !field_header && !function_name && !binding_name {
                 // When no break fits, preserve this statement and continue with its siblings.

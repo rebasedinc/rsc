@@ -12,7 +12,9 @@ impl Table {
                         ),
                         settings.multiline_cells_enabled,
                         &view_entity,
-                        |settings| settings.multiline_cells_enabled = !settings.multiline_cells_enabled,
+                        |settings| {
+                            settings.multiline_cells_enabled = !settings.multiline_cells_enabled
+                        },
                     );
                 });
             }
@@ -21,7 +23,7 @@ impl Table {
 }
 
 fn load() {
-    return Err(
-        "A time source is required to check the download speed.\
-         Supply a different time source for the client or disable the speed check before continuing.".into());
+    return Err("A time source is required to check the download speed.\
+         Supply a different time source for the client or disable the speed check before continuing."
+        .into());
 }

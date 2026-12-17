@@ -139,7 +139,7 @@ The formatter counts arguments through the opening brace of a [final block](../.
 A [nested callback](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-callbacks-default.rs) can move its body below the header.
 A [short method](../../crates/rsc-fmt/tests/fixtures/chain-width/borrowed-method-default.rs) can keep its receiver when its arguments need separate lines.
 Before `.await`, the formatter reserves space for the [statement terminator](../../crates/rsc-fmt/tests/fixtures/chain-width/await-margin-default.rs).
-If the method name leaves no room for the opening parenthesis, the formatter [keeps the statement](../../crates/rsc-fmt/tests/fixtures/chain-width/await-limit-default.rs).
+If the method name leaves no room for the opening parenthesis, the formatter [splits the empty call](../../crates/rsc-fmt/tests/fixtures/chain-width/await-limit-default.rs). Rustfmt returns that statement unchanged.
 Short array and tuple elements can share a line up to a trailing comment. Each row reserves a column for a comma.
 A constant or static item reserves space for the equals sign when it fits the type beside the name.
 An array type can break after its semicolon. [Declaration examples](../../crates/rsc-fmt/tests/fixtures/chain-width/declarations-default.rs)
@@ -191,7 +191,7 @@ A tuple pattern and its initializer use separate line widths. A multiline patter
 A long `if` or `match` header can move below a binding. The formatter also checks whether the body needs another line. [Binding examples](../../crates/rsc-fmt/tests/fixtures/control-layout/binding-default.rs)
 The formatter measures a long name with its borrow operators and grouping parentheses.
 A nested list reserves space for the enclosing delimiters. A one-element tuple also needs its comma.
-A control keyword stays with its first name. When the name cannot fit on either line, the formatter can keep the original statement.
+A control keyword stays with its first name. When the name cannot fit on either line, the formatter still breaks the header if that leaves fewer columns past the limit.
 The next statement still uses the selected style. [Long names](../../crates/rsc-fmt/tests/fixtures/control-layout/long-names-default.rs)
 An [arm block](../../crates/rsc-fmt/tests/fixtures/chain-width/panic-calls-default.rs) can keep a macro with one name or literal on a single line.
 The call remains the value of the arm. The formatter keeps its parentheses and adds no semicolon.
@@ -200,7 +200,7 @@ A multiline record pattern can end with the same token. Its arm body can still s
 A match guard can move below its pattern. A `for` loop can move its iterator below `in` when the method chain fits there. [Control flow examples](../../crates/rsc-fmt/tests/fixtures/control-layout)
 A record field can break after its colon. Both styles keep raw strings beside the field name.
 Style 2024 also keeps ordinary string literals there.
-When a method call cannot fit a literal, the formatter can retain the enclosing statement. [Examples for both styles](../../crates/rsc-fmt/tests/fixtures/method-literal)
+When a method call cannot fit a literal, the formatter retains the enclosing statement unless its layout has fewer columns past the limit. [Examples for both styles](../../crates/rsc-fmt/tests/fixtures/method-literal)
 A grouped condition counts its closing parentheses even inside a [callback](../../crates/rsc-fmt/tests/fixtures/chain-width/guard-rows-default.rs).
 A [guard](../../crates/rsc-fmt/tests/fixtures/chain-width/guards-default.rs) can move below split alternatives or a pattern followed by a let chain.
 A [match subject](../../crates/rsc-fmt/tests/fixtures/chain-width/match-bindings-default.rs) can fit below a binding even when the brace needs another line.
@@ -427,7 +427,7 @@ In `decode`, the inner function name and its opening parenthesis share space wit
 For a [slice with two bounds](../../crates/rsc-fmt/tests/fixtures/chain-width/argument-indices.rs), the formatter checks whether the method and slice fit below the receiver.
 If the slice needs its own line, the formatter reserves the comma before it decides where to break the index.
 The [packet examples](../../crates/rsc-fmt/tests/fixtures/chain-width/argument-indices-default.rs) show the 100-column boundary.
-When the final name cannot fit even after a break at the range operator, the formatter keeps the original statement.
+When the final name cannot fit even after a break at the range operator, the formatter still breaks there, because that layout has fewer columns past the limit.
 
 The [range examples](../../crates/rsc-fmt/tests/fixtures/chain-width/range-arguments.rs) pass a range directly to a call.
 The formatter checks whether the range fits below the method before it splits the bounds.
@@ -663,8 +663,9 @@ A vertical argument ends with its comma. The closing parenthesis and any followi
 
 For example, use a 76-letter identifier in place of `name` in `run(1, const { read(name) });` inside a function.
 The argument occupies 101 columns with indentation and its comma.
-A method can preserve the original statement when the same argument exceeds the line limit.
-Both outputs remain stable. The formatter follows the pinned output in each case.
+For a method call with the same argument, rustfmt returns the statement unchanged at 114 columns.
+The native formatter moves the argument below the method, which leaves one column past the limit.
+Both outputs remain stable. The formatter follows the pinned output for the function call.
 The [contract tests](../../crates/rsc-fmt/tests/contracts.rs) cover both layouts.
 
 ### Comments on tuple fields
@@ -1152,15 +1153,28 @@ The native formatter keeps the comment after the semicolon.
 
 ## When rustfmt leaves a statement unformatted
 
-Rustfmt checks every line of a method chain against the line limit. A block can start a chain, as in `async { ... }.fuse()`.
-If one line inside that block passes the limit, rustfmt returns the whole statement unchanged. [Rustfmt issue 3863](https://github.com/rust-lang/rustfmt/issues/3863) is open.
+Rustfmt returns a whole statement unchanged when it finds no layout inside the line limit. [Rustfmt issue 3863](https://github.com/rust-lang/rustfmt/issues/3863) is open.
+The statement can then hold unformatted text of any width. The native formatter detects these statements.
+It writes its own layout when that layout has fewer columns past the line limit than the source has. Otherwise it keeps the source, as rustfmt does.
+An equal count keeps the source. A preference alone does not change the launch style.
+
+In the [method examples](../../crates/rsc-fmt/tests/fixtures/method-literal/source.rs), rustfmt keeps one line of 234 columns in both styles.
+In style 2024, the [native result](../../crates/rsc-fmt/tests/fixtures/method-literal/2024.rs) breaks the record and the callback. In that statement only a string of 113 columns stays past the limit.
+Style 2021 still keeps that line, because one of the seven rules below applies.
+A [name that cannot fit](../../crates/rsc-fmt/tests/fixtures/chain-width/await-limit-default.rs) falls from 110 columns to 102.
+
+A block can start a method chain, as in `async { ... }.fuse()`. One long line inside that block makes rustfmt return the statement unchanged.
 With `nightly-2026-12-05`, both default styles keep a line of 123 columns in the first statement of the [example](../../crates/rsc-fmt/tests/fixtures/chain-width/wide-block-receiver.rs).
 The cause is a string of 129 columns in another statement of the same block.
 The second statement is the control. It has no method after the block, and rustfmt wraps the same line.
 The native formatter formats both statements in the same way. Only the string stays past the limit. [Expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/wide-block-receiver-default.rs)
 
-This result differs from the pinned rustfmt bytes on purpose. A project that changes from rustfmt sees a diff in such a statement.
+These results differ from the pinned rustfmt bytes on purpose. Pinned rustfmt accepts each result without an edit, so a project can run both tools during a migration.
+A project that changes from rustfmt sees a diff in such a statement once.
 The project comparison counts such a profile as a difference from the reference. It is not a native defect.
+
+Seven rules always keep the source. In those places the native layout still differs from the layout that rustfmt writes.
+They cover a name that cannot fit beside a list or a binding, a typed binding, a call head, a grouped receiver, a closure argument, an indivisible string and an item whose type cannot fit.
 
 ## Stable output when the reference changes twice
 

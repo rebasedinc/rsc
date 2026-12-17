@@ -7,7 +7,10 @@ fn packets() {
         &packets
             [HEADER_BYTES..=HEADER_BYTES + fixed_header_length + current_record_payload_lengths],
     );
-    read(&packets[first..current_record_payload_length_in_bytes_after_removing_the_enclosing_message_header_and_checksums]);
+    read(
+        &packets[first
+            ..current_record_payload_length_in_bytes_after_removing_the_enclosing_message_header_and_checksums],
+    );
 }
 fn copy() {
     if available {
