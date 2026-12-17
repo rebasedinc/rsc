@@ -976,6 +976,42 @@ fn a_formatted_file_keeps_its_line_ends() {
     }
 }
 
+/// The first line end of a file selects the style of each line end between tokens, as rustfmt documents for `newline_style = "Auto"`.
+/// The formatter wrote `\n` between the tokens of each edited file. A file with `\r\n` line ends then had mixed line ends.
+/// Pinned rustfmt writes `\n` in each edited file. It reads the style from text in which the compiler replaced each `\r\n`.
+/// A line end inside a token keeps its bytes. The fourth file is formatted and returns unchanged.
+/// The fifth file is formatted with mixed line ends between its tokens. It gets the first style.
+#[test]
+fn a_file_keeps_the_style_of_its_first_line_end() {
+    let cases: [(&[u8], &[u8]); 5] = [
+        (
+            b"fn main() {\r\n    let a  =  \"x\r\n  y\";\r\n    call( 1 );\r\n}\r\n",
+            b"fn main() {\r\n    let a = \"x\r\n  y\";\r\n    call(1);\r\n}\r\n",
+        ),
+        (
+            b"fn main() {\n    let a  =  \"x\r\n  y\";\r\n    call( 1 );\n}\n",
+            b"fn main() {\n    let a = \"x\r\n  y\";\n    call(1);\n}\n",
+        ),
+        (
+            b"fn main() {\r\n    let a  =  \"x\n  y\";\n    call( 1 );\r\n}\r\n",
+            b"fn main() {\r\n    let a = \"x\n  y\";\r\n    call(1);\r\n}\r\n",
+        ),
+        (
+            b"fn main() {\n    let a = \"x\r\n  y\";\n}\n",
+            b"fn main() {\n    let a = \"x\r\n  y\";\n}\n",
+        ),
+        (
+            b"fn main() {\n    let a = 1;\r\n    /* b\r\n    c */\r\n}\n",
+            b"fn main() {\n    let a = 1;\n    /* b\r\n    c */\n}\n",
+        ),
+    ];
+    for (source, expected) in cases {
+        for style in STYLES {
+            check(source, expected, Edition::E2021, style);
+        }
+    }
+}
+
 /// A block around a lone match leaves when the match header and the arm comma fit beside the arrow, as in rustfmt.
 /// A flat match with a call in its subject takes a block when its header needs column 100.
 /// A comment keeps the block. A tuple wider than 60 columns breaks in each position and changes neither form.
@@ -7510,11 +7546,27 @@ fn braced_arm() {
     check_launch!("chain-width/braced-arm");
 }
 
-/// A match guard keeps its comment and the source of its arm.
-/// The formatter rewrote the arm after a comment at the arrow.
+/// Rustfmt returns a match unchanged when a comment stands between a guard and the arrow.
+/// The layout keeps that comment before the arrow. Inside the line limit it replaces the source, and rustfmt accepts it.
+/// The formatter first moved the comment into the body. It then kept the source of the whole match, also when unformatted.
 #[test]
 fn guard_notes() {
     check_launch!("chain-width/guard-notes");
+}
+
+/// The same rule formats each arm of a generated match. Rustfmt returns the source unchanged and accepts the layout.
+/// The formatter kept a stray comma, a question mark on its own line and a doubled space after the arrow.
+/// The arms come from `protocol_serde` in `aws-sdk-s3` 1.163.0.
+#[test]
+fn a_commented_arrow_formats_each_arm() {
+    check_launch!("control-layout/commented-arrows");
+}
+
+/// A method after a macro with a literal at the line limit takes its own line, as pinned rustfmt writes it.
+/// Both forms stay inside the limit, and the formatter kept the source. Rustfmt then edited that result.
+#[test]
+fn a_method_after_a_macro_at_the_limit_takes_its_own_line() {
+    check_default_styles!("chain-width/macro-receiver-ties");
 }
 
 /// A borrowed result or a type argument can exceed a separate line.

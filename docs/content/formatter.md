@@ -1169,12 +1169,26 @@ The native formatter keeps the comment after the semicolon.
 
 ## Line ends
 
-Rustfmt compares its result with the source after each `\r\n` becomes `\n`. It leaves a formatted file with `\r\n` line ends unchanged.
-Its check also passes. The native formatter returns the same bytes for such a file.
-When rustfmt edits a file, it writes `\n` at each line end, also inside a string or a comment.
-Pinned rustfmt reads the line end style from text in which the compiler already replaced each `\r\n`. It therefore never finds the `\r\n` style.
-The native formatter writes `\n` between tokens for that file. It keeps a `\r\n` inside a token. This difference is open.
-The package comparison found the unchanged case in 136 files of seven packages, such as `crossterm` 0.29.0.
+The first line end of a file selects the style of the file. Each line end between two tokens of the result has that style.
+This is the behavior that rustfmt documents for its default `newline_style = "Auto"`: it detects the style for each file and converts mixed line ends to the first style that it finds.
+A line end inside a string or a comment keeps its bytes, as each token does. The formatter never changes the spelling of a token.
+For example, the tests of `indoc` 2.0.8 hold strings with `\r\n` in files with `\n` line ends. Those strings stay as they are.
+A file without a line end gets `\n`.
+
+Pinned rustfmt does not follow its documentation. It reads the style from text in which the compiler already replaced each `\r\n`, so it never finds the `\r\n` style.
+It writes `\n` at each line end of a file that it edits, also inside a string. It leaves a formatted file with `\r\n` line ends unchanged, because it compares its result with the source after the same replacement.
+It also leaves a formatted file with mixed line ends unchanged.
+
+| Source | Native formatter | Pinned rustfmt |
+| --- | --- | --- |
+| Formatted, each line end `\r\n` | Unchanged | Unchanged |
+| Needs an edit, first line end `\r\n` | `\r\n` between tokens | `\n` at each line end |
+| Needs an edit, first line end `\n`, later `\r\n` | `\n` between tokens | `\n` at each line end |
+| Formatted, mixed line ends between tokens | The first style between tokens | Unchanged |
+| Formatted, another style only inside a token | Unchanged | Unchanged |
+
+A project with `\r\n` files therefore keeps its line ends when the native formatter edits a file. Pinned rustfmt accepts each native result without an edit.
+The package comparison found the formatted case in 136 files of seven packages, such as `crossterm` 0.29.0.
 
 ## When rustfmt leaves a statement unformatted
 
@@ -1183,6 +1197,14 @@ The statement can then hold unformatted text of any width. The native formatter 
 It writes its own layout when that layout has fewer columns past the line limit than the source has. Otherwise it keeps the source, as rustfmt does.
 The count for the source starts at the indentation that the formatter gives the statement.
 An equal count keeps the source. A preference alone does not change the launch style.
+
+Two kinds of statement have one more rule. When the layout and the source both stay inside the line limit, the layout replaces the source.
+The first kind is a match with a comment between a pattern or a guard and the arrow. Rustfmt returns the whole match unchanged, also when each arm is unformatted.
+The native layout keeps the comment before the arrow and formats each arm. [Generated arms](../../crates/rsc-fmt/tests/fixtures/control-layout/commented-arrows.rs) · [Expected output](../../crates/rsc-fmt/tests/fixtures/control-layout/commented-arrows-default.rs)
+The second kind is a method after a macro whose literal reaches the line limit. The method takes its own line, as pinned rustfmt writes it. [Expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-receiver-ties-default.rs)
+Pinned rustfmt accepts each of these layouts without an edit.
+The rule does not apply to the other statements. Rustfmt accepts every layout of a statement that it returns unchanged, also a layout with a misplaced row.
+Its acceptance is therefore no proof, and each kind needs a review of its layouts before it gets the rule.
 
 In the [method examples](../../crates/rsc-fmt/tests/fixtures/method-literal/source.rs), rustfmt keeps one line of 234 columns in both styles.
 The [native result](../../crates/rsc-fmt/tests/fixtures/method-literal/2024.rs) breaks the record and the callback in both styles. In that statement only a string of 113 columns stays past the limit.

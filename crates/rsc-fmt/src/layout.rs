@@ -2506,7 +2506,8 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
     if tree.root().kind() != NodeKind::File {
         return Err(tree.root().range());
     }
-    layout(tree, options, 0)
+    let out = layout(tree, options, 0)?;
+    Ok(crate::output::line_ends(out, tree.source(), tree.edition()))
 }
 
 fn layout<'s>(tree: &'s SyntaxTree<'_>, options: Options, depth: usize) -> LayoutResult<Cow<'s, [u8]>> {
@@ -3380,7 +3381,9 @@ impl<'s> SourceScope<'s> {
     }
 
     /// Compare the layout with the source as `restore` would write it. Return whether the layout has fewer columns past the line limit.
-    fn improved(&self, lines: &Lines<'_>) -> bool {
+    /// With `tie`, the layout also replaces the source when both stay inside the line limit.
+    /// When both pass the limit by the same count, the source stays. The layout is then no proof of progress.
+    fn improved(&self, lines: &Lines<'_>, tie: bool) -> bool {
         let native = &lines.bytes[self.line_start..];
         let prefix = &native[..self.output - self.line_start];
         // `restore` indents a statement that starts its line by the same amount as the layout.
@@ -3389,7 +3392,8 @@ impl<'s> SourceScope<'s> {
         } else {
             chains::token_width(prefix).unwrap_or(prefix.len())
         };
-        overflow(native, 0) < overflow(self.node.text(), column)
+        let (layout, source) = (overflow(native, 0), overflow(self.node.text(), column));
+        layout < source || tie && layout == 0 && source == 0
     }
 
     fn check_macro(
@@ -3437,10 +3441,34 @@ fn blank_line(gap: &[u8]) -> bool {
         .any(|row| row.ends_with(b"\n") && row.trim_ascii_start().is_empty())
 }
 
+/// Why a statement can keep its source.
+#[derive(Clone, Copy, Default)]
+struct Retain {
+    // Rustfmt returns the statement unchanged, or it has a layout that the formatter does not derive.
+    // The layout replaces the source only if it has fewer columns past the line limit.
+    set: bool,
+    // A detector without a reviewed layout marked the statement. An equal count then keeps the source.
+    source: bool,
+}
+
+impl core::ops::BitOrAssign<bool> for Retain {
+    fn bitor_assign(&mut self, mark: bool) {
+        self.set |= mark;
+        self.source |= mark;
+    }
+}
+
+impl Retain {
+    /// Rustfmt returns the statement unchanged, and the layout of this detector is complete.
+    /// The layout also replaces the source when both stay inside the line limit.
+    fn layout(&mut self) {
+        self.set = true;
+    }
+}
+
 struct Statement<'s> {
     scope: SourceScope<'s>,
-    // Rustfmt returns this statement unchanged. The layout replaces the source only if it has fewer columns past the line limit.
-    retain: bool,
+    retain: Retain,
     // The pinned rustfmt suite returns this item unchanged. The source always returns.
     keep: bool,
     wrapped_pattern: bool,
@@ -3473,7 +3501,7 @@ impl<'s> Statements<'s> {
             }
             let statement = Statement {
                 scope: SourceScope::start(node, lines),
-                retain: false,
+                retain: Retain::default(),
                 keep: body == Body::Impl
                     || node.kind() == NodeKind::Item && type_width::default_overflows(node, indent),
                 wrapped_pattern: false,
@@ -3506,7 +3534,7 @@ impl<'s> Statements<'s> {
                 return tail.kind() != NodeKind::Block && (split_guard || used + usize::from(width.inline) > 100);
             }
             if let Some(statement) = self.current.as_mut() {
-                statement.retain = true;
+                statement.retain |= true;
             }
             return false;
         }
@@ -3550,7 +3578,7 @@ impl<'s> Statements<'s> {
             && (chains::token_width(last).is_some_and(|w| w + usize::from(!receiver && list.vertical()) > 100)
                 || rows.any(|row| row.len() > 100 && chains::token_width(row).is_some_and(|w| w > 100)))
         {
-            statement.retain = true;
+            statement.retain |= true;
         }
         // Reserve a comma on the argument row. Style 2024 permits an overlong escaped string.
         let indent = (depth + usize::from(!list.vertical())) * 4;
@@ -3600,7 +3628,7 @@ impl<'s> Statements<'s> {
             if let Some(Statement {
                 scope, retain, keep, ..
             }) = core::mem::replace(&mut self.current, self.enclosing.pop())
-                && (retain || keep)
+                && (retain.set || keep)
             {
                 if self.method.is_some()
                     && let Some(parent) = self.current.as_mut()
@@ -3611,9 +3639,9 @@ impl<'s> Statements<'s> {
                         .skip(1)
                         .any(|row| row.len() > 100 && chains::token_width(row).is_some_and(|w| w > 100))
                 {
-                    parent.retain = true;
+                    parent.retain |= true;
                 }
-                if keep || !scope.improved(lines) {
+                if keep || !scope.improved(lines, !retain.source) {
                     restored = Some(scope.node.range());
                     scope.restore(lines, &[]);
                 }
@@ -4585,7 +4613,7 @@ impl ListStart {
             && (arg.kind() == NodeKind::Path && type_width::path_overflows(arg, indent + 1)
                 || !method && chains::path_call_overflows(arg, indent))
         {
-            statement.retain = true;
+            statement.retain |= true;
             return;
         }
         // A block shares its first line with both parentheses and the caller's closing punctuation.
@@ -4607,7 +4635,7 @@ impl ListStart {
                 && (101..=102).contains(&used)
                 && let Some(statement) = statements.current.as_mut()
             {
-                statement.retain = true;
+                statement.retain |= true;
             }
             return;
         }
@@ -4675,7 +4703,7 @@ impl ListStart {
                     && indent + width + 1 > 100
                     && let Some(statement) = statements.current.as_mut()
                 {
-                    statement.retain = true;
+                    statement.retain |= true;
                 }
                 return;
             }
@@ -4846,7 +4874,7 @@ impl ListStart {
             if indent + width >= 100
                 && let Some(statement) = statements.current.as_mut()
             {
-                statement.retain = true;
+                statement.retain |= true;
             }
             return;
         }
@@ -4955,7 +4983,7 @@ impl ListStart {
             if used + width == 101
                 && let Some(statement) = statements.current.as_mut()
             {
-                statement.retain = true;
+                statement.retain |= true;
             }
             self.vertical = true;
             self.omit_comma = chains::operand_width(left).is_some_and(|w| used + w <= 100);
@@ -5023,7 +5051,7 @@ impl ListStart {
                 && indent + width >= 100
                 && let Some(statement) = statements.current.as_mut()
             {
-                statement.retain = true;
+                statement.retain |= true;
             }
             return;
         }
@@ -5868,7 +5896,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             if let Some(statement) = statements.current.as_mut()
                 && parts.wide_name(&part, &lines, &lists, statement.scope.node)
             {
-                statement.retain = true;
+                statement.retain |= true;
             } else if !lists.is_empty() && lines.depth * 4 + part.text.len() + 6 > 100 {
                 statements.check_literal(part.text, &lists, lines.depth, options.style_edition, chain.is_some());
             }
@@ -5966,7 +5994,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             && statement.scope.end == end
             && keeps_semicolon_comment(statement.scope.node, source)
         {
-            statement.retain = true;
+            statement.retain |= true;
         }
         let mut split_empty = false;
         let mut control_open = false;
@@ -6092,7 +6120,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                 if n.kind() == NodeKind::Expression && n.range().start == keyword.range.start)
                             }))
                 {
-                    statement.retain = true;
+                    statement.retain |= true;
                 }
             } else if chain.is_some() {
                 lines.space();
@@ -6396,7 +6424,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         && lines.column() + 1 + usize::from(!tail) + lines.depth * 4 > 100
                         && let Some(statement) = statements.current.as_mut()
                     {
-                        statement.retain = true;
+                        statement.retain |= true;
                     }
                 }
                 lines.space();
@@ -6406,7 +6434,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     if chains::operand_width(body).is_some_and(|w| lines.column() + w >= 100)
                         && let Some(statement) = statements.current.as_mut()
                     {
-                        statement.retain = true;
+                        statement.retain |= true;
                     }
                 } else if scope.is_none()
                     && let Some(body) = tail
@@ -6560,7 +6588,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         if (receiver || !keep_literal)
                             && let Some(statement) = statements.current.as_mut()
                         {
-                            statement.retain = true;
+                            statement.retain |= true;
                         }
                         lines.space();
                     }
@@ -7575,7 +7603,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     && let Some(statement) = statements.current.as_mut()
                 {
                     // Even before the path separator, the opening bracket cannot fit.
-                    statement.retain = true;
+                    statement.retain |= true;
                 }
                 if let ListKind::Types(g) = kind
                     && let Some(inner) = g.method_type
@@ -7592,7 +7620,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         && dot + usize::from(inner) + reserve <= 100
                         && let Some(statement) = statements.current.as_mut()
                     {
-                        statement.retain = true;
+                        statement.retain |= true;
                     }
                 }
                 let record = matches!(kind, ListKind::Record | ListKind::Variant);
@@ -7931,7 +7959,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         lines.write(part.text);
                         kept_macro = true;
                         if !legacy && let Some(statement) = statements.current.as_mut() {
-                            statement.retain = true;
+                            statement.retain |= true;
                         }
                     } else {
                         lines.write(b"(");
@@ -7967,7 +7995,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         && statements.method.is_some()
                         && let Some(statement) = statements.current.as_mut()
                     {
-                        statement.retain = true;
+                        statement.retain |= true;
                     }
                     kept_macro = !item;
                 } else {
@@ -7986,7 +8014,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             statement.scope.node = expr;
                             statement.scope.end = expr.range().end;
                         }
-                        statement.retain = true;
+                        statement.retain |= true;
                     }
                     // A closure or match arm block puts the enclosing punctuation on the next line.
                     let surrounding = match inserted_blocks.last() {
@@ -8031,7 +8059,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         && source[expr.range().start..part.range.end].is_ascii()
                         && (lines.depth + 1) * 4 + part.range.end - expr.range().start > 100
                     {
-                        statement.retain = true;
+                        statement.retain |= true;
                     }
                     // An unrelated comma can prevent edits to an attributed item. Save a change of
                     // argument line only when the original invocation starts in the same column.
@@ -8062,7 +8090,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     && !macro_args::literals_fit(node, (lines.depth + 1) * 4 - 1, options.style_edition)
                     && let Some(statement) = statements.current.as_mut()
                 {
-                    statement.retain = true;
+                    statement.retain |= true;
                 }
                 // An opaque literal cannot move a row that exceeds the width even after a break.
                 if part.text.len() + (lines.depth + 1) * 4 >= 100
@@ -8085,7 +8113,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             })
                     })
                 {
-                    statement.retain = true;
+                    // The method takes its own line after the macro, as in the second pass of rustfmt.
+                    statement.retain.layout();
                 }
                 // A closure cannot move the tokens of an opaque macro to a shorter line.
                 if kept_macro
@@ -8098,7 +8127,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         .any(|list| matches!(list.kind, ListKind::ClosureArgument(_)))
                     && let Some(statement) = statements.current.as_mut()
                 {
-                    statement.retain = true;
+                    statement.retain |= true;
                 }
                 if kept_macro
                     && bodies.last() == Some(&Body::Match)
@@ -8668,7 +8697,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             && previous.as_ref().is_some_and(|p| matches!(p.role, Role::Comment(_)))
                             && let Some(statement) = statements.current.as_mut()
                         {
-                            statement.retain = true;
+                            // Rustfmt returns the whole match unchanged. The layout keeps the comment before the arrow.
+                            statement.retain.layout();
                         }
                         let block_guard = matches!(second.role, Role::ArmArrow(_))
                             && previous
@@ -8820,7 +8850,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 || part.text == b":" && next.as_ref().is_some_and(|p| p.text == b"<") { 102 } else if reused_cast == Some(lines.start) { 101 } else { 100 }
             // A trailing comment delays the newline. The semicolon still ends the statement.
             && !(part.text == b";" && part.has_trailing_comment(next.as_ref(), source))
-            && !statements.current.iter().chain(statements.enclosing.iter()).any(|s| s.retain || s.keep)
+            && !statements.current.iter().chain(statements.enclosing.iter()).any(|s| s.retain.set || s.keep)
             && !empty_impl_where.is_some_and(|(end, used)| used <= 100 && part.range.start <= end)
         {
             let final_bound = matches!(part.role, Role::ReturnBound)
@@ -8857,13 +8887,13 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             || previous.as_ref().is_some_and(|p| matches!(p.role, Role::Alternative { .. }))))
                     && let Some(statement) = statements.current.as_mut()
                 {
-                    statement.retain = true;
+                    statement.retain |= true;
                 }
             } else if !final_bound && !field_header && !function_name && !binding_name {
                 // When no break fits, preserve this statement and continue with its siblings.
                 // Item attributes and qualified names have no break inside the path.
                 if let Some(statement) = statements.current.as_mut() {
-                    statement.retain = true;
+                    statement.retain |= true;
                 } else {
                     let row = &lines.bytes[lines.start..];
                     let path = part.text == b":" && row.ends_with(b"::")

@@ -2,6 +2,7 @@
 
 use alloc::{borrow::Cow, vec::Vec};
 use core::ops::Deref;
+use rsc_syntax::{Edition, Kind, lex};
 
 pub(super) enum Output<'s> {
     Source(&'s [u8], usize),
@@ -106,6 +107,39 @@ fn same_lines(out: &[u8], source: &[u8]) -> bool {
             .map(|(_, byte)| byte)
     }
     source.contains(&b'\r') && unix(out).eq(unix(source))
+}
+
+/// Give each line end between tokens the style of the first line end of the source.
+/// Rustfmt documents this for `newline_style = "Auto"`. A line end inside a token keeps its bytes, as each token does.
+/// Only a source with a carriage return needs this pass. The result has at most two bytes for each byte of the layout.
+pub(super) fn line_ends<'s>(layout: Cow<'s, [u8]>, source: &'s [u8], edition: Edition) -> Cow<'s, [u8]> {
+    if !source.contains(&b'\r') {
+        return layout;
+    }
+    let windows = source
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .is_some_and(|at| at != 0 && source[at - 1] == b'\r');
+    let mut out = Vec::with_capacity(layout.len());
+    for token in lex(&layout, edition) {
+        let text = &layout[token.range];
+        if token.kind != Kind::Whitespace {
+            out.extend_from_slice(text);
+            continue;
+        }
+        for (at, &byte) in text.iter().enumerate() {
+            match byte {
+                b'\r' if text.get(at + 1) == Some(&b'\n') => {}
+                b'\n' if windows => out.extend_from_slice(b"\r\n"),
+                _ => out.push(byte),
+            }
+        }
+    }
+    if out == source {
+        Cow::Borrowed(source)
+    } else {
+        Cow::Owned(out)
+    }
 }
 
 impl Deref for Output<'_> {
