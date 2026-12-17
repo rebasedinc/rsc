@@ -1022,9 +1022,13 @@ fn function_attributes() {
 }
 
 fn documented(input: &str, rule: &str) -> Vec<(String, bool)> {
+    reported(input, Group::Docs(None), rule)
+}
+
+fn reported(input: &str, group: Group<'_>, rule: &str) -> Vec<(String, bool)> {
     let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
     assert_eq!(tree.diagnostics(), []);
-    check(tree.root(), Group::Docs(None), |r| r == rule)
+    check(tree.root(), group, |r| r == rule)
         .expect("resolved input")
         .into_iter()
         .map(|hit| {
@@ -1132,5 +1136,27 @@ fn documentation_first_paragraph() {
         format!("pub struct S;\nimpl S {{\n{docs}pub fn f(&self) {{}}\n}}"),
     ] {
         assert!(documented(&other, rule).is_empty(), "{other}");
+    }
+}
+
+/// Clippy omits a test function and a hidden item. An alias such as `io::Result` already requires the use of its value.
+/// A finding there fails a build that denies warnings.
+#[test]
+fn attributes_and_result_aliases() {
+    let rule = "clippy::missing_docs_in_private_items";
+    assert_eq!(reported("fn d() {}", Group::Members, rule), [("d".to_owned(), false)]);
+    for other in ["#[test]\nfn e() {}", "#[doc(hidden)]\nfn f() {}"] {
+        assert!(reported(other, Group::Members, rule).is_empty(), "{other}");
+    }
+    let rule = "clippy::must_use_candidate";
+    assert_eq!(
+        reported("pub fn h() -> Option<u8> { None }", Group::Signatures, rule),
+        [("h".to_owned(), true)]
+    );
+    for other in [
+        "pub fn a() -> std::io::Result<u8> { Ok(1) }",
+        "pub fn b() -> std::fmt::Result { Ok(()) }",
+    ] {
+        assert!(reported(other, Group::Signatures, rule).is_empty(), "{other}");
     }
 }

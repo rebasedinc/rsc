@@ -1,7 +1,11 @@
 use super::*;
 
 fn docs(out: &mut Output, n: Node<'_>, what: &str) {
+    // Clippy omits a test function and a hidden item.
     if child(n, N::Visibility).is_none()
+        && !n
+            .child_nodes()
+            .any(|a| a.kind() == N::Attribute && matches!(src(a), "#[test]" | "#[doc(hidden)]"))
         && !src(n).starts_with("///")
         && let Some(r) = ident(n)
     {

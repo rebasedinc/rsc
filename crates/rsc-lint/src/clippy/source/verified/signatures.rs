@@ -48,6 +48,11 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
             );
         }
         let result = child(f, N::Type).map_or("()", src);
+        // An alias such as `io::Result` names the same type.
+        let fallible = result
+            .split('<')
+            .next()
+            .is_some_and(|path| path == "Result" || path.ends_with("::Result"));
         let must_use = f
             .child_nodes()
             .find(|a| a.kind() == N::Attribute && src(*a).starts_with("#[must_use"));
@@ -62,7 +67,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
                     span,
                 )
                 .edit(cut, MACHINE, "");
-            } else if result.starts_with("Result<") {
+            } else if fallible {
                 out.add("clippy::double_must_use", "this function has a `#[must_use]` attribute with no message, but returns a type already considered as `#[must_use]`",span).edit(cut,MACHINE,"");
             } else {
                 out.add(
@@ -74,7 +79,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
         } else if must_use.is_none()
             && exported(f).is_some()
             && result != "()"
-            && !result.starts_with("Result<")
+            && !fallible
             && !params(f).any(|p| src(p).contains("&mut "))
         {
             let kind = if owner.is_some() { "method" } else { "function" };
