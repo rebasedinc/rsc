@@ -384,6 +384,8 @@ pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnM
     let mut trailing = None;
     let mut end = 0;
     let mut need_operand = true;
+    // Rust rejects a second comparison without parentheses. Rustfmt then keeps the call unchanged.
+    let mut compared = false;
     let mut simple = true;
     let mut literal = None;
     let mut compact = Vec::new();
@@ -482,6 +484,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnM
                 }
                 previous_comma = Some(range.end);
                 need_operand = true;
+                compared = false;
                 simple = true;
             }
             Element::Token(kind @ (Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Literal(_)), r)
@@ -520,6 +523,33 @@ pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnM
             Element::Token(Kind::Punct(b'-' | b'!' | b'&' | b'*'), r) if need_operand => {
                 first.get_or_insert(r.start);
                 chain = false;
+            }
+            Element::Token(Kind::Keyword, r) if need_operand && &text[r.start - start..r.end - start] == b"mut" => {
+                first.get_or_insert(r.start);
+                chain = false;
+            }
+            // A cast and a try are simple when their operand is simple. Rustfmt ignores the type of the cast.
+            Element::Token(Kind::Punct(b'?'), r) if !need_operand => end = r.end,
+            Element::Token(Kind::Keyword, r) if !need_operand && &text[r.start - start..r.end - start] == b"as" => {
+                chain = false;
+                need_operand = true;
+            }
+            // An expression has no type arguments without `::`. `<=`, `>=`, `<<` and `>>` are one operator.
+            Element::Token(Kind::Punct(p @ (b'<' | b'>')), r) if !need_operand => {
+                let second = children.clone().next();
+                let joint = matches!(&second, Some(Element::Token(Kind::Punct(q), s)) if s.start == r.end && (*q == b'=' || *q == p));
+                if joint {
+                    children.next();
+                }
+                if !joint || matches!(second, Some(Element::Token(Kind::Punct(b'='), _))) {
+                    if compared {
+                        return None;
+                    }
+                    compared = true;
+                }
+                chain = false;
+                need_operand = true;
+                simple = false;
             }
             Element::Token(Kind::Punct(b'+' | b'-' | b'*' | b'/' | b'%'), _) if !need_operand => {
                 chain = false;
@@ -570,9 +600,12 @@ pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnM
                 }
                 let second = if matches!(p, b'!' | b'=') { b'=' } else { p };
                 let adjacent = r.end;
-                if !matches!(next, Element::Token(Kind::Punct(b), r) if b == second && r.start == adjacent) {
+                if !matches!(next, Element::Token(Kind::Punct(b), r) if b == second && r.start == adjacent)
+                    || second == b'=' && core::mem::replace(&mut compared, true)
+                {
                     return None;
                 }
+                compared &= second == b'=';
                 need_operand = true;
                 simple = false;
             }
@@ -596,7 +629,10 @@ pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnM
                 need_operand = false;
             }
             Element::Node(group)
-                if !need_operand && matches!(group.text().first(), Some(b'(' | b'[')) && group.text().is_ascii() =>
+                if !need_operand
+                    && matches!(group.text().first(), Some(b'(' | b'['))
+                    && group.text().is_ascii()
+                    && !interpolated(group) =>
             {
                 // An index or a second application starts a new receiver. Closures have their own layout.
                 chain = chain
@@ -662,6 +698,15 @@ pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnM
         }
     }
     None
+}
+
+/// A `quote!` interpolation such as `#name` is no expression. Rustfmt keeps the call unchanged.
+fn interpolated(group: SyntaxNode<'_>) -> bool {
+    group.children().any(|e| match e {
+        Element::Token(Kind::Punct(b'#'), _) => true,
+        Element::Node(n) => interpolated(n),
+        _ => false,
+    })
 }
 
 #[derive(Clone, Copy)]

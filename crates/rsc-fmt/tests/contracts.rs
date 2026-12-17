@@ -49,6 +49,84 @@ macro_rules! check_launch {
     };
 }
 
+/// A long one-row macro call wraps its arguments when each argument is an expression.
+/// A comparison, a shift, a try, a cast or a mutable borrow kept the row past the line limit.
+/// A cast and a try keep a format argument simple, so short arguments can share a row.
+#[test]
+fn wrap_macro_arguments_with_comparisons_casts_and_tries() {
+    let source = br#"fn f() -> Result<()> {
+    assert!(mid.as_radians().abs() < EPSILON, "Expected shortest path through zero, but got {}", mid.as_radians());
+    assert_eq!(read_header(&mut reader)?.length_in_bytes, expected_length_of_the_header_in_bytes_for_this_case);
+    println!("{} {} {}", first_value_with_a_long_name, second_value as u32, third_value_with_a_long_name?);
+    assert!(buf.len() >= usize::try_from(total_bytes).unwrap_or(usize::MAX), "output buffer too short", total_bytes);
+    assert!(first_value_with_a_long_name << 2 <= second_value_with_a_long_name >> 1, "shifted values must be ordered");
+    Ok(())
+}
+"#;
+    let expected = br#"fn f() -> Result<()> {
+    assert!(
+        mid.as_radians().abs() < EPSILON,
+        "Expected shortest path through zero, but got {}",
+        mid.as_radians()
+    );
+    assert_eq!(
+        read_header(&mut reader)?.length_in_bytes,
+        expected_length_of_the_header_in_bytes_for_this_case
+    );
+    println!(
+        "{} {} {}",
+        first_value_with_a_long_name, second_value as u32, third_value_with_a_long_name?
+    );
+    assert!(
+        buf.len() >= usize::try_from(total_bytes).unwrap_or(usize::MAX),
+        "output buffer too short",
+        total_bytes
+    );
+    assert!(
+        first_value_with_a_long_name << 2 <= second_value_with_a_long_name >> 1,
+        "shifted values must be ordered"
+    );
+    Ok(())
+}
+"#;
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
+    }
+}
+
+/// A chained comparison and a `quote!` interpolation are no expressions. Rustfmt keeps such a call and still splits the chain.
+/// The formatter read `arg!(-c --config <FILE> "...")` as comparisons, and a nested `#idx` hid the chain width.
+#[test]
+fn keep_macro_arguments_that_are_no_expressions() {
+    let source = br#"fn f() {
+    let gets = fields.iter().enumerate().map(|(idx, _)| quote!(row.try_get(#idx)?));
+    let sets = fields.iter().enumerate().map(|(idx, _)| quote!(row.try_set(#idx)));
+    let m = Command::new("myprog").arg(arg!(-c --config <FILE> "Sets a custom config file and a long text")).arg(x);
+}
+"#;
+    let expected = br#"fn f() {
+    let gets = fields
+        .iter()
+        .enumerate()
+        .map(|(idx, _)| quote!(row.try_get(#idx)?));
+    let sets = fields
+        .iter()
+        .enumerate()
+        .map(|(idx, _)| quote!(row.try_set(#idx)));
+    let m = Command::new("myprog")
+        .arg(arg!(-c --config <FILE> "Sets a custom config file and a long text"))
+        .arg(x);
+}
+"#;
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
+    }
+}
+
 /// Removing a delimiter selects another macro arm. Splitting joint punctuation changes a procedural macro's input.
 #[test]
 fn preserve_macro_input_and_format_its_caller() {
@@ -407,6 +485,57 @@ fn syntax_error_retains_the_complete_file() {
             Err(FormatError::Syntax(diagnostic))
         );
         assert_eq!(tree.source(), original);
+    }
+}
+
+/// An item without a layout keeps its source, and the other items get their layout.
+/// A row past the line limit after a brace macro or a skipped item made the formatter decline the complete file.
+#[test]
+fn keep_an_item_without_a_layout_and_format_the_others() {
+    let source = b"cfg_rt! { mod budget; pub use budget::consume_budget; mod unconstrained; pub use unconstrained::{unconstrained, Unconstrained}; } // budget
+#[rustfmt::skip] const T: [u8; 26] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]; // table
+fn f() { let x = 1; g(x) }
+";
+    let expected = [&source[..source.len() - 27], b"fn f() {\n    let x = 1;\n    g(x)\n}\n"].concat();
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, &expected, edition, style);
+        }
+    }
+}
+
+/// Style 2021 aligns the rows of a trailing comment group at the display column of its first row.
+/// Text with characters wider or longer than one byte made the formatter decline the file.
+#[test]
+fn align_a_comment_group_after_wide_text() {
+    let source = "fn f() {\n    let y = \"日本\"; // three\n    // four\n    g(x, \"é\"); // five\n    // six\n}\n";
+    let older = "fn f() {\n    let y = \"日本\"; // three\n                    // four\n    g(x, \"é\"); // five\n               // six\n}\n";
+    for edition in EDITIONS {
+        check(source.as_bytes(), older.as_bytes(), edition, StyleEdition::E2021);
+        check(source.as_bytes(), source.as_bytes(), edition, StyleEdition::E2024);
+    }
+}
+
+/// A changed output is stable: formatting it again returns the same bytes.
+/// A space before a method made the first pass keep the chain on one row and the second pass split it.
+#[test]
+fn format_a_changed_output_until_it_is_stable() {
+    let source = b"mod tests { fn sum() { assert_eq!( r.clone().sum::<u64>(), r.map(IggyByteSize::from) .sum::<IggyByteSize>() .as_bytes_u64() ); } }";
+    let expected = b"mod tests {
+    fn sum() {
+        assert_eq!(
+            r.clone().sum::<u64>(),
+            r.map(IggyByteSize::from)
+                .sum::<IggyByteSize>()
+                .as_bytes_u64()
+        );
+    }
+}
+";
+    for edition in EDITIONS {
+        for style in STYLES {
+            check(source, expected, edition, style);
+        }
     }
 }
 

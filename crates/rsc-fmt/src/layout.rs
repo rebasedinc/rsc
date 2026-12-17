@@ -463,6 +463,8 @@ struct Parts<'s> {
     stack: Stack<Frame<'s>, 4>,
     // Only the active frame can look ahead before returning a token.
     next_child: Option<Element<'s>>,
+    // Each statement or item without a layout keeps its source.
+    kept: Vec<Range<usize>>,
 }
 
 impl<'s> Parts<'s> {
@@ -794,6 +796,8 @@ impl<'s> Parts<'s> {
                     }
                     let mut body = Body::Block;
                     let role = match node.kind() {
+                        NodeKind::Statement if self.kept.contains(&range) => Some(Role::ProtectedItem),
+                        NodeKind::Item if self.kept.contains(&range) => Some(Role::SkippedItem(node)),
                         NodeKind::Statement if node.text() == b";" && !after_item => continue,
                         NodeKind::Generics if matches!(parent, NodeKind::Item | NodeKind::Path)
                             && removable_angles(node, frame.body, self.source, self.edition)
@@ -2506,11 +2510,40 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
     if tree.root().kind() != NodeKind::File {
         return Err(tree.root().range());
     }
-    let out = layout(tree, options, 0)?;
-    Ok(crate::output::line_ends(out, tree.source(), tree.edition()))
+    // A range without a layout keeps the source of its innermost statement or item. The other code gets its layout.
+    let mut kept = Vec::new();
+    loop {
+        match layout(tree, options, 0, kept.clone()) {
+            Ok(out) => return Ok(crate::output::line_ends(out, tree.source(), tree.edition())),
+            Err(range) if kept.len() < 8 => {
+                kept.push(holder(tree.root(), &range).filter(|r| !kept.contains(r)).ok_or(range)?)
+            }
+            Err(range) => return Err(range),
+        }
+    }
 }
 
-fn layout<'s>(tree: &'s SyntaxTree<'_>, options: Options, depth: usize) -> LayoutResult<Cow<'s, [u8]>> {
+/// The innermost statement or item that holds the range.
+fn holder(mut node: SyntaxNode<'_>, range: &Range<usize>) -> Option<Range<usize>> {
+    let mut found = None;
+    while let Some(child) = node
+        .child_nodes()
+        .find(|n| n.range().start <= range.start && range.end <= n.range().end)
+    {
+        if matches!(child.kind(), NodeKind::Item | NodeKind::Statement) {
+            found = Some(child.range());
+        }
+        node = child;
+    }
+    found
+}
+
+fn layout<'s>(
+    tree: &'s SyntaxTree<'_>,
+    options: Options,
+    depth: usize,
+    kept: Vec<Range<usize>>,
+) -> LayoutResult<Cow<'s, [u8]>> {
     let source = tree.source();
     let root = tree.root();
     let next_hash = source.iter().position(|&b| b == b'#').unwrap_or(source.len());
@@ -2547,6 +2580,7 @@ fn layout<'s>(tree: &'s SyntaxTree<'_>, options: Options, depth: usize) -> Layou
         directives: Directives::default(),
         stack,
         next_child: None,
+        kept,
     };
     render(source, &mut parts, options, depth)
 }
@@ -3240,7 +3274,7 @@ impl<'s> Lines<'s> {
         if !chains::grouped_operand(tree.root()).is_some_and(chains::is_closure) {
             return false;
         }
-        let Ok(output) = layout(&tree, options, self.depth) else {
+        let Ok(output) = layout(&tree, options, self.depth, Vec::new()) else {
             return false;
         };
         let argument = output.trim_ascii();
@@ -8841,7 +8875,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             && !previous.as_ref().is_some_and(|p| {
                 matches!(p.role, Role::ValueAfter(n, _) if n.kind() == NodeKind::Literal && n.range() == part.range)
             })
-            && !matches!(part.role, Role::OriginalExpression | Role::OriginalSignature)
+            && !matches!(part.role, Role::OriginalExpression | Role::OriginalSignature | Role::ProtectedItem | Role::SkippedItem(_))
             && lists.is_empty()
             && lines.bytes.len() - lines.start > 100
             // Style 2021 joins a slice pattern before it chooses a line for the arm body or initializer.
@@ -9114,7 +9148,7 @@ fn write_comment(
     let column = if block_line {
         lines.depth * 4 + 1
     } else {
-        lines.bytes.len() - lines.start
+        lines.printed_width(0)
     };
     let continuation = if before_bound && grouped {
         alias_indent
@@ -9145,8 +9179,8 @@ fn write_comment(
                 && matches!(body, None | Some(Body::Module | Body::Block | Body::FunctionBlock))
                 && (closing_body || previous.is_some_and(|p| matches!(p.text, b";" | b"}"))))
     {
-        let line = &lines.bytes[lines.start..];
-        if !line.is_ascii() {
+        // A continuation aligns by display cells. A character without a known width has no column.
+        if chains::token_width(&lines.bytes[lines.start..]).is_none() {
             return Err(part.range.clone());
         }
         Some(match closing_list {

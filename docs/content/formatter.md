@@ -722,6 +722,9 @@ Changing `a+-b` to `a + -b` can change the punctuation spacing visible to a proc
 The native formatter preserves both token sequences while formatting the caller.
 For supported comma-separated macro arguments, the formatter can break the line inside the macro call.
 It keeps the original delimiters, literal spellings, and trailing comma. [Nested macro examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap)
+A supported argument can hold a comparison, a shift, a cast, a `?` or a `&mut` borrow. [Examples](../../crates/rsc-fmt/tests/contracts.rs)
+Rust rejects a second comparison without parentheses. A call such as `arg!(-c --config <FILE> "...")` therefore holds no expression, and the formatter keeps it as rustfmt does.
+A `quote!` interpolation such as `#name` also keeps the call.
 For a multiline closure argument, the formatter can wrap a condition at the indentation of the caller.
 It changes only existing whitespace. A macro can forward `* data` to `stringify!`, which distinguishes it from `*data`.
 [Closure example](../../crates/rsc-fmt/tests/fixtures/rustfmt/expected/issue-3234.rs)
@@ -1190,6 +1193,25 @@ It also leaves a formatted file with mixed line ends unchanged.
 A project with `\r\n` files therefore keeps its line ends when the native formatter edits a file. Pinned rustfmt accepts each native result without an edit.
 The package comparison found the formatted case in 136 files of seven packages, such as `crossterm` 0.29.0.
 
+## Unformatted input
+
+Most project files are already formatted. An editor or an agent can also send code without line breaks.
+The comparison mode `flat` measures such input. It joins the lines between the tokens of each project reference, and a line comment keeps its line end.
+Pinned rustfmt formats the joined file twice. Its second result is the target.
+
+The formatter does not decline a file because of one item. A statement or an item without a layout keeps its source, and the other code gets its layout.
+The formatter returns an error only for a syntax error, for a range outside each item, or after eight such items.
+For example, a one-row `macro_rules!` definition with a comment after it keeps its row. Rustfmt formats the rules of that definition.
+A brace macro call and an item with `#[rustfmt::skip]` keep a row past the line limit, as rustfmt does. [Example](../../crates/rsc-fmt/tests/contracts.rs)
+
+Some layout rules read the line breaks and spaces of their input. One pass on joined code can then write a layout that a second pass changes.
+`rsc_fmt::format` therefore formats a changed output again, up to three more times, until it stops changing. One request gives a stable result.
+An unchanged file needs no extra pass, because its result borrows the source. A changed file needs at least one extra pass.
+Before this rule, a second pass changed 732 of 18,534 joined project profiles. After it, a second pass changes none.
+
+Style 2021 aligns the rows of a trailing comment group at the column of the first comment. The formatter counts that column in display cells, as rustfmt does.
+A wide character such as `日` takes two cells. Before this rule, a character of more than one byte made the formatter decline the file.
+
 ## When rustfmt leaves a statement unformatted
 
 Rustfmt returns a whole statement unchanged when it finds no layout inside the line limit. [Rustfmt issue 3863](https://github.com/rust-lang/rustfmt/issues/3863) is open.
@@ -1235,6 +1257,7 @@ For example, `let value = (NAME);` stays on one line at 109 columns. A break aft
 ## Stable output when the reference changes twice
 
 A format request must preserve Rust meaning and reach its final layout in one pass.
+The request itself formats a changed output again until it stops changing. See [unformatted input](#unformatted-input).
 Use the reference bytes when they satisfy both conditions. Record each verified exception at the reference pin.
 
 Rustfmt changes one return expression twice in the PNM decoder in `image` 0.25.10 under style 2024.
