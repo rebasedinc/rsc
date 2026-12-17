@@ -450,6 +450,68 @@ fn short_names() {
     assert_eq!(hits[0].finding.range, 26..28);
 }
 
+/// Clippy gives no `must_use_candidate` finding when a parameter can change: a type parameter, `impl Trait`,
+/// a trait object or a function pointer, and `self` of a struct with a field of a type parameter.
+/// A finding there proposes `#[must_use]` on a function that can work through its argument.
+#[test]
+fn changing_parameters() {
+    let input = b"pub struct G<T> { pub t: T }
+pub struct P<T> { pub p: std::marker::PhantomData<T>, pub n: u8 }
+pub fn a<T>(t: T) -> u8 { drop(t); 1 }
+pub fn b<T>(t: &T) -> u8 { let _ = t; 1 }
+pub fn c(t: impl Copy) -> u8 { let _ = t; 1 }
+pub fn d(t: &dyn std::fmt::Debug) -> u8 { let _ = t; 1 }
+pub fn e(t: fn() -> u8) -> u8 { t() }
+pub fn f(t: Vec<u8>) -> usize { t.len() }
+pub fn l(t: &str) -> usize { t.len() }
+impl<T> G<T> { pub fn n(&self) -> u8 { 1 } pub fn o(self) -> u8 { 1 } pub fn p(t: T) -> Self { G { t } } }
+impl<T> P<T> { pub fn q(&self) -> u8 { self.n } }
+pub fn z<T: Copy>(t: [T; 2]) -> T { t[0] }
+pub fn aa(_: fn() -> u8) -> u8 { 1 }";
+    let function = "this function could have a `#[must_use]` attribute";
+    let method = "this method could have a `#[must_use]` attribute";
+    assert_eq!(
+        by_line(input, Group::Signatures, "clippy::must_use_candidate"),
+        [(7, function), (8, function), (10, method), (12, function)].map(|(line, message)| (line, message.to_owned()))
+    );
+}
+
+/// Clippy checks the name of each item, field, variant and binding. A check of plain bindings misses the others.
+/// A trait fixes the names in its implementation, so `m` and `p` of the implementation get no finding.
+/// The default list of Clippy permits `i`, `x`, `n`, `w` and `z` here.
+#[test]
+fn short_item_names() {
+    let input = b"pub fn f(x: u8, a: u8) -> u8 { let i = x; let b = a; let n = i + b; n }
+pub fn g(v: &[u8]) -> usize { v.iter().filter(|u| **u > 1).count() }
+pub struct S { pub w: u8, pub c: u8 }
+pub fn h(mut d: u8, o: Option<u8>) -> u8 { d += 1; match o { Some(ref e) => *e + d, k @ None => k.unwrap_or(d) } }
+pub enum E { A, B }
+pub trait T { fn m(&self, p: u8) -> u8; }
+impl T for S { fn m(&self, p: u8) -> u8 { p } }
+impl S { pub fn q(&self, r: u8) -> u8 { let (s, t) = (r, self.c); s + t } }
+pub const K: u8 = 1;
+pub mod z { pub type Y = u8; }
+pub fn l(v: &[u8]) -> u8 { let mut m = 0; for e in v { m += e; } m }";
+    let tree = rsc_syntax::parse(input, Edition::E2021);
+    assert_eq!(tree.diagnostics(), []);
+    let group = Group::Spelling {
+        minimum: 1,
+        nesting: 0,
+        module: None,
+        allowed: &["i", "j", "x", "y", "z", "w", "n"],
+    };
+    let found: Vec<_> = check(tree.root(), group, |r| r == "clippy::min_ident_chars")
+        .expect("valid names")
+        .into_iter()
+        .filter_map(|hit| input.get(hit.finding.range))
+        .map(String::from_utf8_lossy)
+        .collect();
+    assert_eq!(
+        found.join(" "),
+        "f a b g v u S c h d o e k E A B T m p q r s t K Y l v m e"
+    );
+}
+
 /// The future limit includes equality. Frame, variant and argument limits exclude equality.
 /// Never reuse a frame size from an earlier revision.
 #[test]

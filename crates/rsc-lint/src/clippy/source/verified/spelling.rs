@@ -1,5 +1,6 @@
 use super::*;
 use rsc_syntax::Literal;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn run(
     root: Node<'_>,
@@ -61,6 +62,21 @@ pub(super) fn run(
             }
         }
     }
+    // A trait fixes the names of the items of its implementation. Clippy compares their parameters with the names
+    // of the trait, which another file can hold. An `extern` block declares the names of another library.
+    let fixed: BTreeSet<_> = nodes(root, N::Item)
+        .filter(|n| word(*n, "impl") && word(*n, "for") || word(*n, "extern") && !word(*n, "fn"))
+        .flat_map(items)
+        .flat_map(|m| {
+            let simple = params(m).filter_map(|p| child(p, N::Pattern));
+            std::iter::once(m.range()).chain(simple.map(|p| p.range()))
+        })
+        .map(|r| (r.start, r.end))
+        .collect();
+    let bindings: BTreeMap<_, _> = bound(root)
+        .into_iter()
+        .map(|(token, binding)| ((binding.range().start, binding.range().end), token))
+        .collect();
     for i in items(root) {
         let ascii = enabled("clippy::non_ascii_literal")
             && !i
@@ -115,11 +131,24 @@ pub(super) fn run(
                     );
                 }
             }
-            if n.kind() == N::Pattern
-                && n.single_token() == Some(Kind::Ident)
-                && !text.starts_with('_')
-                && !allowed.contains(&text)
-                && let Some(shortfall) = minimum.checked_sub(text.chars().count())
+            // Clippy checks the name of each item, field and variant, and each name that a pattern binds.
+            // It omits an import and a function that keeps its name for a linker.
+            let at = (n.range().start, n.range().end);
+            let linked = || {
+                n.child_nodes()
+                    .any(|a| a.kind() == N::Attribute && src(a).contains("no_mangle"))
+            };
+            let named = match n.kind() {
+                _ if fixed.contains(&at) => None,
+                N::Pattern | N::PatternField => bindings.get(&at).cloned(),
+                N::Field => title(n),
+                N::Item if !word(n, "use") && !word(n, "crate") && !linked() => title(n),
+                _ => None,
+            };
+            if let Some((key, r)) = named.map(|r| (slice(n, r.clone()), r))
+                && !key.starts_with('_')
+                && !allowed.contains(&key)
+                && let Some(shortfall) = minimum.checked_sub(key.chars().count())
             {
                 out.add(
                     "clippy::min_ident_chars",
@@ -130,7 +159,7 @@ pub(super) fn run(
                         let plural = if count == 1 { "" } else { "s" };
                         format!("this identifier is {count} character{plural} too short")
                     },
-                    n.range(),
+                    r,
                 );
             }
         }

@@ -15,7 +15,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
     let impls: Vec<_> = root
         .descendants()
         .filter(|n| n.kind() == N::Item && word(*n, "impl"))
-        .map(|n| (n.range(), word(n, "for")))
+        .map(|n| (n.range(), word(n, "for"), n))
         .collect();
     let hidden = hidden(root);
     for f in functions() {
@@ -24,10 +24,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
         };
         let start = declared(f).start;
         let span = start..start + slice(f, start..body.range().start).trim_end().len();
-        let owner = impls
-            .iter()
-            .find(|(r, _)| r.start < start && f.range().end < r.end)
-            .map(|(_, fixed)| *fixed);
+        let holder = impls.iter().find(|(r, ..)| r.start < start && f.range().end < r.end);
+        let owner = holder.map(|(_, fixed, _)| *fixed);
         let count = params(f).count();
         if count > 7 && owner != Some(true) {
             out.add(
@@ -107,6 +105,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool) {
             && result != "()"
             && !fallible
             && !params(f).any(|p| src(p).contains("&mut "))
+            && !params(f).any(|p| changing(root, f, holder.map(|(.., i)| *i), p))
         {
             let kind = if owner.is_some() { "method" } else { "function" };
             let hit = out.add(
@@ -256,4 +255,41 @@ fn getter(root: Node<'_>, owner: &str, f: Node<'_>, key: &str, body: Node<'_>, o
             format!("{}{field}", text.strip_suffix(used).unwrap_or(text)),
         );
     }
+}
+
+// Whether Clippy takes the parameter `p` as one that the function can change. It then gives no finding.
+// The file shows a type parameter, `impl Trait`, a trait object and a function pointer, also behind `&` and in an
+// array. `self` has such a type when a field of its struct has the type of a type parameter.
+// Each other type needs the type facts of the host: a field can hold a cell.
+fn changing(root: Node<'_>, f: Node<'_>, holder: Option<Node<'_>>, p: Node<'_>) -> bool {
+    let generic = |owner: Option<Node<'_>>, key: &str| {
+        owner
+            .and_then(|o| child(o, N::Generics))
+            .is_some_and(|g| nodes(g, N::TypeParameter).any(|t| src(t) == key))
+    };
+    let Some(t) = child(p, N::Type) else {
+        // The receiver has the type of the implementation.
+        let Some(key) = holder
+            .and_then(|i| i.child_nodes().filter(|t| t.kind() == N::Type).last())
+            .and_then(|t| src(t).split('<').next())
+        else {
+            return false;
+        };
+        let mut found = nodes(root, N::Item).filter(|d| word(*d, "struct") && name(*d) == Some(key));
+        let def = found.next().filter(|_| found.next().is_none());
+        return def.is_some_and(|d| fields(d).any(|x| child(x, N::Type).is_some_and(|t| generic(Some(d), src(t)))));
+    };
+    // Clippy does not read a parameter without a name.
+    if child(p, N::Pattern).is_some_and(|k| src(k) == "_") {
+        return false;
+    }
+    let written = src(t);
+    let text = target(written).map_or(written, |(inner, _)| inner);
+    let text = text
+        .strip_prefix('[')
+        .map_or(text, |inner| inner.split([';', ']']).next().unwrap_or_default().trim());
+    let head = text.split("::").next().unwrap_or_default();
+    ["impl ", "dyn ", "fn("].iter().any(|start| text.starts_with(start))
+        || generic(Some(f), head)
+        || generic(holder, head)
 }

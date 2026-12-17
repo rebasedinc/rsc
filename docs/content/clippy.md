@@ -771,6 +771,15 @@ The rule groups for statements, operators, options, branches, collections, expre
 A module declaration such as `mod name;` needs the file of the module, because that file can hold the documentation.
 `too_many_lines` counts each line of a body with code outside a comment, as the pinned driver does.
 
+`must_use_candidate` omits a function with a parameter that the function can change, as the pinned driver does.
+The file shows a type parameter, `impl Trait`, a trait object and a function pointer, and `self` of a struct with a field of a type parameter.
+A struct with a cell in a field needs the type facts of the host. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `changing_parameters`.
+
+`min_ident_chars` checks the name of each item, field, variant and binding, as the pinned driver does.
+The package list of permitted short names is an input. Clippy has a default list.
+A trait fixes the names in its implementation. A parameter there needs the parameter names of the trait.
+The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `short_item_names`.
+
 `shadow_same`, `shadow_reuse` and `shadow_unrelated` follow the pinned driver in each scope of a body. The table gives the one difference.
 The check compares a binding with the nearest earlier binding of its name in a block, a branch, an arm, a loop or a closure.
 A binding of a completed block or of another branch is no earlier binding. A name in a macro argument counts as a use.
