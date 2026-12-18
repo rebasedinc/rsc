@@ -156,6 +156,8 @@ The formatter keeps the original [let binding](../../crates/rsc-fmt/tests/fixtur
 A comment beside a binary operator preserves the operands that share that operator.
 A [comment after `=`](../../crates/rsc-fmt/tests/fixtures/chain-width/operator-comments-default.rs) can move a constant, static or conditional initializer to the next line.
 Style 2021 aligns a continued comment with the first trailing comment after a statement, also in a match arm block. Style 2024 uses the block indentation.
+The same rule applies after a method or an associated item in a trait or implementation.
+A separate comment keeps the block indentation. [Style 2021](../../crates/rsc-fmt/tests/fixtures/statement-layout/associated-comments-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/statement-layout/associated-comments-2024.rs)
 A comment between a closing brace and `else` gets its own rows at the indentation of the brace. [Style 2021](../../crates/rsc-fmt/tests/fixtures/statement-layout/else-comments-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/statement-layout/else-comments-2024.rs)
 After an import, style 2021 aligns only the line comments that follow a trailing line comment. They end the import group, so the imports keep their order.
 A trailing block comment starts the next comment at the block indentation in both styles. [Style 2021](../../crates/rsc-fmt/tests/fixtures/statement-layout/import-comments-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/statement-layout/import-comments-2024.rs)
@@ -744,24 +746,34 @@ A long macro group on one row can hold a struct literal, a closure, an `if` or a
 When each element is an expression and not each element is simple, rustfmt formats the group as the arguments of a function call, or as an array for brackets.
 The formatter does the same with a layout of the parsed group at the column of the macro. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/expression-groups.rs)
 It keeps each token, the joint spacing of punctuation and the comma before each closing delimiter, as rustfmt does inside a macro.
-The rule applies to a macro that starts its row and to a value after `=` or `return`.
+The rule applies at the column of the macro. It includes [conditions, match arms and borrowed arguments](../../crates/rsc-fmt/tests/fixtures/macro-wrap/conditions-default.rs).
+An `if` condition with a [rest pattern](../../crates/rsc-fmt/tests/fixtures/macro-wrap/rest-pattern-default.rs) can fit on one row below the binding.
 Rustfmt can move a value that fits on the next row. A chain that breaks on either row keeps the indentation of the binding.
 It also applies to the sole argument of a call and to the value of a vertical field. Rustfmt lets that macro overflow, as in `fold(vec![`. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/in-place-groups.rs)
 A group that fits its row gets the same layout when its arguments pass the call width of 60 columns, as in `assert!(matches!(`.
-A group with other text than ASCII keeps the measure of the argument reader.
+The formatter counts display columns when it knows the width of each character. The Japanese long vowel mark `ー` takes [two columns](../../crates/rsc-fmt/tests/fixtures/macro-wrap/display-limit-default.rs).
+If the width is unknown and the bytes fit, the argument reader keeps its measure.
 Style 2021 can keep a [parenthesized argument](../../crates/rsc-fmt/tests/fixtures/macro-wrap/call-width.rs) or a [packed array](../../crates/rsc-fmt/tests/fixtures/macro-wrap/value-width-2021.rs) on that row.
 When the macro is the sole argument of another call, the outer call also limits the argument width.
 Even a short group can split at the 18-column field limit of a [record](../../crates/rsc-fmt/tests/fixtures/macro-wrap/value-width-2024.rs).
+This includes a record inside a [nested macro](../../crates/rsc-fmt/tests/fixtures/macro-wrap/nested-pattern-default.rs).
+If the nested macro contains a guard or `=>`, its caller can move the entire argument to a separate row.
 If a method can rejoin its receiver, a bracketed macro argument uses the final column of the call.
 In a call with several arguments, an [array with element attributes](../../crates/rsc-fmt/tests/fixtures/macro-wrap/array-attributes-default.rs) puts each argument on its own row.
+A [multiline macro argument](../../crates/rsc-fmt/tests/fixtures/macro-wrap/multiline-caller-default.rs) also splits that list before the formatter decides whether to keep its last comma.
+An attribute can read this comma.
 Rustfmt reads a tracing argument such as `?kind` as a type, and formats the call. The formatter parses that argument as a borrow of the same width and gives back the `?`.
 A call with `%kind` or `?self.kind` keeps its source, as in rustfmt. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/tracing-arguments.rs)
 A line comment inside the group keeps its line end. Any other line end in the source keeps the source of the group.
 `stringify!` prints no space after punctuation that touches the next token. A layout that adds or removes such a gap keeps the source of the group.
 For example, `vec![(a, b, c);n]` keeps `;n`, and `assert_eq!(a,"b")` keeps `,"b"`. Rustfmt puts `n` and `"b"` on the next row.
 The pinned compiler returns `a,"b"` from `stringify!(a,"b")` and `a, "b"` after that change. [Example](../../crates/rsc-fmt/tests/contracts.rs)
-A row that cannot fit keeps the source of the call. Style 2021 reserves a column for the comma after the last argument, also when the macro has no comma there.
-Style 2024 lets a continued string pass the line limit in a macro argument. A method on that macro makes rustfmt return the statement unchanged.
+A [trailing line comment](../../crates/rsc-fmt/tests/fixtures/macro-wrap/comment-margin-default.rs) can extend past the margin when the code before it fits.
+Style 2021 reserves a column for the comma after the last argument, also when the macro has no comma there.
+Both styles let a raw string argument exceed the margin. Byte strings and C strings must fit.
+Style 2024 also permits an ordinary string that uses a backslash before each internal line end.
+[Style 2021](../../crates/rsc-fmt/tests/fixtures/macro-wrap/literal-width-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/macro-wrap/literal-width-2024.rs)
+A method on a macro with an overlong string can make rustfmt return the statement unchanged.
 The formatter then keeps the source, unless its layout has fewer columns past the limit. [Example](../../crates/rsc-fmt/tests/fixtures/macro-wrap/continued-receiver.rs)
 For a multiline closure argument, the formatter can wrap a condition at the indentation of the caller.
 It changes only existing whitespace. A macro can forward `* data` to `stringify!`, which distinguishes it from `*data`.
@@ -1275,6 +1287,10 @@ Its acceptance is therefore no proof, and each kind needs a review of its layout
 
 In the [method examples](../../crates/rsc-fmt/tests/fixtures/method-literal/source.rs), rustfmt keeps one line of 234 columns in both styles.
 The [native result](../../crates/rsc-fmt/tests/fixtures/method-literal/2024.rs) breaks the record and the callback in both styles. In that statement only a string of 113 columns stays past the limit.
+
+Both styles of rustfmt keep the [138-column row](../../crates/rsc-fmt/tests/fixtures/macro-wrap/raw-retained.rs) of a raw string in a method argument.
+The [native layout](../../crates/rsc-fmt/tests/fixtures/macro-wrap/raw-retained-default.rs) gives the string its own row of 121 columns. The short call stays on one row.
+The pinned compiler produces the same output from both files in Rust 2021 and Rust 2024.
 A [name that cannot fit](../../crates/rsc-fmt/tests/fixtures/chain-width/await-limit-default.rs) falls from 110 columns to 102.
 A [jump with a macro receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/retained-macro-receiver.rs) falls from 143 columns to 110 in [style 2021](../../crates/rsc-fmt/tests/fixtures/chain-width/retained-macro-receiver-2021.rs) and to 105 in [style 2024](../../crates/rsc-fmt/tests/fixtures/chain-width/retained-macro-receiver-2024.rs).
 A second pass returns the same bytes.

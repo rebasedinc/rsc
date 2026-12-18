@@ -1,7 +1,7 @@
 //! Read comma-separated macro arguments whose boundary whitespace can change without affecting their tokens.
 
 use alloc::vec::Vec;
-use rsc_syntax::{Doc, Element, Kind, NodeKind, SyntaxNode};
+use rsc_syntax::{Doc, Element, Kind, Literal, NodeKind, SyntaxNode};
 
 pub(super) struct Row<'s> {
     pub(super) indent: Option<usize>,
@@ -114,15 +114,14 @@ pub(super) fn literals_fit(node: SyntaxNode<'_>, indent: usize, style: crate::St
     let start = node.range().start;
     let text = node.text();
     node.children().all(|e| match e {
-        Element::Token(Kind::Literal(_), r) => literal_fits(
-            &text[r.start - start..r.end - start],
-            indent,
-            style == crate::StyleEdition::E2024,
-        ),
+        // Rustfmt keeps a raw string expression even when it exceeds the margin.
+        Element::Token(Kind::Literal(Literal::RawStr), _) => true,
+        Element::Token(Kind::Literal(_), r) => {
+            let literal = &text[r.start - start..r.end - start];
+            literal_fits(literal, indent) || crate::chains::continued_string(literal, style)
+        }
         Element::Node(group) if group.text().starts_with(b"(") => group.children().all(|item| match item {
-            Element::Token(Kind::Literal(_), r) => {
-                literal_fits(&text[r.start - start..r.end - start], indent + 4, false)
-            }
+            Element::Token(Kind::Literal(_), r) => literal_fits(&text[r.start - start..r.end - start], indent + 4),
             _ => true,
         }),
         _ => true,
@@ -130,18 +129,17 @@ pub(super) fn literals_fit(node: SyntaxNode<'_>, indent: usize, style: crate::St
 }
 
 /// The first row reserves indentation and a comma. Only the last row needs the comma after a newline.
-fn literal_fits(text: &[u8], indent: usize, mut continued: bool) -> bool {
+fn literal_fits(text: &[u8], indent: usize) -> bool {
     let mut rows = text.split(|&b| b == b'\n').peekable();
-    let mut fits = true;
     let mut prefix = indent;
     while let Some(row) = rows.next() {
-        let last = rows.peek().is_none();
-        continued &= last || row.ends_with(b"\\");
-        let reserve = usize::from(last || prefix != 0);
-        fits &= crate::chains::token_width(row).is_some_and(|width| prefix + width + reserve <= 100);
+        let reserve = usize::from(rows.peek().is_none() || prefix != 0);
+        if crate::chains::token_width(row).is_none_or(|width| prefix + width + reserve > 100) {
+            return false;
+        }
         prefix = 0;
     }
-    fits || continued
+    true
 }
 
 /// A format macro with one continued string can move the delimiters without changing the literal.
@@ -235,6 +233,17 @@ pub(super) fn guarded_input(group: SyntaxNode<'_>) -> bool {
         };
     }
     false
+}
+
+/// A guard or a fat arrow makes a nested macro the indivisible argument of its caller.
+pub(super) fn guarded_call(group: SyntaxNode<'_>, source: &[u8]) -> bool {
+    let mut parts = group
+        .children()
+        .filter(|p| !matches!(p, Element::Token(Kind::Whitespace, _)));
+    matches!(parts.next(), Some(Element::Token(Kind::Punct(b'('), _)))
+        && RuleCall::read(&mut parts, source)
+            .is_some_and(|call| call.head.ends_with(b"!(") && guarded_input(call.group))
+        && matches!(parts.next(), Some(Element::Token(Kind::Punct(b')'), _)))
 }
 
 impl Shape {
@@ -396,6 +405,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnM
     let mut compact = Vec::new();
     let mut bars = Vec::new();
     let mut dots = crate::layout::Stack::default();
+    let single_line = !text.contains(&b'\n');
     // Width checks never write a continuation. Only a vertical list needs the positions of the dots.
     let track = vertical && text.len() > 60;
     let mut chain = track;
@@ -614,6 +624,12 @@ pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnM
                 compared &= second == b'=';
                 need_operand = true;
                 simple = false;
+            }
+            // Count a rest pattern in a flat condition. A path on its own row can already exceed the margin.
+            Element::Node(group) if !need_operand && single_line && group.text() == b"{ .. }" => {
+                end = group.range().end;
+                simple = false;
+                chain = false;
             }
             Element::Node(group)
                 if need_operand

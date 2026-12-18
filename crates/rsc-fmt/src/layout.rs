@@ -3339,18 +3339,18 @@ impl<'s> Lines<'s> {
             .rposition(|&b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b':'))
             .map_or(0, |at| at + 1)..];
         let column = self.printed_width(0).max(self.depth * 4);
-        let width = chains::row_width(text);
+        let measured = chains::token_width(text);
+        let width = measured.unwrap_or(text.len());
         // Rustfmt can break a group that fits when its arguments pass the call width of 60 columns.
-        // Other text than ASCII keeps the measure of the argument reader.
         let fits = !text.contains(&b'\n') && column + width + closing <= 100;
         // Even a short group can contain an attribute or a record with more than 18 columns between its brace spaces.
         if text.starts_with(b"{")
             || fits
-                && (!text.is_ascii()
+                && (measured.is_none()
                     || width <= 62
                         && !text.contains(&b'#')
                         && !group
-                            .child_nodes()
+                            .descendants()
                             .any(|n| n.text().starts_with(b"{") && n.text().len() > 22))
         {
             return None;
@@ -3369,20 +3369,17 @@ impl<'s> Lines<'s> {
             .strip_suffix(path)?
             .trim_ascii();
         let value = before.ends_with(b" =") && !before.ends_with(b"= =") || before.ends_with(b"return");
-        let sole = in_place && before.ends_with(b"(");
+        let sole = in_place && before.strip_suffix(b"&").unwrap_or(before).ends_with(b"(");
         // A method on its own row can rejoin the receiver. Let the array choose its rows at the final column.
         if fits && sole && before.starts_with(b".") && text.starts_with(b"[") {
             return None;
         }
-        if value {
-            if !fits
-                && !text.contains(&b'\n')
-                && (self.depth + 1) * 4 + path.len() + 1 + width + closing <= 100
-                && !macro_args::MethodChain::breaks(group, width)
-            {
-                return None;
-            }
-        } else if !before.is_empty() && !sole && !(in_place && before.ends_with(b":")) {
+        if value
+            && !fits
+            && !text.contains(&b'\n')
+            && (self.depth + 1) * 4 + path.len() + 1 + width + closing <= 100
+            && !macro_args::MethodChain::breaks(group, width)
+        {
             return None;
         }
         // Style 2021 keeps parentheses and packed arrays on one row inside a macro.
@@ -3437,9 +3434,13 @@ impl<'s> Lines<'s> {
         )
         .ok()?;
         let layout = macro_input::restore_sigils(output.trim_ascii().get(pad + callee..)?, &sigils, self.edition);
-        // Rustfmt keeps a call with a row that cannot fit. A vertical argument reserves its comma, also the last one.
-        // A group that stays on one row keeps the layout of the argument reader.
-        if overflow(&layout, column) != 0 || fits && !layout.contains(&b'\n') {
+        // A vertical argument reserves a comma. A trailing comment can extend beyond the margin.
+        // A guarded macro keeps its own spelling but can still move to a separate argument row.
+        if fits && !layout.contains(&b'\n')
+            || overflow(&layout, column) != 0
+                && !macro_args::guarded_call(group, source)
+                && !fits_before_comments(&layout, column, self.edition)
+        {
             return None;
         }
         let mut argument = macro_input::source_commas(group, &layout, self.edition);
@@ -3891,6 +3892,21 @@ fn overflow(text: &[u8], column: usize) -> usize {
     rows.filter(|row| row.len() > 100)
         .map(|row| chains::token_width(row).unwrap_or(row.len()))
         .fold(first.saturating_sub(100), |sum, width| sum + width.saturating_sub(100))
+}
+
+/// Check the code up to each line comment. A pair of slashes in a literal is part of the code.
+fn fits_before_comments(text: &[u8], mut column: usize, edition: Edition) -> bool {
+    let mut start = 0;
+    for token in rsc_syntax::lex(text, edition) {
+        if matches!(token.kind, Kind::LineComment(_)) {
+            if overflow(text[start..token.range.start].trim_ascii_end(), column) != 0 {
+                return false;
+            }
+            start = token.range.end;
+            column = 0;
+        }
+    }
+    start != 0 && overflow(&text[start..], column) == 0
 }
 
 /// Only a sole function or macro call inherits the element width.
@@ -4550,8 +4566,10 @@ fn list_open<'s>(
                 && (value.text().len() > 30 || value.text().contains(&b'\n'))
                 && let Some(group) = macro_args::call_group(operand)
             {
-                if let Some(shape) = macro_args::Shape::read(group) {
-                    nested_call |= group.range().start - value.range().start + shape.width > 60;
+                if let Some(shape) = macro_args::Shape::measure(group) {
+                    // A multiline argument must split the caller before a horizontal list removes its last comma.
+                    nested_call |=
+                        shape.wraps_arguments || group.range().start - value.range().start + shape.width > 60;
                 } else {
                     opaque_group |= macro_args::block_group(group)
                         || (matches!(kind, ListKind::Tuple { .. }) || group.text().starts_with(b"{"))
@@ -9430,7 +9448,9 @@ fn write_comment(
             || parts.style == crate::StyleEdition::E2021
                 && matches!(
                     body,
-                    None | Some(Body::Module | Body::Block | Body::FunctionBlock | Body::MatchArm)
+                    None | Some(
+                        Body::Module | Body::Impl | Body::Trait | Body::Block | Body::FunctionBlock | Body::MatchArm
+                    )
                 )
                 && (closing_body || previous.is_some_and(|p| matches!(p.text, b";" | b"}"))))
     {

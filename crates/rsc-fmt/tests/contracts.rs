@@ -2288,6 +2288,13 @@ fn import_comment_continuations() {
     check_launch!("statement-layout/import-comments", by_style);
 }
 
+/// Style 2021 aligns a continued comment with the trailing comment of an associated item.
+/// Both styles used the indentation of the trait or implementation body.
+#[test]
+fn associated_item_comments() {
+    check_launch!("statement-layout/associated-comments", by_style);
+}
+
 /// A callback can start below its call. The formatter missed the return type or the first line of the body.
 /// Inserting braces around a record also moved the callback back on the second pass.
 /// A nested tuple type reserved space for the closure pipes twice.
@@ -7549,6 +7556,61 @@ fn expression_groups() {
 #[test]
 fn call_width() {
     check_launch!("macro-wrap/call-width", by_style);
+}
+
+/// A long raw string can take its own row in both styles. A byte string or C string must fit.
+/// The formatter kept the raw string on the opening row and split the other calls in style 2024.
+#[test]
+fn macro_literal_width() {
+    check_launch!("macro-wrap/literal-width", by_style);
+}
+
+/// Rustfmt keeps both method statements. Moving the raw string to its own row reduces the excess from 38 columns to 21.
+/// Style 2021 kept the longer row. The short string stays beside its caller.
+#[test]
+fn raw_string_in_method_argument() {
+    check_launch!("macro-wrap/raw-retained");
+}
+
+/// A macro with a multiline argument splits a list of several arguments on the first pass.
+/// A flat list removed a comma, so the enclosing attribute kept the entire statement.
+#[test]
+fn multiline_macro_in_observed_call() {
+    check_launch!("macro-wrap/multiline-caller");
+}
+
+/// A condition, a match arm and a borrowed argument measure a macro at its column.
+/// The prefix made the formatter keep each group on one row.
+#[test]
+fn macro_operands() {
+    check_launch!("macro-wrap/conditions");
+}
+
+/// A record can split inside a nested macro. A guarded macro can move as one argument.
+/// A short outer group hid the record width. An overlong inner group prevented the outer break.
+#[test]
+fn nested_macro_patterns() {
+    check_launch!("macro-wrap/nested-pattern");
+}
+
+/// A trailing comment can exceed the margin in a vertical array.
+/// Counting it as code kept the entire macro group at its original indentation.
+#[test]
+fn macro_comment_margin() {
+    check_launch!("macro-wrap/comment-margin");
+}
+
+/// The long vowel mark in a path takes two columns. The formatter skipped the argument limit for all non-ASCII groups.
+#[test]
+fn macro_display_limit() {
+    check_launch!("macro-wrap/display-limit");
+}
+
+/// A condition with a rest pattern can fit below the binding.
+/// The formatter read the braces as a block and moved only the opening brace of the body.
+#[test]
+fn macro_rest_pattern() {
+    check_launch!("macro-wrap/rest-pattern");
 }
 
 /// A nested block uses its caller's argument width. The outer punctuation split the block two columns early.
