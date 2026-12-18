@@ -491,7 +491,10 @@ pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnM
                         leading: leading.take(),
                         trailing: trailing.take(),
                         comma: p == b',',
-                        separated: previous_comma.is_some_and(|end| end < begin),
+                        // A procedural macro reads a comma before an operator as joint. `stringify!` spacing is unstable.
+                        separated: previous_comma.is_some_and(|end| {
+                            end < begin || !matches!(text[begin - start], b'-' | b'!' | b'&' | b'*')
+                        }),
                         bars: &bars,
                         dots: (chain && compact.is_empty()).then_some(&dots),
                         simple,

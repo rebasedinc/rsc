@@ -3351,6 +3351,7 @@ impl<'s> Lines<'s> {
     /// Lay out a one-row macro group as the arguments of a function call or as an array, when each element is an expression.
     /// The group can also break after each line comment.
     /// A prefix of `!` puts the callee at its column and reserves the closing punctuation. Tokens and joint punctuation stay.
+    /// A gap that only `stringify!` shows can change, because Rust documents that output as unstable.
     fn macro_call(&self, group: SyntaxNode<'_>, source: &[u8], closing: usize, in_place: bool) -> Option<Vec<u8>> {
         let text = group.text();
         let path = source[..group.range().start].strip_suffix(b"!")?;
@@ -3466,9 +3467,6 @@ impl<'s> Lines<'s> {
         if bracket_call {
             *argument.first_mut()? = b'[';
             *argument.last_mut()? = b']';
-        }
-        if !macro_input::same_contacts(group, &argument, self.edition) {
-            return None;
         }
         match macro_input::compare(group, source, &argument, self.edition) {
             macro_input::Edit::Keep => Some(argument),

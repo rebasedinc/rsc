@@ -776,9 +776,10 @@ In `vec![value; count]`, a [multiline count](../../crates/rsc-fmt/tests/fixtures
 Rustfmt reads a tracing argument such as `?kind` as a type, and formats the call. The formatter parses that argument as a borrow of the same width and gives back the `?`.
 A call with `%kind` or `?self.kind` keeps its source, as in rustfmt. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/tracing-arguments.rs)
 A line comment inside the group keeps its line end. Any other line end in the source keeps the source of the group.
-`stringify!` prints no space after punctuation that touches the next token. A layout that adds or removes such a gap keeps the source of the group.
-For example, `vec![(a, b, c);n]` keeps `;n`, and `assert_eq!(a,"b")` keeps `,"b"`. Rustfmt puts `n` and `"b"` on the next row.
-The pinned compiler returns `a,"b"` from `stringify!(a,"b")` and `a, "b"` after that change. [Example](../../crates/rsc-fmt/tests/contracts.rs)
+The formatter keeps each token and each pair of joint punctuation. A macro matcher or `Punct::spacing` can read them.
+A gap after other punctuation can change, as in rustfmt. Rust documents the spacing that `stringify!` and `TokenStream::to_string` print as unstable.
+For example, `assert_eq!(a,"b")` becomes `assert_eq!(a, "b")`, and a long `vec![(a, b, c);n]` puts `n` on its own row.
+`vec![1,-2]` keeps `,-`, because a procedural macro reads that comma as joint. [Example](../../crates/rsc-fmt/tests/contracts.rs)
 A [trailing line comment](../../crates/rsc-fmt/tests/fixtures/macro-wrap/comment-margin-default.rs) can extend past the margin when the code before it fits.
 Style 2021 reserves a column for the comma after the last argument, also when the macro has no comma there.
 Both styles let a raw string argument exceed the margin. Byte strings and C strings must fit.
@@ -820,7 +821,7 @@ The [compiler example](../../crates/rsc-fmt/tests/fixtures/attribute-input/sourc
 The compiler rejects both rustfmt outputs with `unexpected end of macro invocation`.
 The native formatter keeps the tuple comma and leaves the macro input unchanged.
 
-A comma adjacent to the next argument stays adjacent. A space after a comma can become a line break. [Compiler examples](../../crates/rsc-fmt/tests/fixtures/attribute-input)
+A comma before an operator such as `-` or `&` stays joint. Any other comma gets the space or line break of a call. [Compiler examples](../../crates/rsc-fmt/tests/fixtures/attribute-input)
 The [built-in attributes](../../crates/rsc-fmt/tests/fixtures/attribute-layout/builtin-attributes-default.rs) `track_caller`, `windows_subsystem` and `macro_export` do not read the item as a procedural macro.
 A qualified attribute with the same final name can do so. The formatter still protects the input of a macro definition.
 An attribute macro can inspect its entire item. A derive macro can inspect all fields of its input type.

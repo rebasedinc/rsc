@@ -137,6 +137,7 @@ fn keep_macro_arguments_that_are_no_expressions() {
 }
 
 /// Removing a delimiter selects another macro arm. Splitting joint punctuation changes a procedural macro's input.
+/// A comma before an operator is joint. A comma before any other token gets the space of a call, as in rustfmt.
 #[test]
 fn preserve_macro_input_and_format_its_caller() {
     let rules = b"macro_rules! p { ((($x:ident))) => {1}; (($x:ident)) => {2}; }\n";
@@ -161,10 +162,9 @@ const _: () = assert!(V == 1);
                 edition,
                 style,
             );
-            // The including module can supply its own vec! macro.
             check(
-                b"fn observed()->usize{vec![1,2].len()}",
-                b"fn observed() -> usize {\n    vec![1,2].len()\n}\n",
+                b"fn observed()->usize{vec![1,-2].len()}",
+                b"fn observed() -> usize {\n    vec![1,-2].len()\n}\n",
                 edition,
                 style,
             );
@@ -177,7 +177,7 @@ const _: () = assert!(V == 1);
             check(
                 br##"fn f(){p!( "a,b",x,r#","# );}"##,
                 br##"fn f() {
-    p!("a,b",x,r#","#);
+    p!("a,b", x, r#","#);
 }
 "##,
                 edition,
@@ -7669,24 +7669,40 @@ fn in_place_groups() {
     check_launch!("macro-wrap/in-place-groups");
 }
 
-/// `stringify!` prints no space after punctuation that touches the next token. A long group keeps `;n` and `a,"b"` intact.
-/// The call layout put `n` on the row after its semicolon and the string on the row after its comma. Pinned rustfmt does the same.
+/// A long group splits `;n` and `,"b"` as rustfmt does. Rust documents the spacing that `stringify!` prints as unstable.
+/// A semicolon before an operator stays joint, because a procedural macro reads that spacing. The group kept `;n` and `,"b"` on one row.
 #[test]
-fn long_macro_groups_keep_punctuation_contacts() {
+fn long_macro_groups_split_contacts_and_keep_joint_punctuation() {
     let source = br#"fn f() {
     let text = vec![(input.first_channel(), input.second_channel(), input.third_channel(), input.fourth());n];
     if ok {
         assert_eq!(patch.hunks[1].header_string(),"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     }
+    let joint = vec![(input.first_channel(), input.second_channel(), input.third_channel(), input.fourth());-n];
 }
 "#;
     let expected = br#"fn f() {
-    let text = vec![(input.first_channel(), input.second_channel(), input.third_channel(), input.fourth());n];
+    let text = vec![
+        (
+            input.first_channel(),
+            input.second_channel(),
+            input.third_channel(),
+            input.fourth()
+        );
+        n
+    ];
     if ok {
         assert_eq!(
-            patch.hunks[1].header_string(),"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            patch.hunks[1].header_string(),
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         );
     }
+    let joint = vec![(
+        input.first_channel(),
+        input.second_channel(),
+        input.third_channel(),
+        input.fourth()
+    );-n];
 }
 "#;
     for edition in EDITIONS {

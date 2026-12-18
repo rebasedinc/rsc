@@ -32,26 +32,26 @@ struct Documented;
 fn with_trailing_comma() {}
 macro_rules! spelling { ($($t:tt)*) => {stringify!($($t)*)}; }
 const _: [();10] = [(); stringify!(alpha,beta).len()];
-const _: [();10] = [(); spelling!(alpha,beta).len()];
+const _: [();11] = [(); spelling!(alpha,-beta).len()];
 use spelling as vec;
 use spelling as assert_eq;
-const _: [();3] = [(); vec![1,2].len()];
+const _: [();4] = [(); vec![1,-2].len()];
 // The brace immediately follows the record name. Even one space changes the forwarded string.
 const RECORD_TEXT: &str = spelling!(Test{
     field: i32, // comment
 });
 const _: () = core::assert!(matches!(RECORD_TEXT.as_bytes(), b"Test{ field: i32, }"));
-// Forwarding to stringify! exposes a removed gap around :: or a new gap after the semicolon.
+// Forwarding to stringify! exposes a removed gap around :: or a split joint semicolon.
 const PATH_TEXT: &str = spelling!(T  ::  TYPE_CONST);
 const FIELD_TEXT: &str = spelling!( ( * s ) . a );
 const _: () = core::assert!(matches!(FIELD_TEXT.as_bytes(), b"(* s).a"));
-const REPEAT_TEXT: &str = vec![(input.first_channel(), input.second_channel(), input.third_channel());n];
+const REPEAT_TEXT: &str = vec![(input.first_channel(), input.second_channel(), input.third_channel());-n];
 const _: () = core::assert!(matches!(PATH_TEXT.as_bytes(), b"T :: TYPE_CONST"));
 const _: () = core::assert!(matches!(REPEAT_TEXT.as_bytes(),
-    b"(input.first_channel(), input.second_channel(), input.third_channel());n"));
-const _: [();8] = [(); assert_eq!(1,2, 3,4).len()];
+    b"(input.first_channel(), input.second_channel(), input.third_channel());-n"));
+const _: [();10] = [(); assert_eq!(1,-2, 3,-4).len()];
 macro_rules! concat { ($($t:tt)*) => {stringify!($($t)*)}; }
-const _: [();10] = [(); concat!(alpha,beta).len()];
+const _: [();11] = [(); concat!(alpha,-beta).len()];
 #[derive(observe::SeeDerive)]
 #[derive(Clone)]
 struct Sequence;

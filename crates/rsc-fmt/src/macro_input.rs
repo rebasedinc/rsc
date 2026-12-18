@@ -78,28 +78,6 @@ pub(super) fn same_gaps(node: SyntaxNode<'_>, candidate: &[u8], edition: Edition
     after.next().is_none()
 }
 
-/// `stringify!` prints no space after punctuation that touches the next token. Return whether each such contact stays.
-/// `compare` restores a contact between two punctuation marks. This checks a contact with any other token but a closing delimiter.
-pub(super) fn same_contacts(node: SyntaxNode<'_>, candidate: &[u8], edition: Edition) -> bool {
-    let new = lex(candidate, edition).filter(|t| !trivia(t.kind));
-    let mut previous: Option<(Kind, usize, usize)> = None;
-    for ((kind, range), token) in node.tokens().filter(|&(kind, _)| !trivia(kind)).zip(new) {
-        if let Some((last, old_end, new_end)) = previous
-            && punctuation(last)
-            && !punctuation(kind)
-            && !matches!(
-                kind,
-                Kind::Lifetime | Kind::RawLifetime | Kind::Punct(b')' | b']' | b'}')
-            )
-            && (old_end == range.start) != (new_end == token.range.start)
-        {
-            return false;
-        }
-        previous = Some((kind, range.end, token.range.end));
-    }
-    true
-}
-
 /// Give back the comma of the source before each closing delimiter. A list layout adds or removes that comma, and a macro can read it.
 pub(super) fn source_commas(node: SyntaxNode<'_>, candidate: &[u8], edition: Edition) -> Vec<u8> {
     let closer = |kind| matches!(kind, Kind::Punct(b')' | b']' | b'}'));
