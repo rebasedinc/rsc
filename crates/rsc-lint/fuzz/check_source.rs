@@ -313,14 +313,14 @@ fn change_policy(next: &CheckedFile<'_, '_, '_>, before: &SyntaxTree<'_>, after:
         name: "edited",
         bytes: b"v1 workspace::expect_reason attribute expect => Review.\nv1 workspace::handwritten_allow attribute allow => Explain.",
     };
-    let changed = Rules::compile(&[file], |_, _| Level::Deny).expect("edited policy");
+    let changed = Rules::compile(&[file, SYNTAX], |_, _| Level::Deny).expect("edited policy");
     let revised = changed.recheck(next, limits).expect("same identities and legal scopes");
     assert_eq!(
         revised.findings(),
         changed.check(after, limits).expect("clean edited policy")
     );
 
-    let off = Rules::compile(&[POLICY], |name, level| match name {
+    let off = Rules::compile(&[POLICY, SYNTAX], |name, level| match name {
         "workspace::expect_reason" => Level::Allow,
         _ => level,
     })
@@ -368,7 +368,7 @@ fn check_child(rules: &Rules<'_>, tree: &SyntaxTree<'_>, clean: &[Finding<'_>]) 
         name: "temporary",
         bytes: b"v1 workspace::extra attribute derive => Review.\nv1 workspace::expect_reason attribute expect => Review.\nv1 workspace::handwritten_allow attribute allow => Explain.",
     };
-    let next = Rules::compile(&[file], |_, level| level).expect("temporary definitions");
+    let next = Rules::compile(&[file, SYNTAX], |_, level| level).expect("temporary definitions");
     let more = Limits {
         work: usize::MAX,
         findings: tree.source().len() + 1,

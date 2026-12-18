@@ -29,7 +29,10 @@ fn compile(bytes: &[u8]) -> Rules<'_> {
 }
 
 fn rows<'a>(findings: &[Finding<'a>], source: &'a str) -> Vec<(&'a str, &'a str)> {
-    findings.iter().map(|f| (f.rule, source.get(f.range.clone()).unwrap_or_default())).collect()
+    findings
+        .iter()
+        .map(|f| (f.rule, source.get(f.range.clone()).unwrap_or_default()))
+        .collect()
 }
 
 /// A rule matches the written path when it ends with the rule's segments, without generic arguments.
@@ -38,7 +41,9 @@ fn rows<'a>(findings: &[Finding<'a>], source: &'a str) -> Vec<(&'a str, &'a str)
 #[test]
 fn rules_match_macros_methods_and_calls() {
     let rules = compile(RULES);
-    let found = rules.check(&parse(SOURCE.as_bytes(), Edition::E2024), Limits::default()).unwrap();
+    let found = rules
+        .check(&parse(SOURCE.as_bytes(), Edition::E2024), Limits::default())
+        .unwrap();
     assert_eq!(
         rows(&found, SOURCE),
         [
@@ -57,7 +62,9 @@ fn rules_match_macros_methods_and_calls() {
 fn an_expectation_covers_a_test_module() {
     let source = "#[cfg_attr(any(), expect(workspace::no_unwrap, reason = \"Tests can unwrap.\"))]\nmod tests {\n    fn t() {\n        Some(1).unwrap();\n    }\n}\n#[cfg_attr(any(), expect(workspace::no_unwrap, reason = \"Nothing here.\"))]\nmod clean {}\n";
     let rules = compile(RULES);
-    let found = rules.check(&parse(source.as_bytes(), Edition::E2024), Limits::default()).unwrap();
+    let found = rules
+        .check(&parse(source.as_bytes(), Edition::E2024), Limits::default())
+        .unwrap();
     assert_eq!(
         rows(&found, source),
         [(
@@ -71,8 +78,16 @@ fn an_expectation_covers_a_test_module() {
 #[test]
 fn invalid_syntax_rules_name_their_cause() {
     for (line, problem, text) in [
-        ("v1 workspace::m method a::b => M.", DefinitionProblem::Attribute, "a::b"),
-        ("v1 workspace::m call std::1x => M.", DefinitionProblem::Attribute, "std::1x"),
+        (
+            "v1 workspace::m method a::b => M.",
+            DefinitionProblem::Attribute,
+            "a::b",
+        ),
+        (
+            "v1 workspace::m call std::1x => M.",
+            DefinitionProblem::Attribute,
+            "std::1x",
+        ),
         (
             "v1 workspace::m macro dbg without(reason) => M.",
             DefinitionProblem::Predicate,
@@ -80,8 +95,19 @@ fn invalid_syntax_rules_name_their_cause() {
         ),
         ("v1 workspace::m type std => M.", DefinitionProblem::Input, "type"),
     ] {
-        let error = Rules::compile(&[RuleFile { name: "team", bytes: line.as_bytes() }], |_, level| level).unwrap_err();
-        assert_eq!((error.problem, line.get(error.range).unwrap_or_default()), (problem, text), "{line}");
+        let error = Rules::compile(
+            &[RuleFile {
+                name: "team",
+                bytes: line.as_bytes(),
+            }],
+            |_, level| level,
+        )
+        .unwrap_err();
+        assert_eq!(
+            (error.problem, line.get(error.range).unwrap_or_default()),
+            (problem, text),
+            "{line}"
+        );
     }
 }
 
@@ -96,7 +122,10 @@ fn an_edit_gives_the_clean_findings() {
     let updated = saved.update(&tree, Limits::default()).unwrap();
     let clean = rules.check(&tree, Limits::default()).unwrap();
     assert_eq!(updated.findings(), clean);
-    assert_eq!(rows(&clean, &edited)[..2], [("workspace::no_dbg", "dbg!"), ("workspace::no_dbg", "dbg!")]);
+    assert_eq!(
+        rows(&clean, &edited)[..2],
+        [("workspace::no_dbg", "dbg!"), ("workspace::no_dbg", "dbg!")]
+    );
     assert!(updated.work().reused_items > 0);
     // A recheck that adds syntax rules to a checked file gives the clean findings too.
     let attributes = compile(b"v1 workspace::a attribute allow => A.");
@@ -120,7 +149,10 @@ fn linked_modules_and_rechecks() {
     let checked = parent
         .check_linked(0, Limits::default(), |id, _| (id == 0).then_some((1, &child)))
         .unwrap();
-    assert_eq!(rows(&checked.findings()[&0], parent_source), [("workspace::no_unwrap", "unwrap")]);
+    assert_eq!(
+        rows(&checked.findings()[&0], parent_source),
+        [("workspace::no_unwrap", "unwrap")]
+    );
     assert_eq!(rows(&checked.findings()[&1], child_source), []);
 
     let mut same = RULES.to_vec();
@@ -132,12 +164,18 @@ fn linked_modules_and_rechecks() {
     let mut wider = RULES.to_vec();
     wider.extend_from_slice(b"v1 workspace::no_some call Some => Name the value.\n");
     let wider = compile(&wider);
-    assert_eq!(checked.recheck(&wider, Limits::default()).unwrap_err(), ModuleError::Unprepared(0));
+    assert_eq!(
+        checked.recheck(&wider, Limits::default()).unwrap_err(),
+        ModuleError::Unprepared(0)
+    );
 
     let attributes = compile(b"v1 workspace::a attribute allow => A.");
     let plain = attributes.prepare_module(&child_tree, Limits::default().work).unwrap();
     let linked = plain.check_linked(1, Limits::default(), |_, _| None).unwrap();
-    assert_eq!(linked.recheck(&rules, Limits::default()).unwrap_err(), ModuleError::Unprepared(1));
+    assert_eq!(
+        linked.recheck(&rules, Limits::default()).unwrap_err(),
+        ModuleError::Unprepared(1)
+    );
 }
 
 /// A path rule matches a written path that the rule's segments end or begin: a leaf of a `use` tree, a type,
@@ -146,7 +184,9 @@ fn linked_modules_and_rechecks() {
 fn path_rules_match_imports_types_and_heads() {
     let rules = compile(b"v1 workspace::no_mutex path std::sync::Mutex => Use parking_lot.\nv1 workspace::no_log path log => Use tracing.\n");
     let source = "use std::sync::{Arc, Mutex};\nuse std::sync::Mutex as Lock;\nuse std::{collections::HashMap, sync::{self, mpsc}};\nuse log::info;\nfn f(m: std::sync::Mutex<u8>) {\n    let _ = std::sync::Mutex::new(0);\n    let _ = Mutex::new(0);\n    log::warn!(\"x\");\n    let _: Vec<std::sync::Mutex<u8>> = Vec::new();\n}\n";
-    let found = rules.check(&parse(source.as_bytes(), Edition::E2024), Limits::default()).unwrap();
+    let found = rules
+        .check(&parse(source.as_bytes(), Edition::E2024), Limits::default())
+        .unwrap();
     assert_eq!(
         rows(&found, source),
         [
