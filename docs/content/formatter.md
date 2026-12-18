@@ -748,6 +748,8 @@ The formatter does the same with a layout of the parsed group at the column of t
 It keeps each token, the joint spacing of punctuation and the comma before each closing delimiter, as rustfmt does inside a macro.
 The rule applies at the column of the macro. It includes [conditions, match arms and borrowed arguments](../../crates/rsc-fmt/tests/fixtures/macro-wrap/conditions-default.rs).
 An `if` condition with a [rest pattern](../../crates/rsc-fmt/tests/fixtures/macro-wrap/rest-pattern-default.rs) can fit on one row below the binding.
+A constructor call counts the rest once in its argument.
+A closure in a macro keeps its braces when the chain splits. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/pattern-arguments-default.rs)
 Rustfmt can move a value that fits on the next row. A chain that breaks on either row keeps the indentation of the binding.
 It also applies to the sole argument of a call and to the value of a vertical field. Rustfmt lets that macro overflow, as in `fold(vec![`. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/in-place-groups.rs)
 A group that fits its row gets the same layout when its arguments pass the call width of 60 columns, as in `assert!(matches!(`.
@@ -762,6 +764,7 @@ If a method can rejoin its receiver, a bracketed macro argument uses the final c
 In a call with several arguments, an [array with element attributes](../../crates/rsc-fmt/tests/fixtures/macro-wrap/array-attributes-default.rs) puts each argument on its own row.
 A [multiline macro argument](../../crates/rsc-fmt/tests/fixtures/macro-wrap/multiline-caller-default.rs) also splits that list before the formatter decides whether to keep its last comma.
 An attribute can read this comma.
+A [line comment in a macro argument](../../crates/rsc-fmt/tests/fixtures/macro-wrap/commented-argument-default.rs) forces a break even when the formatter cannot measure the full list.
 Rustfmt reads a tracing argument such as `?kind` as a type, and formats the call. The formatter parses that argument as a borrow of the same width and gives back the `?`.
 A call with `%kind` or `?self.kind` keeps its source, as in rustfmt. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/tracing-arguments.rs)
 A line comment inside the group keeps its line end. Any other line end in the source keeps the source of the group.

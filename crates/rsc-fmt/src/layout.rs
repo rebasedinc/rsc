@@ -450,6 +450,7 @@ struct Parts<'s> {
     edition: Edition,
     style: crate::StyleEdition,
     observed: Option<SyntaxNode<'s>>,
+    input: Input,
     statement: Option<(SyntaxNode<'s>, Body)>,
     control_brace: Option<usize>,
     impl_type: Option<u8>,
@@ -2513,7 +2514,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
     // A range without a layout keeps the source of its innermost statement or item. The other code gets its layout.
     let mut kept = Vec::new();
     loop {
-        match layout(tree, options, 0, kept.clone(), false) {
+        match layout(tree, options, 0, kept.clone(), Input::File) {
             Ok(out) => return Ok(crate::output::line_ends(out, tree.source(), tree.edition())),
             Err(range) if kept.len() < 8 => {
                 kept.push(holder(tree.root(), &range).filter(|r| !kept.contains(r)).ok_or(range)?)
@@ -2538,18 +2539,23 @@ fn holder(mut node: SyntaxNode<'_>, range: &Range<usize>) -> Option<Range<usize>
     found
 }
 
+enum Input {
+    File,
+    MacroCall,
+    Observed,
+}
+
 fn layout<'s>(
     tree: &'s SyntaxTree<'_>,
     options: Options,
     depth: usize,
     kept: Vec<Range<usize>>,
-    // A closure argument protects every token. A call argument only keeps its commas, which `macro_call` restores.
-    observe: bool,
+    input: Input,
 ) -> LayoutResult<Cow<'s, [u8]>> {
     let source = tree.source();
     let root = tree.root();
     let next_hash = source.iter().position(|&b| b == b'#').unwrap_or(source.len());
-    let mut observed = observe.then_some(root);
+    let mut observed = matches!(input, Input::Observed).then_some(root);
     if observed.is_none() && next_hash < source.len() {
         for child in root.children() {
             if let Element::Node(n) = child
@@ -2571,6 +2577,7 @@ fn layout<'s>(
         edition: tree.edition(),
         style: options.style_edition,
         observed,
+        input,
         statement: None,
         control_brace: None,
         impl_type: None,
@@ -3004,7 +3011,7 @@ impl<'s> Lines<'s> {
             let options = Options {
                 style_edition: self.style,
             };
-            let output = layout(&tree, options, self.depth, Vec::new(), true).ok()?;
+            let output = layout(&tree, options, self.depth, Vec::new(), Input::Observed).ok()?;
             let text = output.trim_ascii();
             if !text.contains(&b'\n') || overflow(&output, 0) != 0 {
                 return None;
@@ -3317,7 +3324,7 @@ impl<'s> Lines<'s> {
         if !chains::grouped_operand(tree.root()).is_some_and(chains::is_closure) {
             return false;
         }
-        let Ok(output) = layout(&tree, options, self.depth, Vec::new(), true) else {
+        let Ok(output) = layout(&tree, options, self.depth, Vec::new(), Input::Observed) else {
             return false;
         };
         let argument = output.trim_ascii();
@@ -3430,7 +3437,7 @@ impl<'s> Lines<'s> {
             },
             self.depth,
             Vec::new(),
-            false,
+            Input::MacroCall,
         )
         .ok()?;
         let layout = macro_input::restore_sigils(output.trim_ascii().get(pad + callee..)?, &sigils, self.edition);
@@ -4571,6 +4578,12 @@ fn list_open<'s>(
                     nested_call |=
                         shape.wraps_arguments || group.range().start - value.range().start + shape.width > 60;
                 } else {
+                    // A line comment still needs a break when the argument reader cannot measure the group.
+                    nested_call |= !group.text().starts_with(b"{")
+                        && group.text().contains(&b'\n')
+                        && group
+                            .children()
+                            .any(|part| matches!(part, Element::Token(Kind::LineComment(_), _)));
                     opaque_group |= macro_args::block_group(group)
                         || (matches!(kind, ListKind::Tuple { .. }) || group.text().starts_with(b"{"))
                             && group.text().contains(&b'\n');
@@ -5816,7 +5829,9 @@ impl List {
             + usize::from(comma && !nested || jump && suffix != 0 && !chain);
         // A pattern reserves `, ..` before it fits the full field list between the braces.
         // An alternative, a later argument or a separate initializer starts with a fresh budget.
+        // A constructor in an expression is a call. Its argument already includes the rest.
         let reserve_rest = rest
+            && !parent.is_some_and(|list| matches!(list.kind, ListKind::SingleArgument { .. }))
             && columns <= 100
             && start >= lines.start
             && !lines.bytes[lines.start..start]
@@ -6185,13 +6200,19 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             }
         }
         // Measure the suffix before lookahead enters the closure. A vertical caller ends the line with a comma.
-        let closure_end =
-            if matches!(part.role, Role::Brace(Body::ClosureTail { header: false, .. })) && part.text == b"{" {
-                let end = parts.stack.last().expect("an active closure block").node.range().end;
-                closing_punctuation(&source[end..], true, lists.iter().rev())
-            } else {
-                (0, false)
-            };
+        let closure_end = if let Role::Brace(Body::ClosureTail { header: false, width }) = part.role
+            && part.text == b"{"
+        {
+            let end = parts.stack.last().expect("an active closure block").node.range().end;
+            let (suffix, chained) = closing_punctuation(&source[end..], true, lists.iter().rev());
+            // A macro can observe the braces. Keep the block when the closure fits on one row.
+            if matches!(parts.input, Input::MacroCall) {
+                part.role = Role::Brace(Body::InlineTail { width, suffix, chained });
+            }
+            (suffix, chained)
+        } else {
+            (0, false)
+        };
         // Only a keyword of the enclosing expression introduces the condition. A postfix `.await` does not.
         let comment = matches!(
             part.role,

@@ -8767,3 +8767,17 @@ fn branch_assignment() {
 fn wide_block_receiver() {
     check_launch!("chain-width/wide-block-receiver");
 }
+
+/// A call measures a record as a value. A macro can observe a closure block in a method chain.
+/// Reserving pattern space split the record. Removing the braces kept the whole chain on one overlong line.
+#[test]
+fn macro_pattern_arguments() {
+    check_launch!("macro-wrap/pattern-arguments");
+}
+
+/// A line comment in a macro argument forces a break in a list of several arguments.
+/// The caller stayed horizontal when the macro argument reader could not measure the list.
+#[test]
+fn commented_macro_argument() {
+    check_launch!("macro-wrap/commented-argument");
+}
