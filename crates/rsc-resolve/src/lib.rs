@@ -108,6 +108,8 @@ pub struct Crate<'s> {
     items: BTreeMap<(usize, usize), Item>,
     /// The key of the `mod` item of each module.
     modules: BTreeMap<usize, (usize, usize)>,
+    /// The file and the item start of the `mod` item or macro call that adds each tree. The root has none.
+    declared: Vec<Option<(usize, usize)>>,
     partial: Option<&'static str>,
 }
 
@@ -119,6 +121,7 @@ impl<'s> Crate<'s> {
         let mut links = BTreeMap::new();
         let mut partial = None;
         let mut queue = Vec::new();
+        let mut declared = vec![None];
         if let Some(source) = load(root) {
             files.push((root.to_owned(), parse(source, input.edition)));
             let dir = directory(root).to_owned();
@@ -158,6 +161,7 @@ impl<'s> Crate<'s> {
                     }
                 };
                 links.insert((file, start), files.len());
+                declared.push(Some((file, start)));
                 queue.push((files.len(), dirs));
                 files.push((path, tree));
             }
@@ -214,6 +218,7 @@ impl<'s> Crate<'s> {
             parents,
             items,
             modules,
+            declared,
             partial: partial.or(incomplete),
         }
     }
@@ -232,6 +237,12 @@ impl<'s> Crate<'s> {
     /// The facts of the `mod` item that declares a module. The crate root has none.
     pub fn module(&self, module: usize) -> Option<Item> {
         self.modules.get(&module).and_then(|key| self.items.get(key)).copied()
+    }
+
+    /// The file index and the item start of the `mod` item or macro call that adds the tree with this index.
+    /// The crate root has none. A host applies the attributes of that item to the whole tree.
+    pub fn declaration(&self, file: usize) -> Option<(usize, usize)> {
+        self.declared.get(file).copied().flatten()
     }
 
     /// The parent of a module. The crate root has none.

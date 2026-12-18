@@ -23,6 +23,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
                                 );
                             } else if let Some((v, r)) = op(b, "+")
                                 && src(v) == x
+                                && number(f, x)
                             {
                                 out.add(
                                     "clippy::assign_op_pattern",
@@ -354,4 +355,19 @@ fn operand(v: Node<'_>) -> &str {
         Some([l, o, _]) if matches!(src(o), "+" | "-" | "*" | "/" | "%") && src(v).starts_with('(') => src(l),
         _ => src(v),
     }
+}
+
+// The pinned `assign_op_pattern` needs the `AddAssign` trait of the target's type. A primitive number has it: a
+// parameter or a `let` with such a type, or a `let` with an integer literal. Without types, another target stays silent.
+fn number(f: Node<'_>, name: &str) -> bool {
+    if ty(f, name).is_some_and(|t| integer_type(t) || matches!(t, "f32" | "f64")) {
+        return true;
+    }
+    f.descendants()
+        .filter(|s| s.kind() == N::Statement && word(*s, "let"))
+        .find(|s| child(*s, N::Pattern).is_some_and(|p| src(p).trim_start_matches("mut ") == name))
+        .is_some_and(|s| match child(s, N::Type) {
+            Some(t) => integer_type(src(t)) || matches!(src(t), "f32" | "f64"),
+            None => binding(s).is_some_and(|(_, value)| src(value).starts_with(|c: char| c.is_ascii_digit())),
+        })
 }

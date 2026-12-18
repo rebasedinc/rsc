@@ -271,3 +271,85 @@ fn included_paragraphs() {
         assert_eq!(spans, [16..16, 35..35]);
     }
 }
+
+/// The pinned rule sums the marker widths of the open list items. A nested item's text column is not overindented,
+/// and a lazy line gets the missing spaces. Before, each continuation with more than two spaces was overindented.
+/// The forms come from async-broadcast 0.7.2 (corpus run 58).
+#[test]
+fn nested_doc_lists() {
+    let source = "//! * outer item\n//!   text of the outer item\n//!   - nested item\n//!     text of the nested item\n//!       overindented text\n//!   lazy text\n//!\n//! 1. ordered item\n//!      overindented text\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let rows: Vec<_> = check(tree.root(), Group::Docs(None), |rule| {
+        matches!(
+            rule,
+            "clippy::doc_lazy_continuation" | "clippy::doc_overindented_list_items"
+        )
+    })
+    .expect("valid source")
+    .into_iter()
+    .map(|hit| {
+        let (rule, range) = (hit.finding.rule, hit.finding.range.clone());
+        let edits: Vec<_> = hit
+            .finding
+            .edits()
+            .into_iter()
+            .map(|(at, _, text)| (at, text))
+            .collect();
+        (rule, range, edits)
+    })
+    .collect();
+    let at = |text: &str| source.find(text).unwrap_or_default();
+    let ordered = source.rfind("     overindented").unwrap_or_default();
+    let (over, lazy) = (at("      overindented"), at("  lazy"));
+    assert_eq!(
+        rows,
+        [
+            (
+                "clippy::doc_overindented_list_items",
+                over..over + 6,
+                vec![(over..over + 6, "    ".to_owned())]
+            ),
+            (
+                "clippy::doc_lazy_continuation",
+                lazy..lazy + 2,
+                vec![(lazy + 2..lazy + 2, "  ".to_owned())]
+            ),
+            (
+                "clippy::doc_overindented_list_items",
+                ordered..ordered + 5,
+                vec![(ordered..ordered + 5, "   ".to_owned())]
+            ),
+        ]
+    );
+}
+
+/// The pinned rules skip `self.len() == 0` in the body of `is_empty`, a doctest with more than its `fn main`, and a
+/// `#[test]` in a `no_run` block. Before, each one gave a finding (corpus run 59: aho-corasick, backtrace).
+#[test]
+fn pinned_doc_and_length_exceptions() {
+    let source = "impl S {\n    fn is_empty(&self) -> bool {\n        self.len() == 0\n    }\n    fn other(&self) -> bool {\n        self.len() == 0\n    }\n}\n/// ```\n/// use std::fmt;\n/// fn main() {}\n/// ```\n///\n/// ```no_run\n/// #[test]\n/// fn t() {}\n/// ```\n///\n/// ```\n/// fn main() {\n/// }\n/// ```\npub fn f() {}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let selected = |rule: &str| {
+        matches!(
+            rule,
+            "clippy::len_zero" | "clippy::needless_doctest_main" | "clippy::test_attr_in_doctest"
+        )
+    };
+    let rows: Vec<_> = [Group::Booleans, Group::Docs(None)]
+        .into_iter()
+        .flat_map(|group| check(tree.root(), group, selected).expect("valid source"))
+        .map(|hit| {
+            (
+                hit.finding.rule,
+                source.get(hit.finding.range.clone()).unwrap_or_default(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("clippy::len_zero", "self.len() == 0"),
+            ("clippy::needless_doctest_main", "fn main")
+        ]
+    );
+}

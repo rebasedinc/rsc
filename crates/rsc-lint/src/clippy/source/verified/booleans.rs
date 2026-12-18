@@ -212,7 +212,14 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                         )
                         .replace(MACHINE, format!("{}.is_none()", operand(a))),
                     b"0" => {
-                        if let Some(s) = method(a, "len") {
+                        // The pinned rule skips a comparison in the body of an `is_empty` method.
+                        let inner = item
+                            .descendants()
+                            .filter(|f| f.kind() == N::Item && word(*f, "fn") && f.range().contains(&n.range().start))
+                            .last();
+                        if let Some(s) = method(a, "len")
+                            && inner.is_none_or(|f| name(f) != Some("is_empty"))
+                        {
                             out.add("clippy::len_zero", "length comparison to zero", n.range())
                                 .replace(MACHINE, format!("{}.is_empty()", src(s)));
                         }

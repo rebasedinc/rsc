@@ -74,8 +74,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
             )
             .edit(head.range().end..next.range().start, MACHINE, "\n///\n");
         }
-        let mut code = false;
-        let mut list = false;
+        // An open fenced code block: its tags and the start and text of each line.
+        let mut code: Option<(Tags, Vec<(usize, &str)>)> = None;
+        // The open list items, each the width from its marker to its text, and whether a paragraph is open.
+        let (mut items, mut open_paragraph) = (Vec::<usize>::new(), false);
         let mut words = Words::new(lines.iter().map(|a| content(Some(a))), false);
         // Clippy reports paragraph ends first and hard line breaks last.
         let first = out.0.len();
@@ -85,60 +87,62 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
             let end = a.range().end;
             let start = end - line.len();
             words.line(start, line, content(lines.get(i + 1)), out);
-            if line.starts_with("```") {
-                code = !code;
+            let fence = line.trim_start_matches(' ');
+            if fence.starts_with("```") || fence.starts_with("~~~") {
+                match code.take() {
+                    Some((tags, block)) => doctest(&tags, &block, out),
+                    None => code = Some((Tags::read(fence.trim_start_matches(['`', '~'])), Vec::new())),
+                }
+                open_paragraph = false;
                 continue;
             }
-            if code {
-                if line.starts_with("fn main() {") {
-                    out.add(
-                        "clippy::needless_doctest_main",
-                        "needless `fn main` in doctest",
-                        start..start + 7,
-                    );
-                }
-                if line == "#[test]" {
-                    out.add(
-                        "clippy::test_attr_in_doctest",
-                        "unit tests in doctest are not executed",
-                        start..end,
-                    );
-                }
+            if let Some((_, block)) = &mut code {
+                block.push((start, line));
                 continue;
             }
-            if line.starts_with("* ") {
-                list = true;
-                if let Some(pos) = line.find("]:")
-                    && line.starts_with("* [")
-                {
-                    out.add(
-                        "clippy::doc_nested_refdefs",
-                        "link reference defined in list item",
-                        start + 2..start + pos + 1,
-                    )
-                    .edit(start + pos + 1..start + pos + 1, REVIEW, "[]");
-                    continue;
-                }
-            } else if list && !line.is_empty() {
-                let spaces = line.len() - line.trim_start().len();
-                if spaces == 0 {
+            let rest = line.trim_start_matches(' ');
+            let spaces = line.len() - rest.len();
+            let depth: usize = items.iter().sum();
+            let mark = list_marker(rest).filter(|_| !open_paragraph || spaces < depth + 4);
+            if rest.is_empty() {
+                open_paragraph = false;
+            } else if open_paragraph && mark.is_none() && !rest.starts_with(['#', '>']) {
+                // A soft break inside a list item. The pinned rule compares the spaces with the open indents.
+                if spaces < depth && !rest.starts_with('\t') {
                     out.add(
                         "clippy::doc_lazy_continuation",
                         "doc list item without indentation",
-                        start..start,
+                        start..start + spaces,
                     )
-                    .replace(REVIEW, "  ");
-                }
-                if spaces > 2 {
+                    .edit(start + spaces..start + spaces, REVIEW, " ".repeat(depth - spaces));
+                } else if spaces > depth && !items.is_empty() {
                     out.add(
                         "clippy::doc_overindented_list_items",
                         "doc list item overindented",
                         start..start + spaces,
                     )
-                    .replace(REVIEW, "  ");
+                    .replace(REVIEW, " ".repeat(depth));
                 }
             } else {
-                list = false;
+                // A new block closes each item whose text column the line does not reach.
+                while items.iter().sum::<usize>() > spaces {
+                    items.pop();
+                }
+                open_paragraph = !rest.starts_with(['#', '>']) && spaces < items.iter().sum::<usize>() + 4;
+                if let Some(width) = mark {
+                    items.push(width);
+                    open_paragraph = rest.len() > width;
+                    if let Some(pos) = rest.get(width..).and_then(refdef).map(|pos| pos + width) {
+                        let at = start + spaces + width;
+                        out.add(
+                            "clippy::doc_nested_refdefs",
+                            "link reference defined in list item",
+                            at..start + spaces + pos + 1,
+                        )
+                        .edit(start + spaces + pos + 1..start + spaces + pos + 1, REVIEW, "[]");
+                        continue;
+                    }
+                }
             }
             if line.ends_with("  ") {
                 let mut hit = Report::new(
@@ -151,10 +155,156 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
             }
             links(line, start, item, out);
         }
+        if let Some((tags, block)) = code.take() {
+            doctest(&tags, &block, out);
+        }
         words.line(0, "", "", out);
         out.0.splice(first..first, words.early);
         out.0.append(&mut late);
         signature(item, exports, out);
+    }
+}
+
+/// The tags of a fenced code block, read as rustdoc reads them. A block with no Rust tag after another tag is no Rust.
+#[derive(Default)]
+struct Tags {
+    rust: bool,
+    no_run: bool,
+    ignore: bool,
+    compile_fail: bool,
+    test_harness: bool,
+}
+
+impl Tags {
+    fn read(info: &str) -> Self {
+        let mut tags = Self {
+            rust: true,
+            ..Self::default()
+        };
+        let (mut rust, mut other) = (false, false);
+        for item in info.split([',', ' ', '\t']).map(str::trim) {
+            match item {
+                "" => {}
+                "rust" => rust = true,
+                "ignore" => (tags.ignore, rust) = (true, !other),
+                "no_run" => (tags.no_run, rust) = (true, !other),
+                "should_panic" => rust = !other,
+                "compile_fail" => (tags.compile_fail, rust) = (true, !other || rust),
+                "test_harness" => (tags.test_harness, rust) = (true, !other || rust),
+                "standalone_crate" => rust = !other || rust,
+                _ if item.starts_with("ignore-") => rust = true,
+                _ if item.starts_with("edition") => {}
+                _ => other = true,
+            }
+        }
+        tags.rust &= rust || !other;
+        tags
+    }
+}
+
+/// The doctest rules of the pinned docs pass on one fenced block. A `fn main` that is the whole doctest is needless.
+/// A `#[test]` never runs, and the first one stands for the block.
+fn doctest(tags: &Tags, block: &[(usize, &str)], out: &mut Output) {
+    if !tags.rust || tags.compile_fail || tags.ignore {
+        return;
+    }
+    let text = block.iter().map(|(_, line)| *line).collect::<Vec<_>>().join("\n");
+    // A text offset maps to the file through the start of its line.
+    let file = |offset: usize| {
+        let mut base = 0;
+        for &(start, line) in block {
+            if offset <= base + line.len() {
+                return start + offset - base;
+            }
+            base += line.len() + 1;
+        }
+        0
+    };
+    let tokens: Vec<_> = rsc_syntax::lex(text.as_bytes(), rsc_syntax::Edition::E2021)
+        .filter(|t| t.kind != Kind::Whitespace)
+        .map(|t| (text.get(t.range.clone()).unwrap_or_default(), t.range, t.kind))
+        .collect();
+    let code: Vec<_> = tokens
+        .iter()
+        .filter(|t| !matches!(t.2, Kind::LineComment(_) | Kind::BlockComment(_)))
+        .collect();
+    let words: Vec<&str> = code.iter().map(|t| t.0).collect();
+    if let ["fn", "main", "(", ")", rest @ ..] = words.as_slice() {
+        let open = match rest {
+            ["{", ..] => Some(5),
+            ["-", ">", "(", ")", "{", ..] => Some(9),
+            _ => None,
+        };
+        if let Some(open) = open {
+            let mut depth = 1usize;
+            let mut end = words.len();
+            for (i, word) in words.iter().enumerate().skip(open) {
+                match *word {
+                    "{" => depth += 1,
+                    "}" => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 {
+                    end = i + 1;
+                    break;
+                }
+            }
+            if end >= words.len() {
+                out.add(
+                    "clippy::needless_doctest_main",
+                    "needless `fn main` in doctest",
+                    file(code[0].1.start)..file(code[1].1.end),
+                );
+            }
+        }
+    }
+    if tags.no_run || tags.test_harness {
+        return;
+    }
+    if let Some(at) = tokens
+        .windows(4)
+        .find(|w| matches!([w[0].0, w[1].0, w[2].0, w[3].0], ["#", "[", "test", "]"]))
+    {
+        out.add(
+            "clippy::test_attr_in_doctest",
+            "unit tests in doctest are not executed",
+            file(at[0].1.start)..file(at[3].1.end),
+        );
+    }
+}
+
+/// The position of `]` when an item starts with a link reference definition: `[label]: destination`, then at most a
+/// quoted title. Markdown parses no other text as one, so the pinned rule sees no other text.
+fn refdef(text: &str) -> Option<usize> {
+    let close = text.strip_prefix('[')?.find("]:")? + 1;
+    let label = text.get(1..close)?;
+    let rest = text.get(close + 2..)?.trim();
+    let (destination, title) = rest.split_once([' ', '\t']).unwrap_or((rest, ""));
+    let title = title.trim();
+    let quoted = title.len() >= 2
+        && matches!(
+            (title.chars().next(), title.chars().last()),
+            (Some('"'), Some('"')) | (Some('\''), Some('\'')) | (Some('('), Some(')'))
+        );
+    (!label.trim().is_empty() && !label.contains('[') && !destination.is_empty() && (title.is_empty() || quoted))
+        .then_some(close)
+}
+
+/// The width from a list marker to the text of its item: `*`, `-` or `+`, or one to nine digits with `.` or `)`,
+/// then one to four spaces. An empty item and five spaces or more count as one space.
+fn list_marker(rest: &str) -> Option<usize> {
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let mark = match rest.as_bytes().get(digits)? {
+        b'*' | b'-' | b'+' if digits == 0 => 1,
+        b'.' | b')' if (1..=9).contains(&digits) => digits + 1,
+        _ => return None,
+    };
+    let text = rest.get(mark..)?.trim_start_matches(' ');
+    match rest.len() - mark - text.len() {
+        _ if text.is_empty() => Some(mark + 1),
+        0 => None,
+        spaces @ 1..=4 => Some(mark + spaces),
+        _ => Some(mark + 1),
     }
 }
 

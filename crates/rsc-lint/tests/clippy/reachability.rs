@@ -305,3 +305,27 @@ fn duplicate_name() {
         .collect();
     assert_eq!(found, [Some("pub fn g()")]);
 }
+
+/// Each module file and macro branch names the tree and the item that add it, so a host can apply the attributes
+/// of `#[allow(...)] mod a;` to the file `a.rs`. The crate root has none.
+#[test]
+fn declarations() {
+    let lib = "#[allow(dead_code)]\nmod a;\ncfg_select! {\n    _ => { mod b; }\n}\n";
+    let facts = read(&[("lib.rs", lib), ("a.rs", "pub fn f() {}\n"), ("b.rs", "")]);
+    let paths: Vec<&str> = facts.files().map(|(p, _)| p).collect();
+    let mut rows: Vec<_> = (0..paths.len())
+        .map(|i| (paths[i], facts.declaration(i).map(|(f, at)| (paths[f], at))))
+        .collect();
+    rows.sort();
+    let call = lib.find("cfg_select").unwrap_or_default();
+    let inner = lib.find("mod b").unwrap_or_default();
+    assert_eq!(
+        rows,
+        [
+            ("a.rs", Some(("lib.rs", 0))),
+            ("b.rs", Some(("lib.rs", inner))),
+            ("lib.rs", None),
+            ("lib.rs", Some(("lib.rs", call)))
+        ]
+    );
+}
