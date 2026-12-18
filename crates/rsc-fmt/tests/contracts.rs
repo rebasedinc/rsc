@@ -1659,6 +1659,13 @@ fn comments_follow_their_attribute_and_statement() {
     check_launch!("attribute-layout/comments", by_style);
 }
 
+/// Between attributes the whole comment must fit. A field or statement reserves its final punctuation.
+/// The formatter kept long comments inline and used the item alignment between two attributes.
+#[test]
+fn attribute_comment_width() {
+    check_launch!("attribute-layout/comment-width", by_style);
+}
+
 /// A single tail can lose its block in a closure. Dropping a statement or required braces changes the program.
 #[test]
 fn closure_tails_keep_statements_and_explicit_types() {
@@ -7544,6 +7551,39 @@ fn call_width() {
     check_launch!("macro-wrap/call-width", by_style);
 }
 
+/// A nested block uses its caller's argument width. The outer punctuation split the block two columns early.
+#[test]
+fn nested_block_limit() {
+    check_launch!("chain-width/nested-block-limit");
+}
+
+/// Style 2024 measures a method chain after the macro name with either delimiter.
+/// Treating brackets as an array kept the receiver beside a long name. Moving the whole chain added an extra indent.
+#[test]
+fn bracket_chains() {
+    check_launch!("macro-wrap/bracket-chains", by_style);
+}
+
+/// A cast can use the row of its array or tuple. The element width split the call before the cast.
+#[test]
+fn cast_elements() {
+    check_launch!("chain-width/cast-elements");
+}
+
+/// A macro value and a sole macro argument can break inside the group even when the row fits.
+/// The formatter kept the group on one row. Style 2021 keeps a short array only when the whole list fits.
+#[test]
+fn macro_value_width() {
+    check_launch!("macro-wrap/value-width", by_style);
+}
+
+/// An array with attributes needs separate rows in a call with several arguments.
+/// The call counted only ordinary comments. A short macro value also ignored the line end after a comment.
+#[test]
+fn array_attributes() {
+    check_launch!("macro-wrap/array-attributes");
+}
+
 /// Rustfmt reads a tracing argument such as `?kind` as a type, so it formats the call. It keeps `%kind` and `?self.kind` unchanged.
 /// The formatter could not parse `?kind` and kept each such call on one row past the limit.
 #[test]
@@ -7961,6 +8001,13 @@ fn path_macro() {
 #[test]
 fn arm_blocks() {
     check_launch!("chain-width/arm-blocks", by_style);
+}
+
+/// A macro rule can expand to statements or an item. The call reader kept the entire definition on one row.
+/// The block layout must keep the metavariables, literal text and matcher intact.
+#[test]
+fn expansion_statements() {
+    check_launch!("macro-wrap/expansion-statements");
 }
 
 /// A closure header shares the remaining width of all its enclosing calls.

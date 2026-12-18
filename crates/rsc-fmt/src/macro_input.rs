@@ -1,6 +1,7 @@
 //! Retain the delimiters, spellings, and punctuation spacing visible to a procedural macro.
 
 use alloc::borrow::Cow;
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use rsc_syntax::{Doc, Edition, Kind, SyntaxNode, lex};
 
@@ -134,6 +135,51 @@ fn trivia(kind: Kind) -> bool {
 
 fn punctuation(kind: Kind) -> bool {
     matches!(kind, Kind::Punct(b) if !matches!(b, b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'_'))
+}
+
+/// Give each metavariable a name of the same width. Reject repetitions, nested definitions and name collisions.
+/// Restore the dollar signs only in identifiers. A literal can contain the same text.
+pub(super) fn expansion(
+    body: SyntaxNode<'_>,
+    edition: Edition,
+    format: impl FnOnce(&[u8]) -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    let text = body.text();
+    let mut input = text.to_vec();
+    let mut names = BTreeSet::new();
+    let mut tokens = lex(text, edition);
+    while let Some(token) = tokens.next() {
+        if token.kind == Kind::Punct(b'$') {
+            let name = tokens.next()?;
+            if !matches!(name.kind, Kind::Ident | Kind::Keyword) || token.range.end != name.range.start {
+                return None;
+            }
+            names.insert(&text[name.range]);
+            input[token.range.start] = b'z';
+        } else if matches!(token.kind, Kind::Ident | Kind::Keyword)
+            && matches!(&text[token.range], b"macro" | b"macro_rules")
+        {
+            // A nested definition would start another block parse.
+            return None;
+        }
+    }
+    let substitute = |word: &[u8]| word.strip_prefix(b"z").is_some_and(|name| names.contains(name));
+    // Rustfmt also checks for a name collision in a literal or comment.
+    if text
+        .split(|&b| b.is_ascii() && !b.is_ascii_alphanumeric() && b != b'_')
+        .any(substitute)
+    {
+        return None;
+    }
+    let output = format(&input)?;
+    let mut restored = input;
+    restored.clone_from(&output);
+    for t in lex(&output, edition) {
+        if t.kind == Kind::Ident && substitute(&output[t.range.clone()]) {
+            restored[t.range.start] = b'$';
+        }
+    }
+    same_gaps(body, &restored, edition).then_some(restored)
 }
 
 /// Rustfmt reads a tracing argument such as `?value` as a type with a `?` bound. A borrow has the same width and parses as an expression.

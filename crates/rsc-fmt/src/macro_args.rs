@@ -957,10 +957,21 @@ fn closure_chain(group: SyntaxNode<'_>) -> bool {
 }
 
 impl<'s> MethodChain<'s> {
+    /// A chain with several links breaks even on a fresh row when it passes 60 columns.
+    pub(super) fn breaks(group: SyntaxNode<'_>, width: usize) -> bool {
+        width > 62 + usize::from(group.text()[..group.range().len() - 1].trim_ascii_end().ends_with(b","))
+            && Self::plain(group)
+            && group
+                .children()
+                .filter(|c| matches!(c, Element::Token(Kind::Punct(b'.'), _)))
+                .nth(1)
+                .is_some()
+    }
+
     /// Accept a single receiver followed by fields and calls. Leave other macro grammars opaque.
     pub(super) fn plain(node: SyntaxNode<'_>) -> bool {
         let text = node.text();
-        if !text.starts_with(b"(") || !text.contains(&b'.') {
+        if !matches!(text.first(), Some(b'(' | b'[')) || !text.contains(&b'.') {
             return false;
         }
         let mut parts = node
@@ -1002,7 +1013,10 @@ impl<'s> MethodChain<'s> {
                 }
                 Element::Node(group) if group.text().starts_with(b"[") && !group.text().contains(&b'\n') => {}
                 Element::Token(Kind::Punct(b'?'), _) if call => {}
-                Element::Token(Kind::Punct(b')'), _) => return method && call,
+                Element::Token(Kind::Punct(b','), _) if text.starts_with(b"[") => {
+                    return method && call && matches!(parts.next(), Some(Element::Token(Kind::Punct(b']'), _)));
+                }
+                Element::Token(Kind::Punct(b')' | b']'), _) => return method && call,
                 _ => return false,
             }
         }

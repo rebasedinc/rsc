@@ -6856,7 +6856,10 @@ pub(super) fn move_value(
             return fits_below(prefix + inner.range().start - group.range().start + 1);
         }
         if let Some(shape) = crate::macro_args::Shape::read(group) {
-            return (shape.count <= 1 || shape.width <= 62) && fits_below(prefix + shape.width);
+            // A chain that breaks on either row keeps the indentation of the binding.
+            return (shape.count <= 1 || shape.width <= 62)
+                && fits_below(prefix + shape.width)
+                && !crate::macro_args::MethodChain::breaks(group, shape.width);
         }
         // A vector can keep a multiline record unchanged. Only its first row shares the binding.
         let mut row = group.text();

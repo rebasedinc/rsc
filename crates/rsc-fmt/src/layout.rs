@@ -2981,6 +2981,42 @@ impl<'s> Lines<'s> {
         Some(())
     }
 
+    /// A one-row definition can contain a block of statements or items in each arm.
+    fn rule_block(&self, body: SyntaxNode<'_>) -> Option<Vec<u8>> {
+        macro_input::expansion(body, self.edition, |input| {
+            let block = input.starts_with(b"{{") && input.ends_with(b"}}");
+            let code = if block { &input[1..input.len() - 1] } else { input };
+            let tree = rsc_syntax::parse_expression(code, self.edition);
+            // Rustfmt keeps the rule when a nested macro uses its own argument grammar.
+            // Check both expression and item macros. A braced macro keeps its body.
+            if tree.diagnostics().iter().any(|d| d.rejects_parse())
+                || tree.root().descendants().any(|node| {
+                    matches!(node.kind(), NodeKind::Expression | NodeKind::Item)
+                        && node.child_nodes().any(|n| {
+                            n.kind() == NodeKind::TokenTree
+                                && n.text().starts_with(b"(")
+                                && n.parse_expression().is_none()
+                        })
+                })
+            {
+                return None;
+            }
+            let options = Options {
+                style_edition: self.style,
+            };
+            let output = layout(&tree, options, self.depth, Vec::new(), true).ok()?;
+            let text = output.trim_ascii();
+            if !text.contains(&b'\n') || overflow(&output, 0) != 0 {
+                return None;
+            }
+            if block {
+                Some([b"{", text, b"}"].concat())
+            } else {
+                Some(text.to_vec())
+            }
+        })
+    }
+
     /// Only rewrite a complete list of braced expansions. A matcher always keeps its source tokens.
     fn rules(&mut self, item: SyntaxNode<'_>, start: usize, source: &[u8]) -> Option<()> {
         let group = item.children().find_map(|child| match child {
@@ -3023,6 +3059,7 @@ impl<'s> Lines<'s> {
             self.write(b" }");
             return Some(());
         }
+        let one_row = !group.text().contains(&b'\n');
         let mut first = true;
         let mut arms = group
             .children()
@@ -3077,9 +3114,13 @@ impl<'s> Lines<'s> {
             self.depth += 1;
             self.write(matcher.text());
             self.write(b" => {");
-            self.depth += 1;
-            self.rule_expansion(body, source)?;
-            self.depth -= 1;
+            if one_row && let Some(output) = self.rule_block(body) {
+                self.raw(&output[1..output.len() - 1]);
+            } else {
+                self.depth += 1;
+                self.rule_expansion(body, source)?;
+                self.depth -= 1;
+            }
             self.write(close);
             self.depth -= 1;
         }
@@ -3301,16 +3342,16 @@ impl<'s> Lines<'s> {
         let width = chains::row_width(text);
         // Rustfmt can break a group that fits when its arguments pass the call width of 60 columns.
         // Other text than ASCII keeps the measure of the argument reader.
-        // Style 2021 keeps such a group when its sole argument is in parentheses.
         let fits = !text.contains(&b'\n') && column + width + closing <= 100;
-        let grouped = text[1..text.len() - 1].trim_ascii();
+        // Even a short group can contain an attribute or a record with more than 18 columns between its brace spaces.
         if text.starts_with(b"{")
             || fits
-                && (width <= 62
-                    || !text.is_ascii()
-                    || self.style == crate::StyleEdition::E2021
-                        && grouped.starts_with(b"(")
-                        && group.child_nodes().any(|n| n.text() == grouped))
+                && (!text.is_ascii()
+                    || width <= 62
+                        && !text.contains(&b'#')
+                        && !group
+                            .child_nodes()
+                            .any(|n| n.text().starts_with(b"{") && n.text().len() > 22))
         {
             return None;
         }
@@ -3322,23 +3363,50 @@ impl<'s> Lines<'s> {
             }
             after_comment = matches!(kind, Kind::LineComment(_));
         }
-        // A call that starts its row, a sole argument, a field value or a value that cannot fit on the next row keeps its column.
-        // Rustfmt moves a value that fits on the next row, and a condition can move with its whole expression.
+        // Rustfmt can move a value to the next row if only the indentation prevents a fit.
         let before = self.bytes[self.start..]
             .strip_suffix(b"!")?
             .strip_suffix(path)?
             .trim_ascii();
         let value = before.ends_with(b" =") && !before.ends_with(b"= =") || before.ends_with(b"return");
-        if !before.is_empty()
-            && !(in_place && (before.ends_with(b"(") || before.ends_with(b":")))
-            && !(value && (self.depth + 1) * 4 + path.len() + 1 + width + closing > 100)
-            // A sole argument or a value that fits can also break for an enclosing call. The argument reader keeps it.
-            || fits && !(before.is_empty() || in_place && before.ends_with(b":"))
+        let sole = in_place && before.ends_with(b"(");
+        // A method on its own row can rejoin the receiver. Let the array choose its rows at the final column.
+        if fits && sole && before.starts_with(b".") && text.starts_with(b"[") {
+            return None;
+        }
+        if value {
+            if !fits
+                && !text.contains(&b'\n')
+                && (self.depth + 1) * 4 + path.len() + 1 + width + closing <= 100
+                && !macro_args::MethodChain::breaks(group, width)
+            {
+                return None;
+            }
+        } else if !before.is_empty() && !sole && !(in_place && before.ends_with(b":")) {
+            return None;
+        }
+        // Style 2021 keeps parentheses and packed arrays on one row inside a macro.
+        // A surrounding call limits its sole argument to 60 columns.
+        if fits
+            && !sole
+            && self.style == crate::StyleEdition::E2021
+            && let grouped = text[1..text.len() - 1].trim_ascii()
+            && matches!(grouped.first(), Some(b'(' | b'['))
+            && group.child_nodes().any(|n| {
+                n.text() == grouped
+                    && (grouped[0] == b'(' || macro_args::Shape::read(n).is_some_and(|s| s.short_values))
+            })
         {
             return None;
         }
-        // Rustfmt formats parentheses as a call and brackets as an array.
-        let callee = if text.starts_with(b"(") { path.len() + 1 } else { 0 };
+        // A single method chain in style 2024 needs the callee width even between brackets.
+        let bracket_call =
+            self.style == crate::StyleEdition::E2024 && text.starts_with(b"[") && macro_args::MethodChain::plain(group);
+        let callee = if text.starts_with(b"(") || bracket_call {
+            path.len() + 1
+        } else {
+            0
+        };
         let pad = (column + closing).checked_sub(self.depth * 4 + callee)?;
         let mut call = Vec::with_capacity(pad + callee + text.len());
         call.resize(pad, b'!');
@@ -3347,7 +3415,13 @@ impl<'s> Lines<'s> {
             call.push(b'_');
         }
         let (arguments, sigils) = macro_input::sigils(text, self.edition);
-        call.extend_from_slice(&arguments);
+        if bracket_call {
+            call.push(b'(');
+            call.extend_from_slice(&arguments[1..arguments.len() - 1]);
+            call.push(b')');
+        } else {
+            call.extend_from_slice(&arguments);
+        }
         let tree = rsc_syntax::parse_expression(&call, self.edition);
         if tree.diagnostics().iter().any(|d| d.rejects_parse()) {
             return None;
@@ -3368,7 +3442,11 @@ impl<'s> Lines<'s> {
         if overflow(&layout, column) != 0 || fits && !layout.contains(&b'\n') {
             return None;
         }
-        let argument = macro_input::source_commas(group, &layout, self.edition);
+        let mut argument = macro_input::source_commas(group, &layout, self.edition);
+        if bracket_call {
+            *argument.first_mut()? = b'[';
+            *argument.last_mut()? = b']';
+        }
         if !macro_input::same_contacts(group, &argument, self.edition) {
             return None;
         }
@@ -4374,10 +4452,12 @@ fn list_open<'s>(
                 || chains::multiline_tuple(value)
                 || value.kind() == NodeKind::Aggregate
                     && value.text().starts_with(b"[")
-                    && value.text().contains(&b'/')
-                    && value
-                        .children()
-                        .any(|c| matches!(c, Element::Token(Kind::LineComment(_), _)));
+                    && (value.text().contains(&b'/') || value.text().contains(&b'#'))
+                    && value.children().any(|child| match child {
+                        Element::Token(token, _) => matches!(token, Kind::LineComment(_)),
+                        // The parser attaches documentation to the element as an attribute.
+                        Element::Node(n) => n.kind() == NodeKind::Attribute || n.text().starts_with(b"#"),
+                    });
             prior_block = chains::multiline_block(value, style);
             // A final block shares only its header with the preceding arguments.
             nested_call = nested_call || prior_block.is_none() && block_argument(value);
@@ -4547,7 +4627,10 @@ fn list_open<'s>(
                     && let Some(width) = chains::operand_width(value)
                 {
                     Elements::Range(chains::line_width(width))
-                } else if let Some(tries) = chains::element_call(value) {
+                // A cast can use the entire row before its left operand needs to split.
+                } else if value.kind() != NodeKind::Binary
+                    && let Some(tries) = chains::element_call(value)
+                {
                     Elements::Call { tries }
                 } else {
                     Elements::Single
@@ -5896,8 +5979,9 @@ fn inline_room(lines: &Lines<'_>, lists: &Lists, suffix: u8) -> usize {
             let limit = (width + usize::from(suffix)).saturating_sub(usize::from(enclosed));
             room = room.min(limit.saturating_sub(end - start));
         } else if direct || nested {
-            // Closing punctuation uses the line width but sits outside the argument list.
-            room = room.min((60 + if direct { usize::from(suffix) } else { 0 }).saturating_sub(end - start));
+            // The argument includes one closing parenthesis per inner call. The rest uses only the line width.
+            let outside = usize::from(suffix).saturating_sub(depth);
+            room = room.min((60 + outside).saturating_sub(end - start));
         }
     }
     room
@@ -9203,12 +9287,43 @@ fn write_comment(
     let trait_note = next.is_some_and(|p| matches!(p.role, Role::Brace(Body::Trait)) && p.text == b"{")
         && chains::token_width(part.text).is_some_and(|width| lines.column() + 1 + width <= 100);
     // Style 2021 fits the start of a trailing line comment inside the 80-column comment width.
-    let separate = closing_body
+    let mut separate = closing_body
         && parts.style == crate::StyleEdition::E2021
         && matches!(body, Some(Body::Block | Body::FunctionBlock))
         && matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
         && previous.is_some_and(|p| p.text == b";")
         && lines.printed_width(0) >= 80;
+    let mut item_note = false;
+    if matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
+        && let Some(Part {
+            role: Role::Attribute { parent, comma, .. },
+            text,
+            ..
+        }) = previous
+        && text.starts_with(b"#[")
+    {
+        if next.is_some_and(|p| matches!(p.role, Role::Attribute { .. })) {
+            // Between attributes rustfmt counts the bytes of the whole comment and one leading space.
+            let mut rows = source[part.range.clone()].split(|&b| b == b'\n');
+            let first = rows.next().unwrap_or_default().trim_ascii_end().len();
+            separate = rows.fold(first + 1, |width, row| {
+                width + 1 + lines.depth * 4 + row.trim_ascii().len()
+            }) > 100;
+        } else if *parent == NodeKind::Field {
+            separate = lines.printed_width(0) + 1 + chains::row_width(part.text) + usize::from(*comma) > 100;
+        } else if *parent == NodeKind::Statement
+            && let Some(frame) = parts.stack.iter().rev().find(|f| f.node.kind() == NodeKind::Statement)
+        {
+            // A macro statement uses the item rule. A binding needs no space for its terminator here.
+            let expr = frame.node.child_nodes().find(|n| n.kind() != NodeKind::Attribute);
+            item_note = expr.and_then(macro_args::call_group).is_some();
+            let suffix = usize::from(frame.node.text().ends_with(b";") && !next.is_some_and(|p| p.text == b"let"))
+                + usize::from(expr.is_some_and(|n| is_jump(n, source)));
+            separate = !item_note && lines.printed_width(0) + 1 + chains::row_width(part.text) + suffix > 100;
+        } else {
+            item_note = *parent == NodeKind::Item;
+        }
+    }
     let inline = !separate
         && (flat_declaration
             || trait_note
@@ -9303,19 +9418,7 @@ fn write_comment(
         alias_indent
     } else if block_line {
         Some(column)
-    } else if grouped
-        && inline
-        && parts.style == crate::StyleEdition::E2021
-        && previous.is_some_and(|p| {
-            matches!(
-                p.role,
-                Role::Attribute {
-                    parent: NodeKind::Item,
-                    ..
-                }
-            ) && p.text.starts_with(b"#[")
-        })
-    {
+    } else if grouped && inline && parts.style == crate::StyleEdition::E2021 && item_note {
         Some(lines.printed_width(0))
     } else if grouped && previous.is_some_and(Part::leads_empty_arm) {
         // Only the first comment line follows the extra indentation of the empty block.

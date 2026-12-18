@@ -160,6 +160,12 @@ A comment between a closing brace and `else` gets its own rows at the indentatio
 After an import, style 2021 aligns only the line comments that follow a trailing line comment. They end the import group, so the imports keep their order.
 A trailing block comment starts the next comment at the block indentation in both styles. [Style 2021](../../crates/rsc-fmt/tests/fixtures/statement-layout/import-comments-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/statement-layout/import-comments-2024.rs)
 [Style 2021](../../crates/rsc-fmt/tests/fixtures/attribute-layout/comments-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/attribute-layout/comments-2024.rs)
+Between attributes, rustfmt counts the bytes of the whole line comment group and one space against a limit of 100.
+Both styles use the block indentation for the next comment line.
+After the last field or statement attribute, the first line must fit beside the attribute with room for the final punctuation.
+A binding needs no space for its semicolon here. A macro statement follows the item rule.
+Only style 2021 aligns the continued comment with the first comment after the last item attribute.
+[Style 2021](../../crates/rsc-fmt/tests/fixtures/attribute-layout/comment-width-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/attribute-layout/comment-width-2024.rs)
 The tests cover one-element tuples, borrowed arguments, and closures under both default styles. [Type examples](../../crates/rsc-fmt/tests/fixtures/type-width) · [Method examples](../../crates/rsc-fmt/tests/fixtures/closure-chains)
 
 A multiline tuple type can split its enclosing field list. A multiline field attribute ends before the field type.
@@ -290,6 +296,7 @@ The [expected output](../../crates/rsc-fmt/tests/fixtures/chain-width/arguments-
 A [nested call](../../crates/rsc-fmt/tests/fixtures/chain-width/method-first-row-default.rs) can keep two function names beside the method.
 The formatter checks the opening parentheses against the 60-column argument limit and the 100-column line limit.
 It counts a [cast](../../crates/rsc-fmt/tests/fixtures/chain-width/tuple-cast-default.rs) with its target type.
+As the only element in an array or tuple, a [cast](../../crates/rsc-fmt/tests/fixtures/chain-width/cast-elements-default.rs) can use the full line before its operand splits.
 A [tuple](../../crates/rsc-fmt/tests/fixtures/chain-width/tuple-room-default.rs) also needs space for the closing parenthesis of its caller.
 
 A [conditional](../../crates/rsc-fmt/tests/fixtures/chain-width/conditional-closers-default.rs) can end its row with a comma when the enclosing call spans several lines.
@@ -499,6 +506,8 @@ The formatter preserves a [typed declaration](../../crates/rsc-fmt/tests/fixture
 
 For a [final block](../../crates/rsc-fmt/tests/fixtures/chain-width/final-blocks-default.rs), count the earlier arguments, separators and text through the opening brace.
 The first `schedule` call uses exactly 60 columns for this part. One more column moves both arguments to separate lines.
+For a [block inside nested calls](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-block-limit-default.rs), each inner closing parenthesis counts toward the outer argument width.
+The outer closing parenthesis and semicolon count only toward the line limit.
 A [wrapped closure](../../crates/rsc-fmt/tests/fixtures/chain-width/nested-callbacks-default.rs) can force the enclosing list to split.
 Follow each borrow, cast and try operator to the call. Stop at a sibling argument.
 A long method chain inside the callback can force a block, even when the input omits the braces.
@@ -735,11 +744,16 @@ A long macro group on one row can hold a struct literal, a closure, an `if` or a
 When each element is an expression and not each element is simple, rustfmt formats the group as the arguments of a function call, or as an array for brackets.
 The formatter does the same with a layout of the parsed group at the column of the macro. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/expression-groups.rs)
 It keeps each token, the joint spacing of punctuation and the comma before each closing delimiter, as rustfmt does inside a macro.
-The rule applies to a macro that starts its row, and to a value after `=` or `return` that cannot fit on the next row. Rustfmt moves a value that fits there.
+The rule applies to a macro that starts its row and to a value after `=` or `return`.
+Rustfmt can move a value that fits on the next row. A chain that breaks on either row keeps the indentation of the binding.
 It also applies to the sole argument of a call and to the value of a vertical field. Rustfmt lets that macro overflow, as in `fold(vec![`. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/in-place-groups.rs)
 A group that fits its row gets the same layout when its arguments pass the call width of 60 columns, as in `assert!(matches!(`.
-This applies to a group that starts its row or is the value of a vertical field. A group with other text than ASCII keeps the measure of the argument reader.
-Style 2021 keeps such a group when its sole argument is in parentheses, as rustfmt does. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/call-width.rs)
+A group with other text than ASCII keeps the measure of the argument reader.
+Style 2021 can keep a [parenthesized argument](../../crates/rsc-fmt/tests/fixtures/macro-wrap/call-width.rs) or a [packed array](../../crates/rsc-fmt/tests/fixtures/macro-wrap/value-width-2021.rs) on that row.
+When the macro is the sole argument of another call, the outer call also limits the argument width.
+Even a short group can split at the 18-column field limit of a [record](../../crates/rsc-fmt/tests/fixtures/macro-wrap/value-width-2024.rs).
+If a method can rejoin its receiver, a bracketed macro argument uses the final column of the call.
+In a call with several arguments, an [array with element attributes](../../crates/rsc-fmt/tests/fixtures/macro-wrap/array-attributes-default.rs) puts each argument on its own row.
 Rustfmt reads a tracing argument such as `?kind` as a type, and formats the call. The formatter parses that argument as a borrow of the same width and gives back the `?`.
 A call with `%kind` or `?self.kind` keeps its source, as in rustfmt. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/tracing-arguments.rs)
 A line comment inside the group keeps its line end. Any other line end in the source keeps the source of the group.
@@ -756,14 +770,19 @@ The formatter can put each `const`, `static` or `type` declaration on its own li
 In a `macro_rules!` definition, the formatter can wrap calls and sequences of calls joined by `&&` or `||`.
 A short expression inside two pairs of braces can share the matcher line in [style 2024](../../crates/rsc-fmt/tests/fixtures/macro-wrap/expansion-blocks-2024.rs).
 [Style 2021](../../crates/rsc-fmt/tests/fixtures/macro-wrap/expansion-blocks-2021.rs) puts the expression on a separate line.
-It preserves the matcher and leaves unsupported expansions, including repetitions, in their original form.
+For a [one-row definition](../../crates/rsc-fmt/tests/fixtures/macro-wrap/expansion-statements.rs), the formatter can lay out a block of statements or items.
+It replaces each `$name` in the expansion with a temporary identifier of the same width. It restores the original spelling after layout.
+The [result](../../crates/rsc-fmt/tests/fixtures/macro-wrap/expansion-statements-default.rs) keeps each matcher, token and gap between tokens. Only the whitespace inside a gap can change.
+Repetitions and name collisions keep their original form. The block layout also needs each row to fit.
+For a nested macro with parentheses, the block reader must recognize the arguments as expressions. Inputs such as `bindgen!(in $path)` keep their source.
 
 Both default rustfmt styles change `#[error("missing",)]` to `#[error("missing")]`.
 A derive macro can inspect the comma. The native formatter keeps it.
 The comparison still counts this change as a byte difference.
 
 For a single multiline method chain in a macro call, style 2021 can keep the receiver beside the opening parenthesis.
-Style 2024 gives the chain its own line. [Style 2021](../../crates/rsc-fmt/tests/fixtures/macro-wrap/assertions-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/macro-wrap/assertions-2024.rs)
+Style 2024 gives the chain its own line when the macro name with `!` has at least four characters. [Style 2021](../../crates/rsc-fmt/tests/fixtures/macro-wrap/assertions-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/macro-wrap/assertions-2024.rs)
+The same rule applies to [brackets](../../crates/rsc-fmt/tests/fixtures/macro-wrap/bracket-chains-2024.rs). A plain array keeps the receiver beside the opening bracket.
 A short chain can use one line. After a multiline receiver, a method aligns with the receiver's closing parenthesis.
 [Chain examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/links.rs)
 
