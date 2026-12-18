@@ -13,8 +13,14 @@ const POLICY: RuleFile<'static> = RuleFile {
     bytes: include_bytes!("../tests/fixtures/repository.rules"),
 };
 
+// Syntax rules take the edit, undo, policy and module comparisons too.
+const SYNTAX: RuleFile<'static> = RuleFile {
+    name: "syntax",
+    bytes: b"v1 workspace::no_dbg macro dbg => D.\nv1 workspace::no_unwrap method unwrap => U.\nv1 workspace::no_new call Vec::new => N.\nv1 workspace::no_mutex path std::sync::Mutex => P.\n",
+};
+
 pub(super) fn input(bytes: &[u8]) {
-    let rules = Rules::compile(&[POLICY], |_, level| level).expect("committed rule definitions");
+    let rules = Rules::compile(&[POLICY, SYNTAX], |_, level| level).expect("committed rule definitions");
     if let Some(split) = bytes.iter().position(|&b| b == 0) {
         let before = parse(&bytes[..split], Edition::E2024);
         let after = parse(&bytes[split + 1..], Edition::E2024);
@@ -270,8 +276,9 @@ pub(super) fn input(bytes: &[u8]) {
                 CheckError::RuleLimit {
                     rule, origin, range, ..
                 } => {
-                    if let Origin::Workspace { range, .. } = origin {
-                        assert_eq!(POLICY.bytes.get(range), Some(rule.as_bytes()));
+                    if let Origin::Workspace { file, range } = origin {
+                        let definitions = if file == SYNTAX.name { SYNTAX } else { POLICY };
+                        assert_eq!(definitions.bytes.get(range), Some(rule.as_bytes()));
                     }
                     range
                 }

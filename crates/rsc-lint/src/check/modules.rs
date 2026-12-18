@@ -5,7 +5,8 @@ use std::{borrow::Cow, collections::BTreeMap, ops::Range, sync::Arc};
 use rsc_syntax::{Edition, SyntaxTree};
 
 use super::{
-    Attribute, Capture, CheckError, Effect, Evaluation, Event, Finding, Level, Limits, RuleLimit, Rules, Scopes, Work,
+    Attribute, Capture, CheckError, Effect, Evaluation, Event, Finding, Form, Level, Limits, RuleLimit, Rules, Scopes,
+    Work,
 };
 
 // The parser bounds each source below 4 GiB. Names occupy disjoint bytes of that source.
@@ -40,6 +41,11 @@ enum Kind {
         slot: Option<u16>,
         args: crate::attribute::Arguments,
         conditional: bool,
+    },
+    /// A macro invocation, method call or path call. The name holds its written segments joined by `::`.
+    Syntax {
+        form: Form,
+        name: Range<u32>,
     },
     Child,
 }
@@ -127,6 +133,26 @@ impl Inputs {
         Ok(())
     }
 
+    // Record only the uses that the policy's syntax rules match. Each name is a path, so storing all would cost
+    // memory for each name of a workspace. A recheck can drop syntax rules. A new syntax rule needs a new preparation.
+    pub(super) fn syntax<'a>(
+        &mut self,
+        at: usize,
+        (form, range): (Form, Range<usize>),
+        words: &[&[u8]],
+        rules: &Rules<'a>,
+        remaining: &mut usize,
+    ) -> Result<(), CheckError<'a>> {
+        *remaining = remaining
+            .checked_sub(words.len())
+            .ok_or_else(|| CheckError::Work(range.clone()))?;
+        if rules.syntax(form, words).next().is_some() {
+            let name = self.name(&words.join(&b"::"[..]));
+            self.push(at, range, Kind::Syntax { form, name }, true);
+        }
+        Ok(())
+    }
+
     fn name(&mut self, bytes: &[u8]) -> Range<u32> {
         let start = self.names.len();
         self.names.extend_from_slice(bytes);
@@ -160,7 +186,7 @@ impl Inputs {
             let enabled = previous.active.get(active) == Some(&offset(index));
             active += usize::from(enabled);
             let cost = match &action.kind {
-                Kind::Attribute { name, .. } => 1 + expand(name).len().div_ceil(64),
+                Kind::Attribute { name, .. } | Kind::Syntax { name, .. } => 1 + expand(name).len().div_ceil(64),
                 _ => 1,
             };
             *remaining = remaining
@@ -183,6 +209,10 @@ impl Inputs {
                     slot: *slot,
                     args: *args,
                     conditional: *conditional,
+                },
+                Kind::Syntax { form, name } => Kind::Syntax {
+                    form: *form,
+                    name: self.name(&previous.names[expand(name)]),
                 },
             };
             self.push(
@@ -271,7 +301,7 @@ impl<'a> CheckedModules<'_, '_, 'a> {
 /// A module check failed. The declaration range belongs to the parent module.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ModuleError<'a> {
-    /// The previous selection skipped syntax. Prepare the root before enabling rules.
+    /// The previous selection skipped syntax, or lacked a syntax rule of this policy. Prepare the root with this policy.
     Unprepared(usize),
     /// The evaluator stopped in the named module.
     Check {
@@ -458,7 +488,8 @@ impl<'p, 'a> PreparedModule<'p, 'a> {
         if !policy.needs_syntax() {
             return Ok((results, 0));
         }
-        if !self.policy.needs_syntax() {
+        // A preparation records only the uses of its own syntax rules.
+        if !self.policy.needs_syntax() || !self.policy.covers(policy) {
             return Err(ModuleError::Unprepared(root));
         }
         let original = std::ptr::eq(policy, self.policy);
@@ -589,6 +620,24 @@ impl<'p, 'a> PreparedModule<'p, 'a> {
                         at,
                         range: range.clone(),
                         effect: Effect::Match(pattern.rule),
+                    })?;
+                }
+            }
+            Kind::Syntax { form, name } => {
+                let words: Vec<&[u8]> = self.inputs.names[expand(name)]
+                    .split(|&b| b == b':')
+                    .filter(|word| !word.is_empty())
+                    .collect();
+                let mut selected = policy.syntax(*form, &words).peekable();
+                begin(selected.peek().copied())?;
+                for (i, rule) in selected.enumerate() {
+                    if i != 0 {
+                        spend(Some(rule))?;
+                    }
+                    scopes.apply(Event {
+                        at,
+                        range: range.clone(),
+                        effect: Effect::Match(rule),
                     })?;
                 }
             }

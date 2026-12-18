@@ -1,0 +1,4 @@
+v1 workspace::no_dbg macro dbg => Remove the debug macro.
+v1 workspace::no_unwrap method unwrap => Handle the error.
+v1 workspace::no_exit call std::process::exit => Return an error.
+v1 workspace::no_mutex path std::sync::Mutex => Use parking_lot.

@@ -14,7 +14,7 @@ use crate::{
 pub struct Work {
     /// Item nodes entered by the evaluator, including nested items.
     pub visited_items: usize,
-    /// Enabled workspace predicates dispatched on a matching attribute.
+    /// Enabled workspace predicates dispatched on a matching attribute, and syntax rule matches.
     pub predicates: usize,
     /// Item subtrees reused as a unit, including those inside changed items.
     pub reused_items: usize,
@@ -69,7 +69,8 @@ impl<'rules> Rules<'rules> {
     /// Apply this policy to the original tree of a completed check.
     ///
     /// Reuse matches by qualified name, attribute, and predicate. Only changed or newly enabled
-    /// predicates run. The result borrows the new definitions and the original tree.
+    /// predicates run. A policy with syntax rules checks the tree again. The result borrows the new definitions
+    /// and the original tree.
     ///
     /// # Errors
     /// Returns the same errors as [`Rules::check_file`]. The earlier result stays valid.
@@ -78,7 +79,7 @@ impl<'rules> Rules<'rules> {
         previous: &CheckedFile<'_, '_, 't>,
         limits: Limits,
     ) -> Result<CheckedFile<'p, 'rules, 't>, CheckError<'rules>> {
-        if !previous.rules.needs_syntax() || !self.needs_syntax() {
+        if !previous.rules.needs_syntax() || !self.needs_syntax() || !self.by_syntax.is_empty() {
             return self.check_file(previous.tree, limits);
         }
         self.revise(previous.tree, limits, |evaluation| {

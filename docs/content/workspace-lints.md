@@ -30,6 +30,44 @@ With `#[allow(dead_code)]` at byte zero on a function, the first rule reports `0
 With `// #[allow(dead_code)]` above the same function, it reports nothing.
 With `#[expect(dead_code, reason = "Private fixture.")]`, the second rule reports nothing.
 
+## Match macros, methods, calls and paths
+
+A rule can also select a use of a name in the written source.
+Write the input `macro`, `method`, `call` or `path` after the rule name, then its name or path.
+Together they replace the Clippy settings `disallowed-macros`, `disallowed-methods` and `disallowed-types`, with no compile.
+
+```text
+v1 workspace::no_dbg macro dbg => Remove the debug macro before you commit.
+v1 workspace::no_unwrap method unwrap => Handle the error, or use expect with a reason.
+v1 workspace::no_exit call process::exit => Return an error from main.
+v1 workspace::no_std_mutex path std::sync::Mutex => Use parking_lot::Mutex.
+```
+
+- `macro` selects a macro invocation in an item, a statement, an expression, a type or a pattern. The finding covers the path and the `!`.
+- `method` selects a method call such as `x.unwrap()`. The finding covers the method name.
+- `call` selects a call through a path such as `std::process::exit(1)`. The finding covers the path.
+- `path` selects a written path in a type, an expression, a pattern, a macro call or a `use` tree. The finding covers the path.
+  In a `use` group, the finding covers the leaf, such as `Mutex` in `use std::sync::{Arc, Mutex};`.
+
+A macro, method or call matches when the written path ends with its segments. Generic arguments do not count, so `Vec::new` matches `Vec::<u8>::new()`.
+A `path` also matches when its segments end a head of the written path, so `std::sync::Mutex` matches `std::sync::Mutex::new(0)`.
+A `path` reports a written path once for each rule.
+A segment is an ASCII identifier. A method takes one segment. These inputs take no options.
+The check reads the source before expansion and without name resolution.
+So `call process::exit` matches `std::process::exit(1)`, but not `exit(1)` after `use std::process::exit`.
+Add a `path` rule for the same item to report its import too.
+A shorter path, such as `call exit`, matches each call of a function named `exit`.
+The input of another macro call is not checked. `println!("{}", x.unwrap())` gives no `method unwrap` finding.
+
+To exempt a module, such as the tests, put an expectation on its declaration or at the top of its file.
+The expectation covers each match in the module, also in an out-of-line module file.
+
+```rust
+#[cfg(test)]
+#[cfg_attr(any(), expect(workspace::no_unwrap, reason = "A test can unwrap."))]
+mod tests;
+```
+
 ## Check conditional attributes
 
 By default, `attribute expect` checks direct attributes only.

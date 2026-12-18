@@ -1,15 +1,15 @@
-//! Dispatch enabled attribute rules and apply scoped expectations during one tree walk.
+//! Dispatch enabled attribute and syntax rules and apply scoped expectations during one tree walk.
 
 pub(super) mod modules;
 mod policy;
 
 use std::ops::Range;
 
-use rsc_syntax::{Element, Error, NodeKind, ParseDiagnostic, ParseError, SyntaxNode, SyntaxTree};
+use rsc_syntax::{Element, Error, Kind, NodeKind, ParseDiagnostic, ParseError, SyntaxNode, SyntaxTree};
 
 use self::modules::Inputs;
 use crate::{
-    EXPECTATION_INDEX, Finding, Level, Origin, Pattern, Predicate, Rule, Rules, Work,
+    EXPECTATION_INDEX, Finding, Form, Level, Origin, Pattern, Predicate, Rule, Rules, Work,
     attribute::{Attribute, trivia},
 };
 
@@ -366,6 +366,116 @@ fn external_module<'a>(owner: SyntaxNode<'_>, source: &[u8], remaining: &mut usi
     Ok(false)
 }
 
+/// Write the segments of a written path to `words`, without generic arguments.
+fn segments<'t>(path: SyntaxNode<'t>, source: &'t [u8], words: &mut Vec<&'t [u8]>) {
+    let mut depth = 0usize;
+    for (kind, range) in path.tokens() {
+        let text = &source[range];
+        match text {
+            b"<" => depth += 1,
+            b">" => depth = depth.saturating_sub(1),
+            _ if depth == 0 && matches!(kind, Kind::Ident | Kind::RawIdent | Kind::Keyword) => {
+                words.push(text.strip_prefix(b"r#").unwrap_or(text));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Each leaf of a `use` item: its whole path and the range of its written segments in the tree.
+/// `self` in a group names the group's own path. A rename and a glob end a leaf.
+fn leaves<'t>(item: SyntaxNode<'t>, source: &'t [u8]) -> Vec<(Vec<&'t [u8]>, Range<usize>)> {
+    let mut out = Vec::new();
+    let mut tokens = item.children().filter_map(|element| match element {
+        Element::Token(kind, range) if !trivia(kind) => Some((kind, range)),
+        Element::Token(..) | Element::Node(_) => None,
+    });
+    if tokens.next().is_none_or(|(_, range)| &source[range] != b"use") {
+        return out;
+    }
+    let (mut path, mut groups, mut leaf, mut alias) = (Vec::new(), Vec::new(), None::<Range<usize>>, false);
+    for (kind, range) in tokens {
+        let text = &source[range.clone()];
+        match text {
+            b"{" => {
+                groups.push(path.len());
+                leaf = None;
+            }
+            b"," | b"}" | b";" | b"as" => {
+                if let Some(written) = leaf.take()
+                    && !path.is_empty()
+                {
+                    out.push((path.clone(), written));
+                }
+                alias = text == b"as";
+                if alias {
+                    continue;
+                }
+                if text == b"}" {
+                    groups.pop();
+                }
+                path.truncate(groups.last().copied().unwrap_or(0));
+            }
+            _ if matches!(kind, Kind::Ident | Kind::RawIdent | Kind::Keyword) => {
+                if std::mem::take(&mut alias) {
+                    continue;
+                }
+                leaf = Some(leaf.map_or(range.start, |written| written.start)..range.end);
+                if text != b"self" || groups.last() != Some(&path.len()) {
+                    path.push(text.strip_prefix(b"r#").unwrap_or(text));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The macro invocation, method call, call through a path or written path that `owner` is, with the range that a
+/// finding reports. Write the segments of its path or its method name to `words`, without generic arguments.
+fn written<'t>(owner: SyntaxNode<'t>, source: &'t [u8], words: &mut Vec<&'t [u8]>) -> Option<(Form, Range<usize>)> {
+    words.clear();
+    if owner.kind() == NodeKind::Path {
+        segments(owner, source, words);
+        return Some((Form::Path, owner.range()));
+    }
+    let mut children = owner.children().filter(|element| match element {
+        Element::Token(kind, _) => !trivia(*kind),
+        Element::Node(node) => node.kind() != NodeKind::Attribute,
+    });
+    let (Some(Element::Node(first)), Some(Element::Token(_, next))) = (children.next(), children.next()) else {
+        return None;
+    };
+    match (owner.kind(), first.kind(), &source[next.clone()]) {
+        (NodeKind::Postfix, NodeKind::Path, b"(") => {
+            segments(first, source, words);
+            Some((Form::Call, first.range()))
+        }
+        // The member access holds the receiver, the `.` operator and the method name.
+        (NodeKind::Postfix, NodeKind::Postfix, b"(") => {
+            let mut member = first
+                .children()
+                .skip_while(|e| !matches!(e, Element::Node(op) if op.kind() == NodeKind::Operator));
+            let Some(Element::Node(op)) = member.next() else {
+                return None;
+            };
+            let name = member.find_map(|e| match e {
+                Element::Token(Kind::Ident | Kind::RawIdent, range) => Some(range),
+                _ => None,
+            });
+            let name = name.filter(|_| op.text() == b".")?;
+            let text = &source[name.clone()];
+            words.push(text.strip_prefix(b"r#").unwrap_or(text));
+            Some((Form::Method, name))
+        }
+        (_, NodeKind::Path, b"!") if owner.child_nodes().any(|n| n.kind() == NodeKind::TokenTree) => {
+            segments(first, source, words);
+            Some((Form::Macro, first.range().start..next.end))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn opaque(kind: NodeKind) -> bool {
     matches!(kind, NodeKind::Attribute | NodeKind::TokenTree)
 }
@@ -425,6 +535,7 @@ impl<'a> Rules<'a> {
             remaining,
             scopes: Scopes::new(self, limits.findings, capture),
             candidates: Vec::new(),
+            words: Vec::new(),
             work,
         };
         walk(&mut evaluation)?;
@@ -437,6 +548,8 @@ pub(super) struct Evaluation<'p, 'a, 't> {
     pub(super) remaining: usize,
     scopes: Scopes<'p, 'a>,
     candidates: Vec<(Attribute<'t>, &'p [Pattern])>,
+    /// The written segments of the current macro path, call path or method name.
+    words: Vec<&'t [u8]>,
     work: &'p mut Work,
 }
 
@@ -475,6 +588,9 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
             } else {
                 self.dispatch(owner, attr, matching, &[])?;
             }
+        }
+        if !self.scopes.registry.by_syntax.is_empty() {
+            self.syntax(owner)?;
         }
         // A declaration's own attributes precede the child file in evaluation order.
         if let Some(inputs) = self.scopes.capture.module()
@@ -527,6 +643,46 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
                 at: owner.range().start,
                 range: owner.range(),
                 effect: Effect::ExternalModule,
+            })?;
+        }
+        Ok(())
+    }
+
+    // A syntax match belongs to its owner, after the owner's attributes. A module records each use for any policy.
+    fn syntax(&mut self, owner: SyntaxNode<'t>) -> Result<(), CheckError<'a>> {
+        // A path occurs at each name. Only a policy with path rules reads them.
+        let paths = self.scopes.registry.paths();
+        if owner.kind() == NodeKind::Path && !paths {
+            return Ok(());
+        }
+        if owner.kind() == NodeKind::Item && paths {
+            for (words, range) in leaves(owner, self.source) {
+                self.words = words;
+                self.matched(owner, Form::Path, range)?;
+            }
+        }
+        match written(owner, self.source, &mut self.words) {
+            Some((form, range)) => self.matched(owner, form, range),
+            None => Ok(()),
+        }
+    }
+
+    fn matched(&mut self, owner: SyntaxNode<'t>, form: Form, range: Range<usize>) -> Result<(), CheckError<'a>> {
+        let at = owner.range().start;
+        let registry = self.scopes.registry;
+        if let Some(inputs) = self.scopes.capture.module() {
+            return inputs.syntax(at, (form, range), &self.words, registry, &mut self.remaining);
+        }
+        for rule in registry.syntax(form, &self.words) {
+            self.remaining = self
+                .remaining
+                .checked_sub(1)
+                .ok_or_else(|| registry.rules[rule].limit(RuleLimit::Work, range.clone()))?;
+            self.work.predicates += 1;
+            self.scopes.apply(Event {
+                at,
+                range: range.clone(),
+                effect: Effect::Match(rule),
             })?;
         }
         Ok(())

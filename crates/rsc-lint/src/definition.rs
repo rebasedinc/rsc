@@ -5,7 +5,7 @@ use std::{
     ops::Range,
 };
 
-use crate::{Level, MISPLACED_EXPECTATION, Origin, Pattern, Predicate, Rule, Rules, UNFULFILLED_EXPECTATION};
+use crate::{Form, Level, MISPLACED_EXPECTATION, Origin, Pattern, Predicate, Rule, Rules, UNFULFILLED_EXPECTATION};
 
 pub(super) const NATIVE_DEFAULT: Level = Level::Warn;
 
@@ -48,9 +48,9 @@ pub enum DefinitionProblem<'a> {
     Name,
     /// The supplied definitions already contain the same identity.
     Duplicate(Origin<'a>),
-    /// The rule requests an unavailable input.
+    /// The rule requests an unavailable input. The inputs are `attribute`, `macro`, `method` and `call`.
     Input,
-    /// The attribute name is invalid.
+    /// The attribute name, the method name or the path is invalid.
     Attribute,
     /// The predicate is invalid or unavailable.
     Predicate,
@@ -88,6 +88,13 @@ impl<'a> Line<'a> {
     }
 }
 
+/// An ASCII Rust identifier, such as a segment of `std::process::exit` or `Instant`.
+fn segment(word: &str) -> bool {
+    let mut bytes = word.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 pub(super) fn identifier(word: &str) -> bool {
     let mut bytes = word.bytes();
     bytes.next().is_some_and(|b| b.is_ascii_lowercase())
@@ -109,6 +116,7 @@ impl<'a> Rules<'a> {
             by_attribute: BTreeMap::new(),
             by_payload: BTreeMap::new(),
             patterns: Vec::new(),
+            by_syntax: BTreeMap::new(),
         };
         for &(name, message) in BUILTINS {
             let key = name.split_once("::").expect("qualified built-in name");
@@ -205,21 +213,28 @@ impl<'a> Rules<'a> {
                 return Err(error(DefinitionProblem::Limit, name_range));
             }
             let (input, input_range) = words.word();
-            if input != "attribute" {
+            let form = Form::read(input);
+            if form.is_none() && input != "attribute" {
                 return Err(error(DefinitionProblem::Input, input_range));
             }
-            let (attribute, attr_range) = words.word();
-            if !identifier(attribute) {
-                return Err(error(DefinitionProblem::Attribute, attr_range));
+            // An attribute takes its name and options. A method takes its name, a macro or a call its path.
+            let (subject, subject_range) = words.word();
+            let valid = match form {
+                None => identifier(subject),
+                Some(Form::Method) => segment(subject),
+                Some(Form::Macro | Form::Call | Form::Path) => subject.split("::").all(segment),
+            };
+            if !valid {
+                return Err(error(DefinitionProblem::Attribute, subject_range));
             }
             let (option, span) = words.word();
-            let including_cfg_attr = option == "including(cfg_attr)";
+            let including_cfg_attr = form.is_none() && option == "including(cfg_attr)";
             let (predicate, span) = if including_cfg_attr {
                 words.word()
             } else {
                 (option, span)
             };
-            let without_reason = predicate == "without(reason)";
+            let without_reason = form.is_none() && predicate == "without(reason)";
             let (arrow, span) = if without_reason {
                 words.word()
             } else {
@@ -253,14 +268,23 @@ impl<'a> Rules<'a> {
                 } else {
                     Predicate::Any
                 };
-                self.index(
-                    attribute.as_bytes(),
-                    Pattern {
-                        rule: index,
-                        predicate,
-                        including_cfg_attr,
-                    },
-                );
+                match form {
+                    None => self.index(
+                        subject.as_bytes(),
+                        Pattern {
+                            rule: index,
+                            predicate,
+                            including_cfg_attr,
+                        },
+                    ),
+                    Some(form) => {
+                        let last = subject.rsplit("::").next().unwrap_or(subject);
+                        self.by_syntax
+                            .entry((form, last.as_bytes()))
+                            .or_default()
+                            .push((index, subject));
+                    }
+                }
             }
             self.rules.push(Rule {
                 name,
