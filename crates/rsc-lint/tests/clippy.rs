@@ -1881,3 +1881,37 @@ fn exclusion_with_literal_predicates() {
         .collect::<Vec<_>>();
     assert_eq!(attrs, ["#[cfg(any(not(test), false))]", "#[cfg(not(all(test, true)))]"]);
 }
+
+/// The pinned rules skip an inner `cfg_attr(rustfmt, ..)`, `allow(unused_imports)` on a `#[macro_use]` crate and a
+/// `use` of a `macro_rules!` macro. Before, each gave a native finding (corpus run 64: lexical-core, addr2line,
+/// arrow-arith). One control for each rule keeps its finding.
+#[test]
+fn pinned_import_and_attribute_exceptions() {
+    use rsc_lint::clippy::{AttributeChecks, NumericOptions, SourceChecks};
+    let src = "#![cfg_attr(rustfmt, rustfmt_skip)]\n#[cfg_attr(rustfmt, rustfmt_skip)]\nfn f() {}\nmacro_rules! m { () => {} }\npub(crate) use m;\nuse core;\n#[allow(unused_imports)]\n#[macro_use]\nextern crate alloc;\n#[allow(unused_imports)]\nextern crate std;\n";
+    let tree = rsc_syntax::parse(src.as_bytes(), rsc_syntax::Edition::E2021);
+    let mut hits = AttributeChecks::new(|_| true).check(&tree, 4096, (1, 102), |_| true).expect("valid attributes").1;
+    let mut checks = SourceChecks::new(NumericOptions::default(), false, "");
+    for node in tree.root().descendants() {
+        checks.visit(node, |_, _| true, |hit| hits.push(hit));
+    }
+    let mut rows: Vec<_> = hits
+        .iter()
+        .filter(|m| {
+            matches!(
+                m.rule,
+                "clippy::deprecated_cfg_attr" | "clippy::useless_attribute" | "clippy::single_component_path_imports"
+            )
+        })
+        .map(|m| (m.rule, src.get(..m.range.start).unwrap_or_default().matches('\n').count() + 1))
+        .collect();
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        [
+            ("clippy::deprecated_cfg_attr", 2),
+            ("clippy::single_component_path_imports", 6),
+            ("clippy::useless_attribute", 10),
+        ]
+    );
+}

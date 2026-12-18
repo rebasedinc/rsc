@@ -29,6 +29,7 @@ pub(super) fn check<'a>(checks: &AttributeChecks, owner: SyntaxNode<'a>, attrs: 
     } else {
         None
     };
+    let macro_use = attrs.iter().any(|a| a.name == b"macro_use");
     let mut import =
         checks.import && (keyword == Some(b"use") || keyword == Some(b"extern") && words.next() == Some(b"crate"));
     for &meta in attrs {
@@ -79,7 +80,7 @@ pub(super) fn check<'a>(checks: &AttributeChecks, owner: SyntaxNode<'a>, attrs: 
                         continue;
                     }
                     target = true;
-                    if useless && !irrelevant(&arg, keyword == Some(b"use")) {
+                    if useless && !irrelevant(&arg, keyword == Some(b"use"), macro_use) {
                         useless = false
                     }
                     if checks.restriction
@@ -171,12 +172,13 @@ pub(super) fn check<'a>(checks: &AttributeChecks, owner: SyntaxNode<'a>, attrs: 
 }
 
 // Limit the comparison to known irrelevant selectors. Some groups can affect the import itself.
-fn irrelevant(arg: &Argument<'_>, use_item: bool) -> bool {
+fn irrelevant(arg: &Argument<'_>, use_item: bool, macro_use: bool) -> bool {
     match arg.tool {
         Some(b"clippy") => matches!(arg.name, b"unwrap_used" | b"expect_used" | b"pedantic" | b"all"),
         None => {
             matches!(arg.name, b"unused_variables" | b"unused_mut" | b"non_snake_case")
-                || !use_item && matches!(arg.name, b"unused_imports" | b"dead_code" | b"unused")
+                || !use_item && matches!(arg.name, b"dead_code" | b"unused")
+                || !use_item && !macro_use && arg.name == b"unused_imports"
         }
         _ => false,
     }

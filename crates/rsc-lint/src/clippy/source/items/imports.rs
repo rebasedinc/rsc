@@ -57,8 +57,14 @@ fn module<'a>(owner: SyntaxNode<'a>, mut save_candidate: impl FnMut(&'a [u8], us
     let bytes = owner.source();
     let mut needed = BTreeSet::new();
     let mut candidates = Vec::new();
+    let mut macros = BTreeSet::new();
     for item in owner.child_nodes().filter(|n| n.kind() == N::Item) {
         let (vis, keyword) = header(item);
+        if &bytes[keyword.clone()] == b"macro_rules"
+            && let Some((_, id)) = item.tokens().filter(|(k, r)| r.start >= keyword.end && !trivia(*k)).nth(1)
+        {
+            macros.insert(name(&bytes[id]));
+        }
         if &bytes[keyword.clone()] != b"use" || vis.is_some_and(|v| v.text() == b"pub") {
             continue;
         }
@@ -66,7 +72,12 @@ fn module<'a>(owner: SyntaxNode<'a>, mut save_candidate: impl FnMut(&'a [u8], us
         let start = vis.map_or(keyword.start, |v| v.range().start);
         // The driver excludes outer attributes from its deletion. They can become attached to the next item.
         let attributed = item.range().start != start;
-        let mut save = |id: &Range<usize>, span| candidates.push((name(&bytes[id.clone()]), start, span, attributed));
+        let mut save = |id: &Range<usize>, span| {
+            let id = name(&bytes[id.clone()]);
+            if !macros.contains(id) {
+                candidates.push((id, start, span, attributed));
+            }
+        };
         match tokens.as_slice() {
             [id] => save(id, start..item.range().end),
             [a, _, _, id, ..] if &bytes[a.clone()] == b"self" => {

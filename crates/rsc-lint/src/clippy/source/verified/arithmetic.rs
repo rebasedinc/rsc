@@ -1,6 +1,18 @@
 use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
+    // A function reports in its own loop below, in the order of the source.
+    let mut bodies = functions(root).map(|f| f.range()).peekable();
+    let mut uses = 0..0;
+    for n in root.descendants() {
+        let at = n.range().start;
+        while bodies.peek().is_some_and(|b| b.end <= at) {
+            bodies.next();
+        }
+        if bodies.peek().is_none_or(|b| at < b.start) {
+            legacy(n, &mut uses, out);
+        }
+    }
     for f in functions(root) {
         for s in nodes(f, N::Statement) {
             if let Some((p, v)) = binding(s)
@@ -28,7 +40,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 }
             }
         }
+        let mut uses = 0..0;
         for n in f.descendants() {
+            legacy(n, &mut uses, out);
             if let Some((c, b, other)) = branches(n) {
                 if let Some((a, z)) = op(c, ">")
                     && let Some(v) = inner(b)
@@ -73,18 +87,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                         hit.replace(MACHINE, crate::clippy::numeric::integral_float(a));
                     }
                 }
-            }
-            if n.kind() == N::Path
-                && let Some(t) = src(n).strip_prefix("std::")
-                && t.ends_with("::MAX")
-                && t.starts_with('u')
-            {
-                out.add(
-                    "clippy::legacy_numeric_constants",
-                    "usage of a legacy numeric constant",
-                    n.range(),
-                )
-                .replace(MACHINE, t.to_owned());
             }
             if n.kind() == N::Prefix
                 && src(n).starts_with('!')
@@ -181,6 +183,95 @@ fn arithmetic(f: Node<'_>, n: Node<'_>, out: &mut Output) {
                     b.range(),
                 )
                 .replace(REVIEW, format!("std::num::NonZeroU64::from({})", src(x)));
+            }
+        }
+        _ => {}
+    }
+}
+
+const INTEGERS: [&str; 12] = ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"];
+
+// A constant of a legacy module `std::<type>` that the primitive type now holds.
+fn legacy_constant(t: &str, c: &str) -> bool {
+    if INTEGERS.contains(&t) {
+        return matches!(c, "MAX" | "MIN");
+    }
+    matches!(t, "f32" | "f64")
+        && matches!(
+            c,
+            "DIGITS" | "EPSILON" | "INFINITY" | "MANTISSA_DIG" | "MAX" | "MAX_10_EXP" | "MAX_EXP" | "MIN" | "MIN_10_EXP"
+                | "MIN_EXP" | "MIN_POSITIVE" | "NAN" | "NEG_INFINITY" | "RADIX"
+        )
+}
+
+// The pinned `legacy_numeric_constants`: a path to a constant of a legacy module, a call of `max_value` or
+// `min_value` on an integer type, and an import of a legacy integer module or of a legacy constant. Imports through other paths need
+// name resolution and stay silent.
+fn legacy(n: Node<'_>, uses: &mut Span, out: &mut Output) {
+    const RULE: &str = "clippy::legacy_numeric_constants";
+    match n.kind() {
+        N::Path if !uses.contains(&n.range().start) => {
+            let mut parts = src(n).trim_start_matches("::").split("::").map(str::trim);
+            if let (Some("std" | "core"), Some(t), Some(c), None) = (parts.next(), parts.next(), parts.next(), parts.next())
+                && legacy_constant(t, c)
+            {
+                out.add(RULE, "usage of a legacy numeric constant", n.range())
+                    .replace(MACHINE, format!("{t}::{c}"));
+            }
+        }
+        N::Postfix => {
+            if let Some((t, f)) = src(n).strip_suffix("()").and_then(|s| s.split_once("::"))
+                && INTEGERS.contains(&t)
+                && matches!(f, "max_value" | "min_value")
+                && let Some(c) = f.get(..3)
+            {
+                out.add(RULE, "usage of a legacy numeric method", n.range())
+                    .replace(MACHINE, format!("{t}::{}", c.to_ascii_uppercase()));
+            }
+        }
+        N::Item if word(n, "use") => {
+            *uses = n.range();
+            let Some(after) = token(n, "use") else { return };
+            let words: Vec<_> = n
+                .tokens()
+                .filter(|(k, r)| r.start >= after.end && !matches!(k, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
+                .map(|(_, r)| (slice(n, r.clone()), r))
+                .filter(|(w, _)| *w != ":")
+                .collect();
+            let [("std" | "core", root), rest @ ..] = words.as_slice() else { return };
+            let leaf = |i: usize| rest.get(i + 1).is_none_or(|(w, _)| matches!(*w, "," | "}" | ";" | "as"));
+            match rest {
+                // `use std::u32;`, `use std::u32::*;` and `use std::u32::MAX;`.
+                [(t, r), tail @ ..] if INTEGERS.contains(t) || matches!(*t, "f32" | "f64") => {
+                    let (c, e) = tail.first().map_or((";", r), |(c, e)| (*c, e));
+                    let (end, message) = if legacy_constant(t, c) && leaf(1) {
+                        (e.end, "importing a legacy numeric constant")
+                    } else if INTEGERS.contains(t) && matches!(c, ";" | "*" | "as") {
+                        (r.end, "importing legacy numeric constants")
+                    } else {
+                        return;
+                    };
+                    out.add(RULE, message, root.start..end);
+                }
+                // `use std::{u32, ..};` names each legacy module at depth one.
+                [("{", _), inner @ ..] => {
+                    let mut depth = 0usize;
+                    for (i, (w, r)) in inner.iter().enumerate() {
+                        match *w {
+                            "{" => depth += 1,
+                            "}" => depth = depth.saturating_sub(1),
+                            t if depth == 0
+                                && INTEGERS.contains(&t)
+                                && inner.get(i.wrapping_sub(1)).is_none_or(|(p, _)| *p == ",")
+                                && leaf(i + 1) =>
+                            {
+                                out.add(RULE, "importing legacy numeric constants", r.clone());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         _ => {}

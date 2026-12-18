@@ -252,12 +252,14 @@ fn pair(n: Node<'_>, [v, p, a, q, b]: [Node<'_>; 5], defaults: bool, out: &mut O
                     )
                     .replace(MACHINE, x.to_owned());
                 }
-                out.add(
-                    "clippy::manual_map",
-                    "manual implementation of `Option::map`",
-                    n.range(),
-                )
-                .replace(MACHINE, format!("{x}.map(|{key}| {})", expression(value)));
+                if ["?", "return", "break", "continue", "await"].iter().all(|k| token(value, k).is_none()) {
+                    out.add(
+                        "clippy::manual_map",
+                        "manual implementation of `Option::map`",
+                        n.range(),
+                    )
+                    .replace(MACHINE, format!("{x}.map(|{key}| {})", expression(value)));
+                }
             }
         } else if y == key && b.kind() == N::Literal {
             if defaults && z == "0" {

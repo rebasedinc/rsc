@@ -47,6 +47,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             }
             // `let x = x;` repeats a binding of the same form.
             if head.kind() == N::Pattern
+                && child(s, N::Type).is_none()
                 && let Some(prior) = locals.get(src(head)).filter(|prior| src(**prior) == src(head))
                 && s.child_nodes()
                     .last()
@@ -538,6 +539,7 @@ fn implicit(n: Node<'_>, out: &mut Output) {
 
 fn tail(block: Node<'_>, s: Node<'_>, n: Node<'_>, prev: Option<Node<'_>>, returns: bool, out: &mut Output) {
     if word(n, "return")
+        && child(s, N::Attribute).is_none()
         && let Some(v) = one(n)
     {
         let end = block.range().end - 1;

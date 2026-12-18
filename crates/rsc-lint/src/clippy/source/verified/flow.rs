@@ -120,7 +120,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, origins: &[(&str, Span)], si
         }
         let Some(t) = child(i, N::Type) else { continue };
         for m in items(i).filter(|n| function(*n)) {
-            if let Some(key) = name(m)
+            // In a trait impl, `self.key(..)` can call an inherent method of the same name.
+            if !word(i, "for")
+                && let Some(key) = name(m)
                 && let Some((a, b)) = two_uses(m, "self")
                 && src(m).contains(&format!("self.{key}("))
             {

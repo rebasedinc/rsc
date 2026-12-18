@@ -114,10 +114,11 @@ fn condition(f: Node<'_>, n: Node<'_>, out: &mut Output) {
     let Some(c) = child(n, N::Condition).and_then(one) else {
         return;
     };
-    if let Some(b) = if c.kind() == N::Block {
-        Some(c)
-    } else {
-        child(c, N::Block)
+    // An `unsafe` or `const` block wraps its block in another node. The driver skips both.
+    if let Some(b) = match c.kind() {
+        N::Block => Some(c),
+        N::Let => child(c, N::Block),
+        _ => None,
     } && let Some(v) = inner(b)
     {
         if c.kind() == N::Let {

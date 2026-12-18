@@ -368,3 +368,175 @@ fn fence_in_doc_attributes() {
         .collect();
     assert_eq!(rows, ["hex_literal"]);
 }
+
+/// Without types and resolved calls, the pinned rules give no finding for these forms:
+/// - a trait method that calls `self.name()`, which can be an inherent method;
+/// - an `unsafe` or `const` block as a condition;
+/// - a typed `let`, which can coerce;
+/// - a closure with `?`, which can return early;
+/// - an `iter` method whose result can implement `Iterator`.
+///
+/// Before, each one gave a native finding (corpus run 64: arrow-array, bytes, arrow-select, object, arrow-buffer).
+/// One control for each rule keeps its finding.
+#[test]
+fn pinned_flow_exceptions() {
+    let source = "impl S {\n    fn walk(&self, n: u8) { if n > 0 { self.walk(n - 1) } }\n    fn slice(&self) -> u8 { 1 }\n    fn iter(&self) -> u8 { 1 }\n}\nimpl R {\n    fn iter(&self) -> RowsIter<'_> { todo!() }\n}\nimpl A for S {\n    fn slice(&self) -> u8 { self.slice() }\n}\nfn f(p: &u8) -> Option<u8> {\n    if unsafe { g() } {}\n    if const { true } {}\n    if { g() } {}\n    let a = 1;\n    let a = a;\n    let p: &dyn Any = p;\n    let _ = (|x: u8| x)(1);\n    let _ = (|| -> Option<u8> { Some(h()?) })();\n    None\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let selected = |rule: &str| {
+        matches!(
+            rule,
+            "clippy::self_only_used_in_recursion"
+                | "clippy::iter_not_returning_iterator"
+                | "clippy::blocks_in_conditions"
+                | "clippy::redundant_locals"
+                | "clippy::redundant_closure_call"
+        )
+    };
+    let mut rows: Vec<_> = [Group::Flow(&[]), Group::Iterators, Group::Branches, Group::Statements, Group::Expressions]
+        .into_iter()
+        .flat_map(|group| check(tree.root(), group, selected).expect("valid source"))
+        .map(|hit| {
+            let line = source.get(..hit.finding.range.start).unwrap_or_default().matches('\n').count() + 1;
+            (hit.finding.rule, line)
+        })
+        .collect();
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        [
+            ("clippy::blocks_in_conditions", 15),
+            ("clippy::iter_not_returning_iterator", 4),
+            ("clippy::redundant_closure_call", 19),
+            ("clippy::redundant_locals", 17),
+            ("clippy::self_only_used_in_recursion", 2),
+        ]
+    );
+}
+
+/// The pinned `manual_range_contains` compares one local with two constants in opposite directions. It reads `&&`,
+/// `||` and chains of one operator. It skips a const context, a field, and `||` on floats, where NaN differs.
+/// Before, the native rule read only `x >= lo && x < hi`: it missed 143 findings of the driver and reported a
+/// `const fn` and a field (corpus run 64: aho-corasick, http, zlib-rs).
+#[test]
+fn range_contains_forms() {
+    let source = "const fn c(b: u8) -> bool { b >= 32 && b < 127 }\nfn f(b: u8, x: f64, h: H, ok: bool) -> bool {\n    b'a' <= b && b <= b'f'\n        || x < 1.0 || x > 2.0\n        || b < 3 || b > 9\n        || h.val >= 0x20 && h.val < 0x7f\n        || ok && b >= 1 && b < 4\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let mut rows: Vec<_> = check(tree.root(), Group::Numbers, |rule| rule == "clippy::manual_range_contains")
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let text = source.get(hit.finding.range.clone()).unwrap_or_default();
+            let message = hit.finding.message.to_string();
+            let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
+            (text, message, edits)
+        })
+        .collect();
+    rows.sort_unstable();
+    let row = |text, kind: &str, edit: &str| (text, format!("manual `{kind}::contains` implementation"), vec![edit.to_owned()]);
+    assert_eq!(
+        rows,
+        [
+            row("b < 3 || b > 9", "!RangeInclusive", "!(3..=9).contains(&b)"),
+            row("b >= 1 && b < 4", "Range", "(1..4).contains(&b)"),
+            row("b'a' <= b && b <= b'f'", "RangeInclusive", "(b'a'..=b'f').contains(&b)"),
+        ]
+    );
+}
+
+/// The pinned `legacy_numeric_constants` reports a path to a constant of a legacy module, `max_value` and
+/// `min_value` on an integer type, and an import of a legacy module or constant, also in a group and outside a
+/// function. `std::f64` is no legacy module, because it also holds `consts` (approx, corpus run 68).
+/// Before, the native rule read only `std::u*::MAX` in a function (corpus run 64: aho-corasick).
+#[test]
+fn legacy_numeric_forms() {
+    let source = "use std::u32;\nuse core::{cmp, f64, u16, usize};\nuse std::f32;\nuse std::f64::EPSILON;\nconst A: u32 = std::u32::MAX;\nfn f() -> i64 {\n    let _ = core::f64::NAN;\n    i64::max_value() + ::std::i64::MIN\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let mut rows: Vec<_> = check(tree.root(), Group::Arithmetic, |rule| rule == "clippy::legacy_numeric_constants")
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let range = hit.finding.range.clone();
+            let message = hit.finding.message.to_string();
+            let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
+            (range.start, source.get(range).unwrap_or_default(), message, edits)
+        })
+        .collect();
+    rows.sort_unstable();
+    let modules = "importing legacy numeric constants";
+    let usage = "usage of a legacy numeric constant";
+    let found: Vec<_> = rows.iter().map(|(_, text, message, edits)| (*text, message.as_str(), edits.join(""))).collect();
+    assert_eq!(
+        found,
+        [
+            ("std::u32", modules, String::new()),
+            ("u16", modules, String::new()),
+            ("usize", modules, String::new()),
+            ("std::f64::EPSILON", "importing a legacy numeric constant", String::new()),
+            ("std::u32::MAX", usage, "u32::MAX".to_owned()),
+            ("core::f64::NAN", usage, "f64::NAN".to_owned()),
+            ("i64::max_value()", "usage of a legacy numeric method", "i64::MAX".to_owned()),
+            ("::std::i64::MIN", usage, "i64::MIN".to_owned()),
+        ]
+    );
+}
+
+/// The pinned rules skip another ABI for `too_many_arguments`, a `return` with an attribute for `needless_return`
+/// and an arm with `?` for `manual_map`, because a closure cannot return from the function. Before, each one gave a
+/// native finding (corpus run 64: wasip2, critical-section, ciborium). One control for each rule keeps its finding.
+#[test]
+fn pinned_return_and_signature_exceptions() {
+    let source = "extern \"C\" fn c(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {}\nfn r(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {}\nfn n() -> u8 {\n    #[cfg(unix)]\n    return 1;\n}\nfn m() -> u8 {\n    return 2;\n}\nfn p(x: Option<u8>) -> Option<Option<u8>> {\n    let _ = match x {\n        Some(v) => Some(v + 1),\n        None => None,\n    };\n    Some(match x {\n        Some(v) => Some(g(v)?),\n        None => None,\n    })\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let selected =
+        |rule: &str| matches!(rule, "clippy::too_many_arguments" | "clippy::needless_return" | "clippy::manual_map");
+    let mut rows: Vec<_> = [Group::Signatures, Group::Statements, Group::Patterns]
+        .into_iter()
+        .flat_map(|group| check(tree.root(), group, selected).expect("valid source"))
+        .map(|hit| {
+            let line = source.get(..hit.finding.range.start).unwrap_or_default().matches('\n').count() + 1;
+            (hit.finding.rule, line)
+        })
+        .collect();
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        [("clippy::manual_map", 11), ("clippy::needless_return", 8), ("clippy::too_many_arguments", 2)]
+    );
+}
+
+/// The pinned `unnecessary_cast` reports a literal cast to a primitive of its kind without type facts. It writes the
+/// literal with the target as suffix, and keeps the parentheses of a negated literal before a method call. It skips
+/// zero and an integer wider than the mantissa for a float, another suffix, and a character literal. Like rustc,
+/// the span of a parenthesized cast holds its parentheses (fiat-crypto, corpus run 68).
+/// Before, the native rules gave none of the 3,817 literal findings of the driver (corpus run 66).
+#[test]
+fn literal_casts() {
+    let source = "fn f(x: u32) {\n    let _ = (1 as u32, 0xff as u8, -1 as i32, 1.0 as f32, 1. as f64, 1 as f64, 1_000u32 as u32);\n    let _ = (-1 as i32).abs();\n    let _ = (0 as f64, 16777217 as f32, 1u8 as u32, b'a' as u8, x as u32, 1f64 as f64);\n    let _ = x & ((1 as u32));\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let rows: Vec<_> = check(tree.root(), Group::Numbers, |rule| rule == "clippy::unnecessary_cast")
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let (text, message) = (source.get(hit.finding.range.clone()).unwrap_or_default(), hit.finding.message.to_string());
+            let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
+            (text, message, edits.join(""))
+        })
+        .collect();
+    let row = |text, kind: &str, to: &str, edit: &str| {
+        (text, format!("casting {kind} literal to `{to}` is unnecessary"), edit.to_owned())
+    };
+    assert_eq!(
+        rows,
+        [
+            row("1 as u32", "integer", "u32", "1_u32"),
+            row("0xff as u8", "integer", "u8", "0xff_u8"),
+            row("-1 as i32", "integer", "i32", "-1_i32"),
+            row("1.0 as f32", "float", "f32", "1.0_f32"),
+            row("1. as f64", "float", "f64", "1_f64"),
+            row("1 as f64", "integer", "f64", "1_f64"),
+            row("1_000u32 as u32", "integer", "u32", "1_000_u32"),
+            row("(-1 as i32)", "integer", "i32", "(-1_i32)"),
+            row("((1 as u32))", "integer", "u32", "1_u32"),
+        ]
+    );
+}

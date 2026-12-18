@@ -57,6 +57,7 @@ pub(super) fn check<'a>(checks: &AttributeChecks, meta: Meta<'a>, rust: (u16, u1
     let range = meta.range();
     let prefix = if meta.inner { "#!" } else { "#" };
     if checks.rustfmt
+        && !meta.inner
         && rust >= (1, 30)
         && condition.name == b"rustfmt"
         && payload.bare()
@@ -76,7 +77,7 @@ pub(super) fn check<'a>(checks: &AttributeChecks, meta: Meta<'a>, rust: (u16, u1
             proposal(
                 hit.advice("use"),
                 "MachineApplicable",
-                format!("{prefix}[rustfmt::skip]"),
+                "#[rustfmt::skip]",
             )
         });
         return;

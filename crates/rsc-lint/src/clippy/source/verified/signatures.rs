@@ -26,7 +26,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool, exports: Expor
         let holder = impls.iter().find(|(r, ..)| r.start < start && f.range().end < r.end);
         let owner = holder.map(|(_, fixed, _)| *fixed);
         let count = params(f).count();
-        if count > 7 && owner != Some(true) {
+        // The pinned rule skips another ABI, such as `extern "C" fn`.
+        if count > 7 && owner != Some(true) && !word(f, "extern") {
             out.add(
                 "clippy::too_many_arguments",
                 format!("this function has too many arguments ({count}/7)"),
