@@ -152,6 +152,8 @@ Match arms include the pattern, guard and arrow in the width before a comment.
 The formatter counts display columns for supported Unicode characters when it aligns comments.
 When a trailing comment exceeds 100 columns, the next short comment can align with it.
 [Long field comments](../../crates/rsc-fmt/tests/fixtures/chain-width/field-budget-default.rs)
+An item with an attribute row, or the last row of a multiline item, keeps one space before its comment and ends the group.
+[Comment groups](../../crates/rsc-fmt/tests/fixtures/statement-layout/comment-groups-default.rs)
 The formatter keeps the original [let binding](../../crates/rsc-fmt/tests/fixtures/chain-width/let-contract.rs) when a comment touches the assignment operator.
 A comment beside a binary operator preserves the operands that share that operator.
 A [comment after `=`](../../crates/rsc-fmt/tests/fixtures/chain-width/operator-comments-default.rs) can move a constant, static or conditional initializer to the next line.
@@ -769,6 +771,7 @@ In a call with several arguments, an [array with element attributes](../../crate
 A [multiline macro argument](../../crates/rsc-fmt/tests/fixtures/macro-wrap/multiline-caller-default.rs) also splits that list before the formatter decides whether to keep its last comma.
 An attribute can read this comma.
 A [line comment in a macro argument](../../crates/rsc-fmt/tests/fixtures/macro-wrap/commented-argument-default.rs) forces a break even when the formatter cannot measure the full list.
+A sole array macro argument with a line comment stays beside its caller.
 In `vec![value; count]`, a [multiline count](../../crates/rsc-fmt/tests/fixtures/macro-wrap/repeated-count-default.rs) can start below the semicolon. The count never takes a trailing comma.
 Rustfmt reads a tracing argument such as `?kind` as a type, and formats the call. The formatter parses that argument as a borrow of the same width and gives back the `?`.
 A call with `%kind` or `?self.kind` keeps its source, as in rustfmt. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/tracing-arguments.rs)
@@ -1152,6 +1155,10 @@ Both styles can also remove two spaces at the end of a `///` line above a skippe
 Those spaces belong to the documentation token. They can mark a Markdown line break.
 The native formatter aligns the comment and preserves its text. This difference still counts against byte equality.
 The [regression test](../../crates/rsc-fmt/tests/contracts.rs) uses `/// First  \n` followed by `/// Second` and `#[rustfmt::skip]`.
+
+After an item with an attribute row, rustfmt keeps the column of the earlier comment group.
+In the [comment groups](../../crates/rsc-fmt/tests/fixtures/statement-layout/comment-groups-default.rs), it aligns `D` with `Aaaaaaaa` and leaves `Ccccccccccccccc` between them unaligned.
+The native formatter starts a new group after the attribute row, so `D` aligns with its neighbor.
 
 Both styles can change a comment twice when they sort a group of imports.
 

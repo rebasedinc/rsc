@@ -2672,6 +2672,12 @@ impl<'s> Lines<'s> {
         self.start == self.bytes.len()
     }
 
+    /// The row ends a multiline item. Rustfmt keeps one space before its comment and starts no group there.
+    fn continued(&self) -> bool {
+        let row = self.bytes[self.start..].trim_ascii_start();
+        matches!(row.first(), Some(b')' | b']' | b'}')) || row.starts_with(b".") && !row.starts_with(b"..")
+    }
+
     fn column(&self) -> usize {
         if self.at_start() {
             self.depth * 4
@@ -3196,7 +3202,7 @@ impl<'s> Lines<'s> {
                     };
                     (pattern.range().start, prefix, value)
                 }
-                Element::Node(n) => (n.range().start, 0, n),
+                Element::Node(n) if !own_row(n) => (n.range().start, 0, n),
                 Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, name) => {
                     let (Some(Element::Token(Kind::Punct(b':'), _)), Some(Element::Node(n))) =
                         (rest.next(), rest.next())
@@ -3369,13 +3375,8 @@ impl<'s> Lines<'s> {
         {
             return None;
         }
-        // A line comment needs its line end. Any other line end shows a layout of the source.
-        let mut after_comment = false;
-        for (kind, range) in group.tokens() {
-            if source[range].contains(&b'\n') && !(after_comment && kind == Kind::Whitespace) {
-                return None;
-            }
-            after_comment = matches!(kind, Kind::LineComment(_));
+        if macro_args::source_rows(group) {
+            return None;
         }
         // Rustfmt can move a value to the next row if only the indentation prevents a fit.
         let before = self.bytes[self.start..]
@@ -3667,6 +3668,35 @@ impl<'s> SourceScope<'s> {
             lines.line();
         }
     }
+}
+
+/// Rustfmt writes the attributes of a field, a variant or an arm on their own row, but keeps a parameter attribute inline.
+fn own_row(node: SyntaxNode<'_>) -> bool {
+    node.kind() == NodeKind::Attribute
+        || node.kind() != NodeKind::Parameter && node.child_nodes().any(|n| n.kind() == NodeKind::Attribute)
+}
+
+/// Rustfmt aligns no trailing comment from an item with an attribute row. The next plain item starts a new group.
+fn attribute_row(list: SyntaxNode<'_>, comment: usize) -> bool {
+    // The comment can follow the comma of its item.
+    let (mut item, mut done, mut comma, mut attribute) = (false, false, false, false);
+    for element in list.children() {
+        match element {
+            Element::Token(_, range) if range.start >= comment => break,
+            Element::Node(n) if n.range().start >= comment => break,
+            Element::Token(Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_), _) => continue,
+            Element::Token(Kind::Punct(b','), _) => (done, item) = (item, false),
+            // The attributes of the list owner end at its opening delimiter.
+            Element::Token(Kind::Punct(b'{' | b'(' | b'['), _) => item = false,
+            // An arm attribute is a sibling of its pattern.
+            Element::Node(n) if n.kind() == NodeKind::Pattern => item = attribute,
+            Element::Node(n) => item |= own_row(n),
+            Element::Token(..) => {}
+        }
+        comma = matches!(element, Element::Token(Kind::Punct(b','), _));
+        attribute = matches!(element, Element::Node(n) if n.kind() == NodeKind::Attribute);
+    }
+    if comma { done } else { item }
 }
 
 fn blank_line(gap: &[u8]) -> bool {
@@ -5523,7 +5553,7 @@ impl ListStart {
         if call_tries.is_some() {
             let jump = lines.bytes[lines.start..].trim_ascii_start().starts_with(b"return ");
             let remaining = prefix_room.map_or(room, |left| left.min(room.saturating_sub(usize::from(jump))));
-            if chains::nested_head_overflows(call, remaining) {
+            if chains::nested_head_overflows(call, remaining, !lists.is_empty()) {
                 // A separate macro cannot shorten an overlong literal. Style 2021 keeps that source row.
                 if jump && lines.style == crate::StyleEdition::E2021
                     && let Some(group) = single.and_then(macro_args::call_group)
@@ -6155,6 +6185,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 || (frame.body == Body::Function
                     || matches!(frame.node.kind(), NodeKind::Aggregate | NodeKind::Postfix))
                     && lists.last().is_some_and(|l| l.vertical() && !l.kind.packed()))
+            && !attribute_row(frame.node, part.range.start)
+            && !lines.continued()
         {
             lines.align_comments(frame.children.clone(), &part, source);
         }
@@ -7693,7 +7725,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         && (chains::method_argument_width(call).is_some_and(|width| {
                             lines.column() + width + 2 + usize::from(tail.starts_with(b"?")) == 100
                         }) || lines.bytes.ends_with(b">")
-                            && chains::nested_head_overflows(call, 100usize.saturating_sub(lines.column() + 3)))
+                            && chains::nested_head_overflows(call, 100usize.saturating_sub(lines.column() + 3), true))
                     {
                         start.vertical = true;
                     }
@@ -8524,6 +8556,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     }
                     lines.write(if external { b"extern crate " } else { b"use " });
                     import.write_path(&mut lines.bytes, lines.depth);
+                    // A comment after a multiline path aligns with its last row.
+                    if let Some(at) = lines.bytes[lines.start..].iter().rposition(|&b| b == b'\n') {
+                        lines.start += at + 1;
+                    }
                     if let Some(comment) = comment {
                         lines.bytes.push(b' ');
                         let column = lines.printed_width(0);
@@ -9449,8 +9485,7 @@ fn write_comment(
     }
     if inline
         && part.range.start < lines.comments.0
-        // A multiline item keeps one space between its closing delimiter and its comment.
-        && !matches!(lines.bytes[lines.start..].trim_ascii(), b")," | b"]," | b"},")
+        && !lines.continued()
         && (parameters || matches!(part.role, Role::Comment(Kind::LineComment(Doc::None))))
     {
         let column = lines.printed_width(0);

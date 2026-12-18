@@ -166,6 +166,16 @@ pub(super) fn continued_string(group: SyntaxNode<'_>) -> Option<(&[u8], usize)> 
     (literal[..first].is_ascii() && literal[..first].trim_ascii_end().ends_with(b"\\")).then_some((literal, first))
 }
 
+/// A line comment needs its line end. Any other line end shows a layout of the source.
+pub(super) fn source_rows(group: SyntaxNode<'_>) -> bool {
+    let mut after_comment = false;
+    group.tokens().any(|(kind, range)| {
+        let row = group.source()[range].contains(&b'\n') && !(after_comment && kind == Kind::Whitespace);
+        after_comment = matches!(kind, Kind::LineComment(_));
+        row
+    })
+}
+
 pub(super) fn call_group(owner: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     if owner.kind() != NodeKind::Expression {
         return None;

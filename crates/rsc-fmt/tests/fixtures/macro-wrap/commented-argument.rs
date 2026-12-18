@@ -8,4 +8,6 @@ VertexFormat::Float32x4, ], );
     insert(1, vec![ // first
 1, 2, 3, ]);
     insert(1, vec![1, 2, 3]);
+    let fixed = tree(vec![ KeyBinding::new("ctrl-alt-down", TestAction, Some("Picker > Editor")), // overlay loaded last:
+KeyBinding::new("ctrl-alt-down", TestAction, Some("Editor")), ]);
 }

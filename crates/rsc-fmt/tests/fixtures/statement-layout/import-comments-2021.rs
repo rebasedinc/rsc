@@ -15,3 +15,10 @@ fn h() {}
 use i::{j, k}; /* one */
 // two
 fn l() {}
+use std::{
+    any::TypeId,
+    marker::PhantomData,
+    mem::{self, ManuallyDrop},
+}; // first
+   // second
+fn m() {}

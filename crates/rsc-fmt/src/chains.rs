@@ -6093,7 +6093,9 @@ fn path_break(path: SyntaxNode<'_>, limit: usize) -> Option<usize> {
 }
 
 /// A nested path can split its type arguments within 60 columns. Its first row must fit beside the caller.
-pub(super) fn nested_head_overflows(call: SyntaxNode<'_>, room: usize) -> bool {
+/// An argument of an outer list keeps the first source row of a commented macro group. Rustfmt can place the
+/// whole argument at its nested indentation there.
+pub(super) fn nested_head_overflows(call: SyntaxNode<'_>, room: usize, nested: bool) -> bool {
     let limit = room.min(60);
     call.range().len() > limit
         && sole_argument(call).is_some_and(|arg| {
@@ -6112,7 +6114,13 @@ pub(super) fn nested_head_overflows(call: SyntaxNode<'_>, room: usize) -> bool {
                 && !group.text().starts_with(b"{")
             {
                 let open = group.range().start;
-                let first = if group.text().contains(&b'\n') && crate::macro_args::Shape::measure(group).is_none() {
+                // An array group that is joined except after its line comments gets a new layout.
+                let rows = if nested || !group.text().starts_with(b"[") {
+                    group.text().contains(&b'\n')
+                } else {
+                    crate::macro_args::source_rows(group)
+                };
+                let first = if rows && crate::macro_args::Shape::measure(group).is_none() {
                     let row = group.text().split(|&b| b == b'\n').next().expect("first macro row");
                     row_width(row)
                 } else {

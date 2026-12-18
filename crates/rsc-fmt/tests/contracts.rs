@@ -2283,9 +2283,17 @@ fn else_comments() {
 
 /// Style 2021 aligns the line comments after the trailing line comment of an import with it. They end the import group.
 /// Style 2024 and a trailing block comment put the next comment at the block indentation. Both styles used that indentation.
+/// After a multiline import, style 2021 counted the whole import as one row.
 #[test]
 fn import_comment_continuations() {
     check_launch!("statement-layout/import-comments", by_style);
+}
+
+/// A trailing comment group skips an item with an attribute row and an item that ends a multiline layout.
+/// Such items set the alignment column of their neighbors. After an attribute row, the next group starts fresh.
+#[test]
+fn comment_groups_skip_multiline_items() {
+    check_launch!("statement-layout/comment-groups");
 }
 
 /// Style 2021 aligns a continued comment with the trailing comment of an associated item.
@@ -8775,8 +8783,9 @@ fn macro_pattern_arguments() {
     check_launch!("macro-wrap/pattern-arguments");
 }
 
-/// A line comment in a macro argument forces a break in a list of several arguments.
+/// A line comment in a macro argument forces a break in a list of several arguments. A sole array argument stays in place.
 /// The caller stayed horizontal when the macro argument reader could not measure the list.
+/// The sole argument split from its caller and indented its rows twice.
 #[test]
 fn commented_macro_argument() {
     check_launch!("macro-wrap/commented-argument");
