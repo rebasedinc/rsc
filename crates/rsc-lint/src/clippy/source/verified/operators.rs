@@ -13,6 +13,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
                     let Some([a, o, b]) = binary(n) else { continue };
                     let span = grouped.filter(|g| bare(*g).range() == n.range()).unwrap_or(n).range();
                     let (x, y, s) = (src(a), src(b), src(o));
+                    if matches!(s, "&" | "|" | "^" | "&=" | "|=" | "^=") {
+                        decimal_operand(a, out);
+                        decimal_operand(b, out);
+                    }
                     match s {
                         "=" => {
                             if x == y {
@@ -59,13 +63,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
                         }
                         "+" | "-" | "/" | "%" if compound != Some(n.range()) => arithmetic(f, n, span, minor, out),
                         "&" | "|" => {
-                            if integer(b).is_some_and(|i| i >= 16) && !y.starts_with("0x") {
-                                out.add(
-                                    "clippy::decimal_bitwise_operands",
-                                    "using decimal literal for bitwise operation",
-                                    b.range(),
-                                );
-                            }
                             // The pinned rule needs Rust 1.97 and a primitive integer that is no reference.
                             if s == "&"
                                 && method(b, "wrapping_neg").is_some_and(|v| src(v) == x)
@@ -94,6 +91,46 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
                 _ => {}
             }
         }
+    }
+}
+
+/// The pinned `decimal_bitwise_operands` reads an operand through parentheses, prefix operators and casts. It reports
+/// a decimal integer literal from 10 on that is neither a power of two nor one less, such as `224`, but not `63`.
+/// The span is the literal without parentheses.
+fn decimal_operand(n: Node<'_>, out: &mut Output) {
+    let mut e = n;
+    while e.kind() != N::Literal {
+        let next = match bare(e) {
+            g if g.range() != e.range() => Some(g),
+            g if g.kind() == N::Prefix => g.child_nodes().last(),
+            g => match binary(g) {
+                Some([v, o, _]) if src(o) == "as" => Some(v),
+                _ => None,
+            },
+        };
+        let Some(next) = next else { return };
+        e = next;
+    }
+    let text = src(e).replace('_', "");
+    let end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let (digits, suffix) = text.split_at(end);
+    if text.starts_with("0x")
+        || text.starts_with("0o")
+        || text.starts_with("0b")
+        || !suffix.is_empty() && !integer_type(suffix)
+    {
+        return;
+    }
+    if let Ok(value) = digits.parse::<u128>()
+        && value > 9
+        && !value.is_power_of_two()
+        && !value.wrapping_add(1).is_power_of_two()
+    {
+        out.add(
+            "clippy::decimal_bitwise_operands",
+            "using decimal literal for bitwise operation",
+            e.range(),
+        );
     }
 }
 

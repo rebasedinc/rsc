@@ -345,6 +345,11 @@ fn both(a: Option<bool>, b: Option<bool>) -> Option<bool> {
     }
 }
 
+/// Whether an inner `cfg` of a module file removes the module under the host's decisions.
+pub(crate) fn removed(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> bool {
+    Attrs::read(tree.root(), cfg, true).active == Some(false)
+}
+
 impl<'t> Attrs<'t> {
     /// Read the outer attributes of an item, or the inner attributes of a module body.
     fn read(node: SyntaxNode<'t>, cfg: Cfg<'_>, inner: bool) -> Self {
@@ -555,6 +560,8 @@ pub(crate) fn select<'t>(item: SyntaxNode<'t>, cfg: Cfg<'_>) -> Option<Option<Sy
 struct Collector<'t, 'c> {
     files: &'t [(String, SyntaxTree<'t>)],
     links: &'c BTreeMap<(usize, usize), usize>,
+    /// The `mod` items whose file an inner `cfg` removes.
+    removed: &'c BTreeSet<(usize, usize)>,
     cfg: Cfg<'c>,
     model: Model<'t>,
     /// Each item-level macro call: the macro name and its tokens.
@@ -567,11 +574,13 @@ struct Collector<'t, 'c> {
 pub(crate) fn collect<'t>(
     files: &'t [(String, SyntaxTree<'_>)],
     links: &BTreeMap<(usize, usize), usize>,
+    removed: &BTreeSet<(usize, usize)>,
     input: &Input<'_>,
 ) -> Model<'t> {
     let mut collector = Collector {
         files,
         links,
+        removed,
         cfg: input.cfg,
         model: Model {
             scopes: Vec::new(),
@@ -842,6 +851,9 @@ impl<'t> Collector<'t, '_> {
             .map_or("_", |t| t.0);
         let module = self.model.normal(scope);
         // An inner `cfg` of a module body removes the whole module item.
+        if kind == "mod" && self.removed.contains(&(file, node.range().start)) {
+            return;
+        }
         if kind == "mod" {
             let files = self.files;
             let body = if words.iter().any(|t| t.0 == "{") {

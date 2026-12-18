@@ -171,6 +171,8 @@ fn unreachable_items() {
     });
     assert_eq!(facts.partial(), None);
     let paths: Vec<&str> = facts.files().map(|(p, _)| p).collect();
+    // The driver never reads a file that its inner `cfg` removes, so the file has no tree. Its `//!` docs gave findings.
+    assert!(!paths.contains(&"holder/gone.rs"), "{paths:?}");
     let mut rows: Vec<_> = unreachable_pub(&facts)
         .into_iter()
         .map(|(file, report)| {

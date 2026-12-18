@@ -754,3 +754,116 @@ fn code_span_lines() {
     .collect();
     assert_eq!(lines, [4, 7]);
 }
+
+// The rule, the line and the text of each finding of the selected rules.
+fn found(source: &str, group: Group<'_>, rules: &[&str]) -> Vec<(String, usize, String)> {
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    check(tree.root(), group, |rule| rules.contains(&rule))
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let range = hit.finding.range.clone();
+            let line = source.get(..range.start).unwrap_or_default().matches('\n').count() + 1;
+            let rule = hit.finding.rule.trim_start_matches("clippy::").to_owned();
+            (rule, line, source.get(range).unwrap_or_default().to_owned())
+        })
+        .collect()
+}
+
+/// rustdoc removes the smallest indentation of the doc lines, so after `//!text` the line `//!    use a::B;` is code.
+/// An HTML block, a link destination with parentheses or on the next line, and an emphasis run that splits
+/// `1_+` and `self._x` hold no word for the pinned `doc_markdown`. The control `foo_bar` keeps its finding.
+/// Before, the native rule reported them (corpus run 74: colored, lexical, criterion, heapless, lexical-util).
+#[test]
+fn documentation_word_forms() {
+    let source = "//!Coloring text.\n//!\n//!    use colored::Colorize;\n//!\n//! <div class=\"warning\">\n//! .info_warning::before {}\n//! </div>\n//!\n//! See [x](http://e.org/A_(b)#Case_resampling) and 1_+ and self._x.\n//! Based on [the page](\n//!   https://web.archive.org/web/1/https://example.com/a_b\n//! ).\n//!\n//! Control: foo_bar.\n";
+    let rows = found(source, Group::Docs(None), &["clippy::doc_markdown"]);
+    assert_eq!(rows, [("doc_markdown".to_owned(), 14, "foo_bar".to_owned())]);
+}
+
+/// A list item interrupts a paragraph only with text and, when ordered, with the number 1, so `2016.` continues the
+/// paragraph (secp256k1, h2). An HTML comment in a list item is no text (libc). The driver skips the docs of a
+/// `#[doc(hidden)]` item (mockall, heapless) and docs with a macro value other than `include_str!` (pyo3).
+/// The control keeps its lazy line.
+#[test]
+fn documentation_lists() {
+    let source = "/// Text before\n/// 2016. It should\n/// go on.\n///\n/// 1. item\n///\n///    <!-- a comment\n///         more -->\n///\n/// * The `#[x]` and\n/// lazy line.\npub fn f() {}\n/// - item\n/// lazy.\n#[doc(hidden)]\npub fn g() {}\n/// - item\n/// lazy.\n#[doc = concat!(\"x\")]\npub fn h() {}\n";
+    let rules = ["clippy::doc_lazy_continuation", "clippy::doc_overindented_list_items"];
+    let rows = found(source, Group::Docs(None), &rules);
+    assert_eq!(rows, [("doc_lazy_continuation".to_owned(), 11, String::new())]);
+}
+
+/// The pinned `missing_safety_doc` reads each exported unsafe function, also without docs, and each `unsafe trait`.
+/// It accepts `# SAFETY` and omits an item inside a `#[doc(hidden)]` item. Before, the native rule read only
+/// documented functions (corpus run 74: aligned-vec, bytes) and reported hidden modules (pyo3, windows-core).
+/// The span of a trait reaches its bounds, and the span of a function its `where` clause (driver probe docs75).
+#[test]
+fn safety_sections() {
+    let source = "pub unsafe fn a() {}\n/// Docs.\n///\n/// # SAFETY\n///\n/// Wait.\npub unsafe fn b() {}\n/// Docs.\npub unsafe trait C {}\n#[doc(hidden)]\npub mod m {\n    pub unsafe fn d() {}\n}\npub unsafe trait E: Sized {}\npub unsafe fn w<T>(x: T) where T: Copy {}\n";
+    let rows = found(source, Group::Docs(None), &["clippy::missing_safety_doc"]);
+    let row = |line, text: &str| ("missing_safety_doc".to_owned(), line, text.to_owned());
+    assert_eq!(
+        rows,
+        [
+            row(1, "pub unsafe fn a()"),
+            row(9, "pub unsafe trait C"),
+            row(14, "pub unsafe trait E: Sized"),
+            row(15, "pub unsafe fn w<T>(x: T) where T: Copy")
+        ]
+    );
+}
+
+/// The pinned `decimal_bitwise_operands` reads both operands of `&`, `|`, `^` and their assignments, through
+/// parentheses, prefix operators and casts. It skips a single digit, a power of two and one less than one.
+/// The span is the literal without its parentheses (driver probe ops75).
+/// Before, the native rule read the right operand only and reported `63` (corpus run 74: zune-jpeg, 14 findings).
+#[test]
+fn decimal_operands() {
+    let source = "fn f(x: u32) {\n    let _ = x & 63;\n    let _ = x & 224;\n    let _ = 224 | x;\n    let _ = x ^ (100);\n    let _ = x & (12 as u32);\n    let mut y = x;\n    y &= 255;\n    y |= 1000;\n    let _ = x & 0xe0;\n    let _ = x & 9;\n}\n";
+    let rows = found(
+        source,
+        Group::Operators(u32::MAX),
+        &["clippy::decimal_bitwise_operands"],
+    );
+    let lines: Vec<_> = rows.iter().map(|(_, line, text)| (*line, text.as_str())).collect();
+    assert_eq!(lines, [(3, "224"), (4, "224"), (5, "100"), (6, "12"), (9, "1000")]);
+}
+
+/// The pinned `wildcard_in_or_patterns` reads the or-pattern of each arm. `S(a, _)` holds `_` as a field.
+/// Before, the native rule reported it (corpus run 74: fraction, 11 findings) and read single-arm matches only.
+/// `Kind` can be a `#[non_exhaustive]` type of another crate, which the driver skips.
+#[test]
+fn wildcard_alternatives() {
+    let source = "fn f(x: S, k: Kind) {\n    match x {\n        S(a, _) => {}\n        S(_, 1) | _ => {}\n    }\n    match k {\n        Kind::A | _ => {}\n    }\n}\nstruct S(u8, u8);\n";
+    let rows = found(source, Group::Patterns, &["clippy::wildcard_in_or_patterns"]);
+    assert_eq!(
+        rows,
+        [("wildcard_in_or_patterns".to_owned(), 4, "S(_, 1) | _".to_owned())]
+    );
+}
+
+/// Two spaces give a hard break only between two lines of text. At the end of a paragraph or before a blank line
+/// the driver gives none (jsonptr, arrow-array). The control keeps its finding.
+#[test]
+fn hard_breaks() {
+    let source = "/// Ends here.  \n///\n/// Breaks here.  \n/// Next line.\n/// Last.  \npub fn f() {}\n";
+    let rows = found(
+        source,
+        Group::Docs(None),
+        &["clippy::doc_comment_double_space_linebreaks"],
+    );
+    assert_eq!(
+        rows,
+        [("doc_comment_double_space_linebreaks".to_owned(), 3, "  ".to_owned())]
+    );
+}
+
+/// rustdoc renders a lazy line in its list item also when the docs mix `///` with a `doc` attribute. The pinned driver
+/// gives no finding there: `source_span_for_markdown_range` maps no empty range in such docs (driver probe docs75).
+/// The native rule keeps the finding and its edit, as documented in the differences from Clippy.
+#[test]
+fn unmapped_lazy_lines() {
+    let source = "/// - item\n/// lazy.\n#[doc = \"raw\"]\npub fn mixed() {}\n";
+    let rows = found(source, Group::Docs(None), &["clippy::doc_lazy_continuation"]);
+    assert_eq!(rows, [("doc_lazy_continuation".to_owned(), 2, String::new())]);
+}

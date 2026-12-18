@@ -50,10 +50,78 @@ fn implementation(m: Node<'_>, tr: &str, item: Node<'_>) -> bool {
         && child(m, N::Type).is_some_and(|t| src(t) == tr)
         && m.child_nodes().filter(|n| n.kind() == N::Type).nth(1).map(src) == name(item)
 }
+/// The pinned `try_from_instead_of_from_str` reads an implementation of `TryFrom<&str>` with one type and one function
+/// for a type without `FromStr`. A named lifetime of `&str` must not appear in the error type, the self type or a
+/// bound. The edit writes the `FromStr` implementation. Before, the native rule read only a struct of the file and the
+/// exact text `TryFrom<&str>`, and it reported types with `FromStr` (corpus run 74: http, ipnetwork, 12 findings).
+fn try_from_str(root: Node<'_>, i: Node<'_>, tr: &str, key: &str, out: &mut Output) {
+    let Some(arg) = tr
+        .rsplit_once("TryFrom<")
+        .filter(|(path, _)| path.is_empty() || path.ends_with("::"))
+        .and_then(|(_, arg)| arg.strip_suffix('>')?.trim().strip_prefix('&'))
+    else {
+        return;
+    };
+    let (lifetime, target) = match arg.trim_start().strip_prefix('\'') {
+        Some(rest) => rest.split_once(char::is_whitespace).unwrap_or(("", rest)),
+        None => ("", arg),
+    };
+    let members: Vec<_> = items(i).collect();
+    let (Some(ty), Some(f)) = (
+        members.iter().find(|m| word(**m, "type")),
+        members.iter().find(|m| function(**m)),
+    ) else {
+        return;
+    };
+    let inputs: Vec<_> = params(*f).collect();
+    let (Some(err), Some(body), [param]) = (child(*ty, N::Type), child(*f, N::Block), inputs.as_slice()) else {
+        return;
+    };
+    let Some(arg) = child(*param, N::Pattern) else { return };
+    // A lifetime `'a` counts in `'a`, `'a>` or `'a,`, but not in `'ab`.
+    let uses = |text: &str| {
+        text.match_indices(&format!("'{lifetime}")).any(|(at, m)| {
+            !text
+                .get(at + m.len()..)
+                .unwrap_or_default()
+                .starts_with(|c: char| c.is_alphanumeric() || c == '_')
+        })
+    };
+    let generics = child(i, N::Generics).map_or("", src);
+    let bound = generics.contains(&format!("'{lifetime}:")) || generics.contains(&format!(": '{lifetime}"));
+    let named = !matches!(lifetime, "" | "_" | "static");
+    let from_str = items(root).any(|m| {
+        let mut types = m.child_nodes().filter(|n| n.kind() == N::Type);
+        word(m, "impl")
+            && types
+                .next()
+                .is_some_and(|t| src(t).rsplit("::").next() == Some("FromStr"))
+            && types.next().is_some_and(|t| src(t) == key)
+    });
+    if target.trim() != "str"
+        || members.len() != 2
+        || from_str
+        || named && (uses(src(err)) || uses(key) || bound || child(i, N::Where).is_some_and(|w| uses(src(w))))
+    {
+        return;
+    }
+    let span = declared(i);
+    out.add("clippy::try_from_instead_of_from_str", "`TryFrom<str>` could be `FromStr`", span)
+        .replace(
+            UNSPECIFIED,
+            format!(
+                "impl{generics} core::str::FromStr for {key} {{\n    type Err = {};\n\n    fn from_str({}: &str) -> Result<Self, Self::Err> {}\n}}",
+                src(err),
+                src(arg),
+                src(body)
+            ),
+        );
+}
 fn check_impl(root: Node<'_>, i: Node<'_>, out: &mut Output) {
     let mut types = i.child_nodes().filter(|n| n.kind() == N::Type);
     let Some(first) = types.next() else { return };
     let (tr, key) = types.next().map_or_else(|| ("", src(first)), |t| (src(first), src(t)));
+    try_from_str(root, i, tr, key, out);
     let Some(def) = items(root).find(|m| word(*m, "struct") && name(*m) == Some(key)) else {
         return;
     };
@@ -145,13 +213,6 @@ fn check_impl(root: Node<'_>, i: Node<'_>, out: &mut Output) {
         }
         t if t.starts_with("Into<") => {
             out.add("clippy::from_over_into", "an implementation of `From` is preferred since it gives you `Into<_>` for free where the reverse isn't true",signature(i));
-        }
-        "TryFrom<&str>" => {
-            out.add(
-                "clippy::try_from_instead_of_from_str",
-                "`TryFrom<str>` could be `FromStr`",
-                i.range(),
-            );
         }
         t if t.starts_with("TryFrom<") => {
             if let Some(r) = sub(i, "std::convert::Infallible") {

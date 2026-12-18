@@ -10,7 +10,7 @@ mod collect;
 mod levels;
 mod resolve;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use rsc_syntax::{Edition, SyntaxNode, SyntaxTree, parse};
@@ -119,6 +119,8 @@ impl<'s> Crate<'s> {
     pub fn read(root: &str, input: &Input<'_>, load: &mut dyn FnMut(&str) -> Option<&'s [u8]>) -> Self {
         let mut files: Vec<(String, SyntaxTree<'s>)> = Vec::new();
         let mut links = BTreeMap::new();
+        // The `mod` items whose file an inner `cfg` removes. The driver never reads such a file.
+        let mut removed = BTreeSet::new();
         let mut partial = None;
         let mut queue = Vec::new();
         let mut declared = vec![None];
@@ -157,7 +159,12 @@ impl<'s> Crate<'s> {
                             }
                             _ => dir.clone(),
                         };
-                        (path, parse(source, input.edition), [dir, children])
+                        let tree = parse(source, input.edition);
+                        if collect::removed(&tree, input.cfg) {
+                            removed.insert((file, start));
+                            continue;
+                        }
+                        (path, tree, [dir, children])
                     }
                 };
                 links.insert((file, start), files.len());
@@ -167,7 +174,7 @@ impl<'s> Crate<'s> {
             }
         }
         let (parents, items, modules, incomplete) = {
-            let mut model = collect::collect(&files, &links, input);
+            let mut model = collect::collect(&files, &links, &removed, input);
             model.resolve_imports();
             let (lower, done) = levels::compute(&model, false);
             let (upper, bounded) = levels::compute(&model, true);

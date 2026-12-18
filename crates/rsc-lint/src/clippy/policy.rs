@@ -133,8 +133,11 @@ impl<'a> RulePolicy<'a> {
     }
 
     fn targets(&self) -> impl Iterator<Item = LintTarget<'a>> + use<'a> {
+        // `clippy::all` is the pinned name of the default group, as in `#[allow(unused_unsafe, clippy::all)]`.
+        let all = self.groups.contains(&"clippy::default").then_some("clippy::all");
         std::iter::once(self.rule)
             .chain(self.groups.iter().copied())
+            .chain(all)
             .filter_map(|name| name.strip_prefix("clippy::").map(LintTarget::Clippy))
     }
 

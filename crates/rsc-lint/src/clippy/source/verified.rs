@@ -252,6 +252,28 @@ impl<'a> Exports<'a> {
             .is_some_and(|e| e.reexported == rsc_resolve::Visibility::Public)
     }
 
+    /// Whether `#[doc(hidden)]` stands on an item around the `mod` item that adds this file, or with `chain` on any
+    /// module above it. rustc merges the attributes of `mod m;` with the inner attributes of `m.rs`.
+    fn hidden(self, chain: bool) -> bool {
+        let mut at = self.facts.declaration(self.file);
+        for _ in 0..64 {
+            let Some((file, start)) = at else { return false };
+            let Some((_, tree)) = self.facts.files().nth(file) else {
+                return false;
+            };
+            let root = tree.root();
+            let declaring = |n: &Node<'_>| n.kind() == N::Item && n.range().start == start;
+            if !chain {
+                return root.descendants().find(declaring).is_some_and(hidden_item);
+            }
+            if hidden_at(root, start) {
+                return true;
+            }
+            at = self.facts.declaration(file);
+        }
+        false
+    }
+
     // No source and no macro output can export the definition. Partial facts prove no absence.
     fn private(self, n: Node<'_>) -> bool {
         self.facts.partial().is_none()
@@ -492,6 +514,24 @@ fn word(n: Node<'_>, w: &str) -> bool {
         Element::Token(_, r) => slice(n, r) == w,
         Element::Node(_) => false,
     })
+}
+/// `#[doc(hidden)]`, also in a list such as `#[doc(hidden, alias = "x")]`.
+fn doc_hidden(a: Node<'_>) -> bool {
+    let text: String = src(a).chars().filter(|c| !c.is_whitespace()).collect();
+    text.strip_prefix("#![")
+        .or_else(|| text.strip_prefix("#["))
+        .and_then(|t| t.strip_prefix("doc("))
+        .and_then(|t| t.strip_suffix(")]"))
+        .is_some_and(|list| list.split(',').any(|p| p == "hidden"))
+}
+fn hidden_item(n: Node<'_>) -> bool {
+    n.child_nodes().any(|a| a.kind() == N::Attribute && doc_hidden(a))
+}
+/// Whether an item that holds the offset carries `#[doc(hidden)]`. The pinned docs pass omits the missing sections of
+/// such an item and of each item inside it.
+fn hidden_at(root: Node<'_>, at: usize) -> bool {
+    root.descendants()
+        .any(|n| n.kind() == N::Item && n.range().contains(&at) && hidden_item(n))
 }
 // A restricted form such as `pub(crate)` never exports the item.
 fn exported(n: Node<'_>) -> Option<Node<'_>> {

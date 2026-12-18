@@ -1174,6 +1174,29 @@ fn warnings_keep_their_namespace() {
     assert_eq!(policy.at(op, IDENTITY_OP, &[], Warn), Some(Decision::Level(Deny)));
 }
 
+/// `clippy::all` selects each default rule, as the wit-bindgen output `#[allow(unused_unsafe, clippy::all)]` does.
+/// The policy read only the canonical groups, so wasip2 and wasip3 gave 22 warnings that the driver allows.
+/// A rule outside the default group keeps its level.
+#[test]
+fn all_group() {
+    use rsc_lint::clippy::{Decision, SourcePolicy};
+    use rsc_syntax::{Edition::E2024, parse};
+
+    let source = b"#[allow(unused_unsafe, clippy::all)] fn f() { (1); }";
+    let tree = parse(source, E2024);
+    let policy = SourcePolicy::read(&tree, 1000, |_| false).unwrap();
+    let at = source.windows(3).position(|w| w == b"(1)").unwrap();
+    let style = ["clippy::default", "clippy::style"];
+    assert_eq!(
+        policy.at(at, "clippy::double_parens", &style, Warn),
+        Some(Decision::Level(Allow))
+    );
+    assert_eq!(
+        policy.at(at, "clippy::doc_markdown", &["clippy::pedantic"], Warn),
+        Some(Decision::Level(Warn))
+    );
+}
+
 /// Disabling a driver rule can leave a group diagnostic or break a warning expectation.
 /// A forced warning and a project prohibition survive even without source directives.
 /// Removing the first warning can move the location of a group denial to an unrelated diagnostic.

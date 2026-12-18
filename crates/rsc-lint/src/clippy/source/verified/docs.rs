@@ -24,8 +24,13 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
         .descendants()
         .filter(|n| matches!(n.kind(), N::File | N::Item | N::Field))
     {
+        let attrs: Vec<_> = item.child_nodes().filter(|a| a.kind() == N::Attribute).collect();
+        // The pinned docs pass skips `#[doc(hidden)]` and docs that a macro other than `include_str!` gives. A module
+        // has the attributes of its `mod` item and of its file.
+        let skipped = attrs.iter().any(|a| doc_hidden(*a) || macro_doc(*a, root))
+            || item.kind() == N::File && exports.hidden(false);
         let mut lines = Vec::new();
-        for a in item.child_nodes().filter(|a| a.kind() == N::Attribute) {
+        for &a in &attrs {
             if src(a).starts_with("///") || src(a).starts_with("//!") {
                 lines.push(a);
             } else if doc_fence(a).is_some() {
@@ -33,7 +38,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
                 if lines.last().is_none_or(|l| doc_fence(*l).is_none()) {
                     lines.push(a);
                 }
-            } else if let Some((path, text)) = include
+            } else if !skipped
+                && let Some((path, text)) = include
                 && src(a) == format!("#[doc = include_str!({path:?})]")
             {
                 let first = out.0.len();
@@ -47,12 +53,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
                 out.0.splice(first..first, words.early);
             }
         }
-        let Some(head) = lines.first().copied() else { continue };
-        if lines.len() == 1 && src(head).trim() == "///" {
-            out.add("clippy::empty_docs", "empty doc comment", head.range());
-            continue;
-        }
-        if src(head).starts_with("///!") {
+        if let Some(head) = lines.first().filter(|head| src(**head).starts_with("///!")) {
             out.add(
                 "clippy::suspicious_doc_comments",
                 "this is an outer doc comment and does not apply to the parent module or crate",
@@ -60,6 +61,32 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
             );
             continue;
         }
+        if skipped {
+            continue;
+        }
+        // An item without docs still needs its sections, as the driver reads every item.
+        let Some(head) = lines.first().copied() else {
+            signature(item, root, exports, out);
+            continue;
+        };
+        if lines.len() == 1 && src(head).trim() == "///" {
+            out.add("clippy::empty_docs", "empty doc comment", head.range());
+            signature(item, root, exports, out);
+            continue;
+        }
+        // rustdoc removes the smallest indentation of the lines, as `unindent_doc_fragments` does, so `//!text`
+        // keeps four spaces of `//!    code` as a code block. A raw `doc` attribute counts one space more.
+        let sugared = |a: &Node<'_>| src(*a).starts_with("///") || src(*a).starts_with("//!");
+        let mixed = lines.iter().any(|a| !sugared(a));
+        let indent = lines
+            .iter()
+            .filter_map(|a| {
+                let text = if sugared(a) { src(*a).get(3..)? } else { doc_fence(*a)? };
+                let rest = text.trim_start_matches([' ', '\t']);
+                (!rest.is_empty()).then_some(text.len() - rest.len() + usize::from(mixed && !sugared(a)))
+            })
+            .min()
+            .unwrap_or(0);
         let paragraph = lines.iter().take_while(|a| src(**a).trim() != "///").count();
         if let Some(last) = paragraph.checked_sub(1).and_then(|i| lines.get(i))
             && paragraph > 1
@@ -86,15 +113,17 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
         let (mut items, mut open_paragraph) = (Vec::<usize>::new(), false);
         // The backtick run of a code span that an earlier line opened. Its line breaks are no soft breaks.
         let mut ticks = 0;
-        let mut words = Words::new(lines.iter().map(|a| content(Some(a))), false);
+        // The end text of an open HTML block. An empty text waits for a blank line.
+        let mut html: Option<&str> = None;
+        let mut words = Words::new(lines.iter().map(|a| content(Some(a), indent)), false);
         // Clippy reports paragraph ends first and hard line breaks last.
         let first = out.0.len();
         let mut late = Vec::new();
         for (i, &a) in lines.iter().enumerate() {
-            let line = content(Some(&a));
+            let line = content(Some(&a), indent);
             let end = a.range().end;
             let start = end - line.len();
-            words.line(start, line, content(lines.get(i + 1)), out);
+            words.line(start, line, content(lines.get(i + 1), indent), out);
             let fence = line.trim_start_matches(' ');
             if fence.starts_with("```") || fence.starts_with("~~~") {
                 match code.take() {
@@ -108,13 +137,27 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
                 block.push((start, line));
                 continue;
             }
+            if let Some(close) = html {
+                if !close.is_empty() || !line.trim().is_empty() {
+                    if !close.is_empty() && line.to_ascii_lowercase().contains(close) {
+                        html = None;
+                    }
+                    continue;
+                }
+                html = None;
+            }
             let rest = line.trim_start_matches(' ');
             let spaces = line.len() - rest.len();
             let depth: usize = items.iter().sum();
-            let mark = list_marker(rest).filter(|_| !open_paragraph || spaces < depth + 4);
+            // A list item interrupts a paragraph only with text and, when ordered, the number 1 (h2: `0. If`).
+            let interrupt = open_paragraph && spaces >= depth;
+            let mark = list_marker(rest)
+                .filter(|_| !open_paragraph || spaces < depth + 4)
+                .filter(|_| !interrupt || interrupts(rest));
+            let opened = (spaces < depth + 4).then(|| html_start(rest, open_paragraph)).flatten();
             if rest.is_empty() {
                 open_paragraph = false;
-            } else if open_paragraph && mark.is_none() && !rest.starts_with(['#', '>']) {
+            } else if open_paragraph && mark.is_none() && opened.is_none() && !rest.starts_with(['#', '>']) {
                 // A soft break inside a list item. The pinned rule compares the spaces with the open indents.
                 if ticks == 0 && spaces < depth && !rest.starts_with('\t') {
                     out.add(
@@ -136,6 +179,13 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
                 // A new block closes each item whose text column the line does not reach.
                 while items.iter().sum::<usize>() > spaces {
                     items.pop();
+                }
+                if let Some(close) = opened {
+                    // The block holds no text. Its end can stand on the same line, after the opening tag.
+                    let closed =
+                        !close.is_empty() && rest.to_ascii_lowercase().get(2..).is_some_and(|t| t.contains(close));
+                    (html, open_paragraph) = ((!closed).then_some(close), false);
+                    continue;
                 }
                 open_paragraph = !rest.starts_with(['#', '>']) && spaces < items.iter().sum::<usize>() + 4;
                 if let Some(width) = mark {
@@ -161,13 +211,14 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
                     .get(i + 1..)
                     .unwrap_or_default()
                     .iter()
-                    .map(|a| content(Some(a)))
+                    .map(|a| content(Some(a), indent))
                     .take_while(|l| !l.trim().is_empty())
                     .any(|l| runs(l).any(|run| run == ticks))
             {
                 ticks = 0;
             }
-            if line.ends_with("  ") {
+            // A hard break needs text on both lines. A blank line or the end of a paragraph gives none.
+            if line.ends_with("  ") && !rest.is_empty() && !content(lines.get(i + 1), indent).trim().is_empty() {
                 let mut hit = Report::new(
                     "clippy::doc_comment_double_space_linebreaks",
                     "doc comment uses two spaces for a hard line break",
@@ -184,8 +235,140 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
         words.line(0, "", "", out);
         out.0.splice(first..first, words.early);
         out.0.append(&mut late);
-        signature(item, exports, out);
+        signature(item, root, exports, out);
     }
+}
+
+/// A doc attribute whose value a macro gives, such as `#![doc = document_features!()]`. The pinned docs pass skips the
+/// whole item, as the expansion is unknown. It reads `include_str!` and a macro of the crate, here one of the file.
+fn macro_doc(a: Node<'_>, root: Node<'_>) -> bool {
+    let value = src(a)
+        .strip_prefix('#')
+        .map(|t| t.trim_start_matches('!'))
+        .and_then(|t| t.strip_prefix('['))
+        .and_then(|t| t.trim_start().strip_prefix("doc"))
+        .and_then(|t| t.trim_start().strip_prefix('='));
+    let Some((name, _)) = value.and_then(|v| v.split_once('!')) else {
+        return false;
+    };
+    let name = name.trim();
+    let last = name.rsplit("::").next().unwrap_or(name);
+    !last.is_empty()
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':')
+        && last != "include_str"
+        && !src(root).contains(&format!("macro_rules! {last}"))
+}
+
+/// Whether a list marker can interrupt a paragraph: a bullet or the number 1, with text after it.
+fn interrupts(rest: &str) -> bool {
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let number = rest.get(..digits).unwrap_or_default();
+    (digits == 0 || number.trim_start_matches('0') == "1")
+        && rest.get(digits + 1..).is_some_and(|t| !t.trim().is_empty())
+}
+
+// The block tags of CommonMark HTML blocks of type 6.
+const BLOCK_TAGS: &[&str] = &[
+    "address",
+    "article",
+    "aside",
+    "base",
+    "basefont",
+    "blockquote",
+    "body",
+    "caption",
+    "center",
+    "col",
+    "colgroup",
+    "dd",
+    "details",
+    "dialog",
+    "dir",
+    "div",
+    "dl",
+    "dt",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "frame",
+    "frameset",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hr",
+    "html",
+    "iframe",
+    "legend",
+    "li",
+    "link",
+    "main",
+    "menu",
+    "menuitem",
+    "nav",
+    "noframes",
+    "ol",
+    "optgroup",
+    "option",
+    "p",
+    "param",
+    "search",
+    "section",
+    "summary",
+    "table",
+    "tbody",
+    "td",
+    "tfoot",
+    "th",
+    "thead",
+    "title",
+    "tr",
+    "track",
+    "ul",
+];
+
+/// The end of the HTML block that a line starts, as CommonMark reads it: the closing text of types 1 to 5, or an empty
+/// text for a block that a blank line ends. A lone tag of another name (type 7) cannot interrupt a paragraph.
+/// pulldown-cmark gives the block as HTML, so the doc rules read none of its lines (libc: `<!-- .. -->` in a list).
+fn html_start(rest: &str, paragraph: bool) -> Option<&'static str> {
+    let lower = rest.to_ascii_lowercase();
+    let tag = lower.strip_prefix('<')?;
+    let ends = |t: &str| t.is_empty() || t.starts_with([' ', '\t', '>']);
+    for (open, close) in [
+        ("pre", "</pre>"),
+        ("script", "</script>"),
+        ("style", "</style>"),
+        ("textarea", "</textarea>"),
+    ] {
+        if tag.strip_prefix(open).is_some_and(ends) {
+            return Some(close);
+        }
+    }
+    match tag.as_bytes() {
+        [b'!', b'-', b'-', ..] => return Some("-->"),
+        [b'?', ..] => return Some("?>"),
+        [b'!', b'[', ..] if tag.starts_with("![cdata[") => return Some("]]>"),
+        [b'!', c, ..] if c.is_ascii_alphabetic() => return Some(">"),
+        _ => {}
+    }
+    let named = tag.strip_prefix('/').unwrap_or(tag);
+    let (name, after) = named.split_at(
+        named
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .unwrap_or(named.len()),
+    );
+    let closes = ends(after) || after.starts_with("/>");
+    if BLOCK_TAGS.contains(&name) && closes {
+        return Some("");
+    }
+    let lone = rest.trim_end().ends_with('>') && !tag.contains('<');
+    (!paragraph && closes && lone && name.starts_with(|c: char| c.is_ascii_alphabetic())).then_some("")
 }
 
 /// The tags of a fenced code block, read as rustdoc reads them. A block with no Rust tag after another tag is no Rust.
@@ -331,13 +514,15 @@ fn list_marker(rest: &str) -> Option<usize> {
     }
 }
 
-fn content<'a>(line: Option<&Node<'a>>) -> &'a str {
-    line.and_then(|a| {
-        src(*a)
-            .strip_prefix("/// ")
-            .or_else(|| src(*a).strip_prefix("//! "))
-            .or_else(|| doc_fence(*a))
-    })
+/// The Markdown text of a doc line without its marker and the common indentation. A blank line keeps its spaces.
+fn content<'a>(line: Option<&Node<'a>>, indent: usize) -> &'a str {
+    line.and_then(
+        |a| match src(*a).strip_prefix("///").or_else(|| src(*a).strip_prefix("//!")) {
+            Some(text) if text.trim().is_empty() => Some(text),
+            Some(text) => text.get(indent..),
+            None => doc_fence(*a),
+        },
+    )
     .unwrap_or_default()
 }
 
@@ -354,25 +539,75 @@ fn doc_fence(a: Node<'_>) -> Option<&str> {
     value.starts_with("```").then_some(value)
 }
 
-fn signature(item: Node<'_>, exports: Exports<'_>, out: &mut Output) {
-    let (Some(vis), Some(body)) = (open(item, exports), child(item, N::Block)) else {
+/// The pinned `missing_headers` checks an exported function with a body and an exported `unsafe trait`. It omits each
+/// item inside a `#[doc(hidden)]` item or module. A heading names a section, such as `# Safety` or `# SAFETY`.
+fn signature(item: Node<'_>, root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
+    let trait_item = word(item, "trait");
+    if !trait_item && !function(item) {
+        return;
+    }
+    let Some(start) = open(item, exports)
+        .map(|vis| vis.range().start)
+        .or_else(|| trait_item.then(|| declared(item).start))
+    else {
         return;
     };
-    let start = vis.range().start;
-    let span = start..start + slice(item, start..body.range().start).trim_end().len();
     let docs = slice(item, item.range().start..start);
-    if child(item, N::Type).is_some_and(|t| src(t).starts_with("Result<")) && !docs.contains("# Errors") {
+    let section = |names: &[&str]| {
+        docs.lines().any(|l| {
+            let l = l.trim_start().trim_start_matches(['/', '!']).trim();
+            l.starts_with('#') && names.contains(&l.trim_start_matches('#').trim())
+        })
+    };
+    let safety = section(&["Safety", "SAFETY", "Implementation safety", "Implementation Safety"]);
+    if trait_item {
+        // The driver reports the trait up to its body, with its generics and bounds.
+        let header = slice(item, start..item.range().end);
+        if let Some(end) = header
+            .find('{')
+            .map(|at| header.get(..at).unwrap_or_default().trim_end().len())
+            && word(item, "unsafe") != safety
+        {
+            let (rule, message) = if safety {
+                (
+                    "clippy::unnecessary_safety_doc",
+                    "docs for safe trait have unnecessary `# Safety` section",
+                )
+            } else {
+                (
+                    "clippy::missing_safety_doc",
+                    "docs for unsafe trait missing `# Safety` section",
+                )
+            };
+            out.add(rule, message, start..start + end);
+        }
+        return;
+    }
+    let Some(body) = child(item, N::Block) else { return };
+    // The span ends before the body, with a `where` clause.
+    let span = start..start + slice(item, start..body.range().start).trim_end().len();
+    let errors = child(item, N::Type).is_some_and(|t| src(t).starts_with("Result<")) && !section(&["Errors"]);
+    let panics = if section(&["Panics"]) {
+        None
+    } else {
+        body.descendants()
+            .find(|v| v.kind() == N::Expression && (src(*v).starts_with("assert!(") || src(*v).starts_with("panic!(")))
+    };
+    // The search for a hidden parent reads the whole file, so it runs only before a finding.
+    if (!errors && panics.is_none() && word(item, "unsafe") == safety)
+        || hidden_at(root, item.range().start)
+        || exports.hidden(true)
+    {
+        return;
+    }
+    if errors {
         out.add(
             "clippy::missing_errors_doc",
             "docs for function returning `Result` missing `# Errors` section",
             span.clone(),
         );
     }
-    if !docs.contains("# Panics")
-        && let Some(expr) = body
-            .descendants()
-            .find(|v| v.kind() == N::Expression && (src(*v).starts_with("assert!(") || src(*v).starts_with("panic!(")))
-    {
+    if let Some(expr) = panics {
         out.add(
             "clippy::missing_panics_doc",
             "docs for function which may panic missing `# Panics` section",
@@ -380,7 +615,7 @@ fn signature(item: Node<'_>, exports: Exports<'_>, out: &mut Output) {
         )
         .also(expr.range());
     }
-    match (word(item, "unsafe"), docs.contains("# Safety")) {
+    match (word(item, "unsafe"), safety) {
         (true, false) => {
             out.add(
                 "clippy::missing_safety_doc",
@@ -595,6 +830,9 @@ struct Words<'a> {
     // The length of the open code span, and the state inside `<code>`.
     span: usize,
     html: bool,
+    // The end text of an open HTML block, and whether a link destination continues on the next line.
+    html_end: Option<&'static str>,
+    dest: bool,
     block: Option<Span>,
     pending: Vec<Report>,
     // The state of a paragraph outside a list, and its end without punctuation.
@@ -641,6 +879,8 @@ impl<'a> Words<'a> {
             blank: true,
             span: 0,
             html: false,
+            html_end: None,
+            dest: false,
             block: None,
             pending: Vec::new(),
             heading: false,
@@ -656,11 +896,32 @@ impl<'a> Words<'a> {
         let row =
             |l: &str| l.contains('|') && l.contains('-') && l.bytes().all(|b| matches!(b, b'|' | b'-' | b':' | b' '));
         let text = line.trim_start();
-        let item = marker(text);
+        if let Some(end) = self.html_end {
+            if !end.is_empty() || !text.is_empty() {
+                if !end.is_empty() && line.to_ascii_lowercase().contains(end) {
+                    self.html_end = None;
+                }
+                return;
+            }
+            self.html_end = None;
+        }
+        // Outside a list, a list item interrupts a paragraph only with text and, when ordered, the number 1.
+        let item = marker(text) && (self.list || self.block.is_none() || self.table || interrupts(text));
         let header = !self.table && row(next.trim());
         self.indented = line.starts_with("    ") && !self.list && (self.blank || self.indented);
         let fence = text.starts_with("```");
-        if text.is_empty() || item || header || self.heading || fence || text.starts_with('#') || self.indented {
+        let opened = (!self.indented && !self.fenced)
+            .then(|| html_start(text, self.block.is_some()))
+            .flatten();
+        if text.is_empty()
+            || item
+            || header
+            || self.heading
+            || fence
+            || text.starts_with('#')
+            || self.indented
+            || opened.is_some()
+        {
             let block = self.block.take();
             if self.span != 0 {
                 self.pending.clear();
@@ -678,7 +939,12 @@ impl<'a> Words<'a> {
             if block.is_some() && !(marker(opens) || opens.starts_with("```") || follows.starts_with("    ")) {
                 self.early.extend(self.missing.take());
             }
-            (self.span, self.html, self.missing) = (0, false, None);
+            (self.span, self.html, self.missing, self.dest) = (0, false, None, false);
+        }
+        if let Some(end) = opened {
+            let closed = !end.is_empty() && text.to_ascii_lowercase().get(2..).is_some_and(|t| t.contains(end));
+            (self.html_end, self.blank, self.heading) = ((!closed).then_some(end), false, false);
+            return;
         }
         self.heading = text.starts_with('#');
         self.fenced ^= fence;
@@ -701,6 +967,16 @@ impl<'a> Words<'a> {
         // The end of the last hidden range, and whether it is an HTML tag or an image.
         let mut hidden = (0, false);
         let mut at = 0;
+        // A link destination that an earlier line opened ends at its closing parenthesis (heapless: `](` at a line end).
+        if self.dest {
+            let close = destination(line, 1);
+            self.dest = close.is_none();
+            let end = close.map_or(line.len(), |end| end + 1);
+            if let Some(bytes) = mask.get_mut(..end) {
+                bytes.fill(b' ');
+            }
+            at = end;
+        }
         while let Some(&b) = bytes.get(at) {
             let rest = line.get(at..).unwrap_or_default();
             if let Some(q) = quoted.get_mut(at) {
@@ -733,8 +1009,21 @@ impl<'a> Words<'a> {
                 b']' => {
                     let name = line.get(..at).and_then(|s| s.rfind('[')).map(|open| open + 1..at);
                     let after = rest.get(1..).unwrap_or_default();
+                    // A destination can hold balanced parentheses (criterion: `Bootstrapping_(statistics)`). It can
+                    // also start on the next line, or end there with `)`, as one token (heapless). Else the text is
+                    // no link, and its words count.
                     let close = match after.bytes().next() {
-                        Some(b'(') => after.find(')'),
+                        Some(b'(') => destination(after, 0).or_else(|| {
+                            let open = after.get(1..).unwrap_or_default().trim();
+                            let next = next.trim();
+                            let token = |t: &str| !t.trim().contains(char::is_whitespace);
+                            self.dest = if open.is_empty() {
+                                token(next.split(')').next().unwrap_or_default())
+                            } else {
+                                token(open) && next.starts_with(')')
+                            };
+                            self.dest.then(|| after.len().saturating_sub(1))
+                        }),
                         Some(b'[') => after.find(']'),
                         _ => None,
                     };
@@ -796,6 +1085,7 @@ impl<'a> Words<'a> {
             });
         }
         let mut offset = 0;
+        let visible = delimiters(line, visible);
         for token in visible.split_inclusive(|c: char| c.is_whitespace() || c == '\'') {
             let start = offset;
             offset += token.len();
@@ -824,6 +1114,63 @@ impl<'a> Words<'a> {
             self.pending.push(hit);
         }
     }
+}
+
+/// The `)` that closes a link destination, after `depth` open parentheses, balanced pairs and escapes.
+fn destination(text: &str, mut depth: usize) -> Option<usize> {
+    let mut escaped = false;
+    for (i, b) in text.bytes().enumerate() {
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The visible text with each `_`, `*` or `~` run that can open or close emphasis replaced by spaces. pulldown-cmark
+/// ends a text event at such a run, so the pinned rule reads `1_+` as `1` and `+`, but `foo_bar` as one word.
+fn delimiters(line: &str, visible: &str) -> String {
+    let mut out = visible.as_bytes().to_vec();
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        let run = bytes
+            .get(i..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|&&c| c == b)
+            .count()
+            .max(1);
+        let prev = line.get(..i).and_then(|t| t.chars().next_back());
+        if matches!(b, b'_' | b'*' | b'~') && prev != Some('\\') && (b != b'~' || run <= 2) {
+            let next = line.get(i + run..).and_then(|t| t.chars().next());
+            let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
+            let mark = |c: Option<char>| c.is_some_and(|c| !c.is_alphanumeric() && !c.is_whitespace());
+            let left = !space(next) && (!mark(next) || space(prev) || mark(prev));
+            let right = !space(prev) && (!mark(prev) || space(next) || mark(next));
+            let (open, close) = if b == b'_' {
+                (left && (!right || mark(prev)), right && (!left || mark(next)))
+            } else {
+                (left, right)
+            };
+            if (open || close)
+                && let Some(span) = out.get_mut(i..i + run)
+            {
+                span.fill(b' ');
+            }
+        }
+        i += run;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| visible.to_owned())
 }
 
 // The open backtick run after a line: a run opens a code span, and a run of the same length closes it.

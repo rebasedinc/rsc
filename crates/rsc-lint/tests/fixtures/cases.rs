@@ -399,15 +399,11 @@ pub(super) fn traits(native: bool) -> Vec<Finding> {
             "clippy::try_from_instead_of_from_str",
             1236..1339,
             "`TryFrom<str>` could be `FromStr`",
-            if native {
-                &[]
-            } else {
-                &[(
-                    1236..1339,
-                    UNSPECIFIED,
-                    "impl core::str::FromStr for Local {\n    type Err = ();\n\n    fn from_str(s: &str) -> Result<Self, Self::Err> {Ok(Self(0))}\n}",
-                )]
-            },
+            &[(
+                1236..1339,
+                UNSPECIFIED,
+                "impl core::str::FromStr for Local {\n    type Err = ();\n\n    fn from_str(s: &str) -> Result<Self, Self::Err> {Ok(Self(0))}\n}",
+            )],
         ),
         warning(
             "clippy::inherent_to_string",

@@ -90,15 +90,31 @@ fn if_let(n: Node<'_>, out: &mut Output) {
 
 fn arms(root: Node<'_>, n: Node<'_>, statement: Option<Node<'_>>, defaults: bool, out: &mut Output) {
     let nodes: Vec<_> = n.child_nodes().collect();
+    // The pinned `wildcard_in_or_patterns` reads the or-pattern of each arm. `GenericDecimal(f, _)` holds `_` as a
+    // field (fraction: 11 findings). It skips a scrutinee of a `#[non_exhaustive]` type, so the other alternative
+    // must show an exhaustive type.
+    for p in nodes
+        .iter()
+        .skip(1)
+        .filter(|p| p.kind() == N::Pattern && word(**p, "|"))
+    {
+        let alternatives: Vec<_> = p.child_nodes().filter(|q| q.kind() == N::Pattern).collect();
+        if alternatives.iter().any(|q| src(*q) == "_")
+            && alternatives
+                .iter()
+                .find(|q| src(**q) != "_")
+                .is_some_and(|q| exhaustive(root, *q))
+        {
+            out.add(
+                "clippy::wildcard_in_or_patterns",
+                "wildcard pattern covers any other pattern as it will match anyway",
+                p.range(),
+            );
+        }
+    }
     match *nodes.as_slice() {
         [v, p, b] => {
-            if p.child_nodes().any(|q| q.kind() == N::Pattern && src(q) == "_") {
-                out.add(
-                    "clippy::wildcard_in_or_patterns",
-                    "wildcard pattern covers any other pattern as it will match anyway",
-                    p.range(),
-                );
-            } else if src(p) == "_" {
+            if src(p) == "_" {
                 out.add(
                     "clippy::match_single_binding",
                     "this match could be replaced by its body itself",
@@ -169,6 +185,31 @@ fn arms(root: Node<'_>, n: Node<'_>, statement: Option<Node<'_>>, defaults: bool
         }
         _ => {}
     }
+}
+
+/// Whether a pattern shows an exhaustive type: a literal, a tuple, `Some`, `None`, `Ok`, `Err`, or a struct or enum of
+/// the file without `#[non_exhaustive]`. `ErrorKind::NotFound` names a type of another crate, which can be one.
+fn exhaustive(root: Node<'_>, q: Node<'_>) -> bool {
+    let text = src(q).trim_start_matches(['&', ' ']).trim_start_matches("mut ");
+    if text.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '"' | '\'' | '-' | '(' | '['))
+        || matches!(text, "true" | "false")
+    {
+        return true;
+    }
+    let head = text.split(['(', '{', ' ']).next().unwrap_or_default();
+    let ty = head
+        .rsplit("::")
+        .nth(usize::from(head.contains("::")))
+        .unwrap_or_default();
+    matches!(head, "Some" | "None" | "Ok" | "Err")
+        || root.descendants().any(|i| {
+            i.kind() == N::Item
+                && (word(i, "enum") || word(i, "struct"))
+                && name(i) == Some(ty)
+                && !i
+                    .child_nodes()
+                    .any(|a| a.kind() == N::Attribute && src(a).contains("non_exhaustive"))
+        })
 }
 
 fn range(p: Node<'_>) -> Option<(u64, u64)> {
