@@ -61,7 +61,10 @@ fn module<'a>(owner: SyntaxNode<'a>, mut save_candidate: impl FnMut(&'a [u8], us
     for item in owner.child_nodes().filter(|n| n.kind() == N::Item) {
         let (vis, keyword) = header(item);
         if &bytes[keyword.clone()] == b"macro_rules"
-            && let Some((_, id)) = item.tokens().filter(|(k, r)| r.start >= keyword.end && !trivia(*k)).nth(1)
+            && let Some((_, id)) = item
+                .tokens()
+                .filter(|(k, r)| r.start >= keyword.end && !trivia(*k))
+                .nth(1)
         {
             macros.insert(name(&bytes[id]));
         }

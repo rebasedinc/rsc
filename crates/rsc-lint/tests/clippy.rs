@@ -1890,7 +1890,10 @@ fn pinned_import_and_attribute_exceptions() {
     use rsc_lint::clippy::{AttributeChecks, NumericOptions, SourceChecks};
     let src = "#![cfg_attr(rustfmt, rustfmt_skip)]\n#[cfg_attr(rustfmt, rustfmt_skip)]\nfn f() {}\nmacro_rules! m { () => {} }\npub(crate) use m;\nuse core;\n#[allow(unused_imports)]\n#[macro_use]\nextern crate alloc;\n#[allow(unused_imports)]\nextern crate std;\n";
     let tree = rsc_syntax::parse(src.as_bytes(), rsc_syntax::Edition::E2021);
-    let mut hits = AttributeChecks::new(|_| true).check(&tree, 4096, (1, 102), |_| true).expect("valid attributes").1;
+    let mut hits = AttributeChecks::new(|_| true)
+        .check(&tree, 4096, (1, 102), |_| true)
+        .expect("valid attributes")
+        .1;
     let mut checks = SourceChecks::new(NumericOptions::default(), false, "");
     for node in tree.root().descendants() {
         checks.visit(node, |_, _| true, |hit| hits.push(hit));
@@ -1903,7 +1906,12 @@ fn pinned_import_and_attribute_exceptions() {
                 "clippy::deprecated_cfg_attr" | "clippy::useless_attribute" | "clippy::single_component_path_imports"
             )
         })
-        .map(|m| (m.rule, src.get(..m.range.start).unwrap_or_default().matches('\n').count() + 1))
+        .map(|m| {
+            (
+                m.rule,
+                src.get(..m.range.start).unwrap_or_default().matches('\n').count() + 1,
+            )
+        })
         .collect();
     rows.sort_unstable();
     assert_eq!(

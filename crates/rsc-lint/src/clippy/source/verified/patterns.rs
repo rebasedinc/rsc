@@ -252,7 +252,10 @@ fn pair(n: Node<'_>, [v, p, a, q, b]: [Node<'_>; 5], defaults: bool, out: &mut O
                     )
                     .replace(MACHINE, x.to_owned());
                 }
-                if ["?", "return", "break", "continue", "await"].iter().all(|k| token(value, k).is_none()) {
+                if ["?", "return", "break", "continue", "await"]
+                    .iter()
+                    .all(|k| token(value, k).is_none())
+                {
                     out.add(
                         "clippy::manual_map",
                         "manual implementation of `Option::map`",

@@ -127,7 +127,11 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                             .replace(MACHINE, "u32::count_ones");
                         }
                     }
-                    if src(n).starts_with("(|") && arg(n).is_some() && token(n, "?").is_none() && token(n, "return").is_none() {
+                    if src(n).starts_with("(|")
+                        && arg(n).is_some()
+                        && token(n, "?").is_none()
+                        && token(n, "return").is_none()
+                    {
                         out.add(
                             "clippy::redundant_closure_call",
                             "try not to call a closure in the expression where it is declared",

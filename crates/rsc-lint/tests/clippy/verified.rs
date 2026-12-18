@@ -392,14 +392,25 @@ fn pinned_flow_exceptions() {
                 | "clippy::redundant_closure_call"
         )
     };
-    let mut rows: Vec<_> = [Group::Flow(&[]), Group::Iterators, Group::Branches, Group::Statements, Group::Expressions]
-        .into_iter()
-        .flat_map(|group| check(tree.root(), group, selected).expect("valid source"))
-        .map(|hit| {
-            let line = source.get(..hit.finding.range.start).unwrap_or_default().matches('\n').count() + 1;
-            (hit.finding.rule, line)
-        })
-        .collect();
+    let mut rows: Vec<_> = [
+        Group::Flow(&[]),
+        Group::Iterators,
+        Group::Branches,
+        Group::Statements,
+        Group::Expressions,
+    ]
+    .into_iter()
+    .flat_map(|group| check(tree.root(), group, selected).expect("valid source"))
+    .map(|hit| {
+        let line = source
+            .get(..hit.finding.range.start)
+            .unwrap_or_default()
+            .matches('\n')
+            .count()
+            + 1;
+        (hit.finding.rule, line)
+    })
+    .collect();
     rows.sort_unstable();
     assert_eq!(
         rows,
@@ -421,18 +432,26 @@ fn pinned_flow_exceptions() {
 fn range_contains_forms() {
     let source = "const fn c(b: u8) -> bool { b >= 32 && b < 127 }\nfn f(b: u8, x: f64, h: H, ok: bool) -> bool {\n    b'a' <= b && b <= b'f'\n        || x < 1.0 || x > 2.0\n        || b < 3 || b > 9\n        || h.val >= 0x20 && h.val < 0x7f\n        || ok && b >= 1 && b < 4\n}\n";
     let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
-    let mut rows: Vec<_> = check(tree.root(), Group::Numbers, |rule| rule == "clippy::manual_range_contains")
-        .expect("valid source")
-        .into_iter()
-        .map(|hit| {
-            let text = source.get(hit.finding.range.clone()).unwrap_or_default();
-            let message = hit.finding.message.to_string();
-            let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
-            (text, message, edits)
-        })
-        .collect();
+    let mut rows: Vec<_> = check(tree.root(), Group::Numbers, |rule| {
+        rule == "clippy::manual_range_contains"
+    })
+    .expect("valid source")
+    .into_iter()
+    .map(|hit| {
+        let text = source.get(hit.finding.range.clone()).unwrap_or_default();
+        let message = hit.finding.message.to_string();
+        let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
+        (text, message, edits)
+    })
+    .collect();
     rows.sort_unstable();
-    let row = |text, kind: &str, edit: &str| (text, format!("manual `{kind}::contains` implementation"), vec![edit.to_owned()]);
+    let row = |text, kind: &str, edit: &str| {
+        (
+            text,
+            format!("manual `{kind}::contains` implementation"),
+            vec![edit.to_owned()],
+        )
+    };
     assert_eq!(
         rows,
         [
@@ -451,30 +470,43 @@ fn range_contains_forms() {
 fn legacy_numeric_forms() {
     let source = "use std::u32;\nuse core::{cmp, f64, u16, usize};\nuse std::f32;\nuse std::f64::EPSILON;\nconst A: u32 = std::u32::MAX;\nfn f() -> i64 {\n    let _ = core::f64::NAN;\n    i64::max_value() + ::std::i64::MIN\n}\n";
     let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
-    let mut rows: Vec<_> = check(tree.root(), Group::Arithmetic, |rule| rule == "clippy::legacy_numeric_constants")
-        .expect("valid source")
-        .into_iter()
-        .map(|hit| {
-            let range = hit.finding.range.clone();
-            let message = hit.finding.message.to_string();
-            let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
-            (range.start, source.get(range).unwrap_or_default(), message, edits)
-        })
-        .collect();
+    let mut rows: Vec<_> = check(tree.root(), Group::Arithmetic, |rule| {
+        rule == "clippy::legacy_numeric_constants"
+    })
+    .expect("valid source")
+    .into_iter()
+    .map(|hit| {
+        let range = hit.finding.range.clone();
+        let message = hit.finding.message.to_string();
+        let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
+        (range.start, source.get(range).unwrap_or_default(), message, edits)
+    })
+    .collect();
     rows.sort_unstable();
     let modules = "importing legacy numeric constants";
     let usage = "usage of a legacy numeric constant";
-    let found: Vec<_> = rows.iter().map(|(_, text, message, edits)| (*text, message.as_str(), edits.join(""))).collect();
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(_, text, message, edits)| (*text, message.as_str(), edits.join("")))
+        .collect();
     assert_eq!(
         found,
         [
             ("std::u32", modules, String::new()),
             ("u16", modules, String::new()),
             ("usize", modules, String::new()),
-            ("std::f64::EPSILON", "importing a legacy numeric constant", String::new()),
+            (
+                "std::f64::EPSILON",
+                "importing a legacy numeric constant",
+                String::new()
+            ),
             ("std::u32::MAX", usage, "u32::MAX".to_owned()),
             ("core::f64::NAN", usage, "f64::NAN".to_owned()),
-            ("i64::max_value()", "usage of a legacy numeric method", "i64::MAX".to_owned()),
+            (
+                "i64::max_value()",
+                "usage of a legacy numeric method",
+                "i64::MAX".to_owned()
+            ),
             ("::std::i64::MIN", usage, "i64::MIN".to_owned()),
         ]
     );
@@ -487,20 +519,33 @@ fn legacy_numeric_forms() {
 fn pinned_return_and_signature_exceptions() {
     let source = "extern \"C\" fn c(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {}\nfn r(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {}\nfn n() -> u8 {\n    #[cfg(unix)]\n    return 1;\n}\nfn m() -> u8 {\n    return 2;\n}\nfn p(x: Option<u8>) -> Option<Option<u8>> {\n    let _ = match x {\n        Some(v) => Some(v + 1),\n        None => None,\n    };\n    Some(match x {\n        Some(v) => Some(g(v)?),\n        None => None,\n    })\n}\n";
     let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
-    let selected =
-        |rule: &str| matches!(rule, "clippy::too_many_arguments" | "clippy::needless_return" | "clippy::manual_map");
+    let selected = |rule: &str| {
+        matches!(
+            rule,
+            "clippy::too_many_arguments" | "clippy::needless_return" | "clippy::manual_map"
+        )
+    };
     let mut rows: Vec<_> = [Group::Signatures, Group::Statements, Group::Patterns]
         .into_iter()
         .flat_map(|group| check(tree.root(), group, selected).expect("valid source"))
         .map(|hit| {
-            let line = source.get(..hit.finding.range.start).unwrap_or_default().matches('\n').count() + 1;
+            let line = source
+                .get(..hit.finding.range.start)
+                .unwrap_or_default()
+                .matches('\n')
+                .count()
+                + 1;
             (hit.finding.rule, line)
         })
         .collect();
     rows.sort_unstable();
     assert_eq!(
         rows,
-        [("clippy::manual_map", 11), ("clippy::needless_return", 8), ("clippy::too_many_arguments", 2)]
+        [
+            ("clippy::manual_map", 11),
+            ("clippy::needless_return", 8),
+            ("clippy::too_many_arguments", 2)
+        ]
     );
 }
 
@@ -517,13 +562,20 @@ fn literal_casts() {
         .expect("valid source")
         .into_iter()
         .map(|hit| {
-            let (text, message) = (source.get(hit.finding.range.clone()).unwrap_or_default(), hit.finding.message.to_string());
+            let (text, message) = (
+                source.get(hit.finding.range.clone()).unwrap_or_default(),
+                hit.finding.message.to_string(),
+            );
             let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
             (text, message, edits.join(""))
         })
         .collect();
     let row = |text, kind: &str, to: &str, edit: &str| {
-        (text, format!("casting {kind} literal to `{to}` is unnecessary"), edit.to_owned())
+        (
+            text,
+            format!("casting {kind} literal to `{to}` is unnecessary"),
+            edit.to_owned(),
+        )
     };
     assert_eq!(
         rows,

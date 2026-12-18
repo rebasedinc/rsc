@@ -55,7 +55,31 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                     && child(m, N::Type).map(src).is_none_or(|r| {
                         // A shared reference and these standard types never implement `Iterator`.
                         r.starts_with('&') && !r.starts_with("&mut")
-                            || matches!(r.split('<').next(), Some("()" | "bool" | "char" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "f32" | "f64" | "String" | "Vec" | "Option" | "Result"))
+                            || matches!(
+                                r.split('<').next(),
+                                Some(
+                                    "()" | "bool"
+                                        | "char"
+                                        | "u8"
+                                        | "u16"
+                                        | "u32"
+                                        | "u64"
+                                        | "u128"
+                                        | "usize"
+                                        | "i8"
+                                        | "i16"
+                                        | "i32"
+                                        | "i64"
+                                        | "i128"
+                                        | "isize"
+                                        | "f32"
+                                        | "f64"
+                                        | "String"
+                                        | "Vec"
+                                        | "Option"
+                                        | "Result"
+                                )
+                            )
                     })
                 {
                     out.add(

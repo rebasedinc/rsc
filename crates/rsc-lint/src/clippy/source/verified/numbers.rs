@@ -11,7 +11,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 && let Some(content) = one(n)
             {
                 let here = n.range();
-                let outer = group.filter(|(_, inner)| *inner == here).map_or(here, |(outer, _)| outer);
+                let outer = group
+                    .filter(|(_, inner)| *inner == here)
+                    .map_or(here, |(outer, _)| outer);
                 group = Some((outer, content.range()));
             }
             if matches!(n.kind(), N::Item | N::Expression) && (word(n, "const") || word(n, "static")) {
@@ -44,7 +46,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 N::Binary => {
                     arithmetic(item, n, out);
                     let here = n.range();
-                    let span = group.clone().filter(|(_, inner)| *inner == here).map_or(here, |(outer, _)| outer);
+                    let span = group
+                        .clone()
+                        .filter(|(_, inner)| *inner == here)
+                        .map_or(here, |(outer, _)| outer);
                     literal_cast(n, span.clone(), out);
                     // `contains` is not a const function.
                     if !consts.iter().any(|r| r.contains(&n.range().start))
@@ -295,20 +300,34 @@ fn contains(span: Span, a: Node<'_>, o: &str, b: Node<'_>, out: &mut Output) {
     {
         let and = matches!(o, "&&" | "&");
         // With `&&` the lower bound is the one that the local exceeds.
-        let ((lo, lo_inc), (hi, hi_inc)) = if and == less_q { ((p, inc_p), (q, inc_q)) } else { ((q, inc_q), (p, inc_p)) };
+        let ((lo, lo_inc), (hi, hi_inc)) = if and == less_q {
+            ((p, inc_p), (q, inc_q))
+        } else {
+            ((q, inc_q), (p, inc_p))
+        };
         if let (Some((lv, lf)), Some((hv, hf))) = (constant(lo), constant(hi))
             && lv < hv
             && lo_inc == and
             && (and || !lf && !hf)
         {
-            let (kind, range) = if hi_inc == and { ("RangeInclusive", "..=") } else { ("Range", "..") };
-            let (not, space) = (if and { "" } else { "!" }, if src(lo).ends_with('.') { " " } else { "" });
+            let (kind, range) = if hi_inc == and {
+                ("RangeInclusive", "..=")
+            } else {
+                ("Range", "..")
+            };
+            let (not, space) = (
+                if and { "" } else { "!" },
+                if src(lo).ends_with('.') { " " } else { "" },
+            );
             out.add(
                 "clippy::manual_range_contains",
                 format!("manual `{not}{kind}::contains` implementation"),
-                span.clone(),
+                span,
             )
-            .replace(MACHINE, format!("{not}({}{space}{range}{}).contains(&{})", src(lo), src(hi), src(x)));
+            .replace(
+                MACHINE,
+                format!("{not}({}{space}{range}{}).contains(&{})", src(lo), src(hi), src(x)),
+            );
         }
     }
     if let Some([_, o2, rest]) = binary(bare(a))
@@ -351,7 +370,11 @@ fn constant(n: Node<'_>) -> Option<(f64, bool)> {
         return None;
     }
     let s = src(n).replace('_', "");
-    if let Some(c) = s.strip_prefix("b'").or_else(|| s.strip_prefix('\'')).and_then(|c| c.strip_suffix('\'')) {
+    if let Some(c) = s
+        .strip_prefix("b'")
+        .or_else(|| s.strip_prefix('\''))
+        .and_then(|c| c.strip_suffix('\''))
+    {
         let mut chars = c.chars();
         let v = match (chars.next()?, chars.as_str()) {
             (c, "") => u32::from(c),
@@ -360,7 +383,12 @@ fn constant(n: Node<'_>) -> Option<(f64, bool)> {
             ('\\', "t") => 9,
             ('\\', "0") => 0,
             ('\\', e @ ("\\" | "'" | "\"")) => u32::from(e.chars().next()?),
-            ('\\', e) => u32::from_str_radix(e.strip_prefix('x').or_else(|| e.strip_prefix("u{")?.strip_suffix('}'))?, 16).ok()?,
+            ('\\', e) => u32::from_str_radix(
+                e.strip_prefix('x')
+                    .or_else(|| e.strip_prefix("u{")?.strip_suffix('}'))?,
+                16,
+            )
+            .ok()?,
             _ => return None,
         };
         return Some((f64::from(v), false));
@@ -371,10 +399,12 @@ fn constant(n: Node<'_>) -> Option<(f64, bool)> {
         Some("0b") => (s.get(2..)?, 2),
         _ => (s.as_str(), 10),
     };
-    let int = ["u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize"]
-        .iter()
-        .find_map(|t| digits.strip_suffix(t))
-        .unwrap_or(digits);
+    let int = [
+        "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+    ]
+    .iter()
+    .find_map(|t| digits.strip_suffix(t))
+    .unwrap_or(digits);
     if let Ok(v) = u128::from_str_radix(int, radix) {
         // Only the order of the two bounds matters.
         return Some((v as f64, false));
@@ -382,7 +412,10 @@ fn constant(n: Node<'_>) -> Option<(f64, bool)> {
     if radix != 10 {
         return None;
     }
-    let float = digits.strip_suffix("f32").or_else(|| digits.strip_suffix("f64")).unwrap_or(digits);
+    let float = digits
+        .strip_suffix("f32")
+        .or_else(|| digits.strip_suffix("f64"))
+        .unwrap_or(digits);
     float.parse().ok().map(|v| (v, true))
 }
 
@@ -404,13 +437,18 @@ fn literal_cast(n: Node<'_>, span: Span, out: &mut Output) {
     };
     let text = src(lit);
     let decimal = !matches!(text.get(..2), Some("0x" | "0o" | "0b"));
-    let suffix = ["u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32", "f64"]
-        .into_iter()
-        .find(|s| text.ends_with(s) && (decimal || !s.starts_with('f')));
+    let suffix = [
+        "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32", "f64",
+    ]
+    .into_iter()
+    .find(|s| text.ends_with(s) && (decimal || !s.starts_with('f')));
     if !text.starts_with(|c: char| c.is_ascii_digit()) {
         return;
     }
-    let digits = suffix.and_then(|s| text.strip_suffix(s)).unwrap_or(text).trim_end_matches('_');
+    let digits = suffix
+        .and_then(|s| text.strip_suffix(s))
+        .unwrap_or(text)
+        .trim_end_matches('_');
     let float = suffix.is_some_and(|s| s.starts_with('f')) || decimal && digits.contains(['.', 'e', 'E']);
     let shown = src(v).replace(['(', ')'], "");
     let shown = shown.trim_end_matches('.');

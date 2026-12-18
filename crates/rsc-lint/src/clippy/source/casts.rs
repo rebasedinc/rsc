@@ -69,7 +69,10 @@ pub fn check(
             if integer(target).is_some() || matches!(target, "f32" | "f64") {
                 numbers(range.clone(), source, target, input, inferred, &mut out);
                 // The verified `Numbers` group reports a cast literal with the literal message of the driver.
-                if input.trim_start_matches(['(', '-', '!']).starts_with(|c: char| c.is_ascii_digit()) {
+                if input
+                    .trim_start_matches(['(', '-', '!'])
+                    .starts_with(|c: char| c.is_ascii_digit())
+                {
                     out.retain(|hit| hit.rule != "clippy::unnecessary_cast");
                 }
                 if integer(target).is_some() {

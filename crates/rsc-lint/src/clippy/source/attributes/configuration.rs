@@ -74,11 +74,7 @@ pub(super) fn check<'a>(checks: &AttributeChecks, meta: Meta<'a>, rust: (u16, u1
         hits.push(if src[range].contains(&b'/') {
             hit
         } else {
-            proposal(
-                hit.advice("use"),
-                "MachineApplicable",
-                "#[rustfmt::skip]",
-            )
+            proposal(hit.advice("use"), "MachineApplicable", "#[rustfmt::skip]")
         });
         return;
     }

@@ -189,7 +189,9 @@ fn arithmetic(f: Node<'_>, n: Node<'_>, out: &mut Output) {
     }
 }
 
-const INTEGERS: [&str; 12] = ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"];
+const INTEGERS: [&str; 12] = [
+    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
+];
 
 // A constant of a legacy module `std::<type>` that the primitive type now holds.
 fn legacy_constant(t: &str, c: &str) -> bool {
@@ -199,8 +201,20 @@ fn legacy_constant(t: &str, c: &str) -> bool {
     matches!(t, "f32" | "f64")
         && matches!(
             c,
-            "DIGITS" | "EPSILON" | "INFINITY" | "MANTISSA_DIG" | "MAX" | "MAX_10_EXP" | "MAX_EXP" | "MIN" | "MIN_10_EXP"
-                | "MIN_EXP" | "MIN_POSITIVE" | "NAN" | "NEG_INFINITY" | "RADIX"
+            "DIGITS"
+                | "EPSILON"
+                | "INFINITY"
+                | "MANTISSA_DIG"
+                | "MAX"
+                | "MAX_10_EXP"
+                | "MAX_EXP"
+                | "MIN"
+                | "MIN_10_EXP"
+                | "MIN_EXP"
+                | "MIN_POSITIVE"
+                | "NAN"
+                | "NEG_INFINITY"
+                | "RADIX"
         )
 }
 
@@ -212,7 +226,8 @@ fn legacy(n: Node<'_>, uses: &mut Span, out: &mut Output) {
     match n.kind() {
         N::Path if !uses.contains(&n.range().start) => {
             let mut parts = src(n).trim_start_matches("::").split("::").map(str::trim);
-            if let (Some("std" | "core"), Some(t), Some(c), None) = (parts.next(), parts.next(), parts.next(), parts.next())
+            if let (Some("std" | "core"), Some(t), Some(c), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
                 && legacy_constant(t, c)
             {
                 out.add(RULE, "usage of a legacy numeric constant", n.range())
@@ -234,12 +249,20 @@ fn legacy(n: Node<'_>, uses: &mut Span, out: &mut Output) {
             let Some(after) = token(n, "use") else { return };
             let words: Vec<_> = n
                 .tokens()
-                .filter(|(k, r)| r.start >= after.end && !matches!(k, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
+                .filter(|(k, r)| {
+                    r.start >= after.end
+                        && !matches!(k, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_))
+                })
                 .map(|(_, r)| (slice(n, r.clone()), r))
                 .filter(|(w, _)| *w != ":")
                 .collect();
-            let [("std" | "core", root), rest @ ..] = words.as_slice() else { return };
-            let leaf = |i: usize| rest.get(i + 1).is_none_or(|(w, _)| matches!(*w, "," | "}" | ";" | "as"));
+            let [("std" | "core", root), rest @ ..] = words.as_slice() else {
+                return;
+            };
+            let leaf = |i: usize| {
+                rest.get(i + 1)
+                    .is_none_or(|(w, _)| matches!(*w, "," | "}" | ";" | "as"))
+            };
             match rest {
                 // `use std::u32;`, `use std::u32::*;` and `use std::u32::MAX;`.
                 [(t, r), tail @ ..] if INTEGERS.contains(t) || matches!(*t, "f32" | "f64") => {
