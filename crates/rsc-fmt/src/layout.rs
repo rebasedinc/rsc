@@ -3365,8 +3365,12 @@ impl<'s> Lines<'s> {
         let width = measured.unwrap_or(text.len());
         // Rustfmt can break a group that fits when its arguments pass the call width of 60 columns.
         let fits = !text.contains(&b'\n') && column + width + closing <= 100;
-        // A group within the call width gets the spacing of a call only when one of its gaps differs from that spacing.
-        let untidy = fits && width <= 62 && macro_input::untidy(group);
+        // A group gets the spacing of a call, even across its source rows, only when one of its gaps differs from that spacing.
+        // Style 2021 keeps a single multiline chain beside the opening parenthesis, which the argument writer gives.
+        let untidy = macro_input::untidy(group)
+            && !(self.style == crate::StyleEdition::E2021
+                && text.contains(&b'\n')
+                && macro_args::MethodChain::plain(group));
         // Even a short group can contain an attribute or a record with more than 18 columns between its brace spaces.
         if text.starts_with(b"{")
             || fits
@@ -3380,7 +3384,7 @@ impl<'s> Lines<'s> {
         {
             return None;
         }
-        if macro_args::source_rows(group) {
+        if !untidy && macro_args::source_rows(group) {
             return None;
         }
         // Rustfmt can move a value to the next row if only the indentation prevents a fit.
@@ -10119,10 +10123,10 @@ fn write_macro_group(
     };
     if file
         && shape.as_ref().is_none_or(|s| !s.simple)
-        // A horizontal list only limits a macro on its opening row.
+        // A horizontal list only limits a macro on its opening row. Spacing alone can still change there.
         && (in_place || lists.last().is_none_or(|list| {
             !matches!(list.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
-        }))
+        }) || macro_input::untidy(node))
         && let Some(argument) = lines.macro_call(node, source, usize::from(closing) - usize::from(semicolon), in_place)
     {
         lines.write(&argument);

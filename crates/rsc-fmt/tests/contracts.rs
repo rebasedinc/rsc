@@ -304,8 +304,9 @@ fn macro_closure_gets_closure_spacing() {
     }
 }
 
-/// A short macro argument gets the spacing of a call. Only `stringify!` shows those gaps, and Rust documents its spacing as unstable.
+/// A macro argument gets the spacing of a call. Only `stringify!` shows those gaps, and Rust documents its spacing as unstable.
 /// A joint pair such as `+-` keeps the source of its group, and `1 . 0` keeps three tokens. The formatter kept `& value`, `* x`, `T :: VALUE` and `a+b`.
+/// It also kept the gaps of a group wider than 62 columns, of a macro in a horizontal list and around a record brace.
 #[test]
 fn macro_arguments_get_call_spacing_and_keep_tokens() {
     check_launch_pairs(
@@ -316,6 +317,12 @@ fn macro_arguments_get_call_spacing_and_keep_tokens() {
         check(
             b"fn f(){read!( ( * x ) . name, T  ::  VALUE, U::OTHER );joint!(a+-b, c+d);call!(1 . 0, a+b);}",
             b"fn f() {\n    read!((*x).name, T::VALUE, U::OTHER);\n    joint!(a+-b, c+d);\n    call!(1 .0, a + b);\n}\n",
+            Edition::E2021,
+            style,
+        );
+        check(
+            b"fn f(){foo!(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa+bbbbbbbbbbbb);x(a, foo!(b+c), d);foo!(Test{field: 1}, Point {x:1, y:2});}",
+            b"fn f() {\n    foo!(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa + bbbbbbbbbbbb);\n    x(a, foo!(b + c), d);\n    foo!(Test { field: 1 }, Point { x: 1, y: 2 });\n}\n",
             Edition::E2021,
             style,
         );

@@ -36,11 +36,6 @@ const _: [();11] = [(); spelling!(alpha,-beta).len()];
 use spelling as vec;
 use spelling as assert_eq;
 const _: [();4] = [(); vec![1,-2].len()];
-// The brace immediately follows the record name. Even one space changes the forwarded string.
-const RECORD_TEXT: &str = spelling!(Test{
-    field: i32, // comment
-});
-const _: () = core::assert!(matches!(RECORD_TEXT.as_bytes(), b"Test{ field: i32, }"));
 // Forwarding to stringify! exposes a split joint semicolon.
 const REPEAT_TEXT: &str = vec![(input.first_channel(), input.second_channel(), input.third_channel());-n];
 const _: () = core::assert!(matches!(REPEAT_TEXT.as_bytes(),

@@ -78,50 +78,65 @@ pub(super) fn same_gaps(node: SyntaxNode<'_>, candidate: &[u8], edition: Edition
     after.next().is_none()
 }
 
-/// Return whether rustfmt changes a gap of a one-row group: a run of spaces, a gap before `,` or `;`, between an operand and `.` `:` `?`,
-/// after `::` or a prefix operator, or a contact after a comma or around a binary operator. The list writer removes padding.
-/// The caller lays out only such a group, so formatted input costs one token pass.
+/// Return whether rustfmt changes a gap within a row of a group. Such a gap is a run of spaces before a token,
+/// a gap before `,` or `;`, between an operand and `.` `:` `?`, or after `::` or a prefix operator.
+/// It can also be a contact after a comma, a single colon or a record brace, or around a binary operator.
+/// The list writer removes padding inside parentheses and brackets. The caller lays out only such a group.
 pub(super) fn untidy(node: SyntaxNode<'_>) -> bool {
-    let binary = |kind| matches!(kind, Kind::Punct(b'+' | b'-' | b'*' | b'/' | b'%' | b'^' | b'=' | b'&'));
+    let binary = |byte| b"+-*/%^=&".contains(&byte);
     let text = node.text();
     let start = node.range().start;
     // The last token and whether it ends an operand. The run is the punctuation that touches it, with its first byte and length.
-    let (mut last, mut run, mut after_operand, mut gap) = (None, (0, 0), false, false);
+    // A record brace follows an operand, as in `Test {`. A block or a braced macro keeps its own padding.
+    let (mut last, mut run, mut after_operand, mut record) = (None, (0, 0), false, false);
+    // A gap before the token, whether it spans rows, holds a comment or has more than one space.
+    let (mut gap, mut row, mut noted, mut wide, mut found) = (false, false, false, false, false);
     for (kind, range) in node.tokens() {
         let bytes = &text[range.start - start..range.end - start];
-        if kind == Kind::Whitespace {
-            if bytes.len() > 1 {
-                return true;
-            }
+        // Spaces that align a trailing comment are layout.
+        if kind == Kind::Whitespace || kind == Kind::LineComment(Doc::None) {
+            noted |= kind != Kind::Whitespace;
+            row |= noted || bytes.contains(&b'\n');
+            wide = kind == Kind::Whitespace && bytes.len() > 1;
             gap = true;
             continue;
         }
+        found |= wide && !row;
         if trivia(kind) {
             return false;
         }
         let operand = match kind {
-            Kind::Ident | Kind::RawIdent | Kind::Literal(_) | Kind::Punct(b')' | b']') => true,
+            Kind::Ident | Kind::RawIdent | Kind::Literal(_) | Kind::Punct(b')' | b']' | b'?') => true,
             Kind::Keyword => matches!(bytes, b"self" | b"Self" | b"true" | b"false" | b"crate" | b"super"),
             _ => false,
         };
         if let Some((prev, prev_operand)) = last {
-            let differs = if gap {
+            // Rustfmt keeps a list with a trailing comma vertical. The call layout would keep that comma on one row.
+            // A line comment after the comma already ends its row.
+            if prev == Kind::Punct(b',') && !noted && matches!(kind, Kind::Punct(b')' | b']' | b'}')) {
+                return false;
+            }
+            // A line end is layout. Only a gap within a row can differ.
+            let differs = if row {
+                false
+            } else if gap {
                 matches!(kind, Kind::Punct(b',' | b';'))
                     || prev_operand && matches!(kind, Kind::Punct(b'.' | b':' | b'?'))
                     || run == (b':', 2)
                     || !after_operand && run.1 == 1 && matches!(prev, Kind::Punct(b'-' | b'*' | b'&' | b'!'))
             } else {
-                prev_operand && binary(kind)
+                prev_operand && matches!(kind, Kind::Punct(b) if binary(b) || b == b'{')
+                    || record && prev == Kind::Punct(b'{') && kind != Kind::Punct(b'}')
+                    || run == (b':', 1) && !punctuation(kind)
                     || !punctuation(kind)
                         && !matches!(
                             kind,
                             Kind::Punct(b')' | b']' | b'}') | Kind::Lifetime | Kind::RawLifetime
                         )
-                        && (matches!(prev, Kind::Punct(b',' | b';')) || after_operand && run.0 != b'.' && binary(prev))
+                        && (matches!(prev, Kind::Punct(b',' | b';'))
+                            || after_operand && (binary(run.0) || run.1 == 2 && prev == Kind::Punct(b'=')))
             };
-            if differs {
-                return true;
-            }
+            found |= differs;
         }
         if punctuation(kind) {
             if gap || !last.is_some_and(|(k, _)| punctuation(k)) {
@@ -132,10 +147,13 @@ pub(super) fn untidy(node: SyntaxNode<'_>) -> bool {
         } else {
             run = (0, 0);
         }
+        if kind == Kind::Punct(b'{') {
+            record = last.is_some_and(|(_, o)| o);
+        }
         last = Some((kind, operand));
-        gap = false;
+        (gap, row, noted, wide) = (false, false, false, false);
     }
-    false
+    found
 }
 
 /// Give back the comma of the source before each closing delimiter. A list layout adds or removes that comma, and a macro can read it.

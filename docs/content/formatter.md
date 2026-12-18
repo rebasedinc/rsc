@@ -581,7 +581,7 @@ diff -u "$run/saved/expected/issue_5730.rs" "$run/saved/source/issue_5730.rs"
 ```
 
 Replay starts no rustfmt process. It checks the recorded revisions and compares each input with the checkout before formatting.
-Expect 788 exact matches, 65 corrections with compiler evidence and six comment corrections.
+Expect 792 exact matches, 61 corrections with compiler evidence and six comment corrections.
 The example diff shows the empty statement that [fulfills a lint expectation](#removing-an-empty-statement-can-break-a-build).
 A changed file reports its first different byte. A missing file or changed manifest fails the comparison.
 
@@ -880,8 +880,9 @@ The [compiler test](../../crates/rsc-fmt/tests/fixtures/attribute-input/source.r
 | [Conditional branch](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/cfg_select/control_brace_style_always_same_line.rs) | `_ => { x }` | `_ => x,` |
 | [Import inside a branch](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/cfg_select/issue_7045.rs) | `IntoRawFd, FromRawFd` | `FromRawFd, IntoRawFd` |
 
-A gap that only `stringify!` shows is layout, as in `T :: VALUE` or `(* s).a`. A short macro argument gets the spacing of a call.
-The formatter keeps the source of a [macro in type position](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/gca.rs) and of a group with a joint pair that the call spacing would split.
+A gap that only `stringify!` shows is layout, as in `T :: VALUE`, `(* s).a` or `Test{`. A macro argument gets the spacing of a call.
+This also applies across source rows, in a type and in a horizontal list. A line end and the spaces that align a comment stay layout.
+The formatter keeps the source of a group with a joint pair that the call spacing would split.
 
 An attribute can also read a definition before expansion.
 In [issue 3987](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-3987/format_macro_bodies_true.rs), rustfmt removes the second record's field comma.
@@ -945,13 +946,6 @@ The examples cover these specific inputs. Each issue can contain other cases.
 
 The tokens `1 . 0` can also select a different macro arm from the literal `1.0`.
 The formatter closes gaps around named field and method dots. It keeps numeric tokens separate and preserves literal text.
-
-In [issue 2445](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-2445.rs), the third call starts with `Test{`.
-When the macro forwards the record to `stringify!`, the call returns `"Test{ field: i32, }"`.
-Both pinned styles insert a space before the brace.
-The result becomes `"Test { field: i32, }"`.
-The native formatter keeps the brace adjacent and aligns the field comments.
-The [corrected target](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2445.rs) differs from the pinned target by one byte.
 
 A project can define its own `cfg_select!`. The [compiler example](../../crates/rsc-fmt/tests/fixtures/attribute-input/source.rs) forwards each branch to `stringify!`.
 One rule reads the tokens after `fn`. Another reads the whole block.
