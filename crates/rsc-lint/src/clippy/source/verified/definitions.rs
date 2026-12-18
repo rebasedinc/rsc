@@ -263,7 +263,7 @@ fn implementation(root: Node<'_>, i: Node<'_>, exports: Exports<'_>, out: &mut O
             Some("new")
                 if params(m).next().is_none()
                     && child(m, N::Type).map(src) == Some("Self")
-                    && !items(root).any(|x| src(x).starts_with(&format!("impl Default for {t} "))) =>
+                    && without_default(root, t) =>
             {
                 let pos = i.range().end;
                 out.add(
@@ -282,6 +282,23 @@ fn implementation(root: Node<'_>, i: Node<'_>, exports: Exports<'_>, out: &mut O
             _ => {}
         }
     }
+}
+
+// The pinned rule asks whether the type implements `Default`. The file decides only for a type that it defines
+// without `derive(Default)` and without an `impl` of `Default`, in any path form. Another type stays silent.
+fn without_default(root: Node<'_>, t: &str) -> bool {
+    let defined = root.descendants().find(|x| {
+        x.kind() == N::Item && (word(*x, "struct") || word(*x, "enum") || word(*x, "union")) && name(*x) == Some(t)
+    });
+    defined.is_some_and(|d| has_derive(d, "Default").is_none())
+        && !root.descendants().any(|x| {
+            x.kind() == N::Item
+                && word(x, "impl")
+                && src(x)
+                    .split('{')
+                    .next()
+                    .is_some_and(|head| head.contains(&format!("Default for {t}")))
+        })
 }
 
 fn constructor(root: Node<'_>, n: Node<'_>, out: &mut Output) {
