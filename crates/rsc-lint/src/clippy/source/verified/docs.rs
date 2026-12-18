@@ -28,6 +28,11 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
         for a in item.child_nodes().filter(|a| a.kind() == N::Attribute) {
             if src(a).starts_with("///") || src(a).starts_with("//!") {
                 lines.push(a);
+            } else if doc_fence(a).is_some() {
+                // `cfg_attr(feature = "x", doc = "```")` and its `not(..)` twin open one block. The first one counts.
+                if lines.last().is_none_or(|l| doc_fence(*l).is_none()) {
+                    lines.push(a);
+                }
             } else if let Some((path, text)) = include
                 && src(a) == format!("#[doc = include_str!({path:?})]")
             {
@@ -76,7 +81,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
         }
         // An open fenced code block: its tags and the start and text of each line.
         let mut code: Option<(Tags, Vec<(usize, &str)>)> = None;
-        // The open list items, each the width from its marker to its text, and whether a paragraph is open.
+        // The open list items, each the width from the text column of its parent to its own, and whether a paragraph
+        // is open.
         let (mut items, mut open_paragraph) = (Vec::<usize>::new(), false);
         let mut words = Words::new(lines.iter().map(|a| content(Some(a))), false);
         // Clippy reports paragraph ends first and hard line breaks last.
@@ -130,7 +136,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
                 }
                 open_paragraph = !rest.starts_with(['#', '>']) && spaces < items.iter().sum::<usize>() + 4;
                 if let Some(width) = mark {
-                    items.push(width);
+                    // The item starts at its line inside the parent item, so its spaces before the marker count too.
+                    items.push(spaces + width - items.iter().sum::<usize>());
                     open_paragraph = rest.len() > width;
                     if let Some(pos) = rest.get(width..).and_then(refdef).map(|pos| pos + width) {
                         let at = start + spaces + width;
@@ -309,8 +316,26 @@ fn list_marker(rest: &str) -> Option<usize> {
 }
 
 fn content<'a>(line: Option<&Node<'a>>) -> &'a str {
-    line.and_then(|a| src(*a).strip_prefix("/// ").or_else(|| src(*a).strip_prefix("//! ")))
-        .unwrap_or_default()
+    line.and_then(|a| {
+        src(*a)
+            .strip_prefix("/// ")
+            .or_else(|| src(*a).strip_prefix("//! "))
+            .or_else(|| doc_fence(*a))
+    })
+    .unwrap_or_default()
+}
+
+/// The fence of a doc attribute that opens or closes a code block, such as `#![cfg_attr(feature = "x", doc = "```")]`.
+/// The docs pass reads no other doc attribute.
+fn doc_fence(a: Node<'_>) -> Option<&str> {
+    let value = src(a)
+        .strip_prefix('#')?
+        .split_once("doc")?
+        .1
+        .trim_start()
+        .strip_prefix('=')?;
+    let value = value.trim_start().strip_prefix('"')?.split('"').next()?.trim_start();
+    value.starts_with("```").then_some(value)
 }
 
 fn signature(item: Node<'_>, exports: Exports<'_>, out: &mut Output) {

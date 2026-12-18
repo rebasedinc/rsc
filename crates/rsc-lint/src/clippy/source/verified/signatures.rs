@@ -104,7 +104,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool, exports: Expor
             && result != "()"
             && !fallible
             && !params(f).any(|p| src(p).contains("&mut "))
-            && !params(f).any(|p| changing(root, f, holder.map(|(.., i)| *i), p))
+            && !params(f).any(|p| changing(root, holder.map(|(.., i)| *i), p))
         {
             let kind = if owner.is_some() { "method" } else { "function" };
             let hit = out.add(
@@ -260,35 +260,62 @@ fn getter(root: Node<'_>, owner: &str, f: Node<'_>, key: &str, body: Node<'_>, o
 // The file shows a type parameter, `impl Trait`, a trait object and a function pointer, also behind `&` and in an
 // array. `self` has such a type when a field of its struct has the type of a type parameter.
 // Each other type needs the type facts of the host: a field can hold a cell.
-fn changing(root: Node<'_>, f: Node<'_>, holder: Option<Node<'_>>, p: Node<'_>) -> bool {
-    let generic = |owner: Option<Node<'_>>, key: &str| {
-        owner
-            .and_then(|o| child(o, N::Generics))
-            .is_some_and(|g| nodes(g, N::TypeParameter).any(|t| src(t) == key))
-    };
+// Clippy skips a function with a parameter that can change through interior mutability, a type that the compiler
+// cannot prove `Freeze`. Without types, a parameter changes unless its type is frozen, and a receiver changes unless
+// its struct in this file has frozen fields alone. A parameter without a name is not read.
+fn changing(root: Node<'_>, holder: Option<Node<'_>>, p: Node<'_>) -> bool {
     let Some(t) = child(p, N::Type) else {
-        // The receiver has the type of the implementation.
         let Some(key) = holder
             .and_then(|i| i.child_nodes().filter(|t| t.kind() == N::Type).last())
             .and_then(|t| src(t).split('<').next())
         else {
-            return false;
+            return true;
         };
         let mut found = nodes(root, N::Item).filter(|d| word(*d, "struct") && name(*d) == Some(key));
         let def = found.next().filter(|_| found.next().is_none());
-        return def.is_some_and(|d| fields(d).any(|x| child(x, N::Type).is_some_and(|t| generic(Some(d), src(t)))));
+        return !def.is_some_and(|d| fields(d).all(|x| child(x, N::Type).is_some_and(|t| frozen(src(t)))));
     };
-    // Clippy does not read a parameter without a name.
-    if child(p, N::Pattern).is_some_and(|k| src(k) == "_") {
-        return false;
+    !child(p, N::Pattern).is_some_and(|k| src(k) == "_") && !frozen(src(t))
+}
+
+/// The types that hold no interior mutability for any argument of this list. A `*const` pointer is frozen when its
+/// target is, so `const` counts too. A `*mut` pointer does not.
+const FROZEN: &[&str] = &[
+    "Box", "Option", "String", "Vec", "bool", "char", "const", "f32", "f64", "i8", "i16", "i32", "i64", "i128",
+    "isize", "str", "u8", "u16", "u32", "u64", "u128", "usize",
+];
+
+/// Each name of the written type, after its module path, is a frozen type. `PhantomData` is frozen for any argument.
+fn frozen(ty: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '\'';
+    let mut rest = ty;
+    while let Some(after) = rest.find(part).and_then(|start| rest.get(start..)) {
+        let len = after.find(|c: char| !part(c)).unwrap_or(after.len());
+        let (word, tail) = (
+            after.get(..len).unwrap_or_default(),
+            after.get(len..).unwrap_or_default(),
+        );
+        rest = tail;
+        if word == "PhantomData" {
+            let mut depth = 0usize;
+            let end = tail.char_indices().find_map(|(i, c)| match c {
+                '<' => {
+                    depth += 1;
+                    None
+                }
+                '>' => {
+                    depth = depth.saturating_sub(1);
+                    (depth == 0).then_some(i + 1)
+                }
+                _ => (depth == 0 && !c.is_whitespace()).then_some(i),
+            });
+            rest = tail.get(end.unwrap_or(tail.len())..).unwrap_or_default();
+        } else if !(word.starts_with(['\'', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
+            || tail.trim_start().starts_with("::")
+            || FROZEN.contains(&word))
+        {
+            return false;
+        }
     }
-    let written = src(t);
-    let text = target(written).map_or(written, |(inner, _)| inner);
-    let text = text
-        .strip_prefix('[')
-        .map_or(text, |inner| inner.split([';', ']']).next().unwrap_or_default().trim());
-    let head = text.split("::").next().unwrap_or_default();
-    ["impl ", "dyn ", "fn("].iter().any(|start| text.starts_with(start))
-        || generic(Some(f), head)
-        || generic(holder, head)
+    true
 }

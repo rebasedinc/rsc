@@ -274,10 +274,11 @@ fn included_paragraphs() {
 
 /// The pinned rule sums the marker widths of the open list items. A nested item's text column is not overindented,
 /// and a lazy line gets the missing spaces. Before, each continuation with more than two spaces was overindented.
-/// The forms come from async-broadcast 0.7.2 (corpus run 58).
+/// An item indented before its marker counts those spaces too. The forms come from async-broadcast 0.7.2 and
+/// anyhow 1.0.105 (corpus runs 58 and 62).
 #[test]
 fn nested_doc_lists() {
-    let source = "//! * outer item\n//!   text of the outer item\n//!   - nested item\n//!     text of the nested item\n//!       overindented text\n//!   lazy text\n//!\n//! 1. ordered item\n//!      overindented text\n";
+    let source = "//! * outer item\n//!   text of the outer item\n//!   - nested item\n//!     text of the nested item\n//!       overindented text\n//!   lazy text\n//!\n//! 1. ordered item\n//!      overindented text\n//!\n//!   - indented item\n//!     text of the indented item\n";
     let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
     let rows: Vec<_> = check(tree.root(), Group::Docs(None), |rule| {
         matches!(
@@ -352,4 +353,18 @@ fn pinned_doc_and_length_exceptions() {
             ("clippy::needless_doctest_main", "fn main")
         ]
     );
+}
+
+/// A fence in a doc attribute opens a code block, and its `not(..)` twin is the same fence. The code is no prose.
+/// Before, `doc_markdown` reported the words of the code (corpus run 62: encode_unicode, pbkdf2).
+#[test]
+fn fence_in_doc_attributes() {
+    let source = "//! Text.\n//!\n#![cfg_attr(feature = \"std\", doc = \"```\")]\n#![cfg_attr(not(feature = \"std\"), doc = \"```ignore\")]\n//! use encode_unicode::{IterExt, StrExt};\n//! ```\n//!\n//! A word like hex_literal here.\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let rows: Vec<_> = check(tree.root(), Group::Docs(None), |rule| rule == "clippy::doc_markdown")
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| source.get(hit.finding.range).unwrap_or_default())
+        .collect();
+    assert_eq!(rows, ["hex_literal"]);
 }

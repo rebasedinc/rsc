@@ -160,7 +160,7 @@ pub(super) fn bindings(_native: bool) -> Vec<Finding> {
 }
 
 pub(super) fn operators(native: bool) -> Vec<Finding> {
-    vec![
+    let mut rows = vec![
         warning(
             "clippy::assign_op_pattern",
             173..182,
@@ -446,7 +446,12 @@ pub(super) fn operators(native: bool) -> Vec<Finding> {
             "use of bitwise operator instead of lazy operator between booleans",
             &[(1394..1400, MACHINE, "a && !b")],
         ),
-    ]
+    ];
+    // The native rule needs two integer operands. The file does not show that `subsec_nanos` returns `u32`.
+    if native {
+        rows.retain(|f| !(f.rule == "clippy::integer_division_remainder_used" && f.range == (1059..1087)));
+    }
+    rows
 }
 
 pub(super) fn patterns(native: bool) -> Vec<Finding> {

@@ -142,11 +142,15 @@ fn arithmetic(f: Node<'_>, n: Node<'_>, span: Span, minor: u32, out: &mut Output
         )
         .replace(MACHINE, format!("{typ}::midpoint({}, {})", src(l), src(r)));
     }
-    out.add(
-        "clippy::integer_division_remainder_used",
-        format!("use of `{s}` has been disallowed in this context"),
-        span.clone(),
-    );
+    // The pinned rule needs two integer operands. Without types, each one is an integer literal or a binding that the
+    // function declares as an integer. Another operand stays silent.
+    if integral(f, a) && integral(f, b) {
+        out.add(
+            "clippy::integer_division_remainder_used",
+            format!("use of `{s}` has been disallowed in this context"),
+            span.clone(),
+        );
+    }
     // The pinned rule needs Rust 1.73 and an unsigned dividend. A signed one needs an unstable feature.
     // The constant can stand on either side of the sum.
     let sum = sum.map(|(l, r)| if integer(l).is_some() { (r, l) } else { (l, r) });
@@ -357,17 +361,30 @@ fn operand(v: Node<'_>) -> &str {
     }
 }
 
-// The pinned `assign_op_pattern` needs the `AddAssign` trait of the target's type. A primitive number has it: a
-// parameter or a `let` with such a type, or a `let` with an integer literal. Without types, another target stays silent.
+// The type that the function declares for a binding: a parameter or a `let` with a type, or `i32` for a `let` with
+// an integer literal. Another binding has no known type.
+fn declared<'a>(f: Node<'a>, name: &str) -> Option<&'a str> {
+    ty(f, name).or_else(|| {
+        let s = f
+            .descendants()
+            .filter(|s| s.kind() == N::Statement && word(*s, "let"))
+            .find(|s| child(*s, N::Pattern).is_some_and(|p| src(p).trim_start_matches("mut ") == name))?;
+        child(s, N::Type)
+            .map(src)
+            .or_else(|| binding(s).filter(|(_, value)| integer(*value).is_some()).map(|_| "i32"))
+    })
+}
+
+// The pinned `assign_op_pattern` needs the `AddAssign` trait of the target's type. A declared primitive number has it.
 fn number(f: Node<'_>, name: &str) -> bool {
-    if ty(f, name).is_some_and(|t| integer_type(t) || matches!(t, "f32" | "f64")) {
-        return true;
-    }
-    f.descendants()
-        .filter(|s| s.kind() == N::Statement && word(*s, "let"))
-        .find(|s| child(*s, N::Pattern).is_some_and(|p| src(p).trim_start_matches("mut ") == name))
-        .is_some_and(|s| match child(s, N::Type) {
-            Some(t) => integer_type(src(t)) || matches!(src(t), "f32" | "f64"),
-            None => binding(s).is_some_and(|(_, value)| src(value).starts_with(|c: char| c.is_ascii_digit())),
-        })
+    declared(f, name).is_some_and(|t| integer_type(t) || matches!(t, "f32" | "f64"))
+}
+
+// An integer literal, a binding that the function declares as an integer, or arithmetic of such operands.
+fn integral(f: Node<'_>, x: Node<'_>) -> bool {
+    let x = bare(x);
+    integer(x).is_some()
+        || declared(f, src(x)).is_some_and(integer_type)
+        || binary(x)
+            .is_some_and(|[l, o, r]| matches!(src(o), "+" | "-" | "*" | "/" | "%") && integral(f, l) && integral(f, r))
 }
