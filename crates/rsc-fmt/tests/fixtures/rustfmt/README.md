@@ -55,8 +55,7 @@ The [formatter guide](../../../../../docs/content/formatter.md#when-rustfmt-chan
 | [Issue 3987](source/issue-3987/format_macro_bodies_true.rs) | An attribute counts zero field commas in the second definition. | [Restore the field comma.](preserved/issue-3987/format_macro_bodies_true.rs) |
 | [Issue 7056](source/issue-7056.rs) | An attribute sees a new separator in `old_macro`. | [Omit only that separator.](preserved/issue-7056.rs) |
 | [Issue 7136](source/issue_7136.rs) | Seven rules gain a separator. The `<` in `Foo< >` becomes joint with `>`. | [Keep the seven endings and the gap.](preserved/issue_7136.rs) |
-| [Generic constant](source/gca.rs) | A caller-defined macro measures 13 bytes in each path instead of 15. | [Keep one space on each side of both path separators.](preserved/gca.rs) |
-| [Field projection](source/raw_handle.rs) | A caller-defined macro reads `"(*s).a"` instead of `"(* s).a"`. | [Keep the gap after the star.](preserved/raw_handle.rs) |
+| [Generic constant](source/gca.rs) | The macro is in type position, where the formatter does not lay out macro arguments. | [Keep one space on each side of both path separators.](preserved/gca.rs) |
 | [Issue 7088](source/cfg_select/issue_7088_unstable.rs) | A local `cfg_select!` forwards its input to `stringify!`. Three new spaces change two strings. | [Keep the three pairs of tokens adjacent.](preserved/cfg_select/issue_7088_unstable.rs) |
 | [Issue 2445](source/issue-2445.rs) | A macro forwards a record to `stringify!`. A space before `{` changes the returned string. | [Keep the adjacent brace in `Test{`. Format all field comments.](preserved/issue-2445.rs) |
 | [Issue 2479](source/issue-2479.rs) | A custom `Debug` derive records the spelling of the last variant. | [Keep `TOGGLE` without a trailing comma.](preserved/issue-2479.rs) |

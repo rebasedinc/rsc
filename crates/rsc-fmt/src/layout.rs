@@ -3326,7 +3326,7 @@ impl<'s> Lines<'s> {
         self.write(b"}");
     }
 
-    fn macro_closure(&mut self, group: SyntaxNode<'_>, options: Options) -> bool {
+    fn macro_closure(&mut self, group: SyntaxNode<'_>, source: &[u8], options: Options) -> bool {
         let text = group.text();
         if !text.starts_with(b"(") || !text.contains(&b'|') || !text.contains(&b'\n') {
             return false;
@@ -3341,10 +3341,11 @@ impl<'s> Lines<'s> {
             return false;
         };
         let argument = output.trim_ascii();
-        if argument != text && !macro_input::same_gaps(group, argument, self.edition) {
-            return false;
+        match macro_input::compare(group, source, argument, self.edition) {
+            macro_input::Edit::Keep => self.write(argument),
+            macro_input::Edit::Spacing(bytes) => self.write(&bytes),
+            macro_input::Edit::Original => return false,
         }
-        self.write(argument);
         true
     }
 
@@ -3364,11 +3365,14 @@ impl<'s> Lines<'s> {
         let width = measured.unwrap_or(text.len());
         // Rustfmt can break a group that fits when its arguments pass the call width of 60 columns.
         let fits = !text.contains(&b'\n') && column + width + closing <= 100;
+        // A group within the call width gets the spacing of a call only when one of its gaps differs from that spacing.
+        let untidy = fits && width <= 62 && macro_input::untidy(group);
         // Even a short group can contain an attribute or a record with more than 18 columns between its brace spaces.
         if text.starts_with(b"{")
             || fits
                 && (measured.is_none()
                     || width <= 62
+                        && !untidy
                         && !text.contains(&b'#')
                         && !group
                             .descendants()
@@ -3456,7 +3460,7 @@ impl<'s> Lines<'s> {
         let layout = macro_input::restore_sigils(output.trim_ascii().get(pad + callee..)?, &sigils, self.edition);
         // A vertical argument reserves a comma. A trailing comment can extend beyond the margin.
         // A guarded macro keeps its own spelling but can still move to a separate argument row.
-        if fits && !layout.contains(&b'\n')
+        if fits && !untidy && !layout.contains(&b'\n')
             || overflow(&layout, column) != 0
                 && !macro_args::guarded_call(group, source)
                 && !fits_before_comments(&layout, column, self.edition)
@@ -3468,10 +3472,11 @@ impl<'s> Lines<'s> {
             *argument.first_mut()? = b'[';
             *argument.last_mut()? = b']';
         }
+        // A short group keeps its source rather than a gap between joint and spaced punctuation, as in `a +-b`.
         match macro_input::compare(group, source, &argument, self.edition) {
             macro_input::Edit::Keep => Some(argument),
-            macro_input::Edit::Spacing(bytes) => Some(bytes),
-            macro_input::Edit::Original => None,
+            macro_input::Edit::Spacing(bytes) if !untidy => Some(bytes),
+            _ => None,
         }
     }
 
@@ -8284,7 +8289,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 if matches!(layout, macro_args::Layout::Verbatim | macro_args::Layout::Skipped) {
                     lines.write(part.text);
                     kept_macro = true;
-                } else if file && matches!(layout, macro_args::Layout::Separate) && lines.macro_closure(node, options) {
+                } else if file
+                    && matches!(layout, macro_args::Layout::Separate)
+                    && lines.macro_closure(node, source, options)
+                {
                     kept_macro = true;
                 } else if matches!(layout, macro_args::Layout::Format(0))
                     && lists.last().is_some_and(|list| list.kind == ListKind::Record)

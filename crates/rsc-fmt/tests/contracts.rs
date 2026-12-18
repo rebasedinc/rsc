@@ -279,9 +279,10 @@ fn macro_closure_wraps_the_condition_at_its_own_depth() {
     }
 }
 
-/// A macro can forward its closure to `stringify!`. Joining the dereference to the name changes the result.
+/// A closure in a macro gets the layout of a closure. Only `stringify!` shows the gap after `*`, and Rust documents its spacing as unstable.
+/// The formatter kept `(* data)` and both blank lines.
 #[test]
-fn macro_closure_keeps_the_gap_after_a_dereference() {
+fn macro_closure_gets_closure_spacing() {
     let source = b"fn f() {
     work!(|job| {
 
@@ -291,22 +292,30 @@ fn macro_closure_keeps_the_gap_after_a_dereference() {
     });
 }
 ";
+    let expected = b"fn f() {
+    work!(|job| {
+        let value = job();
+        (*data).a
+    });
+}
+";
     for style in STYLES {
-        check(source, source, Edition::E2021, style);
+        check(source, expected, Edition::E2021, style);
     }
 }
 
-/// Forwarding a macro argument to `stringify!` exposes gaps after a borrow or a dereference and around path separators.
+/// A short macro argument gets the spacing of a call. Only `stringify!` shows those gaps, and Rust documents its spacing as unstable.
+/// A joint pair such as `+-` keeps the source of its group, and `1 . 0` keeps three tokens. The formatter kept `& value`, `* x`, `T :: VALUE` and `a+b`.
 #[test]
-fn macro_arguments_keep_spaces_that_change_strings() {
+fn macro_arguments_get_call_spacing_and_keep_tokens() {
     check_launch_pairs(
         b"fn f(){events!(Level::TRACE, result = core::debug(& value), \"return\");}",
-        b"fn f() {\n    events!(Level::TRACE, result = core::debug(& value), \"return\");\n}\n",
+        b"fn f() {\n    events!(Level::TRACE, result = core::debug(&value), \"return\");\n}\n",
     );
     for style in STYLES {
         check(
-            b"fn f(){read!( ( * x ) . name, T  ::  VALUE, U::OTHER );}",
-            b"fn f() {\n    read!((* x).name, T :: VALUE, U::OTHER);\n}\n",
+            b"fn f(){read!( ( * x ) . name, T  ::  VALUE, U::OTHER );joint!(a+-b, c+d);call!(1 . 0, a+b);}",
+            b"fn f() {\n    read!((*x).name, T::VALUE, U::OTHER);\n    joint!(a+-b, c+d);\n    call!(1 .0, a + b);\n}\n",
             Edition::E2021,
             style,
         );

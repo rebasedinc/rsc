@@ -78,6 +78,66 @@ pub(super) fn same_gaps(node: SyntaxNode<'_>, candidate: &[u8], edition: Edition
     after.next().is_none()
 }
 
+/// Return whether rustfmt changes a gap of a one-row group: a run of spaces, a gap before `,` or `;`, between an operand and `.` `:` `?`,
+/// after `::` or a prefix operator, or a contact after a comma or around a binary operator. The list writer removes padding.
+/// The caller lays out only such a group, so formatted input costs one token pass.
+pub(super) fn untidy(node: SyntaxNode<'_>) -> bool {
+    let binary = |kind| matches!(kind, Kind::Punct(b'+' | b'-' | b'*' | b'/' | b'%' | b'^' | b'=' | b'&'));
+    let text = node.text();
+    let start = node.range().start;
+    // The last token and whether it ends an operand. The run is the punctuation that touches it, with its first byte and length.
+    let (mut last, mut run, mut after_operand, mut gap) = (None, (0, 0), false, false);
+    for (kind, range) in node.tokens() {
+        let bytes = &text[range.start - start..range.end - start];
+        if kind == Kind::Whitespace {
+            if bytes.len() > 1 {
+                return true;
+            }
+            gap = true;
+            continue;
+        }
+        if trivia(kind) {
+            return false;
+        }
+        let operand = match kind {
+            Kind::Ident | Kind::RawIdent | Kind::Literal(_) | Kind::Punct(b')' | b']') => true,
+            Kind::Keyword => matches!(bytes, b"self" | b"Self" | b"true" | b"false" | b"crate" | b"super"),
+            _ => false,
+        };
+        if let Some((prev, prev_operand)) = last {
+            let differs = if gap {
+                matches!(kind, Kind::Punct(b',' | b';'))
+                    || prev_operand && matches!(kind, Kind::Punct(b'.' | b':' | b'?'))
+                    || run == (b':', 2)
+                    || !after_operand && run.1 == 1 && matches!(prev, Kind::Punct(b'-' | b'*' | b'&' | b'!'))
+            } else {
+                prev_operand && binary(kind)
+                    || !punctuation(kind)
+                        && !matches!(
+                            kind,
+                            Kind::Punct(b')' | b']' | b'}') | Kind::Lifetime | Kind::RawLifetime
+                        )
+                        && (matches!(prev, Kind::Punct(b',' | b';')) || after_operand && run.0 != b'.' && binary(prev))
+            };
+            if differs {
+                return true;
+            }
+        }
+        if punctuation(kind) {
+            if gap || !last.is_some_and(|(k, _)| punctuation(k)) {
+                after_operand = last.is_some_and(|(_, o)| o);
+                run = (bytes[0], 0);
+            }
+            run.1 += 1;
+        } else {
+            run = (0, 0);
+        }
+        last = Some((kind, operand));
+        gap = false;
+    }
+    false
+}
+
 /// Give back the comma of the source before each closing delimiter. A list layout adds or removes that comma, and a macro can read it.
 pub(super) fn source_commas(node: SyntaxNode<'_>, candidate: &[u8], edition: Edition) -> Vec<u8> {
     let closer = |kind| matches!(kind, Kind::Punct(b')' | b']' | b'}'));

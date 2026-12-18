@@ -581,7 +581,7 @@ diff -u "$run/saved/expected/issue_5730.rs" "$run/saved/source/issue_5730.rs"
 ```
 
 Replay starts no rustfmt process. It checks the recorded revisions and compares each input with the checkout before formatting.
-Expect 786 exact matches, 67 corrections with compiler evidence and six comment corrections.
+Expect 788 exact matches, 65 corrections with compiler evidence and six comment corrections.
 The example diff shows the empty statement that [fulfills a lint expectation](#removing-an-empty-statement-can-break-a-build).
 A changed file reports its first different byte. A missing file or changed manifest fails the comparison.
 
@@ -788,7 +788,7 @@ Style 2024 also permits an ordinary string that uses a backslash before each int
 A method on a macro with an overlong string can make rustfmt return the statement unchanged.
 The formatter then keeps the source, unless its layout has fewer columns past the limit. [Example](../../crates/rsc-fmt/tests/fixtures/macro-wrap/continued-receiver.rs)
 For a multiline closure argument, the formatter can wrap a condition at the indentation of the caller.
-It changes only existing whitespace. A macro can forward `* data` to `stringify!`, which distinguishes it from `*data`.
+It keeps each token and joint pair, as in other macro arguments.
 [Closure example](../../crates/rsc-fmt/tests/fixtures/rustfmt/expected/issue-3234.rs)
 The formatter can put each `const`, `static` or `type` declaration on its own line. It keeps the spacing within each item.
 In a `macro_rules!` definition, the formatter can wrap calls and sequences of calls joined by `&&` or `||`.
@@ -879,13 +879,9 @@ The [compiler test](../../crates/rsc-fmt/tests/fixtures/attribute-input/source.r
 | --- | --- | --- |
 | [Conditional branch](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/cfg_select/control_brace_style_always_same_line.rs) | `_ => { x }` | `_ => x,` |
 | [Import inside a branch](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/cfg_select/issue_7045.rs) | `IntoRawFd, FromRawFd` | `FromRawFd, IntoRawFd` |
-| [Path](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/gca.rs) | `"T :: TYPE_CONST"` | `"T::TYPE_CONST"` |
-| [Dereference](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/raw_handle.rs) | `"(* s).a"` | `"(*s).a"` |
 
-The last two examples use a `#![no_std]` caller that names itself `std` and exports macros at the original import paths.
-The path length determines a constant generic argument in both expression and type position.
-The field control `s . a` gives `"s.a"` in all three versions.
-These results apply to caller-defined macros. The built-in `raw_handle!` already rejects the original dereference.
+A gap that only `stringify!` shows is layout, as in `T :: VALUE` or `(* s).a`. A short macro argument gets the spacing of a call.
+The formatter keeps the source of a [macro in type position](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/gca.rs) and of a group with a joint pair that the call spacing would split.
 
 An attribute can also read a definition before expansion.
 In [issue 3987](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-3987/format_macro_bodies_true.rs), rustfmt removes the second record's field comma.
