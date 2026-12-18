@@ -750,6 +750,9 @@ The rule applies at the column of the macro. It includes [conditions, match arms
 An `if` condition with a [rest pattern](../../crates/rsc-fmt/tests/fixtures/macro-wrap/rest-pattern-default.rs) can fit on one row below the binding.
 A constructor call counts the rest once in its argument.
 A closure in a macro keeps its braces when the chain splits. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/pattern-arguments-default.rs)
+A [wide record after a binary operator](../../crates/rsc-fmt/tests/fixtures/macro-wrap/record-alternatives-default.rs) splits a list of several arguments. This includes pattern alternatives in a macro.
+When a method follows a multiline record, [style 2021](../../crates/rsc-fmt/tests/fixtures/macro-wrap/record-receiver-2021.rs) can keep the record name beside the macro name.
+[Style 2024](../../crates/rsc-fmt/tests/fixtures/macro-wrap/record-receiver-2024.rs) uses the same rule as a function call.
 Rustfmt can move a value that fits on the next row. A chain that breaks on either row keeps the indentation of the binding.
 It also applies to the sole argument of a call and to the value of a vertical field. Rustfmt lets that macro overflow, as in `fold(vec![`. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/in-place-groups.rs)
 A group that fits its row gets the same layout when its arguments pass the call width of 60 columns, as in `assert!(matches!(`.
@@ -757,6 +760,7 @@ The formatter counts display columns when it knows the width of each character. 
 If the width is unknown and the bytes fit, the argument reader keeps its measure.
 Style 2021 can keep a [parenthesized argument](../../crates/rsc-fmt/tests/fixtures/macro-wrap/call-width.rs) or a [packed array](../../crates/rsc-fmt/tests/fixtures/macro-wrap/value-width-2021.rs) on that row.
 When the macro is the sole argument of another call, the outer call also limits the argument width.
+The call width applies on the opening line. A [statement in a closure body](../../crates/rsc-fmt/tests/fixtures/macro-wrap/closure-body-default.rs) gets the full width of its new line.
 Even a short group can split at the 18-column field limit of a [record](../../crates/rsc-fmt/tests/fixtures/macro-wrap/value-width-2024.rs).
 This includes a record inside a [nested macro](../../crates/rsc-fmt/tests/fixtures/macro-wrap/nested-pattern-default.rs).
 If the nested macro contains a guard or `=>`, its caller can move the entire argument to a separate row.
@@ -765,6 +769,7 @@ In a call with several arguments, an [array with element attributes](../../crate
 A [multiline macro argument](../../crates/rsc-fmt/tests/fixtures/macro-wrap/multiline-caller-default.rs) also splits that list before the formatter decides whether to keep its last comma.
 An attribute can read this comma.
 A [line comment in a macro argument](../../crates/rsc-fmt/tests/fixtures/macro-wrap/commented-argument-default.rs) forces a break even when the formatter cannot measure the full list.
+In `vec![value; count]`, a [multiline count](../../crates/rsc-fmt/tests/fixtures/macro-wrap/repeated-count-default.rs) can start below the semicolon. The count never takes a trailing comma.
 Rustfmt reads a tracing argument such as `?kind` as a type, and formats the call. The formatter parses that argument as a borrow of the same width and gives back the `?`.
 A call with `%kind` or `?self.kind` keeps its source, as in rustfmt. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/tracing-arguments.rs)
 A line comment inside the group keeps its line end. Any other line end in the source keeps the source of the group.
@@ -1279,6 +1284,9 @@ The statement can then hold unformatted text of any width. The native formatter 
 It writes its own layout when that layout has fewer columns past the line limit than the source has. Otherwise it keeps the source, as rustfmt does.
 The count for the source starts at the indentation that the formatter gives the statement.
 An equal count keeps the source. A preference alone does not change the launch style.
+This includes a method with a multiline macro in an argument. The method cannot shorten a line inside the macro.
+If that line exceeds the limit, the rule applies to the whole statement, including other calls in the closure.
+[Style 2021](../../crates/rsc-fmt/tests/fixtures/macro-wrap/retained-caller-2021.rs) · [Style 2024](../../crates/rsc-fmt/tests/fixtures/macro-wrap/retained-caller-2024.rs)
 
 Two kinds of statement have one more rule. When the layout and the source both stay inside the line limit, the layout replaces the source.
 The first kind is a match with a comment between a pattern or a guard and the arrow. Rustfmt returns the whole match unchanged, also when each arm is unformatted.

@@ -8781,3 +8781,39 @@ fn macro_pattern_arguments() {
 fn commented_macro_argument() {
     check_launch!("macro-wrap/commented-argument");
 }
+
+/// A macro in a closure body starts a separate statement.
+/// The horizontal caller suppressed a required break in that statement.
+#[test]
+fn macro_in_closure_body() {
+    check_launch!("macro-wrap/closure-body");
+}
+
+/// A wide record on the right of a binary operator splits the argument list.
+/// The caller kept the first field on its opening line, also for an alternative inside a macro.
+#[test]
+fn record_alternatives() {
+    check_launch!("macro-wrap/record-alternatives");
+}
+
+/// Style 2021 can keep the opening of a record receiver beside a macro name.
+/// The macro argument used the function layout and moved the record to a separate line.
+#[test]
+fn macro_record_receiver() {
+    check_launch!("macro-wrap/record-receiver", by_style);
+}
+
+/// A repeated vector puts a multiline count below the semicolon.
+/// Treating the macro input as an ordinary array split the count before its first method.
+/// An attribute on the element could also add an invalid comma after the count.
+#[test]
+fn repeated_vector_count() {
+    check_launch!("macro-wrap/repeated-count");
+}
+
+/// A method keeps its source when an opaque macro exceeds the line limit and no layout improves it.
+/// The formatter split another assertion in the closure despite the line that could not fit.
+#[test]
+fn retained_macro_caller() {
+    check_launch!("macro-wrap/retained-caller", by_style);
+}

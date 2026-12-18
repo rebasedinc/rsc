@@ -1306,6 +1306,15 @@ impl<'s> MethodChain<'s> {
     }
 }
 
+/// Only a semicolon between the outer brackets separates a value from its count.
+pub(super) fn repetition(node: SyntaxNode<'_>) -> bool {
+    node.text().starts_with(b"[")
+        && node.text().contains(&b';')
+        && node
+            .children()
+            .any(|part| matches!(part, Element::Token(Kind::Punct(b';'), _)))
+}
+
 /// A repeated tuple can split at its commas and semicolon. A macro can observe a newly inserted space.
 pub(super) fn repeated_tuple(node: SyntaxNode<'_>, indent: usize) -> Option<(SyntaxNode<'_>, &[u8])> {
     let text = node.text();

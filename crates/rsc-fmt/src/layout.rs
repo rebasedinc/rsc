@@ -1696,7 +1696,14 @@ impl<'s> Parts<'s> {
                         Kind::Punct(b'<') if parent == NodeKind::Path => Role::TypeOpen,
                         Kind::Punct(b'[') if parent == NodeKind::Postfix => Role::IndexOpen(frame.node),
                         Kind::Punct(b'[') if frame.body == Body::Array => {
-                            if packed_literals(frame.node) {
+                            if macro_args::repetition(frame.node) {
+                                // An attribute can split a repeated vector. Its count never takes a comma.
+                                let split = matches!(self.input, Input::MacroCall)
+                                    && frame.node.range().end == self.source.len()
+                                    && (frame.node.text()[1..].trim_ascii_start().starts_with(b"#")
+                                        || chains::array_chain_breaks(frame.node, 0));
+                                Role::ListOpen(ListKind::Repeat, split)
+                            } else if packed_literals(frame.node) {
                                 frame.body = Body::PackedArray;
                                 Role::ListOpen(
                                     ListKind::Array {
@@ -3403,6 +3410,10 @@ impl<'s> Lines<'s> {
         {
             return None;
         }
+        // Only vec! uses the array repetition syntax for its two arguments.
+        if path != b"vec" && macro_args::repetition(group) {
+            return None;
+        }
         // A single method chain in style 2024 needs the callee width even between brackets.
         let bracket_call =
             self.style == crate::StyleEdition::E2024 && text.starts_with(b"[") && macro_args::MethodChain::plain(group);
@@ -4494,7 +4505,7 @@ fn list_open<'s>(
                     | NodeKind::Range
                     | NodeKind::Binary
             );
-            nested_call |= matches!(kind, ListKind::Tuple { .. }) && binary::has_wide_record(value);
+            nested_call |= (kind.call() || matches!(kind, ListKind::Tuple { .. })) && binary::has_wide_record(value);
             let operand = chains::chain_operand(value);
             if !nested_call && operand.kind() == NodeKind::Postfix && operand.text().contains(&b'{') {
                 nested_call = operand
@@ -4595,7 +4606,6 @@ fn list_open<'s>(
         {
             match token {
                 Kind::Punct(b) if b == kind.closer() => break,
-                Kind::Punct(b';') if matches!(kind, ListKind::Array { .. }) => return Role::ListOpen(kind, false),
                 Kind::LineComment(Doc::None) => {
                     line_comment |= !matches!(kind, ListKind::Parameters { flat: 0, .. })
                         || !node.text()[range.end - node.range().start..]
@@ -5705,7 +5715,7 @@ impl List {
         scratch: &mut Vec<u8>,
     ) {
         let end = lines.bytes.len();
-        if self.kind == ListKind::Repeat {
+        if self.kind == ListKind::Repeat && !self.vertical() {
             lines.write(b"]");
             return;
         }
@@ -7409,11 +7419,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 }
             }
             Role::RepeatSeparator(array) => {
-                if array {
-                    lists.last_mut().ok_or_else(|| part.range.clone())?.kind = ListKind::Repeat;
-                }
                 lines.write(b";");
-                if type_break == Some(part.range.start) {
+                if array && lists.last().ok_or_else(|| part.range.clone())?.vertical() {
+                    lines.line();
+                } else if type_break == Some(part.range.start) {
                     lines.type_line((lines.depth + 1) * 4);
                 } else {
                     lines.space();
@@ -7583,7 +7592,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     split_closure: false,
                     vertical,
                     argument_width: 60,
-                    omit_comma: matches!(kind, ListKind::Parameters { variadic: true, .. }),
+                    omit_comma: matches!(kind, ListKind::Parameters { variadic: true, .. } | ListKind::Repeat),
                 };
                 // Decide a row of calls before the first element spends the remaining space on its own arguments.
                 match kind {
@@ -7655,6 +7664,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         &source[..limit],
                         arm_end.is_some(),
                     );
+                    // Style 2021 can start a record receiver on the opening line of a macro.
+                    if matches!(parts.input, Input::MacroCall)
+                        && options.style_edition == crate::StyleEdition::E2021
+                        && call.range().end == source.len()
+                        && matches!(kind, ListKind::SingleArgument { .. })
+                        && let Some(record) = chains::sole_argument(call).and_then(|arg| arg.method_receiver())
+                        && chains::record_start(record)
+                            .is_some_and(|head| head <= 60 && lines.column() + 1 + head <= 100)
+                    {
+                        start.vertical = false;
+                    }
                     // A receiver that ends at the margin still needs the chain's final semicolon.
                     if !start.vertical
                         && matches!(kind, ListKind::SingleArgument { .. })
@@ -8322,10 +8342,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         chains.last(),
                         file,
                     )?;
-                    // A chain cannot shorten an interior line of a macro in its receiver, also before the chain breaks.
+                    // A method cannot shorten an interior line of an opaque macro in its receiver or arguments.
                     if lines.start > at
                         && lines.start - at > 100
-                        && (chains.last().is_some_and(|chain| part.range.end <= chain.first_dot)
+                        && (kept_macro && statements.method.is_some()
+                            || chains.last().is_some_and(|chain| part.range.end <= chain.first_dot)
                             || next
                                 .as_ref()
                                 .is_some_and(|p| p.text == b"." && matches!(p.role, Role::Postfix(_))))
@@ -10057,7 +10078,10 @@ fn write_macro_group(
     };
     if file
         && shape.as_ref().is_none_or(|s| !s.simple)
-        && (in_place || lists.last().is_none_or(List::vertical))
+        // A horizontal list only limits a macro on its opening row.
+        && (in_place || lists.last().is_none_or(|list| {
+            !matches!(list.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
+        }))
         && let Some(argument) = lines.macro_call(node, source, usize::from(closing) - usize::from(semicolon), in_place)
     {
         lines.write(&argument);
@@ -10205,7 +10229,9 @@ fn write_macro_group(
             lines.write(b")");
             return Ok(false);
         }
-        if (matches!(layout, macro_args::Layout::Format(_)) && in_match
+        // A repeated vector can rejoin its binding after the count splits.
+        if (matches!(layout, macro_args::Layout::Array) && macro_args::repetition(node)
+            || matches!(layout, macro_args::Layout::Format(_)) && in_match
             || matches!(layout, macro_args::Layout::Separate)
                 && lists.last().map_or_else(
                     || suffix.trim_ascii_start().starts_with(b";") || text.starts_with(b"["),
