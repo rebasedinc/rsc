@@ -76,6 +76,27 @@ fn lifetime(i: Node<'_>, g: Node<'_>, out: &mut Output) {
         }
         uses.extend(references.skip(1));
     }
+    // The pinned rule keeps a lifetime that elision cannot replace: a lifetime of the enclosing item in the
+    // signature, a lifetime of the function inside `impl`, `dyn` or `fn(..)`, in a `where` clause or in the body.
+    let ids: Vec<_> = names.iter().map(|n| src(*n)).collect();
+    let sig = signature(i);
+    let uses_own = |n: Node<'_>| ids.iter().any(|id| occurrences(n, id).next().is_some());
+    if i.tokens().any(|(k, r)| {
+        matches!(k, Kind::Lifetime)
+            && sig.contains(&r.start)
+            && !matches!(slice(i, r.clone()), "'static" | "'_")
+            && !ids.contains(&slice(i, r))
+    }) || nodes(i, N::Type).any(|t| {
+        sig.contains(&t.range().start)
+            && ["impl ", "dyn ", "fn(", "unsafe ", "extern "]
+                .iter()
+                .any(|k| src(t).starts_with(k))
+            && uses_own(t)
+    }) || child(i, N::Where).is_some_and(|w| w.tokens().any(|(k, _)| matches!(k, Kind::Lifetime)))
+        || child(i, N::Block).is_some_and(uses_own)
+    {
+        return;
+    }
     uses.sort_by_key(|s| s.start);
     if uses.len() > names.len() && params(i).count() != 1 {
         return;

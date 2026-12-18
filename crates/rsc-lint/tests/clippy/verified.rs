@@ -596,11 +596,11 @@ fn literal_casts() {
 
 /// The pinned `needless_return` reads the tail of the body: both branches of an `if`, each arm of a `match` and a
 /// nested block. The edit removes `return` and each semicolon on the way with the spaces on its line. A bare
-/// `return` also removes the spaces before it. Before, the native rule read only the last statement and also
+/// `return` also removes the spaces before it, and a block-like left operand gets parentheses. Before, the native rule read only the last statement and also
 /// removed the line break before the closing brace (corpus run 69: alloc-no-stdlib, 72 missed findings and 52 edits).
 #[test]
 fn tail_returns() {
-    let source = "fn a(x: u8) -> u8 {\n    if x > 1 {\n        return 1;\n    } else if x > 0 {\n        return 2 ;\n    } else {\n        match x {\n            0 => return 3,\n            _ => { return 4; }\n        }\n    }\n}\nfn b() {\n    work();\n    return;\n}\nfn c() -> u8 {\n    return 5;\n}\n";
+    let source = "fn a(x: u8) -> u8 {\n    if x > 1 {\n        return 1;\n    } else if x > 0 {\n        return 2 ;\n    } else {\n        match x {\n            0 => return 3,\n            _ => { return 4; }\n        }\n    }\n}\nfn b() {\n    work();\n    return;\n}\nfn c() -> u8 {\n    return 5;\n}\nfn e(x: bool) -> u8 {\n    return if x { 1 } else { 2 } + 1;\n}\n";
     let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
     let text = |range: std::ops::Range<usize>| source.get(range).unwrap_or_default();
     let rows: Vec<_> = check(tree.root(), Group::Statements, |rule| rule == "clippy::needless_return")
@@ -628,6 +628,13 @@ fn tail_returns() {
             row("return 4", &[("return 4", "4"), ("; ", "")]),
             row("return", &[("\n    return", ""), (";", "")]),
             row("return 5", &[("return 5", "5"), (";", "")]),
+            row(
+                "return if x { 1 } else { 2 } + 1",
+                &[
+                    ("return if x { 1 } else { 2 } + 1", "(if x { 1 } else { 2 } + 1)"),
+                    (";", "")
+                ]
+            ),
         ]
     );
 }
@@ -646,4 +653,79 @@ fn let_chain_version() {
         .len()
     };
     assert_eq!((count(87), count(88), count(u32::MAX)), (0, 1, 1));
+}
+
+/// The pinned `needless_lifetimes` keeps a lifetime that elision cannot replace: a lifetime of the enclosing `impl`
+/// in the signature, and a lifetime of the function inside `impl Trait`, in a `where` clause or in the body.
+/// Before, the native rule reported such lifetimes (corpus run 69: aws-smithy-xml, arrow-buffer). The control keeps
+/// its finding.
+#[test]
+fn kept_lifetimes() {
+    let source = "impl<'inp> D<'inp> {\n    fn a<'a>(&'a mut self) -> Option<E<'inp>> { None }\n}\nfn b<'a>(x: impl Iterator<Item = &'a u8>) {}\nfn c<'a>(x: &'a u8) where u8: 'a {}\nfn d<'a>(x: &'a u8) { let _: &'a u8 = x; }\nfn e<'a>(x: &'a u8) -> u8 { *x }\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let selected = |rule: &str| {
+        matches!(
+            rule,
+            "clippy::needless_lifetimes" | "clippy::elidable_lifetime_names" | "clippy::extra_unused_lifetimes"
+        )
+    };
+    let rows: Vec<_> = check(tree.root(), Group::Lifetimes, selected)
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let line = source
+                .get(..hit.finding.range.start)
+                .unwrap_or_default()
+                .matches('\n')
+                .count()
+                + 1;
+            (hit.finding.rule, line)
+        })
+        .collect();
+    assert_eq!(rows, [("clippy::needless_lifetimes", 7)]);
+}
+
+/// The pinned `needless_borrowed_reference` reads a tuple, tuple-struct, struct or slice pattern behind `&` whose
+/// elements are `ref` bindings or `_`. It skips an or-pattern and an element bound by value. Before, the native rule
+/// read only `&ref x` (corpus run 69: cpp_demangle, 70 findings).
+#[test]
+fn borrowed_reference_patterns() {
+    let source = "fn f(x: &Option<u8>, y: &(u8, u8), z: &S, w: &[u8]) {\n    match x { &Some(ref a) => {}, &None => {} }\n    let &(ref a, _) = y;\n    let &S { ref b, c: ref d, .. } = z;\n    let &[ref e, .., ref f] = w;\n    if let &Some(ref g) | &Some(ref g) = x {}\n    let &(ref h, i) = y;\n    let &ref j = x;\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let text = |range: std::ops::Range<usize>| source.get(range).unwrap_or_default();
+    let rows: Vec<_> = check(tree.root(), Group::Branches, |rule| {
+        rule == "clippy::needless_borrowed_reference"
+    })
+    .expect("valid source")
+    .into_iter()
+    .map(|hit| {
+        let (at, message) = (text(hit.finding.range.clone()), hit.finding.message.to_string());
+        let edits: Vec<_> = hit.finding.edits().into_iter().map(|(r, _, _)| text(r)).collect();
+        (at, message, edits.join("|"))
+    })
+    .collect();
+    let tuple = "dereferencing a tuple pattern where every element takes a reference";
+    let row = |at, message: &str, edits: &str| (at, message.to_owned(), edits.to_owned());
+    assert_eq!(
+        rows,
+        [
+            row("&Some(ref a)", tuple, "ref |&"),
+            row("&(ref a, _)", tuple, "ref |&"),
+            row(
+                "&S { ref b, c: ref d, .. }",
+                "dereferencing a struct pattern where every field's pattern takes a reference",
+                "ref |ref |&"
+            ),
+            row(
+                "&[ref e, .., ref f]",
+                "dereferencing a slice pattern where every element takes a reference",
+                "ref |ref |&"
+            ),
+            row(
+                "&ref j",
+                "this pattern takes a reference on something that is being dereferenced",
+                "&ref "
+            ),
+        ]
+    );
 }

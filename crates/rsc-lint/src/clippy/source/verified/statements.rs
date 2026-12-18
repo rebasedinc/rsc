@@ -633,7 +633,7 @@ fn tail_value(e: Node<'_>, semis: Vec<Span>, arm: bool, out: &mut Output) {
         // A bare `return` removes the spaces before it. In a `match` arm it needs the type of the `match`.
         let (span, value) = match one(e) {
             // A block-like left operand needs parentheses without `return`.
-            Some(v) if block_like_left(v) => return,
+            Some(v) if block_like_left(v) => (e.range(), format!("({})", src(v))),
             Some(v) => (e.range(), src(v).to_owned()),
             None if arm => return,
             None => {

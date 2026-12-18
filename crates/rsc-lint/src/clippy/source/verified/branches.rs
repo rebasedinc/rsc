@@ -2,7 +2,12 @@ use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
     for f in functions(root) {
+        // An or-pattern needs one binding mode in each alternative.
+        let mut alternatives = 0..0;
         for n in f.descendants() {
+            if n.kind() == N::Pattern && word(n, "|") && !alternatives.contains(&n.range().start) {
+                alternatives = n.range();
+            }
             if let Some((pat, v)) = binding(n) {
                 if src(pat) == "_" && ty(f, src(v)) == Some("()") {
                     out.add(
@@ -46,7 +51,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 condition(f, n, out);
             }
             if n.kind() == N::Pattern {
-                pattern(root, n, out);
+                pattern(root, n, alternatives.contains(&n.range().start), out);
             }
             // A field pattern such as `S { ref a, .. }` binds by reference too.
             if n.kind() == N::PatternField && src(n).starts_with("ref ") && !src(n).starts_with("ref mut ") {
@@ -207,15 +212,14 @@ fn condition(f: Node<'_>, n: Node<'_>, out: &mut Output) {
         }
     }
 }
-fn pattern(root: Node<'_>, n: Node<'_>, out: &mut Output) {
+fn pattern(root: Node<'_>, n: Node<'_>, alternative: bool, out: &mut Output) {
     let s = src(n);
-    if s.starts_with("&ref ") {
-        out.add(
-            "clippy::needless_borrowed_reference",
-            "this pattern takes a reference on something that is being dereferenced",
-            n.range(),
-        )
-        .edit(n.range().start..n.range().start + 5, MACHINE, "");
+    if !alternative
+        && s.starts_with('&')
+        && !s.starts_with("&mut")
+        && let Some(inner) = one(n)
+    {
+        borrowed(n, inner, out);
     }
     // Clippy reports a shared `ref` binding only.
     if s.starts_with("ref ") && !s.starts_with("ref mut ") {
@@ -264,5 +268,60 @@ fn pattern(root: Node<'_>, n: Node<'_>, out: &mut Output) {
                 missing.iter().map(|v| format!("{v}: _")).collect::<Vec<_>>().join(", "),
             );
         }
+    }
+}
+
+// The pinned `needless_borrowed_reference` for `&`: a `ref` binding, or a tuple, struct or slice pattern whose
+// elements are `ref` bindings or `_`. The edit removes the `&` and each `ref`. `&mut ref mut` needs later uses.
+fn borrowed(n: Node<'_>, inner: Node<'_>, out: &mut Output) {
+    const RULE: &str = "clippy::needless_borrowed_reference";
+    // The start of the name of a `ref` binding without a subpattern.
+    let name = |p: Node<'_>| {
+        let binding = src(p).starts_with("ref ") && !src(p).starts_with("ref mut ") && token(p, "@").is_none();
+        p.tokens().last().map(|(_, r)| r.start).filter(|_| binding)
+    };
+    if let Some(at) = name(inner) {
+        out.add(
+            RULE,
+            "this pattern takes a reference on something that is being dereferenced",
+            n.range(),
+        )
+        .edit(n.range().start..at, MACHINE, "");
+        return;
+    }
+    let s = src(inner);
+    let elements = inner.child_nodes().filter(|c| src(*c) != "..");
+    let (message, elements): (_, Vec<_>) = if s.starts_with('[') {
+        (
+            "dereferencing a slice pattern where every element takes a reference",
+            elements.collect(),
+        )
+    } else if inner.child_nodes().any(|c| c.kind() == N::PatternField) {
+        (
+            "dereferencing a struct pattern where every field's pattern takes a reference",
+            elements
+                .filter(|c| c.kind() == N::PatternField)
+                .map(|c| one(c).unwrap_or(c))
+                .collect(),
+        )
+    } else if s.ends_with(')') && (s.contains(',') || !s.starts_with('(')) {
+        (
+            "dereferencing a tuple pattern where every element takes a reference",
+            elements.filter(|c| c.kind() == N::Pattern).collect(),
+        )
+    } else {
+        return;
+    };
+    let mut parts = Vec::new();
+    for e in elements {
+        match name(e) {
+            Some(at) => parts.push((e.range().start..at, String::new())),
+            None if src(e) == "_" => {}
+            None => return,
+        }
+    }
+    if !parts.is_empty() {
+        parts.push((n.range().start..inner.range().start, String::new()));
+        out.add(RULE, message, n.range()).parts(MACHINE, parts);
     }
 }
