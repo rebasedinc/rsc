@@ -91,6 +91,10 @@ pub(crate) fn compute(model: &Model<'_>, seeded: bool) -> (BTreeMap<usize, Level
                 }
             }
         }
+        // A definition without its binding is the input of a macro rewrite. Its output can be re-exported.
+        for &d in &model.lost {
+            pass.chain(Decl::Def(d), Parent::Seed);
+        }
     }
     // Each round that changes a level raises one of finitely many levels.
     for _ in 0..DEPTH {

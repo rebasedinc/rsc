@@ -212,6 +212,28 @@ impl<'s> SyntaxTree<'s> {
         SyntaxNode { tree: self, id: 0 }
     }
 
+    /// Parse the inside of one macro group of this tree as items, such as the selected branch of `cfg_if!`.
+    /// Ranges stay offsets in this file. Return no tree for another node kind or a node of another tree.
+    pub fn parse_items(&self, group: SyntaxNode<'_>) -> Option<SyntaxTree<'s>> {
+        if group.kind() != NodeKind::TokenTree || !group.belongs_to(self) {
+            return None;
+        }
+        let record = group.record();
+        let close = record.end.checked_sub(1)?;
+        let leaves = self
+            .tables
+            .leaves
+            .get(record.first as usize + 1..close as usize)?
+            .to_vec();
+        let source = &self.source[..self.offset(close)];
+        Some(crate::parser::group(
+            source,
+            self.edition(),
+            leaves,
+            crate::parser::Grammar::Items,
+        ))
+    }
+
     /// Returns the diagnostics in source order, including required unstable features.
     pub fn diagnostics(&self) -> &[ParseDiagnostic] {
         &self.tables.errors
@@ -319,7 +341,7 @@ impl<'a> SyntaxNode<'a> {
         for leaf in &mut leaves {
             leaf.start -= offset;
         }
-        let expression = crate::parser::group(self.text(), self.edition(), leaves);
+        let expression = crate::parser::group(self.text(), self.edition(), leaves, crate::parser::Grammar::Group);
         (expression.tables.errors.is_empty() && expression.root().range() == (0..span.len())).then_some(expression)
     }
 

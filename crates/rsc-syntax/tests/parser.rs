@@ -185,6 +185,33 @@ fn macro_expression_offsets_and_recovery() {
     assert!(groups.next().expect("non-Rust argument").parse_expression().is_none());
 }
 
+/// The items of a macro group keep their offsets in the file, so a reader can join them to the file.
+/// A node of another tree gives no items.
+#[test]
+fn macro_items_keep_file_offsets() {
+    let tree = parse(b"cfg_if! { if #[cfg(unix)] { pub fn f() {} mod m; } }", Edition::E2024);
+    let branch = tree
+        .root()
+        .descendants()
+        .find(|n| n.kind() == NodeKind::TokenTree && n.text().starts_with(b"{ pub"))
+        .expect("branch");
+    let items = tree.parse_items(branch).expect("items");
+    assert!(items.diagnostics().is_empty());
+    let found: Vec<_> = items
+        .root()
+        .child_nodes()
+        .map(|n| (n.kind(), n.text(), n.range()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (NodeKind::Item, b"pub fn f() {}".as_slice(), 28..41),
+            (NodeKind::Item, b"mod m;".as_slice(), 42..48)
+        ]
+    );
+    assert!(parse(b"", Edition::E2024).parse_items(branch).is_none());
+}
+
 /// Editors can locate a bad token inside valid syntax, opaque macros, and trailing trivia.
 #[test]
 fn lexical_error_ownership() {

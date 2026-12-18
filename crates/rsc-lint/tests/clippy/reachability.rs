@@ -258,3 +258,50 @@ fn macro_module() {
     assert_eq!(facts.partial(), Some("macro module"));
     assert!(unreachable_pub(&facts).is_empty());
 }
+
+/// The selected branch of `cfg_if!` or `cfg_select!` adds its items and module files, so the facts stay complete.
+/// The glob of the `else` branch exports `exported`, and rustc reports `x` of the default branch with its edit.
+/// An inactive branch adds nothing: `unix.rs` is absent and `w` has no report. Before, the facts were partial.
+#[test]
+fn selected_branches() {
+    let lib = "cfg_if::cfg_if! {\n    if #[cfg(unix)] {\n        mod unix;\n        pub use unix::*;\n    } else {\n        mod other;\n        pub use other::*;\n    }\n}\nmod private {\n    cfg_select! {\n        windows => { pub fn w() {} }\n        _ => { pub fn x() {} }\n    }\n}\n";
+    let facts = read(&[("lib.rs", lib), ("other.rs", "pub fn exported() {}\n")]);
+    assert_eq!(facts.partial(), None);
+    let paths: Vec<&str> = facts.files().map(|(p, _)| p).collect();
+    let found: Vec<_> = unreachable_pub(&facts)
+        .into_iter()
+        .map(|(file, r)| {
+            let range = r.finding.range.clone();
+            let edits: Vec<_> = r
+                .finding
+                .edits()
+                .into_iter()
+                .map(|(at, _, text)| (lib.get(at), text))
+                .collect();
+            (paths[file], lib.get(range), edits)
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [(
+            "lib.rs",
+            Some("pub fn x()"),
+            vec![(Some("pub"), "pub(crate)".to_owned())]
+        )]
+    );
+}
+
+/// An attribute macro can rewrite a foreign function into a method, as `#[wasm_bindgen(static_method_of = X)]` does.
+/// Two definitions of `f` in one scope keep one binding. The other one counts as macro output, so `f` gives no report.
+/// Before, the check reported the first `f`: js-sys gave 297 reports that rustc does not give. `g` is the control.
+#[test]
+fn duplicate_name() {
+    let lib = "#[bind]\nextern \"C\" {\n    pub fn f();\n}\n#[bind]\nextern \"C\" {\n    #[bind(static_method_of = X)]\n    pub fn f();\n}\nmod private {\n    pub fn g() {}\n}\n";
+    let facts = read(&[("lib.rs", lib)]);
+    assert_eq!(facts.partial(), None);
+    let found: Vec<_> = unreachable_pub(&facts)
+        .into_iter()
+        .map(|(_, r)| lib.get(r.finding.range))
+        .collect();
+    assert_eq!(found, [Some("pub fn g()")]);
+}

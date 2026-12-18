@@ -192,6 +192,8 @@ pub(crate) struct Model<'t> {
     pub(crate) imports: Vec<Import<'t>>,
     /// The names that the output of an unexpanded macro can write.
     pub(crate) seeds: BTreeSet<&'t str>,
+    /// Each definition whose binding a later definition of its name replaced. Only a macro rewrite allows the pair.
+    pub(crate) lost: Vec<usize>,
     pub(crate) externs: Vec<String>,
     /// Rust 2018 or later.
     pub(crate) modern: bool,
@@ -417,20 +419,29 @@ impl<'t> Attrs<'t> {
     }
 }
 
-/// Find the active external module declarations of one module body with their candidate paths.
-/// `dirs` holds the directory of the file and the directory of its child modules. Inline modules extend the second.
-pub(crate) fn declarations(
+/// A tree that a module body adds to its crate, keyed by the start of its item.
+pub(crate) enum Next<'s> {
+    /// An external module: its candidate paths, and whether a `path` attribute names them.
+    Module(Vec<String>, bool),
+    /// The selected branch of a `cfg_if!` or `cfg_select!` call with the directories of its module.
+    Branch(SyntaxTree<'s>, [String; 2]),
+}
+
+/// Find the trees that one module body of `tree` adds: each active external module and each selected macro branch.
+/// `dirs` holds the directory of a `path` attribute and the directory of child modules. An inline module sets both.
+pub(crate) fn declarations<'s>(
+    tree: &SyntaxTree<'s>,
     body: SyntaxNode<'_>,
     cfg: Cfg<'_>,
     dirs: [&str; 2],
-    inline: bool,
-    found: &mut Vec<(usize, Vec<String>, bool)>,
+    found: &mut Vec<(usize, Next<'s>)>,
     partial: &mut Option<&'static str>,
 ) {
     let [own, base] = dirs;
     for item in body.child_nodes().filter(|c| c.kind() == N::Item) {
         let words = direct(item);
-        if words.first().map(|t| t.0) != Some("mod") {
+        let call = words.first().is_some_and(|t| t.0 == "!");
+        if !call && words.first().map(|t| t.0) != Some("mod") {
             continue;
         }
         let attrs = Attrs::read(item, cfg, false);
@@ -442,18 +453,101 @@ pub(crate) fn declarations(
                 continue;
             }
         }
+        if call {
+            if let Some(Some(branch)) = select(item, cfg)
+                && let Some(items) = tree.parse_items(branch)
+            {
+                found.push((
+                    item.range().start,
+                    Next::Branch(items, [own.to_owned(), base.to_owned()]),
+                ));
+            }
+            continue;
+        }
         let Some(name) = words.get(1).map(|t| t.0) else {
             continue;
         };
         if words.iter().any(|t| t.0 == "{") {
             let dir = join(base, attrs.path.unwrap_or(name));
-            declarations(item, cfg, [own, &dir], true, found, partial);
+            declarations(tree, item, cfg, [&dir, &dir], found, partial);
         } else {
             let candidates = match attrs.path {
-                Some(path) => vec![join(if inline { base } else { own }, path)],
+                Some(path) => vec![join(own, path)],
                 None => vec![join(base, &format!("{name}.rs")), join(base, &format!("{name}/mod.rs"))],
             };
-            found.push((item.range().start, candidates, attrs.path.is_some()));
+            found.push((item.range().start, Next::Module(candidates, attrs.path.is_some())));
+        }
+    }
+}
+
+/// The branch that an item-level `cfg_if!` or `cfg_select!` call selects, or `Some(None)` when no branch applies.
+/// Another macro, another form, or a predicate that the host cannot decide before the selection gives `None`.
+pub(crate) fn select<'t>(item: SyntaxNode<'t>, cfg: Cfg<'_>) -> Option<Option<SyntaxNode<'t>>> {
+    let name = last(child(item, N::Path)?);
+    if !matches!(name, "cfg_if" | "cfg_select") {
+        return None;
+    }
+    let body = child(item, N::TokenTree)?;
+    // Each token or group between the delimiters. A group has the token of its opening delimiter.
+    let parts: Vec<(Token<'t>, Option<SyntaxNode<'t>>)> = body
+        .children()
+        .filter_map(|element| match element {
+            Element::Token(kind, range) if !trivia(kind) => Some(((text(body, range), kind), None)),
+            Element::Node(n) => n.tokens().next().map(|(kind, range)| ((text(n, range), kind), Some(n))),
+            Element::Token(..) => None,
+        })
+        .collect();
+    let mut rest = parts.get(1..parts.len().checked_sub(1)?)?;
+    loop {
+        let (active, branch, tail) = match rest {
+            [] => return Some(None),
+            // `cfg_select! { predicate => { items } _ => { items } }`, with an optional comma after a branch.
+            _ if name == "cfg_select" => {
+                let arrow = rest.windows(2).position(|w| w[0].0.0 == "=" && w[1].0.0 == ">")?;
+                let (predicate, [_, _, (_, Some(branch)), tail @ ..]) = rest.split_at(arrow) else {
+                    return None;
+                };
+                let flat: Vec<Token<'t>> = predicate
+                    .iter()
+                    .flat_map(|&(t, n)| n.map_or_else(|| vec![t], tokens))
+                    .collect();
+                let active = if let [("_", _)] = flat[..] {
+                    Some(true)
+                } else {
+                    evaluate(&flat, cfg, 0)
+                };
+                match tail {
+                    [((",", _), None), more @ ..] => (active, *branch, more),
+                    _ => (active, *branch, tail),
+                }
+            }
+            // `cfg_if! { if #[cfg(predicate)] { items } else if #[cfg(predicate)] { items } else { items } }`.
+            [
+                (("if", _), None),
+                (("#", _), None),
+                (_, Some(attribute)),
+                (_, Some(branch)),
+                tail @ ..,
+            ] => {
+                let active = match tokens(*attribute).as_slice() {
+                    [("[", _), ("cfg", _), predicate @ .., ("]", _)] => {
+                        group(predicate).and_then(|p| evaluate(p, cfg, 0))
+                    }
+                    _ => return None,
+                };
+                match tail {
+                    [] => (active, *branch, tail),
+                    [(("else", _), None), more @ ..] if !more.is_empty() => (active, *branch, more),
+                    _ => return None,
+                }
+            }
+            [(_, Some(branch))] => (Some(true), *branch, &[][..]),
+            _ => return None,
+        };
+        match active {
+            Some(true) => return Some(Some(branch)),
+            Some(false) => rest = tail,
+            None => return None,
         }
     }
 }
@@ -484,6 +578,7 @@ pub(crate) fn collect<'t>(
             defs: Vec::new(),
             imports: Vec::new(),
             seeds: BTreeSet::new(),
+            lost: Vec::new(),
             externs: input.crates.iter().map(|c| (*c).to_owned()).collect(),
             modern: input.edition >= Edition::E2018,
             partial: None,
@@ -529,13 +624,16 @@ impl<'t> Collector<'t, '_> {
         self.model.scopes.len() - 1
     }
 
-    /// Add a definition and bind its name in its scope.
+    /// Add a definition and bind its name in its scope. Two items of one name in one namespace and one scope exist
+    /// only when a macro rewrites one of them, such as `#[wasm_bindgen]` or `#[rustversion::since]`.
     fn add(&mut self, def: Def<'t>, binding: Option<(&'t str, Ns)>) -> usize {
         let d = self.model.defs.len();
-        if let Some((name, ns)) = binding.filter(|(name, _)| *name != "_") {
-            self.model.scopes[def.scope]
+        if let Some((name, ns)) = binding.filter(|(name, _)| *name != "_")
+            && let Some(Decl::Def(lost)) = self.model.scopes[def.scope]
                 .names
-                .insert(Key { name, ns, anon: 0 }, Decl::Def(d));
+                .insert(Key { name, ns, anon: 0 }, Decl::Def(d))
+        {
+            self.model.lost.push(lost);
         }
         if let Some(owner) = def.owner {
             self.model.defs[owner].children.push(d);
@@ -566,13 +664,26 @@ impl<'t> Collector<'t, '_> {
             .extend(all.iter().filter(|(_, kind)| word(*kind)).map(|t| t.0));
     }
 
-    /// Record an item-level macro call: a path, `!` and a token tree. Its output can name each word in its tokens.
-    fn call(&mut self, node: SyntaxNode<'t>, words: &[Token<'t>]) -> bool {
+    /// Read an item-level macro call: a path, `!` and a token tree. A selected `cfg_if!` or `cfg_select!` branch adds
+    /// its items to the scope. The output of another call can name each word in its tokens. `include!` is partial.
+    fn call(&mut self, file: usize, node: SyntaxNode<'t>, words: &[Token<'t>], scope: usize) -> bool {
         if words.first().is_none_or(|t| t.0 != "!") {
             return false;
         }
-        if let (Some(path), Some(tokens)) = (child(node, N::Path), child(node, N::TokenTree)) {
-            self.calls.push((last(path), tokens));
+        match (select(node, self.cfg), self.links.get(&(file, node.range().start))) {
+            (Some(Some(_)), Some(&linked)) => {
+                let files = self.files;
+                self.module(linked, files[linked].1.root(), scope);
+            }
+            (Some(None), _) => {}
+            _ => {
+                if let (Some(path), Some(tokens)) = (child(node, N::Path), child(node, N::TokenTree)) {
+                    if last(path) == "include" {
+                        self.partial("include");
+                    }
+                    self.calls.push((last(path), tokens));
+                }
+            }
         }
         true
     }
@@ -692,10 +803,7 @@ impl<'t> Collector<'t, '_> {
             None => return self.partial("cfg"),
         }
         let words = direct(node);
-        if self.call(node, &words) {
-            if child(node, N::Path).is_some_and(|p| last(p) == "include") {
-                self.partial("include");
-            }
+        if self.call(file, node, &words, scope) {
             return;
         }
         if attrs.unknown {
@@ -921,7 +1029,7 @@ impl<'t> Collector<'t, '_> {
                 }
             }
             let words = direct(member);
-            if self.call(member, &words) {
+            if self.call(file, member, &words, at) {
                 continue;
             }
             if attrs.unknown {

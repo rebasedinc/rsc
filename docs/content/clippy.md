@@ -408,7 +408,9 @@ The edit is `pub(super)` when the reachable scope is the parent of the module of
 
 The facts follow the two passes of rustc. The first pass follows modules and import chains. The second pass follows the types of reachable interfaces.
 A type alias in an interface expands to its target. Partial facts give no report.
-An unexpanded macro can add items, imports and implementations. Each name in its tokens can be reachable, so such a name gives no report.
+The facts select the active branch of `cfg_if!` and `cfg_select!` with the `cfg` decisions of the host. The items and module files of that branch belong to its module.
+Another unexpanded macro can add items, imports and implementations. Each name in its tokens can be reachable, so such a name gives no report.
+Two items of one name in one namespace and one scope exist only when a macro rewrites one of them, such as `#[wasm_bindgen]`. The item without the binding counts as macro output.
 The check gives an edit only when the macros cannot change the reachable scope.
 
 On 17 December 2026 the check gave the findings, ranges and edits of rustc for 49 item forms of a probe crate and for 10 of 12 findings in bindgen 0.73.2.
@@ -416,13 +418,13 @@ tracing-opentelemetry 0.34.0 has no finding in either check.
 The two other bindgen findings are methods of `BindgenOptions`, which the `options!` macro defines. The native check stays silent for them.
 The expansion of local `macro_rules!` macros would supply these two findings. That producer needs a decision of the owner.
 
-The corpus check of 17 December 2026 compared the native check with rustc on 868 packages from crates.io.
+The corpus check of 18 December 2026 compared the native check with rustc on 868 packages from crates.io.
 rustc ran with `--force-warn unreachable_pub`. The native check read the edition, the root, the `cfg` values and the external crates of the same rustc command.
-776 packages have complete facts. All 5,552 native findings equal those of rustc, with equal ranges and edits. The native check gives no finding that rustc does not give.
-rustc gives 497 more findings in these packages. 496 are on items that the tokens of an unexpanded macro name. One is on an item inside the input of a macro call.
-79 packages have partial facts and give no report. 33 declare a module file in a macro, such as `cfg_if!`. 27 have a glob path in macro tokens. 17 include a file at item level. 2 lack a module file.
-12 packages did not build their library on Linux AArch64, and one had a compiler error. The native check took 36 seconds for all packages, and at most 2.0 seconds and 118 MB for one package.
-The expansion of macros, including the module declarations of `cfg_if!`, would supply the silent findings. That producer needs a decision of the owner.
+801 packages have complete facts. All 6,042 native findings equal those of rustc, with equal ranges and edits. The native check gives no finding that rustc does not give.
+rustc gives 906 more findings in these packages. 905 are on items that the tokens of an unexpanded macro name. One is on an item inside the input of a macro call.
+54 packages have partial facts and give no report. 22 have a glob path in macro tokens. 17 include a file at item level. 12 declare a module file in another macro, such as the `prelude!` macro of libc. 3 lack a module file.
+12 packages did not build their library on Linux AArch64, and one had a compiler error. The native check took 38 seconds for all packages, and at most 2.0 seconds and 118 MB for one package.
+The expansion of local `macro_rules!` macros would supply most of the silent findings.
 
 The rules that depend on exports read the same facts through `verified::check_with`. Supply `Exports::new` for each file of the crate.
 These rules are `redundant_pub_crate`, `missing_docs_in_private_items`, `missing_inline_in_public_items`, `must_use_candidate`, `return_self_not_must_use`, `unnecessary_wraps`, `exhaustive_enums`, `exhaustive_structs`, `missing_errors_doc`, `missing_panics_doc` and `too_long_first_doc_paragraph`.

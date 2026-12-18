@@ -52,10 +52,10 @@ pub(crate) fn file<'s>(
     parse_tree(p, leaves, grammar, points)
 }
 
-/// The group already has physical tokens. Its root is the expression inside the temporary tree.
-pub(crate) fn group(source: &[u8], edition: Edition, leaves: Vec<Leaf>) -> SyntaxTree<'_> {
+/// The group already has physical tokens. A group expression is the root of the temporary tree.
+pub(crate) fn group(source: &[u8], edition: Edition, leaves: Vec<Leaf>, grammar: Grammar) -> SyntaxTree<'_> {
     let p = Parser::new(source, edition);
-    parse_tree(p, Records::New(leaves), Grammar::Group, None)
+    parse_tree(p, Records::New(leaves), grammar, None)
 }
 
 fn parse_tree<'s>(

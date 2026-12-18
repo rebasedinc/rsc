@@ -3,7 +3,8 @@
 //!
 //! The host supplies the root file, a file loader, the edition, the external crate names and the active `cfg` set.
 //! [`Crate::read`] loads each module file once, resolves the imports to a fixed point and computes the levels.
-//! An unexpanded macro can add items and imports. [`Item::largest`] bounds what its output can reach.
+//! The selected branch of a `cfg_if!` or `cfg_select!` call adds its items to its module.
+//! Another unexpanded macro can add items and imports. [`Item::largest`] bounds what its output can reach.
 
 mod collect;
 mod levels;
@@ -121,35 +122,44 @@ impl<'s> Crate<'s> {
         if let Some(source) = load(root) {
             files.push((root.to_owned(), parse(source, input.edition)));
             let dir = directory(root).to_owned();
-            queue.push((0, dir.clone(), dir));
+            queue.push((0, [dir.clone(), dir]));
         } else {
             partial = Some("module file");
         }
-        // Each queued file is new, so the queue holds at most `FILES` entries.
-        while let Some((file, own, base)) = queue.pop() {
-            let (_, tree) = &files[file];
+        // Each queued tree is new, so the queue holds at most `FILES` entries.
+        while let Some((file, [own, base])) = queue.pop() {
+            let (name, tree) = &files[file];
             if tree.diagnostics().iter().any(|d| d.rejects_parse()) {
                 partial = Some("syntax");
             }
             let mut found = Vec::new();
-            collect::declarations(tree.root(), input.cfg, [&own, &base], false, &mut found, &mut partial);
-            for (start, candidates, attribute) in found {
-                let Some((path, source)) = candidates.iter().find_map(|p| Some((p, load(p)?))) else {
-                    partial = Some("module file");
-                    continue;
-                };
+            collect::declarations(tree, tree.root(), input.cfg, [&own, &base], &mut found, &mut partial);
+            let name = name.clone();
+            for (start, next) in found {
                 if files.len() >= FILES {
                     partial = Some("module file");
                     break;
                 }
-                let dir = directory(path).to_owned();
-                let children = match path.strip_suffix(".rs") {
-                    Some(stem) if !attribute && !path.ends_with("/mod.rs") && path != "mod.rs" => stem.to_owned(),
-                    _ => dir.clone(),
+                let (path, tree, dirs) = match next {
+                    collect::Next::Branch(tree, dirs) => (name.clone(), tree, dirs),
+                    collect::Next::Module(candidates, attribute) => {
+                        let Some((source, path)) = candidates.into_iter().find_map(|p| Some((load(&p)?, p))) else {
+                            partial = Some("module file");
+                            continue;
+                        };
+                        let dir = directory(&path).to_owned();
+                        let children = match path.strip_suffix(".rs") {
+                            Some(stem) if !attribute && !path.ends_with("/mod.rs") && path != "mod.rs" => {
+                                stem.to_owned()
+                            }
+                            _ => dir.clone(),
+                        };
+                        (path, parse(source, input.edition), [dir, children])
+                    }
                 };
                 links.insert((file, start), files.len());
-                queue.push((files.len(), dir, children));
-                files.push((path.clone(), parse(source, input.edition)));
+                queue.push((files.len(), dirs));
+                files.push((path, tree));
             }
         }
         let (parents, items, modules, incomplete) = {
@@ -208,7 +218,8 @@ impl<'s> Crate<'s> {
         }
     }
 
-    /// Each file of the crate with its path. Index 0 is the crate root.
+    /// Each tree of the crate with the path of its file. Index 0 is the crate root.
+    /// The selected branch of a `cfg_if!` or `cfg_select!` call is a tree of its own with the ranges of its file.
     pub fn files(&self) -> impl Iterator<Item = (&str, &SyntaxTree<'s>)> {
         self.files.iter().map(|(path, tree)| (path.as_str(), tree))
     }
