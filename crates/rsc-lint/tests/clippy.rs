@@ -1174,6 +1174,27 @@ fn warnings_keep_their_namespace() {
     assert_eq!(policy.at(op, IDENTITY_OP, &[], Warn), Some(Decision::Level(Deny)));
 }
 
+/// Expansion removes `#[derive(..)]` before the driver reads the gap after a doc comment. The gap then holds the text
+/// of the derive, so the driver reports nothing (corpus run 74: convert_case, slotmap, tokio-stream, 12 findings).
+/// The control with `#[inline]` keeps its finding.
+#[test]
+fn derive_after_doc_gap() {
+    use rsc_lint::clippy::{NumericOptions, SourceChecks};
+    let src = "/// Derived.\n\n#[derive(Debug)]\npub struct Derived;\n/// Inline.\n\n#[inline]\npub fn inline() {}\n";
+    let tree = rsc_syntax::parse(src.as_bytes(), rsc_syntax::Edition::E2021);
+    let mut checks = SourceChecks::new(NumericOptions::default(), false, "")
+        .select(|rule| rule == "clippy::empty_line_after_doc_comments");
+    let mut lines = Vec::new();
+    for node in tree.root().descendants() {
+        checks.visit(
+            node,
+            |_, _| true,
+            |hit| lines.push(src.get(..hit.range.start).unwrap_or_default().matches('\n').count() + 1),
+        );
+    }
+    assert_eq!(lines, [5]);
+}
+
 /// `clippy::all` selects each default rule, as the wit-bindgen output `#[allow(unused_unsafe, clippy::all)]` does.
 /// The policy read only the canonical groups, so wasip2 and wasip3 gave 22 warnings that the driver allows.
 /// A rule outside the default group keeps its level.

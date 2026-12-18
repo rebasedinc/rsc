@@ -12,12 +12,26 @@ pub(super) fn check(item: SyntaxNode<'_>, start: usize, keyword: usize, forwarde
     let mut gaps = Vec::new();
     let mut multiple = false;
     let source = item.source();
-    for child in item.children() {
+    let children: Vec<_> = item.children().collect();
+    for (at, child) in children.iter().cloned().enumerate() {
         match child {
             Element::Node(n) if n.kind() == N::Attribute => attr = Some(n),
             Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _) => {}
             Element::Token(Kind::Whitespace, span) => {
                 let Some(owner) = attr else { continue };
+                // Expansion removes a derive before the driver reads the gap, so the gap then holds its text and the
+                // driver reports nothing (convert_case, slotmap, tokio-stream: a doc, a blank line, `#[derive(..)]`).
+                let next = children.get(at + 1..).unwrap_or_default().iter().find_map(|c| match c {
+                    Element::Node(n) if n.kind() == N::Attribute => Some(Some(*n)),
+                    Element::Token(Kind::LineComment(_) | Kind::BlockComment(_) | Kind::Whitespace, _) => None,
+                    _ => Some(None),
+                });
+                if next
+                    .flatten()
+                    .is_some_and(|n| !super::super::attributes::keeps_range(n))
+                {
+                    continue;
+                }
                 let text = &source[span.clone()];
                 let mut newlines = text
                     .iter()

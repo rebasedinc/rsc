@@ -260,24 +260,48 @@ fn implementation(root: Node<'_>, i: Node<'_>, exports: Exports<'_>, out: &mut O
                     start..end,
                 );
             }
+            // The pinned rule skips a generic, unsafe or hidden `new`, and reads `-> Self` and `-> Name` alike. It
+            // reports the method without its docs (csv, globset, headers).
             Some("new")
                 if params(m).next().is_none()
-                    && child(m, N::Type).map(src) == Some("Self")
+                    && child(m, N::Type).map(src).is_some_and(|r| r == "Self" || r == t)
+                    && child(m, N::Generics).is_none()
+                    && !word(m, "unsafe")
+                    && !hidden_item(m)
                     && without_default(root, t) =>
             {
+                // The driver copies each `cfg` of `new` and indents the impl as the original one. Another attribute,
+                // also a doc comment, makes the edit `MaybeIncorrect` (csv, globset: 12 edits).
                 let pos = i.range().end;
+                let attrs: Vec<_> = m.child_nodes().filter(|a| a.kind() == N::Attribute).collect();
+                let cfg = |a: &Node<'_>| src(*a).starts_with("#[cfg(");
+                let mode = if attrs.iter().all(cfg) { MACHINE } else { REVIEW };
+                let start = declared(i).start;
+                let source = i.source();
+                let line = source
+                    .get(..start)
+                    .and_then(|b| b.iter().rposition(|c| *c == b'\n'))
+                    .map_or(0, |at| at + 1);
+                let indent = source
+                    .get(line..start)
+                    .and_then(|b| str::from_utf8(b).ok())
+                    .filter(|t| t.chars().all(|c| c == ' ' || c == '\t'))
+                    .unwrap_or_default();
+                let mut cfgs = String::new();
+                for a in attrs.iter().filter(|a| cfg(a)) {
+                    cfgs.push_str(src(*a));
+                    cfgs.push('\n');
+                }
+                let text = format!(
+                    "{cfgs}impl Default for {t} {{\n    fn default() -> Self {{\n        Self::new()\n    }}\n}}"
+                );
+                let body: Vec<String> = text.lines().map(|l| format!("{indent}{l}")).collect();
                 out.add(
                     "clippy::new_without_default",
                     format!("you should consider adding a `Default` implementation for `{t}`"),
-                    m.range(),
+                    declared(m).start..m.range().end,
                 )
-                .edit(
-                    pos..pos,
-                    MACHINE,
-                    format!(
-                        "\n\nimpl Default for {t} {{\n    fn default() -> Self {{\n        Self::new()\n    }}\n}}"
-                    ),
-                );
+                .edit(pos..pos, mode, format!("\n\n{}", body.join("\n")));
             }
             _ => {}
         }

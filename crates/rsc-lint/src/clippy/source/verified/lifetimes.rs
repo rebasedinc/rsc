@@ -1,23 +1,39 @@
 use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
+    // The pinned rule reports no unused lifetime of a method in a trait implementation.
+    let traits: Vec<Span> = nodes(root, N::Item)
+        .filter(|n| word(*n, "impl") && word(*n, "for"))
+        .map(|n| n.range())
+        .collect();
+    // The types of the file without a lifetime parameter. A path to one hides no lifetime.
+    let free: Vec<&str> = nodes(root, N::Item)
+        .filter(|n| ["struct", "enum", "union", "type"].iter().any(|k| word(*n, k)))
+        .filter(|n| child(*n, N::Generics).is_none_or(|g| child(g, N::LifetimeParameter).is_none()))
+        .filter_map(name)
+        .collect();
     for i in nodes(root, N::Item) {
         if let Some(g) = child(i, N::Generics) {
             if function(i) {
-                lifetime(i, g, out);
+                let trait_impl = traits
+                    .iter()
+                    .any(|r| r.start < i.range().start && i.range().end <= r.end);
+                lifetime(i, g, trait_impl, &free, out);
                 bounds(i, g, out);
-            } else if word(i, "impl")
-                && let Some(t) = child(i, N::Type)
-                && let Some((key, _)) = src(t).split_once('<')
-                && let Some(decl) = items(root)
-                    .find(|s| name(*s) == Some(key))
-                    .and_then(|s| child(s, N::Generics))
-            {
-                let order = src(decl).trim_matches(['<', '>']).split(',').collect::<Vec<_>>();
-                for (idx, n) in nodes(t, N::Type).skip(1).enumerate() {
-                    let v = src(n);
-                    if order.contains(&v) && order.get(idx) != Some(&v) {
-                        out.add("clippy::mismatching_type_param_order",format!("`{key}` has a similarly named generic type parameter `{v}` in its declaration, but in a different order"),n.range());
+            } else if word(i, "impl") {
+                impl_lifetimes(i, g, out);
+                if let Some(t) = child(i, N::Type)
+                    && let Some((key, _)) = src(t).split_once('<')
+                    && let Some(decl) = items(root)
+                        .find(|s| name(*s) == Some(key))
+                        .and_then(|s| child(s, N::Generics))
+                {
+                    let order = src(decl).trim_matches(['<', '>']).split(',').collect::<Vec<_>>();
+                    for (idx, n) in nodes(t, N::Type).skip(1).enumerate() {
+                        let v = src(n);
+                        if order.contains(&v) && order.get(idx) != Some(&v) {
+                            out.add("clippy::mismatching_type_param_order",format!("`{key}` has a similarly named generic type parameter `{v}` in its declaration, but in a different order"),n.range());
+                        }
                     }
                 }
             }
@@ -53,80 +69,414 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
         }
     }
 }
-fn lifetime(i: Node<'_>, g: Node<'_>, out: &mut Output) {
+// Types whose paths hold no hidden lifetime parameter. Another named type can hide one, as `Formatter` does.
+const FREE: &[&str] = &[
+    "Self",
+    "String",
+    "Vec",
+    "Option",
+    "Result",
+    "Box",
+    "Rc",
+    "Arc",
+    "HashMap",
+    "HashSet",
+    "BTreeMap",
+    "BTreeSet",
+    "VecDeque",
+    "PathBuf",
+    "OsString",
+    "Cell",
+    "RefCell",
+    "Mutex",
+    "RwLock",
+    "PhantomData",
+    "NonNull",
+    "Duration",
+    "bool",
+    "char",
+    "str",
+    "u8",
+    "u16",
+    "u32",
+    "u64",
+    "u128",
+    "usize",
+    "i8",
+    "i16",
+    "i32",
+    "i64",
+    "i128",
+    "isize",
+    "f32",
+    "f64",
+];
+
+/// The lifetimes of signature types as the pinned `RefVisitor` collects them: each named, `'static` or `'_` lifetime
+/// and the hidden lifetime of each reference, in order, with whether it follows `&`. A lifetime inside `Fn(..)` or
+/// `fn(..)` belongs to a nested elision site. A trait object with its own lifetime stops the check. A named type that
+/// can hide a lifetime makes the count uncertain.
+#[derive(Default)]
+struct Lifetimes<'a> {
+    lts: Vec<(&'a str, Span, bool)>,
+    nested: Vec<&'a str>,
+    object: bool,
+    uncertain: bool,
+}
+
+impl<'a> Lifetimes<'a> {
+    fn scan(&mut self, n: Node<'a>, known: &[&str]) {
+        let tokens: Vec<(Kind, Span, &str)> = n
+            .tokens()
+            .filter(|(k, _)| !matches!(k, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
+            .map(|(k, r)| (k, r.clone(), slice(n, r)))
+            .collect();
+        let text = |k: usize| tokens.get(k).map_or("", |t| t.2);
+        let mut depth = 0usize;
+        // The bracket depth where a nested elision site starts, and whether its parameter list closed.
+        let mut nested: Option<(usize, bool)> = None;
+        for (k, (kind, r, t)) in tokens.iter().enumerate() {
+            match *t {
+                "(" | "[" | "<" => {
+                    if *t == "("
+                        && nested.is_none()
+                        && matches!(text(k.wrapping_sub(1)), "Fn" | "FnMut" | "FnOnce" | "fn")
+                    {
+                        nested = Some((depth, false));
+                    }
+                    depth += 1;
+                    continue;
+                }
+                ">" if text(k.wrapping_sub(1)) == "-" => continue,
+                ")" | "]" | ">" => {
+                    depth = depth.saturating_sub(1);
+                    if let Some((start, _)) = nested {
+                        if depth < start {
+                            nested = None;
+                        } else if depth == start {
+                            nested = Some((start, true));
+                        }
+                    }
+                    continue;
+                }
+                "," | "+" | "=" if nested.is_some_and(|(start, closed)| closed && depth == start) => {
+                    nested = None;
+                }
+                _ => {}
+            }
+            let inner = nested.is_some();
+            match kind {
+                Kind::Lifetime => {
+                    let by_ref = text(k.wrapping_sub(1)) == "&";
+                    if inner {
+                        self.nested.push(*t);
+                    } else if text(k.wrapping_sub(1)) == "+" && tokens.iter().take(k).any(|x| x.2 == "dyn") {
+                        self.object = true;
+                    } else {
+                        self.lts.push((*t, r.clone(), by_ref));
+                    }
+                }
+                _ if *t == "&" && !inner && !matches!(tokens.get(k + 1), Some((Kind::Lifetime, ..))) => {
+                    self.lts.push(("", r.clone(), true));
+                }
+                Kind::Ident if !inner => {
+                    let path = text(k + 1) == ":" && text(k + 2) == ":";
+                    let trait_name = matches!(text(k.wrapping_sub(1)), "dyn" | "impl" | "+");
+                    let explicit = text(k + 1) == "<" && matches!(tokens.get(k + 2), Some((Kind::Lifetime, ..)));
+                    let keyword = matches!(
+                        *t,
+                        "dyn" | "impl" | "mut" | "const" | "unsafe" | "extern" | "fn" | "for" | "as" | "self"
+                    );
+                    // An associated type of a type parameter, such as `T::Item`, hides no lifetime.
+                    let associated = text(k.wrapping_sub(1)) == ":" && known.contains(&text(k.wrapping_sub(3)));
+                    if !(path
+                        || trait_name
+                        || explicit
+                        || keyword
+                        || associated
+                        || FREE.contains(t)
+                        || known.contains(t))
+                    {
+                        self.uncertain = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The pinned `needless_lifetimes` and `elidable_lifetime_names` follow `could_use_elision`. A lifetime parameter can
+/// go when it occurs once among the input lifetimes, and either it is the only input lifetime or the output does not
+/// use it. The input lifetimes include the hidden lifetime of each reference and of `&self`, `'_` and `'static`.
+/// Elision is impossible with a lifetime in a bound or a `where` clause, a lifetime of the enclosing item, a trait
+/// object with its own lifetime, an own lifetime in `impl`, `dyn` or `fn(..)`, or a named lifetime in the body.
+/// The edit removes each elidable parameter and its comma, `'a ` after `&`, and turns other uses into `'_`.
+fn lifetime(i: Node<'_>, g: Node<'_>, trait_impl: bool, free: &[&str], out: &mut Output) {
     let names: Vec<_> = g.child_nodes().filter(|n| n.kind() == N::LifetimeParameter).collect();
-    if names.is_empty() || names.len() != g.child_nodes().count() {
+    if names.is_empty() {
         return;
     }
-    let mut spans = names.iter().map(|n| n.range()).collect::<Vec<_>>();
-    let mut uses = Vec::new();
-    for n in &names {
-        let id = src(*n);
-        let references = occurrences(i, id);
-        let count = params(i).flat_map(|p| occurrences(p, id)).take(2).count();
-        if count != 1 {
-            if count == 0 && references.take(2).count() == 1 {
-                out.add(
-                    "clippy::extra_unused_lifetimes",
-                    "this lifetime isn't used in the function definition",
-                    n.range(),
-                );
-            }
-            return;
-        }
-        uses.extend(references.skip(1));
+    let ids: Vec<&str> = names.iter().map(|n| src(*n)).collect();
+    // `check_fn_inner` returns before both checks for a lifetime in a bound or a `where` clause (sqlx: `'q: 'e`).
+    let bounded = g.tokens().any(|(k, r)| {
+        matches!(k, Kind::Lifetime) && !names.iter().any(|n| n.range() == r) && !matches!(slice(g, r), "'static" | "'_")
+    }) || names
+        .iter()
+        .any(|n| slice(g, n.range().end..g.range().end).trim_start().starts_with(':'))
+        || child(i, N::Where).is_some_and(|w| w.tokens().any(|(k, _)| matches!(k, Kind::Lifetime)));
+    if bounded {
+        return;
     }
-    // The pinned rule keeps a lifetime that elision cannot replace: a lifetime of the enclosing item in the
-    // signature, a lifetime of the function inside `impl`, `dyn` or `fn(..)`, in a `where` clause or in the body.
-    let ids: Vec<_> = names.iter().map(|n| src(*n)).collect();
+    // The result of an `async fn` captures each lifetime, so none is unused.
+    let unused: Vec<_> = names
+        .iter()
+        .filter(|n| {
+            let id = src(**n);
+            !trait_impl
+                && !word(i, "async")
+                && params(i).all(|p| occurrences(p, id).next().is_none())
+                && occurrences(i, id).take(2).count() == 1
+        })
+        .collect();
+    elide(i, g, &names, &ids, free, out);
+    for n in unused {
+        out.add(
+            "clippy::extra_unused_lifetimes",
+            "this lifetime isn't used in the function definition",
+            n.range(),
+        );
+    }
+}
+
+fn elide(i: Node<'_>, g: Node<'_>, names: &[Node<'_>], ids: &[&str], free: &[&str], out: &mut Output) {
     let sig = signature(i);
     let uses_own = |n: Node<'_>| ids.iter().any(|id| occurrences(n, id).next().is_some());
-    if i.tokens().any(|(k, r)| {
+    let foreign = i.tokens().any(|(k, r)| {
         matches!(k, Kind::Lifetime)
             && sig.contains(&r.start)
             && !matches!(slice(i, r.clone()), "'static" | "'_")
             && !ids.contains(&slice(i, r))
+    });
+    // An own lifetime in `impl Trait` of a parameter is a bound of a hidden type parameter. A result type such as
+    // `impl Iterator<Item = &'a u8>` counts as output (driver probe lifetimes77).
+    let wrapped = params(i).flat_map(|p| nodes(p, N::Type)).any(|t| {
+        ["impl ", "fn(", "unsafe ", "extern "]
+            .iter()
+            .any(|k| src(t).starts_with(k))
+            && uses_own(t)
     }) || nodes(i, N::Type).any(|t| {
         sig.contains(&t.range().start)
-            && ["impl ", "dyn ", "fn(", "unsafe ", "extern "]
-                .iter()
-                .any(|k| src(t).starts_with(k))
+            && ["fn(", "unsafe ", "extern "].iter().any(|k| src(t).starts_with(k))
             && uses_own(t)
-    }) || child(i, N::Where).is_some_and(|w| w.tokens().any(|(k, _)| matches!(k, Kind::Lifetime)))
-        || child(i, N::Block).is_some_and(uses_own)
-    {
+    });
+    let explicit_self = params(i).any(|p| src(p).starts_with("self:") || src(p).starts_with("mut self:"));
+    let body = child(i, N::Block).is_some_and(|b| {
+        let tokens: Vec<_> = b
+            .tokens()
+            .filter(|(k, _)| !matches!(k, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
+            .collect();
+        tokens.iter().enumerate().any(|(k, (kind, r))| {
+            let text = |at: usize| tokens.get(at).map_or("", |(_, r)| slice(b, r.clone()));
+            matches!(kind, Kind::Lifetime)
+                && !matches!(slice(b, r.clone()), "'static" | "'_")
+                && text(k + 1) != ":"
+                && !matches!(text(k.wrapping_sub(1)), "break" | "continue")
+        })
+    });
+    if foreign || wrapped || explicit_self || body {
         return;
     }
-    uses.sort_by_key(|s| s.start);
-    if uses.len() > names.len() && params(i).count() != 1 {
-        return;
-    }
-    let mut edits = vec![(g.range(), String::new())];
-    let mut named = false;
-    for r in uses {
-        spans.push(r.clone());
-        let previous = r.start.checked_sub(1).and_then(|pos| i.source().get(pos));
-        if previous == Some(&b'&') && i.source().get(r.end) == Some(&b' ') {
-            edits.push((r.start..r.end + 1, String::new()));
-        } else if previous == Some(&b'<') {
-            named = true;
-            edits.push((r, "'_".into()));
-        } else {
-            return;
+    let known: Vec<&str> = g
+        .child_nodes()
+        .filter(|n| n.kind() == N::TypeParameter)
+        .map(src)
+        .chain(free.iter().copied())
+        .collect();
+    let mut inputs = Lifetimes::default();
+    for p in params(i) {
+        match child(p, N::Type) {
+            Some(t) => inputs.scan(t, &known),
+            // `&self`, `&'a self` or `&mut self`.
+            None => inputs.scan(p, &known),
         }
     }
-    let list = names.iter().map(|n| src(*n)).collect::<Vec<_>>().join(", ");
-    let hit = out.add(
-        if named {
-            "clippy::elidable_lifetime_names"
+    let mut output = Lifetimes::default();
+    if let Some(t) = child(i, N::Type) {
+        output.scan(t, &known);
+    }
+    if inputs.object || output.object || inputs.nested.iter().chain(&output.nested).any(|n| ids.contains(n)) {
+        return;
+    }
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for (name, _, _) in &inputs.lts {
+        if !ids.contains(name) {
+            continue;
+        }
+        match counts.iter_mut().find(|(n, _)| *n == *name) {
+            Some((_, c)) => *c += 1,
+            None => counts.push((*name, 1)),
+        }
+    }
+    let single = inputs.lts.len() == 1 && !inputs.uncertain;
+    let elidable: Vec<&str> = counts
+        .into_iter()
+        .filter(|(name, c)| *c == 1 && (single || !output.lts.iter().any(|(n, ..)| n == name)))
+        .map(|(name, _)| name)
+        .collect();
+    if elidable.is_empty() {
+        return;
+    }
+    let uses: Vec<(Span, bool)> = inputs
+        .lts
+        .iter()
+        .chain(&output.lts)
+        .filter(|(name, ..)| elidable.contains(name))
+        .map(|(_, r, by_ref)| (r.clone(), *by_ref))
+        .collect();
+    // The driver gives an `async fn` no edit, as its uses point at the declaration.
+    report(i, g, names, &elidable, &uses, !word(i, "async"), out);
+}
+
+/// Report the elidable lifetimes of a function or an impl as `report_elidable_lifetimes` does. The spans are the
+/// parameters, then each use. The edit removes the whole list, or each parameter with one comma, `'a ` after `&`, and
+/// turns other uses into `'_`. A use other than a reference makes it `elidable_lifetime_names`.
+fn report(
+    i: Node<'_>,
+    g: Node<'_>,
+    names: &[Node<'_>],
+    elidable: &[&str],
+    uses: &[(Span, bool)],
+    edit: bool,
+    out: &mut Output,
+) {
+    // The generic parameters, split at the commas outside brackets.
+    let inner = g.range().start + 1..g.range().end.saturating_sub(1);
+    let mut list = Vec::new();
+    let (mut depth, mut from) = (0usize, inner.start);
+    for (_, r) in g.tokens() {
+        if !inner.contains(&r.start) {
+            continue;
+        }
+        match slice(g, r.clone()) {
+            "<" | "(" | "[" => depth += 1,
+            ">" | ")" | "]" => depth = depth.saturating_sub(1),
+            "," if depth == 0 => {
+                list.push(from..r.start);
+                from = r.end;
+            }
+            _ => {}
+        }
+    }
+    list.push(from..inner.end);
+    let params: Vec<Span> = list
+        .into_iter()
+        .filter_map(|r| {
+            let text = slice(g, r.clone());
+            let start = r.start + text.len() - text.trim_start().len();
+            let end = r.start + text.trim_end().len();
+            (start < end).then_some(start..end)
+        })
+        .collect();
+    let defs: Vec<Span> = elidable
+        .iter()
+        .filter_map(|e| names.iter().find(|n| src(**n) == *e).map(|n| n.range()))
+        .collect();
+    let mut edits = Vec::new();
+    if defs.len() == params.len() {
+        edits.push((g.range(), String::new()));
+    } else {
+        let mut end: Option<usize> = None;
+        for d in defs.iter().rev() {
+            let Some(idx) = params.iter().position(|p| p.start == d.start) else {
+                return;
+            };
+            match params.get(idx + 1) {
+                Some(next) if end != Some(idx + 1) => edits.push((d.start..next.start, String::new())),
+                _ => {
+                    end = Some(idx);
+                    let Some(prev) = idx.checked_sub(1).and_then(|p| params.get(p)) else {
+                        return;
+                    };
+                    edits.push((prev.end..d.end, String::new()));
+                }
+            }
+        }
+    }
+    let mut spans = defs;
+    let mut named = false;
+    for (r, by_ref) in uses {
+        spans.push(r.clone());
+        if *by_ref {
+            let gap = slice(i, r.end..i.range().end);
+            edits.push((r.start..r.end + gap.len() - gap.trim_start().len(), String::new()));
         } else {
-            "clippy::needless_lifetimes"
-        },
-        format!("the following explicit lifetimes could be elided: {list}"),
-        spans.remove(0),
+            named = true;
+            edits.push((r.clone(), "'_".into()));
+        }
+    }
+    let message = format!(
+        "the following explicit lifetimes could be elided: {}",
+        elidable.join(", ")
     );
+    let rule = if named {
+        "clippy::elidable_lifetime_names"
+    } else {
+        "clippy::needless_lifetimes"
+    };
+    let first = spans.remove(0);
+    let hit = out.add(rule, message, first);
     hit.locations = spans;
-    hit.parts(MACHINE, edits);
+    if edit {
+        hit.parts(MACHINE, edits);
+    }
+}
+/// The pinned `report_extra_impl_lifetimes` and `report_elidable_impl_lifetimes`. An impl lifetime that the impl uses
+/// once, in its header and outside a bound or a `where` clause, can go (num-bigint-dig: `impl<'a> Not for &'a BigInt`,
+/// fiat-crypto, ron, combine: 230 missed findings). A lifetime that the impl does not use is unused.
+fn impl_lifetimes(i: Node<'_>, g: Node<'_>, out: &mut Output) {
+    let names: Vec<_> = g.child_nodes().filter(|n| n.kind() == N::LifetimeParameter).collect();
+    if names.is_empty() {
+        return;
+    }
+    // The header ends at the body of the impl.
+    let end = i.range().end;
+    let header = i
+        .children()
+        .find_map(|c| match c {
+            Element::Token(_, r) if slice(i, r.clone()) == "{" => Some(r.start),
+            _ => None,
+        })
+        .unwrap_or(end);
+    let clause = child(i, N::Where).map(|w| w.range());
+    let bound = |r: &Span| g.range().contains(&r.start) || clause.as_ref().is_some_and(|w| w.contains(&r.start));
+    let (mut elidable, mut uses) = (Vec::new(), Vec::new());
+    for n in &names {
+        let id = src(*n);
+        // `'b: 'a` uses `'b` in a predicate too, so it stays.
+        if slice(g, n.range().end..g.range().end).trim_start().starts_with(':') {
+            continue;
+        }
+        let all: Vec<Span> = occurrences(i, id).filter(|r| *r != n.range()).collect();
+        match all.as_slice() {
+            [] => {
+                out.add(
+                    "clippy::extra_unused_lifetimes",
+                    "this lifetime isn't used in the impl",
+                    n.range(),
+                );
+            }
+            [only] if !bound(only) && only.start < header => {
+                let by_ref = i.source().get(..only.start).is_some_and(|b| b.ends_with(b"&"));
+                elidable.push(id);
+                uses.push((only.clone(), by_ref));
+            }
+            _ => {}
+        }
+    }
+    if !elidable.is_empty() {
+        report(i, g, &names, &elidable, &uses, true, out);
+    }
 }
 fn bounds(i: Node<'_>, g: Node<'_>, out: &mut Output) {
     let Some(param) = child(g, N::TypeParameter) else {

@@ -51,6 +51,21 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
     }
 }
 
+/// A shared reference type such as `&T` or `&'a T`. The pinned `borrow_deref_ref` skips `&mut T`, where `&*x` is a
+/// shared reborrow that the code needs (num-bigint-dig, matrixmultiply: 11 findings).
+fn shared(t: &str) -> bool {
+    t.strip_prefix('&').is_some_and(|rest| {
+        let rest = rest.trim_start();
+        let rest = match rest.strip_prefix('\'') {
+            Some(named) => named
+                .trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
+                .trim_start(),
+            None => rest,
+        };
+        !rest.starts_with("mut ")
+    })
+}
+
 fn borrow(item: Node<'_>, n: Node<'_>, out: &mut Output) {
     let Some(x) = arg(n) else { return };
     if let Some(v) = src(n).strip_prefix("*&")
@@ -63,7 +78,7 @@ fn borrow(item: Node<'_>, n: Node<'_>, out: &mut Output) {
         )
         .replace(MACHINE, v.to_owned());
     } else if let Some(v) = src(n).strip_prefix("&*")
-        && ty(item, v).is_some_and(|t| t.starts_with('&'))
+        && ty(item, v).is_some_and(shared)
     {
         out.add("clippy::borrow_deref_ref", "deref on an immutable reference", n.range())
             .replace(MACHINE, v.to_owned());

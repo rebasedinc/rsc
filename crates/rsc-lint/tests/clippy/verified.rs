@@ -867,3 +867,125 @@ fn unmapped_lazy_lines() {
     let rows = found(source, Group::Docs(None), &["clippy::doc_lazy_continuation"]);
     assert_eq!(rows, [("doc_lazy_continuation".to_owned(), 2, String::new())]);
 }
+
+/// The pinned `needless_lifetimes` counts each input lifetime, also the hidden one of `&mut` and `'_`. A lifetime that
+/// occurs once can go when it is the only input lifetime or the output does not use it, so `'b` goes alone and a type
+/// parameter stays. A named type such as `Stream` can hide a lifetime, so the check stays silent with it.
+/// Before, the native rule counted only named lifetimes (corpus run 74: toml_parser, zlib-rs, 12 wrong findings) and
+/// skipped functions with a type parameter or with a second lifetime (249 missed findings).
+#[test]
+fn elided_lifetimes() {
+    let source = "fn a<'a, 'b>(x: &'a str, y: &'b str) -> &'a str { x }\nfn b<'a>(read: &mut &'a str) -> &'a str { read }\nfn c<'a>(s: &'a mut Stream) -> &'a mut u8 { todo() }\nfn d<'a, T>(x: &'a T) -> &'a T { x }\nfn e<'a>(x: &'a Any<'_>) -> &'a [u8] { x.0 }\nfn f<'a>(x: &'a u8, y: u32) -> &'a u8 { x }\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let selected = |rule: &str| matches!(rule, "clippy::needless_lifetimes" | "clippy::elidable_lifetime_names");
+    let rows: Vec<_> = check(tree.root(), Group::Lifetimes, selected)
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let line = source
+                .get(..hit.finding.range.start)
+                .unwrap_or_default()
+                .matches('\n')
+                .count()
+                + 1;
+            // `edits` consumes the finding, so read the message first.
+            let message = hit.finding.message.to_string();
+            let mut edits: Vec<_> = hit
+                .finding
+                .edits()
+                .into_iter()
+                .map(|(r, _, _)| source.get(r).unwrap_or_default())
+                .collect();
+            edits.sort_unstable();
+            (message, line, edits.join("|"))
+        })
+        .collect();
+    let row = |name: &str, line, edits: &str| {
+        (
+            format!("the following explicit lifetimes could be elided: {name}"),
+            line,
+            edits.to_owned(),
+        )
+    };
+    assert_eq!(
+        rows,
+        [
+            row("'b", 1, "'b |, 'b"),
+            row("'a", 4, "'a |'a |'a, "),
+            row("'a", 6, "'a |'a |<'a>")
+        ]
+    );
+}
+
+/// The pinned `borrow_deref_ref` reads a shared reference only. For `x: &mut T`, `&*x` is a shared reborrow that the
+/// code needs. Before, the native rule reported it (corpus run 76: num-bigint-dig, matrixmultiply, 11 findings).
+#[test]
+fn shared_reborrows() {
+    let source = "fn f(a: &u8, b: &mut u8, c: &'static u8) {\n    g(&*a);\n    g(&*b);\n    g(&*c);\n}\n";
+    let rows = found(source, Group::Spans, &["clippy::borrow_deref_ref"]);
+    let row = |line, text: &str| ("borrow_deref_ref".to_owned(), line, text.to_owned());
+    assert_eq!(rows, [row(2, "&*a"), row(4, "&*c")]);
+}
+
+/// The pinned `report_elidable_impl_lifetimes` removes an impl lifetime that the impl uses once, in its header and
+/// outside a bound. `'b` of the second impl also stands in a method, and `'a` of the last one in a bound. An impl
+/// lifetime without a use is unused. Before, the native rule read no impl (corpus run 78: num-bigint-dig, fiat-crypto).
+#[test]
+fn impl_lifetimes() {
+    let source = "impl<'a> Not for &'a B {}\nimpl<'a, 'b> BitAnd<&'b B> for &'a B { fn f(self, o: &'b B) {} }\nimpl<'a> W<'a> {}\nimpl<'a> T for C {}\nimpl<'a, X: 'a> T for &'a X {}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let selected = |rule: &str| {
+        matches!(
+            rule,
+            "clippy::needless_lifetimes" | "clippy::elidable_lifetime_names" | "clippy::extra_unused_lifetimes"
+        )
+    };
+    let rows: Vec<_> = check(tree.root(), Group::Lifetimes, selected)
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let line = source
+                .get(..hit.finding.range.start)
+                .unwrap_or_default()
+                .matches('\n')
+                .count()
+                + 1;
+            let rule = hit.finding.rule;
+            let mut edits: Vec<_> = hit
+                .finding
+                .edits()
+                .into_iter()
+                .map(|(r, _, text)| format!("{}>{text}", source.get(r).unwrap_or_default()))
+                .collect();
+            edits.sort_unstable();
+            (rule, line, edits.join("|"))
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("clippy::needless_lifetimes", 1, "'a >|<'a>>".to_owned()),
+            ("clippy::needless_lifetimes", 2, "'a >|'a, >".to_owned()),
+            ("clippy::elidable_lifetime_names", 3, "'a>'_|<'a>>".to_owned()),
+            ("clippy::extra_unused_lifetimes", 4, String::new()),
+        ]
+    );
+}
+
+/// The edit removes an elidable lifetime with the comma before it, and keeps the bound of the parameter before it.
+/// The pinned driver measures that parameter without its bound, so its edit also removes `: 'a` (corpus run 79: ron).
+/// The native edit is documented as a difference from Clippy.
+#[test]
+fn bounded_parameter_edit() {
+    let source = "impl<'a, 'b: 'a, 'c> D<'b> for &'c mut E<'a, 'b> {}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let edits: Vec<_> = check(tree.root(), Group::Lifetimes, |rule| {
+        rule == "clippy::needless_lifetimes"
+    })
+    .expect("valid source")
+    .into_iter()
+    .flat_map(|hit| hit.finding.edits())
+    .map(|(r, _, _)| source.get(r).unwrap_or_default())
+    .collect();
+    assert_eq!(edits, [", 'c", "'c "]);
+}
