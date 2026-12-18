@@ -409,6 +409,9 @@ impl<'p, 'a> ModuleRevision<'p, 'a, '_> {
         if !self.tree.same_grammar(tree) {
             return policy.module_revision(tree, work);
         }
+        if policy.changed_imports(self.tree, tree) {
+            return policy.module_revision(tree, work);
+        }
         let module = if policy.unchanged(self.tree, tree, &mut work)? {
             PreparedModule {
                 inputs: Arc::clone(&self.module.inputs),

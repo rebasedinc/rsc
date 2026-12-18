@@ -198,6 +198,11 @@ impl<'a> Rules<'a> {
             })
     }
 
+    /// Whether a rule reads a path that a `use` item can bind. A method name follows no import.
+    fn follows_imports(&self) -> bool {
+        self.by_syntax.keys().any(|(form, _)| *form != Form::Method)
+    }
+
     /// Whether a policy selects path rules. Paths are the most frequent use, so other policies skip them.
     fn paths(&self) -> bool {
         self.by_syntax

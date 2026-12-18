@@ -182,6 +182,10 @@ impl<'p, 'rules> CheckedFile<'p, 'rules, '_> {
                 work: Work::default(),
             });
         }
+        // A match can follow a `use` outside its item. Changed imports need a clean evaluation.
+        if self.rules.changed_imports(self.tree, tree) {
+            return self.rules.check_file(tree, limits);
+        }
         self.rules.revise(tree, limits, |evaluation| {
             evaluation.walk_edit(root, self.tree.root(), |eval, item, prior| {
                 eval.reuse_events(item, prior, &self.completed.events)

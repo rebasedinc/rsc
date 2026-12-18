@@ -53,10 +53,12 @@ A macro, method or call matches when the written path ends with its segments. Ge
 A `path` also matches when its segments end a head of the written path, so `std::sync::Mutex` matches `std::sync::Mutex::new(0)`.
 A `path` reports a written path once for each rule.
 A segment is an ASCII identifier. A method takes one segment. These inputs take no options.
-The check reads the source before expansion and without name resolution.
-So `call process::exit` matches `std::process::exit(1)`, but not `exit(1)` after `use std::process::exit`.
-Add a `path` rule for the same item to report its import too.
+The check reads the source before expansion. A macro, call or path follows the `use` items of its module in the same file.
+So `call std::process::exit` matches `exit(1)` after `use std::process::exit`, and `process::exit(1)` after `use std::process`.
+A rename, `self` in a group and `use super::*` in an inline module count.
+A `use` in a function body, a glob other than `use super::*`, and the imports of another file are not followed. Such a path stays as written.
 A shorter path, such as `call exit`, matches each call of a function named `exit`.
+A local binding with the name of an import is not told apart from the import.
 The input of another macro call is not checked. `println!("{}", x.unwrap())` gives no `method unwrap` finding.
 
 To exempt a module, such as the tests, put an expectation on its declaration or at the top of its file.

@@ -179,7 +179,7 @@ fn linked_modules_and_rechecks() {
 }
 
 /// A path rule matches a written path that the rule's segments end or begin: a leaf of a `use` tree, a type,
-/// a callee and a macro path. A group leaf reports its own segments. A path without all segments stays silent.
+/// a callee and a macro path. A group leaf reports its own segments. The import binds `Mutex`, so `Mutex::new` matches.
 #[test]
 fn path_rules_match_imports_types_and_heads() {
     let rules = compile(b"v1 workspace::no_mutex path std::sync::Mutex => Use parking_lot.\nv1 workspace::no_log path log => Use tracing.\n");
@@ -195,8 +195,51 @@ fn path_rules_match_imports_types_and_heads() {
             ("workspace::no_log", "log::info"),
             ("workspace::no_mutex", "std::sync::Mutex<u8>"),
             ("workspace::no_mutex", "std::sync::Mutex::new"),
+            ("workspace::no_mutex", "Mutex::new"),
             ("workspace::no_log", "log::warn"),
             ("workspace::no_mutex", "std::sync::Mutex<u8>"),
         ]
     );
+}
+
+/// A call, a macro and a path follow the `use` items of their module, also through a rename, `self` in a group and
+/// `use super::*`. A module without the import keeps the written path. Before, `exit(1)` gave no finding.
+#[test]
+fn rules_follow_the_imports_of_their_module() {
+    let rules = compile(b"v1 workspace::no_exit call std::process::exit => E.\nv1 workspace::no_info macro log::info => I.\nv1 workspace::no_mutex path std::sync::Mutex => M.\n");
+    let source = "use std::process::{self, exit};\nuse std::process::exit as quit;\nuse log::info;\nuse std::sync::Mutex;\nfn f() {\n    exit(1);\n    process::exit(2);\n    quit(3);\n    info!(\"x\");\n    let _ = Mutex::new(0);\n}\nmod plain {\n    fn g() {\n        exit(4);\n    }\n}\nmod tests {\n    use super::*;\n    fn t() {\n        exit(5);\n    }\n}\n";
+    let found = rules
+        .check(&parse(source.as_bytes(), Edition::E2024), Limits::default())
+        .unwrap();
+    assert_eq!(
+        rows(&found, source),
+        [
+            ("workspace::no_mutex", "std::sync::Mutex"),
+            ("workspace::no_exit", "exit"),
+            ("workspace::no_exit", "process::exit"),
+            ("workspace::no_exit", "quit"),
+            ("workspace::no_info", "info!"),
+            ("workspace::no_mutex", "Mutex::new"),
+            ("workspace::no_exit", "exit"),
+        ]
+    );
+}
+
+/// An unchanged item can depend on a `use` outside it. A changed import gives the clean findings.
+/// An edit that keeps the imports still reuses equal items.
+#[test]
+fn an_import_edit_gives_the_clean_findings() {
+    let rules = compile(b"v1 workspace::no_exit call std::process::exit => E.\n");
+    let before = parse(b"use std::process::exit;\nfn f() {\n    exit(1);\n}\n", Edition::E2024);
+    let saved = rules.check_file(&before, Limits::default()).unwrap();
+    assert_eq!(saved.findings().len(), 1);
+    for (source, reused) in [
+        (&b"use other::exit;\nfn f() {\n    exit(1);\n}\n"[..], false),
+        (b"use std::process::exit;\nfn g() {}\nfn f() {\n    exit(1);\n}\n", true),
+    ] {
+        let tree = parse(source, Edition::E2024);
+        let updated = saved.update(&tree, Limits::default()).unwrap();
+        assert_eq!(updated.findings(), rules.check(&tree, Limits::default()).unwrap());
+        assert_eq!(updated.work().reused_items > 0, reused);
+    }
 }

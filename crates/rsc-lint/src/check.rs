@@ -1,5 +1,6 @@
 //! Dispatch enabled attribute and syntax rules and apply scoped expectations during one tree walk.
 
+mod imports;
 pub(super) mod modules;
 mod policy;
 
@@ -7,6 +8,7 @@ use std::ops::Range;
 
 use rsc_syntax::{Element, Error, Kind, NodeKind, ParseDiagnostic, ParseError, SyntaxNode, SyntaxTree};
 
+use self::imports::{Imports, leaves};
 use self::modules::Inputs;
 use crate::{
     EXPECTATION_INDEX, Finding, Form, Level, Origin, Pattern, Predicate, Rule, Rules, Work,
@@ -382,55 +384,6 @@ fn segments<'t>(path: SyntaxNode<'t>, source: &'t [u8], words: &mut Vec<&'t [u8]
     }
 }
 
-/// Each leaf of a `use` item: its whole path and the range of its written segments in the tree.
-/// `self` in a group names the group's own path. A rename and a glob end a leaf.
-fn leaves<'t>(item: SyntaxNode<'t>, source: &'t [u8]) -> Vec<(Vec<&'t [u8]>, Range<usize>)> {
-    let mut out = Vec::new();
-    let mut tokens = item.children().filter_map(|element| match element {
-        Element::Token(kind, range) if !trivia(kind) => Some((kind, range)),
-        Element::Token(..) | Element::Node(_) => None,
-    });
-    if tokens.next().is_none_or(|(_, range)| &source[range] != b"use") {
-        return out;
-    }
-    let (mut path, mut groups, mut leaf, mut alias) = (Vec::new(), Vec::new(), None::<Range<usize>>, false);
-    for (kind, range) in tokens {
-        let text = &source[range.clone()];
-        match text {
-            b"{" => {
-                groups.push(path.len());
-                leaf = None;
-            }
-            b"," | b"}" | b";" | b"as" => {
-                if let Some(written) = leaf.take()
-                    && !path.is_empty()
-                {
-                    out.push((path.clone(), written));
-                }
-                alias = text == b"as";
-                if alias {
-                    continue;
-                }
-                if text == b"}" {
-                    groups.pop();
-                }
-                path.truncate(groups.last().copied().unwrap_or(0));
-            }
-            _ if matches!(kind, Kind::Ident | Kind::RawIdent | Kind::Keyword) => {
-                if std::mem::take(&mut alias) {
-                    continue;
-                }
-                leaf = Some(leaf.map_or(range.start, |written| written.start)..range.end);
-                if text != b"self" || groups.last() != Some(&path.len()) {
-                    path.push(text.strip_prefix(b"r#").unwrap_or(text));
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
 /// The macro invocation, method call, call through a path or written path that `owner` is, with the range that a
 /// finding reports. Write the segments of its path or its method name to `words`, without generic arguments.
 fn written<'t>(owner: SyntaxNode<'t>, source: &'t [u8], words: &mut Vec<&'t [u8]>) -> Option<(Form, Range<usize>)> {
@@ -511,6 +464,12 @@ impl<'a> Rules<'a> {
         })
     }
 
+    /// Whether an edit changed a `use` binding that a rule of this policy can follow.
+    pub(super) fn changed_imports(&self, previous: &SyntaxTree<'_>, tree: &SyntaxTree<'_>) -> bool {
+        self.follows_imports()
+            && !Imports::read(previous.root(), previous.source()).same(&Imports::read(tree.root(), tree.source()))
+    }
+
     pub(super) fn evaluate<'t>(
         &self,
         tree: &'t SyntaxTree<'_>,
@@ -536,6 +495,11 @@ impl<'a> Rules<'a> {
             scopes: Scopes::new(self, limits.findings, capture),
             candidates: Vec::new(),
             words: Vec::new(),
+            imports: if self.follows_imports() {
+                Imports::read(tree.root(), tree.source())
+            } else {
+                Imports::default()
+            },
             work,
         };
         walk(&mut evaluation)?;
@@ -550,6 +514,8 @@ pub(super) struct Evaluation<'p, 'a, 't> {
     candidates: Vec<(Attribute<'t>, &'p [Pattern])>,
     /// The written segments of the current macro path, call path or method name.
     words: Vec<&'t [u8]>,
+    /// The `use` bindings of the file's modules. Empty unless a rule follows imports.
+    imports: Imports<'t>,
     work: &'p mut Work,
 }
 
@@ -656,15 +622,18 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
             return Ok(());
         }
         if owner.kind() == NodeKind::Item && paths {
-            for (words, range) in leaves(owner, self.source) {
+            for (words, range, _) in leaves(owner, self.source) {
                 self.words = words;
                 self.matched(owner, Form::Path, range)?;
             }
         }
-        match written(owner, self.source, &mut self.words) {
-            Some((form, range)) => self.matched(owner, form, range),
-            None => Ok(()),
+        let Some((form, range)) = written(owner, self.source, &mut self.words) else {
+            return Ok(());
+        };
+        if form != Form::Method {
+            self.imports.expand(range.start, &mut self.words);
         }
+        self.matched(owner, form, range)
     }
 
     fn matched(&mut self, owner: SyntaxNode<'t>, form: Form, range: Range<usize>) -> Result<(), CheckError<'a>> {
