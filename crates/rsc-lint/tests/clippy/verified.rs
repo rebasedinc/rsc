@@ -152,7 +152,7 @@ fn numbers() {
 fn booleans() {
     compare(
         include_str!("../fixtures/stock/booleans.rs"),
-        Group::Booleans,
+        Group::Booleans(u32::MAX),
         corpus::booleans,
     );
 }
@@ -210,7 +210,7 @@ fn resolution_and_comments() {
     let tree = rsc_syntax::parse(source, Edition::E2024);
     assert_eq!(tree.diagnostics(), &[]);
     assert!(check(tree.root(), Group::Unknown, |_| true).expect("valid").is_empty());
-    let mut hits = check(tree.root(), Group::Booleans, |_| true).expect("valid");
+    let mut hits = check(tree.root(), Group::Booleans(u32::MAX), |_| true).expect("valid");
     assert_eq!(hits.len(), 1);
     let hit = hits.pop().expect("comparison").finding;
     assert_eq!(hit.rule, "clippy::bool_comparison");
@@ -336,7 +336,7 @@ fn pinned_doc_and_length_exceptions() {
             "clippy::len_zero" | "clippy::needless_doctest_main" | "clippy::test_attr_in_doctest"
         )
     };
-    let rows: Vec<_> = [Group::Booleans, Group::Docs(None)]
+    let rows: Vec<_> = [Group::Booleans(u32::MAX), Group::Docs(None)]
         .into_iter()
         .flat_map(|group| check(tree.root(), group, selected).expect("valid source"))
         .map(|hit| {
@@ -513,11 +513,12 @@ fn legacy_numeric_forms() {
 }
 
 /// The pinned rules skip another ABI for `too_many_arguments`, a `return` with an attribute for `needless_return`
-/// and an arm with `?` for `manual_map`, because a closure cannot return from the function. Before, each one gave a
+/// and an arm with `?` or a const function for `manual_map`, because a closure cannot return from the function and
+/// `Option::map` is not const (bumpalo). Before, each one gave a
 /// native finding (corpus run 64: wasip2, critical-section, ciborium). One control for each rule keeps its finding.
 #[test]
 fn pinned_return_and_signature_exceptions() {
-    let source = "extern \"C\" fn c(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {}\nfn r(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {}\nfn n() -> u8 {\n    #[cfg(unix)]\n    return 1;\n}\nfn m() -> u8 {\n    return 2;\n}\nfn p(x: Option<u8>) -> Option<Option<u8>> {\n    let _ = match x {\n        Some(v) => Some(v + 1),\n        None => None,\n    };\n    Some(match x {\n        Some(v) => Some(g(v)?),\n        None => None,\n    })\n}\n";
+    let source = "extern \"C\" fn c(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {}\nfn r(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {}\nfn n() -> u8 {\n    #[cfg(unix)]\n    return 1;\n}\nfn m() -> u8 {\n    return 2;\n}\nfn p(x: Option<u8>) -> Option<Option<u8>> {\n    let _ = match x {\n        Some(v) => Some(v + 1),\n        None => None,\n    };\n    Some(match x {\n        Some(v) => Some(g(v)?),\n        None => None,\n    })\n}\nconst fn q(x: Option<u8>) -> Option<u8> {\n    match x {\n        Some(v) => Some(v + 1),\n        None => None,\n    }\n}\n";
     let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
     let selected = |rule: &str| {
         matches!(
@@ -591,4 +592,58 @@ fn literal_casts() {
             row("((1 as u32))", "integer", "u32", "1_u32"),
         ]
     );
+}
+
+/// The pinned `needless_return` reads the tail of the body: both branches of an `if`, each arm of a `match` and a
+/// nested block. The edit removes `return` and each semicolon on the way with the spaces on its line. A bare
+/// `return` also removes the spaces before it. Before, the native rule read only the last statement and also
+/// removed the line break before the closing brace (corpus run 69: alloc-no-stdlib, 72 missed findings and 52 edits).
+#[test]
+fn tail_returns() {
+    let source = "fn a(x: u8) -> u8 {\n    if x > 1 {\n        return 1;\n    } else if x > 0 {\n        return 2 ;\n    } else {\n        match x {\n            0 => return 3,\n            _ => { return 4; }\n        }\n    }\n}\nfn b() {\n    work();\n    return;\n}\nfn c() -> u8 {\n    return 5;\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let text = |range: std::ops::Range<usize>| source.get(range).unwrap_or_default();
+    let rows: Vec<_> = check(tree.root(), Group::Statements, |rule| rule == "clippy::needless_return")
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let at = text(hit.finding.range.clone());
+            let edits: Vec<_> = hit
+                .finding
+                .edits()
+                .into_iter()
+                .map(|(r, _, edit)| (text(r), edit))
+                .collect();
+            (at, edits)
+        })
+        .collect();
+    let row =
+        |at, edits: &[(&'static str, &str)]| (at, edits.iter().map(|(r, e)| (*r, (*e).to_owned())).collect::<Vec<_>>());
+    assert_eq!(
+        rows,
+        [
+            row("return 1", &[("return 1", "1"), (";", "")]),
+            row("return 2", &[("return 2", "2"), (" ;", "")]),
+            row("return 3", &[("return 3", "3")]),
+            row("return 4", &[("return 4", "4"), ("; ", "")]),
+            row("return", &[("\n    return", ""), (";", "")]),
+            row("return 5", &[("return 5", "5"), (";", "")]),
+        ]
+    );
+}
+
+/// A let chain needs Rust 2024 and Rust 1.88. The pinned `collapsible_if` keeps an inner `if let` below Rust 1.88.
+/// Before, the native rule read the edition only (corpus run 69: scc, clap_builder and pyo3 state Rust 1.85).
+#[test]
+fn let_chain_version() {
+    let source = "fn f(a: bool, b: Option<u8>) {\n    if a {\n        if let Some(x) = b {\n            g(x);\n        }\n    }\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2024);
+    let count = |minor| {
+        check(tree.root(), Group::Booleans(minor), |rule| {
+            rule == "clippy::collapsible_if"
+        })
+        .expect("valid source")
+        .len()
+    };
+    assert_eq!((count(87), count(88), count(u32::MAX)), (0, 1, 1));
 }

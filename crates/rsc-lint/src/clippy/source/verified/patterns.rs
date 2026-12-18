@@ -3,7 +3,11 @@ use super::*;
 pub(super) fn run(root: Node<'_>, out: &mut Output, defaults: bool) {
     for item in items(root) {
         let mut statement = None;
+        let mut consts = Vec::new();
         for n in item.descendants() {
+            if const_context(n) {
+                consts.push(n.range());
+            }
             match n.kind() {
                 N::Statement => statement = Some(n),
                 N::Expression if word(n, "match") => arms(root, n, statement, defaults, out),
@@ -39,6 +43,12 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, defaults: bool) {
                 }
                 _ => {}
             }
+        }
+        // `Option::map` is not a const function.
+        if !consts.is_empty() {
+            out.0.retain(|r| {
+                r.finding.rule != "clippy::manual_map" || !consts.iter().any(|c| c.contains(&r.finding.range.start))
+            });
         }
     }
 }

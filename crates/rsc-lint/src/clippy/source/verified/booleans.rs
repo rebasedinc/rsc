@@ -135,7 +135,9 @@ fn return_guard(owner: Node<'_>) -> Option<Report> {
     Some(hit)
 }
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static str) -> bool) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static str) -> bool, minor: u32) {
+    // Let chains need Rust 2024 and Rust 1.88.
+    let chains = root.edition() >= rsc_syntax::Edition::E2024 && minor >= 88;
     const COMPLEX: &str = "clippy::overly_complex_bool_expr";
     const SIMPLE: &str = "clippy::nonminimal_bool";
     let complex = enabled(COMPLEX);
@@ -176,7 +178,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                 if let Some(other) = no.filter(|v| v.kind() == N::Expression) {
                     alternatives.push(other.range().start);
                 }
-                conditional(item, n, parts, place, out);
+                conditional(item, n, parts, place, chains, out);
             } else if n.kind() == N::Binary
                 && let Some([a, symbol, b]) = binary(n)
             {
@@ -304,6 +306,7 @@ fn conditional(
     n: Node<'_>,
     (test, yes, no): (Node<'_>, Node<'_>, Option<Node<'_>>),
     place: Place,
+    chains: bool,
     out: &mut Output,
 ) {
     let binding = matches!(test.kind(), N::Let | N::LetChain);
@@ -319,10 +322,8 @@ fn conditional(
         if let Some(nested) = inner(yes) {
             if let Some((second, _, None)) = branches(nested) {
                 let chain = matches!(second.kind(), N::Let | N::LetChain);
-                // Clippy keeps the nesting below a comment. A let chain needs Rust 2024.
-                if comment(yes, yes.range().start..nested.range().start)
-                    || chain && n.edition() != rsc_syntax::Edition::E2024
-                {
+                // Clippy keeps the nesting below a comment.
+                if comment(yes, yes.range().start..nested.range().start) || chain && !chains {
                     return;
                 }
                 let hit = out.add(

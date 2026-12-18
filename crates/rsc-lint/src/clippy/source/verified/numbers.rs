@@ -16,7 +16,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                     .map_or(here, |(outer, _)| outer);
                 group = Some((outer, content.range()));
             }
-            if matches!(n.kind(), N::Item | N::Expression) && (word(n, "const") || word(n, "static")) {
+            if const_context(n) {
                 consts.push(n.range());
             }
             match n.kind() {

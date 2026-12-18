@@ -538,17 +538,8 @@ fn implicit(n: Node<'_>, out: &mut Output) {
 }
 
 fn tail(block: Node<'_>, s: Node<'_>, n: Node<'_>, prev: Option<Node<'_>>, returns: bool, out: &mut Output) {
-    if word(n, "return")
-        && child(s, N::Attribute).is_none()
-        && let Some(v) = one(n)
-    {
-        let end = block.range().end - 1;
-        out.add("clippy::needless_return", "unneeded `return` statement", n.range())
-            .parts(
-                MACHINE,
-                vec![(n.range(), src(v).into()), (n.range().end..end, String::new())],
-            );
-    } else if !src(s).ends_with(';') {
+    tail_block(block, &[], out);
+    if !word(n, "return") && !src(s).ends_with(';') {
         if returns {
             implicit(n, out);
         }
@@ -597,4 +588,80 @@ fn late(s: Node<'_>, key: &str, n: Node<'_>, out: &mut Output) {
     ]);
     out.add("clippy::needless_late_init", "unneeded late initialization", s.range())
         .parts(MACHINE, parts);
+}
+
+// The pinned `needless_return` checks the tail of the function body: the last statement of a block, both branches
+// of an `if` and each arm of a `match`. Its edit removes `return` and each semicolon on the way with the spaces
+// around it on its line. A statement with an attribute keeps its `return`, such as one under `#[cfg(..)]`.
+fn tail_block(b: Node<'_>, semis: &[Span], out: &mut Output) {
+    let Some(s) = b.child_nodes().filter(|c| c.kind() != N::Attribute).last() else {
+        return;
+    };
+    if s.kind() != N::Statement || word(s, "let") || child(s, N::Attribute).is_some() {
+        return;
+    }
+    let Some(e) = s.child_nodes().next() else { return };
+    let mut semis = semis.to_vec();
+    if src(s).ends_with(';') {
+        let rest = slice(s, e.range().end..b.range().end);
+        semis.push(e.range().end..e.range().end + rest.len() - rest.trim_start_matches([' ', ';']).len());
+    }
+    tail_value(e, semis, false, out);
+}
+
+fn tail_value(e: Node<'_>, semis: Vec<Span>, arm: bool, out: &mut Output) {
+    if let Some((_, then, other)) = branches(e) {
+        tail_block(then, &semis, out);
+        if let Some(other) = other {
+            tail_value(other, semis, false, out);
+        }
+    } else if word(e, "match") {
+        for body in e
+            .child_nodes()
+            .skip(1)
+            .filter(|c| !matches!(c.kind(), N::Pattern | N::Condition | N::Attribute))
+        {
+            tail_value(body, semis.clone(), true, out);
+        }
+    } else if e.kind() == N::Block {
+        tail_block(e, &semis, out);
+    } else if word(e, "unsafe")
+        && let Some(b) = child(e, N::Block)
+    {
+        tail_block(b, &semis, out);
+    } else if word(e, "return") {
+        // A bare `return` removes the spaces before it. In a `match` arm it needs the type of the `match`.
+        let (span, value) = match one(e) {
+            // A block-like left operand needs parentheses without `return`.
+            Some(v) if block_like_left(v) => return,
+            Some(v) => (e.range(), src(v).to_owned()),
+            None if arm => return,
+            None => {
+                let before = slice(e, 0..e.range().start);
+                (
+                    before.trim_end_matches([' ', '\t', '\n']).len()..e.range().end,
+                    String::new(),
+                )
+            }
+        };
+        let parts = std::iter::once((span, value))
+            .chain(semis.into_iter().map(|s| (s, String::new())))
+            .collect();
+        out.add("clippy::needless_return", "unneeded `return` statement", e.range())
+            .parts(MACHINE, parts);
+    }
+}
+
+fn block_like_left(v: Node<'_>) -> bool {
+    let mut left = v;
+    while left.kind() == N::Binary
+        && let Some(a) = left.child_nodes().next()
+    {
+        left = a;
+    }
+    left.range() != v.range()
+        && (left.kind() == N::Block
+            || ["if", "match", "unsafe", "loop", "while", "for"]
+                .iter()
+                .any(|k| word(left, k)))
 }

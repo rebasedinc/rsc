@@ -1079,7 +1079,10 @@ fn evaluation_order() {
 #[test]
 fn comparison_and_format_inputs() {
     let input = "fn f(n:f32){if n<5.0 {a();} else if n>5.0 {b();} else {c();}}";
-    assert_eq!(proposals(input, Group::Booleans, "clippy::comparison_chain"), [None]);
+    assert_eq!(
+        proposals(input, Group::Booleans(u32::MAX), "clippy::comparison_chain"),
+        [None]
+    );
     let input = r#"fn f(mut s:String){s.push_str(&format!("{}",s));}"#;
     assert_eq!(proposals(input, Group::Strings, "clippy::format_push_string"), [None]);
 }
@@ -1143,7 +1146,7 @@ fn boolean_operands() {
     let check = |rule: &str, before: &str, after: &str| {
         let wrap = |body: &str| format!("fn f(a:bool,b:bool,c:bool){{{body}}}");
         assert_eq!(
-            proposals(&wrap(before), Group::Booleans, &format!("clippy::{rule}")),
+            proposals(&wrap(before), Group::Booleans(u32::MAX), &format!("clippy::{rule}")),
             [Some(wrap(after))],
             "{rule}"
         );
@@ -1195,7 +1198,7 @@ fn boolean_receivers() {
         ("clippy::partialeq_to_none", "*v == None", "(*v).is_none()"),
     ] {
         assert_eq!(
-            proposals(input, Group::Booleans, rule),
+            proposals(input, Group::Booleans(u32::MAX), rule),
             [Some(input.replace(before, after))]
         );
     }
@@ -1206,18 +1209,18 @@ fn boolean_receivers() {
 fn boolean_branch_order() {
     let rule = "clippy::if_not_else";
     let input = "fn f(a:bool,b:bool)->u8{if !a && b { 1 } else { 2 }}";
-    assert!(proposals(input, Group::Booleans, rule).is_empty());
+    assert!(proposals(input, Group::Booleans(u32::MAX), rule).is_empty());
     let input = "fn f(a:bool,b:bool)->u8{if a != b { 1 } else { 2 }}";
     assert_eq!(
-        proposals(input, Group::Booleans, rule),
+        proposals(input, Group::Booleans(u32::MAX), rule),
         [Some(
             input.replace("a != b { 1 } else { 2 }", "a == b { 2 } else { 1 }")
         )]
     );
-    assert!(proposals(&input.replace("bool", "Custom"), Group::Booleans, rule).is_empty());
+    assert!(proposals(&input.replace("bool", "Custom"), Group::Booleans(u32::MAX), rule).is_empty());
     let input = "fn f(a:bool,b:bool)->u8{if !(a && b) { 1 } else { 2 }}";
     assert_eq!(
-        proposals(input, Group::Booleans, rule),
+        proposals(input, Group::Booleans(u32::MAX), rule),
         [Some("fn f(a:bool,b:bool)->u8{if (a && b) { 2 } else { 1 }}".to_owned())]
     );
 }
@@ -1233,7 +1236,7 @@ fn boolean_patterns() {
         ("clippy::needless_bool_assign", "{a=true;}else{a=false;}"),
     ] {
         let input = format!("fn f(v:Option<u8>,mut a:bool){{let _=if let Some(_) = v {branches};}}");
-        assert!(proposals(&input, Group::Booleans, rule).is_empty(), "{rule}");
+        assert!(proposals(&input, Group::Booleans(u32::MAX), rule).is_empty(), "{rule}");
     }
 }
 
@@ -1256,7 +1259,7 @@ fn boolean_context() {
     ] {
         let wrap = |s: &str| format!("fn f(a:bool,b:bool,c:bool){{let _={s};}}");
         assert_eq!(
-            proposals(&wrap(before), Group::Booleans, &format!("clippy::{rule}")),
+            proposals(&wrap(before), Group::Booleans(u32::MAX), &format!("clippy::{rule}")),
             [Some(wrap(after))],
             "{rule}"
         );
@@ -1270,7 +1273,7 @@ fn boolean_return_guards() {
     let rule = "clippy::needless_bool";
     let input = "fn f(a:bool,b:bool)->bool{let g=|x:bool|{if x||b{return false;} true};if g(a){return true;}false}";
     assert_eq!(
-        proposals(input, Group::Booleans, rule),
+        proposals(input, Group::Booleans(u32::MAX), rule),
         [
             Some(input.replace("if x||b{return false;} true", "!(x||b)")),
             Some(input.replace("if g(a){return true;}false", "g(a)")),
@@ -1281,7 +1284,7 @@ fn boolean_return_guards() {
         "fn f(b:bool)->impl Future<Output=bool>{async move{if b{return true;}false}}",
     ] {
         assert_eq!(
-            proposals(input, Group::Booleans, rule),
+            proposals(input, Group::Booleans(u32::MAX), rule),
             [Some(input.replace("if b{return true;}false", "b"))]
         );
     }
@@ -1289,7 +1292,7 @@ fn boolean_return_guards() {
     assert_eq!(
         proposals(
             "fn f(a:bool,b:bool)->bool{if a ||\n b{return true;}false}",
-            Group::Booleans,
+            Group::Booleans(u32::MAX),
             rule
         ),
         [Some("fn f(a:bool,b:bool)->bool{a ||\n b}".to_owned())]
@@ -1302,7 +1305,7 @@ fn boolean_return_guards() {
         "fn f(a:bool,b:bool)->bool{if a{return false;}if b{return false;}true}",
         "fn f(a:bool)->bool{if a{return false;}/* why */true}",
     ] {
-        assert!(proposals(other, Group::Booleans, rule).is_empty(), "{other}");
+        assert!(proposals(other, Group::Booleans(u32::MAX), rule).is_empty(), "{other}");
     }
 }
 
@@ -1328,10 +1331,20 @@ fn boolean_guard_temporary() {
     ] {
         let wrap = |expr: &str| format!("fn f()->{ty}{{let n=std::cell::RefCell::new(true);{expr}}}");
         let input = wrap(&format!("if *n.borrow(){branches}"));
-        assert_eq!(proposals_in(&input, Group::Booleans, rule, Edition::E2021), [None]);
-        assert_eq!(proposals(&input, Group::Booleans, rule), [Some(wrap(value))]);
+        assert_eq!(
+            proposals_in(&input, Group::Booleans(u32::MAX), rule, Edition::E2021),
+            [None]
+        );
+        assert_eq!(proposals(&input, Group::Booleans(u32::MAX), rule), [Some(wrap(value))]);
     }
-    let guard = |input| proposals_in(input, Group::Booleans, "clippy::needless_bool", Edition::E2021);
+    let guard = |input| {
+        proposals_in(
+            input,
+            Group::Booleans(u32::MAX),
+            "clippy::needless_bool",
+            Edition::E2021,
+        )
+    };
     assert_eq!(
         guard("fn f(n:std::cell::RefCell<bool>)->bool{if *n.borrow(){return false;}true}"),
         [Some("fn f(n:std::cell::RefCell<bool>)->bool{!*n.borrow()}".to_owned())]
@@ -1347,7 +1360,7 @@ fn boolean_guard_temporary() {
 fn boolean_method_branch() {
     let input = "fn f(a:bool,b:bool,s:&str)->bool{if a||b {s.is_empty()}else{false}}";
     assert_eq!(
-        proposals(input, Group::Booleans, "clippy::ifs_as_logical_ops"),
+        proposals(input, Group::Booleans(u32::MAX), "clippy::ifs_as_logical_ops"),
         [Some("fn f(a:bool,b:bool,s:&str)->bool{(a||b) && s.is_empty()}".into())]
     );
 }
@@ -1358,7 +1371,7 @@ fn boolean_item_order() {
     let input = b"pub fn first(a:bool,b:bool){let _=a==true;let _=a||(a&&b);let _=b||(b&&a);}
 pub fn last(c:bool,d:bool){let _=d==true;let _=c||(c&&d);}";
     let tree = rsc_syntax::parse(input, Edition::E2024);
-    let reports = check(tree.root(), Group::Booleans, |_| true).expect("resolved bools");
+    let reports = check(tree.root(), Group::Booleans(u32::MAX), |_| true).expect("resolved bools");
     let spans: Vec<_> = reports.into_iter().map(|r| r.finding.range).collect();
     assert_eq!(spans, [48..57, 64..73, 34..41, 123..132, 109..116]);
 }
@@ -1373,7 +1386,7 @@ fn boolean_discarded_values() {
         ("clippy::collapsible_else_if", "{()}else{if b {2}else{3};}"),
     ] {
         let input = format!("fn f(a:bool,b:bool){{if a {branches}}}");
-        assert!(proposals(&input, Group::Booleans, rule).is_empty(), "{rule}");
+        assert!(proposals(&input, Group::Booleans(u32::MAX), rule).is_empty(), "{rule}");
     }
 }
 
@@ -1382,7 +1395,7 @@ fn boolean_discarded_values() {
 fn boolean_pattern_branches() {
     let input = "fn f(v:Option<u8>,b:bool)->i32{if let Some(_)=v {1}else{if b {2}else{3}}}";
     assert_eq!(
-        proposals(input, Group::Booleans, "clippy::collapsible_else_if"),
+        proposals(input, Group::Booleans(u32::MAX), "clippy::collapsible_else_if"),
         [Some(
             "fn f(v:Option<u8>,b:bool)->i32{if let Some(_)=v {1}else if b {2}else{3}}".to_owned()
         )]
@@ -1405,13 +1418,16 @@ fn boolean_lazy_values() {
         ),
     ] {
         let wrap = |s: &str| format!("fn f(a:bool,x:(u8,u8)){{let _={s};}}");
-        assert_eq!(proposals(&wrap(before), Group::Booleans, rule), [Some(wrap(after))]);
+        assert_eq!(
+            proposals(&wrap(before), Group::Booleans(u32::MAX), rule),
+            [Some(wrap(after))]
+        );
     }
     for other in [
         "fn f(a:bool,c:bool)->Option<u8>{if c { None } else if a { Some(1) } else { None }}",
         "fn f(a:bool)->Option<u8>{if a { Some(g()?) } else { None }}",
     ] {
-        assert!(proposals(other, Group::Booleans, rule).is_empty(), "{other}");
+        assert!(proposals(other, Group::Booleans(u32::MAX), rule).is_empty(), "{other}");
     }
 }
 
@@ -1419,7 +1435,14 @@ fn boolean_lazy_values() {
 /// A finding there fails a build that denies warnings. An edit must not remove a comment after the inner `if`.
 #[test]
 fn boolean_nested_conditions() {
-    let found = |input| proposals_in(input, Group::Booleans, "clippy::collapsible_if", Edition::E2021);
+    let found = |input| {
+        proposals_in(
+            input,
+            Group::Booleans(u32::MAX),
+            "clippy::collapsible_if",
+            Edition::E2021,
+        )
+    };
     for input in [
         "fn f(a:bool,v:Option<u8>){if a { if let Some(_)=v { return; } }}",
         "fn f(a:bool,b:bool){if a { /* why */ if b { return; } }}",

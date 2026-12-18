@@ -71,8 +71,9 @@ pub enum Group<'a> {
     Docs(Option<(&'a str, &'a str)>),
     /// Unsigned shifts, signed remainders and direct floating constants.
     Numbers,
-    /// Pure conditions, default integer results and eager values.
-    Booleans,
+    /// Pure conditions, default integer results, eager values and the minimum Rust 1.x minor version.
+    /// Use `u32::MAX` when the package states no version.
+    Booleans(u32),
     /// Direct parameter types, immutable borrows and standard pointers.
     Spans,
     /// Flat scopes with local calls and ordinary return positions.
@@ -346,7 +347,7 @@ pub fn check_with(
         Group::Format => format::run(root, &mut out),
         Group::Docs(include) => docs::run(root, &mut out, include, exports),
         Group::Numbers => numbers::run(root, &mut out),
-        Group::Booleans => booleans::run(root, &mut out, &enabled),
+        Group::Booleans(minor) => booleans::run(root, &mut out, &enabled, minor),
         Group::Spans => spans::run(root, &mut out),
         Group::Statements => statements::run(root, &mut out),
         Group::Storage => storage::run(root, &mut out),
@@ -609,6 +610,10 @@ fn branches(n: Node<'_>) -> Option<(Node<'_>, Node<'_>, Option<Node<'_>>)> {
     }
     let mut it = n.child_nodes();
     Some((one(it.next()?)?, it.next()?, it.next()))
+}
+// A const function, a constant, a static or a const block. Only const functions can run in them.
+fn const_context(n: Node<'_>) -> bool {
+    matches!(n.kind(), N::Item | N::Expression) && (word(n, "const") || word(n, "static"))
 }
 fn integer(n: Node<'_>) -> Option<u64> {
     let s = src(n).replace('_', "");
