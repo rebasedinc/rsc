@@ -729,3 +729,28 @@ fn borrowed_reference_patterns() {
         ]
     );
 }
+
+/// A code span can hold line breaks. pulldown-cmark gives no soft break inside it, so the pinned
+/// `doc_lazy_continuation` does not read those lines. An unmatched backtick is text and opens no code span (ignore).
+/// The controls keep their findings.
+/// Before, the native rule reported each line of the code span (corpus run 71: opentelemetry-semantic-conventions).
+#[test]
+fn code_span_lines() {
+    let source = "//! - `[\n//!  \"a\",\n//! ]` text\n//! lazy\n//!\n//! - `unclosed\n//! lazy\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let lines: Vec<_> = check(tree.root(), Group::Docs(None), |rule| {
+        rule == "clippy::doc_lazy_continuation"
+    })
+    .expect("valid source")
+    .into_iter()
+    .map(|hit| {
+        source
+            .get(..hit.finding.range.start)
+            .unwrap_or_default()
+            .matches('\n')
+            .count()
+            + 1
+    })
+    .collect();
+    assert_eq!(lines, [4, 7]);
+}

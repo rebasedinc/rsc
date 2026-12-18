@@ -84,6 +84,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
         // The open list items, each the width from the text column of its parent to its own, and whether a paragraph
         // is open.
         let (mut items, mut open_paragraph) = (Vec::<usize>::new(), false);
+        // The backtick run of a code span that an earlier line opened. Its line breaks are no soft breaks.
+        let mut ticks = 0;
         let mut words = Words::new(lines.iter().map(|a| content(Some(a))), false);
         // Clippy reports paragraph ends first and hard line breaks last.
         let first = out.0.len();
@@ -114,14 +116,14 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
                 open_paragraph = false;
             } else if open_paragraph && mark.is_none() && !rest.starts_with(['#', '>']) {
                 // A soft break inside a list item. The pinned rule compares the spaces with the open indents.
-                if spaces < depth && !rest.starts_with('\t') {
+                if ticks == 0 && spaces < depth && !rest.starts_with('\t') {
                     out.add(
                         "clippy::doc_lazy_continuation",
                         "doc list item without indentation",
                         start..start + spaces,
                     )
                     .edit(start + spaces..start + spaces, REVIEW, " ".repeat(depth - spaces));
-                } else if spaces > depth && !items.is_empty() {
+                } else if ticks == 0 && spaces > depth && !items.is_empty() {
                     out.add(
                         "clippy::doc_overindented_list_items",
                         "doc list item overindented",
@@ -130,6 +132,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
                     .replace(REVIEW, " ".repeat(depth));
                 }
             } else {
+                ticks = 0;
                 // A new block closes each item whose text column the line does not reach.
                 while items.iter().sum::<usize>() > spaces {
                     items.pop();
@@ -150,6 +153,19 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
                         continue;
                     }
                 }
+            }
+            ticks = if rest.is_empty() { 0 } else { code_span(ticks, rest) };
+            // An unmatched run is literal text. The code span must close in the same paragraph.
+            if ticks > 0
+                && !lines
+                    .get(i + 1..)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|a| content(Some(a)))
+                    .take_while(|l| !l.trim().is_empty())
+                    .any(|l| runs(l).any(|run| run == ticks))
+            {
+                ticks = 0;
             }
             if line.ends_with("  ") {
                 let mut hit = Report::new(
@@ -808,4 +824,22 @@ impl<'a> Words<'a> {
             self.pending.push(hit);
         }
     }
+}
+
+// The open backtick run after a line: a run opens a code span, and a run of the same length closes it.
+fn code_span(open: usize, line: &str) -> usize {
+    runs(line).fold(open, |open, run| {
+        if open == 0 {
+            run
+        } else if open == run {
+            0
+        } else {
+            open
+        }
+    })
+}
+
+// The lengths of the backtick runs of a line.
+fn runs(line: &str) -> impl Iterator<Item = usize> {
+    line.split(|c| c != '`').map(str::len).filter(|n| *n > 0)
 }
