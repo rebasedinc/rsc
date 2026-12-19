@@ -7741,7 +7741,7 @@ fn measure(
                 || matches!(previous, b"unsafe" | b"async")
                     && source[..range.start - start].trim_ascii_end() == previous);
         if kind == Kind::Punct(b'{')
-            && (last_dot.is_some_and(|at| range.start < at) || block_receiver || single_blocks && previous == b"|")
+            && (last_dot.is_some_and(|at| range.start < at) || block_receiver || previous == b"|")
             && let Some((_, close)) = tokens.next_if(|(k, _)| *k == Kind::Punct(b'}'))
         {
             width += 2 + usize::from(word);

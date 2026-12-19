@@ -9268,3 +9268,31 @@ fn g() {
     check_options(target, target, Options::new(StyleEdition::E2024));
     check_options(joined, target, Options::new(StyleEdition::E2024));
 }
+
+/// An empty closure body counts as `{}` on its row, as rustfmt prints it. So a call with an empty callback and a wide
+/// argument list is vertical below the binding too, and stays beside it (`choose_rhs`). Before, the list could not be
+/// measured, and the call moved below the binding at 120 columns. The target is the pinned rustfmt output at 120
+/// columns for the formatted and joined spellings.
+#[test]
+fn an_empty_closure_body_counts_on_its_row() {
+    let target = br##"fn f() {
+    block_on(async {
+        let output = Box::new(Output(tokens.clone(), sender));
+        let mut child = super::start_for(
+            context,
+            &spec,
+            &held[0],
+            std::future::pending(),
+            |_| {},
+            (false, Some(output), None),
+        )
+        .await
+        .unwrap();
+    });
+}
+"##;
+    let joined = br##"fn f() { block_on(async { let output = Box::new(Output(tokens.clone(), sender)); let mut child = super::start_for( context, &spec, &held[0], std::future::pending(), |_| {}, (false, Some(output), None), ) .await .unwrap(); }); } 
+"##;
+    check_options(target, target, width(120, Heuristics::Default));
+    check_options(joined, target, width(120, Heuristics::Default));
+}
