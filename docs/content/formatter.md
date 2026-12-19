@@ -2,10 +2,10 @@
 
 The experimental `rsc-fmt` crate formats a tree from `rsc-syntax`. TC1.4 remains open.
 The caller supplies the source language edition when it parses the file.
-The caller selects the formatting style separately. Both launch profiles use default rustfmt options.
+The caller selects the style edition and the other [settings](#settings) separately.
 
 1. Parse the complete source file with `rsc_syntax::parse`.
-2. Call `rsc_fmt::format` with the borrowed tree and a `StyleEdition`.
+2. Call `rsc_fmt::format` with the borrowed tree and the `Options`.
 3. Retain the original file if the formatter returns an error.
 
 ```rust
@@ -13,7 +13,7 @@ use rsc_fmt::{Options, StyleEdition, format};
 use rsc_syntax::{Edition, parse};
 
 let tree = parse(b"fn answer()->i32{42}", Edition::E2021);
-let options = Options { style_edition: StyleEdition::E2024 };
+let options = Options::new(StyleEdition::E2024);
 let bytes = format(&tree, options).expect("supported layout");
 assert_eq!(&*bytes, b"fn answer() -> i32 {\n    42\n}\n");
 ```
@@ -1233,6 +1233,34 @@ The comparison records the byte difference. This case has no exception.
 Both styles also drop the comment from `use library::item /* inline */;` at the end of a file.
 The native formatter keeps the comment after the semicolon.
 
+## Settings
+
+`Options` holds the rustfmt settings that the formatter supports. `Options::new` gives the rustfmt defaults for one style edition.
+
+| rustfmt setting | `Options` field | Values |
+| --- | --- | --- |
+| `style_edition` | `style_edition` | `2021` and `2024` |
+| `max_width` | `width` | 10 through 250 columns. The default is 100. |
+| `use_small_heuristics` | `width` | `"Default"`, `"Max"` and `"Off"` |
+| `newline_style` | `newline_style` | `"Auto"`, `"Unix"` and `"Windows"`. The caller resolves `"Native"` for its platform. |
+
+```rust
+use rsc_fmt::{Heuristics, Options, StyleEdition, Width};
+
+let width = Width::new(120, Heuristics::Default).expect("supported width");
+let options = Options { width, ..Options::new(StyleEdition::E2024) };
+```
+
+`Width::new` returns `None` outside 10 through 250 columns. The layout stores a measured width in one byte. The limit keeps each sum of a width and its punctuation inside that byte.
+
+The layout derives each row width from `Width` once per file, as rustfmt does in [`WidthHeuristics`](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/config/options.rs#L329).
+`"Default"` gives a call, an array and a chain 60 columns, an attribute 70, a record 18, a variant 35 and a one-line `if` or `let`-`else` 50.
+Above 100 columns, each width grows with `max_width / 100`, rounded to a tenth. At 120 columns a call gets 72 columns.
+`"Max"` gives each row the whole line. `"Off"` keeps only the line limit.
+
+Rustfmt can also set one row width alone, such as `fn_call_width`. Its heuristics always give a call, an array and a chain one value, so the formatter keeps one value for the three.
+A project that sets one row width alone needs the reference formatter. The formatter keeps `tab_spaces = 4` and spaces for indentation.
+
 ## Line ends
 
 The first line end of a file selects the style of the file. Each line end between two tokens of the result has that style.
@@ -1240,6 +1268,7 @@ This is the behavior that rustfmt documents for its default `newline_style = "Au
 A line end inside a string or a comment keeps its bytes, as each token does. The formatter never changes the spelling of a token.
 For example, the tests of `indoc` 2.0.8 hold strings with `\r\n` in files with `\n` line ends. Those strings stay as they are.
 A file without a line end gets `\n`.
+`NewlineStyle::Unix` and `NewlineStyle::Windows` select `\n` or `\r\n` between tokens instead. A token still keeps its bytes.
 
 Pinned rustfmt does not follow its documentation. It reads the style from text in which the compiler already replaced each `\r\n`, so it never finds the `\r\n` style.
 It writes `\n` at each line end of a file that it edits, also inside a string. It leaves a formatted file with `\r\n` line ends unchanged, because it compares its result with the source after the same replacement.

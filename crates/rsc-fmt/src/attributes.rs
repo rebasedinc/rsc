@@ -204,6 +204,7 @@ fn spelling<'s>(element: Element<'s>, source: &'s [u8]) -> &'s [u8] {
 
 /// Format paths, literal values, and parenthesized metadata. Other attribute inputs keep their original bytes.
 pub(super) fn write_meta(
+    lim: crate::Limits,
     node: SyntaxNode<'_>,
     column: usize,
     style: crate::StyleEdition,
@@ -251,7 +252,7 @@ pub(super) fn write_meta(
         // Style 2024 lets ordinary strings exceed that width. Named values keep their own layout.
         overlong |= depth != 0
             && !assigned
-            && column + 4 + text.len() >= 100
+            && column + 4 + text.len() >= lim.max
             && (style == crate::StyleEdition::E2021 || !text.starts_with(b"\""));
         assigned = text == b"=";
     })
@@ -264,21 +265,21 @@ pub(super) fn write_meta(
         matches!(c, Element::Token(Kind::Keyword, r)
         if &raw[r.start - node.range().start..r.end - node.range().start] == b"unsafe")
     });
-    if derive && (multiline || column + width + 3 > 100) {
+    if derive && (multiline || column + width + 3 > lim.max) {
         // Keep punctuation visible to other attributes. A vertical derive normally adds a final comma.
         if !trailing_comma {
             return false;
         }
         let items = width.saturating_sub(open.len() + b"derive(,)]".len());
         // The list budget charges six columns per comment. The flat width already includes a space.
-        let vertical = multiline || column + 4 + items + (COMMENT_COST - 1) * comments > 100;
+        let vertical = multiline || column + 4 + items + (COMMENT_COST - 1) * comments > lim.max;
         write(open);
-        write_derive(node, prefix, column + 4, vertical, write);
+        write_derive(lim, node, prefix, column + 4, vertical, write);
         return true;
     }
     let mut groups = Vec::new();
-    let limit = 100 - usize::from(comma);
-    if !derive && (column + width > limit || width - open.len() > 70) {
+    let limit = lim.max - usize::from(comma);
+    if !derive && (column + width > limit || width - open.len() > lim.attr) {
         let mut current: Option<usize> = None;
         let mut offset = open.len();
         let mut after_comma = false;
@@ -307,7 +308,7 @@ pub(super) fn write_meta(
             {
                 let group = &mut groups[i];
                 group.width = offset - group.width;
-                group.vertical = group.multiple && (group.vertical || group.width > 70);
+                group.vertical = group.multiple && (group.vertical || group.width > lim.attr);
                 current = group.parent;
                 if group.vertical
                     && let Some(p) = current
@@ -319,7 +320,7 @@ pub(super) fn write_meta(
             offset += text.iter().position(|&b| b == b'\n').unwrap_or(text.len()) + usize::from(space);
         })
         .expect("the metadata passed validation");
-        if groups.is_empty() && column + width > 100 && path != Some(b"doc") {
+        if groups.is_empty() && column + width > lim.max && path != Some(b"doc") {
             return false;
         }
     }
@@ -372,7 +373,14 @@ pub(super) fn write_meta(
 const COMMENT_COST: usize = 6;
 
 /// Keep a short leading comment with its name. A trailing comment follows the name's comma.
-fn write_derive(node: SyntaxNode<'_>, prefix: usize, indent: usize, vertical: bool, mut write: impl FnMut(&[u8])) {
+fn write_derive(
+    lim: crate::Limits,
+    node: SyntaxNode<'_>,
+    prefix: usize,
+    indent: usize,
+    vertical: bool,
+    mut write: impl FnMut(&[u8]),
+) {
     let raw = node.text();
     let mut newline = false;
     let mut comment_width = 0;
@@ -428,7 +436,7 @@ fn write_derive(node: SyntaxNode<'_>, prefix: usize, indent: usize, vertical: bo
                 .take_while(|&&b| !matches!(b, b',' | b')' | b'/'))
                 .filter(|b| !b.is_ascii_whitespace())
                 .count();
-            newline = indent + comment_width + COMMENT_COST + name + b", ".len() > 100;
+            newline = indent + comment_width + COMMENT_COST + name + b", ".len() > lim.max;
         }
         if closing {
             write(b"\n");

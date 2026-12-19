@@ -35,7 +35,13 @@ pub(super) fn grouped_result(result: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
 }
 
 impl ReturnBounds {
-    pub(super) fn read(signature: SyntaxNode<'_>, indent: usize, after_params: usize, legacy: bool) -> Option<Self> {
+    pub(super) fn read(
+        lim: crate::Limits,
+        signature: SyntaxNode<'_>,
+        indent: usize,
+        after_params: usize,
+        legacy: bool,
+    ) -> Option<Self> {
         let result = signature.child_nodes().find(|&n| n.kind() == NodeKind::Type)?;
         let inner = grouped_result(result);
         let grouped = inner.is_some();
@@ -64,13 +70,13 @@ impl ReturnBounds {
                 _ => {}
             }
         }
-        let bounds = usize::from(flat(ty, head.end)?);
+        let bounds = usize::from(flat(lim, ty, head.end)?);
         let Some(list) = list else {
             // Measure the arrow and both parentheses before moving a grouped result to its own line.
             let prefix = 3 + 2 * usize::from(grouped);
-            let vertical_group = grouped && !legacy && indent + prefix + bounds > 100;
+            let vertical_group = grouped && !legacy && indent + prefix + bounds > lim.max;
             let base = if vertical_group { 4 } else { prefix };
-            let split_bounds = plus.is_some() && indent + base + bounds > 100;
+            let split_bounds = plus.is_some() && indent + base + bounds > lim.max;
             let hanging = if legacy { 7 + usize::from(grouped) } else { 0 };
             // A split parameter list leaves its closing parenthesis and a space before the arrow.
             let offset = if legacy && plus.is_some() {
@@ -81,12 +87,12 @@ impl ReturnBounds {
                 base
             };
             let first_width = match plus {
-                Some(end) => usize::from(flat_until(ty, head.end, end)?),
+                Some(end) => usize::from(flat_until(lim, ty, head.end, end)?),
                 None => bounds,
             };
-            let vertical = open.is_some() && indent + offset + first_width > 100;
+            let vertical = open.is_some() && indent + offset + first_width > lim.max;
             let line = if vertical {
-                usize::from(flat_until(ty, head.end, open? + 1)?)
+                usize::from(flat_until(lim, ty, head.end, open? + 1)?)
             } else if split_bounds {
                 first_width
             } else {
@@ -104,27 +110,27 @@ impl ReturnBounds {
                 group: vertical_group.then_some(result.range().start),
                 hanging,
                 end: result.range().end,
-                split_params: !vertical_group && after_params + prefix + 5 + line > 100 + close,
+                split_params: !vertical_group && after_params + prefix + 5 + line > lim.max + close,
                 split_bounds,
                 vertical,
             });
         };
         let open = list.range().start;
-        let width = 3 + usize::from(flat(list, open)?); // use<...>
+        let width = 3 + usize::from(flat(lim, list, open)?); // use<...>
         // The reference measures the bounds without "impl ". The arrow consumes three columns.
-        let split_bounds = indent + 3 + bounds > 100;
+        let split_bounds = indent + 3 + bounds > lim.max;
         let hanging = legacy && plus.is_some();
-        let available = 100usize.saturating_sub(indent + 3 + 4 * usize::from(hanging));
+        let available = lim.max.saturating_sub(indent + 3 + 4 * usize::from(hanging));
         let first_line = 3 + if !split_bounds {
             5 + bounds
         } else if let Some(at) = plus.filter(|&at| at < open) {
-            usize::from(flat_until(ty, head.start, at)?)
+            usize::from(flat_until(lim, ty, head.start, at)?)
         } else if width > available {
             9 // impl use<
         } else {
             5 + width
         };
-        let split_params = after_params + first_line > 100;
+        let split_params = after_params + first_line > lim.max;
         let offset = if hanging {
             4
         } else if split_params {
@@ -137,14 +143,14 @@ impl ReturnBounds {
         Some(Self {
             open: Some(open),
             flat_end: plus
-                .filter(|&at| at < open && bound_indent + first_line - 3 <= 100)
+                .filter(|&at| at < open && bound_indent + first_line - 3 <= lim.max)
                 .unwrap_or(0),
             group: None,
             hanging: if legacy { 7 } else { 0 },
             end: ty.range().end,
             split_params,
             split_bounds,
-            vertical: split_bounds && indent + offset + 3 + width > 100,
+            vertical: split_bounds && indent + offset + 3 + width > lim.max,
         })
     }
 }
@@ -164,10 +170,12 @@ pub(super) struct Group {
 }
 
 /// Rustfmt formats each method type separately before it joins them inside the angle brackets.
-pub(super) fn method_type(args: SyntaxNode<'_>) -> u8 {
+pub(super) fn method_type(lim: crate::Limits, args: SyntaxNode<'_>) -> u8 {
     args.children()
         .filter_map(|child| match child {
-            Element::Node(ty) if ty.kind() == NodeKind::Type && ty.text().contains(&b'<') => flat(ty, ty.range().start),
+            Element::Node(ty) if ty.kind() == NodeKind::Type && ty.text().contains(&b'<') => {
+                flat(lim, ty, ty.range().start)
+            }
             _ => None,
         })
         .max()
@@ -175,7 +183,7 @@ pub(super) fn method_type(args: SyntaxNode<'_>) -> u8 {
 }
 
 impl Group {
-    pub(super) fn read(node: SyntaxNode<'_>, start: usize, close: u8, method: bool) -> Self {
+    pub(super) fn read(lim: crate::Limits, node: SyntaxNode<'_>, start: usize, close: u8, method: bool) -> Self {
         let mut children = node.child_nodes().filter(|&n| n.kind() == NodeKind::Type).peekable();
         let first = children.next();
         let multiple = children.peek().is_some();
@@ -199,18 +207,22 @@ impl Group {
             .find(|n| {
                 n.text().starts_with(b"(")
                     && (lone && (close == b'>' || singleton)
-                        || method && flat(*n, n.range().start).is_none_or(|w| w > 62))
+                        || method && flat(lim, *n, n.range().start).is_none_or(|w| usize::from(w) > lim.call + 2))
             })
-            .and_then(|n| flat_until(node, start, n.range().start));
-        let width = flat(node, start).unwrap_or(0);
+            .and_then(|n| flat_until(lim, node, start, n.range().start));
+        let width = flat(lim, node, start).unwrap_or(0);
         Self {
             close,
-            method_type: method.then(|| method_type(node)),
+            method_type: method.then(|| method_type(lim, node)),
             pattern_suffix: None,
             pattern_list: false,
             width,
-            multiline: multiple && close == b')' && node.kind() == NodeKind::Type && width > 62
-                || close == b'>' && inner_prefix.is_none() && !method && width > 60 && breaks_tuple(node),
+            multiline: multiple && close == b')' && node.kind() == NodeKind::Type && usize::from(width) > lim.call + 2
+                || close == b'>'
+                    && inner_prefix.is_none()
+                    && !method
+                    && usize::from(width) > lim.call
+                    && breaks_tuple(lim, node),
             inner_prefix,
             singleton,
             trailing_comma: true,
@@ -220,6 +232,7 @@ impl Group {
 
     /// A pattern can contain several groups. Stop at the closer of this tuple, constructor or slice.
     pub(super) fn pattern(
+        lim: crate::Limits,
         children: Children<'_>,
         named: bool,
         arm: bool,
@@ -242,15 +255,17 @@ impl Group {
                 Element::Token(Kind::Punct(b','), _) => comma = true,
                 Element::Token(Kind::Whitespace, _) => {}
                 Element::Node(n) => {
-                    let record = crate::layout::multiline_record_pattern(n);
+                    let record = crate::layout::multiline_record_pattern(lim, n);
                     multiline |= record;
                     alternatives |= n.text().contains(&b'|');
-                    let child_width = flat(n, n.range().start);
+                    let child_width = flat(lim, n, n.range().start);
                     width = width
                         .and_then(|w| child_width.map(|v| w.saturating_add(v).saturating_add(2 * u8::from(count > 0))));
                     // A constructor cannot share its first line with a split slice pattern.
                     if !legacy && n.text().starts_with(b"[") {
-                        vertical |= record || child_width.is_some_and(|w| w > 62) && n.child_nodes().nth(1).is_some();
+                        vertical |= record
+                            || child_width.is_some_and(|w| usize::from(w) > lim.call + 2)
+                                && n.child_nodes().nth(1).is_some();
                     }
                     // A binding cannot put the record header beside the constructor.
                     vertical |=
@@ -265,7 +280,7 @@ impl Group {
                             // A record pattern can move its fields below the constructor.
                             n.children().find_map(|c| match c {
                                 Element::Token(Kind::Punct(b'{'), r) => {
-                                    flat_until(n, n.range().start, r.start).map(|prefix| prefix.saturating_add(4))
+                                    flat_until(lim, n, n.range().start, r.start).map(|prefix| prefix.saturating_add(4))
                                 }
                                 _ => None,
                             })
@@ -273,7 +288,7 @@ impl Group {
                             // Count the outer parentheses and the opening one of the nested pattern.
                             n.children().find_map(|c| match c {
                                 Element::Token(Kind::Punct(b'('), r) => {
-                                    flat_until(n, n.range().start, r.start).map(|prefix| prefix.saturating_add(3))
+                                    flat_until(lim, n, n.range().start, r.start).map(|prefix| prefix.saturating_add(3))
                                 }
                                 _ => None,
                             })
@@ -299,7 +314,7 @@ impl Group {
             pattern_list: slice || !named && count > 1 || alternatives,
             multiline: vertical
                 || if slice {
-                    !legacy && (multiline || count > 1 && width > 62)
+                    !legacy && (multiline || count > 1 && usize::from(width) > lim.call + 2)
                 } else {
                     count > 1 && multiline
                 },
@@ -315,9 +330,9 @@ impl Group {
     }
 
     /// The result type shares the line budget with the inputs of a function pointer.
-    pub(super) fn function(node: SyntaxNode<'_>, start: usize) -> Self {
-        let width = flat(node, start).unwrap_or(0);
-        let mut multiline = width > 60 && breaks_tuple(node);
+    pub(super) fn function(lim: crate::Limits, node: SyntaxNode<'_>, start: usize) -> Self {
+        let width = flat(lim, node, start).unwrap_or(0);
+        let mut multiline = usize::from(width) > lim.call && breaks_tuple(lim, node);
         let mut variadic = false;
         let mut attribute = false;
         let mut after_inputs = false;
@@ -328,7 +343,8 @@ impl Group {
                 Element::Token(Kind::Punct(b'.'), _) => variadic = true,
                 Element::Token(Kind::Punct(b')'), _) => after_inputs = true,
                 Element::Node(n) if after_inputs && n.kind() == NodeKind::Type => {
-                    result = flat(n, n.range().start).filter(|&w| w <= 60 || !breaks_tuple(n));
+                    result =
+                        flat(lim, n, n.range().start).filter(|&w| usize::from(w) <= lim.call || !breaks_tuple(lim, n));
                 }
                 Element::Token(Kind::LineComment(_), _) => multiline = true,
                 Element::Node(n) if n.kind() == NodeKind::Attribute => {
@@ -354,9 +370,9 @@ impl Group {
 }
 
 /// A named parameter can put its attribute on a separate line if the type cannot fit.
-pub(super) fn parameter(node: SyntaxNode<'_>) -> Option<(u8, u8)> {
+pub(super) fn parameter(lim: crate::Limits, node: SyntaxNode<'_>) -> Option<(u8, u8)> {
     let mut parts = node.children().filter_map(|c| match c {
-        Element::Node(n) if n.kind() == NodeKind::Pattern => flat(n, n.range().start),
+        Element::Node(n) if n.kind() == NodeKind::Pattern => flat(lim, n, n.range().start),
         Element::Node(n) if n.kind() == NodeKind::Type => {
             // Generic arguments can wrap below the attribute.
             let r = n.range();
@@ -365,7 +381,7 @@ pub(super) fn parameter(node: SyntaxNode<'_>) -> Option<(u8, u8)> {
                 .iter()
                 .position(|&b| b == b'<')
                 .map_or(r.end, |i| r.start + i + 1);
-            flat_until(n, r.start, end)
+            flat_until(lim, n, r.start, end)
         }
         _ => None,
     });
@@ -387,7 +403,7 @@ pub(super) fn single_attribute(node: SyntaxNode<'_>, at: usize) -> bool {
 }
 
 /// Measure from the first plus sign to the end of this list. The initializer has a separate budget.
-pub(super) fn bounds_tail(node: SyntaxNode<'_>, start: usize) -> (usize, usize) {
+pub(super) fn bounds_tail(lim: crate::Limits, node: SyntaxNode<'_>, start: usize) -> (usize, usize) {
     let end = node
         .children()
         .find_map(|child| match child {
@@ -396,12 +412,12 @@ pub(super) fn bounds_tail(node: SyntaxNode<'_>, start: usize) -> (usize, usize) 
             _ => None,
         })
         .unwrap_or_else(|| node.range().end);
-    let width = flat_until(node, start, end).map_or(101, usize::from);
+    let width = flat_until(lim, node, start, end).map_or(lim.max + 1, usize::from);
     (end, width)
 }
 
 /// Measure one where predicate with its keyword. An optional trailing comma consumes no space.
-pub(super) fn single_where(node: SyntaxNode<'_>, observed: bool) -> Option<u8> {
+pub(super) fn single_where(lim: crate::Limits, node: SyntaxNode<'_>, observed: bool) -> Option<u8> {
     let range = node.range();
     let comma = node.children().find_map(|c| match c {
         Element::Token(Kind::Punct(b','), r) => Some(r),
@@ -415,13 +431,14 @@ pub(super) fn single_where(node: SyntaxNode<'_>, observed: bool) -> Option<u8> {
     } else {
         range.end
     };
-    measure(node, range.start, end, (!observed).then_some(node)).filter(|&width| width <= 60 || !breaks_tuple(node))
+    measure(lim, node, range.start, end, (!observed).then_some(node))
+        .filter(|&width| usize::from(width) <= lim.call || !breaks_tuple(lim, node))
 }
 
 /// A trait alias can put the entire where clause after the equals sign.
-pub(super) fn alias_width(item: SyntaxNode<'_>, start: usize, observed: bool) -> Option<u8> {
+pub(super) fn alias_width(lim: crate::Limits, item: SyntaxNode<'_>, start: usize, observed: bool) -> Option<u8> {
     let clause = item.child_nodes().find(|&n| !observed && n.kind() == NodeKind::Where);
-    measure(item, start, item.range().end - 1, clause)
+    measure(lim, item, start, item.range().end - 1, clause)
 }
 
 pub(super) fn empty_angles(node: SyntaxNode<'_>) -> bool {
@@ -461,6 +478,7 @@ pub(super) fn after_empty_binder(mut children: Children<'_>) -> Option<Children<
 
 /// Measure the first bound and all bounds of one predicate. Stop at its comma.
 pub(super) fn where_bounds(
+    lim: crate::Limits,
     mut children: Children<'_>,
     source: &[u8],
     observed: bool,
@@ -483,7 +501,7 @@ pub(super) fn where_bounds(
             Element::Token(Kind::Punct(b'?'), _) => 1,
             Element::Token(Kind::Lifetime | Kind::RawLifetime, r) if source[r.clone()].is_ascii() => {
                 first_lifetime.get_or_insert(r.start);
-                u8::try_from(r.len()).unwrap_or(101)
+                u8::try_from(r.len()).unwrap_or(lim.over)
             }
             // Count the space after the binder with the keyword. Its generic parameters have their own width.
             Element::Token(Kind::Keyword, r) if &source[r.clone()] == b"for" => {
@@ -510,9 +528,9 @@ pub(super) fn where_bounds(
                                 if !source[r.end..list.range().end].trim_ascii_start().starts_with(b">"))
                                 })
                         });
-                    inputs = Some((open, width.saturating_add(flat_until(n, last_trait, open + 1)?)));
+                    inputs = Some((open, width.saturating_add(flat_until(lim, n, last_trait, open + 1)?)));
                 }
-                flat(n, last_trait)?
+                flat(lim, n, last_trait)?
             }
             _ => return None,
         };
@@ -530,12 +548,12 @@ pub(super) fn where_bounds(
 }
 
 /// Return the flat width of a parameter or tuple field. A multiline type also splits the enclosing list.
-pub(super) fn field(node: SyntaxNode<'_>) -> Option<u8> {
+pub(super) fn field(lim: crate::Limits, node: SyntaxNode<'_>) -> Option<u8> {
     let mut attributes = node.child_nodes().filter(|&n| n.kind() == NodeKind::Attribute);
     if let Some(attr) = attributes.next()
         && (!attr.text().starts_with(b"#[") || attributes.next().is_some())
     {
-        return Some(101);
+        return Some(lim.over);
     }
     // A parameter can contain a record pattern. Its braces do not enclose a const expression.
     let width = if let Some(pattern) = node.children().find_map(|child| match child {
@@ -546,18 +564,18 @@ pub(super) fn field(node: SyntaxNode<'_>) -> Option<u8> {
         if pattern
             .tokens()
             .find(|(k, _)| *k == Kind::Punct(b'{'))
-            .is_some_and(|(_, r)| crate::layout::wide_fields(pattern, r.end))
+            .is_some_and(|(_, r)| crate::layout::wide_fields(lim, pattern, r.end))
         {
-            return Some(101);
+            return Some(lim.over);
         }
-        flat_until(node, node.range().start, span.start)?
-            .saturating_add(flat(pattern, span.start)?)
-            .saturating_add(flat(node, span.end)?)
+        flat_until(lim, node, node.range().start, span.start)?
+            .saturating_add(flat(lim, pattern, span.start)?)
+            .saturating_add(flat(lim, node, span.end)?)
     } else {
-        flat(node, node.range().start)?
+        flat(lim, node, node.range().start)?
     };
-    if width > 60 && breaks_tuple(node) {
-        Some(101)
+    if usize::from(width) > lim.call && breaks_tuple(lim, node) {
+        Some(lim.over)
     } else {
         Some(width)
     }
@@ -571,7 +589,7 @@ fn attributed(node: SyntaxNode<'_>) -> bool {
     node.child_nodes().any(|n| n.kind() == NodeKind::Attribute)
 }
 
-pub(super) fn variant_width(variant: SyntaxNode<'_>) -> Option<usize> {
+pub(super) fn variant_width(lim: crate::Limits, variant: SyntaxNode<'_>) -> Option<usize> {
     let mut width = 0;
     let mut count = 0;
     let mut comments = 0;
@@ -581,7 +599,7 @@ pub(super) fn variant_width(variant: SyntaxNode<'_>) -> Option<usize> {
                 if attributed(f) {
                     return None;
                 }
-                width += usize::from(field(f)?);
+                width += usize::from(field(lim, f)?);
                 count += 1;
             }
             Element::Token(Kind::LineComment(_), _) => return None,
@@ -605,15 +623,17 @@ pub(super) fn variant_width(variant: SyntaxNode<'_>) -> Option<usize> {
 }
 
 /// A mix of single-line and multiline variants expands all named field lists.
-pub(super) fn compact_variants(item: SyntaxNode<'_>) -> bool {
+pub(super) fn compact_variants(lim: crate::Limits, item: SyntaxNode<'_>) -> bool {
     let mut first = None;
     fields(item).all(|v| {
         let multiline = attributed(v)
-            || variant_width(v).is_none_or(|width| {
+            || variant_width(lim, v).is_none_or(|width| {
                 if v.children().any(|c| matches!(c, Element::Token(Kind::Punct(b'{'), _))) {
-                    width > 35
+                    width > lim.variant
                 } else {
-                    width > 60 && (fields(v).nth(1).is_some() || flat(v, v.range().start).is_none_or(|w| w > 95))
+                    width > lim.call
+                        && (fields(v).nth(1).is_some()
+                            || flat(lim, v, v.range().start).is_none_or(|w| usize::from(w) > lim.max - 5))
                 }
             });
         *first.get_or_insert(multiline) == multiline
@@ -621,34 +641,34 @@ pub(super) fn compact_variants(item: SyntaxNode<'_>) -> bool {
 }
 
 /// A plain path has no internal break. Count a leading borrow with its type.
-pub(super) fn path_overflows(ty: SyntaxNode<'_>, used: usize) -> bool {
-    ty.range().len() + used > 100
+pub(super) fn path_overflows(lim: crate::Limits, ty: SyntaxNode<'_>, used: usize) -> bool {
+    ty.range().len() + used > lim.max
         && ty.tokens().all(|(k, _)| {
             matches!(
                 k,
                 Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Punct(b':' | b'&')
             )
         })
-        && flat(ty, ty.range().start).is_some_and(|width| usize::from(width) + used > 100)
+        && flat(lim, ty, ty.range().start).is_some_and(|width| usize::from(width) + used > lim.max)
 }
 
 /// Each nested list adds one indent and reserves a comma. The margin limits recursion to 25 levels.
-pub(super) fn type_overflows(ty: SyntaxNode<'_>, indent: usize, reserve: usize) -> bool {
-    path_overflows(ty, indent + reserve)
-        || indent < 100
-            && ty.range().len() + indent > 95
+pub(super) fn type_overflows(lim: crate::Limits, ty: SyntaxNode<'_>, indent: usize, reserve: usize) -> bool {
+    path_overflows(lim, ty, indent + reserve)
+        || indent < lim.max
+            && ty.range().len() + indent > lim.max - 5
             && ty
                 .descendants_pruned(|kind| kind == NodeKind::Generics)
                 .flat_map(SyntaxNode::child_nodes)
-                .filter(|n| n.kind() == NodeKind::Generics && n.range().len() + indent > 95)
+                .filter(|n| n.kind() == NodeKind::Generics && n.range().len() + indent > lim.max - 5)
                 .any(|list| {
                     list.child_nodes()
-                        .any(|arg| arg.kind() == NodeKind::Type && type_overflows(arg, indent + 4, 1))
+                        .any(|arg| arg.kind() == NodeKind::Type && type_overflows(lim, arg, indent + 4, 1))
                 })
 }
 
 /// Rustfmt retains a declaration if a default type cannot start beside its parameter bounds.
-pub(super) fn default_overflows(item: SyntaxNode<'_>, indent: usize) -> bool {
+pub(super) fn default_overflows(lim: crate::Limits, item: SyntaxNode<'_>, indent: usize) -> bool {
     let Some(params) = item.child_nodes().find(|&n| n.kind() == NodeKind::Generics) else {
         return false;
     };
@@ -670,7 +690,7 @@ pub(super) fn default_overflows(item: SyntaxNode<'_>, indent: usize) -> bool {
                     .descendants()
                     .find(|n| n.kind() == NodeKind::Generics)
                     .map_or_else(|| ty.range().end, |args| args.range().start);
-                if flat_until(params, start, end).is_some_and(|width| indent + usize::from(width) + 1 > 100) {
+                if flat_until(lim, params, start, end).is_some_and(|width| indent + usize::from(width) + 1 > lim.max) {
                     return true;
                 }
             }
@@ -680,30 +700,30 @@ pub(super) fn default_overflows(item: SyntaxNode<'_>, indent: usize) -> bool {
     false
 }
 
-pub(super) fn breaks_tuple(node: SyntaxNode<'_>) -> bool {
-    tuple_break(node).is_some()
+pub(super) fn breaks_tuple(lim: crate::Limits, node: SyntaxNode<'_>) -> bool {
+    tuple_break(lim, node).is_some()
 }
 
 /// Returns the byte after the first tuple opening that requires a new line.
-pub(super) fn tuple_break(node: SyntaxNode<'_>) -> Option<usize> {
+pub(super) fn tuple_break(lim: crate::Limits, node: SyntaxNode<'_>) -> Option<usize> {
     node.descendants()
         .find(|n| {
             n.kind() == NodeKind::Type
                 && n.text().starts_with(b"(")
                 && n.range().len() >= 20
-                && Group::read(*n, n.range().start, b')', false).multiline
+                && Group::read(lim, *n, n.range().start, b')', false).multiline
         })
         .map(|n| n.range().start + 1)
 }
 
 /// Measure the expression between the braces of a const argument or default.
-pub(super) fn const_tail(block: SyntaxNode<'_>) -> Option<u8> {
-    let width = chains::operand_width(chains::block_tail(block)?)?;
-    u8::try_from(width.min(101)).ok()
+pub(super) fn const_tail(lim: crate::Limits, block: SyntaxNode<'_>) -> Option<u8> {
+    let width = chains::operand_width(lim, chains::block_tail(block)?)?;
+    u8::try_from(width.min(lim.max + 1)).ok()
 }
 
 /// Keep the beginning of a constant's type beside its name when the type can break inside its delimiters.
-pub(super) fn inner_break(ty: SyntaxNode<'_>, room: usize) -> Option<usize> {
+pub(super) fn inner_break(lim: crate::Limits, ty: SyntaxNode<'_>, room: usize) -> Option<usize> {
     let at = ty.children().find_map(|child| match child {
         Element::Token(Kind::Punct(b';'), r) => Some(r.start),
         Element::Node(path) if path.kind() == NodeKind::Path => path.children().find_map(|child| match child {
@@ -712,7 +732,7 @@ pub(super) fn inner_break(ty: SyntaxNode<'_>, room: usize) -> Option<usize> {
         }),
         _ => None,
     })?;
-    let prefix = flat_until(ty, ty.range().start, at)?;
+    let prefix = flat_until(lim, ty, ty.range().start, at)?;
     (usize::from(prefix) < room).then_some(at)
 }
 
@@ -722,15 +742,21 @@ pub(super) fn separate_prefix(previous: &[u8]) -> bool {
 }
 
 /// A width above 100 has the same layout decision as 101. Each step consumes a physical token.
-pub(super) fn flat(node: SyntaxNode<'_>, start: usize) -> Option<u8> {
-    flat_until(node, start, node.range().end)
+pub(super) fn flat(lim: crate::Limits, node: SyntaxNode<'_>, start: usize) -> Option<u8> {
+    flat_until(lim, node, start, node.range().end)
 }
 
-pub(super) fn flat_until(node: SyntaxNode<'_>, start: usize, end: usize) -> Option<u8> {
-    measure(node, start, end, None)
+pub(super) fn flat_until(lim: crate::Limits, node: SyntaxNode<'_>, start: usize, end: usize) -> Option<u8> {
+    measure(lim, node, start, end, None)
 }
 
-fn measure(node: SyntaxNode<'_>, start: usize, end: usize, clause: Option<SyntaxNode<'_>>) -> Option<u8> {
+fn measure(
+    lim: crate::Limits,
+    node: SyntaxNode<'_>,
+    start: usize,
+    end: usize,
+    clause: Option<SyntaxNode<'_>>,
+) -> Option<u8> {
     let mut tokens = node
         .tokens()
         .take_while(|(_, r)| r.start < end)
@@ -771,7 +797,7 @@ fn measure(node: SyntaxNode<'_>, start: usize, end: usize, clause: Option<Syntax
             if block.range().start != r.start || block.range().end > end {
                 return None;
             }
-            width += 4 + usize::from(const_tail(block).unwrap_or(101));
+            width += 4 + usize::from(const_tail(lim, block).unwrap_or(lim.over));
             while tokens.next_if(|(_, r)| r.start < block.range().end).is_some() {}
         } else if text == b":"
             && tokens
@@ -790,17 +816,17 @@ fn measure(node: SyntaxNode<'_>, start: usize, end: usize, clause: Option<Syntax
                 Kind::Punct(b'}') if node.kind() == NodeKind::Pattern => 1 + usize::from(previous != b"{"),
                 Kind::Punct(b'|' | b'@') if node.kind() == NodeKind::Pattern => 3,
                 Kind::LineComment(_) if matches!(node.kind(), NodeKind::Generics | NodeKind::Path)
-                    || node.kind() == NodeKind::Type && bytes.starts_with(b"(") => return Some(101),
+                    || node.kind() == NodeKind::Type && bytes.starts_with(b"(") => return Some(lim.over),
                 Kind::BlockComment(_) if previous == b"("
                     && let Some((Kind::BlockComment(_), next)) = tokens.peek()
-                    && bytes[r.end - base..next.start - base].contains(&b'\n') => return Some(101),
+                    && bytes[r.end - base..next.start - base].contains(&b'\n') => return Some(lim.over),
                 Kind::BlockComment(_) if previous == b"(" && tokens.peek().is_some_and(|(k, _)| *k == Kind::Punct(b')')) => {
                     if node.kind() == NodeKind::Type && text.contains(&b'\n') {
                         return None;
                     }
-                    chains::token_width(text).unwrap_or(101)
+                    chains::token_width(text).unwrap_or(lim.max + 1)
                 }
-                Kind::BlockComment(_) if node.kind() == NodeKind::Generics => chains::token_width(text).unwrap_or(101) + 1,
+                Kind::BlockComment(_) if node.kind() == NodeKind::Generics => chains::token_width(text).unwrap_or(lim.max + 1) + 1,
                 Kind::BlockComment(_) if node.kind() == NodeKind::Type && bytes.starts_with(b"(") && previous == b"," =>
                     chains::token_width(text)? + 1,
                 Kind::BlockComment(_) if bytes[start - base] == b'+' => {
@@ -840,8 +866,8 @@ fn measure(node: SyntaxNode<'_>, start: usize, end: usize, clause: Option<Syntax
                 _ => return None,
             };
         }
-        if width > 100 {
-            return Some(101);
+        if width > lim.max {
+            return Some(lim.over);
         }
         previous = text;
         word = next_word;

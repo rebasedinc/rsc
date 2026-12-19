@@ -110,7 +110,12 @@ pub(super) struct Shape {
 }
 
 /// A nested method needs room for the literal on its own row, even in style 2024.
-pub(super) fn literals_fit(node: SyntaxNode<'_>, indent: usize, style: crate::StyleEdition) -> bool {
+pub(super) fn literals_fit(
+    lim: crate::Limits,
+    node: SyntaxNode<'_>,
+    indent: usize,
+    style: crate::StyleEdition,
+) -> bool {
     let start = node.range().start;
     let text = node.text();
     node.children().all(|e| match e {
@@ -118,10 +123,10 @@ pub(super) fn literals_fit(node: SyntaxNode<'_>, indent: usize, style: crate::St
         Element::Token(Kind::Literal(Literal::RawStr), _) => true,
         Element::Token(Kind::Literal(_), r) => {
             let literal = &text[r.start - start..r.end - start];
-            literal_fits(literal, indent) || crate::chains::continued_string(literal, style)
+            literal_fits(lim, literal, indent) || crate::chains::continued_string(literal, style)
         }
         Element::Node(group) if group.text().starts_with(b"(") => group.children().all(|item| match item {
-            Element::Token(Kind::Literal(_), r) => literal_fits(&text[r.start - start..r.end - start], indent + 4),
+            Element::Token(Kind::Literal(_), r) => literal_fits(lim, &text[r.start - start..r.end - start], indent + 4),
             _ => true,
         }),
         _ => true,
@@ -129,12 +134,12 @@ pub(super) fn literals_fit(node: SyntaxNode<'_>, indent: usize, style: crate::St
 }
 
 /// The first row reserves indentation and a comma. Only the last row needs the comma after a newline.
-fn literal_fits(text: &[u8], indent: usize) -> bool {
+fn literal_fits(lim: crate::Limits, text: &[u8], indent: usize) -> bool {
     let mut rows = text.split(|&b| b == b'\n').peekable();
     let mut prefix = indent;
     while let Some(row) = rows.next() {
         let reserve = usize::from(rows.peek().is_none() || prefix != 0);
-        if crate::chains::token_width(row).is_none_or(|width| prefix + width + reserve > 100) {
+        if crate::chains::token_width(row).is_none_or(|width| prefix + width + reserve > lim.max) {
             return false;
         }
         prefix = 0;
@@ -257,20 +262,20 @@ pub(super) fn guarded_call(group: SyntaxNode<'_>, source: &[u8]) -> bool {
 }
 
 impl Shape {
-    pub(super) fn call(owner: SyntaxNode<'_>) -> Option<(SyntaxNode<'_>, Self)> {
+    pub(super) fn call(lim: crate::Limits, owner: SyntaxNode<'_>) -> Option<(SyntaxNode<'_>, Self)> {
         let group = call_group(owner)?;
-        Some((group, Self::read(group)?))
+        Some((group, Self::read(lim, group)?))
     }
 
-    pub(super) fn read(node: SyntaxNode<'_>) -> Option<Self> {
-        Self::measure(node).filter(|shape| !shape.multiline)
+    pub(super) fn read(lim: crate::Limits, node: SyntaxNode<'_>) -> Option<Self> {
+        Self::measure(lim, node).filter(|shape| !shape.multiline)
     }
 
-    pub(super) fn measure(node: SyntaxNode<'_>) -> Option<Self> {
-        Self::with_prefix(node, 0)
+    pub(super) fn measure(lim: crate::Limits, node: SyntaxNode<'_>) -> Option<Self> {
+        Self::with_prefix(lim, node, 0)
     }
 
-    fn with_prefix(node: SyntaxNode<'_>, prefix: usize) -> Option<Self> {
+    fn with_prefix(lim: crate::Limits, node: SyntaxNode<'_>, prefix: usize) -> Option<Self> {
         let mut width = 2;
         let mut count = 0;
         let mut short_values = true;
@@ -279,7 +284,7 @@ impl Shape {
         let mut separated = false;
         let mut trailing_comma = false;
         let mut multiline = false;
-        arguments(node, false, |arg| {
+        arguments(lim, node, false, |arg| {
             let columns = crate::chains::token_width(arg.text).unwrap_or(arg.text.len());
             alternative_prefix = alternative_prefix.max(arg.alternative_prefix());
             width += usize::from(arg.separated) + columns + usize::from(arg.comma);
@@ -300,7 +305,7 @@ impl Shape {
             simple,
             multiline,
             alternative_prefix,
-            wraps_arguments: multiline || separated && prefix + width - 2 - usize::from(trailing_comma) > 60,
+            wraps_arguments: multiline || separated && prefix + width - 2 - usize::from(trailing_comma) > lim.call,
         })
     }
 }
@@ -378,8 +383,8 @@ fn simple_index(group: SyntaxNode<'_>) -> bool {
 }
 
 /// Recognize the flat tuple forms supported by the value and type scanners.
-fn simple_tuple(group: SyntaxNode<'_>, types: bool) -> bool {
-    group.range().len() <= 62
+fn simple_tuple(lim: crate::Limits, group: SyntaxNode<'_>, types: bool) -> bool {
+    group.range().len() <= lim.call + 2
         && group.text().starts_with(b"(")
         && group.children().all(|part| match part {
             Element::Token(Kind::Punct(b'(' | b')' | b',') | Kind::Ident | Kind::Whitespace, _) => true,
@@ -390,7 +395,12 @@ fn simple_tuple(group: SyntaxNode<'_>, types: bool) -> bool {
 }
 
 /// Visit each value with its original comma. Only named field and method dots can lose surrounding spaces.
-pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnMut(Argument<'_>)) -> Option<()> {
+pub(super) fn arguments(
+    lim: crate::Limits,
+    node: SyntaxNode<'_>,
+    vertical: bool,
+    mut emit: impl FnMut(Argument<'_>),
+) -> Option<()> {
     let text = node.text();
     let start = node.range().start;
     let mut children = node
@@ -417,7 +427,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnM
     let mut dots = crate::layout::Stack::default();
     let single_line = !text.contains(&b'\n');
     // Width checks never write a continuation. Only a vertical list needs the positions of the dots.
-    let track = vertical && text.len() > 60;
+    let track = vertical && text.len() > lim.call;
     let mut chain = track;
     let mut copied = 0;
     while let Some(child) = children.next() {
@@ -620,7 +630,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnM
                 // A nested invocation stays one operand when its arguments fit the call limit. Count both delimiters.
                 if p == b'!'
                     && let Element::Node(group) = next
-                    && group.range().len() <= 62
+                    && group.range().len() <= lim.call + 2
                     && group.text().is_ascii()
                 {
                     end = group.range().end;
@@ -648,10 +658,10 @@ pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnM
                 if need_operand
                     && group.text().starts_with(b"(")
                     && group.text().is_ascii()
-                    && group.range().len() <= 62
+                    && group.range().len() <= lim.call + 2
                     && !group.text().contains(&b'\n')
                     && (group.text()[1..].trim_ascii_start().starts_with(b"*")
-                        || group.text().contains(&b',') && simple_tuple(group, false)) =>
+                        || group.text().contains(&b',') && simple_tuple(lim, group, false)) =>
             {
                 let range = group.range();
                 let begin = *first.get_or_insert(range.start);
@@ -679,7 +689,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnM
                     compact.extend_from_slice(&text[from - start..group.range().start - start]);
                     let start_args = compact.len();
                     flatten(group, &mut compact)?;
-                    if compact.len() - start_args > 62 {
+                    if compact.len() - start_args > lim.call + 2 {
                         return None;
                     }
                     copied = group.range().end;
@@ -698,7 +708,7 @@ pub(super) fn arguments(node: SyntaxNode<'_>, vertical: bool, mut emit: impl FnM
                     children.next()?;
                     let mut ty = match children.next()? {
                         Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, r) => r,
-                        Element::Node(n) if simple_tuple(n, true) => n.range(),
+                        Element::Node(n) if simple_tuple(lim, n, true) => n.range(),
                         _ => return None,
                     };
                     // A path type such as `Self::Asset` keeps its joint separators.
@@ -928,7 +938,7 @@ pub(super) enum MethodEnd<'s> {
 
 /// The last method can take a literal or a callback that ends in a call.
 /// Move the argument delimiters only when all arguments retain their original tokens.
-fn final_arguments(call: SyntaxNode<'_>) -> Option<(SyntaxNode<'_>, Shape, bool)> {
+fn final_arguments(lim: crate::Limits, call: SyntaxNode<'_>) -> Option<(SyntaxNode<'_>, Shape, bool)> {
     let mut tokens = call
         .children()
         .skip(1)
@@ -959,7 +969,7 @@ fn final_arguments(call: SyntaxNode<'_>) -> Option<(SyntaxNode<'_>, Shape, bool)
     if !matches!(tokens.next(), Some(Element::Token(Kind::Punct(b')'), _))) || !group.text().starts_with(b"(") {
         return None;
     }
-    let shape = Shape::read(group)?;
+    let shape = Shape::read(lim, group)?;
     Some((group, shape, call.range() != group.range()))
 }
 
@@ -987,8 +997,8 @@ fn closure_chain(group: SyntaxNode<'_>) -> bool {
 
 impl<'s> MethodChain<'s> {
     /// A chain with several links breaks even on a fresh row when it passes 60 columns.
-    pub(super) fn breaks(group: SyntaxNode<'_>, width: usize) -> bool {
-        width > 62 + usize::from(group.text()[..group.range().len() - 1].trim_ascii_end().ends_with(b","))
+    pub(super) fn breaks(lim: crate::Limits, group: SyntaxNode<'_>, width: usize) -> bool {
+        width > lim.call + 2 + usize::from(group.text()[..group.range().len() - 1].trim_ascii_end().ends_with(b","))
             && Self::plain(group)
             && group
                 .children()
@@ -1053,6 +1063,7 @@ impl<'s> MethodChain<'s> {
     }
 
     pub(super) fn read(
+        lim: crate::Limits,
         node: SyntaxNode<'s>,
         style: crate::StyleEdition,
         layout: Layout,
@@ -1136,11 +1147,11 @@ impl<'s> MethodChain<'s> {
                 {
                     predicate = Predicate::read(*n);
                     if predicate.is_none() {
-                        arguments = final_arguments(*n);
+                        arguments = final_arguments(lim, *n);
                     }
                     if predicate.is_none() && arguments.is_none() && n.text().contains(&b'\n') {
                         // A block in the last callback can move with its method. Never shift rows inside literals.
-                        final_chain = Self::plain(*n) && links(*n, 1).map(<[u8]>::len).sum::<usize>() > 60;
+                        final_chain = Self::plain(*n) && links(*n, 1).map(<[u8]>::len).sum::<usize>() > lim.call;
                         if !block_group(*n)
                             || !(n.text().ends_with(b"})") && n.text().starts_with(b"(|") || final_chain)
                             || multiline_token(*n)
@@ -1191,7 +1202,7 @@ impl<'s> MethodChain<'s> {
                 && !value.contains(&b'\n')
                 && !(matches!(layout, Layout::Separate)
                     && style == crate::StyleEdition::E2021
-                    && column + value.len() + 2 > 100
+                    && column + value.len() + 2 > lim.max
                     && Self::plain(node))
         {
             return None;
@@ -1228,9 +1239,9 @@ impl<'s> MethodChain<'s> {
             width += last;
         }
         let legacy = style == crate::StyleEdition::E2021;
-        let mut flat = !multiline && column + width + 2 + suffix <= 100 && (count == 1 || width <= 60);
+        let mut flat = !multiline && column + width + 2 + suffix <= lim.max && (count == 1 || width <= lim.call);
         let tail = value.strip_suffix(b",").unwrap_or(value).trim_ascii_end();
-        let mut share = legacy && root <= 60 && tail.strip_suffix(b"?").unwrap_or(tail).ends_with(b")");
+        let mut share = legacy && root <= lim.call && tail.strip_suffix(b"?").unwrap_or(tail).ends_with(b")");
         // A trailing comma counts on the closure line, outside the macro's argument budget.
         // Style 2024 moves a method with a chained argument below the opening parenthesis.
         let mut join_methods = final_chain && flat && !legacy;
@@ -1240,13 +1251,13 @@ impl<'s> MethodChain<'s> {
             let shared = indent + 4 + last + 1 + suffix;
             let args = tail.first.len() + 1 + tail.second.len() - comma;
             let guarded = tail.layout == PredicateLayout::Arguments;
-            share |= shared - comma > 100 || args > 60;
+            share |= shared - comma > lim.max || args > lim.call;
             let end = if share { shared } else { indent + 8 + last + 1 };
             if guarded {
-                share = indent + 4 + tail.second.len() <= 100;
+                share = indent + 4 + tail.second.len() <= lim.max;
                 join_methods = true;
-            } else if !flat && (end > 100 || args > 60) {
-                join_methods = end - comma > 100 || args > 60;
+            } else if !flat && (end > lim.max || args > lim.call) {
+                join_methods = end - comma > lim.max || args > lim.call;
                 tail.layout = if join_methods {
                     PredicateLayout::Arguments
                 } else {
@@ -1258,25 +1269,25 @@ impl<'s> MethodChain<'s> {
             // Try the chain below the assertion before splitting its only method.
             let mut split = shape.wraps_arguments;
             if count == 1 && !closure {
-                flat |= column + width + 2 + suffix <= 100 + usize::from(legacy);
+                flat |= column + width + 2 + suffix <= lim.max + usize::from(legacy);
                 if !flat {
-                    let below = indent + 4 + width < 100;
-                    let method = indent + 4 + last + 1 + suffix <= 100;
+                    let below = indent + 4 + width < lim.max;
+                    let method = indent + 4 + last + 1 + suffix <= lim.max;
                     share = !below && (legacy || !method);
-                    split = !below && (!method || !legacy && indent + 8 + last >= 100);
+                    split = !below && (!method || !legacy && indent + 8 + last >= lim.max);
                     join_methods = below || split;
-                    if split && indent + 4 + shape.width - 2 >= 100 {
+                    if split && indent + 4 + shape.width - 2 >= lim.max {
                         return None;
                     }
                 }
             } else {
                 let line = indent + if share { 4 + suffix + 1 } else { 8 + 1 };
-                split |= !flat && line + last > 100;
+                split |= !flat && line + last > lim.max;
                 if split && count == 1 {
                     share = true;
                     join_methods = true;
-                } else if split && !closure && width - shape.width < 60 {
-                    share = indexed && (legacy || indent + 4 + last + 1 + suffix > 100);
+                } else if split && !closure && width - shape.width < lim.call {
+                    share = indexed && (legacy || indent + 4 + last + 1 + suffix > lim.max);
                     join_methods = true;
                 }
             }
@@ -1329,9 +1340,13 @@ pub(super) fn repetition(node: SyntaxNode<'_>) -> bool {
 }
 
 /// A repeated tuple can split at its commas and semicolon. A macro can observe a newly inserted space.
-pub(super) fn repeated_tuple(node: SyntaxNode<'_>, indent: usize) -> Option<(SyntaxNode<'_>, &[u8])> {
+pub(super) fn repeated_tuple(
+    lim: crate::Limits,
+    node: SyntaxNode<'_>,
+    indent: usize,
+) -> Option<(SyntaxNode<'_>, &[u8])> {
     let text = node.text();
-    if text.len() <= 62 || !text.starts_with(b"[") {
+    if text.len() <= lim.call + 2 || !text.starts_with(b"[") {
         return None;
     }
     let mut parts = node
@@ -1346,28 +1361,28 @@ pub(super) fn repeated_tuple(node: SyntaxNode<'_>, indent: usize) -> Option<(Syn
     let count = tail.trim_ascii();
     if !tail.first()?.is_ascii_whitespace()
         || count.is_empty()
-        || indent + crate::chains::token_width(count)? > 100
+        || indent + crate::chains::token_width(count)? > lim.max
         || !tuple.text().starts_with(b"(")
-        || !Shape::read(tuple)?.wraps_arguments
+        || !Shape::read(lim, tuple)?.wraps_arguments
     {
         return None;
     }
     let mut fits = true;
     let mut first = true;
-    arguments(tuple, false, |arg| {
+    arguments(lim, tuple, false, |arg| {
         // Measure the comma even when the last element omits it.
-        fits &= (first || arg.separated) && indent + 4 + arg.text.len() < 100;
+        fits &= (first || arg.separated) && indent + 4 + arg.text.len() < lim.max;
         first = false;
     })?;
     fits.then_some((tuple, count))
 }
 
-pub(super) fn rows_fit(node: SyntaxNode<'_>, format: usize, available: usize) -> bool {
+pub(super) fn rows_fit(lim: crate::Limits, node: SyntaxNode<'_>, format: usize, available: usize) -> bool {
     let mut index = 0;
     let mut before = 0;
     let mut after = 0;
     let mut simple = true;
-    arguments(node, false, |arg| {
+    arguments(lim, node, false, |arg| {
         if index != format {
             simple &= arg.simple;
             let row = if index < format { &mut before } else { &mut after };
@@ -1443,9 +1458,9 @@ pub(super) struct ComparisonArray<'s> {
 }
 
 /// A comparison can put its second operand on a separate row and still pack the array inside it.
-pub(super) fn comparison_array(node: SyntaxNode<'_>) -> Option<ComparisonArray<'_>> {
+pub(super) fn comparison_array(lim: crate::Limits, node: SyntaxNode<'_>) -> Option<ComparisonArray<'_>> {
     let text = node.text();
-    if text.len() <= 62 || !text.starts_with(b"(") || !text.contains(&b'[') {
+    if text.len() <= lim.call + 2 || !text.starts_with(b"(") || !text.contains(&b'[') {
         return None;
     }
     let start = node.range().start;
@@ -1468,7 +1483,7 @@ pub(super) fn comparison_array(node: SyntaxNode<'_>) -> Option<ComparisonArray<'
     {
         return None;
     }
-    let shape = Shape::read(array)?;
+    let shape = Shape::read(lim, array)?;
     (shape.wraps_arguments && shape.short_values).then_some(ComparisonArray {
         first,
         prefix,
@@ -1480,10 +1495,11 @@ pub(super) fn comparison_array(node: SyntaxNode<'_>) -> Option<ComparisonArray<'
 
 /// A single nested call shares the outer argument limit. Only existing gaps can become line breaks.
 pub(super) fn nested_arguments(
+    lim: crate::Limits,
     node: SyntaxNode<'_>,
     style: crate::StyleEdition,
 ) -> Option<(SyntaxNode<'_>, Layout, Shape)> {
-    if node.range().len() <= 62 || !node.text().starts_with(b"(") {
+    if node.range().len() <= lim.call + 2 || !node.text().starts_with(b"(") {
         return None;
     }
     let mut group = node;
@@ -1501,7 +1517,7 @@ pub(super) fn nested_arguments(
         };
         let head = &group.text()[1..call.range().start - group.range().start];
         if head.is_empty()
-            || call.range().start - node.range().start > 60
+            || call.range().start - node.range().start > lim.call
             || !call.text().starts_with(b"(")
             || !matches!(parts.next(), Some(Element::Token(Kind::Punct(b')'), _)))
         {
@@ -1514,7 +1530,7 @@ pub(super) fn nested_arguments(
             return None;
         }
         let outer = node.range().len() - call.range().len();
-        if let Some(shape) = Shape::with_prefix(call, outer) {
+        if let Some(shape) = Shape::with_prefix(lim, call, outer) {
             if shape.count > 1 {
                 return (shape.wraps_arguments && !shape.multiline && !shape.short_values)
                     .then_some((call, layout, shape));
@@ -1523,7 +1539,7 @@ pub(super) fn nested_arguments(
             if matches!(layout, Layout::Format(0))
                 && shape.count == 1
                 && !shape.multiline
-                && outer + shape.width - 2 > 60
+                && outer + shape.width - 2 > lim.call
                 && call
                     .children()
                     .any(|c| matches!(c, Element::Token(Kind::Literal(_), _)))

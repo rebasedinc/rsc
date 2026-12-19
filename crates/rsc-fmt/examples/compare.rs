@@ -254,7 +254,7 @@ fn compare(run: &mut Run<'_>, scratch: &Path, inputs: &[Project<'_>]) -> Result<
         };
         let correction = once != expected;
         let failure = counts
-            .check(tree, Options { style_edition }, expected, |native| {
+            .check(tree, Options::new(style_edition), expected, |native| {
                 if !std::mem::replace(&mut verified, true) {
                     snapshot::installed(scratch, run.directory())?;
                 }

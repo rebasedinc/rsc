@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use rsc_fmt::{FormatError, Options, StyleEdition, format};
+use rsc_fmt::{FormatError, Heuristics, NewlineStyle, Options, StyleEdition, Width, format};
 use rsc_syntax::{Edition, parse};
 
 const STYLES: [StyleEdition; 2] = [StyleEdition::E2021, StyleEdition::E2024];
@@ -10,7 +10,7 @@ const EDITIONS: [Edition; 2] = [Edition::E2021, Edition::E2024];
 
 fn check(source: &[u8], expected: &[u8], edition: Edition, style_edition: StyleEdition) {
     let tree = parse(source, edition);
-    let options = Options { style_edition };
+    let options = Options::new(style_edition);
     let output = format(&tree, options).expect("supported formatting");
     assert_eq!(output.as_ref(), expected);
     let second_tree = parse(&output, edition);
@@ -506,7 +506,7 @@ fn syntax_error_retains_the_complete_file() {
         .expect("delimiter diagnostic");
     for style_edition in STYLES {
         assert_eq!(
-            format(&tree, Options { style_edition }),
+            format(&tree, Options::new(style_edition)),
             Err(FormatError::Syntax(diagnostic))
         );
         assert_eq!(tree.source(), original);
@@ -665,7 +665,7 @@ fn script_frontmatter_preserves_the_manifest() {
         );
         assert_eq!(tree.diagnostics(), formatted.diagnostics());
         for style_edition in STYLES {
-            let options = Options { style_edition };
+            let options = Options::new(style_edition);
             assert_eq!(format(&tree, options).unwrap().as_ref(), expected);
             assert!(matches!(format(&formatted, options), Ok(Cow::Borrowed(b)) if b == expected));
         }
@@ -1126,7 +1126,7 @@ fn a_formatted_file_keeps_its_line_ends() {
     let clean = b"fn main() {\r\n    let a = 1;\r\n    let s = \"x\r\ny\";\r\n}\r\n";
     for style_edition in STYLES {
         let tree = parse(clean, Edition::E2021);
-        assert!(matches!(format(&tree, Options { style_edition }), Ok(Cow::Borrowed(b)) if b == clean));
+        assert!(matches!(format(&tree, Options::new(style_edition)), Ok(Cow::Borrowed(b)) if b == clean));
     }
 }
 
@@ -3796,7 +3796,7 @@ fn bind() {
         }
     }
     for style_edition in STYLES {
-        let options = Options { style_edition };
+        let options = Options::new(style_edition);
         assert_eq!(format(&tree, options).unwrap().as_ref(), expected);
         assert!(matches!(format(&formatted, options), Ok(Cow::Borrowed(b)) if b == expected));
     }
@@ -5581,7 +5581,7 @@ let value = try bikeshed Foo<{v67},Bar>{{}};
         }
     }
     for style_edition in STYLES {
-        let options = Options { style_edition };
+        let options = Options::new(style_edition);
         assert_eq!(format(&tree, options).unwrap().as_ref(), expected.as_bytes());
         assert!(matches!(format(&formatted, options), Ok(Cow::Borrowed(b)) if b == expected.as_bytes()));
     }
@@ -8857,4 +8857,76 @@ fn repeated_vector_count() {
 #[test]
 fn retained_macro_caller() {
     check_launch!("macro-wrap/retained-caller", by_style);
+}
+
+fn check_options(source: &[u8], expected: &[u8], options: Options) {
+    let tree = parse(source, Edition::E2024);
+    let output = format(&tree, options).expect("supported formatting");
+    assert_eq!(String::from_utf8_lossy(&output), String::from_utf8_lossy(expected));
+    let again = parse(&output, Edition::E2024);
+    assert!(matches!(format(&again, options), Ok(Cow::Borrowed(b)) if b == expected));
+}
+
+fn width(max: usize, heuristics: Heuristics) -> Options {
+    Options {
+        width: Width::new(max, heuristics).expect("supported width"),
+        ..Options::new(StyleEdition::E2024)
+    }
+}
+
+/// Pinned rustfmt derives each row width from `max_width` and `use_small_heuristics`. The expected bytes come from
+/// pinned rustfmt with each setting. A fixed 60-column call width fails the first three, a fixed limit the last.
+#[test]
+fn row_widths_follow_max_width_and_heuristics() {
+    let flat =
+        b"fn f() {\n    let value = compute(first_argument_value, second_argument_value, third_argument_value);\n}\n";
+    let vertical = b"fn f() {\n    let value = compute(\n        first_argument_value,\n        second_argument_value,\n        third_argument_value,\n    );\n}\n";
+    check_options(flat, flat, width(120, Heuristics::Default));
+    check_options(vertical, flat, width(100, Heuristics::Max));
+    check_options(vertical, flat, width(100, Heuristics::Off));
+    check_options(flat, vertical, width(100, Heuristics::Default));
+    check_options(flat, vertical, width(80, Heuristics::Default));
+}
+
+/// At 120 columns the record width is 22: the fields of a rest pattern share one row inside the braces.
+/// The targets come from pinned rustfmt. A record width fixed at 18 columns writes one field per row.
+#[test]
+fn rest_pattern_rows_follow_the_record_width() {
+    let source = include_bytes!("fixtures/width/rest-pattern.rs");
+    check_options(
+        source,
+        include_bytes!("fixtures/width/rest-pattern-120.rs"),
+        width(120, Heuristics::Default),
+    );
+    check_options(
+        source,
+        include_bytes!("fixtures/width/rest-pattern-default.rs"),
+        Options::new(StyleEdition::E2024),
+    );
+}
+
+/// A stored width is one byte, so a limit above 250 columns or below 10 has no `Width`.
+#[test]
+fn width_holds_only_supported_limits() {
+    assert!(Width::new(9, Heuristics::Default).is_none());
+    assert!(Width::new(251, Heuristics::Default).is_none());
+    assert_eq!(Width::new(250, Heuristics::Max).map(Width::max_width), Some(250));
+    assert_eq!(
+        Some(Options::new(StyleEdition::E2021).width),
+        Width::new(100, Heuristics::Default)
+    );
+}
+
+/// `newline_style` selects the line ends between tokens. A token keeps its bytes, so the comment keeps `\r\n`.
+#[test]
+fn newline_style_sets_line_ends_between_tokens() {
+    let windows = b"fn f() {\r\n    /* a\r\n    b */\r\n    g();\r\n}\r\n";
+    let unix = b"fn f() {\n    /* a\r\n    b */\n    g();\n}\n";
+    let style = |newline_style| Options {
+        newline_style,
+        ..Options::new(StyleEdition::E2024)
+    };
+    check_options(windows, unix, style(NewlineStyle::Unix));
+    check_options(unix, windows, style(NewlineStyle::Windows));
+    check_options(windows, windows, style(NewlineStyle::Auto));
 }

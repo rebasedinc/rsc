@@ -339,8 +339,8 @@ impl<'s> Import<'s> {
         self.path.order(&other.path, style)
     }
 
-    pub(super) fn write_path(&self, out: &mut Output<'_>, depth: usize) {
-        self.path.write(out, depth);
+    pub(super) fn write_path(&self, lim: crate::Limits, out: &mut Output<'_>, depth: usize) {
+        self.path.write(lim, out, depth);
         out.push(b';');
         if let Some(note) = &self.path.notes {
             out.push(b' ');
@@ -488,7 +488,7 @@ impl<'s> Path<'s> {
         }
     }
 
-    fn write(&self, out: &mut Output<'_>, depth: usize) {
+    fn write(&self, lim: crate::Limits, out: &mut Output<'_>, depth: usize) {
         let notes = self.notes.as_deref();
         if let Some(prefix) = notes.map(|n| n.prefix).filter(|p| !p.is_empty()) {
             out.extend_from_slice(prefix);
@@ -517,13 +517,13 @@ impl<'s> Path<'s> {
             let flat_width = || column + separators + group.iter().map(Self::path_width).sum::<usize>() + 2;
             if !nested
                 && (!commented || group.iter().all(|p| p.notes.as_deref().is_none_or(Comments::flat)))
-                && flat_width() <= 98
+                && flat_width() <= lim.max - 2
             {
                 for (i, p) in group.iter().enumerate() {
                     if i > 0 {
                         out.extend_from_slice(b", ");
                     }
-                    p.write(out, depth + 1);
+                    p.write(lim, out, depth + 1);
                 }
             } else {
                 let indent = (depth + 1) * 4;
@@ -540,7 +540,7 @@ impl<'s> Path<'s> {
                             || matches!(path.tail, Tail::Binding(_)) && path.names.len() == 1 && !path.absolute);
                     // The final comma enters the budget once the names span more than one row.
                     let width = path.path_width() + usize::from(wrapped || i + 1 < group.len());
-                    if previous_packable && packable && used + 1 + width < 100 {
+                    if previous_packable && packable && used + 1 + width < lim.max {
                         out.push(b' ');
                         used += 1;
                     } else {
@@ -549,7 +549,7 @@ impl<'s> Path<'s> {
                         out.spaces(indent);
                         used = indent;
                     }
-                    path.write(out, depth + 1);
+                    path.write(lim, out, depth + 1);
                     out.push(b',');
                     if let Some(notes) = notes {
                         if !notes.inline.is_empty() {

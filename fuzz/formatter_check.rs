@@ -12,7 +12,7 @@ pub(crate) fn input(source: &[u8]) {
     for edition in [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024] {
         let tree = parse(source, edition);
         for style_edition in [StyleEdition::E2021, StyleEdition::E2024] {
-            let options = Options { style_edition };
+            let options = Options::new(style_edition);
             let first_error = tree.diagnostics().iter().find(|e| e.rejects_parse());
             if let Some(error) = first_error {
                 assert_eq!(format(&tree, options), Err(FormatError::Syntax(error)));

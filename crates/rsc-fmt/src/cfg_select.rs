@@ -19,7 +19,7 @@ type Gap = (Range<usize>, Spacing);
 const MAX_NESTING: usize = 8;
 
 /// A predicate, an arrow and its value share a row until a comment, attribute or width forces a break.
-pub(super) fn gaps(group: SyntaxNode<'_>, depth: usize, style: StyleEdition) -> Option<Vec<Gap>> {
+pub(super) fn gaps(lim: crate::Limits, group: SyntaxNode<'_>, depth: usize, style: StyleEdition) -> Option<Vec<Gap>> {
     let text = group.text();
     let base = group.range().start;
     let indent = (depth + 1) * 4;
@@ -67,9 +67,9 @@ pub(super) fn gaps(group: SyntaxNode<'_>, depth: usize, style: StyleEdition) -> 
         }
         let trailing = comment && end != 1 && !text[gap.clone()].contains(&b'\n');
         let split = branch && word != b"," && !trailing
-            || after_arrow && (comment || attribute || column + 2 > 100 + usize::from(brace))
+            || after_arrow && (comment || attribute || column + 2 > lim.max + usize::from(brace))
             || separate && !comment
-            || comment && !value && column + word.len() + 1 > 100;
+            || comment && !value && column + word.len() + 1 > lim.max;
         if split && (end == 1 || !gap.is_empty()) {
             out.push((gap, Line(1)));
             column = indent;
@@ -92,8 +92,8 @@ pub(super) fn gaps(group: SyntaxNode<'_>, depth: usize, style: StyleEdition) -> 
         }
         let comma = text.get(end) == Some(&b',');
         if let Some(n) = node {
-            if !value && let Some(list) = split_predicate(n, column) {
-                predicate(list, base, &mut out, 1, indent)?;
+            if !value && let Some(list) = split_predicate(lim, n, column) {
+                predicate(lim, list, base, &mut out, 1, indent)?;
                 column = indent + 1 + (n.range().end - list.range().end);
                 continue;
             } else if let Some(block) = parsed {
@@ -104,7 +104,7 @@ pub(super) fn gaps(group: SyntaxNode<'_>, depth: usize, style: StyleEdition) -> 
                     || keyword
                         && style == StyleEdition::E2021
                         && block_tail(block.root()).is_some_and(|tail| tail.kind() == NodeKind::Block);
-                block_gaps(&mut out, block.root(), start, 1, style, force, width)?;
+                block_gaps(lim, &mut out, block.root(), start, 1, style, force, width)?;
             }
         }
         keyword = after_arrow && matches!(word, b"unsafe" | b"const" | b"gen" | b"async" | b"try");
@@ -119,7 +119,7 @@ pub(super) fn gaps(group: SyntaxNode<'_>, depth: usize, style: StyleEdition) -> 
 }
 
 /// A list of predicates can use 70 columns between parentheses. A lone predicate can use the rest of the line.
-fn split_predicate(mut node: SyntaxNode<'_>, column: usize) -> Option<SyntaxNode<'_>> {
+fn split_predicate(lim: crate::Limits, mut node: SyntaxNode<'_>, column: usize) -> Option<SyntaxNode<'_>> {
     let start = node.range().start;
     for depth in 0..MAX_NESTING {
         let text = node.text();
@@ -127,19 +127,21 @@ fn split_predicate(mut node: SyntaxNode<'_>, column: usize) -> Option<SyntaxNode
             return None;
         }
         let used = column + (node.range().end - start) + 2 * depth;
-        if text.len() <= 72 && used < 99 {
+        if text.len() <= lim.attr + 2 && used < lim.max - 1 {
             return None;
         }
         let mut single = None;
         for part in node.children() {
             match part {
-                Element::Token(Kind::Punct(b','), _) => return (text.len() > 72 || used >= 100).then_some(node),
+                Element::Token(Kind::Punct(b','), _) => {
+                    return (text.len() > lim.attr + 2 || used >= lim.max).then_some(node);
+                }
                 Element::Node(child) => single = Some(child),
                 _ => {}
             }
         }
         let Some(inner) = single else {
-            return (used >= 100).then_some(node);
+            return (used >= lim.max).then_some(node);
         };
         node = inner;
     }
@@ -147,7 +149,7 @@ fn split_predicate(mut node: SyntaxNode<'_>, column: usize) -> Option<SyntaxNode
 }
 
 /// A nested predicate can return to one line. Keep every comma, including the last one.
-fn compact(node: SyntaxNode<'_>, base: usize, out: &mut Vec<Gap>, column: usize) -> bool {
+fn compact(lim: crate::Limits, node: SyntaxNode<'_>, base: usize, out: &mut Vec<Gap>, column: usize) -> bool {
     let text = node.text();
     if !text.contains(&b'\n') || !text.is_ascii() {
         return false;
@@ -175,7 +177,7 @@ fn compact(node: SyntaxNode<'_>, base: usize, out: &mut Vec<Gap>, column: usize)
             }
         }
     }
-    if width <= 72 && column + width <= 100 {
+    if width <= lim.attr + 2 && column + width <= lim.max {
         return true;
     }
     out.truncate(mark);
@@ -183,7 +185,14 @@ fn compact(node: SyntaxNode<'_>, base: usize, out: &mut Vec<Gap>, column: usize)
 }
 
 /// Keep each separator in its original token group.
-fn predicate(node: SyntaxNode<'_>, base: usize, out: &mut Vec<Gap>, level: usize, indent: usize) -> Option<()> {
+fn predicate(
+    lim: crate::Limits,
+    node: SyntaxNode<'_>,
+    base: usize,
+    out: &mut Vec<Gap>,
+    level: usize,
+    indent: usize,
+) -> Option<()> {
     if level >= MAX_NESTING {
         return None;
     }
@@ -209,10 +218,10 @@ fn predicate(node: SyntaxNode<'_>, base: usize, out: &mut Vec<Gap>, level: usize
             out.push((begin - base..start - base, Line(level + 1)));
         }
         if let Element::Node(n) = part
-            && !compact(n, base, out, indent + 5 + (start - item))
-            && let Some(child) = split_predicate(n, indent + 5 + (start - item))
+            && !compact(lim, n, base, out, indent + 5 + (start - item))
+            && let Some(child) = split_predicate(lim, n, indent + 5 + (start - item))
         {
-            predicate(child, base, out, level + 1, indent + 4)?;
+            predicate(lim, child, base, out, level + 1, indent + 4)?;
         }
     }
     let end = node.range().end - base - 1;
@@ -222,7 +231,9 @@ fn predicate(node: SyntaxNode<'_>, base: usize, out: &mut Vec<Gap>, level: usize
 }
 
 /// A second pair of adjacent braces shares the branch indentation. A separate block has its own level.
+#[expect(clippy::too_many_arguments, reason = "the line limits travel with the measured node")]
 fn block_gaps(
+    lim: crate::Limits,
     out: &mut Vec<Gap>,
     block: SyntaxNode<'_>,
     offset: usize,
@@ -240,7 +251,7 @@ fn block_gaps(
     let nested = tail.filter(|n| n.kind() == NodeKind::Block && n.text().starts_with(b"{"));
     let adjacent = nested.is_some() && text.starts_with(b"{{") && text.ends_with(b"}}");
     let flat = !force
-        && tail.is_some_and(|n| !n.text().contains(&b'\n') && width + n.range().len() + 4 <= 100)
+        && tail.is_some_and(|n| !n.text().contains(&b'\n') && width + n.range().len() + 4 <= lim.max)
         && !nested.is_some_and(|n| block_tail(n).is_none() && n.text() != b"{}");
     let mut end = begin + 1;
     let mut trailing = false;
@@ -289,6 +300,7 @@ fn block_gaps(
                         let expand = attrs || !adjacent && !flat && style == StyleEdition::E2021;
                         let nested_width = if adjacent { width + 2 } else { 0 };
                         block_gaps(
+                            lim,
                             out,
                             n,
                             offset,

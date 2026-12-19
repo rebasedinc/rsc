@@ -56,7 +56,7 @@ fn compile_witness(dir: &Path) -> io::Result<()> {
     for (edition, year) in [(Edition::E2021, "2021"), (Edition::E2024, "2024")] {
         let tree = parse(source, edition);
         for style_edition in [StyleEdition::E2021, StyleEdition::E2024] {
-            let bytes = format(&tree, Options { style_edition }).map_err(|e| io::Error::other(format!("{e:?}")))?;
+            let bytes = format(&tree, Options::new(style_edition)).map_err(|e| io::Error::other(format!("{e:?}")))?;
             fs::write(&file, &bytes)?;
             compiler(
                 Command::new("rustc")
@@ -92,7 +92,7 @@ fn check_statement(dir: &Path) -> io::Result<()> {
     for (edition, year) in [(Edition::E2021, "2021"), (Edition::E2024, "2024")] {
         let tree = parse(source.as_bytes(), edition);
         for style_edition in [StyleEdition::E2021, StyleEdition::E2024] {
-            let output = format(&tree, Options { style_edition }).map_err(|e| io::Error::other(format!("{e:?}")))?;
+            let output = format(&tree, Options::new(style_edition)).map_err(|e| io::Error::other(format!("{e:?}")))?;
             assert_eq!(output.as_ref(), source.as_bytes());
         }
         // The native bytes equal the source. Compile that input once and isolate the effect of the expectation.

@@ -162,7 +162,7 @@ impl Suite {
             };
             let expected = &self.files[target];
             let tree = parse(&self.files[input], edition);
-            let result = comparison::check(&tree, Options { style_edition }, expected);
+            let result = comparison::check(&tree, Options::new(style_edition), expected);
             if !matches!(&result, Ok(c) if c.difference.is_none() && c.stable && c.tree && c.macros) {
                 failures += 1;
                 eprintln!("{input} ({year}, {style}) against {target}: {result:?}");

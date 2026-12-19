@@ -112,14 +112,23 @@ fn same_lines(out: &[u8], source: &[u8]) -> bool {
 /// Give each line end between tokens the style of the first line end of the source.
 /// Rustfmt documents this for `newline_style = "Auto"`. A line end inside a token keeps its bytes, as each token does.
 /// Only a source with a carriage return needs this pass. The result has at most two bytes for each byte of the layout.
-pub(super) fn line_ends<'s>(layout: Cow<'s, [u8]>, source: &'s [u8], edition: Edition) -> Cow<'s, [u8]> {
-    if !source.contains(&b'\r') {
+pub(super) fn line_ends<'s>(
+    layout: Cow<'s, [u8]>,
+    source: &'s [u8],
+    edition: Edition,
+    style: crate::NewlineStyle,
+) -> Cow<'s, [u8]> {
+    let windows = match style {
+        crate::NewlineStyle::Auto => source
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .is_some_and(|at| at != 0 && source[at - 1] == b'\r'),
+        crate::NewlineStyle::Unix => false,
+        crate::NewlineStyle::Windows => true,
+    };
+    if !windows && !layout.contains(&b'\r') {
         return layout;
     }
-    let windows = source
-        .iter()
-        .position(|&byte| byte == b'\n')
-        .is_some_and(|at| at != 0 && source[at - 1] == b'\r');
     let mut out = Vec::with_capacity(layout.len());
     for token in lex(&layout, edition) {
         let text = &layout[token.range];
