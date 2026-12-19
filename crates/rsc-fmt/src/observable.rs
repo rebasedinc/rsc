@@ -85,7 +85,9 @@ pub(super) fn attribute(node: SyntaxNode<'_>) -> bool {
     false
 }
 
-// These built-in attributes have no procedural macro entry point. Unknown paths retain the full token contract.
+// These built-in attributes have no procedural macro entry point, and an import cannot shadow them. `test`, `derive`
+// and `global_allocator` are macros of the standard prelude, so an import can replace them. Unknown paths retain the
+// full token contract.
 fn inert(path: &[u8]) -> bool {
     matches!(
         path,
@@ -103,10 +105,37 @@ fn inert(path: &[u8]) -> bool {
             | b"inline"
             | b"track_caller"
             | b"macro_export"
+            | b"macro_use"
             | b"windows_subsystem"
             | b"cold"
             | b"must_use"
             | b"deprecated"
             | b"path"
+            | b"target_feature"
+            | b"no_mangle"
+            | b"export_name"
+            | b"link"
+            | b"link_name"
+            | b"link_section"
+            | b"link_ordinal"
+            | b"no_link"
+            | b"used"
+            | b"non_exhaustive"
+            | b"automatically_derived"
+            | b"ignore"
+            | b"should_panic"
+            | b"panic_handler"
+            | b"no_builtins"
+            | b"instruction_set"
+            | b"debugger_visualizer"
+            | b"collapse_debuginfo"
+            | b"recursion_limit"
+            | b"type_length_limit"
+            | b"crate_name"
+            | b"crate_type"
+            | b"no_implicit_prelude"
+            | b"proc_macro"
+            | b"proc_macro_derive"
+            | b"proc_macro_attribute"
     )
 }

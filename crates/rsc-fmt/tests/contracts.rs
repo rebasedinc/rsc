@@ -9670,6 +9670,34 @@ fn formatted() {
     check_options(joined, target, Options::new(StyleEdition::E2024));
 }
 
+/// A compiler attribute such as `#[target_feature]` has no procedural macro entry point, and no import can shadow it.
+/// Its item gets a layout. Before, the item kept its source like an item under a possible attribute macro, because the
+/// layout removes the trailing comma of the parameters. The target is the pinned rustfmt output (`memchr`).
+#[test]
+fn an_item_with_a_compiler_attribute_gets_a_layout() {
+    let source = b"impl One {
+    #[target_feature(enable = \"simd128\")]
+    #[inline]
+    unsafe fn find_raw_impl(
+        &self,
+        start: *const u8,
+        end: *const u8,
+    ) -> Option<*const u8> {
+        self.0.find_raw(start, end)
+    }
+}
+";
+    let target = b"impl One {
+    #[target_feature(enable = \"simd128\")]
+    #[inline]
+    unsafe fn find_raw_impl(&self, start: *const u8, end: *const u8) -> Option<*const u8> {
+        self.0.find_raw(start, end)
+    }
+}
+";
+    check_options(source, target, Options::new(StyleEdition::E2024));
+}
+
 /// After other arguments, a closure with one expression overflows in fewer than five rows. Rustfmt moves the method
 /// to a row of its own when its arguments fit the call width there, because that takes fewer rows
 /// (`format_last_child`). Before, the formatter split the call in the closure body. In the control, the arguments pass
