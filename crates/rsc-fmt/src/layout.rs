@@ -5038,11 +5038,33 @@ impl ListStart {
         // A method argument that does not fit its row overflows on one row through its last method
         // (`force_one_line_chain` of rustfmt), and that row must fit the call width (`last_item_shape`). A callee of
         // fewer than four characters combines.
+        // The overflow also yields when the last method takes one row of its own below the receiver, in the room
+        // after the opening parenthesis (`format_last_child`).
         if let Some(arg) = single
             && !chains::short_callee(call)
-            && chains::method_head(lim, arg).is_some_and(|head| head > lim.call)
+            && let Some(head) = chains::method_head(lim, arg)
             && chains::operand_width(lim, arg)
                 .is_none_or(|width| lines.column() + 2 + width + reserve(&source[end..]) > lim.max)
+            && (head > lim.call
+                // A macro group laid out as a call starts with `!`. Its arguments keep their overflow.
+                || source.first() != Some(&b'!')
+                    && chains::last_link_width(lim, arg)
+                        .is_some_and(|link| lines.column() + 2 + reserve(&source[end..]) + link <= lim.max))
+        {
+            self.vertical = true;
+            return;
+        }
+        // A range does not overflow (`can_be_overflowed_expr`) unless the callee has fewer than four characters
+        // (`combine_arg_with_callee`). A chain of an operand can take more rows.
+        if let Some(arg) = single
+            && arg.kind() == NodeKind::Range
+            && !chains::short_callee(call)
+            && (binary::range_wraps(lim, arg)
+                || binary::right_operand(arg).is_some_and(|bound| {
+                    chains::Shape::read(lim, chains::chain_operand(bound)).is_some_and(|chain| chain.wraps(lim, 0))
+                })
+                || chains::operand_width(lim, arg)
+                    .is_none_or(|width| lines.column() + 2 + width + reserve(&source[end..]) > lim.max))
         {
             self.vertical = true;
             return;

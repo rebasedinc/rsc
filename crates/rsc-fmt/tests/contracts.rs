@@ -9456,3 +9456,49 @@ fn only_a_closure_or_a_block_overflows_after_other_arguments() {
     check_options(joined, wide, width(120, Heuristics::Default));
     check_options(wide, wide, width(120, Heuristics::Default));
 }
+
+/// A sole method argument whose last method takes one row of its own in the room after the opening parenthesis does
+/// not overflow (`format_last_child` and `force_one_line_chain` of rustfmt), when that method ends in a closure with one
+/// expression. A range does not overflow either, also when a chain of its bound breaks (`can_be_overflowed_expr`).
+/// Before, these arguments shared the call row. The target is the pinned rustfmt output at 120 columns for the
+/// formatted and joined spellings.
+#[test]
+fn a_method_with_a_one_row_last_link_does_not_overflow() {
+    let target = br##"fn f() {
+    match name {
+        "unify-exempt" => {
+            settings.unify_exempt = texts(
+                self.read
+                    .names_matching(node, name, |value| value == "*" || is_name(value)),
+            );
+        }
+    }
+    if let Some(parent) = parent {
+        for ban in policy.edge_bans(parent, name, self.now) {
+            outside.union_with(&self.matching(var, |c| ban.version.as_ref().is_none_or(|r| r.matches(&c.version))));
+        }
+    }
+    if let Some(version) = version {
+        spec.version = Some(
+            VersionReq::parse(&format!("={}", version.version))
+                .map_err(|_| vec![Diagnostic::error("SR6007", "the locked tool version is invalid")])?,
+        );
+    }
+    let range = match x {
+        Some(start) => {
+            let start = u64::try_from(start).map_err(|_| io::ErrorKind::InvalidData)?;
+            Some(
+                start
+                    ..start
+                        .checked_add(blocks.l2p_contigbytes.cast_unsigned())
+                        .ok_or(io::ErrorKind::InvalidData)?,
+            )
+        }
+    };
+}
+"##;
+    let joined = br##"fn f() { match name { "unify-exempt" => { settings.unify_exempt = texts( self.read .names_matching(node, name, |value| value == "*" || is_name(value)), ); } } if let Some(parent) = parent { for ban in policy.edge_bans(parent, name, self.now) { outside.union_with( &self.matching(var, |c| ban.version.as_ref().is_none_or(|r| r.matches(&c.version))), ); } } if let Some(version) = version { spec.version = Some( VersionReq::parse(&format!("={}", version.version)) .map_err(|_| vec![Diagnostic::error("SR6007", "the locked tool version is invalid")])?, ); } let range = match x { Some(start) => { let start = u64::try_from(start).map_err(|_| io::ErrorKind::InvalidData)?; Some( start ..start .checked_add(blocks.l2p_contigbytes.cast_unsigned()) .ok_or(io::ErrorKind::InvalidData)?, ) } }; } 
+"##;
+    check_options(target, target, width(120, Heuristics::Default));
+    check_options(joined, target, width(120, Heuristics::Default));
+}

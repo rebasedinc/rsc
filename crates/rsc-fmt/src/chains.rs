@@ -3657,6 +3657,33 @@ pub(super) fn fixed_arguments_width(lim: crate::Limits, call: SyntaxNode<'_>) ->
     width.filter(|_| !is_closure(last) && !block)
 }
 
+/// The flat width of the last link of a method argument, from its dot through its tries, when the link ends in a
+/// closure with one expression. Its overflow takes fewer than five rows, which rustfmt keeps (`format_last_child`).
+pub(super) fn last_link_width(lim: crate::Limits, arg: SyntaxNode<'_>) -> Option<usize> {
+    let (call, tries) = before_tries(chain_operand(arg))?;
+    let Some(Element::Node(callee)) = call.children().next().filter(|_| method_call(call)) else {
+        return None;
+    };
+    let body = last_argument(call)
+        .filter(|&arg| is_closure(arg))
+        .and_then(closure_tail)?;
+    let tail = if body.kind() == NodeKind::Block {
+        block_tail(body)?
+    } else {
+        body
+    };
+    // A conditional can keep five rows or more.
+    if is_if(tail) || is_match(tail) {
+        return None;
+    }
+    let dot = callee.children().find_map(|c| match c {
+        Element::Node(op) if op.kind() == NodeKind::Operator && op.text() == b"." => Some(op.range().start),
+        _ => None,
+    })?;
+    let (width, prefix) = flat_width(lim, call, dot, call.range().end, None)?;
+    Some(width - prefix + tries)
+}
+
 /// The flat width of a method argument through the opening parenthesis of its last method. `None` for another argument.
 pub(super) fn method_head(lim: crate::Limits, arg: SyntaxNode<'_>) -> Option<usize> {
     let (call, _) = before_tries(chain_operand(arg))?;
