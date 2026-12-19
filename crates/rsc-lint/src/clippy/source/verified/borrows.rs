@@ -89,6 +89,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, patterns: bool) {
             if n.kind() == N::Binary
                 && let Some((dest, v)) = op(n, "=")
                 && let Some(from) = method(v, "clone")
+                // The pinned rule needs a `Clone` implementation that overrides `clone_from`, such as the one of
+                // `String` or `Vec`. A derived one does not (arrow-schema, scc).
+                && ty(i, src(dest)).is_some_and(|t| t == "String" || t.starts_with("Vec<"))
             {
                 let hit = out.add(
                     "clippy::assigning_clones",

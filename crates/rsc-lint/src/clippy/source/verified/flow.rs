@@ -7,14 +7,24 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, origins: &[(&str, Span)], si
         if function(i)
             && let (Some(k), Some(b)) = (name(i), child(i, N::Block))
         {
-            if let Some(call) = nodes(b, N::Postfix).find(|x| first(*x).is_some_and(|p| src(p) == k)) {
+            // A call, not an index of a local with the name of the function (base64).
+            if let Some(call) = nodes(b, N::Postfix).find(|x| {
+                first(*x).is_some_and(|p| src(p) == k) && src(*x).strip_prefix(k).is_some_and(|t| t.starts_with('('))
+            }) {
+                let locals = rsc_analysis::Locals::of(i);
                 if k == "main"
                     && let Some(p) = first(call)
                 {
                     out.add("clippy::main_recursion", "recursing into entrypoint `main`", p.range());
                 }
                 for p in params(i).filter_map(first) {
-                    if let Some(r) = single_use(b, src(p))
+                    // Each use of the parameter, also as an inline argument of a format string (arrow-ipc).
+                    let mut uses = locals
+                        .at(p.range().end)
+                        .into_iter()
+                        .flat_map(|l| locals.names(l).skip(1));
+                    if let (Some(r), None) = (uses.next(), uses.next())
+                        && !locals.partial()
                         && call.range().contains(&r.start)
                     {
                         let hit = out

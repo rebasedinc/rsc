@@ -28,8 +28,23 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                         .find(|s| name(*s) == Some(key))
                         .and_then(|s| child(s, N::Generics))
                 {
-                    let order = src(decl).trim_matches(['<', '>']).split(',').collect::<Vec<_>>();
-                    for (idx, n) in nodes(t, N::Type).skip(1).enumerate() {
+                    let order = src(decl)
+                        .trim_matches(['<', '>'])
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|p| !p.starts_with('\'') && !p.starts_with("const "))
+                        .map(|p| p.split([':', '=']).next().unwrap_or_default().trim())
+                        .collect::<Vec<_>>();
+                    // Only a direct argument counts. `R` in `FileReader<BufReader<R>>` is no argument (arrow-ipc).
+                    let mut end = 0;
+                    let direct = nodes(t, N::Type).skip(1).filter(|n| {
+                        let outer = n.range().start >= end;
+                        if outer {
+                            end = n.range().end;
+                        }
+                        outer
+                    });
+                    for (idx, n) in direct.enumerate() {
                         let v = src(n);
                         if order.contains(&v) && order.get(idx) != Some(&v) {
                             out.add("clippy::mismatching_type_param_order",format!("`{key}` has a similarly named generic type parameter `{v}` in its declaration, but in a different order"),n.range());

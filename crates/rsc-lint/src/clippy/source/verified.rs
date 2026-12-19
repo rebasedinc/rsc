@@ -487,6 +487,12 @@ fn method<'a>(n: Node<'a>, name: &str) -> Option<Node<'a>> {
 fn identifier(n: Node<'_>) -> bool {
     matches!(n.single_token(), Some(Kind::Ident | Kind::RawIdent))
 }
+// A local, a field chain of one or an integer literal. It has no call, no index and no side effect.
+fn place(n: Node<'_>) -> bool {
+    n.text()
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+}
 
 // Only two unguarded arms can become a binding with an early exit.
 fn option_match<'a>(n: Node<'a>, exit: &str) -> Option<(Node<'a>, Node<'a>, Node<'a>)> {

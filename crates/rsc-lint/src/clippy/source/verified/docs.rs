@@ -645,7 +645,9 @@ fn links(line: &str, base: usize, item: Node<'_>, out: &mut Output) {
             base + i + 1..base + j + 1,
         );
     }
+    // Text in a code span, such as `[^a]`, is no footnote reference.
     if let Some(i) = line.find("[^")
+        && line.get(..i).is_some_and(|before| before.matches('`').count() % 2 == 0)
         && let Some(tail) = line.get(i..)
         && let Some((marker, _)) = tail.split_once(']')
         && !src(item).contains(&format!("{marker}]:"))

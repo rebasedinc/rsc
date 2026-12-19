@@ -59,7 +59,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
             if let Some((c, body, _)) = branches(n)
                 && let Some(a) = method(c, "is_some").or_else(|| method(c, "is_none"))
                 // The pinned rule tracks a local and its fields only, not the result of a call.
-                && src(a).bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+                && place(a)
                 && let Some(u) =
                     nodes(body, N::Postfix).find(|x| method(*x, "unwrap").is_some_and(|v| src(v) == src(a)))
             {

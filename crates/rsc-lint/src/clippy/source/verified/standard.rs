@@ -86,6 +86,11 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                         && !prefix.contains('\\')
                         && let Some(p) =
                             nodes(body, N::Prefix).find(|s| src(*s) == format!("&{}[{}..]", src(x), prefix.len()))
+                        // The pinned rule skips a target that the block changes, such as `line = &line[1..]`
+                        // (chrono, ignore, pyo3-macros-backend).
+                        && !nodes(body, N::Binary)
+                            .filter_map(|a| op(a, "="))
+                            .any(|(d, _)| src(d).trim_start_matches('*') == src(x))
                     {
                         let head = n.range().start..c.range().end;
                         let hit = out

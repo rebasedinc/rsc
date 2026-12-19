@@ -7,7 +7,11 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool, exports: Expor
     for f in functions() {
         for p in params(f).filter_map(first) {
             if let Some(key) = src(p).strip_prefix('_')
-                && let Some(other) = params(f).filter_map(first).find(|q| src(*q) == key)
+                // The pinned rule reads the parameters in order: `x` must stand before `_x` (siphasher).
+                && let Some(other) = params(f)
+                    .filter_map(first)
+                    .take_while(|q| q.range() != p.range())
+                    .find(|q| src(*q) == key)
             {
                 out.add("clippy::duplicate_underscore_argument",format!("`{key}` already exists, having another argument having almost the same name makes code comprehension and documentation more difficult"),other.range());
             }

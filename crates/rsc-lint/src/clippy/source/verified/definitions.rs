@@ -225,12 +225,16 @@ fn implementation(root: Node<'_>, i: Node<'_>, exports: Exports<'_>, out: &mut O
             Some("Drop") if first(body).is_none() => out
                 .add("clippy::empty_drop", "empty drop implementation", i.range())
                 .edit(span, REVIEW, ""),
+            // The pinned rule skips an impl with docs and a `default` method with an attribute (idna, fxhash).
             Some("Default")
-                if inner(body).is_some_and(|v| {
-                    v.kind() == N::Aggregate
-                        && v.child_nodes().count() > 1
-                        && v.child_nodes().skip(1).all(|c| matches!(src(c), "false" | "0"))
-                }) =>
+                if [i, items(i).next().unwrap_or(i)]
+                    .iter()
+                    .all(|n| slice(*n, n.range().start..declared(*n).start).trim().is_empty())
+                    && inner(body).is_some_and(|v| {
+                        v.kind() == N::Aggregate
+                            && v.child_nodes().count() > 1
+                            && v.child_nodes().skip(1).all(|c| matches!(src(c), "false" | "0"))
+                    }) =>
             {
                 let pos = def.range().start;
                 out.add("clippy::derivable_impls", "this `impl` can be derived", i.range())
@@ -244,7 +248,9 @@ fn implementation(root: Node<'_>, i: Node<'_>, exports: Exports<'_>, out: &mut O
         return;
     }
     for m in items(i).filter(|m| open(*m, exports).is_some()) {
-        let Some(body) = child(m, N::Block) else { continue };
+        if child(m, N::Block).is_none() {
+            continue;
+        }
         match name(m) {
             Some("len")
                 if params(m).count() == 1
@@ -252,12 +258,11 @@ fn implementation(root: Node<'_>, i: Node<'_>, exports: Exports<'_>, out: &mut O
                         .filter(|x| word(*x, "impl") && child(*x, N::Type).map(src) == Some(t))
                         .any(|x| items(x).any(|f| name(f) == Some("is_empty"))) =>
             {
-                let start = m.range().start;
-                let end = start + slice(m, start..body.range().start).trim_end().len();
+                // The driver reports the signature without docs and attributes (aho-corasick).
                 out.add(
                     "clippy::len_without_is_empty",
                     format!("struct `{t}` has a public `len` method, but no `is_empty` method"),
-                    start..end,
+                    signature(m),
                 );
             }
             // The pinned rule skips a generic, unsafe or hidden `new`, and reads `-> Self` and `-> Name` alike. It

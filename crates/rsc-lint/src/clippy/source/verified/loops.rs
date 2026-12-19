@@ -312,9 +312,23 @@ fn range_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>
         }
     }
     let Some(s) = inner(body) else { return };
+    // The pinned rule needs a `Vec`: a local that a `let` creates as one, or a parameter of that type. `String`
+    // has a `push` method too.
+    let vector = |dest: Node<'_>| {
+        ty(f, src(dest)).is_some_and(|t| t.trim_start_matches("&mut ").starts_with("Vec<"))
+            || nodes(f, N::Statement).any(|st| {
+                binding(st).is_some_and(|(k, v)| {
+                    let init = src(v);
+                    let made = child(st, N::Type).map_or(init, src);
+                    src(k).trim_start_matches("mut ") == src(dest)
+                        && ["Vec<", "Vec::", "vec!"].iter().any(|p| made.starts_with(p))
+                })
+            })
+    };
     if src(p) == "_"
         && let Some(dest) = method(s, "push")
         && arg(s).is_some_and(|x| x.kind() == N::Literal)
+        && vector(dest)
     {
         out.add(
             "clippy::same_item_push",
@@ -397,7 +411,7 @@ fn while_loop(f: Node<'_>, n: Node<'_>, test: Node<'_>, body: Node<'_>, out: &mu
         && let Some(it) = method(next, "next")
         // `Iterator::next` takes no argument. The pinned rule needs a local or a field as the iterator.
         && src(next).ends_with("()")
-        && src(it).bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+        && place(it)
         && first(p).map(src) == Some("Some")
         && let Some(v) = arg(p)
         // A body that uses the iterator cannot stand in a `for` loop, which holds the iterator.

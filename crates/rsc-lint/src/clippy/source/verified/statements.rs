@@ -99,7 +99,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 }
                 for v in value
                     .descendants()
-                    .filter(|n| n.kind() == N::Path && src(*n).starts_with('_'))
+                    // The pinned rule skips a name with two leading underscores, such as `__all__` (pyo3).
+                    .filter(|n| n.kind() == N::Path && src(*n).strip_prefix('_').is_some_and(|x| !x.starts_with('_')))
                 {
                     if let Some(old) = locals.get(src(v)) {
                         out.add(
@@ -545,7 +546,9 @@ fn tail(block: Node<'_>, s: Node<'_>, n: Node<'_>, prev: Option<Node<'_>>, retur
         }
         if let Some(p) = prev.filter(|_| !word(n, "if"))
             && word(p, "let")
-            && first(p).is_some_and(|k| k.text() == n.text())
+            // The pinned rule needs one binding and only whitespace between, not a comment (hashbrown, servo_arc).
+            && first(p).is_some_and(|k| identifier(k) && k.text() == n.text())
+            && slice(n, p.range().end..n.range().start).trim().is_empty()
             && let Some(v) = arg(p)
             && v.kind() != N::Type
             // Before Rust 2024 Clippy omits a value with a call whose result holds a borrow.

@@ -295,7 +295,9 @@ fn pair(n: Node<'_>, [v, p, a, q, b]: [Node<'_>; 5], defaults: bool, out: &mut O
                 )
                 .replace(MACHINE, format!("({x}).as_ref()"));
             } else {
-                if src(value) == key {
+                // A tuple pattern binds references through a reference scrutinee, so the rebuilt value can have
+                // another type (hashbrown). The pinned rule compares types.
+                if src(value) == key && identifier(binding) {
                     out.add(
                         "clippy::needless_match",
                         "this match expression is unnecessary",
@@ -303,9 +305,12 @@ fn pair(n: Node<'_>, [v, p, a, q, b]: [Node<'_>; 5], defaults: bool, out: &mut O
                     )
                     .replace(MACHINE, x.to_owned());
                 }
+                // A borrow can need a coercion to the expected type, such as a reborrow, and `map` performs none.
+                // The pinned rule then stays silent.
                 if ["?", "return", "break", "continue", "await"]
                     .iter()
                     .all(|k| token(value, k).is_none())
+                    && !src(value).starts_with('&')
                 {
                     out.add(
                         "clippy::manual_map",

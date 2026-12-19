@@ -990,11 +990,29 @@ fn bounded_parameter_edit() {
     assert_eq!(edits, [", 'c", "'c "]);
 }
 
-/// Each rule reports one form and accepts another that the pinned driver accepts (corpus run 82). Before, the native
-/// rules reported a parameter that a `let` shadows (strsim), a `&'a mut` parameter (toml), the result of a call as a
-/// checked option (axum-macros), `mod union;` (arrow-data), an inherent `next` with an argument (petgraph), a result
-/// that is already `#[must_use]` (fluent-uri, ron) and a legacy constant below Rust 1.43 (sharded-slab). The driver
-/// reports a legacy constant in parentheses with the span of the parentheses (futures-intrusive).
+/// Each assertion keeps one form that the pinned driver reports and drops a form that it accepts (corpus run 82).
+/// Before, the native rules reported these accepted forms:
+/// - a parameter that a `let` shadows (strsim) and a `&'a mut` parameter (toml);
+/// - the result of a call as a checked option (axum-macros) and an inherent `next` with an argument (petgraph);
+/// - `mod union;` (arrow-data) and a result type that is already `#[must_use]` (fluent-uri, ron);
+/// - a `String` push (pest) and a borrow that only a coercion accepts, which `map` cannot do (sqlx-sqlite);
+/// - a rebuilt tuple of bindings (hashbrown) and the full slice of an array reference (constant_time_eq);
+/// - a saturating subtraction of a field or of calls (roxmltree, sqlx-sqlite);
+/// - `if let` blocks that name different values with the same text (yasna);
+/// - a parameter in a format string (arrow-ipc) and an index of a local with the name of the function (base64);
+/// - a parameter inside an argument of an impl type (arrow-ipc);
+/// - a field of `Box` or of an external type, or an element of a field, after `default()` (miniz_oxide, aws-runtime,
+///   poly1305), and a clone into a type without its own `clone_from` (arrow-schema);
+/// - `_x` before `x` in the parameters (siphasher);
+/// - a prefix strip of a target that the block assigns (chrono) and a vector that a later `pop` uses as a stack
+///   (serde_yaml);
+/// - `len() == 0` on `self` of a type without `is_empty` and on a generic parameter (arrayvec, arrow-ord);
+/// - a `default` method with an attribute (fxhash) and an impl of a local trait named `Ord` (typenum);
+/// - a tuple `let` or a comment before the returned binding (hashbrown, servo_arc) and a `__name` binding (pyo3);
+/// - a footnote form in a code span (regex-syntax) and a legacy constant below Rust 1.43 (sharded-slab).
+///
+/// The driver reports a legacy constant in parentheses with the span of the parentheses (futures-intrusive), and a
+/// `len` method without its docs and attributes (aho-corasick).
 #[test]
 fn accepted_forms() {
     let hits = |group: Group<'_>, rule: &'static str, source: &str| -> Vec<String> {
@@ -1030,6 +1048,86 @@ fn accepted_forms() {
     );
     let marked = "#[must_use]\npub struct M;\nimpl M {\n    pub fn new() -> Self {\n        M\n    }\n}\npub fn r() -> SpannedResult<u8> {\n    Ok(1)\n}\npub fn n() -> u8 {\n    1\n}\n";
     assert_eq!(hits(Group::Signatures, "clippy::must_use_candidate", marked), ["n"]);
+    let push = "fn f(mut s: String) {\n    let mut v = Vec::new();\n    for _ in 0..3 {\n        v.push(1);\n    }\n    for _ in 0..3 {\n        s.push(' ');\n    }\n}\n";
+    assert_eq!(hits(Group::Loops, "clippy::same_item_push", push), ["v"]);
+    let map = "fn f(x: Option<A>) -> Option<&B> {\n    match x {\n        Some(v) => Some(&v.b),\n        None => None,\n    }\n}\nfn g(x: Option<u8>) -> Option<u8> {\n    match x {\n        Some(v) => Some(v + 1),\n        None => None,\n    }\n}\n";
+    assert_eq!(hits(Group::Patterns, "clippy::manual_map", map).len(), 1);
+    let slicing =
+        "fn f(a: &[u8; 4], b: &[u8], c: &mut [u8]) {\n    g(&a[..]);\n    g(&b[..]);\n    g(&mut c[..]);\n}\n";
+    assert_eq!(hits(Group::Spans, "clippy::redundant_slicing", slicing), ["&b[..]"]);
+    let same = "fn f(t: u8, o: Option<u8>) -> u8 {\n    let a = if let Some(t) = o { t } else { t };\n    if o.is_some() { t } else { t }\n}\n";
+    assert_eq!(
+        hits(Group::Booleans(u32::MAX), "clippy::if_same_then_else", same),
+        ["{ t }"]
+    );
+    let saturating = "fn f(mut n: u32, s: &mut S, a: &[u8], b: &[u8]) -> usize {\n    if n > 0 {\n        n -= 1;\n    }\n    if s.n > 0 {\n        s.n -= 1;\n    }\n    if a.len() > b.len() { a.len() - b.len() } else { 0 }\n}\n";
+    assert_eq!(
+        hits(Group::Numbers, "clippy::implicit_saturating_sub", saturating),
+        ["if n > 0 {\n        n -= 1;\n    }"]
+    );
+    let footnote = "/// `[^a]` is negated.\n/// See [^b].\npub fn f() {}\n";
+    assert_eq!(
+        hits(Group::Docs(None), "clippy::doc_suspicious_footnotes", footnote),
+        ["[^b]"]
+    );
+    let identity = "fn f(x: Option<&(u8, u8)>, y: Option<u8>) {\n    let _ = match x {\n        Some((a, b)) => Some((a, b)),\n        None => None,\n    };\n    let _ = match y {\n        Some(t) => Some(t),\n        None => None,\n    };\n}\n";
+    assert_eq!(
+        hits(Group::Patterns, "clippy::needless_match", identity),
+        ["match y {\n        Some(t) => Some(t),\n        None => None,\n    }"]
+    );
+    let recursion = "fn f(n: u8, s: &str) -> u8 {\n    if n == 0 {\n        let _ = format!(\"{s}\");\n        0\n    } else {\n        f(n - 1, s)\n    }\n}\nfn g(n: u8, s: &str) -> u8 {\n    if n == 0 { 0 } else { g(n - 1, s) }\n}\nfn h(t: &[u8]) -> [u8; 2] {\n    let mut h = [0; 2];\n    h[t[0] as usize] = 1;\n    h\n}\n";
+    assert_eq!(
+        hits(Group::Flow(&[]), "clippy::only_used_in_recursion", recursion),
+        ["s"]
+    );
+    let len = "pub struct D;\nimpl D {\n    /// Count.\n    #[inline]\n    pub fn len(&self) -> usize {\n        0\n    }\n}\n";
+    assert_eq!(
+        hits(Group::Definitions, "clippy::len_without_is_empty", len),
+        ["pub fn len(&self) -> usize"]
+    );
+    let order = "struct F<A, B>(A, B);\nimpl<A, B> F<B, A> {}\nimpl<A> F<W<A>, u8> {}\n";
+    assert_eq!(
+        hits(Group::Lifetimes, "clippy::mismatching_type_param_order", order),
+        ["B", "A"]
+    );
+    let reassign = "struct R {\n    a: u8,\n    v: [u8; 2],\n}\nfn f() {\n    let mut r = R::default();\n    r.a = 1;\n    let mut b = Box::<R>::default();\n    b.a = 2;\n    let mut e = E::default();\n    e.a = 3;\n    let mut i = R::default();\n    i.v[0] = 4;\n}\n";
+    assert_eq!(
+        hits(Group::Members, "clippy::field_reassign_with_default", reassign).len(),
+        1
+    );
+    let clones = "fn f(mut s: String, mut d: D, t: &String, e: &D) {\n    s = t.clone();\n    d = e.clone();\n}\n";
+    assert_eq!(
+        hits(Group::Borrows, "clippy::assigning_clones", clones),
+        ["s = t.clone()"]
+    );
+    let underscore = "fn f(x: u8, _x: u8) {}\nfn g(_y: u8, y: u8) {}\n";
+    assert_eq!(
+        hits(Group::Signatures, "clippy::duplicate_underscore_argument", underscore),
+        ["x"]
+    );
+    let strip = "fn f(mut line: &str, s: &str) -> usize {\n    if line.starts_with(\"!\") {\n        line = &line[1..];\n    }\n    if s.starts_with(\"!\") {\n        let t = &s[1..];\n        return t.len();\n    }\n    line.len()\n}\n";
+    assert_eq!(hits(Group::Standard, "clippy::manual_strip", strip), ["&s[1..]"]);
+    let stack = "fn f() -> Vec<u8> {\n    let mut s = Vec::new();\n    s.push(1);\n    while let Some(x) = s.pop() {\n        g(x);\n    }\n    let mut v = Vec::new();\n    v.push(1);\n    v\n}\n";
+    assert_eq!(
+        hits(Group::Storage, "clippy::vec_init_then_push", stack),
+        ["let mut v = Vec::new();\n    v.push(1);"]
+    );
+    let empty = "struct I;\nimpl I {\n    fn len(&self) -> usize {\n        0\n    }\n    fn f(&self) -> bool {\n        self.len() == 0\n    }\n}\nfn g<T: L>(l: T, b: &[u8]) -> bool {\n    l.len() == 0 || b.len() == 0\n}\n";
+    assert_eq!(
+        hits(Group::Booleans(u32::MAX), "clippy::len_zero", empty),
+        ["b.len() == 0"]
+    );
+    let derivable = "struct A {\n    x: u8,\n}\nimpl Default for A {\n    fn default() -> A {\n        A { x: 0 }\n    }\n}\nstruct B {\n    x: u8,\n}\nimpl Default for B {\n    #[inline]\n    fn default() -> B {\n        B { x: 0 }\n    }\n}\n";
+    assert_eq!(hits(Group::Definitions, "clippy::derivable_impls", derivable).len(), 1);
+    let ord = "#[derive(PartialEq, Eq, PartialOrd, Ord)]\nstruct G;\nimpl Ord for G {\n    fn to_ordering() {}\n}\n#[derive(PartialEq, Eq, PartialOrd)]\nstruct H;\nimpl Ord for H {\n    fn cmp(&self, o: &Self) -> Ordering {\n        Ordering::Equal\n    }\n}\n";
+    assert_eq!(hits(Group::Traits, "clippy::derive_ord_xor_partial_ord", ord).len(), 1);
+    let tail = "fn f() -> u8 {\n    let a = 1;\n    // Forward.\n    a\n}\nfn g() -> (u8, u8) {\n    let (a, b) = (1, 2);\n    (a, b)\n}\nfn h() -> u8 {\n    let c = 1;\n    c\n}\n";
+    assert_eq!(hits(Group::Statements, "clippy::let_and_return", tail), ["c"]);
+    let dunder = "fn f() -> u8 {\n    let __a = 1;\n    let _b = 2;\n    let c = __a + _b;\n    c\n}\n";
+    assert_eq!(
+        hits(Group::Statements, "clippy::used_underscore_binding", dunder),
+        ["_b"]
+    );
     let legacy = "fn f() -> usize {\n    (core::isize::MAX) as usize\n}\n";
     assert_eq!(
         hits(Group::Arithmetic(42), "clippy::legacy_numeric_constants", legacy),

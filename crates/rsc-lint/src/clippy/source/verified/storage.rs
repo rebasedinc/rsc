@@ -117,6 +117,36 @@ fn replacements(block: Node<'_>, mut edits: HashMap<&str, usize>, out: &mut Outp
     }
 }
 
+// The methods of `Vec` that take `&mut self`.
+const MUTATING: &[&str] = &[
+    "append",
+    "clear",
+    "dedup",
+    "drain",
+    "extend",
+    "extend_from_slice",
+    "first_mut",
+    "get_mut",
+    "insert",
+    "iter_mut",
+    "last_mut",
+    "pop",
+    "push",
+    "remove",
+    "reserve",
+    "resize",
+    "retain",
+    "reverse",
+    "sort",
+    "sort_by",
+    "sort_by_key",
+    "sort_unstable",
+    "split_off",
+    "swap",
+    "swap_remove",
+    "truncate",
+];
+
 fn sequence<'a>(
     s: Node<'_>,
     key: &'a str,
@@ -144,14 +174,28 @@ fn sequence<'a>(
                         .and_then(|t| t.strip_suffix(">::new()"))
                         .is_some_and(integer_type)
                 };
-            let mut end = next.range().end;
-            for stmt in rest {
-                let Some(v) = one(stmt) else { break };
-                if !method(v, method_name).is_some_and(|r| src(r) == key) {
+            let (mut end, mut found, mut later) = (next.range().end, 1, None);
+            for stmt in rest.by_ref() {
+                let Some(v) = one(stmt).filter(|v| method(*v, method_name).is_some_and(|r| src(r) == key)) else {
+                    later = Some(stmt);
                     break;
-                }
+                };
                 simple &= push && valid(v);
                 end = stmt.range().end;
+                found += 1;
+            }
+            // The pinned rule keeps up to three pushes when a later use borrows the vector mutably, as a stack
+            // does (petgraph, serde_yaml).
+            if push
+                && found <= 3
+                && later.into_iter().chain(rest).any(|stmt| {
+                    nodes(stmt, N::Postfix).any(|c| {
+                        rsc_analysis::method_name(c).is_some_and(|m| MUTATING.contains(&m))
+                            && c.method_receiver().is_some_and(|r| src(r) == key)
+                    }) || nodes(stmt, N::Prefix).any(|b| src(b).strip_prefix("&mut ") == Some(key))
+                })
+            {
+                return None;
             }
             let candidate = (simple && child(s, N::Type).is_none() && child(s, N::Attribute).is_none()).then_some(key);
             let span = s.range().start..end;

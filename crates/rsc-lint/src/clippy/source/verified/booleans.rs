@@ -135,6 +135,42 @@ fn return_guard(owner: Node<'_>) -> Option<Report> {
     Some(hit)
 }
 
+// Clippy needs an `is_empty` method on the type of the receiver. Without types, these receivers have none: `self` in a
+// trait or in an impl whose type has no `is_empty` method in this file, a parameter of a generic or `impl` type, and an
+// iterator from `iter` or `into_iter` (arrayvec, scc, arrow-ord, num-bigint, roxmltree).
+fn no_is_empty(root: Node<'_>, item: Node<'_>, n: Node<'_>, recv: Node<'_>) -> bool {
+    let chain = ancestors(item, n);
+    let key = src(recv);
+    let base = |t: Node<'_>| src(t).split('<').next().unwrap_or_default().trim().to_owned();
+    if key == "self" {
+        let Some(holder) = chain.iter().rev().find(|x| word(**x, "impl") || word(**x, "trait")) else {
+            return false;
+        };
+        let own = holder.child_nodes().filter(|t| t.kind() == N::Type).last().map(base);
+        return word(*holder, "trait")
+            || !nodes(root, N::Item).any(|x| {
+                word(x, "impl")
+                    && x.child_nodes().filter(|t| t.kind() == N::Type).last().map(base) == own
+                    && items(x).any(|f| name(f) == Some("is_empty"))
+            });
+    }
+    let Some(f) = chain.iter().rev().find(|x| function(**x)) else {
+        return false;
+    };
+    let generic = |t: &str| {
+        chain
+            .iter()
+            .filter_map(|x| child(*x, N::Generics))
+            .any(|g| nodes(g, N::TypeParameter).any(|p| p.tokens().next().is_some_and(|(_, r)| slice(p, r) == t)))
+    };
+    ty(*f, key).is_some_and(|t| {
+        let t = target(t).map_or(t, |(rest, _)| rest);
+        t.starts_with("impl ") || generic(t)
+    }) || nodes(*f, N::Statement).filter_map(binding).any(|(p, v)| {
+        src(p).trim_start_matches("mut ") == key && [".iter()", ".into_iter()"].iter().any(|e| src(v).ends_with(e))
+    })
+}
+
 pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static str) -> bool, minor: u32) {
     // Let chains need Rust 2024 and Rust 1.88.
     let chains = root.edition() >= rsc_syntax::Edition::E2024 && minor >= 88;
@@ -221,6 +257,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                             .last();
                         if let Some(s) = method(a, "len")
                             && inner.is_none_or(|f| name(f) != Some("is_empty"))
+                            && !no_is_empty(root, item, n, s)
                         {
                             out.add("clippy::len_zero", "length comparison to zero", n.range())
                                 .replace(MACHINE, format!("{}.is_empty()", src(s)));
@@ -401,7 +438,12 @@ fn conditional(
         }
         return;
     }
-    if yes.text() == other.text() {
+    // A name that the `let` pattern binds names another value in the `else` block.
+    let rebinds = binding
+        && nodes(test, N::Pattern)
+            .flat_map(bound)
+            .any(|(r, p)| occurrences(yes, slice(p, r)).next().is_some());
+    if yes.text() == other.text() && !rebinds {
         out.add(
             "clippy::if_same_then_else",
             "this `if` has identical blocks",

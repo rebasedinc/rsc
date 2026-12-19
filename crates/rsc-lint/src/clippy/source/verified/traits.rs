@@ -127,7 +127,10 @@ fn check_impl(root: Node<'_>, i: Node<'_>, out: &mut Output) {
     };
     let defaults: &[&str] = match tr {
         "Ord" => {
-            if let Some(r) = has_derive(def, "PartialOrd") {
+            // A derived `Ord` next to an impl of `Ord` means another trait of that name (typenum).
+            if let Some(r) = has_derive(def, "PartialOrd")
+                && has_derive(def, "Ord").is_none()
+            {
                 out.add(
                     "clippy::derive_ord_xor_partial_ord",
                     "you are implementing `Ord` explicitly but have derived `PartialOrd`",

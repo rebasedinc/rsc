@@ -121,7 +121,8 @@ fn conditional(n: Node<'_>, out: &mut Output) {
                     n.range(),
                 )
                 .replace(MACHINE, format!("{a}.abs_diff({b})"));
-            } else if src(other) == "0" {
+            } else if src(other) == "0" && place(x) && place(y) {
+                // The pinned rule skips an operand that can have a side effect, such as a call.
                 out.add(
                     "clippy::implicit_saturating_sub",
                     "manual arithmetic check found",
@@ -138,7 +139,8 @@ fn conditional(n: Node<'_>, out: &mut Output) {
             )
             .replace(MACHINE, format!("{a} = {a}.saturating_add(1);"));
         }
-        (">", "-=", "1", None) if b == "0" => {
+        // The pinned rule needs a local as the target and no `else`.
+        (">", "-=", "1", None) if b == "0" && no.is_none() && identifier(x) => {
             out.add(
                 "clippy::implicit_saturating_sub",
                 "implicitly performing saturating subtraction",

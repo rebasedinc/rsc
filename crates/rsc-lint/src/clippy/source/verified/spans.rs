@@ -85,8 +85,20 @@ fn borrow(item: Node<'_>, n: Node<'_>, out: &mut Output) {
     } else if let Some(v) = src(x).strip_suffix("[..]")
         && src(n).starts_with('&')
     {
+        // A reference to an array unsizes to a slice. The driver stays silent on `&mut x[..]` (num-bigint-dig).
+        let slice_type = |t: &str| {
+            target(t).is_some_and(|(r, _)| {
+                let mut depth = 0i32;
+                r == "str"
+                    || r.starts_with('[')
+                        && !r.bytes().any(|b| {
+                            depth += i32::from(b == b'[') - i32::from(b == b']');
+                            b == b';' && depth == 1
+                        })
+            })
+        };
         match ty(item, v) {
-            Some(t) if t.starts_with('&') => out
+            Some(t) if slice_type(t) && !src(n).starts_with("&mut") => out
                 .add(
                     "clippy::redundant_slicing",
                     "redundant slicing of the whole range",
