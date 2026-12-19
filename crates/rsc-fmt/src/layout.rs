@@ -5064,7 +5064,7 @@ impl ListStart {
                     chains::Shape::read(lim, chains::chain_operand(bound)).is_some_and(|chain| chain.wraps(lim, 0))
                 })
                 || chains::operand_width(lim, arg)
-                    .is_none_or(|width| lines.column() + 2 + width + reserve(&source[end..]) > lim.max))
+                    .is_some_and(|width| lines.column() + 2 + width + reserve(&source[end..]) > lim.max))
         {
             self.vertical = true;
             return;

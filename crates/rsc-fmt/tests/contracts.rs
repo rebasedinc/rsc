@@ -9612,3 +9612,21 @@ fn h() {
     check_options(joined, target, width(120, Heuristics::Default));
     check_options(target, narrow, Options::new(StyleEdition::E2024));
 }
+
+/// A range argument whose bound has no flat width, such as a conditional, keeps the overflow decision of its list.
+/// Before, the range rule moved `..if runs { .. } else { .. }` to a row of its own. The target is the pinned
+/// rustfmt output at 100 and 120 columns.
+#[test]
+fn a_range_with_a_conditional_bound_stays_in_its_list() {
+    let target = br##"pub(super) fn read(input: &mut &[u8], limit: usize) -> io::Result<Vec<u32>> {
+    let flags = input
+        .split_off(..if runs { count.div_ceil(8) } else { 0 })
+        .ok_or_else(invalid)?;
+    let offsets = input
+        .split_off(..if runs && count < 4 { 0 } else { 4 * count })
+        .ok_or_else(invalid)?;
+}
+"##;
+    check_options(target, target, Options::new(StyleEdition::E2024));
+    check_options(target, target, width(120, Heuristics::Default));
+}
