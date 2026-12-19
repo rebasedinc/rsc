@@ -87,6 +87,15 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// A capture keeps the native output of a row that is not exact, for review. No checksum covers it, because a
+    /// replay formats the source again.
+    pub(super) fn keep(&self, project: &Project<'_>, part: &str, bytes: &[u8]) -> Result<()> {
+        if let Self::Capture { root, .. } = self {
+            fs::File::create_new(root.join(format!("{}-{part}.rs", project.row)))?.write_all(bytes)?;
+        }
+        Ok(())
+    }
+
     fn compare_projects(&mut self, root: &Path, rows: &str, scratch: &Path) -> Result<Counts> {
         self.header(root, PROJECTS, rows)?;
         let counts = compare(self, scratch, &projects(rows, false)?)?;

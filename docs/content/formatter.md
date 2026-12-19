@@ -621,6 +621,7 @@ Keep this file with the capture. These checks detect changed bytes. They do not 
 
 A difference reports the first differing byte, starting at zero. A difference fails qualification and leaves the complete capture available for review.
 The comparison gives each differing native output to the pinned rustfmt, with the same language edition, style and empty configuration.
+A capture also keeps that native output, for example `1-2024-native.rs`. No checksum covers it, because a replay formats the source again.
 
 | Outcome | Meaning |
 | --- | --- |
@@ -636,6 +637,26 @@ It first requires that `rustfmt --version` equals the version in the capture.
 A failed reference command or an incomplete write stops capture. A new run requires a new directory.
 Each input file, reference file and manifest can contain up to 8 MiB. A manifest can contain up to 32,768 rows.
 The checksum list has a 32 MiB limit. Capture and replay use the same 570-second comparison budget.
+
+### Compare with rustfmt on crates.io packages
+
+The **Formatter comparison** workflow (`.github/workflows/formatter.yml`) runs the project comparison on published packages.
+Start it from the Actions tab. Give `all`, `top:N`, or a comma list of `NAME` or `NAME@VERSION`.
+
+1. The plan job freezes each crate at its newest stable version that is not yanked. `all` reads the crates.io index.
+2. Each compare job downloads its crates, checks each archive against its index checksum and selects the files that `cargo fmt` formats.
+   It reads the targets from `cargo metadata --no-deps` and the module files from `rustfmt --check -v`, with default settings.
+3. The report job accounts for each planned crate. It writes `summary.md`, `crates.tsv`, `rows.tsv` and the captures of rows that are not exact.
+
+A declined, unstable or `structure` row fails the report. A `structure` row changes the syntax tree or a macro token.
+Rows that rustfmt edits are layout defects. Rows that rustfmt accepts need a documented reason in this guide.
+A crate that `cargo metadata` cannot read, or a file that rustfmt cannot format, counts as unavailable with its error.
+
+Run the same comparison on this computer. The report goes to `target/formatter/`.
+
+```sh
+python3 -B .github/formatter.py local semver,itoa
+```
 
 ### Compare two installed rustfmt versions
 

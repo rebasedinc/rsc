@@ -266,6 +266,9 @@ fn compare(run: &mut Run<'_>, scratch: &Path, inputs: &[Project<'_>]) -> Result<
             .map_err(|e| format!("{} ({year}, {style}): {e}", project.path.display()))?;
         if let Some(reason) = failure {
             run.outcome(project, style, &reason);
+            if let Ok(native) = rsc_fmt::format(tree, Options::new(style_edition)) {
+                run.keep(project, &format!("{style}-native"), &native)?;
+            }
             if counts.files - counts.exact - counts.corrections <= 10 {
                 eprintln!(
                     "{reason}: {} ({year}, {style}, {} source bytes)",
