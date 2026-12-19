@@ -1490,6 +1490,70 @@ fn boolean_nested_conditions() {
     );
 }
 
+/// With let chains, the pinned `collapsible_if` joins an outer `if let` and an inner `if let` with `&&`.
+/// Before, the native rule skipped an outer binding and gave no edit for an inner one (backtrace, ignore).
+/// Below Rust 1.88 a let chain is not available, so the nesting stays.
+#[test]
+fn let_chain_edits() {
+    let input = "fn f(a:Option<u8>,b:bool){if let Some(x)=a { if b || x > 1 { return; } }\n\
+        if b { if let Some(_)=a { return; } }}";
+    let found = |minor| proposals(input, Group::Booleans(minor), "clippy::collapsible_if");
+    assert_eq!(
+        found(88),
+        [
+            Some(
+                "fn f(a:Option<u8>,b:bool){if let Some(x)=a && (b || x > 1) { return; }\n\
+                if b { if let Some(_)=a { return; } }}"
+                    .to_owned()
+            ),
+            Some(
+                "fn f(a:Option<u8>,b:bool){if let Some(x)=a { if b || x > 1 { return; } }\n\
+                if b && let Some(_)=a { return; }}"
+                    .to_owned()
+            ),
+        ]
+    );
+    assert!(found(87).is_empty());
+}
+
+/// The pinned `write_with_newline` and `print_with_newline` report a format string that ends in its only line break.
+/// The edit calls the `ln` form and removes the `\n`. A break that is the whole string goes with the comma before it.
+/// A second break stays silent. The pinned `useless_format` converts a string without placeholders, and gives the
+/// string itself to a borrow. Before, the native groups had no rule (corpus run 114: aho-corasick, num_enum_derive).
+#[test]
+fn newline_and_plain_formats() {
+    let group = Group::Format {
+        minor: u32::MAX,
+        mixed: true,
+        macros: &[],
+    };
+    let input = r#"fn f(w:W){write!(w, "\n");write!(w,"a\n");write!(w,"\x0a");write!(w,"a\r\n");print!("\n");eprint!("a\nb\n");}"#;
+    let edit = |from: &str, to: &str| Some(input.replacen(from, to, 1));
+    assert_eq!(
+        proposals(input, group, "clippy::write_with_newline"),
+        [
+            edit(r#"write!(w, "\n")"#, "writeln!(w)"),
+            edit(r#"write!(w,"a\n")"#, r#"writeln!(w,"a")"#),
+            edit(r#"write!(w,"\x0a")"#, "writeln!(w)"),
+        ]
+    );
+    assert_eq!(
+        proposals(input, group, "clippy::print_with_newline"),
+        [edit(r#"print!("\n")"#, "println!()")]
+    );
+    let plain = r#"fn g(){let _=format!("a{{}}");let _:&str=&format!("c");let _=format!("");let _=format!("d\n");}"#;
+    let converted = |from: &str, to: &str| Some(plain.replacen(from, to, 1));
+    assert_eq!(
+        proposals(plain, group, "clippy::useless_format"),
+        [
+            converted(r#"format!("a{{}}")"#, r#""a{}".to_string()"#),
+            converted(r#"&format!("c")"#, r#""c""#),
+            converted(r#"format!("")"#, "String::new()"),
+            converted(r#"format!("d\n")"#, r#""d\n".to_string()"#),
+        ]
+    );
+}
+
 /// A restricted item such as `pub(crate)` is not exported. Clippy reports an item without its documentation.
 /// A finding on a restricted item fails a build that denies warnings. A range with documentation selects other text.
 #[test]

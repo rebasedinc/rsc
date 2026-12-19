@@ -187,9 +187,11 @@ fn types() {
     });
 }
 
-/// `ptr_arg` keeps a `&Vec` that the body uses as a `Vec`, in a `for` loop or as an argument (ipnet, wasm-bindgen). An
-/// index and a slice method work on the slice. A function pointer of another ABI adds nothing to `type_complexity`
-/// (libgit2-sys), as the pinned visitor counts only `fn` of the Rust ABI.
+/// `ptr_arg` keeps a `&Vec` that the body uses as a `Vec`: in a `for` loop, as an argument or as a field value (ipnet,
+/// wasm-bindgen). An index and a slice method work on the slice. With a lifetime in the element type, only an index,
+/// `len`, `is_empty` and `as_ptr` do (fancy-regex): the pinned rule compares the use with a type of bound lifetimes.
+/// A function pointer of another ABI adds nothing to `type_complexity` (libgit2-sys), as the pinned visitor counts
+/// only `fn` of the Rust ABI.
 #[test]
 fn type_uses() {
     let limits = types::Limits {
@@ -197,7 +199,7 @@ fn type_uses() {
         complexity: 250,
         vec_box: 4096,
     };
-    let source = "fn a(v: &Vec<u8>) -> usize {\n    v[0] as usize + v.len()\n}\nfn b(v: &Vec<u8>) {\n    for x in v {\n        g(x);\n    }\n}\nfn c(v: &Vec<u8>) {\n    g(v);\n}\nstruct S {\n    f: Option<extern \"C\" fn(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>,\n    r: Option<fn(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>,\n}\n";
+    let source = "fn a(v: &Vec<u8>) -> usize {\n    v[0] as usize + v.len()\n}\nfn b(v: &Vec<u8>) {\n    for x in v {\n        g(x);\n    }\n}\nfn c(v: &Vec<u8>) {\n    g(v);\n}\nstruct S {\n    f: Option<extern \"C\" fn(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>,\n    r: Option<fn(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>,\n}\nfn d(v: &Vec<&str>) -> usize {\n    v.len() + v.iter().count()\n}\nfn e(v: &Vec<&str>) -> usize {\n    v.len()\n}\nfn h(v: &Vec<u8>) -> W {\n    W { t: v }\n}\nstruct Tok<'a>(&'a u8);\nfn k(v: &Vec<Tok>) -> usize {\n    v.iter().count()\n}\n";
     let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
     let mut rules = Vec::new();
     for item in tree.root().child_nodes().filter(|n| n.kind() == N::Item) {
@@ -220,7 +222,8 @@ fn type_uses() {
             (
                 "clippy::type_complexity",
                 "Option<fn(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>"
-            )
+            ),
+            ("clippy::ptr_arg", "&Vec<&str>"),
         ]
     );
 }

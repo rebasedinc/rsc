@@ -432,10 +432,11 @@ fn pinned_flow_exceptions() {
 /// The pinned `manual_range_contains` compares one local with two constants in opposite directions. It reads `&&`,
 /// `||` and chains of one operator. It skips a const context, a field, and `||` on floats, where NaN differs.
 /// Before, the native rule read only `x >= lo && x < hi`: it missed 143 findings of the driver and reported a
-/// `const fn` and a field (corpus run 64: aho-corasick, http, zlib-rs).
+/// `const fn` and a field (corpus run 64: aho-corasick, http, zlib-rs). The condition of `assert!` and `debug_assert!`
+/// is authored code, and the driver checks it too (corpus run 114: cesu8, snap, yasna).
 #[test]
 fn range_contains_forms() {
-    let source = "const fn c(b: u8) -> bool { b >= 32 && b < 127 }\nfn f(b: u8, x: f64, h: H, ok: bool) -> bool {\n    b'a' <= b && b <= b'f'\n        || x < 1.0 || x > 2.0\n        || b < 3 || b > 9\n        || h.val >= 0x20 && h.val < 0x7f\n        || ok && b >= 1 && b < 4\n}\n";
+    let source = "const fn c(b: u8) -> bool { b >= 32 && b < 127 }\nfn f(b: u8, x: f64, h: H, ok: bool) -> bool {\n    b'a' <= b && b <= b'f'\n        || x < 1.0 || x > 2.0\n        || b < 3 || b > 9\n        || h.val >= 0x20 && h.val < 0x7f\n        || ok && b >= 1 && b < 4\n}\nfn g(b: u8) {\n    assert!(b == 0 || (b'0' <= b && b <= b'9'), \"bad\");\n    debug_assert!(1 <= b && b <= 64 && b != 7);\n}\nconst fn k(b: u8) {\n    assert!(1 <= b && b <= 2);\n}\n";
     let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
     let mut rows: Vec<_> = check(tree.root(), Group::Numbers, |rule| {
         rule == "clippy::manual_range_contains"
@@ -460,6 +461,12 @@ fn range_contains_forms() {
     assert_eq!(
         rows,
         [
+            row(
+                "(b'0' <= b && b <= b'9')",
+                "RangeInclusive",
+                "(b'0'..=b'9').contains(&b)"
+            ),
+            row("1 <= b && b <= 64", "RangeInclusive", "(1..=64).contains(&b)"),
             row("b < 3 || b > 9", "!RangeInclusive", "!(3..=9).contains(&b)"),
             row("b >= 1 && b < 4", "Range", "(1..4).contains(&b)"),
             row("b'a' <= b && b <= b'f'", "RangeInclusive", "(b'a'..=b'f').contains(&b)"),

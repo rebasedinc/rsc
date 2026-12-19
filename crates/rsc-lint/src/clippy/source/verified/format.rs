@@ -179,8 +179,119 @@ fn candidates(parts: &[Node<'_>]) -> Vec<usize> {
         .collect()
 }
 
-// The rules on the arguments of each direct call of a standard formatting macro or of a marked macro.
-fn arguments(root: Node<'_>, n: Node<'_>, minor: u32, mixed: bool, marks: &Marks<'_, '_>, out: &mut Output) {
+// The value of a string literal, or none for an escape that the rules do not read. Rust reads a CRLF line break in
+// the source as `\n`. A `\` before a line break removes the break and the whitespace after it.
+fn unescape(literal: &str) -> Option<String> {
+    let open = literal.find('"')?;
+    let body = literal
+        .get(open + 1..)?
+        .trim_end_matches('#')
+        .strip_suffix('"')?
+        .replace("\r\n", "\n");
+    if open > 0 {
+        return Some(body);
+    }
+    let mut value = String::with_capacity(body.len());
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            value.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'n' => value.push('\n'),
+            'r' => value.push('\r'),
+            't' => value.push('\t'),
+            '0' => value.push('\0'),
+            e @ ('\\' | '"' | '\'') => value.push(e),
+            'x' => {
+                let digits: String = chars.by_ref().take(2).collect();
+                value.push(char::from(u8::from_str_radix(&digits, 16).ok()?));
+            }
+            'u' => {
+                let rest = chars.as_str();
+                let close = rest.find('}')?;
+                let digits = rest.get(1..close)?.replace('_', "");
+                value.push(char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?);
+                chars = rest.get(close + 1..)?.chars();
+            }
+            '\n' => chars = chars.as_str().trim_start_matches([' ', '\t', '\n', '\r']).chars(),
+            _ => return None,
+        }
+    }
+    Some(value)
+}
+
+// The pinned `write_with_newline` and `print_with_newline`: the format string of `write!`, `print!` or `eprint!` ends
+// in its only line break (`\n` or `\r`). The edit calls the `ln` form and removes the `\n` escape. When the break is
+// the whole string, it removes the string, and for `write!` also the comma before it. Another form gets no edit.
+fn newline(n: Node<'_>, head: Span, call: &Call<'_>, out: &mut Output) {
+    let name = call.name;
+    if !matches!(name, "write" | "print" | "eprint") {
+        return;
+    }
+    let text = src(call.literal);
+    let Some(value) = unescape(text) else { return };
+    if !value.ends_with('\n') || value.matches(['\n', '\r']).count() != 1 {
+        return;
+    }
+    let rule = if name == "write" {
+        "clippy::write_with_newline"
+    } else {
+        "clippy::print_with_newline"
+    };
+    let hit = out.add(
+        rule,
+        format!("using `{name}!()` with a format string that ends in a single newline"),
+        n.range(),
+    );
+    let (start, end) = (
+        call.base + call.literal.range().start,
+        call.base + call.literal.range().end,
+    );
+    let removed = if value == "\n" {
+        let comma = slice(n, call.base..start).rfind(',').map(|i| call.base + i);
+        match (name, comma) {
+            ("write", Some(c)) => c..end,
+            ("write", None) => return,
+            _ => start..end,
+        }
+    } else if text.ends_with("\\n\"") {
+        end - 3..end - 1
+    } else {
+        return;
+    };
+    hit.parts(MACHINE, vec![(head, format!("{name}ln")), (removed, String::new())]);
+}
+
+// The pinned `useless_format`: `format!` with a string and no placeholder. The edit converts the string with
+// `.to_string()`, and gives the string itself to a borrow `&format!(..)`. `format!("")` becomes `String::new()`.
+fn useless(n: Node<'_>, call: &Call<'_>, borrow: Option<Node<'_>>, out: &mut Output) {
+    if call.name != "format" || !call.values.is_empty() || !call.list.is_empty() {
+        return;
+    }
+    let text = src(call.literal);
+    let Some(value) = unescape(text) else { return };
+    let plain = text.replace("{{", "{").replace("}}", "}");
+    let (span, edit) = match borrow {
+        _ if value.is_empty() => (n.range(), "String::new()".to_owned()),
+        Some(b) => (b.range(), plain),
+        None => (n.range(), format!("{plain}.to_string()")),
+    };
+    out.add("clippy::useless_format", "useless use of `format!`", span)
+        .replace(MACHINE, edit);
+}
+
+// The rules on the arguments of each direct call of a standard formatting macro or of a marked macro. `borrow` is the
+// expression `&n` when one holds the call.
+fn arguments(
+    root: Node<'_>,
+    n: Node<'_>,
+    borrow: Option<Node<'_>>,
+    (minor, mixed): (u32, bool),
+    marks: &Marks<'_, '_>,
+    out: &mut Output,
+) {
     let (Some(path), Some(g)) = (first(n), child(n, N::TokenTree)) else {
         return;
     };
@@ -224,6 +335,10 @@ fn arguments(root: Node<'_>, n: Node<'_>, minor: u32, mixed: bool, marks: &Marks
     };
     borrows(root, &call, out);
     uninlined(n, &call, minor, mixed, out);
+    if known.is_some() {
+        newline(n, path.range(), &call, out);
+        useless(n, &call, borrow, out);
+    }
 }
 
 // The pinned `useless_borrows_in_formatting`: a `&` before an argument of a `Display` or `Debug` placeholder of a
@@ -318,8 +433,19 @@ fn uninlined(n: Node<'_>, call: &Call<'_>, minor: u32, mixed: bool, out: &mut Ou
 pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, mixed: bool, macros: &[&str], exports: Exports<'_>) {
     let marks = Marks::new(root, macros, exports);
     for f in items(root) {
+        // Each shared borrow `&value` by the range of its value. HIR has no parentheses.
+        let refs: Vec<_> = f
+            .descendants()
+            .filter(|p| p.kind() == N::Prefix)
+            .filter_map(|p| {
+                let v = arg(p)?;
+                let value = if src(v).ends_with(",)") { v } else { bare(v) };
+                (slice(p, p.range().start..v.range().start).trim() == "&").then_some((value.range(), p))
+            })
+            .collect();
         for n in f.descendants().filter(|n| n.kind() == N::Expression) {
-            arguments(root, n, minor, mixed, &marks, out);
+            let borrow = refs.iter().find(|(r, _)| *r == n.range()).map(|(_, p)| *p);
+            arguments(root, n, borrow, (minor, mixed), &marks, out);
             let (Some(path), Some(g)) = (first(n), child(n, N::TokenTree)) else {
                 continue;
             };

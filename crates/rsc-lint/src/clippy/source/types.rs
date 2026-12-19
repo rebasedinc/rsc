@@ -254,7 +254,15 @@ impl Limits {
             let Some(container) = inner(ty) else { continue };
             let Some(arg) = inner(container) else { continue };
             let value = text(arg)?;
-            if text(ty)?.starts_with("&Vec<") && slice_uses(p, body) {
+            // The pinned rule compares the adjusted type of a use with the slice type of the signature. A lifetime in
+            // the element type is bound there and erased in the use, so only an index, `len`, `is_empty` and
+            // `as_ptr` pass (fancy-regex `&Vec<&Info<'_>>`). A type of the file can hide a lifetime.
+            let methods = if value.contains(['&', '\'']) || hides_lifetime(p.source(), value) {
+                SHADOWING
+            } else {
+                SLICE_METHODS
+            };
+            if text(ty)?.starts_with("&Vec<") && slice_uses(p, body, methods) {
                 out.push(
                     SourceMatch::new(
                         "clippy::ptr_arg",
@@ -329,10 +337,29 @@ const SLICE_METHODS: &[&[u8]] = &[
     b"repeat",
 ];
 
-// Each use of the parameter works on a slice, as the pinned `check_ptr_arg_usage` reads it: an index, or a call of a
-// method that a slice has. Another use, such as `for x in v` or `f(v)`, needs the `Vec` (ipnet, wasm-bindgen). A
-// name that starts with `_` stays.
-fn slice_uses(p: SyntaxNode<'_>, body: Option<SyntaxNode<'_>>) -> bool {
+// The methods of `Vec` that a slice also has. The pinned rule accepts them before it compares types.
+const SHADOWING: &[&[u8]] = &[b"len", b"is_empty", b"as_ptr"];
+
+// A struct, enum, union or alias of the file that names the element type and takes a lifetime parameter.
+fn hides_lifetime(source: &[u8], value: &str) -> bool {
+    let name = value
+        .split('<')
+        .next()
+        .unwrap_or(value)
+        .rsplit("::")
+        .next()
+        .unwrap_or(value)
+        .trim();
+    ["struct", "enum", "union", "type"].iter().any(|k| {
+        let pattern = format!("{k} {name}<'");
+        source.windows(pattern.len()).any(|w| w == pattern.as_bytes())
+    })
+}
+
+// Each use of the parameter works on a slice, as the pinned `check_ptr_arg_usage` reads it: an index, or a call of
+// one of `methods`. Another use, such as `for x in v`, `f(v)` or a field value `x: v`, needs the `Vec` (ipnet,
+// wasm-bindgen). A name that starts with `_` stays.
+fn slice_uses(p: SyntaxNode<'_>, body: Option<SyntaxNode<'_>>, methods: &[&[u8]]) -> bool {
     let Some(name) = p
         .child_nodes()
         .next()
@@ -351,14 +378,15 @@ fn slice_uses(p: SyntaxNode<'_>, body: Option<SyntaxNode<'_>>) -> bool {
         .filter_map(|(_, r)| body.source().get(r))
         .collect();
     words.iter().enumerate().filter(|(_, w)| **w == name).all(|(k, _)| {
-        let previous = k.checked_sub(1).and_then(|k| words.get(k)).copied();
+        let before = |d: usize| k.checked_sub(d).and_then(|k| words.get(k)).copied();
         let next = |d: usize| words.get(k + d).copied();
-        // A field or a path segment of the same name is no use of the parameter.
-        previous == Some(b".".as_slice())
-            || previous == Some(b":".as_slice())
+        let colon = Some(b":".as_slice());
+        // A field or a path segment `a::name` of the same name is no use of the parameter.
+        before(1) == Some(b".".as_slice())
+            || (before(1) == colon && before(2) == colon)
             || next(1) == Some(b"[".as_slice())
             || (next(1) == Some(b".".as_slice())
-                && next(2).is_some_and(|m| SLICE_METHODS.contains(&m))
+                && next(2).is_some_and(|m| methods.contains(&m))
                 && next(3) == Some(b"(".as_slice()))
     })
 }

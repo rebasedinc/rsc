@@ -372,12 +372,14 @@ fn conditional(
     let binding = matches!(test.kind(), N::Let | N::LetChain);
     let c = src(test);
     let Some(other) = no else {
-        if binding {
+        // The pinned `collapsible_if` joins an outer `if let` only where let chains are available (backtrace, ignore).
+        if binding && !chains {
             return;
         }
         // The pinned rule checks an expression statement whose block holds only braces and whitespace. A comment, an
         // `else if` and an initializer keep the branch (h2, opentelemetry_sdk).
-        if matches!(place, Place::Statement)
+        if !binding
+            && matches!(place, Place::Statement)
             && src(yes)
                 .bytes()
                 .all(|b| matches!(b, b'{' | b'}' | b'\x0b') || b.is_ascii_whitespace())
@@ -397,9 +399,7 @@ fn conditional(
                     "this `if` statement can be collapsed",
                     n.range(),
                 );
-                if chain {
-                    return;
-                }
+                // A let chain keeps the order and the scope of each binding, so the edit is the same.
                 let mut parts = vec![
                     (test.range().end..yes.range().start + 1, String::new()),
                     (nested.range().end..yes.range().end, String::new()),
@@ -413,7 +413,8 @@ fn conditional(
                     }
                 }
                 hit.parts(MACHINE, parts);
-            } else if let Some(msg) = src(nested).strip_prefix("panic!(").and_then(|v| v.strip_suffix(')')) {
+            } else if !binding && let Some(msg) = src(nested).strip_prefix("panic!(").and_then(|v| v.strip_suffix(')'))
+            {
                 out.add(
                     "clippy::manual_assert",
                     "only a `panic!` in `if`-then statement",

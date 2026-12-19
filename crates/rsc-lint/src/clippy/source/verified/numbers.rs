@@ -29,7 +29,12 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             }
             match n.kind() {
                 N::Literal => literal(n, out),
-                N::Expression => conditional(n, out),
+                N::Expression => {
+                    conditional(n, out);
+                    if !consts.iter().any(|r| r.contains(&n.range().start)) {
+                        asserted(n, out);
+                    }
+                }
                 N::Postfix => {
                     if let Some(bound) = method(n, "min")
                         && let Some(v) = method(bound, "max")
@@ -67,7 +72,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                         && let Some([a, o, b]) = binary(n)
                         && matches!(src(o), "&&" | "||" | "&" | "|")
                     {
-                        contains(span, a, src(o), b, out);
+                        contains(0, span, a, src(o), b, out);
                     }
                 }
                 _ => {}
@@ -312,7 +317,8 @@ fn bounds(n: Node<'_>, a: Node<'_>, b: Node<'_>, out: &mut Output) {
 // The pinned `manual_range_contains`: one local compared with two constants in opposite directions.
 // `&&` needs an inclusive lower bound and gives `(lo..hi).contains(&x)`. `||` needs an exclusive one and gives
 // the negation, except for floats, where NaN changes the result. A chain of the same operator checks its last pair.
-fn contains(span: Span, a: Node<'_>, o: &str, b: Node<'_>, out: &mut Output) {
+// A node of a parsed macro argument has offsets from `base`.
+fn contains(base: usize, span: Span, a: Node<'_>, o: &str, b: Node<'_>, out: &mut Output) {
     if let (Some((x, p, less_p, inc_p)), Some((y, q, less_q, inc_q))) = (comparison(a), comparison(b))
         && src(x) == src(y)
         && less_p != less_q
@@ -341,7 +347,7 @@ fn contains(span: Span, a: Node<'_>, o: &str, b: Node<'_>, out: &mut Output) {
             out.add(
                 "clippy::manual_range_contains",
                 format!("manual `{not}{kind}::contains` implementation"),
-                span,
+                base + span.start..base + span.end,
             )
             .replace(
                 MACHINE,
@@ -353,7 +359,46 @@ fn contains(span: Span, a: Node<'_>, o: &str, b: Node<'_>, out: &mut Output) {
         && src(o2) == o
         && balanced(slice(a, rest.range().start..b.range().end))
     {
-        contains(rest.range().start..b.range().end, rest, o, b, out);
+        contains(base, rest.range().start..b.range().end, rest, o, b, out);
+    }
+}
+
+// The condition of `assert!` and `debug_assert!` is authored code, and the driver checks it as other code (cesu8,
+// snap, yasna). A parenthesized operation keeps the range of its parentheses, as in the main loop.
+fn asserted(n: Node<'_>, out: &mut Output) {
+    let (Some(path), Some(g)) = (first(n), child(n, N::TokenTree)) else {
+        return;
+    };
+    if !matches!(src(path).rsplit("::").next(), Some("assert" | "debug_assert"))
+        || slice(n, path.range().end..g.range().start).trim() != "!"
+    {
+        return;
+    }
+    let Some(tree) = g.parse_expression() else { return };
+    let Some(test) = first(tree.root()) else { return };
+    let mut group: Option<(Span, Span)> = None;
+    for x in test.descendants() {
+        let here = x.range();
+        if x.kind() == N::Aggregate
+            && src(x).starts_with('(')
+            && let Some(content) = one(x)
+        {
+            let outer = group
+                .take()
+                .filter(|(_, inner)| *inner == here)
+                .map_or_else(|| here.clone(), |(outer, _)| outer);
+            group = Some((outer, content.range()));
+        }
+        if let Some([a, o, b]) = binary(x)
+            && x.kind() == N::Binary
+            && matches!(src(o), "&&" | "||" | "&" | "|")
+        {
+            let span = group
+                .clone()
+                .filter(|(_, inner)| *inner == here)
+                .map_or(here, |(outer, _)| outer);
+            contains(g.range().start, span, a, src(o), b, out);
+        }
     }
 }
 

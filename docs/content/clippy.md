@@ -999,12 +999,12 @@ The check stays silent when the body holds a `?` or a macro that the standard li
 An alias other than `io::Result` does not show the order of its type arguments, so the check withholds the edit. An alias without type arguments needs its definition.
 The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `wrapped_results`.
 
-Four comparisons stay incomplete until the host supplies a fact.
+Three comparisons stay incomplete until the host supplies a fact.
 `a != b` inside a closure needs the operand types. The check proposes `!(a != b)` without them.
 A method call or a dereference in the value of `if_then_some_else_none` needs the receiver type. The check proposes the closure without it.
-A let chain for `collapsible_if` in Rust 2024 needs the minimum Rust version. The check withholds that edit.
+With Rust 2024 and Rust 1.88 or later, `collapsible_if` joins an outer or inner `if let` with `&&` and gives the edit.
 
-The fourth is `implicit_return` in a closure. It needs the type of the value. The check reports a closure when the syntax shows that type.
+The third is `implicit_return` in a closure. It needs the type of the value. The check reports a closure when the syntax shows that type.
 The forms are a declared result type, a literal, a comparison, a reference, a cast, a tuple, an array, a struct value, `Some`, `Ok`, `Err`, `None` and a closure.
 A name, a field, a call and an arithmetic operator need the type facts of the host. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `closure_returns`.
 
