@@ -366,7 +366,7 @@ fn external() {
 fn standard() {
     compare(
         include_str!("../fixtures/stock/groups/standard/lib.rs"),
-        Group::Standard,
+        Group::Standard(u32::MAX),
         cases::standard,
     );
 }
@@ -697,10 +697,14 @@ fn c() { std::process::Command::new(\"true\").spawn().unwrap(); }
 fn d() { let mut c = std::process::Command::new(\"true\").spawn().unwrap(); c.wait().unwrap(); }
 fn e(s: &str, x: char) -> usize { s.split(|c: char| x == 'a' || x == 'b').count() }
 fn f(s: &str) -> usize { s.split(|c| c == 'a' || c == 'b').count() }";
-    assert_eq!(lines(input, Group::Standard, "clippy::unused_io_amount"), [1]);
-    assert_eq!(lines(input, Group::Standard, "clippy::zombie_processes"), [2]);
+    assert_eq!(lines(input, Group::Standard(u32::MAX), "clippy::unused_io_amount"), [1]);
+    assert_eq!(lines(input, Group::Standard(u32::MAX), "clippy::zombie_processes"), [2]);
     assert_eq!(
-        lines(input, Group::Standard, "clippy::manual_pattern_char_comparison"),
+        lines(
+            input,
+            Group::Standard(u32::MAX),
+            "clippy::manual_pattern_char_comparison"
+        ),
         [5]
     );
     // Clippy reports a guard of `parking_lot`, a `RefCell` guard and a type of the package setting only.
@@ -1115,7 +1119,7 @@ fn observed_storage() {
     let input = "static DATA:once_cell::sync::Lazy<String>=once_cell::sync::Lazy::new(String::new);
         fn cache()->&'static once_cell::sync::Lazy<String>{&r#DATA}";
     assert_eq!(
-        proposals(input, Group::Standard, "clippy::non_std_lazy_statics"),
+        proposals(input, Group::Standard(u32::MAX), "clippy::non_std_lazy_statics"),
         [None]
     );
 }
@@ -1125,9 +1129,9 @@ fn observed_storage() {
 fn prefix_edits() {
     let rule = "clippy::manual_strip";
     let input = r#"fn keep(s:&str,stripped:&str){if s.starts_with("a"){let _=&s[1..];}}"#;
-    assert_eq!(proposals(input, Group::Standard, rule), [None]);
+    assert_eq!(proposals(input, Group::Standard(u32::MAX), rule), [None]);
     let escaped = r#"fn keep(s:&str){if s.starts_with("\n"){let _=&s[2..];}}"#;
-    assert_eq!(proposals(escaped, Group::Standard, rule), []);
+    assert_eq!(proposals(escaped, Group::Standard(u32::MAX), rule), []);
 }
 
 /// The stored integer must keep its value across a rounding carry. Another rounded decimal can change a fraction.

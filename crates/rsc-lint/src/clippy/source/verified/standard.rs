@@ -1,6 +1,7 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
+    io_other(root, minor, out);
     let mut late = Output::default();
     // A method and a function of an inline module have bodies too.
     for (i, _) in units(root) {
@@ -284,5 +285,50 @@ fn call(n: Node<'_>, parent: Option<Node<'_>>, out: &mut Output) {
             fun.range(),
         )
         .replace(MACHINE, format!("[{}, {}]", src(x), src(y)));
+    }
+}
+
+// The full path of a written path at its place, after the `use` item of the module that binds its first segment.
+fn full_path<'t>(imports: &crate::check::imports::Imports<'t>, n: Node<'t>) -> Vec<u8> {
+    let mut words: Vec<&[u8]> = src(n).trim_start_matches("::").split("::").map(str::as_bytes).collect();
+    imports.expand(n.range().start, &mut words);
+    words.join(&b"::"[..])
+}
+
+// The pinned `io_other_error` from Rust 1.74: `io::Error::new(io::ErrorKind::Other, e)` becomes
+// `io::Error::other(e)`. The callee must name `std::io::Error::new` and the kind `std::io::ErrorKind::Other`, written
+// in full or through a `use` item of the module. The edit renames `new` and removes the kind with its comma.
+fn io_other(root: Node<'_>, minor: u32, out: &mut Output) {
+    if minor < 74 {
+        return;
+    }
+    let imports = crate::check::imports::Imports::read(root, root.source());
+    let path = |n: Node<'_>| src(n).chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':');
+    for call in nodes(root, N::Postfix).filter(|c| src(*c).ends_with(')') && method_name(*c).is_none()) {
+        let mut parts = call.child_nodes();
+        let (Some(callee), Some(kind), Some(error), None) = (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if !src(callee).ends_with("::new") || !src(kind).ends_with("::Other") || !path(callee) || !path(kind) {
+            continue;
+        }
+        if full_path(&imports, callee) == b"std::io::Error::new"
+            && full_path(&imports, kind) == b"std::io::ErrorKind::Other"
+        {
+            let end = callee.range().end;
+            out.add(
+                "clippy::io_other_error",
+                "this can be `std::io::Error::other(_)`",
+                call.range(),
+            )
+            .parts(
+                MACHINE,
+                vec![
+                    (end - 3..end, "other".into()),
+                    (kind.range().start..error.range().start, String::new()),
+                ],
+            );
+        }
     }
 }

@@ -63,7 +63,7 @@ pub(crate) fn leaves<'t>(item: SyntaxNode<'t>, source: &'t [u8]) -> Vec<Leaf<'t>
 
 /// The `use` bindings of the file and of its inline modules, in preorder. A `use` in a function body is not read.
 #[derive(Debug, Default)]
-pub(super) struct Imports<'t> {
+pub(crate) struct Imports<'t> {
     modules: Vec<Module<'t>>,
     ranges: Vec<Range<usize>>,
 }
@@ -78,7 +78,7 @@ struct Module<'t> {
 }
 
 impl<'t> Imports<'t> {
-    pub(super) fn read(root: SyntaxNode<'t>, source: &'t [u8]) -> Self {
+    pub(crate) fn read(root: SyntaxNode<'t>, source: &'t [u8]) -> Self {
         let mut imports = Self::default();
         imports.module(root, None, b"", source);
         imports
@@ -116,7 +116,7 @@ impl<'t> Imports<'t> {
     }
 
     /// Replace the first segment of a written path at `at` with the path of the `use` that binds it.
-    pub(super) fn expand(&self, at: usize, words: &mut Vec<&'t [u8]>) {
+    pub(crate) fn expand(&self, at: usize, words: &mut Vec<&'t [u8]>) {
         let Some(&first) = words.first() else {
             return;
         };

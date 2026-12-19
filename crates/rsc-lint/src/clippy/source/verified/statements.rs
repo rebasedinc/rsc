@@ -15,10 +15,15 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 implicit(value, out);
             }
             // The pinned `needless_return` reads the body of a closure as a function body (yasna, corpus run 99). It
-            // replaces a bare `return` that is the whole body with `{}`, which this edit does not give. An async
-            // block is no closure body here.
-            if !word(c, "async") && !(word(value, "return") && one(value).is_none()) {
-                tail_value(value, Vec::new(), false, out);
+            // replaces a bare `return` that is the whole body with `{}` (probe returns100). An async block is no
+            // closure body here.
+            if !word(c, "async") {
+                if word(value, "return") && one(value).is_none() {
+                    out.add("clippy::needless_return", "unneeded `return` statement", value.range())
+                        .replace(MACHINE, "{}");
+                } else {
+                    tail_value(value, Vec::new(), false, out);
+                }
             }
         }
         let body: Vec<_> = block.child_nodes().collect();

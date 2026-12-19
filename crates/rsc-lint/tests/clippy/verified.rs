@@ -657,7 +657,7 @@ fn tail_returns() {
 
 /// The pinned `needless_return` reads the body of a closure as it reads a function body, also the tail of a closure in
 /// a call (yasna `read_sequence(|reader| { ..; return Ok(..); })`, 34 missed findings in corpus run 99). A `return`
-/// before the tail and a bare `return` as the whole body keep their place.
+/// before the tail keeps its place. A bare `return` as the whole body becomes `{}` (probe returns100).
 #[test]
 fn closure_returns() {
     let source = "fn f(r: R) -> u8 {\n    r.read(|x| {\n        if x > 9 {\n            return Err(());\n        }\n        return Ok(x);\n    });\n    let g = |y: u8| return y + 1;\n    let h = || return;\n    0\n}\n";
@@ -670,7 +670,32 @@ fn closure_returns() {
             edits.join("|")
         })
         .collect();
-    assert_eq!(rows, ["Ok(x)|", "y + 1"]);
+    assert_eq!(rows, ["Ok(x)|", "y + 1", "{}"]);
+}
+
+/// The pinned `io_other_error` from Rust 1.74 replaces `io::Error::new(io::ErrorKind::Other, e)` with
+/// `io::Error::other(e)` when the paths name `std::io`, written in full or through the `use` items of the module (git2
+/// and wasip2 in corpus run 99). A local `Error` type in a module without the import, another kind and a minimum
+/// version below 1.74 give no finding. The driver results are in probe io101.
+#[test]
+fn io_other_errors() {
+    let source = "use std::io;\nuse std::io::{Error, ErrorKind};\nfn f() {\n    let _ = io::Error::new(io::ErrorKind::Other, \"bad\");\n    let _ = Error::new(ErrorKind::Other, e);\n    let _ = std::io::Error::new(std::io::ErrorKind::NotFound, \"x\");\n}\nmod m {\n    struct Error;\n    fn g() {\n        let _ = Error::new(ErrorKind::Other, 1);\n    }\n}\n";
+    let fixed = |minor| {
+        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+        let hits = check(tree.root(), Group::Standard(minor), |r| r == "clippy::io_other_error").expect("valid source");
+        let (count, mut text) = (hits.len(), source.to_owned());
+        for hit in hits.into_iter().rev() {
+            for (range, _, edit) in hit.finding.edits().into_iter().rev() {
+                text.replace_range(range, &edit);
+            }
+        }
+        (count, text)
+    };
+    let expected = source
+        .replacen("io::Error::new(io::ErrorKind::Other, ", "io::Error::other(", 1)
+        .replacen("Error::new(ErrorKind::Other, e)", "Error::other(e)", 1);
+    assert_eq!(fixed(u32::MAX), (2, expected));
+    assert_eq!(fixed(73).0, 0);
 }
 
 /// A let chain needs Rust 2024 and Rust 1.88. The pinned `collapsible_if` keeps an inner `if let` below Rust 1.88.
@@ -1318,7 +1343,10 @@ fn accepted_forms() {
         ["x"]
     );
     let strip = "fn f(mut line: &str, s: &str) -> usize {\n    if line.starts_with(\"!\") {\n        line = &line[1..];\n    }\n    if s.starts_with(\"!\") {\n        let t = &s[1..];\n        return t.len();\n    }\n    line.len()\n}\n";
-    assert_eq!(hits(Group::Standard, "clippy::manual_strip", strip), ["&s[1..]"]);
+    assert_eq!(
+        hits(Group::Standard(u32::MAX), "clippy::manual_strip", strip),
+        ["&s[1..]"]
+    );
     let stack = "fn f() -> Vec<u8> {\n    let mut s = Vec::new();\n    s.push(1);\n    while let Some(x) = s.pop() {\n        g(x);\n    }\n    let mut v = Vec::new();\n    v.push(1);\n    v\n}\n";
     assert_eq!(
         hits(Group::Storage, "clippy::vec_init_then_push", stack),

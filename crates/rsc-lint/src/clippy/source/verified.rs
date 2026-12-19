@@ -186,8 +186,9 @@ pub enum Group<'a> {
     /// Package identities, features, derives, macro output and regex grammar.
     External,
     /// Standard I/O, target paths, times, strings, adjustment, effect order and process ownership.
-    /// Verify the minimum library version, all static uses and initialization semantics.
-    Standard,
+    /// Verify the minimum library version, all static uses and initialization semantics. Supply the minimum Rust 1.x
+    /// minor version, or `u32::MAX` when the package states no version.
+    Standard(u32),
     /// External macros in resolution order for one module import. Include implicit references.
     Macros(&'a [&'a str]),
 }
@@ -455,7 +456,7 @@ pub fn check_configured(
         Group::Borrows => borrows::run(root, &mut out, enabled("clippy::ref_patterns")),
         Group::Platform => platform::run(root, &mut out, exports),
         Group::External => external::run(root, &mut out),
-        Group::Standard => standard::run(root, &mut out),
+        Group::Standard(minor) => standard::run(root, &mut out, minor),
         Group::Macros(names) => macros::run(root, &mut out, names),
         Group::Unknown => return Ok(Vec::new()),
         Group::Signatures => signatures::run(
@@ -530,6 +531,7 @@ fn configure<'a>(group: Group<'a>, config: &ClippyConfig) -> Group<'a> {
         Group::Operators(m) => Group::Operators(minor(m)),
         Group::Booleans(m) => Group::Booleans(minor(m)),
         Group::Arithmetic(m) => Group::Arithmetic(minor(m)),
+        Group::Standard(m) => Group::Standard(minor(m)),
         Group::Format {
             minor: m,
             mixed,
