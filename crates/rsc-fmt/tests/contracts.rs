@@ -9227,3 +9227,44 @@ let len = unsafe { GetSystemWindowsDirectoryW(windows.as_mut_ptr(), u32::try_fro
     check_options(target, target, width(120, Heuristics::Default));
     check_options(joined, target, width(120, Heuristics::Default));
 }
+
+/// Each alternative of a broken pattern takes its own row, also after an alternative that breaks inside
+/// (`rewrite_multiple_patterns` of rustfmt). The row of `} else if let` starts with a brace of the previous block, so it
+/// does not break the pattern. Before, a nested break ended the break of the enclosing pattern, and the alternatives
+/// after `]` shared rows. The target is the pinned rustfmt output for the formatted and joined spellings.
+#[test]
+fn alternatives_of_a_broken_pattern_take_their_own_rows() {
+    let target = br##"fn f(command: &[&str]) -> Result<(), ()> {
+    match command {
+        []
+        | [
+            "init" | "import" | "new" | "help" | "explain" | "report" | "completions" | "yank"
+            | "why" | "editor" | "cargo" | "tool" | "toolchain",
+        ]
+        | ["self" | "skill" | "store" | "debug", ..]
+        | ["toolchain", "list" | "install" | "run" | "keep" | "remove"]
+        | ["query", "config" | "timings"]
+        | ["why", "rebuild" | "reuse"]
+        | ["ci", "verify"]
+        | ["editor", _] => Ok(()),
+        _ => Err(()),
+    }
+}
+fn g() {
+    if a {
+        if b {
+            Some("the source or output changed during compilation")
+        } else if let store::Purity::Local(reason) | store::Purity::Impure(reason) = &record.purity
+        {
+            Some(reason.as_str())
+        } else {
+            None
+        }
+    }
+}
+"##;
+    let joined = br##"fn f(command: &[&str]) -> Result<(), ()> { match command { [] | [ "init" | "import" | "new" | "help" | "explain" | "report" | "completions" | "yank" | "why" | "editor" | "cargo" | "tool" | "toolchain", ] | ["self" | "skill" | "store" | "debug", ..] | ["toolchain", "list" | "install" | "run" | "keep" | "remove"] | ["query", "config" | "timings"] | ["why", "rebuild" | "reuse"] | ["ci", "verify"] | ["editor", _] => Ok(()), _ => Err(()), } } fn g() { if a { if b { Some("the source or output changed during compilation") } else if let store::Purity::Local(reason) | store::Purity::Impure(reason) = &record.purity { Some(reason.as_str()) } else { None } } } 
+"##;
+    check_options(target, target, Options::new(StyleEdition::E2024));
+    check_options(joined, target, Options::new(StyleEdition::E2024));
+}

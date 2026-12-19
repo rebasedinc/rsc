@@ -6193,7 +6193,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
     let mut flat_bound_end = 0;
     let mut supertraits: Option<(usize, bool, bool)> = None;
     let mut inline_if_end = 0;
-    let mut broken_pattern = None;
+    let mut broken_pattern = Stack::<(usize, bool), 2>::new();
     let mut slice_line = None;
     let mut reused_cast = None;
     let mut field_pattern_end = 0;
@@ -7372,16 +7372,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                 .unwrap_or(if arm { 5 } else { 2 }),
                         )
                 };
+                // A row that starts by closing an alternative breaks the pattern. An `else` row starts with the brace
+                // of the previous block.
+                let row = lines.bytes[lines.start..].trim_ascii_start();
                 if let Some((width, packed)) = remaining
                     && (lines.column() + width > limit
-                        || matches!(
-                            lines.bytes[lines.start..].trim_ascii_start().first(),
-                            Some(b')' | b']' | b'}')
-                        ))
+                        || matches!(row.first(), Some(b')' | b']' | b'}')) && !row.starts_with(b"} else"))
                 {
-                    broken_pattern = Some((end, packed));
+                    broken_pattern.push((end, packed));
                 }
-                if broken_pattern.is_some_and(|(stop, packed)| {
+                // A nested pattern breaks on its own. The enclosing pattern keeps its own break.
+                while broken_pattern.pop_if(|&(stop, _)| stop < end).is_some() {}
+                if broken_pattern.last().is_some_and(|&(stop, packed)| {
                     stop == end && (!packed || next.is_some_and(|width| lines.column() + 3 + width > limit))
                 }) {
                     lines.line();
@@ -7396,7 +7398,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             Role::Guard(condition) => {
                 let short = lines.bytes[lines.start..].trim_ascii_start().len() <= 4;
                 let split_pattern = !short
-                    && broken_pattern.is_some_and(|(end, _)| previous.as_ref().is_some_and(|p| p.range.end == end));
+                    && (broken_pattern.iter()).any(|&(end, _)| previous.as_ref().is_some_and(|p| p.range.end == end));
                 if split_pattern
                     || binary::multiline_guard(lim, condition)
                     || next
