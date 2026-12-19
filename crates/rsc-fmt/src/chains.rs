@@ -3651,9 +3651,7 @@ pub(super) fn fixed_arguments_width(lim: crate::Limits, call: SyntaxNode<'_>) ->
     }
     let last = chain_operand(last);
     let block = last.kind() == NodeKind::Block
-        || last.kind() == NodeKind::Expression
-            && matches!(BlockPrefix::read(last), Some(_))
-            && last.text().ends_with(b"}");
+        || last.kind() == NodeKind::Expression && BlockPrefix::read(last).is_some() && last.text().ends_with(b"}");
     width.filter(|_| !is_closure(last) && !block)
 }
 
