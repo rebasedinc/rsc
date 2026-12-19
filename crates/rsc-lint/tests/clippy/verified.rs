@@ -655,6 +655,24 @@ fn tail_returns() {
     );
 }
 
+/// The pinned `needless_return` reads the body of a closure as it reads a function body, also the tail of a closure in
+/// a call (yasna `read_sequence(|reader| { ..; return Ok(..); })`, 34 missed findings in corpus run 99). A `return`
+/// before the tail and a bare `return` as the whole body keep their place.
+#[test]
+fn closure_returns() {
+    let source = "fn f(r: R) -> u8 {\n    r.read(|x| {\n        if x > 9 {\n            return Err(());\n        }\n        return Ok(x);\n    });\n    let g = |y: u8| return y + 1;\n    let h = || return;\n    0\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let rows: Vec<_> = check(tree.root(), Group::Statements, |rule| rule == "clippy::needless_return")
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
+            edits.join("|")
+        })
+        .collect();
+    assert_eq!(rows, ["Ok(x)|", "y + 1"]);
+}
+
 /// A let chain needs Rust 2024 and Rust 1.88. The pinned `collapsible_if` keeps an inner `if let` below Rust 1.88.
 /// Before, the native rule read the edition only (corpus run 69: scc, clap_builder and pyo3 state Rust 1.85).
 #[test]

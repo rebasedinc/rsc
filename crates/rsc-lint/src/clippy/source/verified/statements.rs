@@ -14,6 +14,12 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             if returns && value.kind() != N::Range && called(value).is_none() {
                 implicit(value, out);
             }
+            // The pinned `needless_return` reads the body of a closure as a function body (yasna, corpus run 99). It
+            // replaces a bare `return` that is the whole body with `{}`, which this edit does not give. An async
+            // block is no closure body here.
+            if !word(c, "async") && !(word(value, "return") && one(value).is_none()) {
+                tail_value(value, Vec::new(), false, out);
+            }
         }
         let body: Vec<_> = block.child_nodes().collect();
         let mut locals: BTreeMap<_, _> = params(item)
