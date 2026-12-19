@@ -9386,3 +9386,73 @@ fn a_wide_method_argument_does_not_overflow_its_call() {
     check_options(joined, wide, width(120, Heuristics::Default));
     check_options(wide, wide, width(120, Heuristics::Default));
 }
+
+/// The last of several arguments overflows only when it is a closure or a block (`can_be_overflowed_expr` of rustfmt).
+/// Other arguments past the call width take one row each. Before, a final call such as `Box::pin(async move { .. })`
+/// overflowed beside the other arguments. A final async block still overflows. The targets are the pinned rustfmt
+/// output at 100 and 120 columns for the joined spelling and for each target.
+#[test]
+fn only_a_closure_or_a_block_overflows_after_other_arguments() {
+    let joined = br##"fn f() {
+    Stepped::Publish(index, Box::pin(async move { Finished::Published(index, invocation, digest, work.await) }));
+    read(&tracer, &dir.join("r-"), (dir, None), &[], (None, None, None), super::Scope::Candidate(&view, (&[], &[]), &mut refused, (false, None), #[cfg(windows)] None));
+    runtime.spawn(index, publication, async move { let value = work.await; Finished::Published(index, value) });
+}
+"##;
+    let target = br##"fn f() {
+    Stepped::Publish(
+        index,
+        Box::pin(async move { Finished::Published(index, invocation, digest, work.await) }),
+    );
+    read(
+        &tracer,
+        &dir.join("r-"),
+        (dir, None),
+        &[],
+        (None, None, None),
+        super::Scope::Candidate(
+            &view,
+            (&[], &[]),
+            &mut refused,
+            (false, None),
+            #[cfg(windows)]
+            None,
+        ),
+    );
+    runtime.spawn(index, publication, async move {
+        let value = work.await;
+        Finished::Published(index, value)
+    });
+}
+"##;
+    let wide = br##"fn f() {
+    Stepped::Publish(
+        index,
+        Box::pin(async move { Finished::Published(index, invocation, digest, work.await) }),
+    );
+    read(
+        &tracer,
+        &dir.join("r-"),
+        (dir, None),
+        &[],
+        (None, None, None),
+        super::Scope::Candidate(
+            &view,
+            (&[], &[]),
+            &mut refused,
+            (false, None),
+            #[cfg(windows)]
+            None,
+        ),
+    );
+    runtime.spawn(index, publication, async move {
+        let value = work.await;
+        Finished::Published(index, value)
+    });
+}
+"##;
+    check_options(joined, target, Options::new(StyleEdition::E2024));
+    check_options(target, target, Options::new(StyleEdition::E2024));
+    check_options(joined, wide, width(120, Heuristics::Default));
+    check_options(wide, wide, width(120, Heuristics::Default));
+}

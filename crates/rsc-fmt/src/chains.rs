@@ -3624,6 +3624,39 @@ pub(super) fn short_receiver(call: SyntaxNode<'_>) -> Option<&[u8]> {
     (receiver.kind() == NodeKind::Path && receiver.range().len() <= 4).then(|| receiver.text())
 }
 
+/// The flat width of two or more arguments whose last cannot overflow (`can_be_overflowed_expr` of rustfmt): only a
+/// closure or a block can, also behind a prefix, a try or a cast. Such arguments take one row within the call width, or
+/// one row each. `None` for another list or an argument without a flat width. An argument with an attribute takes
+/// more rows.
+pub(super) fn fixed_arguments_width(lim: crate::Limits, call: SyntaxNode<'_>) -> Option<usize> {
+    let open = call_open(call)?;
+    let (count, width, last) = (call.child_nodes()).filter(|arg| arg.range().start >= open).fold(
+        (0, Some(0), None),
+        |(count, width, _), arg| {
+            let own = if arg.descendants().any(|n| n.kind() == NodeKind::Attribute) {
+                Some(lim.max + 1)
+            } else {
+                operand_width(lim, arg).or_else(|| condition_width(lim, arg))
+            };
+            let width = width.zip(own).map(|(a, b)| a + b + 2 * usize::from(count > 0));
+            (count + 1, width, Some(arg))
+        },
+    );
+    let mut last = last.filter(|_| count > 1)?;
+    while let Some(inner) = crate::binary::cast_operand(last).or_else(|| before_tries(last).map(|(n, _)| n)) {
+        if inner.range() == last.range() {
+            break;
+        }
+        last = inner;
+    }
+    let last = chain_operand(last);
+    let block = last.kind() == NodeKind::Block
+        || last.kind() == NodeKind::Expression
+            && matches!(BlockPrefix::read(last), Some(_))
+            && last.text().ends_with(b"}");
+    width.filter(|_| !is_closure(last) && !block)
+}
+
 /// The flat width of a method argument through the opening parenthesis of its last method. `None` for another argument.
 pub(super) fn method_head(lim: crate::Limits, arg: SyntaxNode<'_>) -> Option<usize> {
     let (call, _) = before_tries(chain_operand(arg))?;
@@ -7585,7 +7618,7 @@ fn measure_flat(
     measure(lim, node, mark, end, last_dot, closure, false)
 }
 
-/// The width of a condition operand on one row. An unsafe block with one expression and an empty closure body stay on
+/// The width of an operand on one row. An unsafe or async block with one expression and an empty closure body stay on
 /// the row, as `rewrite_single_line_block` of rustfmt keeps them.
 pub(super) fn condition_width(lim: crate::Limits, node: SyntaxNode<'_>) -> Option<usize> {
     let span = node.range();
@@ -7778,7 +7811,7 @@ fn measure(
             && let Some(block) = owner.filter(|n| n.kind() == NodeKind::Block)
             && (last_dot.is_some()
                 || previous == b"const"
-                || single_blocks && previous == b"unsafe"
+                || single_blocks && matches!(previous, b"unsafe" | b"async" | b"move")
                 || closure && source.contains(&b'|') && matches!(previous, b"async" | b"move" | b"unsafe")
                 || arguments
                     && source[block.range().end - start..]

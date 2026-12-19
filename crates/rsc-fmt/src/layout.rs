@@ -5026,6 +5026,15 @@ impl ListStart {
             self.vertical = true;
             return;
         }
+        // Several arguments take one row within the call width unless the last is a closure or a block, which can
+        // overflow (`can_be_overflowed_expr` of rustfmt). A row that the column ends breaks an enclosing list first.
+        if matches!(self.kind, ListKind::Arguments { .. })
+            && !self.vertical
+            && chains::fixed_arguments_width(lim, call).is_some_and(|width| width > lim.call)
+        {
+            self.vertical = true;
+            return;
+        }
         // A method argument that does not fit its row overflows on one row through its last method
         // (`force_one_line_chain` of rustfmt), and that row must fit the call width (`last_item_shape`). A callee of
         // fewer than four characters combines.
