@@ -246,11 +246,15 @@ impl Limits {
         for ty in parameters() {
             out.extend(self.check(ty, exported, None)?);
         }
-        for ty in parameters() {
+        let body = item.child_nodes().find(|n| n.kind() == N::Block);
+        for p in item.child_nodes().filter(|n| n.kind() == N::Parameter) {
+            let Some(ty) = p.child_nodes().find(|n| n.kind() == N::Type) else {
+                continue;
+            };
             let Some(container) = inner(ty) else { continue };
             let Some(arg) = inner(container) else { continue };
             let value = text(arg)?;
-            if text(ty)?.starts_with("&Vec<") {
+            if text(ty)?.starts_with("&Vec<") && slice_uses(p, body) {
                 out.push(
                     SourceMatch::new(
                         "clippy::ptr_arg",
@@ -298,4 +302,63 @@ pub fn mutex(call: SyntaxNode<'_>, primitive: &str) -> Result<Option<SourceMatch
         SourceMatch::new(rule, call.range(), "using a `Mutex` where an atomic would do")
             .replace(REVIEW, format!("std::sync::atomic::Atomic{ty}::new({value})")),
     ))
+}
+
+// The methods that a slice has. A call of one of them on `&Vec<T>` works on the slice.
+const SLICE_METHODS: &[&[u8]] = &[
+    b"iter",
+    b"len",
+    b"is_empty",
+    b"first",
+    b"last",
+    b"get",
+    b"contains",
+    b"starts_with",
+    b"ends_with",
+    b"to_vec",
+    b"windows",
+    b"chunks",
+    b"chunks_exact",
+    b"split_at",
+    b"split_first",
+    b"split_last",
+    b"binary_search",
+    b"join",
+    b"concat",
+    b"as_ptr",
+    b"repeat",
+];
+
+// Each use of the parameter works on a slice, as the pinned `check_ptr_arg_usage` reads it: an index, or a call of a
+// method that a slice has. Another use, such as `for x in v` or `f(v)`, needs the `Vec` (ipnet, wasm-bindgen). A
+// name that starts with `_` stays.
+fn slice_uses(p: SyntaxNode<'_>, body: Option<SyntaxNode<'_>>) -> bool {
+    let Some(name) = p
+        .child_nodes()
+        .next()
+        .filter(|n| n.kind() == N::Pattern)
+        .map(|n| n.text())
+    else {
+        return false;
+    };
+    if name.starts_with(b"_") || !name.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_') {
+        return false;
+    }
+    let Some(body) = body else { return true };
+    let words: Vec<&[u8]> = body
+        .tokens()
+        .filter(|(k, _)| !matches!(k, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
+        .filter_map(|(_, r)| body.source().get(r))
+        .collect();
+    words.iter().enumerate().filter(|(_, w)| **w == name).all(|(k, _)| {
+        let previous = k.checked_sub(1).and_then(|k| words.get(k)).copied();
+        let next = |d: usize| words.get(k + d).copied();
+        // A field or a path segment of the same name is no use of the parameter.
+        previous == Some(b".".as_slice())
+            || previous == Some(b":".as_slice())
+            || next(1) == Some(b"[".as_slice())
+            || (next(1) == Some(b".".as_slice())
+                && next(2).is_some_and(|m| SLICE_METHODS.contains(&m))
+                && next(3) == Some(b"(".as_slice()))
+    })
 }

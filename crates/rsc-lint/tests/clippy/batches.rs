@@ -187,6 +187,44 @@ fn types() {
     });
 }
 
+/// `ptr_arg` keeps a `&Vec` that the body uses as a `Vec`, in a `for` loop or as an argument (ipnet, wasm-bindgen). An
+/// index and a slice method work on the slice. A function pointer of another ABI adds nothing to `type_complexity`
+/// (libgit2-sys), as the pinned visitor counts only `fn` of the Rust ABI.
+#[test]
+fn type_uses() {
+    let limits = types::Limits {
+        avoid_breaking_exported_api: true,
+        complexity: 250,
+        vec_box: 4096,
+    };
+    let source = "fn a(v: &Vec<u8>) -> usize {\n    v[0] as usize + v.len()\n}\nfn b(v: &Vec<u8>) {\n    for x in v {\n        g(x);\n    }\n}\nfn c(v: &Vec<u8>) {\n    g(v);\n}\nstruct S {\n    f: Option<extern \"C\" fn(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>,\n    r: Option<fn(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>,\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let mut rules = Vec::new();
+    for item in tree.root().child_nodes().filter(|n| n.kind() == N::Item) {
+        if item.child_nodes().any(|n| n.kind() == N::Block) {
+            rules.extend(limits.signature(item, false).expect("function"));
+        }
+        for field in item.child_nodes().filter(|n| n.kind() == N::Field) {
+            let ty = field.child_nodes().find(|n| n.kind() == N::Type).expect("type");
+            rules.extend(limits.check(ty, false, None).expect("field type"));
+        }
+    }
+    let found: Vec<_> = rules
+        .iter()
+        .map(|hit| (hit.rule, source.get(hit.range.clone()).unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("clippy::ptr_arg", "&Vec<u8>"),
+            (
+                "clippy::type_complexity",
+                "Option<fn(Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>"
+            )
+        ]
+    );
+}
+
 fn origin(call: SyntaxNode<'_>) -> calls::Origin {
     use calls::Origin;
     let first = call
