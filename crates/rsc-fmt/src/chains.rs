@@ -2004,6 +2004,25 @@ impl<'s> Shape<'s> {
                 && indent + line.saturating_sub(self.receiver) <= lim.max
                 && call.child_nodes().nth(3).is_none();
         }
+        // After other arguments, a closure with one expression overflows in fewer than five rows. Rustfmt keeps the
+        // method on a row of its own when it takes one row there, because that takes fewer rows
+        // (`format_last_child`). The arguments take one row only within the call width. A receiver of four
+        // characters or fewer joins its method.
+        if self.links == 1
+            && self.receiver > 4
+            && let Some(method) = self
+                .tail_call
+                .filter(|m| m.range().end == self.span.end && sole_argument(*m).is_none())
+            && let Some(link) = last_link_width(lim, method)
+            && column + self.receiver + link + suffix > lim.max
+            && indent + link + suffix <= lim.max
+            && let Some(open) = call_open(method)
+            && flat_width(lim, method, open, method.range().end, None)
+                // The prefix includes the opening parenthesis.
+                .is_some_and(|(width, prefix)| width - prefix - 1 <= lim.call)
+        {
+            return true;
+        }
         if self.wraps(lim, column + suffix) {
             return true;
         }

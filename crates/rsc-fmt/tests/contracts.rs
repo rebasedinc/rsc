@@ -9669,3 +9669,43 @@ fn formatted() {
 "#;
     check_options(joined, target, Options::new(StyleEdition::E2024));
 }
+
+/// After other arguments, a closure with one expression overflows in fewer than five rows. Rustfmt moves the method
+/// to a row of its own when its arguments fit the call width there, because that takes fewer rows
+/// (`format_last_child`). Before, the formatter split the call in the closure body. In the control, the arguments pass
+/// the call width, so the method stays beside the receiver. The targets are the pinned rustfmt output.
+#[test]
+fn a_method_with_a_final_closure_moves_to_its_own_row_when_that_takes_one_row() {
+    let target = b"pub unsafe extern \"C\" fn random_get(buf: *mut u8, buf_len: Size) -> Errno {
+    if x {
+        State::with(|state| {
+            let result = state
+                .with_one_import_alloc(buf, buf_len, || random::get_random_bytes(buf_len as u64));
+            Ok(())
+        })
+    }
+}
+";
+    let joined = b"pub unsafe extern \"C\" fn random_get(buf: *mut u8, buf_len: Size) -> Errno {
+    if x {
+        State::with(|state| {
+            let result = state.with_one_import_alloc(buf, buf_len, || random::get_random_bytes(buf_len as u64));
+            Ok(())
+        })
+    }
+}
+";
+    check_options(joined, target, Options::new(StyleEdition::E2024));
+    let control = b"fn f() {
+    point(
+        quadratic_velocity_at_newest(&times_seconds, &horizontal).map_or_else(
+            || endpoint_estimate(&horizontal),
+            |velocity| velocity as f32,
+        ),
+        quadratic_velocity_at_newest(&times_seconds, &vertical)
+            .map_or_else(|| endpoint_estimate(&vertical), |velocity| velocity as f32),
+    )
+}
+";
+    check_options(control, control, Options::new(StyleEdition::E2024));
+}
