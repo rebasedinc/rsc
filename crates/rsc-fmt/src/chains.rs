@@ -7050,6 +7050,16 @@ pub(super) fn move_value(
     {
         return !shape.wraps_arguments && fits_below(prefix + shape.width + tries);
     }
+    // A cast of an unsafe block moves when it then takes one row, or when only there the block keeps one row
+    // (`prefer_next_line` of rustfmt: a first row that ends in `{` beside the binding).
+    if let Some(left) = crate::binary::cast_operand(value)
+        && left.kind() == NodeKind::Expression
+        && left.text().starts_with(b"unsafe")
+        && let Some(block) = condition_width(lim, left)
+        && let Some(ty) = crate::binary::right_operand(value).and_then(|ty| token_width(ty.text()))
+    {
+        return fits_below(block + b" as ".len() + ty) || column + block > lim.max && indent + block <= lim.max;
+    }
     // A cast can leave its type below the call. Move only if the callback header fits there.
     if let Some(call) = crate::binary::cast_operand(value)
         && let Some(open) = function_open(call)

@@ -9201,3 +9201,29 @@ fn a_binary_closure_body_takes_one_row_or_braces() {
     check_options(wide_joined, wide, width(120, Heuristics::Default));
     check_options(wide, target, Options::new(StyleEdition::E2024));
 }
+
+/// A cast of an unsafe block moves below its binding when it then takes one row, or when only there the block keeps
+/// one row (`prefer_next_line` of rustfmt: the first row beside the binding would end in `{`). Before, both stayed
+/// beside the binding and broke before `as` or inside the block. The target is the pinned rustfmt output at 120
+/// columns for the formatted and joined spellings.
+#[test]
+fn a_cast_of_an_unsafe_block_moves_below_its_binding() {
+    let target = br##"fn f() {
+    if a {
+        // SAFETY: the buffer holds PATH units.
+        let len =
+            unsafe { GetSystemWindowsDirectoryW(windows.as_mut_ptr(), u32::try_from(PATH).unwrap_or(0)) } as usize;
+        if b {
+            let len =
+                unsafe { GetModuleFileNameW(module.base.cast(), units.as_mut_ptr(), u32::try_from(PATH).unwrap_or(0)) }
+                    as usize;
+        }
+    }
+}
+"##;
+    let joined = br##"fn f() { if a { // SAFETY: the buffer holds PATH units.
+let len = unsafe { GetSystemWindowsDirectoryW(windows.as_mut_ptr(), u32::try_from(PATH).unwrap_or(0)) } as usize; if b { let len = unsafe { GetModuleFileNameW(module.base.cast(), units.as_mut_ptr(), u32::try_from(PATH).unwrap_or(0)) } as usize; } } } 
+"##;
+    check_options(target, target, width(120, Heuristics::Default));
+    check_options(joined, target, width(120, Heuristics::Default));
+}
