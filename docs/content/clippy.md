@@ -505,6 +505,27 @@ Clippy anchors the package reports at byte zero of the configuration file or cra
 The metadata rule checks the description, license or license file, repository, keywords and categories.
 Each list requires a nonempty entry. Set `cargo-ignore-publish = true` to include private packages in that check.
 
+## Configuration file
+
+Teams keep their `clippy.toml`. The native rules read it with the keys, defaults and diagnostics of the pinned driver.
+The host reads the file. No rule reads a file.
+
+1. Call [`config::locate`](../../crates/rsc-lint/src/clippy/config.rs) with `CLIPPY_CONF_DIR`, else the package directory.
+   It searches that directory and each parent. `.clippy.toml` comes before `clippy.toml` in one directory.
+   Warn about `Located::ignored`, as the driver does.
+2. Supply the bytes of the file to `ClippyConfig::read`. It checks the 97 keys and the 3 deprecated names of the pinned driver.
+   Show each `ConfigProblem` at its byte range. An `Error` fails the check, as in the driver. A `Warning` does not.
+3. Pass the `ClippyConfig` to `verified::check_configured`. A group reads its threshold with the pinned default.
+   The `msrv` of the file wins over `rust-version` of the package.
+
+The reader follows TOML 1.0 without dates and times. It has no third-party dependency, and it accepts at most 1 MiB.
+An unknown key is an error with the nearest key name. A deprecated key is a warning, and its value applies under the current name.
+A value of the wrong type is an error, and the key keeps its default. A list keeps its valid elements.
+In a list with a default, such as `doc-valid-idents`, a `".."` element adds the defaults. Other lists keep `".."` as a value.
+The five ordering keys of `arbitrary_source_item_ordering` pass without a check. An integer above `i64::MAX` is an error.
+The driver writes `expected an array of length `{N}`` for a pair of the wrong length. The native message names the length 2.
+The [configuration controls](../../crates/rsc-lint/tests/clippy/config.rs) and the `lint_config` fuzz target check the reader.
+
 ## Attribute inputs
 
 Use `AttributeChecks::new` for the [17 test harness comparisons](../../crates/rsc-lint/tests/fixtures/stock/attributes.rs) and the [library comparison](../../crates/rsc-lint/tests/fixtures/stock/spelling.rs).

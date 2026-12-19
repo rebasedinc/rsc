@@ -374,6 +374,8 @@ fn stock_controls() {
 
 #[path = "clippy/cargo.rs"]
 mod cargo;
+#[path = "clippy/config.rs"]
+mod config;
 
 #[path = "clippy/expansion.rs"]
 mod expansion;

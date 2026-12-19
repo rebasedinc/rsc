@@ -1,6 +1,8 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool, exports: Exports<'_>) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool, exports: Exports<'_>, config: &ClippyConfig) {
+    let arguments = config.integer("too-many-arguments-threshold").unwrap_or(7);
+    let max_lines = config.integer("too-many-lines-threshold").unwrap_or(100);
     let functions = || root.descendants().filter(|n| n.kind() == N::Item && word(*n, "fn"));
     for f in functions() {
         for p in params(f).filter_map(first) {
@@ -27,10 +29,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool, exports: Expor
         let owner = holder.map(|(_, fixed, _)| *fixed);
         let count = params(f).count();
         // The pinned rule skips another ABI, such as `extern "C" fn`.
-        if count > 7 && owner != Some(true) && !word(f, "extern") {
+        if u64::try_from(count).is_ok_and(|count| count > arguments) && owner != Some(true) && !word(f, "extern") {
             out.add(
                 "clippy::too_many_arguments",
-                format!("this function has too many arguments ({count}/7)"),
+                format!("this function has too many arguments ({count}/{arguments})"),
                 span.clone(),
             );
         }
@@ -64,10 +66,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool, exports: Expor
                 code
             })
             .count();
-        if lines > 100 {
+        if u64::try_from(lines).is_ok_and(|lines| lines > max_lines) {
             out.add(
                 "clippy::too_many_lines",
-                format!("this function has too many lines ({lines}/100)"),
+                format!("this function has too many lines ({lines}/{max_lines})"),
                 span.clone(),
             );
         }

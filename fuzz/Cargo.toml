@@ -38,6 +38,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "lint_config"
+path = "../crates/rsc-lint/fuzz/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "lint"
 path = "../crates/rsc-lint/fuzz/source.rs"
 test = false

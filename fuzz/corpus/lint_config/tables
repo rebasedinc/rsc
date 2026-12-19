@@ -1,0 +1,9 @@
+[[enforced-import-renames]]
+path = "std::collections::HashMap"
+rename = "Map"
+
+[third-party]
+any.dotted = { a = [1, 2.5e3, -inf], "b c" = 'lit' }
+s = """
+line\
+   joined \u00e9 ""quoted"""" 

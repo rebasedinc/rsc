@@ -1,0 +1,7 @@
+msrv = "1.70"
+too-many-arguments-threshold = 10
+doc-valid-idents = ["ClipPy", ".."]
+disallowed-methods = [
+  "std::env::var",
+  { path = "std::process::exit", reason = "use a result" },
+]

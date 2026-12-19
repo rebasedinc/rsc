@@ -1,0 +1,7 @@
+# comment
+unknown-key = 1
+blacklisted-names = ["a"]
+avoid-breaking-exported-api = "no"
+msrv = "one"
+key = "unterminated
+next = 0x1F

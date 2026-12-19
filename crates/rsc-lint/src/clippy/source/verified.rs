@@ -43,7 +43,7 @@ mod traits;
 use super::{
     Change, Cow, Element, Kind, MACHINE, N, PLACEHOLDERS, REVIEW, Range, SourceMatch, SyntaxNode, UNSPECIFIED,
 };
-use crate::clippy::binary;
+use crate::clippy::{binary, config::ClippyConfig};
 use rsc_analysis::method_name;
 
 type Node<'a> = SyntaxNode<'a>;
@@ -308,6 +308,21 @@ pub fn check_with(
     enabled: impl Fn(&'static str) -> bool,
     exports: Option<Exports<'_>>,
 ) -> Result<Vec<Report>, Range<usize>> {
+    check_configured(root, group, enabled, exports, &ClippyConfig::default())
+}
+
+/// Compare one resolved group with the module facts of the file and the settings of its `clippy.toml`.
+/// A group reads its thresholds from `config`, such as `too-many-arguments-threshold`.
+///
+/// # Errors
+/// Return the source range for invalid UTF-8.
+pub fn check_configured(
+    root: SyntaxNode<'_>,
+    group: Group<'_>,
+    enabled: impl Fn(&'static str) -> bool,
+    exports: Option<Exports<'_>>,
+    config: &ClippyConfig,
+) -> Result<Vec<Report>, Range<usize>> {
     str::from_utf8(root.source()).map_err(|_| 0..root.source().len())?;
     let own;
     let exports = match exports {
@@ -361,7 +376,13 @@ pub fn check_with(
         Group::Standard => standard::run(root, &mut out),
         Group::Macros(names) => macros::run(root, &mut out, names),
         Group::Unknown => return Ok(Vec::new()),
-        Group::Signatures => signatures::run(root, &mut out, enabled("clippy::must_use_without_reason"), exports),
+        Group::Signatures => signatures::run(
+            root,
+            &mut out,
+            enabled("clippy::must_use_without_reason"),
+            exports,
+            config,
+        ),
         Group::Bindings(limit) => bindings::run(root, limit, &mut out),
         Group::Operators(minor) => operators::run(root, &mut out, minor),
         Group::Patterns => patterns::run(root, &mut out, enabled("clippy::manual_unwrap_or_default")),

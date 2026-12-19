@@ -1,7 +1,9 @@
-//! Replay the two committed lint corpora with the production interfaces.
+//! Replay the three committed lint corpora with the production interfaces.
 
 use std::{fs, io, path::Path};
 
+#[path = "../fuzz/check_config.rs"]
+mod check_config;
 #[path = "../fuzz/check_rules.rs"]
 mod check_rules;
 #[path = "../fuzz/check_source.rs"]
@@ -13,6 +15,7 @@ mod check_source;
 fn saved_lint_inputs_preserve_physical_ranges() -> io::Result<()> {
     for (target, run) in [
         ("lint_rules", check_rules::input as fn(&[u8])),
+        ("lint_config", check_config::input),
         ("lint", check_source::input),
     ] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))

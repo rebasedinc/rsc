@@ -4,6 +4,7 @@
 //! A candidate is evidence for a comparison. It never authorizes an edit or replaces a driver result.
 
 pub mod cargo;
+pub mod config;
 mod formatting;
 mod iteration;
 mod methods;
