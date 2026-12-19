@@ -998,9 +998,9 @@ fn bounded_parameter_edit() {
 /// - a `String` push (pest) and a borrow that only a coercion accepts, which `map` cannot do (sqlx-sqlite);
 /// - a rebuilt tuple of bindings (hashbrown) and the full slice of an array reference (constant_time_eq);
 /// - a saturating subtraction of a field or of calls (roxmltree, sqlx-sqlite);
-/// - `if let` blocks that name different values with the same text (yasna);
+/// - `if let` blocks that name different values with the same text (yasna), and a match arm guard (heapless);
 /// - a parameter in a format string (arrow-ipc) and an index of a local with the name of the function (base64);
-/// - a parameter inside an argument of an impl type (arrow-ipc);
+/// - a parameter inside an argument of an impl type (arrow-ipc) and a tuple loop binding for `find` (scc);
 /// - a field of `Box` or of an external type, or an element of a field, after `default()` (miniz_oxide, aws-runtime,
 ///   poly1305), and a clone into a type without its own `clone_from` (arrow-schema);
 /// - `_x` before `x` in the parameters (siphasher);
@@ -1128,6 +1128,13 @@ fn accepted_forms() {
         hits(Group::Statements, "clippy::used_underscore_binding", dunder),
         ["_b"]
     );
+    let guard = "fn f(x: Option<u8>, b: bool) -> Option<u8> {\n    match x {\n        None => None,\n        Some(0) if b => None,\n        Some(v) => Some(v),\n    }\n}\n";
+    assert_eq!(
+        hits(Group::Booleans(u32::MAX), "clippy::if_same_then_else", guard),
+        Vec::<String>::new()
+    );
+    let find = "fn f(v: &[u8]) -> Option<&u8> {\n    for x in v {\n        if *x == 1 {\n            return Some(x);\n        }\n    }\n    None\n}\nfn g(v: &[(u8, u8)]) -> Option<(&u8, &u8)> {\n    for (a, b) in v {\n        if *a == 1 {\n            return Some((a, b));\n        }\n    }\n    None\n}\nfn h(v: &[u8], c: bool) -> Option<&u8> {\n    if c {\n        for x in v {\n            if *x == 1 {\n                return Some(x);\n            }\n        }\n    }\n    None\n}\n";
+    assert_eq!(hits(Group::Loops, "clippy::manual_find", find).len(), 1);
     let legacy = "fn f() -> usize {\n    (core::isize::MAX) as usize\n}\n";
     assert_eq!(
         hits(Group::Arithmetic(42), "clippy::legacy_numeric_constants", legacy),

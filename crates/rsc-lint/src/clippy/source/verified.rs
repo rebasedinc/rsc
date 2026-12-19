@@ -677,12 +677,14 @@ fn integer_type(t: &str) -> bool {
 fn standalone(f: Node<'_>, n: Node<'_>) -> bool {
     child(f, N::Block).is_some_and(|body| body.child_nodes().filter_map(one).any(|v| v.range() == n.range()))
 }
+// The condition, the then block and the `else` part of an `if`. A match arm with a guard also holds `if`, but no block
+// follows its condition (heapless, ureq).
 fn branches(n: Node<'_>) -> Option<(Node<'_>, Node<'_>, Option<Node<'_>>)> {
     if n.kind() != N::Expression || !word(n, "if") {
         return None;
     }
     let mut it = n.child_nodes();
-    Some((one(it.next()?)?, it.next()?, it.next()))
+    Some((one(it.next()?)?, it.next().filter(|b| b.kind() == N::Block)?, it.next()))
 }
 // A const function, a constant, a static or a const block. Only const functions can run in them.
 fn const_context(n: Node<'_>) -> bool {

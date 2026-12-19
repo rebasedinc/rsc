@@ -225,8 +225,16 @@ fn for_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, 
         } else if let Some(ret) = inner(yes)
             && word(ret, "return")
             && one(ret).map(src) == Some(format!("Some({key})").as_str())
-            && let Some(tail) = child(f, N::Block).and_then(|b| b.child_nodes().last())
+            // The pinned rule needs one binding and the loop right before the final `None` (scc).
+            && identifier(p)
+            && let Some(block) = child(f, N::Block)
+            && let Some(tail) = block.child_nodes().last()
             && src(tail) == "None"
+            && block
+                .child_nodes()
+                .take_while(|s| s.range() != tail.range())
+                .last()
+                .is_some_and(|s| s.range().start == n.range().start)
         {
             out.add(
                 "clippy::manual_find",
