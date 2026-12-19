@@ -2339,6 +2339,10 @@ impl<'s> Shape<'s> {
             && column + outer + suffix + tries <= lim.max
             && head <= outer + lim.call
             && overflows(head + 1 + suffix + 3 * tries)
+            // A method that fits a row of its own below the receiver breaks the chain beside the binding instead.
+            && !(method_call(method)
+                && column + self.receiver <= lim.max
+                && link_width(lim, method).is_some_and(|link| indent + link + tries + suffix <= lim.max))
         {
             return true;
         }
@@ -2641,6 +2645,8 @@ impl<'s> Shape<'s> {
                 || self.assignment_width.is_some_and(|width| {
                     column + width + suffix > lim.max
                         && !split_method
+                        // A chain past the chain width breaks below the binding too.
+                        && !(self.links > 1 && width > lim.call)
                         // An array past its width heuristic stays vertical below the binding too.
                         && !multiline_array(lim, self.root)
                         // A vertical receiver still occupies the same lines below the binding.
@@ -3653,6 +3659,19 @@ pub(super) fn fixed_arguments_width(lim: crate::Limits, call: SyntaxNode<'_>) ->
     let block = last.kind() == NodeKind::Block
         || last.kind() == NodeKind::Expression && BlockPrefix::read(last).is_some() && last.text().ends_with(b"}");
     width.filter(|_| !is_closure(last) && !block)
+}
+
+/// The flat width of the method `call` from its dot.
+fn link_width(lim: crate::Limits, call: SyntaxNode<'_>) -> Option<usize> {
+    let Some(Element::Node(callee)) = call.children().next() else {
+        return None;
+    };
+    let dot = callee.children().find_map(|c| match c {
+        Element::Node(op) if op.kind() == NodeKind::Operator && op.text() == b"." => Some(op.range().start),
+        _ => None,
+    })?;
+    let (width, prefix) = flat_width(lim, call, dot, call.range().end, None)?;
+    Some(width - prefix)
 }
 
 /// The flat width of the last link of a method argument, from its dot through its tries, when the link ends in a

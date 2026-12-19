@@ -9526,3 +9526,35 @@ fn a_closure_with_a_breaking_call_overflows_its_method() {
     check_options(target, target, width(120, Heuristics::Default));
     check_options(joined, target, width(120, Heuristics::Default));
 }
+
+/// A value stays beside its binding when it takes as many rows below it (`choose_rhs` of rustfmt): a chain past the
+/// chain width breaks below the binding too, and a method that fits a row of its own below the receiver breaks the
+/// chain beside the binding. Before, both values moved below the binding at 120 columns. The target is the pinned
+/// rustfmt output for the formatted and joined spellings.
+#[test]
+fn a_chain_that_breaks_in_both_places_keeps_its_binding_row() {
+    let target = br##"fn membership(view: &View) -> String {
+    if members().any(|p| view.default_member(p) != (!has_root || p.dir.is_empty())) {
+        let dirs = members()
+            .filter(|p| view.default_member(p))
+            .map(|p| if p.dir.is_empty() { "." } else { p.dir.as_str() });
+        writeln!(text, "default-members = {}", toml::string_array(dirs)).unwrap_or_default();
+    }
+}
+impl Session {
+    fn a() {
+        if x {
+            if y {
+                let files: Vec<String> = files.iter().map(|file| format!("`{file}`")).collect();
+                let error = Diagnostic::error("SR0004", format!("`{only}` is not a valid value for `--lock`"))
+                    .help(format!("name a lock of the project: {}", files.join(", ")));
+            }
+        }
+    }
+}
+"##;
+    let joined = br##"fn membership(view: &View) -> String { if members().any(|p| view.default_member(p) != (!has_root || p.dir.is_empty())) { let dirs = members() .filter(|p| view.default_member(p)) .map(|p| if p.dir.is_empty() { "." } else { p.dir.as_str() }); writeln!(text, "default-members = {}", toml::string_array(dirs)).unwrap_or_default(); } } impl Session { fn a() { if x { if y { let files: Vec<String> = files.iter().map(|file| format!("`{file}`")).collect(); let error = Diagnostic::error("SR0004", format!("`{only}` is not a valid value for `--lock`")) .help(format!("name a lock of the project: {}", files.join(", "))); } } } } 
+"##;
+    check_options(target, target, width(120, Heuristics::Default));
+    check_options(joined, target, width(120, Heuristics::Default));
+}
