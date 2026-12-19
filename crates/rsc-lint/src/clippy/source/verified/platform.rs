@@ -257,17 +257,21 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
             );
         }
         if let Some(t) = child(i, N::Type) {
-            if src(t).starts_with("&mut ")
-                && let Some(p) = params(i)
-                    .filter_map(|p| child(p, N::Type))
-                    .find(|p| src(*p).strip_prefix('&') == src(t).strip_prefix("&mut "))
+            // The pinned `check_mut_from_ref` needs an `unsafe` function or an `unsafe` block in the body (bumpalo).
+            // A method of a trait impl takes its signature from the trait, and the pinned rule skips it (pyo3).
+            if let Some((result, shared)) = mut_from_ref(i, t)
+                && (word(i, "unsafe") || b.tokens().any(|(k, r)| k == Kind::Keyword && slice(b, r) == "unsafe"))
+                && !nodes(root, N::Item).any(|m| {
+                    word(m, "impl")
+                        && word(m, "for")
+                        && m.range().start < i.range().start
+                        && i.range().end <= m.range().end
+                })
             {
-                out.add(
-                    "clippy::mut_from_ref",
-                    "mutable borrow from immutable input(s)",
-                    t.range(),
-                )
-                .also(p.range());
+                let hit = out.add("clippy::mut_from_ref", "mutable borrow from immutable input(s)", result);
+                for r in shared {
+                    hit.also(r);
+                }
             }
             if src(t).starts_with('&') && src(t).ends_with("::Infallible") {
                 out.add(
@@ -435,4 +439,83 @@ fn unsafe_block(f: Node<'_>, n: Node<'_>, out: &mut Output) {
             }
         }
     }
+}
+
+// The first `&mut` of the result `t` and the shared references among the inputs that give its lifetime, as the pinned
+// `check_mut_from_ref` reads them. An input that gives the lifetime to `&mut` or to another type ends the check. An
+// elided lifetime comes from `&self`, else from the one lifetime of the inputs.
+fn mut_from_ref(i: Node<'_>, t: Node<'_>) -> Option<(Span, Vec<Span>)> {
+    let words = |n: Node<'_>| {
+        n.tokens()
+            .filter(|(k, _)| !matches!(k, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
+            .collect::<Vec<_>>()
+    };
+    let result = words(t);
+    let word_at = |k: usize| result.get(k).map(|(_, r)| slice(t, r.clone()));
+    // The arguments of `Fn(..)` sugar have their own lifetimes (hashbrown: `impl FnMut(&mut Self)`).
+    let mut sugar = Vec::new();
+    let mut inside = vec![false; result.len()];
+    for (k, open) in inside.iter_mut().enumerate() {
+        match word_at(k) {
+            Some("(") => sugar.push(
+                k.checked_sub(1)
+                    .and_then(word_at)
+                    .is_some_and(|w| matches!(w, "Fn" | "FnMut" | "FnOnce")),
+            ),
+            Some(")") => {
+                sugar.pop();
+            }
+            _ => {}
+        }
+        *open = sugar.contains(&true);
+    }
+    let at = (0..result.len()).find(|k| {
+        !inside.get(*k).copied().unwrap_or_default()
+            && word_at(*k) == Some("&")
+            && (word_at(k + 1) == Some("mut") || word_at(k + 2) == Some("mut"))
+    })?;
+    let life = result
+        .get(at + 1)
+        .filter(|(k, _)| *k == Kind::Lifetime)
+        .map(|(_, r)| slice(t, r.clone()));
+    if life == Some("'static") {
+        return None;
+    }
+    let start = result.get(at)?.1.start;
+    let r = nodes(t, N::Type).find(|r| r.range().start == start)?;
+    let mut shared = Vec::new();
+    let mut positions = 0;
+    for p in params(i) {
+        let tokens = words(p);
+        let text = |k: usize| tokens.get(k).map(|(_, r)| slice(p, r.clone()));
+        for (k, (kind, range)) in tokens.iter().enumerate() {
+            let here = slice(p, range.clone());
+            let lifetime = *kind == Kind::Lifetime && here != "'static";
+            let counts = match life {
+                Some(l) => lifetime && here == l,
+                None => lifetime || (here == "&" && text(k + 1).is_none_or(|n| !n.starts_with('\''))),
+            };
+            if !counts {
+                continue;
+            }
+            positions += 1;
+            // A lifetime gives a reference after `&`. The next token marks `&mut`.
+            let borrow = !lifetime || k.checked_sub(1).and_then(text) == Some("&");
+            if !borrow || text(k + 1) == Some("mut") {
+                return None;
+            }
+            shared.push(child(p, N::Type).map_or_else(|| p.range(), |x| x.range()));
+        }
+    }
+    // An elided result takes the lifetime of `&self`, else needs exactly one input lifetime.
+    let own = params(i)
+        .next()
+        .filter(|p| src(*p).trim_start_matches('&').trim_start().ends_with("self"));
+    if life.is_none()
+        && let Some(p) = own
+    {
+        let text = src(p);
+        return (text.starts_with('&') && !text.contains("mut ")).then(|| (r.range(), vec![p.range()]));
+    }
+    (!shared.is_empty() && (life.is_some() || positions == 1)).then(|| (r.range(), shared))
 }

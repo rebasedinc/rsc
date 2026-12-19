@@ -193,7 +193,7 @@ fn storage() {
 fn definitions() {
     compare(
         include_str!("../fixtures/stock/definitions.rs"),
-        Group::Definitions,
+        Group::Definitions(u32::MAX),
         corpus::definitions,
     );
 }
@@ -1320,7 +1320,7 @@ fn accepted_forms() {
     );
     let len = "pub struct D;\nimpl D {\n    /// Count.\n    #[inline]\n    pub fn len(&self) -> usize {\n        0\n    }\n}\n";
     assert_eq!(
-        hits(Group::Definitions, "clippy::len_without_is_empty", len),
+        hits(Group::Definitions(u32::MAX), "clippy::len_without_is_empty", len),
         ["pub fn len(&self) -> usize"]
     );
     let order = "struct F<A, B>(A, B);\nimpl<A, B> F<B, A> {}\nimpl<A> F<W<A>, u8> {}\n";
@@ -1359,7 +1359,10 @@ fn accepted_forms() {
         ["b.len() == 0"]
     );
     let derivable = "struct A {\n    x: u8,\n}\nimpl Default for A {\n    fn default() -> A {\n        A { x: 0 }\n    }\n}\nstruct B {\n    x: u8,\n}\nimpl Default for B {\n    #[inline]\n    fn default() -> B {\n        B { x: 0 }\n    }\n}\n";
-    assert_eq!(hits(Group::Definitions, "clippy::derivable_impls", derivable).len(), 1);
+    assert_eq!(
+        hits(Group::Definitions(u32::MAX), "clippy::derivable_impls", derivable).len(),
+        1
+    );
     let ord = "#[derive(PartialEq, Eq, PartialOrd, Ord)]\nstruct G;\nimpl Ord for G {\n    fn to_ordering() {}\n}\n#[derive(PartialEq, Eq, PartialOrd)]\nstruct H;\nimpl Ord for H {\n    fn cmp(&self, o: &Self) -> Ordering {\n        Ordering::Equal\n    }\n}\n";
     assert_eq!(hits(Group::Traits, "clippy::derive_ord_xor_partial_ord", ord).len(), 1);
     let tail = "fn f() -> u8 {\n    let a = 1;\n    // Forward.\n    a\n}\nfn g() -> (u8, u8) {\n    let (a, b) = (1, 2);\n    (a, b)\n}\nfn h() -> u8 {\n    let c = 1;\n    c\n}\n";
@@ -1444,7 +1447,7 @@ fn accepted_forms() {
     // without a lowercase letter is one word (termcolor). The finding starts after the attributes.
     let variants = "#[derive(Debug)]\nenum A {\n    Range,\n    RangeFrom,\n    RangeTo,\n}\nenum B {\n    InvalidName,\n    InvalidAnsi256,\n    InvalidRgb,\n}\n#[derive(Debug)]\nenum C {\n    DarkGreen,\n    DarkRed,\n    DarkBlue,\n}\nenum D {\n    ReadError,\n    WriteError,\n    SeekError,\n}\n";
     assert_eq!(
-        hits(Group::Definitions, "clippy::enum_variant_names", variants),
+        hits(Group::Definitions(u32::MAX), "clippy::enum_variant_names", variants),
         [
             "enum C {\n    DarkGreen,\n    DarkRed,\n    DarkBlue,\n}",
             "enum D {\n    ReadError,\n    WriteError,\n    SeekError,\n}"
@@ -1496,11 +1499,11 @@ fn accepted_forms() {
     // (tinystr: `pub(crate)`).
     let defs = "/// Never.\npub(crate) enum Never {}\npub struct A(pub(crate) u8);\npub struct B(pub u8);\n";
     assert_eq!(
-        hits(Group::Definitions, "clippy::empty_enums", defs),
+        hits(Group::Definitions(u32::MAX), "clippy::empty_enums", defs),
         ["pub(crate) enum Never {}"]
     );
     assert_eq!(
-        hits(Group::Definitions, "clippy::exhaustive_structs", defs),
+        hits(Group::Definitions(u32::MAX), "clippy::exhaustive_structs", defs),
         ["pub struct B(pub u8);"]
     );
     // `branches_sharing_code` checks a whole `if` chain from its first `if`, and a shared statement must not change a
@@ -1521,7 +1524,12 @@ fn accepted_forms() {
     // `default_constructed_unit_structs` keeps the constructor of a `#[non_exhaustive]` struct (aws-config).
     let unit = "#[non_exhaustive]\n#[derive(Default)]\npub struct A;\n#[derive(Default)]\npub struct B;\nfn f() {\n    let _ = A::default();\n    let _ = B::default();\n}\n";
     assert_eq!(
-        hits(Group::Definitions, "clippy::default_constructed_unit_structs", unit).len(),
+        hits(
+            Group::Definitions(u32::MAX),
+            "clippy::default_constructed_unit_structs",
+            unit
+        )
+        .len(),
         1
     );
     // Docs from an included file that the host did not supply can hold the `# Safety` section (radium).
@@ -1554,6 +1562,113 @@ fn accepted_forms() {
     // `index_refutable_slice` needs a slice or an array. A `Vec` has no slice pattern (bindgen).
     let refutable = "fn f(a: Option<&[u8]>, b: Option<Vec<u8>>) {\n    if let Some(x) = a {\n        g(x[0]);\n    }\n    if let Some(y) = b {\n        g(y[0]);\n    }\n}\n";
     assert_eq!(hits(Group::Borrows, "clippy::index_refutable_slice", refutable), ["x"]);
+    // `needless_range_loop` needs no other use of the local that holds the container (tokio-test: `self.name`), and a
+    // use of the index in a macro counts. A field such as `self.v` can be the container (bit-vec).
+    let range = "struct S {\n    v: Vec<u8>,\n}\nimpl S {\n    fn f(&self, w: &[u8]) {\n        for i in 0..self.v.len() {\n            g(self.v[i], self.n);\n        }\n        for i in 0..w.len() {\n            g(w[i]);\n            dbg!(i);\n        }\n        for i in 0..w.len() {\n            g(w[i]);\n        }\n    }\n}\n";
+    assert_eq!(hits(Group::Loops, "clippy::needless_range_loop", range), ["0..w.len()"]);
+    let field = "struct S {\n    v: Vec<u8>,\n}\nimpl S {\n    fn h(&self) {\n        for i in 0..self.v.len() {\n            g(self.v[i]);\n        }\n    }\n}\n";
+    assert_eq!(
+        hits(Group::Loops, "clippy::needless_range_loop", field),
+        ["0..self.v.len()"]
+    );
+    // `bool_comparison` needs a `bool`. A local of another type can compare with `true` (schemars).
+    let truth = "fn f(a: bool, s: Schema) {\n    let _ = a == true;\n    let _ = s == true;\n    let _ = s.is_empty() == true;\n}\n";
+    assert_eq!(
+        hits(Group::Booleans(u32::MAX), "clippy::bool_comparison", truth),
+        ["a == true", "s.is_empty() == true"]
+    );
+    // `from_over_into` and `non_canonical_partial_ord_impl` read any self type, also a generic one (ahash, arrayvec).
+    // `Some(self.cmp(other))` is the canonical body.
+    let generic = "pub struct W<T>(Vec<T>);\nimpl<T> Into<Vec<T>> for W<T> {\n    fn into(self) -> Vec<T> {\n        self.0\n    }\n}\npub struct A<const N: usize>([u8; N]);\nimpl<const N: usize> Ord for A<N> {\n    fn cmp(&self, o: &Self) -> std::cmp::Ordering {\n        self.0.cmp(&o.0)\n    }\n}\nimpl<const N: usize> PartialOrd for A<N> {\n    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {\n        self.0.partial_cmp(&o.0)\n    }\n}\npub struct B;\nimpl Ord for B {\n    fn cmp(&self, _: &Self) -> std::cmp::Ordering {\n        std::cmp::Ordering::Equal\n    }\n}\nimpl PartialOrd for B {\n    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {\n        Some(self.cmp(other))\n    }\n}\n";
+    assert_eq!(
+        hits(Group::Traits, "clippy::from_over_into", generic),
+        ["impl<T> Into<Vec<T>> for W<T>"]
+    );
+    let found = hits(Group::Traits, "clippy::non_canonical_partial_ord_impl", generic);
+    assert_eq!(found.len(), 1);
+    // A generic `Ord` that needs `T: Ord` does not hold under `T: PartialOrd` (allocator-api2, euclid).
+    let bounded = "pub struct L<T>(T);\nimpl<T: Ord> Ord for L<T> {\n    fn cmp(&self, o: &Self) -> std::cmp::Ordering {\n        self.0.cmp(&o.0)\n    }\n}\nimpl<T: PartialOrd> PartialOrd for L<T> {\n    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {\n        self.0.partial_cmp(&o.0)\n    }\n}\n";
+    assert!(hits(Group::Traits, "clippy::non_canonical_partial_ord_impl", bounded).is_empty());
+    assert!(
+        found
+            .iter()
+            .all(|h| h.starts_with("impl<const N: usize> PartialOrd for A<N>"))
+    );
+    // `derivable_impls` takes an enum whose `default` gives a unit variant, from Rust 1.62 (`#[default]`).
+    let default = "pub enum E<T> {\n    A,\n    B(T),\n}\nimpl<T> Default for E<T> {\n    fn default() -> Self {\n        Self::A\n    }\n}\npub enum F {\n    A(u8),\n}\nimpl Default for F {\n    fn default() -> Self {\n        F::A(0)\n    }\n}\n";
+    assert!(hits(Group::Definitions(61), "clippy::derivable_impls", default).is_empty());
+    assert_eq!(
+        hits(Group::Definitions(62), "clippy::derivable_impls", default),
+        ["impl<T> Default for E<T> {\n    fn default() -> Self {\n        Self::A\n    }\n}"]
+    );
+    // `manual_non_exhaustive` takes a struct whose only closed field is `()` (http: `_priv: ()`) and an enum with one
+    // hidden unit variant that the crate never builds (criterion). It reports the item without its attributes.
+    let closed = "#[derive(Clone)]\npub struct P {\n    pub a: u8,\n    _priv: (),\n}\npub enum E {\n    A,\n    B,\n    #[doc(hidden)]\n    __Hidden,\n}\npub enum F {\n    A,\n    #[doc(hidden)]\n    __Hidden,\n}\npub fn f() -> F {\n    F::__Hidden\n}\n";
+    let found = hits(Group::Members, "clippy::manual_non_exhaustive", closed);
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().any(|h| h.starts_with("pub struct P {")));
+    assert!(found.iter().any(|h| h.starts_with("pub enum E {")));
+    // A bare name after `use E::*` builds the variant (tungstenite), and so does a derived `Deserialize`.
+    let built = "pub enum C {\n    A,\n    #[doc(hidden)]\n    Tls,\n}\nuse self::C::*;\npub fn f() -> C {\n    Tls\n}\n#[derive(Deserialize)]\npub enum D {\n    A,\n    #[doc(hidden)]\n    #[serde(other)]\n    Unknown,\n}\n";
+    assert!(hits(Group::Members, "clippy::manual_non_exhaustive", built).is_empty());
+    // `mem_replace_with_default` takes `std::mem::replace` by any path and the empty `vec![]` (proptest), but not an
+    // unused call or a primitive destination.
+    let replace = "fn f(mut v: Vec<u8>, mut n: u32) {\n    let _ = std::mem::replace(&mut v, vec![]);\n    let _ = core::mem::replace(&mut n, Default::default());\n    std::mem::replace(&mut v, Vec::new());\n}\n";
+    assert_eq!(
+        hits(Group::Storage, "clippy::mem_replace_with_default", replace),
+        ["std::mem::replace(&mut v, vec![])"]
+    );
+    // `mut_from_ref` reads a `&mut` result whose lifetime comes only from shared inputs such as `&self`, in an `unsafe`
+    // function or one with an `unsafe` block (bumpalo). A safe body, `&mut self` and a `&'a mut` input keep it.
+    let refs = "pub struct B;\nimpl B {\n    pub fn alloc<T>(&self, v: T) -> &mut T {\n        unsafe { g(v) }\n    }\n    pub fn safe(&self) -> &mut u8 {\n        h()\n    }\n    pub fn own(&mut self) -> &mut u8 {\n        unsafe { h() }\n    }\n}\npub fn two<'a>(a: &'a u8, b: &'a mut u8) -> &'a mut u8 {\n    unsafe { h() }\n}\n";
+    assert_eq!(hits(Group::Platform, "clippy::mut_from_ref", refs), ["&mut T"]);
+    // The arguments of `Fn(..)` sugar have their own lifetimes (hashbrown), and a trait impl takes its signature from the
+    // trait (pyo3).
+    let sugar = "pub struct C;\nimpl C {\n    pub fn g(&self) -> Box<dyn FnMut(&mut Self)> {\n        unsafe { h() }\n    }\n}\nimpl T for C {\n    unsafe fn m(&self) -> &mut u8 {\n        unsafe { h() }\n    }\n}\n";
+    assert!(hits(Group::Platform, "clippy::mut_from_ref", sugar).is_empty());
+    // `missing_safety_doc` reads the methods of an exported trait, also one without a body, which it reports whole
+    // (git2, rawpointer). A private trait keeps its methods.
+    let methods = "pub trait T {\n    unsafe fn a(&self) -> u8;\n    unsafe fn b(&self) {}\n    /// # Safety\n    ///\n    /// Holds.\n    unsafe fn c(&self);\n}\ntrait P {\n    unsafe fn d(&self);\n}\n";
+    assert_eq!(
+        hits(Group::Docs(None), "clippy::missing_safety_doc", methods),
+        ["unsafe fn a(&self) -> u8;", "unsafe fn b(&self)"]
+    );
+    // A trait method gives the pinned rule no body to search for a panic, and an `async fn` without a body returns a
+    // future (cipher, signature).
+    let headers = "pub trait T {\n    fn a(&self) {\n        assert!(true);\n    }\n    async fn b(&self) -> Result<u8, ()>;\n    fn c(&self) -> Result<u8, ()>;\n}\n";
+    assert!(hits(Group::Docs(None), "clippy::missing_panics_doc", headers).is_empty());
+    assert_eq!(
+        hits(Group::Docs(None), "clippy::missing_errors_doc", headers),
+        ["fn c(&self) -> Result<u8, ()>;"]
+    );
+    // `new_without_default` reads a generic type by its name without arguments (futures-intrusive, git2).
+    let fresh = "pub struct G<T>(Vec<T>);\nimpl<T> G<T> {\n    pub fn new() -> Self {\n        G(Vec::new())\n    }\n}\npub struct H<T>(Vec<T>);\nimpl<T> H<T> {\n    pub fn new() -> Self {\n        H(Vec::new())\n    }\n}\nimpl<T> Default for H<T> {\n    fn default() -> Self {\n        Self::new()\n    }\n}\n";
+    let found = hits(Group::Definitions(u32::MAX), "clippy::new_without_default", fresh);
+    assert_eq!(found.len(), 1);
+    assert!(
+        found
+            .iter()
+            .all(|h| h.starts_with("pub fn new() -> Self {\n        G("))
+    );
+    // `manual_div_ceil` takes `(x + y - 1) / y` and `(x + (y - 1)) / y`, and a cast can state the unsigned type
+    // (criterion, zune-jpeg). A signed dividend needs an unstable feature.
+    let ceil = "fn f(x: u64, y: u64, w: u16, s: i64) {\n    let _ = (x + y - 1) / y;\n    let _ = (x + (y - 1)) / y;\n    let _ = (w as usize + 7) / 8;\n    let _ = (s + 7) / 8;\n}\n";
+    assert_eq!(
+        hits(Group::Operators(u32::MAX), "clippy::manual_div_ceil", ceil),
+        ["(x + y - 1) / y", "(x + (y - 1)) / y", "(w as usize + 7) / 8"]
+    );
+    // `manual_find` stops at a range in the condition, which rustc writes as a desugaring (probe manualfind, combine).
+    let find = "fn f(v: &[usize], h: &[u8]) -> Option<usize> {\n    for i in v.iter().copied() {\n        if h[i + 1..].is_empty() {\n            return Some(i);\n        }\n    }\n    None\n}\nfn g(v: &[usize]) -> Option<usize> {\n    for i in v.iter().copied() {\n        if i > 2 {\n            return Some(i);\n        }\n    }\n    None\n}\n";
+    let found = hits(Group::Loops, "clippy::manual_find", find);
+    assert_eq!(found.len(), 1);
+    assert!(found.iter().all(|h| h.contains("if i > 2")));
+    // `legacy_numeric_constants` reads `MANTISSA_DIGITS`, each name of `use core::f64::{..}` and its later uses, and the
+    // arguments of a standard macro (oorandom, num-rational, aho-corasick).
+    let legacy = "fn f(n: usize) -> u32 {\n    use core::f64::{MANTISSA_DIGITS, RADIX};\n    assert_eq!(RADIX, 2);\n    assert!(n <= core::u16::MAX as usize);\n    MANTISSA_DIGITS\n}\n";
+    assert_eq!(
+        hits(Group::Arithmetic(43), "clippy::legacy_numeric_constants", legacy),
+        ["MANTISSA_DIGITS", "RADIX", "RADIX", "core::u16::MAX", "MANTISSA_DIGITS"]
+    );
 }
 
 /// Two default rules read a type that the syntax states, through `rsc_analysis::Declared` (corpus run 88). The pinned

@@ -432,7 +432,7 @@ pub(super) fn traits(native: bool) -> Vec<Finding> {
     ]
 }
 
-pub(super) fn members(native: bool) -> Vec<Finding> {
+pub(super) fn members(_native: bool) -> Vec<Finding> {
     vec![
         warning(
             "clippy::missing_docs_in_private_items",
@@ -487,11 +487,7 @@ pub(super) fn members(native: bool) -> Vec<Finding> {
             "clippy::manual_non_exhaustive",
             381..426,
             "this seems like a manual implementation of the non-exhaustive pattern",
-            if native {
-                &[]
-            } else {
-                &[(381..381, REVIEW, "#[non_exhaustive]\n")]
-            },
+            &[(381..381, REVIEW, "#[non_exhaustive]\n")],
         ),
         warning(
             "clippy::missing_docs_in_private_items",

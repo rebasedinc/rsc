@@ -682,9 +682,19 @@ fn signature(item: Node<'_>, root: Node<'_>, exports: Exports<'_>, out: &mut Out
     if !trait_item && !function(item) {
         return;
     }
+    // A method of an exported trait is exported without a visibility of its own (git2, rawpointer).
+    let member = || {
+        function(item)
+            && nodes(root, N::Item).any(|t| {
+                word(t, "trait")
+                    && t.range().start < item.range().start
+                    && item.range().end <= t.range().end
+                    && open(t, exports).is_some()
+            })
+    };
     let Some(start) = open(item, exports)
         .map(|vis| vis.range().start)
-        .or_else(|| trait_item.then(|| declared(item).start))
+        .or_else(|| (trait_item || member()).then(|| declared(item).start))
     else {
         return;
     };
@@ -719,15 +729,26 @@ fn signature(item: Node<'_>, root: Node<'_>, exports: Exports<'_>, out: &mut Out
         }
         return;
     }
-    let Some(body) = child(item, N::Block) else { return };
-    // The span ends before the body, with a `where` clause.
-    let span = start..start + slice(item, start..body.range().start).trim_end().len();
-    let errors = child(item, N::Type).is_some_and(|t| src(t).starts_with("Result<")) && !section(&["Errors"]);
-    let panics = if section(&["Panics"]) {
+    // The span ends before the body, with a `where` clause. A declaration without a body is reported whole.
+    let body = child(item, N::Block);
+    let span = body.map_or_else(
+        || start..item.range().end,
+        |b| start..start + slice(item, start..b.range().start).trim_end().len(),
+    );
+    // A trait method gives the pinned rule no body to search for a panic. An `async fn` without a body returns a future,
+    // not a `Result` (cipher, signature).
+    let member = member();
+    let errors = child(item, N::Type).is_some_and(|t| src(t).starts_with("Result<"))
+        && !section(&["Errors"])
+        && (body.is_some() || !word(item, "async"));
+    let panics = if section(&["Panics"]) || member {
         None
     } else {
-        body.descendants()
-            .find(|v| v.kind() == N::Expression && (src(*v).starts_with("assert!(") || src(*v).starts_with("panic!(")))
+        body.and_then(|b| {
+            b.descendants().find(|v| {
+                v.kind() == N::Expression && (src(*v).starts_with("assert!(") || src(*v).starts_with("panic!("))
+            })
+        })
     };
     // The search for a hidden parent reads the whole file, so it runs only before a finding.
     if (!errors && panics.is_none() && word(item, "unsafe") == safety)
@@ -893,6 +914,8 @@ struct Words<'a> {
     prose: bool,
     missing: Option<Report>,
     early: Vec<Report>,
+    // The visible text of the earlier lines of the open block. An emphasis can open there (hyper).
+    before: String,
 }
 
 fn marker(text: &str) -> bool {
@@ -940,6 +963,7 @@ impl<'a> Words<'a> {
             prose: false,
             missing: None,
             early: Vec::new(),
+            before: String::new(),
         }
     }
 
@@ -996,6 +1020,7 @@ impl<'a> Words<'a> {
                 self.early.extend(self.missing.take());
             }
             (self.span, self.html, self.missing, self.dest) = (0, false, None, false);
+            self.before.clear();
         }
         if let Some(end) = opened {
             let closed = !end.is_empty() && text.to_ascii_lowercase().get(2..).is_some_and(|t| t.contains(end));
@@ -1117,7 +1142,7 @@ impl<'a> Words<'a> {
             let paired = visible
                 .get(..open)
                 .zip(visible.get(open..full))
-                .is_some_and(|(text, close)| text.contains(close));
+                .is_some_and(|(text, close)| text.contains(close) || self.before.contains(close));
             let end = if paired { open } else { full };
             let tail = line.get(..end).unwrap_or_default();
             let done = |s: &str| s.ends_with(['.', '?', '!', '…', ':']);
@@ -1140,6 +1165,8 @@ impl<'a> Words<'a> {
                 hit
             });
         }
+        self.before.push_str(visible);
+        self.before.push(' ');
         let mut offset = 0;
         let visible = delimiters(line, visible);
         for token in visible.split_inclusive(|c: char| c.is_whitespace() || c == '\'') {

@@ -122,7 +122,10 @@ fn check_impl(root: Node<'_>, i: Node<'_>, out: &mut Output) {
     let Some(first) = types.next() else { return };
     let (tr, key) = types.next().map_or_else(|| ("", src(first)), |t| (src(first), src(t)));
     try_from_str(root, i, tr, key, out);
+    // A type without a struct of the file still takes the two rules below, in the same order.
     let Some(def) = items(root).find(|m| word(*m, "struct") && name(*m) == Some(key)) else {
+        from_over_into(root, i, tr, out);
+        partial_ord(root, i, tr, key, out);
         return;
     };
     let defaults: &[&str] = match tr {
@@ -186,6 +189,7 @@ fn check_impl(root: Node<'_>, i: Node<'_>, out: &mut Output) {
             }
         }
     }
+    from_over_into(root, i, tr, out);
     match tr {
         "std::error::Error" if key == "Error" && child(def, N::Visibility).is_some() => {
             if let Some(r) = ident(def) {
@@ -214,9 +218,6 @@ fn check_impl(root: Node<'_>, i: Node<'_>, out: &mut Output) {
                 .also(call.range());
             }
         }
-        t if t.starts_with("Into<") => {
-            out.add("clippy::from_over_into", "an implementation of `From` is preferred since it gives you `Into<_>` for free where the reverse isn't true",signature(i));
-        }
         t if t.starts_with("TryFrom<") => {
             if let Some(r) = sub(i, "std::convert::Infallible") {
                 out.add(
@@ -229,6 +230,7 @@ fn check_impl(root: Node<'_>, i: Node<'_>, out: &mut Output) {
         }
         _ => {}
     }
+    partial_ord(root, i, tr, key, out);
     for m in items(i).filter(|m| function(*m)) {
         let Some(b) = child(m, N::Block) else { continue };
         match (tr, name(m)) {
@@ -248,18 +250,6 @@ fn check_impl(root: Node<'_>, i: Node<'_>, out: &mut Output) {
                     b.range(),
                 )
                 .replace(REVIEW, "{ *self }")
-            }
-            ("PartialOrd", Some("partial_cmp"))
-                if has_derive(def, "Ord").is_some() && src(b).contains(".partial_cmp(") =>
-            {
-                if let Some(p) = params(m).nth(1).and_then(super::first) {
-                    out.add(
-                        "clippy::non_canonical_partial_ord_impl",
-                        "non-canonical implementation of `partial_cmp` on an `Ord` type",
-                        i.range(),
-                    )
-                    .edit(b.range(), UNSPECIFIED, format!("{{ Some(self.cmp({})) }}", src(p)));
-                }
             }
             // Clippy reads `to_string(&self) -> String` only: one parameter, no type parameter, a safe Rust function.
             ("", Some("to_string"))
@@ -285,5 +275,115 @@ fn check_impl(root: Node<'_>, i: Node<'_>, out: &mut Output) {
             }
             _ => {}
         }
+    }
+}
+
+// The pinned `non_canonical_partial_ord_impl`: `impl PartialOrd for T` with one to five items, `Rhs` equal to `T`
+// and an `Ord` for `T` (a derive or an impl of the file), where `partial_cmp` does not return
+// `Some(self.cmp(other))`, `Some(Ord::cmp(self, other))` or `.into()` of them (arrayvec, ciborium, crossbeam).
+fn partial_ord(root: Node<'_>, i: Node<'_>, tr: &str, key: &str, out: &mut Output) {
+    let base = |t: &str| {
+        t.split('<')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .rsplit("::")
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let Some(rhs) = ["PartialOrd", "std::cmp::PartialOrd", "core::cmp::PartialOrd"]
+        .iter()
+        .find_map(|p| tr.strip_prefix(p))
+    else {
+        return;
+    };
+    let own = base(key);
+    let ord = |t: &str| matches!(t, "Ord" | "std::cmp::Ord" | "core::cmp::Ord");
+    // An `Ord` bound among the generics or the `where` clause of an item.
+    let bounded = |n: Node<'_>| {
+        n.child_nodes()
+            .filter(|c| matches!(c.kind(), N::Generics | N::Where))
+            .any(|c| c.tokens().any(|(_, r)| slice(c, r) == "Ord"))
+    };
+    let generic = |n: Node<'_>| child(n, N::Generics).is_some_and(|g| nodes(g, N::TypeParameter).next().is_some());
+    let same = rhs.strip_prefix('<').and_then(|r| r.strip_suffix('>'));
+    if !(rhs.is_empty() || same == Some(key) || same == Some("Self"))
+        || !(1..=5).contains(&items(i).count())
+        // The type implements `Ord` under the bounds of this impl. A derive on a generic type and an impl with an `Ord`
+        // bound need `T: Ord`, which `T: PartialOrd` does not give (allocator-api2, euclid, indexmap).
+        || !items(root).any(|d| {
+            let needs = if ["struct", "enum", "union"].iter().any(|k| word(d, k)) {
+                (name(d) == Some(own.as_str()) && has_derive(d, "Ord").is_some()).then(|| generic(d))
+            } else {
+                (word(d, "impl")
+                    && word(d, "for")
+                    && child(d, N::Type).is_some_and(|t| ord(src(t)))
+                    && d.child_nodes().filter(|t| t.kind() == N::Type).nth(1).is_some_and(|t| base(src(t)) == own))
+                .then(|| bounded(d))
+            };
+            needs.is_some_and(|needs| !needs || bounded(i))
+        })
+    {
+        return;
+    }
+    let Some(m) = items(i).find(|m| name(*m) == Some("partial_cmp")) else {
+        return;
+    };
+    let Some(b) = child(m, N::Block) else { return };
+    let body: String = src(b).chars().filter(|c| !c.is_whitespace()).collect();
+    let body = body.trim_start_matches('{').trim_end_matches('}');
+    let body = body
+        .strip_prefix("return")
+        .and_then(|r| r.strip_suffix(';'))
+        .unwrap_or(body);
+    let call = body
+        .strip_prefix("Some(")
+        .and_then(|r| r.strip_suffix(')'))
+        .or_else(|| body.strip_suffix(".into()"));
+    let canonical = call.is_some_and(|c| {
+        c.strip_prefix("self.cmp(")
+            .is_some_and(|r| r.ends_with(')') && !r.contains(','))
+            || [
+                "Ord::cmp(",
+                "cmp::Ord::cmp(",
+                "std::cmp::Ord::cmp(",
+                "core::cmp::Ord::cmp(",
+                "Self::cmp(",
+            ]
+            .iter()
+            .any(|p| {
+                c.strip_prefix(p)
+                    .is_some_and(|r| r.ends_with(')') && r.matches(',').count() == 1)
+            })
+    });
+    if canonical {
+        return;
+    }
+    let hit = out.add(
+        "clippy::non_canonical_partial_ord_impl",
+        "non-canonical implementation of `partial_cmp` on an `Ord` type",
+        declared(i),
+    );
+    if let Some(p) = params(m).nth(1).and_then(super::first) {
+        hit.edit(b.range(), UNSPECIFIED, format!("{{ Some(self.cmp({})) }}", src(p)));
+    }
+}
+
+// The pinned `from_over_into`: `impl Into<T> for U` of the standard trait with one item and a target that is not
+// `impl Trait`, for any self type (ahash, alloc-stdlib).
+fn from_over_into(root: Node<'_>, i: Node<'_>, tr: &str, out: &mut Output) {
+    if let Some(target) = ["Into<", "std::convert::Into<", "core::convert::Into<"]
+        .iter()
+        .find_map(|p| tr.strip_prefix(p))
+        && !target.starts_with("impl ")
+        && items(i).count() == 1
+        && !items(root).any(|t| word(t, "trait") && name(t) == Some("Into"))
+    {
+        out.add(
+            "clippy::from_over_into",
+            "an implementation of `From` is preferred since it gives you `Into<_>` for free where the reverse isn't true",
+            signature(i),
+        );
     }
 }

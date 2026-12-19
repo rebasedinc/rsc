@@ -37,22 +37,36 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
             method_item(root, i, None, exports, out);
         } else if word(i, "struct") || word(i, "union") {
             docs(out, i, if word(i, "union") { "a union" } else { "a struct" }, private);
-            if child(i, N::Visibility).is_some()
-                && fields(i).any(|f| child(f, N::Visibility).is_some())
-                && let Some(f) = fields(i).find(|f| child(*f, N::Visibility).is_none() && src(*f).ends_with(":()"))
+            // The pinned rule takes an exported struct with more than one field whose only field outside the API has
+            // the type `()` (http: `_priv: ()`). It reports the struct without its attributes and docs.
+            let all: Vec<_> = fields(i).collect();
+            let mut closed = all
+                .iter()
+                .filter(|f| child(**f, N::Visibility).is_none_or(|v| src(v) != "pub"));
+            if word(i, "struct")
+                && open(i, exports).is_some()
+                && all.len() > 1
+                && let (Some(f), None) = (closed.next(), closed.next())
+                && child(*f, N::Type).is_some_and(|t| src(t).replace(' ', "") == "()")
             {
                 out.add(
                     "clippy::manual_non_exhaustive",
                     "this seems like a manual implementation of the non-exhaustive pattern",
-                    i.range(),
+                    declared(i),
                 )
-                .also(f.range());
+                .also(f.range())
+                .edit(
+                    declared(i).start..declared(i).start,
+                    REVIEW,
+                    format!("#[non_exhaustive]\n{}", indent(i)),
+                );
             }
             for f in fields(i) {
                 docs(out, f, "a field", exports.private(f));
             }
         } else if word(i, "enum") {
             docs(out, i, "an enum", private);
+            hidden_variant(root, i, exports, out);
             for v in fields(i) {
                 docs(out, v, "a variant", exports.private(v));
                 for f in fields(v) {
@@ -375,5 +389,61 @@ fn method_item(root: Node<'_>, m: Node<'_>, owner: Option<&str>, exports: Export
             )
             .replace(MACHINE, "");
         }
+    }
+}
+
+// The pinned rule takes an exported enum without `#[non_exhaustive]`, with more than one variant and exactly one unit
+// variant with `#[doc(hidden)]` that the crate never builds (criterion, git2). The file stands in for the crate.
+fn hidden_variant(root: Node<'_>, i: Node<'_>, exports: Exports<'_>, out: &mut Output) {
+    let Some(key) = name(i) else { return };
+    let variants: Vec<_> = fields(i).collect();
+    let unit = |v: Node<'_>| {
+        title(v).is_some_and(|r| {
+            v.source().get(r.end..v.range().end).is_some_and(|rest| {
+                let rest = rest.trim_ascii();
+                rest.is_empty() || rest == b"," || rest.starts_with(b"=")
+            })
+        })
+    };
+    let mut hidden = variants
+        .iter()
+        .filter(|v| unit(**v) && v.child_nodes().any(|a| a.kind() == N::Attribute && doc_hidden(a)));
+    let (Some(v), None) = (hidden.next(), hidden.next()) else {
+        return;
+    };
+    let Some(variant) = name(*v) else { return };
+    let patterns: Vec<usize> = nodes(root, N::Pattern)
+        .flat_map(|p| p.child_nodes())
+        .filter(|p| p.kind() == N::Path)
+        .map(|p| p.range().start)
+        .collect();
+    // A bare name after `use E::*` builds the variant too (tungstenite). A derived `Deserialize`, or `Clone` without
+    // `Copy`, builds each variant (cargo_metadata).
+    let built = nodes(root, N::Path).any(|p| {
+        !patterns.contains(&p.range().start)
+            && src(p).rsplit_once("::").map_or_else(
+                || src(p) == variant,
+                |(owner, last)| last == variant && (owner == key || owner == "Self"),
+            )
+    }) || has_derive(i, "Deserialize").is_some()
+        || (has_derive(i, "Clone").is_some() && has_derive(i, "Copy").is_none());
+    if open(i, exports).is_some()
+        && variants.len() > 1
+        && !i
+            .child_nodes()
+            .any(|a| a.kind() == N::Attribute && src(a) == "#[non_exhaustive]")
+        && !built
+    {
+        out.add(
+            "clippy::manual_non_exhaustive",
+            "this seems like a manual implementation of the non-exhaustive pattern",
+            declared(i),
+        )
+        .also(v.range())
+        .edit(
+            declared(i).start..declared(i).start,
+            REVIEW,
+            format!("#[non_exhaustive]\n{}", indent(i)),
+        );
     }
 }

@@ -63,7 +63,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
                                 );
                             }
                         }
-                        "+" | "-" | "/" | "%" if compound != Some(n.range()) => arithmetic(f, n, span, minor, out),
+                        "+" | "-" | "/" | "%" if compound != Some(n.range()) => {
+                            arithmetic(root, f, n, span, minor, out)
+                        }
                         "&" | "|" => {
                             // The pinned rule needs Rust 1.97 and a primitive integer that is no reference.
                             if s == "&"
@@ -136,7 +138,7 @@ fn decimal_operand(n: Node<'_>, out: &mut Output) {
     }
 }
 
-fn arithmetic(f: Node<'_>, n: Node<'_>, span: Span, minor: u32, out: &mut Output) {
+fn arithmetic(root: Node<'_>, f: Node<'_>, n: Node<'_>, span: Span, minor: u32, out: &mut Output) {
     let Some([a, o, b]) = binary(n) else { return };
     let (s, y) = (src(o), src(b));
     let t = ty(f, src(a));
@@ -191,15 +193,39 @@ fn arithmetic(f: Node<'_>, n: Node<'_>, span: Span, minor: u32, out: &mut Output
             span.clone(),
         );
     }
-    // The pinned rule needs Rust 1.73 and an unsigned dividend. A signed one needs an unstable feature.
-    // The constant can stand on either side of the sum.
+    // The pinned rule needs Rust 1.73 and an unsigned dividend. A signed one needs an unstable feature. It takes
+    // `(x + 7) / 8`, `(x + y - 1) / y` and `(x + (y - 1)) / y`. A cast or a local can state the type (criterion,
+    // zune-jpeg). The constant can stand on either side of the sum.
+    let raw = sum;
     let sum = sum.map(|(l, r)| if integer(l).is_some() { (r, l) } else { (l, r) });
-    if let Some((l, r)) = sum
-        && minor >= 73
-        && ty(f, src(l)).is_some_and(|t| unsigned(referent(t).0))
+    let less = |x: Node<'_>| op(x, "-").is_some_and(|(v, w)| src(v) == y && integer(bare(w)) == Some(1));
+    let ceil = if let Some((l, r)) = sum
         && integer(r)
             .and_then(|v| v.checked_add(1))
             .is_some_and(|v| Some(v) == integer(b))
+    {
+        Some(l)
+    } else if let Some((l, r)) = raw
+        && (less(r) || less(l))
+    {
+        Some(if less(r) { l } else { r })
+    } else if let Some((v, w)) = op(a, "-")
+        && s == "/"
+        && integer(bare(w)) == Some(1)
+        && let Some((x, z)) = op(v, "+")
+        && src(z) == y
+    {
+        Some(x)
+    } else {
+        None
+    };
+    let typed = |x: Node<'_>| {
+        ty(f, src(x)).is_some_and(|t| unsigned(referent(t).0))
+            || matches!(rsc_analysis::Declared::of(root, f).ty(x), Some(rsc_analysis::Type::Stated(t)) if unsigned(referent(t).0))
+    };
+    if let Some(l) = ceil
+        && minor >= 73
+        && typed(l)
     {
         out.add(
             "clippy::manual_div_ceil",

@@ -72,13 +72,7 @@ fn for_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, 
             && !parent
                 .child_nodes()
                 .any(|s| s.range().start >= n.range().end && super::options::mentions(s, src(counter)))
-            && parent
-                .child_nodes()
-                .take_while(|s| s.range().start < n.range().start)
-                .any(|s| {
-                    first(s).is_some_and(|b| src(b).strip_prefix("mut ") == Some(src(counter)))
-                        && arg(s).map(src) == Some("0")
-                })
+            && counted(parent, n, src(counter))
         {
             let hit = out.add(
                 "clippy::explicit_counter_loop",
@@ -225,8 +219,11 @@ fn for_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, 
         } else if let Some(ret) = inner(yes)
             && word(ret, "return")
             && one(ret).map(src) == Some(format!("Some({key})").as_str())
-            // The pinned rule needs one binding and the loop right before the final `None` (scc).
+            // The pinned rule needs one binding and the loop right before the final `None` (scc). A condition with a
+            // macro or a range stops it, as rustc writes a range as a desugaring (probe manualfind, combine).
             && identifier(p)
+            && nodes(test, N::Range).next().is_none()
+            && nodes(test, N::Expression).all(|e| child(e, N::TokenTree).is_none())
             && let Some(block) = child(f, N::Block)
             && let Some(tail) = block.child_nodes().last()
             && src(tail) == "None"
@@ -386,16 +383,17 @@ fn range_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>
                 .replace(MACHINE, format!("{}.fill({});", src(dest), src(r)));
         }
     }
+    // The index must have no other use in the body, also not in a macro. The body must not use the container, or the
+    // local that holds it, without the index: `self.name` beside `self.actions[i]` (tokio-test).
     if let Some(base) = full
         && let Some(index) = s
             .descendants()
             .find(|v| indexed(*v) && first(*v).map(src) == Some(src(base)))
-        && s.descendants()
-            .filter(|v| v.kind() == N::Path && v.text() == p.text())
-            .count()
-            == 1
-        // The pinned driver gives no finding when the body also uses the container without the index.
-        && occurrences(s, src(base)).count() <= 1
+        && occurrences(body, src(p)).count() == 1
+        && base
+            .tokens()
+            .next()
+            .is_some_and(|(_, r)| occurrences(body, slice(base, r)).count() == 1)
     {
         let hit = out.add(
             "clippy::needless_range_loop",
@@ -644,4 +642,24 @@ fn iterated(f: Node<'_>, v: Node<'_>) -> Option<String> {
         None if t.starts_with("Vec<") || t.starts_with('[') => Some(format!("{x}.into_iter()")),
         _ => None,
     }
+}
+
+// The block declares the counter with `let mut counter = 0;` before the loop, and no statement between them uses it.
+// The pinned scan from the `let` to the loop stops at another use (smallvec).
+fn counted(parent: Node<'_>, n: Node<'_>, counter: &str) -> bool {
+    let before: Vec<_> = parent
+        .child_nodes()
+        .take_while(|s| s.range().start < n.range().start)
+        .collect();
+    before
+        .iter()
+        .rposition(|s| {
+            first(*s).is_some_and(|b| src(b).strip_prefix("mut ") == Some(counter)) && arg(*s).map(src) == Some("0")
+        })
+        .is_some_and(|at| {
+            !before
+                .iter()
+                .skip(at + 1)
+                .any(|s| super::options::mentions(*s, counter))
+        })
 }

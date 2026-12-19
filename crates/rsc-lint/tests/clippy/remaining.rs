@@ -499,7 +499,8 @@ fn d(a: &[u8], b: &mut Vec<u8>, d: &Vec<u8>) { for x in a.iter() { drop(x); } fo
 /// Four loop rules that are on by default need the exits of the loop body.
 /// `never_loop` and `explicit_counter_loop` stay silent when a `continue` starts the next pass.
 /// `for_unbounded_range` stays silent when a `break` or a `return` can leave the loop.
-/// `explicit_counter_loop` also needs the `let` in the block of the loop and no use of the counter after it.
+/// `explicit_counter_loop` also needs the `let` in the block of the loop and no use of the counter after it, nor
+/// between the `let` and the loop (smallvec).
 /// `for_kv_map` needs a reference to a `HashMap` or a `BTreeMap`. The pinned driver gives an owned map no finding.
 #[test]
 fn loop_exits() {
@@ -515,7 +516,8 @@ fn i(m: &HashMap<u8, u8>) { for (k, _) in m { drop(k); } }
 fn j(m: HashMap<u8, u8>) { for (k, _) in m { drop(k); } }
 fn k(m: &mut BTreeMap<u8, u8>) { for (_, v) in m { *v = 1; } }
 fn l(v: Vec<u8>) { for x in v { for y in 0..x { if y > 1 { continue; } } break; } }
-fn m() { for i in 0.. { for j in 0..i { if j > 1 { break; } } } }";
+fn m() { for i in 0.. { for j in 0..i { if j > 1 { break; } } } }
+fn n(v: Vec<u8>, w: Vec<u8>) { let mut c = 0; for x in w { drop(x); c += 1; } for x in v { drop((x, c)); c += 1; } }";
     let lines = |rule: &str| {
         let found = by_line(input, Group::Loops, rule);
         found.into_iter().map(|(line, _)| line).collect::<Vec<_>>()
@@ -1493,9 +1495,14 @@ fn boolean_nested_conditions() {
 #[test]
 fn exported_items() {
     for (group, rule, item, reported) in [
-        (Group::Definitions, "exhaustive_enums", "enum E{A}", "pub enum E{A}"),
         (
-            Group::Definitions,
+            Group::Definitions(u32::MAX),
+            "exhaustive_enums",
+            "enum E{A}",
+            "pub enum E{A}",
+        ),
+        (
+            Group::Definitions(u32::MAX),
             "exhaustive_structs",
             "struct S{pub a:u8}",
             "pub struct S{pub a:u8}",
@@ -1650,7 +1657,8 @@ fn documentation_words() {
 
 /// Clippy reports each paragraph without a final mark, also the last one, on each documented item and field.
 /// It accepts a list item, a paragraph before a list, and a link definition. A miss hides most findings of a project.
-/// The mark belongs before the end of an emphasis. Clippy proposes no mark after a parenthesis.
+/// The mark belongs before the end of an emphasis, also one that opens on an earlier line. Clippy proposes no mark
+/// after a parenthesis.
 #[test]
 fn documentation_paragraph_ends() {
     let rule = "clippy::doc_paragraphs_missing_punctuation";
@@ -1669,6 +1677,12 @@ fn documentation_paragraph_ends() {
             &[("/// Ends with `data_length`_", true)],
         ),
         ("/// Ends with (text)", &[("/// Ends with (text)", false)]),
+        // A strong emphasis can open on an earlier line of the paragraph (hyper).
+        ("/// Start **strong\n/// end.**", &[]),
+        (
+            "/// Start **strong\n/// end**",
+            &[("/// Start **strong\n/// end", true)],
+        ),
     ] {
         let found = documented(&format!("{docs}\npub fn f() {{}}"), rule);
         let found: Vec<_> = found.iter().map(|(text, edit)| (text.as_str(), *edit)).collect();
@@ -1730,11 +1744,11 @@ fn getters_and_constructors() {
     let rule = "clippy::inconsistent_struct_constructor";
     let input = "pub struct S{x:u8,y:u8}\nfn f(x:u8,y:u8)->S{S {\n    y,\n    x,\n}}";
     assert_eq!(
-        proposals(input, Group::Definitions, rule),
+        proposals(input, Group::Definitions(u32::MAX), rule),
         [Some(input.replace("y,\n    x", "x,\n    y"))]
     );
     let ordered = "pub struct S{x:u8,y:u8}\nfn f(x:u8,y:u8)->S{S { x, y, }}";
-    assert!(proposals(ordered, Group::Definitions, rule).is_empty());
+    assert!(proposals(ordered, Group::Definitions(u32::MAX), rule).is_empty());
 }
 
 /// Clippy accepts a safety comment above the block, above its statement or at its start. A method needs one too.

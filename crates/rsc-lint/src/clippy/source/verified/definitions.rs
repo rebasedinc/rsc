@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, minor: u32) {
     let mut impls = std::collections::BTreeMap::new();
     let mut late = Output::default();
     let mut empty = Vec::new();
@@ -16,7 +16,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                 );
             }
         } else if word(i, "impl") {
-            implementation(root, i, exports, out);
+            implementation(root, i, exports, minor, out);
             if !word(i, "for")
                 && let Some(t) = child(i, N::Type)
                 && let Some(first) = impls.insert(src(t), i)
@@ -194,18 +194,41 @@ fn declaration(i: Node<'_>, exports: Exports<'_>, out: &mut Output, empty: &mut 
     }
 }
 
-fn implementation(root: Node<'_>, i: Node<'_>, exports: Exports<'_>, out: &mut Output) {
+fn implementation(root: Node<'_>, i: Node<'_>, exports: Exports<'_>, minor: u32, out: &mut Output) {
     let Some(t) = i.child_nodes().filter(|n| n.kind() == N::Type).last().map(src) else {
         return;
     };
-    let Some(def) = items(root).find(|d| word(*d, "struct") && name(*d) == Some(t)) else {
+    // The pinned `check_enum` needs `#[default]` on a variant, stable since Rust 1.62.
+    // The pinned edit removes the impl, derives `Default` and marks the variant with `#[default]`.
+    if minor >= 62
+        && let Some((def, v)) = enum_default(root, i, t)
+    {
+        let (at, mark) = (declared(def).start, declared(v).start);
+        out.add("clippy::derivable_impls", "this `impl` can be derived", declared(i))
+            .parts(
+                MACHINE,
+                vec![
+                    (declared(i), String::new()),
+                    (at..at, format!("#[derive(Default)]\n{}", indent(def))),
+                    (mark..mark, format!("#[default]\n{}", indent(v))),
+                ],
+            );
         return;
-    };
+    }
+    let base = t.split('<').next().unwrap_or_default().trim();
+    let exact = items(root).find(|d| word(*d, "struct") && name(*d) == Some(t));
+    // An inherent impl can name a type of the file with its generic arguments (futures-intrusive, git2).
+    let local = items(root).any(|d| ["struct", "enum", "union"].iter().any(|k| word(d, k)) && name(d) == Some(base));
+    if exact.is_none() && (word(i, "for") || !local) {
+        return;
+    }
     let mut span = i.range();
     if i.source().get(span.end) == Some(&b'\n') {
         span.end += 1;
     }
-    if word(i, "for") {
+    if word(i, "for")
+        && let Some(def) = exact
+    {
         let Some(body) = items(i).next().and_then(|m| child(m, N::Block)) else {
             return;
         };
@@ -241,7 +264,8 @@ fn implementation(root: Node<'_>, i: Node<'_>, exports: Exports<'_>, out: &mut O
         }
         match name(m) {
             Some("len")
-                if params(m).count() == 1
+                if exact.is_some()
+                    && params(m).count() == 1
                     && !items(root)
                         .filter(|x| word(*x, "impl") && child(*x, N::Type).map(src) == Some(t))
                         .any(|x| items(x).any(|f| name(f) == Some("is_empty"))) =>
@@ -285,8 +309,11 @@ fn implementation(root: Node<'_>, i: Node<'_>, exports: Exports<'_>, out: &mut O
                     cfgs.push_str(src(*a));
                     cfgs.push('\n');
                 }
+                // The pinned edit repeats the generics and the `where` clause of the impl.
+                let generics = child(i, N::Generics).map_or("", src);
+                let clause = child(i, N::Where).map_or_else(String::new, |w| format!("\n{}\n", src(w)));
                 let text = format!(
-                    "{cfgs}impl Default for {t} {{\n    fn default() -> Self {{\n        Self::new()\n    }}\n}}"
+                    "{cfgs}impl{generics} Default for {t}{clause} {{\n    fn default() -> Self {{\n        Self::new()\n    }}\n}}"
                 );
                 let body: Vec<String> = text.lines().map(|l| format!("{indent}{l}")).collect();
                 out.add(
@@ -303,18 +330,25 @@ fn implementation(root: Node<'_>, i: Node<'_>, exports: Exports<'_>, out: &mut O
 
 // The pinned rule asks whether the type implements `Default`. The file decides only for a type that it defines
 // without `derive(Default)` and without an `impl` of `Default`, in any path form. Another type stays silent.
+// The type of the file has no `Default`. A generic type is named without its arguments (futures-intrusive, git2).
 fn without_default(root: Node<'_>, t: &str) -> bool {
+    let base = |t: &str| t.split('<').next().unwrap_or_default().trim().to_owned();
+    let own = base(t);
     let defined = root.descendants().find(|x| {
-        x.kind() == N::Item && (word(*x, "struct") || word(*x, "enum") || word(*x, "union")) && name(*x) == Some(t)
+        x.kind() == N::Item
+            && (word(*x, "struct") || word(*x, "enum") || word(*x, "union"))
+            && name(*x) == Some(own.as_str())
     });
     defined.is_some_and(|d| has_derive(d, "Default").is_none())
         && !root.descendants().any(|x| {
+            let mut types = x.child_nodes().filter(|n| n.kind() == N::Type);
             x.kind() == N::Item
                 && word(x, "impl")
-                && src(x)
-                    .split('{')
+                && word(x, "for")
+                && types
                     .next()
-                    .is_some_and(|head| head.contains(&format!("Default for {t}")))
+                    .is_some_and(|tr| src(tr).rsplit("::").next() == Some("Default"))
+                && types.next().is_some_and(|ty| base(src(ty)) == own)
         })
 }
 
@@ -471,4 +505,46 @@ fn camel_words(s: &str) -> Vec<&str> {
     offsets.push(at);
     offsets.dedup();
     offsets.windows(2).filter_map(|w| s.get(w[0]..w[1])).collect()
+}
+
+// The pinned `check_enum`: `impl Default` for an enum of the file whose `default` gives a unit variant, with one item,
+// no docs on the impl and no attribute on the item (asn1-rs-derive, darling, git2).
+fn enum_default<'a>(root: Node<'a>, i: Node<'_>, t: &str) -> Option<(Node<'a>, Node<'a>)> {
+    let base = t.split('<').next().unwrap_or_default().trim();
+    let mut members = items(i);
+    let (Some(m), None) = (members.next(), members.next()) else {
+        return None;
+    };
+    let head = slice(i, i.range().start..declared(i).start);
+    if !word(i, "for")
+        || !child(i, N::Type)
+            .is_some_and(|x| matches!(src(x), "Default" | "std::default::Default" | "core::default::Default"))
+        || head.contains("///")
+        || head.contains("/**")
+        || head.contains("#[doc")
+        || !slice(m, m.range().start..declared(m).start).trim().is_empty()
+    {
+        return None;
+    }
+    let v = child(m, N::Block).and_then(inner).filter(|v| v.kind() == N::Path)?;
+    let (owner, variant) = src(v).rsplit_once("::").unwrap_or_else(|| ("", src(v)));
+    if !matches!(owner, "" | "Self") && owner != base {
+        return None;
+    }
+    let def = items(root).find(|d| word(*d, "enum") && name(*d) == Some(base))?;
+    def.child_nodes()
+        .filter(|f| f.kind() == N::Field)
+        .find(|f| {
+            name(*f) == Some(variant)
+                && !f
+                    .child_nodes()
+                    .any(|a| a.kind() == N::Attribute && src(a) == "#[non_exhaustive]")
+                && title(*f).is_some_and(|r| {
+                    f.source().get(r.end..f.range().end).is_some_and(|rest| {
+                        let rest = rest.trim_ascii();
+                        rest.is_empty() || rest == b"," || rest.starts_with(b"=")
+                    })
+                })
+        })
+        .map(|f| (def, f))
 }

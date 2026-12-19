@@ -6,13 +6,15 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
     // A function reports in its own loop below, in the order of the source.
     let mut bodies = functions(root).map(|f| f.range()).peekable();
     let mut uses = 0..0;
+    // The legacy constants that a `use` item of the file imports by name, with their type.
+    let mut imported = Vec::new();
     for n in root.descendants() {
         let at = n.range().start;
         while bodies.peek().is_some_and(|b| b.end <= at) {
             bodies.next();
         }
         if legacy_on && bodies.peek().is_none_or(|b| at < b.start) {
-            legacy(n, &mut uses, out);
+            legacy(n, &mut uses, &mut imported, out);
         }
     }
     for f in functions(root) {
@@ -43,9 +45,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
             }
         }
         let mut uses = 0..0;
+        let mut local = imported.clone();
         for n in f.descendants() {
             if legacy_on {
-                legacy(n, &mut uses, out);
+                legacy(n, &mut uses, &mut local, out);
             }
             if let Some((c, b, other)) = branches(n) {
                 if let Some((a, z)) = op(c, ">")
@@ -217,7 +220,7 @@ fn legacy_constant(t: &str, c: &str) -> bool {
             "DIGITS"
                 | "EPSILON"
                 | "INFINITY"
-                | "MANTISSA_DIG"
+                | "MANTISSA_DIGITS"
                 | "MAX"
                 | "MAX_10_EXP"
                 | "MAX_EXP"
@@ -234,7 +237,7 @@ fn legacy_constant(t: &str, c: &str) -> bool {
 // The pinned `legacy_numeric_constants`: a path to a constant of a legacy module, a call of `max_value` or
 // `min_value` on an integer type, and an import of a legacy integer module or of a legacy constant. Imports through other paths need
 // name resolution and stay silent.
-fn legacy(n: Node<'_>, uses: &mut Span, out: &mut Output) {
+fn legacy<'a>(n: Node<'a>, uses: &mut Span, imported: &mut Vec<(&'a str, &'a str)>, out: &mut Output) {
     const RULE: &str = "clippy::legacy_numeric_constants";
     match n.kind() {
         // rustc gives a path in parentheses the span of the outermost parentheses, and the driver reports that span.
@@ -253,6 +256,69 @@ fn legacy(n: Node<'_>, uses: &mut Span, out: &mut Output) {
                 out.add(RULE, "usage of a legacy numeric constant", n.range())
                     .replace(MACHINE, format!("{t}::{c}"));
                 *uses = n.range();
+            } else if p.kind() == N::Path
+                && let Some((c, t)) = imported.iter().find(|(c, _)| *c == src(p))
+            {
+                // A name that a `use` item imports from a legacy module (num-rational).
+                out.add(RULE, "usage of a legacy numeric constant", n.range())
+                    .replace(MACHINE, format!("{t}::{c}"));
+                *uses = n.range();
+            }
+        }
+        // The arguments of a standard macro are code: a legacy path or an imported name there counts too
+        // (aho-corasick: `assert!(n <= core::u16::MAX as usize)`, num-rational: `assert_eq!(RADIX, 2)`).
+        N::Expression
+            if called(n).is_some_and(|m| {
+                matches!(
+                    m,
+                    "assert"
+                        | "assert_eq"
+                        | "assert_ne"
+                        | "debug_assert"
+                        | "debug_assert_eq"
+                        | "debug_assert_ne"
+                        | "format"
+                        | "print"
+                        | "println"
+                        | "eprint"
+                        | "eprintln"
+                        | "write"
+                        | "writeln"
+                        | "panic"
+                )
+            }) =>
+        {
+            let Some(tree) = child(n, N::TokenTree) else { return };
+            let toks: Vec<(&str, Span)> = tree
+                .tokens()
+                .filter(|(k, _)| !matches!(k, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
+                .map(|(_, r)| (slice(tree, r.clone()), r))
+                .collect();
+            let word = |k: usize| toks.get(k).map(|(w, _)| *w);
+            for (k, (w, r)) in toks.iter().enumerate() {
+                let before = k.checked_sub(1).and_then(word);
+                let qualified = if matches!(*w, "std" | "core")
+                    && [1, 2, 4, 5].iter().all(|d| word(k + d) == Some(":"))
+                    && let (Some(t), Some(c)) = (word(k + 3), word(k + 6))
+                    && legacy_constant(t, c)
+                    && !matches!(word(k + 7), Some(":" | "("))
+                {
+                    let start = if before == Some(":") { k.saturating_sub(2) } else { k };
+                    toks.get(start)
+                        .zip(toks.get(k + 6))
+                        .map(|(a, b)| (a.1.start..b.1.end, t, c))
+                } else {
+                    None
+                };
+                let bare = imported
+                    .iter()
+                    .find(|(c, _)| c == w)
+                    .filter(|_| !matches!(before, Some(":" | ".")) && !matches!(word(k + 1), Some(":" | "(")))
+                    .map(|(c, t)| (r.clone(), *t, *c));
+                if let Some((span, t, c)) = qualified.or(bare) {
+                    out.add(RULE, "usage of a legacy numeric constant", span)
+                        .replace(MACHINE, format!("{t}::{c}"));
+                }
             }
         }
         N::Postfix => {
@@ -287,7 +353,23 @@ fn legacy(n: Node<'_>, uses: &mut Span, out: &mut Output) {
             match rest {
                 // `use std::u32;`, `use std::u32::*;` and `use std::u32::MAX;`.
                 [(t, r), tail @ ..] if INTEGERS.contains(t) || matches!(*t, "f32" | "f64") => {
+                    // `use core::f64::{RADIX, MAX_EXP};` imports each legacy constant on its own (num-rational).
+                    if tail.first().is_some_and(|(w, _)| *w == "{") {
+                        for (i, (c, e)) in tail.iter().enumerate().skip(1) {
+                            if legacy_constant(t, c)
+                                && leaf(i + 1)
+                                && tail.get(i - 1).is_some_and(|(p, _)| matches!(*p, "{" | ","))
+                            {
+                                out.add(RULE, "importing a legacy numeric constant", e.clone());
+                                imported.push((*c, *t));
+                            }
+                        }
+                        return;
+                    }
                     let (c, e) = tail.first().map_or((";", r), |(c, e)| (*c, e));
+                    if legacy_constant(t, c) && leaf(1) {
+                        imported.push((c, *t));
+                    }
                     let (end, message) = if legacy_constant(t, c) && leaf(1) {
                         (e.end, "importing a legacy numeric constant")
                     } else if INTEGERS.contains(t) && matches!(c, ";" | "*" | "as") {

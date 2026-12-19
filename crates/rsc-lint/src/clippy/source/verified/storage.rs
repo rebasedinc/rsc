@@ -242,7 +242,11 @@ fn call(root: Node<'_>, item: Node<'_>, n: Node<'_>, out: &mut Output) {
     let Some(v) = arg(n) else { return };
     let path = src(callee);
     match path {
-        "mem::replace" => {
+        "mem::replace"
+        | "std::mem::replace"
+        | "core::mem::replace"
+        | "::std::mem::replace"
+        | "::core::mem::replace" => {
             if let Some(dest) = src(v).strip_prefix("&mut ")
                 && let Some(value) = n.child_nodes().nth(2)
             {
@@ -254,13 +258,22 @@ fn call(root: Node<'_>, item: Node<'_>, n: Node<'_>, out: &mut Output) {
                             n.range(),
                         )
                         .replace(MACHINE, format!("{dest}.take()")),
-                    "String::new()" => out
-                        .add(
+                    // The pinned rule takes a used call whose value equals the default of a type that is not a plain
+                    // primitive: an empty `vec![]`, `&mut []`, a standard `new()` or `default()` (alloc-no-stdlib,
+                    // proptest). A crate with `#![no_std]` takes `core::mem::take`.
+                    x if default_value(x, ty(item, dest)) && used(item, n) => {
+                        let top = if nodes(root, N::Attribute).any(|a| src(a).replace(' ', "") == "#![no_std]") {
+                            "core"
+                        } else {
+                            "std"
+                        };
+                        out.add(
                             "clippy::mem_replace_with_default",
                             "replacing a value of type `T` with `T::default()`",
                             n.range(),
                         )
-                        .replace(MACHINE, format!("std::mem::take({})", src(v))),
+                        .replace(MACHINE, format!("{top}::mem::take({})", src(v)));
+                    }
                     "mem::uninitialized()" => {
                         out.add(
                             "clippy::mem_replace_with_uninit",
@@ -397,4 +410,36 @@ fn vector(root: Node<'_>, item: Node<'_>, n: Node<'_>, s: Node<'_>, out: &mut Ou
         )
         .replace(REVIEW, format!("({}).collect::<std::vec::Vec<{t}>>()", src(range)));
     }
+}
+
+// A value that equals the default of its type, as the pinned `is_default_equivalent` reads it. `Default::default()`
+// needs a destination that is not a stated primitive, which the pinned rule skips.
+fn default_value(value: &str, dest: Option<&str>) -> bool {
+    let compact: String = value.chars().filter(|c| !c.is_whitespace()).collect();
+    let primitive = dest.is_some_and(|t| integer_type(t) || matches!(t, "f32" | "f64" | "bool" | "char"));
+    matches!(compact.as_str(), "vec![]" | "&mut[]" | "&[]" | "[]")
+        || compact.strip_suffix("::new()").is_some_and(|t| {
+            matches!(
+                t.rsplit("::").next(),
+                Some(
+                    "String"
+                        | "Vec"
+                        | "VecDeque"
+                        | "HashMap"
+                        | "HashSet"
+                        | "BTreeMap"
+                        | "BTreeSet"
+                        | "BinaryHeap"
+                        | "LinkedList"
+                )
+            )
+        })
+        || compact
+            .strip_suffix("::default()")
+            .is_some_and(|t| !t.is_empty() && !integer_type(t) && !primitive)
+}
+
+// The result of the call is used: it is not the whole expression of a statement that ends with `;`.
+fn used(item: Node<'_>, n: Node<'_>) -> bool {
+    !nodes(item, N::Statement).any(|s| src(s).ends_with(';') && one(s).is_some_and(|e| e.range() == n.range()))
 }

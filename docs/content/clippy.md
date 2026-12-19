@@ -647,7 +647,7 @@ These comparisons cannot decide a project result or authorize an edit.
 | [Ranges and references](../../crates/rsc-lint/tests/fixtures/stock/spans.rs) | Verify the use of each range, slice element type, pointer target and borrow adjustment. |
 | [Statements](../../crates/rsc-lint/tests/fixtures/stock/statements.rs) | Resolve flat local scopes, uses, call results, return positions and effects. |
 | [Storage](../../crates/rsc-lint/tests/fixtures/stock/storage.rs) | Verify allocation methods, capacity, destructors, later uses and the required result type. |
-| [Definitions](../../crates/rsc-lint/tests/fixtures/stock/definitions.rs) | Resolve module ownership, effective visibility, field order, defaults and local implementations. |
+| [Definitions](../../crates/rsc-lint/tests/fixtures/stock/definitions.rs) | Supply the minimum Rust minor version. Resolve module ownership, effective visibility, field order, defaults and local implementations. |
 | [Strings](../../crates/rsc-lint/tests/fixtures/stock/strings.rs) | Verify operands, conversions, coercions and formatting contexts. |
 
 The group can change the warning or the proposal.

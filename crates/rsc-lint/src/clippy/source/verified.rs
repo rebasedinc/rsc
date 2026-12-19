@@ -88,8 +88,8 @@ pub enum Group<'a> {
     Statements,
     /// Standard allocations, local values without destructors and no escaping borrows.
     Storage,
-    /// Direct local definitions with ordinary visibility and default field values.
-    Definitions,
+    /// Direct local definitions with ordinary visibility, default field values and the minimum Rust 1.x minor version.
+    Definitions(u32),
     /// Standard string operations and direct string arguments.
     Strings,
     /// Local names, paths, exports, alias resolution, globs and the selected prelude.
@@ -504,7 +504,7 @@ pub fn check_configured(
         Group::Spans => spans::run(root, &mut out),
         Group::Statements => statements::run(root, &mut out),
         Group::Storage => storage::run(root, &mut out),
-        Group::Definitions => definitions::run(root, &mut out, exports),
+        Group::Definitions(minor) => definitions::run(root, &mut out, exports, minor),
         Group::Strings => strings::run(root, &mut out, enabled("clippy::string_add_assign")),
     }
     out.0.retain(|r| enabled(r.finding.rule));
@@ -561,6 +561,7 @@ fn configure<'a>(group: Group<'a>, config: &ClippyConfig) -> Group<'a> {
         Group::Standard(m) => Group::Standard(minor(m)),
         Group::Iterators(m) => Group::Iterators(minor(m)),
         Group::Patterns(m) => Group::Patterns(minor(m)),
+        Group::Definitions(m) => Group::Definitions(minor(m)),
         Group::Format {
             minor: m,
             mixed,

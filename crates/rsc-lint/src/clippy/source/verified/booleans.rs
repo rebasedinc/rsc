@@ -253,7 +253,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                     continue;
                 }
                 match b.text() {
-                    b"true" => out
+                    // A local needs the type `bool`. Another type can compare with `true` through `PartialEq<bool>`
+                    // (schemars).
+                    b"true" if !identifier(a) || stated_bool(root, n, a) => out
                         .add(
                             "clippy::bool_comparison",
                             "equality checks against true are unnecessary",
@@ -573,4 +575,12 @@ fn conditional(
             }
         }
     }
+}
+
+// The stated type of `x` is `bool` in the innermost function that holds `n`.
+fn stated_bool(root: Node<'_>, n: Node<'_>, x: Node<'_>) -> bool {
+    functions(root)
+        .filter(|f| f.range().start <= n.range().start && n.range().end <= f.range().end)
+        .max_by_key(|f| f.range().start)
+        .is_some_and(|f| rsc_analysis::Declared::of(root, f).ty(x) == Some(rsc_analysis::Type::Stated("bool")))
 }
