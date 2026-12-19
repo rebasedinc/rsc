@@ -3859,6 +3859,15 @@ pub(super) fn binary_tail_width(lim: crate::Limits, body: SyntaxNode<'_>) -> Opt
         .flatten()
 }
 
+/// The row of a binary closure body. A nested closure counts without the braces that it can gain.
+pub(super) fn binary_body_width(lim: crate::Limits, body: SyntaxNode<'_>) -> Option<usize> {
+    binary_tail_width(lim, body).or_else(|| {
+        (body.kind() == NodeKind::Binary && crate::binary::flat_value(lim, body))
+            .then(|| guard_width(lim, body))
+            .flatten()
+    })
+}
+
 /// Measure a block that can keep a single tail expression between its braces.
 pub(super) fn single_tail_width(lim: crate::Limits, block: SyntaxNode<'_>, closure: bool) -> Option<u8> {
     let block = if closure { closure_block(block) } else { block };
@@ -7027,7 +7036,7 @@ pub(super) fn move_value(
         {
             return true;
         }
-        if let Some(binary) = tail.and_then(|a0| binary_tail_width(lim, a0)) {
+        if let Some(binary) = tail.and_then(|a0| binary_body_width(lim, a0)) {
             return fits_below(width + binary);
         }
         if head.block {

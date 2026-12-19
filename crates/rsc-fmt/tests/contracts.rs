@@ -9149,3 +9149,55 @@ fn a_value_that_stays_vertical_keeps_its_binding_row() {
     check_options(target, target, width(120, Heuristics::Default));
     check_options(joined, target, width(120, Heuristics::Default));
 }
+
+/// A closure body without braces takes one row (`rewrite_closure_expr` of rustfmt). A binary body that does not fit gains
+/// braces, and a binding moves the closure below it when the whole closure then fits on one row (`choose_rhs`). Before,
+/// a body with a nested closure broke at its operator without braces beside the binding. The targets are the pinned
+/// rustfmt output at 100 and 120 columns for the formatted and joined spellings, and at 100 for the 120 target.
+#[test]
+fn a_binary_closure_body_takes_one_row_or_braces() {
+    let target = br##"fn string(text: Option<&str>) -> String {
+    let printable = |text: &&str| {
+        text.len() <= TEXT
+            && text
+                .bytes()
+                .all(|byte| byte == b' ' || byte.is_ascii_graphic())
+    };
+    for (at, unit) in units.iter().enumerate() {
+        let tested = |item: &ci::Item| {
+            item.obligation == "test" && item.unit.as_ref().is_some_and(|of| of.id == unit.unit)
+        };
+    }
+    let held = |name: &String| {
+        advisory.is_some()
+            || locks
+                .iter()
+                .any(|(_, lock)| crate::resolve::holds(lock, name))
+    };
+    let names = |(holder, _, at): (u32, String, PathBuf)| {
+        holder == process && fs::canonicalize(at).is_ok_and(|at| at == dir)
+    };
+}
+"##;
+    let joined = br##"fn string(text: Option<&str>) -> String { let printable = |text: &&str| { text.len() <= TEXT && text .bytes() .all(|byte| byte == b' ' || byte.is_ascii_graphic()) }; for (at, unit) in units.iter().enumerate() { let tested = |item: &ci::Item| { item.obligation == "test" && item.unit.as_ref().is_some_and(|of| of.id == unit.unit) }; } let held = |name: &String| { advisory.is_some() || locks .iter() .any(|(_, lock)| crate::resolve::holds(lock, name)) }; let names = |(holder, _, at): (u32, String, PathBuf)| { holder == process && fs::canonicalize(at).is_ok_and(|at| at == dir) }; } 
+"##;
+    check_options(target, target, Options::new(StyleEdition::E2024));
+    check_options(joined, target, Options::new(StyleEdition::E2024));
+    let wide = br##"fn string(text: Option<&str>) -> String {
+    let printable =
+        |text: &&str| text.len() <= TEXT && text.bytes().all(|byte| byte == b' ' || byte.is_ascii_graphic());
+    for (at, unit) in units.iter().enumerate() {
+        let tested =
+            |item: &ci::Item| item.obligation == "test" && item.unit.as_ref().is_some_and(|of| of.id == unit.unit);
+    }
+    let held = |name: &String| advisory.is_some() || locks.iter().any(|(_, lock)| crate::resolve::holds(lock, name));
+    let names =
+        |(holder, _, at): (u32, String, PathBuf)| holder == process && fs::canonicalize(at).is_ok_and(|at| at == dir);
+}
+"##;
+    let wide_joined = br##"fn string(text: Option<&str>) -> String { let printable = |text: &&str| text.len() <= TEXT && text.bytes().all(|byte| byte == b' ' || byte.is_ascii_graphic()); for (at, unit) in units.iter().enumerate() { let tested = |item: &ci::Item| item.obligation == "test" && item.unit.as_ref().is_some_and(|of| of.id == unit.unit); } let held = |name: &String| advisory.is_some() || locks.iter().any(|(_, lock)| crate::resolve::holds(lock, name)); let names = |(holder, _, at): (u32, String, PathBuf)| holder == process && fs::canonicalize(at).is_ok_and(|at| at == dir); } 
+"##;
+    check_options(wide, wide, width(120, Heuristics::Default));
+    check_options(wide_joined, wide, width(120, Heuristics::Default));
+    check_options(wide, target, Options::new(StyleEdition::E2024));
+}

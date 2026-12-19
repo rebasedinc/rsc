@@ -6910,8 +6910,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             && body.kind() == NodeKind::Postfix
                             && (body.range().len() > 20 || body.text().contains(&b'/'))
                             && chains::Shape::read(lim, body).is_some_and(|s| s.wraps(lim, 0))
+                        // A body without braces takes one row outside a macro (`rewrite_closure_expr` of rustfmt).
                         || lists.is_empty()
-                            && chains::binary_tail_width(lim, body).is_some_and(|width| {
+                            && !matches!(parts.input, Input::MacroCall)
+                            && body.kind() == NodeKind::Binary
+                            && !binary::flat_value(lim, body)
+                        || lists.is_empty()
+                            && !(matches!(parts.input, Input::MacroCall) && body.descendants().any(chains::is_closure))
+                            && chains::binary_body_width(lim, body).is_some_and(|width| {
                                 lines.column()
                                     + width
                                     + usize::from(
