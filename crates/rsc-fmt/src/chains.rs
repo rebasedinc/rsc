@@ -23,6 +23,7 @@ pub(super) struct Shape<'s> {
     assignment_width: Option<usize>,
     closure_tries: Option<u8>,
     final_call: Option<SyntaxNode<'s>>,
+    tail_call: Option<SyntaxNode<'s>>,
     last_method: Option<LastMethod>,
 }
 
@@ -753,6 +754,7 @@ impl<'s> Shape<'s> {
                 assignment_width: None,
                 closure_tries: None,
                 final_call: None,
+                tail_call: None,
                 last_method: None,
             })
         };
@@ -1489,6 +1491,7 @@ impl<'s> Shape<'s> {
                         && (argument.is_some() || flat_list.is_some() || !tall_arguments(lim, *method))
                 })
                 .map(|_| node),
+            tail_call: call.map(|(method, _)| method),
             span,
         })
     }
@@ -1596,7 +1599,7 @@ impl<'s> Shape<'s> {
             .and_then(|call| call.break_width(lim, column))
             .unwrap_or(self.width);
         width + column > lim.max
-            || self.links > 1 && width > lim.call
+            || self.links > 1 && width > lim.call && !self.nested_overflow(lim)
             || match self.flat_closure {
                 Some(ClosureWidth::Value(full) | ClosureWidth::Method { full, .. }) => {
                     usize::from(full) > lim.call && column + usize::from(full) <= lim.max
@@ -1612,6 +1615,46 @@ impl<'s> Shape<'s> {
                 }
                 Some(ClosureWidth::Call(_)) | None => false,
             }
+    }
+
+    /// Whether the last method keeps a sole nested call that passes the call width on the chain row: the call breaks
+    /// below the receiver too (`last_item_shape` of rustfmt), and the chain through its opening parenthesis fits the
+    /// chain width.
+    fn nested_overflow(&self, lim: crate::Limits) -> bool {
+        let Some((call, tries)) = self.tail_call.and_then(before_tries) else {
+            return false;
+        };
+        let Some(arg) = sole_argument(call) else {
+            return false;
+        };
+        let inner = chain_operand(arg);
+        if inner.kind() != NodeKind::Postfix || method_call(inner) {
+            return false;
+        }
+        // The first row runs through the opening delimiter of each nested sole call (`could_fit_single_line`).
+        let Some(mut end) = function_open(inner) else {
+            return false;
+        };
+        let mut node = inner;
+        while let Some(next) = sole_argument(node).map(chain_operand) {
+            if let Some((call, _)) = before_tries(next)
+                && let Some(open) = call_open(call).filter(|_| call.text().ends_with(b")"))
+            {
+                (node, end) = (call, open);
+                continue;
+            }
+            if let Some(group) = crate::macro_args::call_group(next) {
+                end = group.range().start + 1;
+            }
+            break;
+        }
+        let Some((head, _)) = flat_width(lim, arg, end, end, None) else {
+            return false;
+        };
+        let Some((prefix, _)) = call_open(call).and_then(|open| flat_width(lim, call, open, open, None)) else {
+            return false;
+        };
+        operand_width(lim, arg).is_some_and(|width| width > lim.call) && prefix + head + tries <= lim.call
     }
 
     /// A short outer call can keep the receiver when the inner links take the following rows.

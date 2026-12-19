@@ -9558,3 +9558,57 @@ impl Session {
     check_options(target, target, width(120, Heuristics::Default));
     check_options(joined, target, width(120, Heuristics::Default));
 }
+
+/// A chain keeps its last method on its row when that method takes a nested call past the call width: the call breaks
+/// below the receiver too (`last_item_shape` of rustfmt). The first row, through the opening delimiter of each nested
+/// sole call, must fit the chain width (`could_fit_single_line`). Before, the chain broke before each method at 120
+/// columns. The second statement breaks at 100 columns, because its first row passes the chain width there. The
+/// targets are the pinned rustfmt output at 120 and 100 columns.
+#[test]
+fn a_chain_keeps_a_nested_call_that_breaks_in_both_places() {
+    let target = br##"impl Exec<'_> {
+    fn g() {
+        if x {
+            cx.runtime().notices().write(&Diagnostic::warning(
+                "SR5080",
+                format!("the unit stays local: {reason}"),
+            ));
+            return Ok(None);
+        }
+    }
+}
+fn h() {
+    for (entity, view) in &views {
+        commands.entity(entity).insert(PathtracerAccumulationTexture(
+            texture_cache.get(&render_device, descriptor),
+        ));
+    }
+}
+"##;
+    let joined = br##"impl Exec<'_> { fn g() { if x { cx.runtime().notices().write(&Diagnostic::warning( "SR5080", format!("the unit stays local: {reason}"), )); return Ok(None); } } } fn h() { for (entity, view) in &views { commands.entity(entity).insert(PathtracerAccumulationTexture( texture_cache.get(&render_device, descriptor), )); } } 
+"##;
+    let narrow = br##"impl Exec<'_> {
+    fn g() {
+        if x {
+            cx.runtime().notices().write(&Diagnostic::warning(
+                "SR5080",
+                format!("the unit stays local: {reason}"),
+            ));
+            return Ok(None);
+        }
+    }
+}
+fn h() {
+    for (entity, view) in &views {
+        commands
+            .entity(entity)
+            .insert(PathtracerAccumulationTexture(
+                texture_cache.get(&render_device, descriptor),
+            ));
+    }
+}
+"##;
+    check_options(target, target, width(120, Heuristics::Default));
+    check_options(joined, target, width(120, Heuristics::Default));
+    check_options(target, narrow, Options::new(StyleEdition::E2024));
+}
