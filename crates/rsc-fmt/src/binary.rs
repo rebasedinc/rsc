@@ -199,7 +199,10 @@ pub(super) fn wraps(lim: crate::Limits, mut group: SyntaxNode<'_>, first: usize,
             .and_then(|chain| chain.closure_width())
             .or_else(|| {
                 // A binding or negation hides the call. Count the closure without optional braces on both passes.
-                if (right.kind() == NodeKind::Let || right.kind() == NodeKind::Prefix && right.text().starts_with(b"!"))
+                if matches!(op.text(), b"&&" | b"||") && right.text().contains(&b'{') {
+                    chains::condition_width(lim, right)
+                } else if (right.kind() == NodeKind::Let
+                    || right.kind() == NodeKind::Prefix && right.text().starts_with(b"!"))
                     && right.text().contains(&b'|')
                 {
                     chains::guard_width(lim, right)

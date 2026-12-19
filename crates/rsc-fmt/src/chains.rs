@@ -7552,6 +7552,25 @@ fn measure_flat(
     last_dot: Option<usize>,
     closure: bool,
 ) -> Option<(usize, usize)> {
+    measure(lim, node, mark, end, last_dot, closure, false)
+}
+
+/// The width of a condition operand on one row. An unsafe block with one expression and an empty closure body stay on
+/// the row, as `rewrite_single_line_block` of rustfmt keeps them.
+pub(super) fn condition_width(lim: crate::Limits, node: SyntaxNode<'_>) -> Option<usize> {
+    let span = node.range();
+    measure(lim, node, span.start, span.end, None, true, true).map(|(width, _)| width)
+}
+
+fn measure(
+    lim: crate::Limits,
+    node: SyntaxNode<'_>,
+    mark: usize,
+    end: usize,
+    last_dot: Option<usize>,
+    closure: bool,
+    single_blocks: bool,
+) -> Option<(usize, usize)> {
     let start = node.range().start;
     let source = node.text();
     let mut width = 0;
@@ -7699,7 +7718,7 @@ fn measure_flat(
                 || matches!(previous, b"unsafe" | b"async")
                     && source[..range.start - start].trim_ascii_end() == previous);
         if kind == Kind::Punct(b'{')
-            && (last_dot.is_some_and(|at| range.start < at) || block_receiver)
+            && (last_dot.is_some_and(|at| range.start < at) || block_receiver || single_blocks && previous == b"|")
             && let Some((_, close)) = tokens.next_if(|(k, _)| *k == Kind::Punct(b'}'))
         {
             width += 2 + usize::from(word);
@@ -7729,6 +7748,7 @@ fn measure_flat(
             && let Some(block) = owner.filter(|n| n.kind() == NodeKind::Block)
             && (last_dot.is_some()
                 || previous == b"const"
+                || single_blocks && previous == b"unsafe"
                 || closure && source.contains(&b'|') && matches!(previous, b"async" | b"move" | b"unsafe")
                 || arguments
                     && source[block.range().end - start..]

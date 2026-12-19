@@ -9068,3 +9068,43 @@ fn h() {
     check_options(tall, tall, Options::new(StyleEdition::E2024));
     check_options(tall_joined, tall, Options::new(StyleEdition::E2024));
 }
+
+/// An unsafe block with one expression and an empty closure body take one row in a condition
+/// (`rewrite_single_line_block` of rustfmt), so a condition that fits stays on the `if` row.
+/// Before, any block in an operand of `&&` or `||` split the condition into one row per operand.
+/// The targets are the pinned rustfmt output at 100 and 120 columns for the joined spelling.
+#[test]
+fn a_condition_with_a_one_row_block_stays_on_one_row() {
+    let joined = br##"fn f() { if !whole || flags & !(CLOCK | ENTROPY | UNVERIFIED | UNSAMPLED | places) != 0 || !each(events, |_, _| {}) { return 2; } if dirfd >= 0 && result == 0 && (path.is_null() || unsafe { *path == 0 }) { descriptor_metadata(dirfd, open, (buffer, at), result); } if reads && let Some(mapped) = unsafe { self.serve(object) } { let other = 1; } } 
+"##;
+    let target = br##"fn f() {
+    if !whole
+        || flags & !(CLOCK | ENTROPY | UNVERIFIED | UNSAMPLED | places) != 0
+        || !each(events, |_, _| {})
+    {
+        return 2;
+    }
+    if dirfd >= 0 && result == 0 && (path.is_null() || unsafe { *path == 0 }) {
+        descriptor_metadata(dirfd, open, (buffer, at), result);
+    }
+    if reads && let Some(mapped) = unsafe { self.serve(object) } {
+        let other = 1;
+    }
+}
+"##;
+    let wide = br##"fn f() {
+    if !whole || flags & !(CLOCK | ENTROPY | UNVERIFIED | UNSAMPLED | places) != 0 || !each(events, |_, _| {}) {
+        return 2;
+    }
+    if dirfd >= 0 && result == 0 && (path.is_null() || unsafe { *path == 0 }) {
+        descriptor_metadata(dirfd, open, (buffer, at), result);
+    }
+    if reads && let Some(mapped) = unsafe { self.serve(object) } {
+        let other = 1;
+    }
+}
+"##;
+    check_options(joined, target, Options::new(StyleEdition::E2024));
+    check_options(target, target, Options::new(StyleEdition::E2024));
+    check_options(joined, wide, width(120, Heuristics::Default));
+}
