@@ -770,6 +770,19 @@ configuration. It reads the `cfg` and `cfg_attr` attributes of each node of a fi
 expression, with the `cfg` options of the host. A rule skips code that the configuration removes or cannot decide,
 because the driver checks only active code. `missing_transmute_annotations` reads it.
 
+### Format macros
+
+The pinned driver treats a call of a macro that `#[clippy::format_args]` marks as a call of `format_args!`.
+`log` 0.4.21 and later and `anyhow` mark their macros. An earlier `log` marks none, and the driver gives no finding.
+[`verified::format_macros`](../../crates/rsc-lint/src/clippy/source/verified.rs) reads the marked `#[macro_export]`
+macros of one source file of a dependency. It parses only a file that names the attribute, so a host can cache the
+result for each package version. The host passes the macros of the resolved dependencies as `log::info` in
+`Group::Format { macros }`. A local marked macro needs no input. A call resolves through its path, a `use` item of its
+file (also renamed or by a glob) or a `#[macro_use] extern crate` of the crate root.
+The driver finds the format string in the expansion. The native rules take the one string literal whose arguments
+match its placeholders, and stay silent when no literal or more than one literal fits.
+`useless_borrows_in_formatting` and `uninlined_format_args` read marked macros.
+
 ### Host facts
 
 The semantic comparisons require independent binding, type and constant facts.

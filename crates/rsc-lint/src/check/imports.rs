@@ -8,10 +8,10 @@ use crate::attribute::trivia;
 
 /// One leaf of a `use` tree: its whole path, the range of its written segments and the name that it binds.
 /// A glob binds `*`. A rename to `_` binds no name.
-pub(super) type Leaf<'t> = (Vec<&'t [u8]>, Range<usize>, Option<&'t [u8]>);
+pub(crate) type Leaf<'t> = (Vec<&'t [u8]>, Range<usize>, Option<&'t [u8]>);
 
 /// Each leaf of a `use` item. `self` in a group names the group's own path.
-pub(super) fn leaves<'t>(item: SyntaxNode<'t>, source: &'t [u8]) -> Vec<Leaf<'t>> {
+pub(crate) fn leaves<'t>(item: SyntaxNode<'t>, source: &'t [u8]) -> Vec<Leaf<'t>> {
     let mut out = Vec::new();
     let mut tokens = item.children().filter_map(|element| match element {
         Element::Token(kind, range) if !trivia(kind) => Some((kind, range)),

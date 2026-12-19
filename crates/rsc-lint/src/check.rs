@@ -1,6 +1,6 @@
 //! Dispatch enabled attribute and syntax rules and apply scoped expectations during one tree walk.
 
-mod imports;
+pub(crate) mod imports;
 pub(super) mod modules;
 mod policy;
 

@@ -65,12 +65,15 @@ pub enum Group<'a> {
     Patterns,
     /// Standard iterators, slices and simple local control flow.
     Loops,
-    /// Standard formatting macros with direct arguments.
+    /// Standard formatting macros and the macros that `#[clippy::format_args]` marks, with direct arguments.
     Format {
         /// The minimum Rust 1.x minor version. Use `u32::MAX` when the package states no version.
         minor: u32,
         /// The value of `allow-mixed-uninlined-format-args`, `true` by default.
         mixed: bool,
+        /// The dependency macros that `#[clippy::format_args]` marks, as `log::info`, by the name of each dependency
+        /// in the code. [`format_macros`] reads them from the source of a dependency. A local macro needs no entry.
+        macros: &'a [&'a str],
     },
     /// Line and block documentation. Supply the resolved include path and text when available.
     Docs(Option<(&'a str, &'a str)>),
@@ -272,6 +275,31 @@ impl<'a> Exports<'a> {
         }
     }
 
+    // The names of the local macros that `#[clippy::format_args]` marks, in each file of the crate.
+    fn format_macros(self) -> Vec<&'a str> {
+        self.facts
+            .files()
+            .flat_map(|(_, tree)| marked(tree.root(), false))
+            .collect()
+    }
+
+    // The crates that a `#[macro_use] extern crate` of the crate root names. Their exported macros are in scope in
+    // each module.
+    fn macro_use(self) -> Vec<&'a str> {
+        let Some((_, tree)) = self.facts.files().next() else {
+            return Vec::new();
+        };
+        items(tree.root())
+            .filter(|i| {
+                word(*i, "extern")
+                    && word(*i, "crate")
+                    && i.child_nodes()
+                        .any(|a| a.kind() == N::Attribute && src(a) == "#[macro_use]")
+            })
+            .filter_map(name)
+            .collect()
+    }
+
     // The source of the crate exports the definition at the re-exported level.
     fn public(self, n: Node<'_>) -> bool {
         self.item(n)
@@ -322,6 +350,33 @@ pub fn check(
     enabled: impl Fn(&'static str) -> bool,
 ) -> Result<Vec<Report>, Range<usize>> {
     check_with(root, group, enabled, None)
+}
+
+/// The names of the macros that `#[clippy::format_args]` marks in one source file of a dependency: each `macro_rules!`
+/// item with `#[macro_export]`. The pinned driver treats a call of such a macro as a call of `format_args!`. A file
+/// that does not name the attribute is not parsed.
+#[must_use]
+pub fn format_macros(source: &[u8]) -> Vec<String> {
+    const MARK: &[u8] = b"clippy::format_args";
+    if !source.windows(MARK.len()).any(|w| w == MARK) {
+        return Vec::new();
+    }
+    let tree = rsc_syntax::parse(source, rsc_syntax::Edition::E2021);
+    marked(tree.root(), true).into_iter().map(str::to_owned).collect()
+}
+
+// The names of the `macro_rules!` items of a file that `#[clippy::format_args]` marks. With `exported`, only those with
+// `#[macro_export]`, which a dependent crate can call.
+fn marked(root: Node<'_>, exported: bool) -> Vec<&str> {
+    nodes(root, N::Item)
+        .filter(|i| name(*i) == Some("macro_rules"))
+        .filter(|i| {
+            let attrs: Vec<_> = i.child_nodes().filter(|a| a.kind() == N::Attribute).map(src).collect();
+            attrs.contains(&"#[clippy::format_args]")
+                && (!exported || attrs.iter().any(|a| a.starts_with("#[macro_export")))
+        })
+        .filter_map(|i| title(i).map(|r| slice(i, r)))
+        .collect()
 }
 
 /// Compare one resolved group with the module facts of the file. Without them, the file counts as a crate root,
@@ -414,7 +469,7 @@ pub fn check_configured(
         Group::Operators(minor) => operators::run(root, &mut out, minor),
         Group::Patterns => patterns::run(root, &mut out, enabled("clippy::manual_unwrap_or_default")),
         Group::Loops => loops::run(root, &mut out),
-        Group::Format { minor, mixed } => format::run(root, &mut out, minor, mixed),
+        Group::Format { minor, mixed, macros } => format::run(root, &mut out, minor, mixed, macros, exports),
         Group::Docs(include) => docs::run(root, &mut out, include, exports),
         Group::Numbers => numbers::run(root, &mut out),
         Group::Booleans(minor) => booleans::run(root, &mut out, &enabled, minor),
@@ -475,11 +530,16 @@ fn configure<'a>(group: Group<'a>, config: &ClippyConfig) -> Group<'a> {
         Group::Operators(m) => Group::Operators(minor(m)),
         Group::Booleans(m) => Group::Booleans(minor(m)),
         Group::Arithmetic(m) => Group::Arithmetic(minor(m)),
-        Group::Format { minor: m, mixed } => {
+        Group::Format {
+            minor: m,
+            mixed,
+            macros,
+        } => {
             let key = "allow-mixed-uninlined-format-args";
             Group::Format {
                 minor: minor(m),
                 mixed: config.boolean(key).filter(|_| config.sets(key)).unwrap_or(mixed),
+                macros,
             }
         }
         Group::Imports { limit, rename, crates } => Group::Imports {

@@ -2,7 +2,7 @@
 //! The declarations establish the identity of the direct standard operations in each group.
 
 use super::{batches::MACHINE, corpus, source_finding, spelling::Finding};
-use rsc_lint::clippy::verified::{Group, check};
+use rsc_lint::clippy::verified::{Group, check, format_macros};
 use rsc_syntax::Edition;
 use std::collections::BTreeSet;
 
@@ -123,7 +123,11 @@ fn loops() {
 fn format() {
     compare(
         include_str!("../fixtures/stock/format.rs"),
-        Group::Format { minor: 57, mixed: true },
+        Group::Format {
+            minor: 57,
+            mixed: true,
+            macros: &[],
+        },
         corpus::format,
     );
 }
@@ -935,18 +939,22 @@ fn block_doc_comments() {
 /// The pinned `uninlined_format_args` (pedantic, ron and zune-jpeg in corpus run 94) moves each argument that is a plain
 /// identifier or `self` into its placeholder, and removes the argument with the comma and the name before it. A number
 /// repeats the name at each use, and a name that the string holds already does not stop the rule. An argument with a
-/// field stops it while mixed forms are allowed. The driver gives no finding in an assertion and in `unimplemented!`,
-/// which pass the string through a second formatting call (probe format95, colored in corpus run 96). A minimum version
-/// below 1.58 gives no finding.
+/// field stops it while mixed forms are allowed. The driver gives no finding in `assert!` and in `unimplemented!`,
+/// which pass the string through a second formatting call (probe format95, colored in corpus run 96), but it reports
+/// `assert_eq!` (probe format95, run 97). A minimum version below 1.58 gives no finding.
 #[test]
 fn uninlined_arguments() {
     let piece = |text: &str| ["{", text].concat();
-    let source = "fn f(w: &mut W, a: u8, b: &str, s: S) {\n    let _ = write!(w, \"{} and DEBUG\", a, b);\n    println!(\"ZERO ZERO\", a);\n    println!(\"{} {}\", a, s.x);\n    println!(\"{a} {}\", b);\n    let _ = format!(\"{x}\", x = a);\n    assert!(a > 0, \"{}\", a);\n    unimplemented!(\"{}\", a);\n}\nimpl S {\n    fn g(&self) -> String {\n        format!(\"{}\", self)\n    }\n}\n"
+    let source = "fn f(w: &mut W, a: u8, b: &str, s: S) {\n    let _ = write!(w, \"{} and DEBUG\", a, b);\n    println!(\"ZERO ZERO\", a);\n    println!(\"{} {}\", a, s.x);\n    println!(\"{a} {}\", b);\n    let _ = format!(\"{x}\", x = a);\n    assert!(a > 0, \"{}\", a);\n    unimplemented!(\"{}\", a);\n    assert_eq!(a, 1, \"{}\", a);\n}\nimpl S {\n    fn g(&self) -> String {\n        format!(\"{}\", self)\n    }\n}\n"
         .replace("DEBUG", &piece(":?}"))
         .replace("ZERO", &piece("0}"));
     let fixed = |minor| {
         let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
-        let group = Group::Format { minor, mixed: true };
+        let group = Group::Format {
+            minor,
+            mixed: true,
+            macros: &[],
+        };
         let hits = check(tree.root(), group, |r| r == "clippy::uninlined_format_args").expect("valid source");
         let (mut text, mut lines) = (source.clone(), Vec::new());
         for hit in hits.into_iter().rev() {
@@ -965,10 +973,62 @@ fn uninlined_arguments() {
         }
         (lines, text)
     };
-    let expected = "fn f(w: &mut W, a: u8, b: &str, s: S) {\n    let _ = write!(w, \"{a} and BDEBUG\");\n    println!(\"{a} {a}\");\n    println!(\"{} {}\", a, s.x);\n    println!(\"{a} {b}\");\n    let _ = format!(\"{a}\");\n    assert!(a > 0, \"{}\", a);\n    unimplemented!(\"{}\", a);\n}\nimpl S {\n    fn g(&self) -> String {\n        format!(\"{self}\")\n    }\n}\n"
+    let expected = "fn f(w: &mut W, a: u8, b: &str, s: S) {\n    let _ = write!(w, \"{a} and BDEBUG\");\n    println!(\"{a} {a}\");\n    println!(\"{} {}\", a, s.x);\n    println!(\"{a} {b}\");\n    let _ = format!(\"{a}\");\n    assert!(a > 0, \"{}\", a);\n    unimplemented!(\"{}\", a);\n    assert_eq!(a, 1, \"{a}\");\n}\nimpl S {\n    fn g(&self) -> String {\n        format!(\"{self}\")\n    }\n}\n"
         .replace("BDEBUG", &piece("b:?}"));
-    assert_eq!(fixed(u32::MAX), (vec![2, 3, 5, 6, 12], expected));
+    assert_eq!(fixed(u32::MAX), (vec![2, 3, 5, 6, 9, 13], expected));
     assert_eq!(fixed(57).0, Vec::<usize>::new());
+}
+
+/// The pinned driver treats a call of a macro that `#[clippy::format_args]` marks as a call of `format_args!`: a local
+/// macro, and a macro of a dependency, written with its path, bound by a `use` item (also renamed or by a glob) or by a
+/// `#[macro_use] extern crate`. The host supplies the dependency macros that `format_macros` reads. The message names
+/// the macro itself. The format string is the one literal whose arguments match its placeholders, so an `ensure!`
+/// condition goes first. Before, a `log` call gave no finding (24 in cbindgen, corpus run 94).
+#[test]
+fn marked_format_macros() {
+    let dependency = "#[macro_export]\n#[clippy::format_args]\nmacro_rules! info {\n    ($($t:tt)*) => {};\n}\n#[clippy::format_args]\nmacro_rules! hidden {\n    () => {};\n}\n#[macro_export]\nmacro_rules! plain {\n    () => {};\n}\n";
+    assert_eq!(format_macros(dependency.as_bytes()), ["info"]);
+    assert_eq!(format_macros(b"macro_rules! info { () => {} }"), Vec::<String>::new());
+    let source = "#[macro_use]\nextern crate anyhow;\nuse log::{info, warn as w};\nuse other::*;\n#[clippy::format_args]\nmacro_rules! say {\n    ($($t:tt)*) => {};\n}\nfn f(a: u8, b: &str) -> Result<(), E> {\n    info!(\"{} {}\", &a, b);\n    w!(\"{}\", &a);\n    log::error!(\"{}\", &a);\n    say!(\"{}\", &a);\n    debug!(\"{}\", &a);\n    tracing::info!(\"{}\", &a);\n    ensure!(b == \"x\", \"{}\", &a);\n    trace!(\"{}\", &a);\n    Ok(())\n}\n";
+    let macros = [
+        "log::info",
+        "log::warn",
+        "log::error",
+        "log::debug",
+        "anyhow::ensure",
+        "other::trace",
+    ];
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let group = Group::Format {
+        minor: u32::MAX,
+        mixed: true,
+        macros: &macros,
+    };
+    let rows: Vec<_> = check(tree.root(), group, |r| r == "clippy::useless_borrows_in_formatting")
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let line = source
+                .get(..hit.finding.range.start)
+                .unwrap_or_default()
+                .matches('\n')
+                .count()
+                + 1;
+            (line, hit.finding.message.to_string())
+        })
+        .collect();
+    let row = |line, name: &str| (line, format!("redundant reference in `{name}!` argument"));
+    assert_eq!(
+        rows,
+        [
+            row(10, "info"),
+            row(11, "warn"),
+            row(12, "error"),
+            row(13, "say"),
+            row(16, "ensure"),
+            row(17, "trace"),
+        ]
+    );
 }
 
 /// The pinned `redundant_closure` replaces `|| vec![]` with `std::vec::Vec::new`, and a closure that passes its
@@ -1391,6 +1451,7 @@ fn formatting_borrows() {
     let group = Group::Format {
         minor: u32::MAX,
         mixed: true,
+        macros: &[],
     };
     let found: Vec<_> = check(tree.root(), group, |r| r == "clippy::useless_borrows_in_formatting")
         .expect("valid source")

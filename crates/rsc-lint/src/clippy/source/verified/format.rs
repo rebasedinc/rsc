@@ -66,8 +66,8 @@ fn placeholders(literal: &str, named: &[&str]) -> Option<Vec<Placeholder>> {
     Some(out)
 }
 
-/// A direct call of a standard formatting macro: its name, its format string, the arguments after the string, the
-/// placeholders of the string, and the file offset of the token tree that holds the literal and the arguments.
+/// A direct call of a formatting macro: its name, its format string, the arguments after the string, the placeholders
+/// of the string, and the file offset of the token tree that holds the literal and the arguments.
 struct Call<'a> {
     name: &'a str,
     literal: Node<'a>,
@@ -84,36 +84,134 @@ fn value_of(v: Node<'_>) -> Node<'_> {
     }
 }
 
-// The rules on the arguments of each direct call of a standard formatting macro.
-fn arguments(root: Node<'_>, n: Node<'_>, minor: u32, mixed: bool, out: &mut Output) {
+/// The macros that `#[clippy::format_args]` marks and that a file can call: the paths of the dependency macros, the
+/// names of the local macros, and the names that the `use` items of the file or a `#[macro_use] extern crate` of the
+/// crate root bind to a dependency macro.
+struct Marks<'m, 'x> {
+    macros: &'m [&'m str],
+    local: Vec<&'x str>,
+    bound: Vec<(String, &'m str)>,
+}
+
+impl<'m, 'x> Marks<'m, 'x> {
+    fn new(root: Node<'_>, macros: &'m [&'m str], exports: Exports<'x>) -> Self {
+        // A glob and a `#[macro_use] extern crate` bind each macro under the path by its own name.
+        let under = |prefix: &str| {
+            macros
+                .iter()
+                .filter_map(|m| {
+                    let last = m
+                        .strip_prefix(prefix)?
+                        .strip_prefix("::")
+                        .filter(|r| !r.contains("::"))?;
+                    Some((last.to_owned(), *m))
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut bound: Vec<_> = exports.macro_use().into_iter().flat_map(under).collect();
+        for item in nodes(root, N::Item).filter(|i| word(*i, "use")) {
+            for (path, _, name) in crate::check::imports::leaves(item, root.source()) {
+                let full = path
+                    .iter()
+                    .filter_map(|s| str::from_utf8(s).ok())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                match name.map(str::from_utf8) {
+                    Some(Ok("*")) => bound.extend(under(&full)),
+                    Some(Ok(name)) => {
+                        bound.extend(macros.iter().filter(|m| **m == full).map(|m| (name.to_owned(), *m)))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Self {
+            macros,
+            local: exports.format_macros(),
+            bound,
+        }
+    }
+
+    // The name of the marked macro that `path!` calls, as the driver names it in a message.
+    fn resolve(&self, path: &str) -> Option<&str> {
+        let path = path.trim_start_matches("::");
+        let last = |m: &'m str| m.rsplit("::").next().unwrap_or(m);
+        match path.rsplit_once("::") {
+            Some(("crate", name)) => self.local.iter().copied().find(|l| *l == name),
+            Some(_) => self.macros.iter().copied().find(|m| *m == path).map(last),
+            None => self
+                .local
+                .iter()
+                .copied()
+                .find(|l| *l == path)
+                .or_else(|| self.bound.iter().find(|(n, _)| n == path).map(|(_, m)| last(m))),
+        }
+    }
+}
+
+// The name of a named argument `name = value`, else an empty name.
+fn key(v: Node<'_>) -> &str {
+    match binary(v) {
+        Some([k, o, _]) if src(o) == "=" && identifier(k) => src(k),
+        _ => "",
+    }
+}
+
+// The positions of the string literals that can be the format string of a marked macro. Each argument after the
+// literal has a placeholder, and each placeholder has an argument or names one of the scope, as `format_args!`
+// requires. Clippy finds the string in the expansion, so a call with more than one such literal stays silent.
+fn candidates(parts: &[Node<'_>]) -> Vec<usize> {
+    (0..parts.len())
+        .filter(|&i| {
+            let Some(&literal) = parts
+                .get(i)
+                .filter(|l| l.kind() == N::Literal && src(**l).starts_with(['"', 'r']))
+            else {
+                return false;
+            };
+            let values = parts.get(i + 1..).unwrap_or_default();
+            let named: Vec<_> = values.iter().map(|v| key(*v)).collect();
+            placeholders(src(literal), &named).is_some_and(|list| {
+                (0..values.len()).all(|k| list.iter().any(|p| p.index == Some(k)))
+                    && list.iter().all(|p| p.index.is_none_or(|k| k < values.len()))
+            })
+        })
+        .collect()
+}
+
+// The rules on the arguments of each direct call of a standard formatting macro or of a marked macro.
+fn arguments(root: Node<'_>, n: Node<'_>, minor: u32, mixed: bool, marks: &Marks<'_, '_>, out: &mut Output) {
     let (Some(path), Some(g)) = (first(n), child(n, N::TokenTree)) else {
         return;
     };
-    let name = src(path).rsplit("::").next().unwrap_or_default();
-    let position = match name {
+    let written = src(path).rsplit("::").next().unwrap_or_default();
+    let known = match written {
         // The driver gives no finding in `panic!` of Rust 2021 and later, which expands twice (wiremock).
-        "format" | "print" | "println" | "eprint" | "eprintln" | "format_args" | "todo" | "unimplemented" => 0,
-        "write" | "writeln" | "assert" | "debug_assert" => 1,
-        "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => 2,
-        _ => return,
+        "format" | "print" | "println" | "eprint" | "eprintln" | "format_args" | "todo" | "unimplemented" => Some(0),
+        "write" | "writeln" | "assert" | "debug_assert" => Some(1),
+        "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => Some(2),
+        _ => None,
+    };
+    let Some(name) = known.map(|_| written).or_else(|| marks.resolve(src(path))) else {
+        return;
     };
     if slice(n, path.range().end..g.range().start).trim() != "!" {
         return;
     }
     let Some(tree) = g.parse_expression() else { return };
     let parts: Vec<_> = tree.root().child_nodes().collect();
+    let Some(position) = known.or_else(|| match candidates(&parts).as_slice() {
+        [one] => Some(*one),
+        _ => None,
+    }) else {
+        return;
+    };
     let Some(&literal) = parts.get(position).filter(|l| l.kind() == N::Literal) else {
         return;
     };
     let values = parts.get(position + 1..).unwrap_or_default();
     // A named argument `name = value` also has its position.
-    let named: Vec<_> = values
-        .iter()
-        .map(|v| match binary(*v) {
-            Some([k, o, _]) if src(o) == "=" && identifier(k) => src(k),
-            _ => "",
-        })
-        .collect();
+    let named: Vec<_> = values.iter().map(|v| key(*v)).collect();
     let Some(list) = placeholders(src(literal), &named) else {
         return;
     };
@@ -129,7 +227,7 @@ fn arguments(root: Node<'_>, n: Node<'_>, minor: u32, mixed: bool, out: &mut Out
 }
 
 // The pinned `useless_borrows_in_formatting`: a `&` before an argument of a `Display` or `Debug` placeholder of a
-// standard formatting macro. A borrow of a dereference or of a range index stays, because its value is unsized.
+// formatting macro. A borrow of a dereference or of a range index stays, because its value is unsized.
 fn borrows(root: Node<'_>, call: &Call<'_>, out: &mut Output) {
     for (k, value) in call.values.iter().enumerate() {
         let value = value_of(*value);
@@ -176,10 +274,10 @@ fn borrows(root: Node<'_>, call: &Call<'_>, out: &mut Output) {
 // The pinned `uninlined_format_args` from Rust 1.58: the name of each argument that is a plain identifier or `self`
 // moves into its placeholder, and the argument goes. An argument that cannot move stops the rule when a number names it,
 // or when mixed forms are allowed (`allow-mixed-uninlined-format-args`). A name that the string holds does not stop it.
-// An assertion, `todo!` and `unimplemented!` pass the string through a second formatting call, and the driver gives no
-// finding there (probe format95, colored in corpus run 96).
+// `assert!`, `todo!` and `unimplemented!` pass the string through a second formatting call, and the driver gives no
+// finding there. It reports `assert_eq!` (probe format95, colored in corpus run 96).
 fn uninlined(n: Node<'_>, call: &Call<'_>, minor: u32, mixed: bool, out: &mut Output) {
-    if minor < 58 || call.name.contains("assert") || matches!(call.name, "todo" | "unimplemented") {
+    if minor < 58 || matches!(call.name, "assert" | "debug_assert" | "todo" | "unimplemented") {
         return;
     }
     let start = call.base + call.literal.range().start;
@@ -217,10 +315,11 @@ fn uninlined(n: Node<'_>, call: &Call<'_>, minor: u32, mixed: bool, out: &mut Ou
     .parts(MACHINE, fixes);
 }
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, mixed: bool) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, mixed: bool, macros: &[&str], exports: Exports<'_>) {
+    let marks = Marks::new(root, macros, exports);
     for f in items(root) {
         for n in f.descendants().filter(|n| n.kind() == N::Expression) {
-            arguments(root, n, minor, mixed, out);
+            arguments(root, n, minor, mixed, &marks, out);
             let (Some(path), Some(g)) = (first(n), child(n, N::TokenTree)) else {
                 continue;
             };
