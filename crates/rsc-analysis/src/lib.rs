@@ -1,9 +1,10 @@
-//! Shared method selection for a compiler-validated Rust crate root.
+//! Shared method selection for a compiler-validated Rust crate root, and the local names of one function ([`Locals`]).
 //!
 //! The host supplies one complete, active crate with the standard prelude.
 //! This comparison covers direct shared calls and range indexing on reference parameters. Other inputs stay incomplete.
 //! Results borrow the exact tree. Callers must keep the project inputs separate from lint levels.
 
+mod locals;
 mod scope;
 mod sequence;
 mod types;
@@ -15,6 +16,7 @@ use std::{
 
 use rsc_syntax::{Edition, Element, Kind, SyntaxNode, SyntaxTree};
 
+pub use locals::{Local, LocalKind, Locals};
 use scope::Scope;
 pub use sequence::{Iteration, Sequence};
 pub use types::{Base, Receiver};
