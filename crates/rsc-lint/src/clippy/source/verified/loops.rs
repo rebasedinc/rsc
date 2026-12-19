@@ -393,7 +393,11 @@ fn range_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>
 fn while_loop(f: Node<'_>, n: Node<'_>, test: Node<'_>, body: Node<'_>, out: &mut Output) {
     let header = n.range().start..test.range().end;
     if test.kind() == N::Let
-        && let (Some(p), Some(it)) = (first(test), arg(test).and_then(|v| method(v, "next")))
+        && let (Some(p), Some(next)) = (first(test), arg(test))
+        && let Some(it) = method(next, "next")
+        // `Iterator::next` takes no argument. The pinned rule needs a local or a field as the iterator.
+        && src(next).ends_with("()")
+        && src(it).bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
         && first(p).map(src) == Some("Some")
         && let Some(v) = arg(p)
         // A body that uses the iterator cannot stand in a `for` loop, which holds the iterator.

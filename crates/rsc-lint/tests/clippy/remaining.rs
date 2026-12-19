@@ -191,7 +191,7 @@ fn options() {
 fn arithmetic() {
     compare(
         include_str!("../fixtures/stock/groups/arithmetic/lib.rs"),
-        Group::Arithmetic,
+        Group::Arithmetic(u32::MAX),
         cases::arithmetic,
     );
 }
@@ -1054,7 +1054,7 @@ fn control_flow_edits() {
 fn nonzero_divisors() {
     let input = "fn f(x:u64,n:NonZeroU32)->u64{let _=x%u64::from(n.get());u64::from(n.get())}";
     assert_eq!(
-        proposals(input, Group::Arithmetic, "clippy::non_zero_suggestions"),
+        proposals(input, Group::Arithmetic(u32::MAX), "clippy::non_zero_suggestions"),
         [Some(
             "fn f(x:u64,n:NonZeroU32)->u64{let _=x%std::num::NonZeroU64::from(n);u64::from(n.get())}".to_owned()
         )]
@@ -1135,7 +1135,7 @@ fn prefix_edits() {
 fn rounded_float() {
     let input = "fn f(){let n:f32=33_554_435.0;let x:f32=0.1;}";
     assert_eq!(
-        proposals(input, Group::Arithmetic, "clippy::lossy_float_literal"),
+        proposals(input, Group::Arithmetic(u32::MAX), "clippy::lossy_float_literal"),
         [Some("fn f(){let n:f32=33_554_436.0;let x:f32=0.1;}".to_owned()), None]
     );
 }

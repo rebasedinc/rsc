@@ -195,8 +195,7 @@ fn postfix(root: Node<'_>, item: Node<'_>, n: Node<'_>, out: &mut Output) {
         && let Some(p) = arg(i)
         && let Some(f) = items(root).find(|f| name(*f) == Some(src(v)))
         && let Some(t) = params(f).next().and_then(|a| child(a, N::Type)).map(src)
-        && t.starts_with('&')
-        && !t.starts_with("&mut ")
+        && target(t).is_some_and(|(_, mutable)| !mutable)
     {
         if src(i).starts_with("&mut ") {
             out.add(

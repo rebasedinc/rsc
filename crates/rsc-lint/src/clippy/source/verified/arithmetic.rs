@@ -1,6 +1,8 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
+    // The associated constants such as `u32::MAX` are stable since Rust 1.43.
+    let legacy_on = minor >= 43;
     // A function reports in its own loop below, in the order of the source.
     let mut bodies = functions(root).map(|f| f.range()).peekable();
     let mut uses = 0..0;
@@ -9,7 +11,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
         while bodies.peek().is_some_and(|b| b.end <= at) {
             bodies.next();
         }
-        if bodies.peek().is_none_or(|b| at < b.start) {
+        if legacy_on && bodies.peek().is_none_or(|b| at < b.start) {
             legacy(n, &mut uses, out);
         }
     }
@@ -42,7 +44,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
         }
         let mut uses = 0..0;
         for n in f.descendants() {
-            legacy(n, &mut uses, out);
+            if legacy_on {
+                legacy(n, &mut uses, out);
+            }
             if let Some((c, b, other)) = branches(n) {
                 if let Some((a, z)) = op(c, ">")
                     && let Some(v) = inner(b)
@@ -224,14 +228,22 @@ fn legacy_constant(t: &str, c: &str) -> bool {
 fn legacy(n: Node<'_>, uses: &mut Span, out: &mut Output) {
     const RULE: &str = "clippy::legacy_numeric_constants";
     match n.kind() {
-        N::Path if !uses.contains(&n.range().start) => {
-            let mut parts = src(n).trim_start_matches("::").split("::").map(str::trim);
-            if let (Some("std" | "core"), Some(t), Some(c), None) =
-                (parts.next(), parts.next(), parts.next(), parts.next())
+        // rustc gives a path in parentheses the span of the outermost parentheses, and the driver reports that span.
+        N::Path | N::Aggregate if !uses.contains(&n.range().start) => {
+            let mut p = n;
+            while p.kind() == N::Aggregate && src(p).starts_with('(') && !src(p).ends_with(",)") {
+                let Some(c) = one(p) else { return };
+                p = c;
+            }
+            let mut parts = src(p).trim_start_matches("::").split("::").map(str::trim);
+            if p.kind() == N::Path
+                && let (Some("std" | "core"), Some(t), Some(c), None) =
+                    (parts.next(), parts.next(), parts.next(), parts.next())
                 && legacy_constant(t, c)
             {
                 out.add(RULE, "usage of a legacy numeric constant", n.range())
                     .replace(MACHINE, format!("{t}::{c}"));
+                *uses = n.range();
             }
         }
         N::Postfix => {

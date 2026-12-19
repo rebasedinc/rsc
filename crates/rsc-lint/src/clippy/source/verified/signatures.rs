@@ -106,6 +106,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool, exports: Expor
             && open(f, exports).is_some()
             && result != "()"
             && !fallible
+            && !marked(root, holder.map(|(.., i)| *i), result)
             && !params(f).any(|p| src(p).contains("&mut "))
             && !params(f).any(|p| changing(root, holder.map(|(.., i)| *i), p))
         {
@@ -263,6 +264,32 @@ fn getter(root: Node<'_>, owner: &str, f: Node<'_>, key: &str, body: Node<'_>, o
 // The file shows a type parameter, `impl Trait`, a trait object and a function pointer, also behind `&` and in an
 // array. `self` has such a type when a field of its struct has the type of a type parameter.
 // Each other type needs the type facts of the host: a field can hold a cell.
+// Whether the result type can already be `#[must_use]`: a local declaration with the attribute, `Self` of such a
+// declaration, or an alias whose name ends in `Result`, such as `SpannedResult<T>`. Clippy then has no candidate.
+fn marked(root: Node<'_>, holder: Option<Node<'_>>, result: &str) -> bool {
+    fn base(t: &str) -> &str {
+        let path = target(t)
+            .map_or(t, |(rest, _)| rest)
+            .split('<')
+            .next()
+            .unwrap_or_default();
+        path.rsplit("::").next().unwrap_or_default()
+    }
+    let mut key = base(result);
+    if key == "Self"
+        && let Some(t) = holder.and_then(|i| i.child_nodes().filter(|t| t.kind() == N::Type).last())
+    {
+        key = base(src(t));
+    }
+    key.ends_with("Result")
+        || nodes(root, N::Item).any(|d| {
+            (word(d, "struct") || word(d, "enum"))
+                && name(d) == Some(key)
+                && d.child_nodes()
+                    .any(|a| a.kind() == N::Attribute && src(a).starts_with("#[must_use"))
+        })
+}
+
 // Clippy skips a function with a parameter that can change through interior mutability, a type that the compiler
 // cannot prove `Freeze`. Without types, a parameter changes unless its type is frozen, and a receiver changes unless
 // its struct in this file has frozen fields alone. A parameter without a name is not read.

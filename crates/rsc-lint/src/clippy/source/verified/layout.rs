@@ -35,7 +35,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, frames: &[(&str, u64)], limi
                     i.range(),
                 );
             }
-            if word(i, "union") {
+            // `union` is a contextual keyword: `mod union;` and a path through a module `union` declare no union.
+            if name(i) == Some("union") && title(i).is_some() && !word(i, "use") {
                 out.add(
                     "clippy::default_union_representation",
                     "this union has the default representation",

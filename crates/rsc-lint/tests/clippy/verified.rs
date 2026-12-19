@@ -470,7 +470,7 @@ fn range_contains_forms() {
 fn legacy_numeric_forms() {
     let source = "use std::u32;\nuse core::{cmp, f64, u16, usize};\nuse std::f32;\nuse std::f64::EPSILON;\nconst A: u32 = std::u32::MAX;\nfn f() -> i64 {\n    let _ = core::f64::NAN;\n    i64::max_value() + ::std::i64::MIN\n}\n";
     let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
-    let mut rows: Vec<_> = check(tree.root(), Group::Arithmetic, |rule| {
+    let mut rows: Vec<_> = check(tree.root(), Group::Arithmetic(u32::MAX), |rule| {
         rule == "clippy::legacy_numeric_constants"
     })
     .expect("valid source")
@@ -988,4 +988,55 @@ fn bounded_parameter_edit() {
     .map(|(r, _, _)| source.get(r).unwrap_or_default())
     .collect();
     assert_eq!(edits, [", 'c", "'c "]);
+}
+
+/// Each rule reports one form and accepts another that the pinned driver accepts (corpus run 82). Before, the native
+/// rules reported a parameter that a `let` shadows (strsim), a `&'a mut` parameter (toml), the result of a call as a
+/// checked option (axum-macros), `mod union;` (arrow-data), an inherent `next` with an argument (petgraph), a result
+/// that is already `#[must_use]` (fluent-uri, ron) and a legacy constant below Rust 1.43 (sharded-slab). The driver
+/// reports a legacy constant in parentheses with the span of the parentheses (futures-intrusive).
+#[test]
+fn accepted_forms() {
+    let hits = |group: Group<'_>, rule: &'static str, source: &str| -> Vec<String> {
+        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+        check(tree.root(), group, |r| r == rule)
+            .expect("valid source")
+            .into_iter()
+            .map(|hit| source.get(hit.finding.range).unwrap_or_default().to_owned())
+            .collect()
+    };
+    let shadowed = "fn g(a: &A) {}\nfn f(a: &A, b: &A) {\n    let a = A;\n    g(&a);\n    g(&b);\n}\n";
+    assert_eq!(hits(Group::Spans, "clippy::needless_borrow", shadowed), ["&b"]);
+    let named = "fn g<'a>(a: &'a mut A) {}\nfn h(a: &A) {}\nfn f(mut a: A) {\n    g(&mut a);\n    h(&mut a);\n}\n";
+    assert_eq!(hits(Group::Spans, "clippy::unnecessary_mut_passed", named), ["&mut a"]);
+    let call = "fn f(x: Option<u8>, s: S) {\n    if x.is_some() {\n        x.unwrap();\n    }\n    if s.get().is_some() {\n        s.get().unwrap();\n    }\n}\n";
+    assert_eq!(hits(Group::Options, "clippy::unnecessary_unwrap", call), ["x.unwrap()"]);
+    let layout = Group::Layout {
+        frames: &[],
+        array: 512_000,
+        stack: 512_000,
+        by_value: 256,
+        variant: 200,
+    };
+    let union = "mod union;\nuse union::f;\nunion U {\n    a: u8,\n}\n";
+    assert_eq!(
+        hits(layout, "clippy::default_union_representation", union),
+        ["union U {\n    a: u8,\n}"]
+    );
+    let next = "fn f(mut it: I, mut d: D) {\n    while let Some(x) = it.next() {\n        g(x);\n    }\n    while let Some(x) = d.next(0) {\n        g(x);\n    }\n}\n";
+    assert_eq!(
+        hits(Group::Loops, "clippy::while_let_on_iterator", next),
+        ["while let Some(x) = it.next()"]
+    );
+    let marked = "#[must_use]\npub struct M;\nimpl M {\n    pub fn new() -> Self {\n        M\n    }\n}\npub fn r() -> SpannedResult<u8> {\n    Ok(1)\n}\npub fn n() -> u8 {\n    1\n}\n";
+    assert_eq!(hits(Group::Signatures, "clippy::must_use_candidate", marked), ["n"]);
+    let legacy = "fn f() -> usize {\n    (core::isize::MAX) as usize\n}\n";
+    assert_eq!(
+        hits(Group::Arithmetic(42), "clippy::legacy_numeric_constants", legacy),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        hits(Group::Arithmetic(43), "clippy::legacy_numeric_constants", legacy),
+        ["(core::isize::MAX)"]
+    );
 }

@@ -114,8 +114,9 @@ pub enum Group<'a> {
     Branches,
     /// Option and result identity, exhaustive patterns, return context, panic behavior and method resolution.
     Options,
-    /// Primitive bounds, floating evaluation, saturating operations, nonzero values and inferred type.
-    Arithmetic,
+    /// Primitive bounds, floating evaluation, saturating operations, nonzero values, inferred type and the minimum Rust
+    /// 1.x minor version. Use `u32::MAX` when the package states no version.
+    Arithmetic(u32),
     /// Statement position, borrow effects, closures, call identity, target types and field uses.
     Expressions,
     /// Standard collection identity, use order, index arguments, repeated calls and element types.
@@ -346,7 +347,7 @@ pub fn check_configured(
         Group::Members => members::run(root, &mut out, exports),
         Group::Branches => branches::run(root, &mut out),
         Group::Options => options::run(root, &mut out, &enabled, exports),
-        Group::Arithmetic => arithmetic::run(root, &mut out),
+        Group::Arithmetic(minor) => arithmetic::run(root, &mut out, minor),
         Group::Expressions => expressions::run(root, &mut out),
         Group::Collections => collections::run(root, &mut out),
         Group::Modules {
@@ -643,9 +644,14 @@ fn units(root: Node<'_>) -> Vec<(Node<'_>, bool)> {
 fn params(n: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     n.child_nodes().filter(|c| c.kind() == N::Parameter)
 }
+// The declared type of parameter `key`. A binding of the body that shadows it, or a partial walk, gives none.
 fn ty<'a>(item: Node<'a>, key: &str) -> Option<&'a str> {
     let p = params(item).find(|p| first(*p).is_some_and(|v| src(v).trim_start_matches("mut ") == key))?;
-    child(p, N::Type).map(src)
+    let locals = rsc_analysis::Locals::of(item);
+    let shadowed = (0..).map_while(|i| locals.get(i)).any(|l| {
+        l.kind == rsc_analysis::LocalKind::Binding && item.source().get(l.name.clone()) == Some(key.as_bytes())
+    });
+    (!shadowed && !locals.partial()).then(|| child(p, N::Type).map(src))?
 }
 // The target of a reference type, and whether the reference is `&mut`.
 fn target(t: &str) -> Option<(&str, bool)> {
