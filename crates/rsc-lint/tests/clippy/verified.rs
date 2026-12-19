@@ -879,6 +879,58 @@ fn unmapped_lazy_lines() {
     assert_eq!(rows, [("doc_lazy_continuation".to_owned(), 2, String::new())]);
 }
 
+/// rustdoc reads a block doc comment as the pinned `beautify_doc_string` gives it: without its first line, and without
+/// a column of `*` that starts each line with text. `/***` is no doc comment. A line without `>` continues a quote
+/// lazily, and the pinned rule inserts the marker. Before, the native docs pass read only `///` and `//!` lines and no
+/// quotes (corpus run 94: 85 findings in aho-corasick, memchr and regex-syntax; nohash-hasher, walkdir, zune-jpeg).
+/// The driver results are in probe blockdocs95.
+#[test]
+fn block_doc_comments() {
+    let source = "/*!\n* item one\nlazy crate line.\n  - nested\n     overindented text.\n\n> A quote that\ngoes on lazily.\n*/\n/**\n * - item\n * lazy star line.\n */\npub fn stars() {}\n/**\n * Star text\n - item\n lazy without a star\n */\npub fn broken_column() {}\n/***\n * - plain\n * lazy\n */\npub fn plain() {}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let rows: Vec<_> = check(tree.root(), Group::Docs(None), |rule| {
+        matches!(
+            rule,
+            "clippy::doc_lazy_continuation" | "clippy::doc_overindented_list_items"
+        )
+    })
+    .expect("valid source")
+    .into_iter()
+    .map(|hit| {
+        let (message, range) = (hit.finding.message.to_string(), hit.finding.range.clone());
+        let edits: Vec<_> = hit
+            .finding
+            .edits()
+            .into_iter()
+            .map(|(at, _, text)| (at, text))
+            .collect();
+        (message, range, edits)
+    })
+    .collect();
+    let at = |text: &str| source.find(text).unwrap_or_default();
+    let (lazy, over, quote, star, column) = (
+        at("lazy crate"),
+        at("     overindented"),
+        at("goes on"),
+        at("lazy star"),
+        at("lazy without"),
+    );
+    let row = |message: &str, range: std::ops::Range<usize>, text: &str| {
+        (message.to_owned(), range.clone(), vec![(range, text.to_owned())])
+    };
+    let list = "doc list item without indentation";
+    assert_eq!(
+        rows,
+        [
+            row(list, lazy..lazy, "  "),
+            row("doc list item overindented", over..over + 5, "    "),
+            row("doc quote line without `>` marker", quote..quote, "> "),
+            row(list, star..star, "  "),
+            row(list, column..column, "  "),
+        ]
+    );
+}
+
 /// The pinned `needless_lifetimes` counts each input lifetime, also the hidden one of `&mut` and `'_`. A lifetime that
 /// occurs once can go when it is the only input lifetime or the output does not use it, so `'b` goes alone and a type
 /// parameter stays. A named type such as `Stream` can hide a lifetime, so the check stays silent with it.

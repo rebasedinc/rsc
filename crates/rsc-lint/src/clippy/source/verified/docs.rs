@@ -31,12 +31,14 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
             || item.kind() == N::File && exports.hidden(false);
         let mut lines = Vec::new();
         for &a in &attrs {
-            if src(a).starts_with("///") || src(a).starts_with("//!") {
-                lines.push(a);
-            } else if doc_fence(a).is_some() {
+            if let Some(text) = src(a).strip_prefix("///").or_else(|| src(a).strip_prefix("//!")) {
+                lines.push(DocLine::new(a, text, a.range().end, true));
+            } else if src(a).starts_with("/*") {
+                block_lines(a, &mut lines);
+            } else if let Some(fence) = doc_fence(a) {
                 // `cfg_attr(feature = "x", doc = "```")` and its `not(..)` twin open one block. The first one counts.
-                if lines.last().is_none_or(|l| doc_fence(*l).is_none()) {
-                    lines.push(a);
+                if lines.last().is_none_or(|l| l.sugared) {
+                    lines.push(DocLine::new(a, fence, a.range().end, false));
                 }
             } else if !skipped
                 && let Some((path, text)) = include
@@ -53,11 +55,11 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
                 out.0.splice(first..first, words.early);
             }
         }
-        if let Some(head) = lines.first().filter(|head| src(**head).starts_with("///!")) {
+        if let Some(head) = lines.first().filter(|head| src(head.node).starts_with("///!")) {
             out.add(
                 "clippy::suspicious_doc_comments",
                 "this is an outer doc comment and does not apply to the parent module or crate",
-                head.range(),
+                head.node.range(),
             );
             continue;
         }
@@ -69,30 +71,30 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
             signature(item, root, exports, out);
             continue;
         };
-        if lines.len() == 1 && src(head).trim() == "///" {
-            out.add("clippy::empty_docs", "empty doc comment", head.range());
+        if lines.len() == 1 && src(head.node).trim() == "///" {
+            out.add("clippy::empty_docs", "empty doc comment", head.node.range());
             signature(item, root, exports, out);
             continue;
         }
         // rustdoc removes the smallest indentation of the lines, as `unindent_doc_fragments` does, so `//!text`
         // keeps four spaces of `//!    code` as a code block. A raw `doc` attribute counts one space more.
-        let sugared = |a: &Node<'_>| src(*a).starts_with("///") || src(*a).starts_with("//!");
-        let mixed = lines.iter().any(|a| !sugared(a));
+        let mixed = lines.iter().any(|l| !l.sugared);
         let indent = lines
             .iter()
-            .filter_map(|a| {
-                let text = if sugared(a) { src(*a).get(3..)? } else { doc_fence(*a)? };
-                let rest = text.trim_start_matches([' ', '\t']);
-                (!rest.is_empty()).then_some(text.len() - rest.len() + usize::from(mixed && !sugared(a)))
+            .filter_map(|l| {
+                let rest = l.text.trim_start_matches([' ', '\t']);
+                (!rest.trim().is_empty()).then_some(l.text.len() - rest.len() + usize::from(mixed && !l.sugared))
             })
             .min()
             .unwrap_or(0);
-        let paragraph = lines.iter().take_while(|a| src(**a).trim() != "///").count();
-        if let Some(last) = paragraph.checked_sub(1).and_then(|i| lines.get(i))
+        // The first paragraph of `///` lines. A block comment is never one: its node ends with `*/`.
+        let (head, lines_of) = (head.node, |i: usize| lines.get(i).map(|l| l.node));
+        let paragraph = lines.iter().take_while(|l| src(l.node).trim() != "///").count();
+        if let Some(last) = paragraph.checked_sub(1).and_then(lines_of)
             && paragraph > 1
             && last.range().end - head.range().start > 200
-            && let Some(next) = lines.get(1)
-            && let Some(third) = lines.get(2)
+            && let Some(next) = lines_of(1)
+            && let Some(third) = lines_of(2)
             && src(head).ends_with('.')
             && open(item, exports).is_some()
             && !owners
@@ -111,6 +113,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
         // The open list items, each the width from the text column of its parent to its own, and whether a paragraph
         // is open.
         let (mut items, mut open_paragraph) = (Vec::<usize>::new(), false);
+        // Whether the open paragraph stands in one blockquote outside a list. A line without `>` continues it lazily.
+        let mut quote = false;
         // The backtick run of a code span that an earlier line opened. Its line breaks are no soft breaks.
         let mut ticks = 0;
         // The end text of an open HTML block. An empty text waits for a blank line.
@@ -119,9 +123,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
         // Clippy reports paragraph ends first and hard line breaks last.
         let first = out.0.len();
         let mut late = Vec::new();
-        for (i, &a) in lines.iter().enumerate() {
-            let line = content(Some(&a), indent);
-            let end = a.range().end;
+        for (i, a) in lines.iter().enumerate() {
+            let line = content(Some(a), indent);
+            let end = a.end;
             let start = end - line.len();
             words.line(start, line, content(lines.get(i + 1), indent), out);
             let fence = line.trim_start_matches(' ');
@@ -158,8 +162,18 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
             if rest.is_empty() {
                 open_paragraph = false;
             } else if open_paragraph && mark.is_none() && opened.is_none() && !rest.starts_with(['#', '>']) {
-                // A soft break inside a list item. The pinned rule compares the spaces with the open indents.
-                if ticks == 0 && spaces < depth && !rest.starts_with('\t') {
+                // A soft break inside a quote or a list item. The pinned rule counts the `>` markers first, then
+                // compares the spaces with the open indents.
+                if quote {
+                    if ticks == 0 && !rest.starts_with('\t') {
+                        out.add(
+                            "clippy::doc_lazy_continuation",
+                            "doc quote line without `>` marker",
+                            start..start + spaces,
+                        )
+                        .replace(MACHINE, "> ");
+                    }
+                } else if ticks == 0 && spaces < depth && !rest.starts_with('\t') {
                     out.add(
                         "clippy::doc_lazy_continuation",
                         "doc list item without indentation",
@@ -188,6 +202,18 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
                     continue;
                 }
                 open_paragraph = !rest.starts_with(['#', '>']) && spaces < items.iter().sum::<usize>() + 4;
+                // Only a plain paragraph in the quote. A nested quote, list, heading or code needs more markers.
+                let inner = rest.strip_prefix('>').map(|t| t.strip_prefix(' ').unwrap_or(t));
+                quote = items.is_empty()
+                    && spaces < 4
+                    && inner.is_some_and(|t| {
+                        !t.starts_with([' ', '>', '#', '<', '|'])
+                            && !t.starts_with("```")
+                            && !t.starts_with("~~~")
+                            && !t.trim().is_empty()
+                            && list_marker(t).is_none()
+                    });
+                open_paragraph |= quote;
                 if let Some(width) = mark {
                     // The item starts at its line inside the parent item, so its spaces before the marker count too.
                     items.push(spaces + width - items.iter().sum::<usize>());
@@ -514,16 +540,104 @@ fn list_marker(rest: &str) -> Option<usize> {
     }
 }
 
-/// The Markdown text of a doc line without its marker and the common indentation. A blank line keeps its spaces.
-fn content<'a>(line: Option<&Node<'a>>, indent: usize) -> &'a str {
-    line.and_then(
-        |a| match src(*a).strip_prefix("///").or_else(|| src(*a).strip_prefix("//!")) {
-            Some(text) if text.trim().is_empty() => Some(text),
-            Some(text) => text.get(indent..),
-            None => doc_fence(*a),
-        },
-    )
+/// The Markdown text of a doc line without the common indentation. A blank line keeps its spaces.
+fn content<'a>(line: Option<&DocLine<'a>>, indent: usize) -> &'a str {
+    line.and_then(|l| {
+        if !l.sugared || l.text.trim().is_empty() {
+            Some(l.text)
+        } else {
+            l.text.get(indent..)
+        }
+    })
     .unwrap_or_default()
+}
+
+/// One line of an item's docs: its attribute, its text without the comment marker, and the file offset where the text
+/// ends. The text of a sugared line is a suffix of its source line, so it starts at `end - text.len()`. A raw `doc`
+/// attribute is only a code fence here.
+#[derive(Clone, Copy)]
+struct DocLine<'a> {
+    node: Node<'a>,
+    text: &'a str,
+    end: usize,
+    sugared: bool,
+}
+
+impl<'a> DocLine<'a> {
+    const fn new(node: Node<'a>, text: &'a str, end: usize, sugared: bool) -> Self {
+        Self {
+            node,
+            text,
+            end,
+            sugared,
+        }
+    }
+}
+
+/// The lines of a block doc comment, as the pinned `beautify_doc_string` gives them to rustdoc. A comment with a line
+/// break loses a first line of stars, a last line of stars, and the column of `*` that starts each other line, when
+/// every line with text has it at the same place. A line break is `\n` or `\r\n`, as rustc reads both.
+fn block_lines<'a>(a: Node<'a>, lines: &mut Vec<DocLine<'a>>) {
+    let comment = src(a);
+    let Some(body) = comment.get(3..comment.len().saturating_sub(2)) else {
+        return;
+    };
+    let mut rows = Vec::new();
+    let mut at = a.range().start + 3;
+    for piece in body.split_inclusive('\n') {
+        let row = piece
+            .strip_suffix('\n')
+            .map_or(piece, |r| r.strip_suffix('\r').unwrap_or(r));
+        rows.push(DocLine::new(a, row, at + row.len(), true));
+        at += piece.len();
+    }
+    if body.contains('\n') {
+        let stars = |l: &DocLine<'_>| l.text.bytes().all(|b| b == b'*');
+        if rows.first().is_some_and(stars) {
+            rows.remove(0);
+        }
+        if rows.last().is_some_and(|l| !l.text.is_empty() && stars(l)) {
+            rows.pop();
+        }
+        if let Some(prefix) = star_column(&rows) {
+            for row in &mut rows {
+                if let Some(rest) = row.text.strip_prefix(prefix) {
+                    let star = rest == "*" || rest.starts_with("* ") || rest.starts_with("**");
+                    row.text = if star { rest.get(1..).unwrap_or_default() } else { rest };
+                }
+            }
+        }
+    }
+    lines.append(&mut rows);
+}
+
+/// The text before the column of `*` that starts each line of a block doc comment, as `get_horizontal_trim` finds it.
+/// It skips a first line without a star and blank lines at both ends. Each other line holds only spaces and tabs
+/// before its star, and a blank line must reach past the column.
+fn star_column<'a>(rows: &[DocLine<'a>]) -> Option<&'a str> {
+    let skip = rows.first().is_some_and(|l| !l.text.trim_start().starts_with('*'));
+    let rows = rows.get(usize::from(skip)..)?;
+    let first = rows.iter().position(|l| !l.text.trim().is_empty())?;
+    let last = rows.iter().rposition(|l| !l.text.trim().is_empty())?;
+    let rows = rows.get(first..=last)?;
+    let mut column = None;
+    for l in rows {
+        for (j, c) in l.text.chars().enumerate() {
+            if column.is_some_and(|i| j > i) || !matches!(c, '*' | ' ' | '\t') {
+                return None;
+            }
+            if c == '*' {
+                if *column.get_or_insert(j) != j {
+                    return None;
+                }
+                break;
+            }
+        }
+        if column.is_none_or(|i| i >= l.text.len()) {
+            return None;
+        }
+    }
+    rows.first()?.text.get(..column?)
 }
 
 /// The fence of a doc attribute that opens or closes a code block, such as `#![cfg_attr(feature = "x", doc = "```")]`.
