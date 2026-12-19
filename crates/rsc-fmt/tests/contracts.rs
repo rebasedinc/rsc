@@ -8930,3 +8930,20 @@ fn newline_style_sets_line_ends_between_tokens() {
     check_options(unix, windows, style(NewlineStyle::Windows));
     check_options(windows, windows, style(NewlineStyle::Auto));
 }
+
+/// A macro reads `?.` as joint punctuation and `? .` as two separate marks, so a row break keeps each as written.
+/// Pinned rustfmt splits the joint pair. The spaced input has the pinned rustfmt target.
+#[test]
+fn macro_chains_keep_the_spacing_of_a_try() {
+    let joint = b"fn f() {\n    let x = matches!(store.concurrent_state_mut_with_a_much_longer_name_for_this_example()?.get_mut(identifier)?.read, ReadState::Dropped);\n}\n";
+    let tree = parse(joint, Edition::E2024);
+    let output = format(&tree, Options::new(StyleEdition::E2024)).expect("supported formatting");
+    let text = String::from_utf8_lossy(&output);
+    assert!(
+        text.contains("()?.get_mut(identifier)?.read,") && !text.contains("?\n"),
+        "{text}"
+    );
+    let spaced = b"fn f(&self) -> Result<()> {\n    debug_assert!(self.index(drc_ref(&gc_ref))? .is_in_over_approximated_stack_roots(), \"roots\");\n    Ok(())\n}\n";
+    let target = b"fn f(&self) -> Result<()> {\n    debug_assert!(\n        self.index(drc_ref(&gc_ref))?\n            .is_in_over_approximated_stack_roots(),\n        \"roots\"\n    );\n    Ok(())\n}\n";
+    check_options(spaced, target, Options::new(StyleEdition::E2024));
+}

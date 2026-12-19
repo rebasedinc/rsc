@@ -422,6 +422,8 @@ pub(super) fn arguments(
     let mut compared = false;
     let mut simple = true;
     let mut literal = None;
+    // The end of the last try. A macro reads `?.` as joint punctuation and `? .` as separate punctuation.
+    let mut try_end = None;
     let mut compact = Vec::new();
     let mut bars = Vec::new();
     let mut dots = crate::layout::Stack::default();
@@ -544,12 +546,15 @@ pub(super) fn arguments(
                 need_operand = false;
             }
             Element::Token(Kind::Punct(b'.'), dot) if !need_operand => {
-                if chain && dot.start == end {
+                // No row starts inside `?.`. A row can start after `? `, because a line end keeps them apart.
+                let after_try = try_end == Some(end);
+                if chain && (dot.start == end) != after_try {
                     dots.push(dot.start - first?);
                 }
                 // Joining a literal to a dot can turn three tokens into a floating-point literal.
                 need_operand = true;
-                if literal.is_none_or(|(_, stop)| stop != end)
+                if !after_try
+                    && literal.is_none_or(|(_, stop)| stop != end)
                     && (dot.start != end || text.get(dot.end - start).is_some_and(u8::is_ascii_whitespace))
                     && let Some(Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, name)) =
                         children.clone().next()
@@ -568,7 +573,10 @@ pub(super) fn arguments(
                 chain = false;
             }
             // A cast and a try are simple when their operand is simple. Rustfmt ignores the type of the cast.
-            Element::Token(Kind::Punct(b'?'), r) if !need_operand => end = r.end,
+            Element::Token(Kind::Punct(b'?'), r) if !need_operand => {
+                end = r.end;
+                try_end = Some(end);
+            }
             Element::Token(Kind::Keyword, r) if !need_operand && &text[r.start - start..r.end - start] == b"as" => {
                 chain = false;
                 need_operand = true;

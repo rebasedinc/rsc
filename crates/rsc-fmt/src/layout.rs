@@ -10618,8 +10618,8 @@ fn write_arguments(
             && (dots.depth > 1 || first > 4 && (arg.separated || arg.comma))
             && lines.depth * 4 + first < lim.max
         {
-            // A separate argument still has to fit its own method chain.
-            lines.write(&arg.text[..first]);
+            // A separate argument still has to fit its own method chain. A line end replaces the gap after a try.
+            lines.write(arg.text[..first].trim_ascii_end());
             let short = first <= 4;
             lines.depth += 1;
             let mut from = first;
@@ -10627,7 +10627,7 @@ fn write_arguments(
                 if !short || from != first {
                     lines.line();
                 }
-                lines.write(&arg.text[from..to]);
+                lines.write(arg.text[from..to].trim_ascii_end());
                 from = to;
             }
             lines.depth -= 1;

@@ -780,6 +780,8 @@ The formatter keeps each token and each pair of joint punctuation. A macro match
 A gap after other punctuation can change, as in rustfmt. Rust documents the spacing that `stringify!` and `TokenStream::to_string` print as unstable.
 For example, `assert_eq!(a,"b")` becomes `assert_eq!(a, "b")`, and a long `vec![(a, b, c);n]` puts `n` on its own row.
 `vec![1,-2]` keeps `,-`, because a procedural macro reads that comma as joint. [Example](../../crates/rsc-fmt/tests/contracts.rs)
+A method chain in a macro argument starts no row inside `?.`, because that try is joint. Pinned rustfmt splits it.
+A spaced `? .` can start a row there, as in rustfmt, but never becomes `?.`. [Example](../../crates/rsc-fmt/tests/contracts.rs)
 A [trailing line comment](../../crates/rsc-fmt/tests/fixtures/macro-wrap/comment-margin-default.rs) can extend past the margin when the code before it fits.
 Style 2021 reserves a column for the comma after the last argument, also when the macro has no comma there.
 Both styles let a raw string argument exceed the margin. Byte strings and C strings must fit.
