@@ -106,7 +106,7 @@ fn operators() {
 fn patterns() {
     compare(
         include_str!("../fixtures/stock/patterns.rs"),
-        Group::Patterns,
+        Group::Patterns(u32::MAX),
         corpus::patterns,
     );
 }
@@ -399,7 +399,7 @@ fn pinned_flow_exceptions() {
     };
     let mut rows: Vec<_> = [
         Group::Flow(&[]),
-        Group::Iterators,
+        Group::Iterators(u32::MAX),
         Group::Branches,
         Group::Statements,
         Group::Expressions,
@@ -531,7 +531,7 @@ fn pinned_return_and_signature_exceptions() {
             "clippy::too_many_arguments" | "clippy::needless_return" | "clippy::manual_map"
         )
     };
-    let mut rows: Vec<_> = [Group::Signatures, Group::Statements, Group::Patterns]
+    let mut rows: Vec<_> = [Group::Signatures, Group::Statements, Group::Patterns(u32::MAX)]
         .into_iter()
         .flat_map(|group| check(tree.root(), group, selected).expect("valid source"))
         .map(|hit| {
@@ -894,7 +894,7 @@ fn decimal_operands() {
 #[test]
 fn wildcard_alternatives() {
     let source = "fn f(x: S, k: Kind) {\n    match x {\n        S(a, _) => {}\n        S(_, 1) | _ => {}\n    }\n    match k {\n        Kind::A | _ => {}\n    }\n}\nstruct S(u8, u8);\n";
-    let rows = found(source, Group::Patterns, &["clippy::wildcard_in_or_patterns"]);
+    let rows = found(source, Group::Patterns(u32::MAX), &["clippy::wildcard_in_or_patterns"]);
     assert_eq!(
         rows,
         [("wildcard_in_or_patterns".to_owned(), 4, "S(_, 1) | _".to_owned())]
@@ -1289,7 +1289,7 @@ fn accepted_forms() {
     let push = "fn f(mut s: String) {\n    let mut v = Vec::new();\n    for _ in 0..3 {\n        v.push(1);\n    }\n    for _ in 0..3 {\n        s.push(' ');\n    }\n}\n";
     assert_eq!(hits(Group::Loops, "clippy::same_item_push", push), ["v"]);
     let map = "fn f(x: Option<A>) -> Option<&B> {\n    match x {\n        Some(v) => Some(&v.b),\n        None => None,\n    }\n}\nfn g(x: Option<u8>) -> Option<u8> {\n    match x {\n        Some(v) => Some(v + 1),\n        None => None,\n    }\n}\n";
-    assert_eq!(hits(Group::Patterns, "clippy::manual_map", map).len(), 1);
+    assert_eq!(hits(Group::Patterns(u32::MAX), "clippy::manual_map", map).len(), 1);
     let slicing =
         "fn f(a: &[u8; 4], b: &[u8], c: &mut [u8]) {\n    g(&a[..]);\n    g(&b[..]);\n    g(&mut c[..]);\n}\n";
     assert_eq!(hits(Group::Spans, "clippy::redundant_slicing", slicing), ["&b[..]"]);
@@ -1310,7 +1310,7 @@ fn accepted_forms() {
     );
     let identity = "fn f(x: Option<&(u8, u8)>, y: Option<u8>) {\n    let _ = match x {\n        Some((a, b)) => Some((a, b)),\n        None => None,\n    };\n    let _ = match y {\n        Some(t) => Some(t),\n        None => None,\n    };\n}\n";
     assert_eq!(
-        hits(Group::Patterns, "clippy::needless_match", identity),
+        hits(Group::Patterns(u32::MAX), "clippy::needless_match", identity),
         ["match y {\n        Some(t) => Some(t),\n        None => None,\n    }"]
     );
     let recursion = "fn f(n: u8, s: &str) -> u8 {\n    if n == 0 {\n        let _ = format!(\"{s}\");\n        0\n    } else {\n        f(n - 1, s)\n    }\n}\nfn g(n: u8, s: &str) -> u8 {\n    if n == 0 { 0 } else { g(n - 1, s) }\n}\nfn h(t: &[u8]) -> [u8; 2] {\n    let mut h = [0; 2];\n    h[t[0] as usize] = 1;\n    h\n}\n";
@@ -1388,13 +1388,16 @@ fn accepted_forms() {
     // Corpus run 102: each form below gave a wrong warning, and each control keeps its finding.
     // A string guard can compare `Ident` or `String` through `PartialEq<str>`, so it needs the binding type (thiserror).
     let guards = "fn f(x: Option<u8>, i: Option<Ident>) {\n    match x {\n        Some(v) if v == 3 => {}\n        _ => {}\n    }\n    match i {\n        Some(v) if v == \"as\" => {}\n        _ => {}\n    }\n}\n";
-    assert_eq!(hits(Group::Patterns, "clippy::redundant_guards", guards), ["v == 3"]);
+    assert_eq!(
+        hits(Group::Patterns(u32::MAX), "clippy::redundant_guards", guards),
+        ["v == 3"]
+    );
     // Only a stated `&str` parameter is a coercion site. The `&Rhs` of `partial_cmp` needs the deref (http).
     let deref = "fn take(x: &str) {}\nfn f(s: &&str, t: &&str) -> bool {\n    take(*s);\n    \"a\".partial_cmp(*t).is_some()\n}\n";
     assert_eq!(hits(Group::Expressions, "clippy::explicit_auto_deref", deref), ["*s"]);
     // A `Deref` target can supply `iter` (arrow), and `&mut T` needs `iter_mut` (sdd).
     let iters = "pub struct A(Vec<u8>);\nimpl std::ops::Deref for A {\n    type Target = [u8];\n    fn deref(&self) -> &[u8] {\n        &self.0\n    }\n}\nimpl<'a> IntoIterator for &'a A {\n    type Item = &'a u8;\n    type IntoIter = std::slice::Iter<'a, u8>;\n    fn into_iter(self) -> Self::IntoIter {\n        self.0.iter()\n    }\n}\npub struct B(Vec<u8>);\nimpl B {\n    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, u8> {\n        self.0.iter_mut()\n    }\n}\nimpl<'a> IntoIterator for &'a mut B {\n    type Item = &'a mut u8;\n    type IntoIter = std::slice::IterMut<'a, u8>;\n    fn into_iter(self) -> Self::IntoIter {\n        self.iter_mut()\n    }\n}\nimpl<'a> IntoIterator for &'a B {\n    type Item = &'a u8;\n    type IntoIter = std::slice::Iter<'a, u8>;\n    fn into_iter(self) -> Self::IntoIter {\n        self.0.iter()\n    }\n}\n";
-    let found = hits(Group::Iterators, "clippy::into_iter_without_iter", iters);
+    let found = hits(Group::Iterators(u32::MAX), "clippy::into_iter_without_iter", iters);
     assert_eq!(found.len(), 1);
     assert!(found.iter().all(|h| h.starts_with("impl<'a> IntoIterator for &'a B {")));
     // A signed divisor also fails on `MIN / -1` (ndarray), and a call can change between the test and the division.
@@ -1407,12 +1410,146 @@ fn accepted_forms() {
     // The driver gives no `manual_map` for a field of `self` in the value (signal-hook-registry).
     let rebuilt = "struct S {\n    a: Option<Vec<u8>>,\n    b: Vec<u8>,\n}\nimpl S {\n    fn f(&self) -> Option<&[u8]> {\n        match &self.a {\n            Some(v) => Some(v),\n            None => None,\n        }\n    }\n    fn g(m: &mut Vec<Option<u8>>) -> Option<&mut Option<u8>> {\n        match m.get_mut(0) {\n            Some(v) => Some(v),\n            None => None,\n        }\n    }\n    fn h(&mut self, o: Option<usize>) -> Option<usize> {\n        match o {\n            Some(i) => Some(self.b.len() + i),\n            None => None,\n        }\n    }\n    fn k(o: Option<usize>) -> Option<usize> {\n        match o {\n            Some(i) => Some(i + 1),\n            None => None,\n        }\n    }\n}\n";
     assert_eq!(
-        hits(Group::Patterns, "clippy::manual_map", rebuilt),
+        hits(Group::Patterns(u32::MAX), "clippy::manual_map", rebuilt),
         ["match o {\n            Some(i) => Some(i + 1),\n            None => None,\n        }"]
     );
     assert_eq!(
-        hits(Group::Patterns, "clippy::needless_match", rebuilt),
+        hits(Group::Patterns(u32::MAX), "clippy::needless_match", rebuilt),
         Vec::<String>::new()
+    );
+    // Clippy checks the words of a table only when a later paragraph ends in the same comment (bindgen, probe tables).
+    let table = "/// | Decl | foo_bar |\n/// |------|---------|\n///\npub fn a() {}\n/// | Decl | foo_baz |\n/// |------|---------|\n///\n/// After the table.\npub fn b() {}\n";
+    assert_eq!(hits(Group::Docs(None), "clippy::doc_markdown", table), ["foo_baz"]);
+    // `needless_ifs` checks an expression statement with an empty block. A comment, an `else if` and an initializer
+    // keep the branch (h2, opentelemetry_sdk).
+    let ifs = "fn f(a: bool, b: bool) {\n    if a {}\n    if b {\n        // later\n    }\n    if a {\n        g();\n    } else if b {\n    }\n    let _ = if a {};\n}\n";
+    assert_eq!(
+        hits(Group::Booleans(u32::MAX), "clippy::needless_ifs", ifs),
+        ["if a {}"]
+    );
+    // `needless_question_mark` needs a `?` that closes the whole argument of `Some` (ttf-parser, object).
+    let question = "fn f(a: Option<u8>, b: Option<u8>) -> Option<u8> {\n    Some(a? - b?)\n}\nfn g(a: Option<u8>) -> Option<u8> {\n    Some(a?)\n}\n";
+    assert_eq!(
+        hits(Group::Options, "clippy::needless_question_mark", question),
+        ["Some(a?)"]
+    );
+    // `BuildHasher::hash_one` is stable since Rust 1.71 (dashmap declares 1.65).
+    let hash = "fn f<S: BuildHasher>(s: &S, k: &u8) -> u64 {\n    let mut h = s.build_hasher();\n    k.hash(&mut h);\n    h.finish()\n}\n";
+    assert!(hits(Group::Iterators(70), "clippy::manual_hash_one", hash).is_empty());
+    assert_eq!(
+        hits(Group::Iterators(71), "clippy::manual_hash_one", hash),
+        ["h.finish()"]
+    );
+    // `enum_variant_names` compares camel-case words. A one-word variant ends the check (ron), and a name that ends
+    // without a lowercase letter is one word (termcolor). The finding starts after the attributes.
+    let variants = "#[derive(Debug)]\nenum A {\n    Range,\n    RangeFrom,\n    RangeTo,\n}\nenum B {\n    InvalidName,\n    InvalidAnsi256,\n    InvalidRgb,\n}\n#[derive(Debug)]\nenum C {\n    DarkGreen,\n    DarkRed,\n    DarkBlue,\n}\nenum D {\n    ReadError,\n    WriteError,\n    SeekError,\n}\n";
+    assert_eq!(
+        hits(Group::Definitions, "clippy::enum_variant_names", variants),
+        [
+            "enum C {\n    DarkGreen,\n    DarkRed,\n    DarkBlue,\n}",
+            "enum D {\n    ReadError,\n    WriteError,\n    SeekError,\n}"
+        ]
+    );
+    // `_0` is a path, not an integer literal (criterion), and a second use of the target keeps the assignment
+    // (unicode-segmentation). The pinned rule needs the `AddAssign` trait and one use of the target.
+    let assign = "fn f(_0: A, s: &str) {\n    let mut a = _0;\n    a = a + _0;\n    let mut i = 0;\n    i = i + s[i..].len();\n    let mut n = 0;\n    n = n + 1;\n}\n";
+    assert_eq!(
+        hits(Group::Operators(u32::MAX), "clippy::assign_op_pattern", assign),
+        ["n = n + 1"]
+    );
+    // The collapsed pattern moves the binding, so an inner body that uses it keeps the nesting (slab).
+    let nested = "fn f(v: Option<Option<u8>>, w: Option<&mut E>) {\n    if let Some(x) = v {\n        if let Some(t) = x {\n            g(t);\n        }\n    }\n    if let Some(e) = w {\n        if let E::A = e {\n            *e = E::B;\n        }\n    }\n}\n";
+    let found = hits(Group::Patterns(u32::MAX), "clippy::collapsible_match", nested);
+    assert_eq!(found.len(), 1);
+    assert!(found.iter().all(|h| h.starts_with("if let Some(t) = x")));
+    // An associated type such as `Self::Result` can be any type (iri-string). `Result` is `#[must_use]`.
+    let must = "#[must_use]\npub fn g() -> Result<u8, ()> {\n    Ok(1)\n}\npub trait T: Sized {\n    type Result;\n    #[must_use]\n    fn f(self) -> Self::Result {\n        self.r()\n    }\n    fn r(self) -> Self::Result;\n}\n";
+    let found = hits(Group::Signatures, "clippy::double_must_use", must);
+    assert_eq!(found.len(), 1);
+    assert!(found.iter().all(|h| h.starts_with("pub fn g()")));
+    // `needless_return_with_question_mark` checks a statement that does not end the body. A `return` in a match arm
+    // keeps the type of its value (plist).
+    let early = "fn f(a: bool) -> Result<(), ()> {\n    if a {\n        return Err(())?;\n    }\n    Ok(())\n}\nfn g() -> Result<(), ()> {\n    return Err(())?;\n}\nfn h(a: Option<u8>) -> Result<u8, ()> {\n    let v = match a {\n        Some(v) => v,\n        None => return Err(())?,\n    };\n    Ok(v)\n}\n";
+    assert_eq!(
+        hits(Group::Options, "clippy::needless_return_with_question_mark", early),
+        ["return "]
+    );
+    // The pinned scan consumes each compared token, so a hidden `#` line right before `#[test]` takes its `#` (config).
+    let doctest = "/// ```\n/// #\n/// #[test]\n/// fn t() {}\n/// ```\npub fn a() {}\n/// ```\n/// #[test]\n/// fn t() {}\n/// ```\npub fn b() {}\n";
+    assert_eq!(
+        hits(Group::Docs(None), "clippy::test_attr_in_doctest", doctest),
+        ["#[test]"]
+    );
+    // An attribute on a `let` stands before its pattern, and the pattern is no use of its own name (sdd).
+    let underscore = "fn f() {\n    let _a = 1;\n    #[allow(unused)]\n    let _a = 2;\n    let b = _a;\n}\n";
+    assert_eq!(
+        hits(Group::Statements, "clippy::used_underscore_binding", underscore),
+        ["_a"]
+    );
+    // `manual_retain` needs a closure. For a map it needs a tuple parameter, not a reference to one (difflib).
+    let retain = "fn f(mut v: Vec<u8>, mut m: HashMap<u8, u8>, p: fn(&u8) -> bool) {\n    v = v.into_iter().filter(|x| *x > 1).collect();\n    m = m.into_iter().filter(|&(k, _)| k > 1).collect();\n    v = v.into_iter().filter(p).collect();\n}\n";
+    assert_eq!(
+        hits(Group::Collections, "clippy::manual_retain", retain),
+        ["v = v.into_iter().filter(|x| *x > 1).collect()"]
+    );
+    // `empty_enums` reports the enum without its documentation (config), and `exhaustive_structs` needs public fields
+    // (tinystr: `pub(crate)`).
+    let defs = "/// Never.\npub(crate) enum Never {}\npub struct A(pub(crate) u8);\npub struct B(pub u8);\n";
+    assert_eq!(
+        hits(Group::Definitions, "clippy::empty_enums", defs),
+        ["pub(crate) enum Never {}"]
+    );
+    assert_eq!(
+        hits(Group::Definitions, "clippy::exhaustive_structs", defs),
+        ["pub struct B(pub u8);"]
+    );
+    // `branches_sharing_code` checks a whole `if` chain from its first `if`, and a shared statement must not change a
+    // local of the condition (arrow).
+    let shared = "fn f(a: u8, mut n: u8) {\n    if a > 1 {\n        g(1);\n    } else if a > 0 {\n        g(2);\n        h();\n    } else {\n        g(2);\n        k();\n    }\n    if n > 0 {\n        n += 1;\n        h();\n    } else {\n        n += 1;\n        k();\n    }\n    if a > 2 {\n        g(3);\n        h();\n    } else {\n        g(3);\n        k();\n    }\n}\n";
+    let found = hits(Group::Branches, "clippy::branches_sharing_code", shared);
+    assert_eq!(found.len(), 1);
+    assert!(found.iter().all(|h| h.starts_with("if a > 2 {")));
+    // `similar_names` reads digits as equal (schemars: `schema_obj1`, `schema_obj2`) and keeps `foo_x` and `foo_y` apart.
+    let names = "fn f(schema_obj1: u8, schema_obj2: u8, item_a: u8, item_b: u8, input_size: u8) {\n    let input_side = 1;\n}\n";
+    assert_eq!(hits(Group::Bindings(3), "clippy::similar_names", names), ["input_side"]);
+    // `swap_ptr_to_ref` needs a raw pointer under `&mut *` (aws-config: a `MutexGuard`).
+    let swap = "unsafe fn f(p: *mut u8, q: *mut u8, g: MutexGuard<'_, u8>, mut v: u8) {\n    std::mem::swap(&mut *p, &mut *q);\n    std::mem::swap(&mut *g, &mut v);\n}\n";
+    assert_eq!(
+        hits(Group::Platform, "clippy::swap_ptr_to_ref", swap),
+        ["std::mem::swap(&mut *p, &mut *q)"]
+    );
+    // `default_constructed_unit_structs` keeps the constructor of a `#[non_exhaustive]` struct (aws-config).
+    let unit = "#[non_exhaustive]\n#[derive(Default)]\npub struct A;\n#[derive(Default)]\npub struct B;\nfn f() {\n    let _ = A::default();\n    let _ = B::default();\n}\n";
+    assert_eq!(
+        hits(Group::Definitions, "clippy::default_constructed_unit_structs", unit).len(),
+        1
+    );
+    // Docs from an included file that the host did not supply can hold the `# Safety` section (radium).
+    let included = "#[doc = include_str!(\"../doc/a.md\")]\npub unsafe trait A {}\npub unsafe trait B {}\n";
+    assert_eq!(
+        hits(Group::Docs(None), "clippy::missing_safety_doc", included),
+        ["pub unsafe trait B"]
+    );
+    // `collapsible_else_if` keeps an `else` block with a comment around the inner `if` (arrow-select).
+    let elses = "fn f(a: bool, b: bool) -> u8 {\n    if a {\n        1\n    } else {\n        // why\n        if b { 2 } else { 3 }\n    }\n}\nfn g(a: bool, b: bool) -> u8 {\n    if a {\n        1\n    } else {\n        if b { 2 } else { 3 }\n    }\n}\n";
+    assert_eq!(
+        hits(Group::Booleans(u32::MAX), "clippy::collapsible_else_if", elses).len(),
+        1
+    );
+    // `neg_multiply` needs a primitive number (fraction: `BigInt`), and `manual_is_infinite` the constants of a float
+    // type (sqlx-postgres: `Self::INFINITY`).
+    let negative = "impl S {\n    fn f(a: i32, b: BigInt) {\n        let _ = a * -1;\n        let _ = b * -1;\n    }\n    fn g(&self, x: f64) -> bool {\n        let _ = x == f64::INFINITY || x == f64::NEG_INFINITY;\n        *self == Self::INFINITY || *self == Self::NEG_INFINITY\n    }\n}\n";
+    assert_eq!(hits(Group::Numbers, "clippy::neg_multiply", negative), ["a * -1"]);
+    assert_eq!(
+        hits(Group::Numbers, "clippy::manual_is_infinite", negative),
+        ["x == f64::INFINITY || x == f64::NEG_INFINITY"]
+    );
+    // `matches!` is stable since Rust 1.42 (unicode-normalization declares 1.36).
+    let like = "fn f(c: char) -> bool {\n    match c {\n        'a' | 'b' => true,\n        _ => false,\n    }\n}\n";
+    assert!(hits(Group::Patterns(41), "clippy::match_like_matches_macro", like).is_empty());
+    assert_eq!(
+        hits(Group::Patterns(42), "clippy::match_like_matches_macro", like).len(),
+        1
     );
 }
 

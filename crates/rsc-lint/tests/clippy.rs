@@ -509,6 +509,44 @@ fn attribute_versions() {
     );
 }
 
+/// Clippy compares the lint attributes of one item, field or arm. Two fields of a struct expression each keep their
+/// own `allow` (pyo3), and the condition of a `cfg_attr` is not evaluated here (memchr). A function keeps its finding.
+#[test]
+fn duplicated_attribute_owners() {
+    use rsc_lint::clippy::AttributeChecks;
+    let src = b"#![cfg_attr(miri, allow(dead_code))]\n#![cfg_attr(unix, allow(dead_code))]\nfn f() -> S {\n    S {\n        #[allow(deprecated)]\n        a: g(),\n        #[allow(deprecated)]\n        b: g(),\n    }\n}\n#[warn(unused)]\n#[warn(unused)]\nfn h() {}\n";
+    let tree = rsc_syntax::parse(src, rsc_syntax::Edition::E2021);
+    let checks = AttributeChecks::new(|name| name == "clippy::duplicated_attributes");
+    let found: Vec<_> = checks
+        .check(&tree, 4096, (1, 90), |_| true)
+        .expect("valid attribute list")
+        .1
+        .into_iter()
+        .map(|m| (m.rule, m.range))
+        .collect();
+    let second = src.len() - "unused)]\nfn h() {}\n".len();
+    assert_eq!(found, [("clippy::duplicated_attributes", second..second + 6)]);
+}
+
+/// `#[repr(Rust)]` is stable since Rust 1.74, and the pinned driver reports an unqualified `packed` only from there
+/// (aho-corasick declares 1.60).
+#[test]
+fn repr_packed_version() {
+    use rsc_lint::clippy::AttributeChecks;
+    let src = b"#[repr(packed)]\nstruct S {\n    a: u8,\n}\n";
+    let tree = rsc_syntax::parse(src, rsc_syntax::Edition::E2021);
+    let checks = AttributeChecks::new(|name| name == "clippy::repr_packed_without_abi");
+    let count = |minor| {
+        checks
+            .check(&tree, 4096, (1, minor), |_| true)
+            .expect("valid attribute list")
+            .1
+            .len()
+    };
+    assert_eq!(count(73), 0);
+    assert_eq!(count(74), 1);
+}
+
 /// A local method must stay silent. An outer call must preserve an inner warning.
 /// Keep each primary range, binding note and partial edit. Withhold a change that can remove a panic or a comment.
 /// A float comparison and a small literal address must not take the integer and aligned pointer replacements.

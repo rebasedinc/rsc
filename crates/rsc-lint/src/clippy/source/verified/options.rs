@@ -153,19 +153,24 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                         .replace(MACHINE, format!("{}?;", src(v)));
                     }
                 }
-                if s.starts_with("return ") && s.ends_with('?') && n.range().end < b.range().end.saturating_sub(2) {
-                    out.add(
-                        "clippy::needless_return_with_question_mark",
-                        "unneeded `return` statement with `?` operator",
-                        n.range().start..n.range().start + 7,
-                    )
-                    .replace(MACHINE, "");
-                }
             }
             if n.kind() == N::Statement
                 && let Some(v) = one(n)
                 && s.ends_with(';')
             {
+                // The pinned rule checks a statement `return Err(..)?;` that does not end the body. A `return` in a
+                // match arm keeps the type of its value (plist).
+                if src(v).starts_with("return Err(")
+                    && src(v).ends_with('?')
+                    && b.child_nodes().last().is_none_or(|l| l.range() != n.range())
+                {
+                    out.add(
+                        "clippy::needless_return_with_question_mark",
+                        "unneeded `return` statement with `?` operator",
+                        v.range().start..v.range().start + 7,
+                    )
+                    .replace(MACHINE, "");
+                }
                 if let Some(r) = method(v, "ok") {
                     out.add(
                         "clippy::unused_result_ok",
@@ -203,7 +208,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                 )
                 .replace(MACHINE, format!("{k}.as_slice()"));
             }
+            // The `?` must close the whole argument: `Some(a? - b?)` and `Some(x..y?)` keep it (ttf-parser, object).
             if let Some(v) = direct_call(n, "Some")
+                && v.kind() == N::Postfix
                 && src(v).ends_with('?')
                 && returned.contains(&n.range())
             {

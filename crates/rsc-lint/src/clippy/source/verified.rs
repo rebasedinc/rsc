@@ -61,8 +61,8 @@ pub enum Group<'a> {
     /// Scalar parameters, named constants, standard collections and the minimum Rust 1.x minor version.
     /// Use `u32::MAX` when the package states no version.
     Operators(u32),
-    /// Closed local enums, irrefutable bindings and standard guards.
-    Patterns,
+    /// Closed local enums, irrefutable bindings, standard guards and the minimum Rust 1.x minor version.
+    Patterns(u32),
     /// Standard iterators, slices and simple local control flow.
     Loops,
     /// Standard formatting macros and the macros that `#[clippy::format_args]` marks, with direct arguments.
@@ -160,7 +160,8 @@ pub enum Group<'a> {
     },
     /// Iterator contracts, item types, control flow, finiteness, method selection and hash traits.
     /// Verify closure captures and expanded control flow before proposing a loop.
-    Iterators,
+    /// The value is the minor version of the minimum supported Rust 1.x release.
+    Iterators(u32),
     /// Compiler layout, alignment, size limits, const evaluation, allocation sites, target and drop behavior.
     Layout {
         /// Function names and unoptimized frame sizes in bytes.
@@ -464,7 +465,7 @@ pub fn check_configured(
             complexity,
         } => settings::run(root, &mut out, disallowed, minor, complexity),
         Group::Futures { sizes, limit, held } => futures::run(root, &mut out, sizes, limit, held),
-        Group::Iterators => iterators::run(root, &mut out),
+        Group::Iterators(minor) => iterators::run(root, &mut out, minor),
         Group::Layout {
             frames,
             array,
@@ -494,7 +495,7 @@ pub fn check_configured(
         ),
         Group::Bindings(limit) => bindings::run(root, limit, &mut out),
         Group::Operators(minor) => operators::run(root, &mut out, minor),
-        Group::Patterns => patterns::run(root, &mut out, enabled("clippy::manual_unwrap_or_default")),
+        Group::Patterns(minor) => patterns::run(root, &mut out, enabled("clippy::manual_unwrap_or_default"), minor),
         Group::Loops => loops::run(root, &mut out),
         Group::Format { minor, mixed, macros } => format::run(root, &mut out, minor, mixed, macros, exports),
         Group::Docs(include) => docs::run(root, &mut out, include, exports),
@@ -558,6 +559,8 @@ fn configure<'a>(group: Group<'a>, config: &ClippyConfig) -> Group<'a> {
         Group::Booleans(m) => Group::Booleans(minor(m)),
         Group::Arithmetic(m) => Group::Arithmetic(minor(m)),
         Group::Standard(m) => Group::Standard(minor(m)),
+        Group::Iterators(m) => Group::Iterators(minor(m)),
+        Group::Patterns(m) => Group::Patterns(minor(m)),
         Group::Format {
             minor: m,
             mixed,
@@ -894,7 +897,11 @@ fn branches(n: Node<'_>) -> Option<(Node<'_>, Node<'_>, Option<Node<'_>>)> {
 fn const_context(n: Node<'_>) -> bool {
     matches!(n.kind(), N::Item | N::Expression) && (word(n, "const") || word(n, "static"))
 }
+// An integer literal. A path such as `_0` is no literal (criterion).
 fn integer(n: Node<'_>) -> Option<u64> {
+    if n.kind() == N::Path {
+        return None;
+    }
     let s = src(n).replace('_', "");
     if let Some(hex) = s.strip_prefix("0x") {
         u64::from_str_radix(hex, 16).ok()

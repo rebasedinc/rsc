@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
     // A method and a function of an inline module have bodies too.
     for (i, top) in units(root) {
         if let Some(r) = has_derive(i, "Hash")
@@ -129,7 +129,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
         }
         let Some(b) = child(i, N::Block) else { continue };
         for seq in b.child_nodes().collect::<Vec<_>>().windows(3) {
-            if let Some((p, v)) = binding(seq[0])
+            // `BuildHasher::hash_one` is stable since Rust 1.71 (dashmap, ordered-multimap).
+            if minor >= 71
+                && let Some((p, v)) = binding(seq[0])
                 && let Some(builder) = method(v, "build_hasher")
                 && let Some(key) = one(seq[1]).and_then(|x| method(x, "hash"))
                 && let Some(z) = one(seq[2])
@@ -200,6 +202,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                     || receiver.kind() == N::Postfix
                         && src(receiver).ends_with(')')
                         && first(receiver).is_some_and(|p| p.kind() == N::Path))
+                // The pinned rule needs a closure (vsimd: `for_each(&mut f)`) and a standard receiver type with
+                // `iter`. `self` is a type of the crate (ron).
+                && src(receiver) != "self"
+                && arg(call).is_some_and(|c| closure(c) && !child(c, N::Block).is_some_and(|b| word(b, "unsafe")))
             {
                 let hit = out.add("clippy::needless_for_each", "needless use of `for_each`", n.range());
                 if let Some(c) = arg(call)

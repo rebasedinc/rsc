@@ -25,9 +25,11 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
                                     format!("self-assignment of `{x}` to `{y}`"),
                                     span,
                                 );
+                            // The pinned rule needs one use of the target in the value (unicode-segmentation).
                             } else if let Some((v, r)) = op(b, "+")
                                 && src(v) == x
                                 && number(f, x)
+                                && occurrences(r, x).next().is_none()
                             {
                                 out.add(
                                     "clippy::assign_op_pattern",
@@ -142,7 +144,8 @@ fn arithmetic(f: Node<'_>, n: Node<'_>, span: Span, minor: u32, out: &mut Output
         out.add("clippy::float_arithmetic", "floating-point arithmetic detected", span);
         return;
     }
-    if matches!(s, "+" | "-") || integer(b).is_none_or(|v| v == 0) {
+    // The pinned rule skips an operation that evaluates at compile time, such as `u64::BITS - 1` (ctutils).
+    if (matches!(s, "+" | "-") || integer(b).is_none_or(|v| v == 0)) && !(constant(a) && constant(b)) {
         out.add(
             "clippy::arithmetic_side_effects",
             "arithmetic operation that can potentially result in unexpected side-effects",
@@ -410,6 +413,16 @@ fn declared<'a>(f: Node<'a>, name: &str) -> Option<&'a str> {
             .map(src)
             .or_else(|| binding(s).filter(|(_, value)| integer(*value).is_some()).map(|_| "i32"))
     })
+}
+
+// An integer literal, a limit of a primitive integer such as `u64::BITS`, or arithmetic of such operands.
+fn constant(x: Node<'_>) -> bool {
+    let x = bare(x);
+    integer(x).is_some()
+        || src(x)
+            .split_once("::")
+            .is_some_and(|(t, c)| integer_type(t) && matches!(c, "BITS" | "MAX" | "MIN"))
+        || binary(x).is_some_and(|[l, o, r]| matches!(src(o), "+" | "-" | "*") && constant(l) && constant(r))
 }
 
 // The pinned `assign_op_pattern` needs the `AddAssign` trait of the target's type. A declared primitive number has it.

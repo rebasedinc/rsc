@@ -124,7 +124,7 @@ impl AttributeChecks {
                 if let Some(previous) = current
                     && previous.range() != owner.range()
                 {
-                    items::check(self, previous, &attributes, &mut hits);
+                    items::check(self, previous, &attributes, rust, &mut hits);
                     attributes.clear();
                 }
                 current = Some(owner);
@@ -133,7 +133,7 @@ impl AttributeChecks {
             true
         })?;
         if let Some(owner) = current {
-            items::check(self, owner, &attributes, &mut hits);
+            items::check(self, owner, &attributes, rust, &mut hits);
         }
         if rust >= (1, 81) && (self.allow || self.reason) {
             for (site, m) in policy.marker_sites() {

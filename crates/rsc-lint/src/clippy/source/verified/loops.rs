@@ -354,8 +354,17 @@ fn range_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>
         && indexed(l)
         && let Some(dest) = first(l)
     {
+        // The pinned rule needs slice-like operands. A type with its own `Index` can copy in another way (ndarray).
+        let slice_like = |x: Node<'_>| {
+            ty(f, src(x)).is_some_and(|t| {
+                let t = t.trim_start_matches('&').trim_start_matches("mut ").trim_start();
+                t.starts_with('[') || t.starts_with("Vec<")
+            })
+        };
         if indexed(r)
             && let Some(source) = first(r)
+            && slice_like(dest)
+            && slice_like(source)
         {
             out.add(
                 "clippy::manual_memcpy",

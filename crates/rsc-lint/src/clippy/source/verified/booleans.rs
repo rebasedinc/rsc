@@ -373,9 +373,15 @@ fn conditional(
         if binding {
             return;
         }
-        if first(yes).is_none() {
+        // The pinned rule checks an expression statement whose block holds only braces and whitespace. A comment, an
+        // `else if` and an initializer keep the branch (h2, opentelemetry_sdk).
+        if matches!(place, Place::Statement)
+            && src(yes)
+                .bytes()
+                .all(|b| matches!(b, b'{' | b'}' | b'\x0b') || b.is_ascii_whitespace())
+        {
             out.add("clippy::needless_ifs", "this `if` branch is empty", n.range())
-                .replace(MACHINE, if matches!(place, Place::Statement) { "" } else { "{}" });
+                .replace(MACHINE, "");
         }
         if let Some(nested) = inner(yes) {
             if let Some((second, _, None)) = branches(nested) {
@@ -491,7 +497,16 @@ fn conditional(
     let (Some((a, then_value)), Some((b, else_value))) = (branch(yes), branch(other)) else {
         return;
     };
-    if else_value && branches(b).is_some() {
+    // A comment or an attribute around the inner `if` keeps the block (arrow-select).
+    if else_value
+        && branches(b).is_some()
+        && slice(other, other.range().start..b.range().start)
+            .bytes()
+            .all(|c| c == b'{' || c.is_ascii_whitespace())
+        && slice(other, b.range().end..other.range().end)
+            .bytes()
+            .all(|c| c == b'}' || c.is_ascii_whitespace())
+    {
         let gap = if n.source()[..other.range().start].ends_with(b"else") {
             " "
         } else {

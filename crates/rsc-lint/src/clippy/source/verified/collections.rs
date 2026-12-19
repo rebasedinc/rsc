@@ -52,6 +52,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                     .and_then(|m| method(m, "into_iter"))
                     .is_some_and(|v| src(v) == src(x))
                 && let Some(pred) = arg(filter)
+                // The pinned rule needs a closure, and a map needs a tuple parameter: `retain` takes the key and the
+                // value apart. A reference to a tuple stays (difflib: `|&(element, _)|`).
+                && closure(pred)
+                && child(pred, N::Parameter).is_some_and(|p| !src(p).starts_with("&("))
             {
                 out.add(
                     "clippy::manual_retain",

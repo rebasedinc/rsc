@@ -78,11 +78,12 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool, exports: Expor
             );
         }
         let result = child(f, N::Type).map_or("()", src);
-        // An alias such as `io::Result` names the same type.
+        // An alias such as `io::Result` names the same type. An associated type such as `Self::Result` can be any
+        // type (iri-string).
         let fallible = result
             .split('<')
             .next()
-            .is_some_and(|path| path == "Result" || path.ends_with("::Result"));
+            .is_some_and(|path| path == "Result" || (path.ends_with("::Result") && !path.starts_with("Self::")));
         let must_use = f
             .child_nodes()
             .find(|a| a.kind() == N::Attribute && src(*a).starts_with("#[must_use"));

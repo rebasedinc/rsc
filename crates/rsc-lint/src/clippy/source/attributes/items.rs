@@ -13,7 +13,13 @@ pub(super) fn level(name: &[u8]) -> bool {
     matches!(name, b"allow" | b"expect" | b"warn" | b"deny" | b"forbid")
 }
 
-pub(super) fn check<'a>(checks: &AttributeChecks, owner: SyntaxNode<'a>, attrs: &[Meta<'a>], hits: &mut Hits<'a>) {
+pub(super) fn check<'a>(
+    checks: &AttributeChecks,
+    owner: SyntaxNode<'a>,
+    attrs: &[Meta<'a>],
+    rust: (u16, u16),
+    hits: &mut Hits<'a>,
+) {
     let src = owner.source();
     let mut seen = BTreeMap::new();
     let mut packed = None;
@@ -24,6 +30,7 @@ pub(super) fn check<'a>(checks: &AttributeChecks, owner: SyntaxNode<'a>, attrs: 
         _ => None,
     });
     let item = owner.kind() == N::Item;
+    let separate = matches!(owner.kind(), N::Aggregate | N::Expression | N::Postfix | N::Binary);
     let keyword = if item && (checks.import || checks.packed) {
         words.next()
     } else {
@@ -97,7 +104,9 @@ pub(super) fn check<'a>(checks: &AttributeChecks, owner: SyntaxNode<'a>, attrs: 
                             .advice("enable the restriction lints you need individually"),
                         );
                     }
-                    if checks.duplicate {
+                    // Clippy compares the attributes of one field, arm or item. An expression owner holds those of
+                    // several fields (pyo3), and the condition of a `cfg_attr` is not evaluated here (memchr).
+                    if checks.duplicate && !meta.conditional && !separate {
                         let first = seen
                             .entry((name, arg.tool, arg.name))
                             .or_insert_with(|| arg.range.clone());
@@ -141,8 +150,10 @@ pub(super) fn check<'a>(checks: &AttributeChecks, owner: SyntaxNode<'a>, attrs: 
             ));
         }
     }
+    // `#[repr(Rust)]` is stable since Rust 1.74. Before, the driver reports nothing (aho-corasick declares 1.60).
     if let Some(label) = packed
         && !qualified
+        && rust >= (1, 74)
     {
         let start = owner.children().find_map(|e| match e {
             Element::Node(n) if n.kind() != N::Attribute => Some(n.range().start),

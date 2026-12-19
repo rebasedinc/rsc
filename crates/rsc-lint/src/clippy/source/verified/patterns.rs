@@ -1,7 +1,7 @@
 use super::*;
 use rsc_syntax::Literal;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, defaults: bool) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, defaults: bool, minor: u32) {
     for item in items(root) {
         let mut statement = None;
         let mut consts = Vec::new();
@@ -45,12 +45,25 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, defaults: bool) {
                 _ => {}
             }
         }
-        // `Option::map` is not a const function.
+        // The pinned `matches` pass checks these rules outside a const context only (const-oid, encode_unicode,
+        // schemars).
         if !consts.is_empty() {
             out.0.retain(|r| {
-                r.finding.rule != "clippy::manual_map" || !consts.iter().any(|c| c.contains(&r.finding.range.start))
+                !matches!(
+                    r.finding.rule,
+                    "clippy::manual_map"
+                        | "clippy::manual_unwrap_or"
+                        | "clippy::manual_unwrap_or_default"
+                        | "clippy::manual_filter"
+                        | "clippy::manual_ok_err"
+                        | "clippy::match_wild_err_arm"
+                ) || !consts.iter().any(|c| c.contains(&r.finding.range.start))
             });
         }
+    }
+    // `matches!` is stable since Rust 1.42 (unicode-normalization declares 1.36).
+    if minor < 42 {
+        out.0.retain(|r| r.finding.rule != "clippy::match_like_matches_macro");
     }
 }
 
@@ -73,11 +86,13 @@ fn if_let(n: Node<'_>, out: &mut Output) {
             MACHINE,
             format!("if {}.is_some()", src(v)),
         );
+    // The inner body must not use the binding, which the collapsed pattern moves (aws-smithy-xml, slab).
     } else if let Some(nested) = inner(yes)
-        && let Some((next, _, None)) = branches(nested)
+        && let Some((next, body, None)) = branches(nested)
         && next.kind() == N::Let
         && let (Some(binding), Some(sub), Some(value)) = (arg(p), first(next), arg(next))
         && binding.text() == value.text()
+        && occurrences(body, src(binding)).next().is_none()
     {
         out.add(
             "clippy::collapsible_match",
@@ -340,7 +355,8 @@ fn pair(n: Node<'_>, [v, p, a, q, b]: [Node<'_>; 5], defaults: bool, out: &mut O
                     .replace(MACHINE, format!("{x}.map(|{key}| {})", expression(value)));
                 }
             }
-        } else if y == key && b.kind() == N::Literal {
+        // A borrowed scrutinee binds `&T`, and the pinned rule needs one type in both arms (cc).
+        } else if y == key && b.kind() == N::Literal && !x.starts_with('&') {
             if defaults && z == "0" {
                 out.add(
                     "clippy::manual_unwrap_or_default",

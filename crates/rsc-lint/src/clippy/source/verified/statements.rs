@@ -74,7 +74,13 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             scope.walk(s, out);
             if head.kind() == N::Pattern {
                 let key = src(head);
-                let Some(value) = s.child_nodes().skip(1).find(|n| n.kind() != N::Type) else {
+                // An attribute stands before the pattern (sdd: `#[allow(deprecated)] let _result = ..`).
+                let Some(value) = s
+                    .child_nodes()
+                    .filter(|n| n.kind() != N::Attribute)
+                    .skip(1)
+                    .find(|n| n.kind() != N::Type)
+                else {
                     if let Some(next) = body.get(i + 1).copied().and_then(one) {
                         late(s, key, next, out);
                     }

@@ -27,7 +27,14 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
         let attrs: Vec<_> = item.child_nodes().filter(|a| a.kind() == N::Attribute).collect();
         // The pinned docs pass skips `#[doc(hidden)]` and docs that a macro other than `include_str!` gives. A module
         // has the attributes of its `mod` item and of its file.
-        let skipped = attrs.iter().any(|a| doc_hidden(*a) || macro_doc(*a, root))
+        // An included file that the host did not supply hides the sections of the docs (radium).
+        let unread = |a: Node<'_>| {
+            src(a).starts_with("#[doc = include_str!(")
+                && include.is_none_or(|(path, _)| src(a) != format!("#[doc = include_str!({path:?})]"))
+        };
+        let skipped = attrs
+            .iter()
+            .any(|a| doc_hidden(*a) || macro_doc(*a, root) || unread(*a))
             || item.kind() == N::File && exports.hidden(false);
         let mut lines = Vec::new();
         for &a in &attrs {
@@ -493,15 +500,30 @@ fn doctest(tags: &Tags, block: &[(usize, &str)], out: &mut Output) {
     if tags.no_run || tags.test_harness {
         return;
     }
-    if let Some(at) = tokens
-        .windows(4)
-        .find(|w| matches!([w[0].0, w[1].0, w[2].0, w[3].0], ["#", "[", "test", "]"]))
-    {
-        out.add(
-            "clippy::test_attr_in_doctest",
-            "unit tests in doctest are not executed",
-            file(at[0].1.start)..file(at[3].1.end),
-        );
+    // The pinned scan consumes each token that it compares, also on a mismatch, so a hidden `#` line right before
+    // `#[test]` takes its `#` (config).
+    if !text.contains("#[test]") {
+        return;
+    }
+    let mut i = 0;
+    while let Some(t) = tokens.get(i) {
+        i += 1;
+        if t.0 != "#" {
+            continue;
+        }
+        let Some(n) = ["[", "test", "]"]
+            .iter()
+            .zip(i..)
+            .position(|(w, k)| tokens.get(k).is_none_or(|x| x.0 != *w))
+        else {
+            out.add(
+                "clippy::test_attr_in_doctest",
+                "unit tests in doctest are not executed",
+                file(t.1.start)..file(tokens.get(i + 2).map_or(t.1.end, |x| x.1.end)),
+            );
+            return;
+        };
+        i += n + 1;
     }
 }
 
@@ -962,8 +984,11 @@ impl<'a> Words<'a> {
                     self.pending.push(hit);
                 }
             }
-            // A table has no range of its own. Clippy reports its words only when a later paragraph ends.
-            out.0.append(&mut self.pending);
+            // A table has no range of its own. Clippy reports its words only when a later paragraph, heading or item
+            // ends, so the end of a table or of the comment keeps them back (bindgen).
+            if block.is_some() {
+                out.0.append(&mut self.pending);
+            }
             // Clippy accepts a paragraph that introduces a list or a code block.
             let follows = if text.is_empty() { next } else { line };
             let opens = follows.trim_start();

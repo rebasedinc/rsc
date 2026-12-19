@@ -173,8 +173,13 @@ fn condition(f: Node<'_>, n: Node<'_>, out: &mut Output) {
                 test.range(),
             )
             .also(next.range());
+        // Clippy checks a whole `if` chain from its first `if`, and a shared statement must not change a local of the
+        // condition (arrow).
         } else if let (Some(a), Some(b)) = (first(then), first(other))
             && src(a) == src(b)
+            && !changes(a, test)
+            && !nodes(f, N::Expression)
+                .any(|m| branches(m).is_some_and(|(_, _, o)| o.is_some_and(|o| o.range() == n.range())))
         {
             let hit = out.add(
                 "clippy::branches_sharing_code",
@@ -324,4 +329,21 @@ fn borrowed(n: Node<'_>, inner: Node<'_>, out: &mut Output) {
         parts.push((n.range().start..inner.range().start, String::new()));
         out.add(RULE, message, n.range()).parts(MACHINE, parts);
     }
+}
+
+// A statement that assigns to a local of the condition, or borrows one mutably, can change the condition.
+fn changes(s: Node<'_>, test: Node<'_>) -> bool {
+    let used = |x: Node<'_>| {
+        x.tokens()
+            .next()
+            .is_some_and(|(_, r)| occurrences(test, slice(x, r)).next().is_some())
+    };
+    nodes(s, N::Binary).any(|b| {
+        binary(b).is_some_and(|[l, o, _]| {
+            matches!(
+                src(o),
+                "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
+            ) && used(l)
+        })
+    }) || nodes(s, N::Prefix).any(|p| src(p).starts_with("&mut") && p.child_nodes().next().is_some_and(used))
 }

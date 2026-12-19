@@ -370,7 +370,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                     hit.replace(MACHINE, format!("Box::into_non_null({})", src(value)));
                 }
             }
-            if let Some(left) = direct_call(n, "std::mem::swap").and_then(|x| src(x).strip_prefix("&mut *")) {
+            // The pinned rule needs a raw pointer under `&mut *`. A guard or a box derefs to a place (aws-config).
+            if let Some(left) = direct_call(n, "std::mem::swap").and_then(|x| src(x).strip_prefix("&mut *"))
+                && ty(i, left).is_some_and(|t| t.starts_with("*mut ") || t.starts_with("*const "))
+            {
                 let hit = out.add(
                     "clippy::swap_ptr_to_ref",
                     "call to `core::mem::swap` with a parameter derived from a raw pointer",

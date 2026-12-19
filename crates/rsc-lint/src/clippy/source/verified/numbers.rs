@@ -52,7 +52,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                     }
                 }
                 N::Binary => {
-                    arithmetic(item, n, out);
+                    arithmetic(functions.last().copied().unwrap_or(item), n, out);
                     let here = n.range();
                     let span = group
                         .clone()
@@ -246,13 +246,18 @@ fn arithmetic(item: Node<'_>, n: Node<'_>, out: &mut Output) {
                 n.range(),
             );
         }
-        "*" if y == "-1" && a.kind() == N::Path => out
-            .add(
+        // The pinned rule needs a primitive number. Another type can define `Mul` in its own way (fraction).
+        "*" if y == "-1"
+            && a.kind() == N::Path
+            && ty(item, x).is_some_and(|t| integer_type(t) || matches!(t, "f32" | "f64")) =>
+        {
+            out.add(
                 "clippy::neg_multiply",
                 "this multiplication by -1 can be written more succinctly",
                 n.range(),
             )
-            .replace(MACHINE, format!("-{x}")),
+            .replace(MACHINE, format!("-{x}"));
+        }
         "^" if integer(a).is_some() && integer(b).is_some() => {
             out.add(
                 "clippy::suspicious_xor_used_as_pow",
@@ -273,11 +278,12 @@ fn bounds(n: Node<'_>, a: Node<'_>, b: Node<'_>, out: &mut Output) {
     }
     let x = src(v);
     match (src(l), src(r), word(n, "||") || op(n, "||").is_some()) {
+        // The constants must belong to a float type. `Self::INFINITY` can be another type (sqlx-postgres).
         (left, right, or)
             if left == right
-                && src(lo)
-                    .strip_suffix("::INFINITY")
-                    .is_some_and(|t| src(hi) == format!("{t}::NEG_INFINITY")) =>
+                && src(lo).strip_suffix("::INFINITY").is_some_and(|t| {
+                    src(hi) == format!("{t}::NEG_INFINITY") && matches!(t.rsplit("::").next(), Some("f32" | "f64"))
+                }) =>
         {
             if or && left == "==" {
                 out.add(

@@ -638,7 +638,7 @@ These comparisons cannot decide a project result or authorize an edit.
 | [Signatures](../../crates/rsc-lint/tests/fixtures/stock/signatures.rs) | Resolve exports, trait declarations, return types, pointer uses and the default size and count limits. |
 | [Bindings](../../crates/rsc-lint/tests/fixtures/stock/bindings.rs) | Supply `single-char-binding-names-threshold`. Count visible parameters and direct bindings once. Restore the names on block exit. |
 | [Operators](../../crates/rsc-lint/tests/fixtures/stock/operators.rs) | Verify built-in operations, signs, scalar bounds, constants, operand effects and the use of the result. |
-| [Patterns](../../crates/rsc-lint/tests/fixtures/stock/patterns.rs) | Check variant coverage, binding modes, guards and destructor order. |
+| [Patterns](../../crates/rsc-lint/tests/fixtures/stock/patterns.rs) | Supply the minimum Rust minor version. Check variant coverage, binding modes, guards and destructor order. |
 | [Loops](../../crates/rsc-lint/tests/fixtures/stock/loops.rs) | Resolve iterator methods, element types, index uses, mutation and all exits. |
 | [Formatting](../../crates/rsc-lint/tests/fixtures/stock/format.rs) | Resolve the outer and nested macros and the formatting traits. Translate group offsets to file bytes. |
 | [Documentation](../../crates/rsc-lint/tests/fixtures/stock/docs.rs) | Supply the resolved include path and contents. Check Markdown links, code blocks and the public signature. |
@@ -689,7 +689,7 @@ Each group covers direct forms with verified facts. Use `Group::Unknown` when th
 | [Macros](../../crates/rsc-lint/tests/fixtures/stock/groups/macros/lib.rs) | Supply the external macros in resolution order, including implicit references. Unrelated expansions can suppress this check. |
 | [Settings](../../crates/rsc-lint/tests/fixtures/stock/groups/settings/lib.rs) | Supply canonical disallowed paths, the minimum Rust minor version and the complexity limit. |
 | [Futures](../../crates/rsc-lint/tests/fixtures/stock/groups/async/lib.rs) | Verify guard lifetimes, live captures, drop order, auto traits and future sizes. The size limit includes equality. |
-| [Iterators](../../crates/rsc-lint/tests/fixtures/stock/groups/iterators/lib.rs) | Check iterator trait selection, termination, hasher identity, receiver types and later iterator uses. |
+| [Iterators](../../crates/rsc-lint/tests/fixtures/stock/groups/iterators/lib.rs) | Supply the minimum Rust minor version. Check iterator trait selection, termination, hasher identity, receiver types and later iterator uses. |
 | [Layout](../../crates/rsc-lint/tests/fixtures/stock/groups/layout/lib.rs) | Use compiler frame sizes from this revision. Verify byte array sizes, variant layout, representation and argument limits. |
 | [Control flow](../../crates/rsc-lint/tests/fixtures/stock/groups/flow/lib.rs) | Resolve calls, constant expressions, mutation and panic paths. Supply macro definition ranges. Count direct function values in first-use order. Exclude exports and test functions. |
 | [Borrows](../../crates/rsc-lint/tests/fixtures/stock/groups/borrows/lib.rs) | Verify last uses, adjustment and binding modes, aliasing, mutability and capture. |

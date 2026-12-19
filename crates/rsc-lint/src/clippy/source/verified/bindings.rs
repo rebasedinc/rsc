@@ -20,12 +20,7 @@ impl<'a> Names<'a> {
                 self.single.push((value, span));
             }
         } else if value.len() >= 3 && value.is_ascii() {
-            if let Some(q) = self.other.iter().find(|old| {
-                let key = old.0;
-                key.len() == value.len()
-                    && key.as_bytes().first() == value.as_bytes().first()
-                    && value.bytes().zip(key.bytes()).filter(|(a, b)| a != b).count() == 1
-            }) {
+            if let Some(q) = self.other.iter().find(|old| similar(old.0, value)) {
                 out.add(
                     "clippy::similar_names",
                     "binding's name is too similar to existing binding",
@@ -97,5 +92,26 @@ pub(super) fn run(root: Node<'_>, limit: u64, out: &mut Output) {
                 stack[start..].reverse();
             }
         }
+    }
+}
+
+// The pinned `equal_length_strs_not_similar` for two names with the same first letter. Digits count as equal
+// (schemars: `schema_obj1`, `schema_obj2`), two names of three letters stay apart, and so do `foo_x` and `foo_y`.
+fn similar(a: &str, b: &str) -> bool {
+    let same = |(x, y): (u8, u8)| x == y || (x.is_ascii_digit() && y.is_ascii_digit());
+    let pairs: Vec<(u8, u8)> = a.bytes().zip(b.bytes()).collect();
+    let [first, middle @ .., last] = pairs.as_slice() else {
+        return false;
+    };
+    if a.len() != b.len() || a.len() <= 3 || first.0 != first.1 {
+        return false;
+    }
+    if same(*last) {
+        middle.iter().filter(|p| !same(**p)).count() == 1
+    } else {
+        let [inner @ .., second] = middle else {
+            return false;
+        };
+        same(*second) && second.0 != b'_' && inner.iter().all(|p| same(*p))
     }
 }

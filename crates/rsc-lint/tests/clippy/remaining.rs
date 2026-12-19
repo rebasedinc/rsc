@@ -291,7 +291,7 @@ fn futures() {
 fn iterators() {
     compare(
         include_str!("../fixtures/stock/groups/iterators/lib.rs"),
-        Group::Iterators,
+        Group::Iterators(u32::MAX),
         cases::iterators,
     );
 }
@@ -1061,7 +1061,10 @@ fn recursive_parameter_uses() {
 #[test]
 fn control_flow_edits() {
     let input = "fn show(a:&[u8]){a.iter().for_each(|n|{if *n==0{return;} println!(\"{n}\");});}";
-    assert_eq!(proposals(input, Group::Iterators, "clippy::needless_for_each"), [None]);
+    assert_eq!(
+        proposals(input, Group::Iterators(u32::MAX), "clippy::needless_for_each"),
+        [None]
+    );
     let binding = "clippy::manual_let_else";
     assert_eq!(
         proposals(
@@ -1286,7 +1289,6 @@ fn boolean_context() {
             "if c { 2 } else if a { 1 } else { 0 }",
             "if c { 2 } else { i32::from(a) }",
         ),
-        ("needless_ifs", "if a {}", "{}"),
     ] {
         let wrap = |s: &str| format!("fn f(a:bool,b:bool,c:bool){{let _={s};}}");
         assert_eq!(
@@ -1626,7 +1628,7 @@ fn documentation_words() {
             &["https://example.com/x"],
         ),
         ("/// Uses foo_bar` here.", &["Uses foo_bar` here."]),
-        ("/// | a | foo_bar |\n/// |---|---|\n/// | c | d |", &["foo_bar"]),
+        ("/// | a | foo_bar |\n/// |---|---|\n/// | c | d |", &[]),
         (
             "/// | a | foo_bar |\n/// |---|---|\n/// | c | d |\n///\n/// After.",
             &["foo_bar"],

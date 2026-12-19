@@ -96,14 +96,15 @@ fn declaration(i: Node<'_>, exports: Exports<'_>, out: &mut Output, empty: &mut 
     let fields: Vec<_> = i.child_nodes().filter(|f| f.kind() == N::Field).collect();
     let enumeration = word(i, "enum");
     if enumeration && fields.is_empty() {
-        out.add("clippy::empty_enums", "enum with no variants", i.range());
+        out.add("clippy::empty_enums", "enum with no variants", declared(i));
     }
     if let Some(public) = open(i, exports) {
         let start = public.range().start;
         if !i
             .child_nodes()
             .any(|c| c.kind() == N::Attribute && src(c) == "#[non_exhaustive]")
-            && (enumeration || fields.iter().all(|f| child(*f, N::Visibility).is_some()))
+            // Each field must be public: `pub(crate)` keeps the struct closed (tinystr).
+            && (enumeration || fields.iter().all(|f| child(*f, N::Visibility).is_some_and(|v| src(v) == "pub")))
         {
             let span = start..i.range().end;
             let hit = if enumeration {
@@ -153,7 +154,6 @@ fn declaration(i: Node<'_>, exports: Exports<'_>, out: &mut Output, empty: &mut 
         }
     }
     let prefix = key.to_lowercase();
-    let mut shared = None;
     for f in &fields {
         let Some(r) = ident(*f) else { continue };
         let value = slice(*f, r.clone());
@@ -167,35 +167,23 @@ fn declaration(i: Node<'_>, exports: Exports<'_>, out: &mut Output, empty: &mut 
                 f.range().start..r.end,
             );
         }
-        if child(i, N::Visibility).is_none() {
-            if !enumeration && value.split_once('_').is_some_and(|(s, _)| s == prefix) {
-                out.add(
-                    "clippy::struct_field_names",
-                    "field name starts with the struct's name",
-                    f.range(),
-                );
-            }
-            if enumeration
-                && let Some((end, _)) = value.char_indices().skip(1).find(|(_, c)| c.is_uppercase())
-                && let Some(prefix) = value.get(..end)
-            {
-                shared.get_or_insert(prefix);
-            }
+        if child(i, N::Visibility).is_none() && !enumeration && value.split_once('_').is_some_and(|(s, _)| s == prefix)
+        {
+            out.add(
+                "clippy::struct_field_names",
+                "field name starts with the struct's name",
+                f.range(),
+            );
         }
     }
     if fields.len() >= 3 && child(i, N::Visibility).is_none() {
-        if let Some(p) = shared
-            && fields.iter().all(|f| name(*f).is_some_and(|v| v.starts_with(p)))
-        {
-            out.add(
-                "clippy::enum_variant_names",
-                format!("all variants have the same prefix: `{p}`"),
-                i.range(),
-            );
-        } else if !enumeration
-            && fields
-                .iter()
-                .all(|f| name(*f).is_some_and(|v| v.starts_with(&format!("{prefix}_"))))
+        if enumeration {
+            if let Some(message) = affix(fields.iter().filter_map(|f| name(*f))) {
+                out.add("clippy::enum_variant_names", message, declared(i));
+            }
+        } else if fields
+            .iter()
+            .all(|f| name(*f).is_some_and(|v| v.starts_with(&format!("{prefix}_"))))
         {
             out.add(
                 "clippy::struct_field_names",
@@ -332,8 +320,14 @@ fn without_default(root: Node<'_>, t: &str) -> bool {
 
 fn constructor(root: Node<'_>, n: Node<'_>, out: &mut Output) {
     if let Some(t) = src(n).strip_suffix("::default()")
-        && items(root)
-            .any(|i| name(i) == Some(t) && word(i, "struct") && src(i).ends_with(';') && child(i, N::Field).is_none())
+        // A `#[non_exhaustive]` struct keeps its constructor (aws-config).
+        && items(root).any(|i| {
+            name(i) == Some(t)
+                && word(i, "struct")
+                && src(i).ends_with(';')
+                && child(i, N::Field).is_none()
+                && !i.child_nodes().any(|a| a.kind() == N::Attribute && src(a) == "#[non_exhaustive]")
+        })
     {
         out.add(
             "clippy::default_constructed_unit_structs",
@@ -414,4 +408,67 @@ fn constructor(root: Node<'_>, n: Node<'_>, out: &mut Output) {
         )
         .replace(MACHINE, proposal);
     }
+}
+
+// The pinned `check_enum_common_affix`: the camel-case words that all variants share at the start, else at the end.
+// A variant of one word ends the check (ron: `Range`).
+fn affix<'a>(names: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut names = names.peekable();
+    let first = camel_words(names.peek()?);
+    let (mut pre, mut post) = (first.clone(), first.into_iter().rev().collect::<Vec<_>>());
+    for v in names {
+        let words = camel_words(v);
+        if words.len() == 1 {
+            return None;
+        }
+        pre = pre
+            .iter()
+            .zip(&words)
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| *a)
+            .collect();
+        post = post
+            .iter()
+            .zip(words.iter().rev())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| *a)
+            .collect();
+    }
+    if !pre.iter().all(|p| p.is_empty() || *p == "_") {
+        Some(format!("all variants have the same prefix: `{}`", pre.concat()))
+    } else if post.is_empty() {
+        None
+    } else {
+        post.reverse();
+        Some(format!("all variants have the same postfix: `{}`", post.concat()))
+    }
+}
+
+// The pinned `camel_case_split`. A name whose last character is not lowercase is one word (termcolor:
+// `InvalidAnsi256`), and a character that is neither upper- nor lowercase stops the backward scan.
+fn camel_words(s: &str) -> Vec<&str> {
+    let start = |from: usize| {
+        let mut chars = s.char_indices().rev();
+        if !chars.next().is_some_and(|(_, c)| c.is_lowercase()) {
+            return s.len();
+        }
+        let mut last = s.len();
+        for (i, c) in chars.take_while(|(i, _)| *i >= from) {
+            if c.is_uppercase() {
+                last = i;
+            } else if !c.is_lowercase() {
+                return last;
+            }
+        }
+        last
+    };
+    let mut offsets = vec![0];
+    let mut at = start(0);
+    while at < s.len() {
+        offsets.push(at);
+        at = start(at + 1);
+    }
+    offsets.push(at);
+    offsets.dedup();
+    offsets.windows(2).filter_map(|w| s.get(w[0]..w[1])).collect()
 }
