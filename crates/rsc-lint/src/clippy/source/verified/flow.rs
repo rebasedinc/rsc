@@ -1,7 +1,8 @@
 use super::*;
 use std::collections::{BTreeMap, btree_map::Entry};
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, origins: &[(&str, Span)], single: bool) {
+// `unwrap`: `may-panic-functions` of `clippy.toml` names `Option::unwrap`. The pinned rule reads no other source.
+pub(super) fn run(root: Node<'_>, out: &mut Output, origins: &[(&str, Span)], single: bool, unwrap: bool) {
     let origin = |key: &str| origins.iter().find(|(s, _)| *s == key).map(|(_, r)| r.clone());
     for i in items(root) {
         if function(i)
@@ -68,7 +69,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, origins: &[(&str, Span)], si
                         r,
                     );
                 }
-                if let Some(v) = method(n, "unwrap")
+                if unwrap
+                    && let Some(v) = method(n, "unwrap")
                     && ty(i, src(v)).is_some_and(|s| s.starts_with("Option<"))
                     && !src(i).contains("// Panic:")
                 {

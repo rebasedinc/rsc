@@ -176,11 +176,32 @@ fn use_self(root: Node<'_>, i: Node<'_>, out: &mut Output) {
             word(d, "trait") && title(d).is_some_and(|r| slice(d, r) == t) && occurrences(d, key).next().is_some()
         })
     });
+    // A tuple variant that no call follows is a function value. Its type is not `Self`, and the pinned rule compares
+    // the type of the expression (toml_edit: `.map(Item::Value)`).
+    let tuples: Vec<&str> = nodes(root, N::Item)
+        .filter(|d| named(*d, &["enum"]))
+        .flat_map(|d| d.child_nodes().filter(|f| f.kind() == N::Field))
+        .filter(|f| {
+            title(*f).is_some_and(|r| {
+                f.source()
+                    .get(r.end..f.range().end)
+                    .is_some_and(|t| t.trim_ascii_start().starts_with(b"("))
+            })
+        })
+        .filter_map(name)
+        .collect();
     let mut seen = Vec::new();
     for m in items(i) {
         let inner: Vec<Span> = nodes(m, N::Item)
             .filter(|x| x.range() != m.range())
             .map(|x| x.range())
+            .collect();
+        let typed: Vec<usize> = nodes(m, N::Postfix)
+            .filter(|c| method_name(*c).is_none() && src(*c).ends_with(')'))
+            .filter_map(first)
+            .chain(nodes(m, N::Pattern).flat_map(|q| q.child_nodes()))
+            .filter(|x| x.kind() == N::Path)
+            .map(|x| x.range().start)
             .collect();
         let head = signature(m);
         for p in nodes(m, N::Path) {
@@ -198,6 +219,14 @@ fn use_self(root: Node<'_>, i: Node<'_>, out: &mut Output) {
             } else {
                 continue;
             };
+            if !typed.contains(&r.start)
+                && src(p)
+                    .strip_prefix(key)
+                    .and_then(|v| v.strip_prefix("::"))
+                    .is_some_and(|v| tuples.contains(&v))
+            {
+                continue;
+            }
             seen.push(r.start);
             out.add("clippy::use_self", "unnecessary structure name repetition", at)
                 .replace(MACHINE, "Self");

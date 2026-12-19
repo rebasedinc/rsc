@@ -1,10 +1,16 @@
 //! Compare resolved Rust input, alternate editions and policy interactions against the pinned driver.
 use super::{cases, source_finding, spelling::Finding};
-use rsc_lint::clippy::verified::{Group, check};
+use rsc_lint::clippy::config::ClippyConfig;
+use rsc_lint::clippy::verified::{Group, check, check_configured};
 use rsc_syntax::Edition;
 use std::collections::BTreeSet;
 
 fn compare(source: &str, group: Group<'_>, expected: fn(bool) -> Vec<Finding>) {
+    configured(source, group, expected, &ClippyConfig::default());
+}
+
+/// Compare a stock source that the driver checked with a `clippy.toml`.
+fn configured(source: &str, group: Group<'_>, expected: fn(bool) -> Vec<Finding>, config: &ClippyConfig) {
     let rules = expected(true).into_iter().map(|h| h.rule).collect::<BTreeSet<_>>();
     for edition in [Edition::E2021, Edition::E2024] {
         let tree = rsc_syntax::parse(source.as_bytes(), edition);
@@ -13,7 +19,14 @@ fn compare(source: &str, group: Group<'_>, expected: fn(bool) -> Vec<Finding>) {
             .chain(std::iter::once(Some("")))
             .chain(rules.iter().copied().map(Some))
         {
-            let hits = check(tree.root(), group, |rule| selected.is_none_or(|r| r == rule)).expect("valid source");
+            let hits = check_configured(
+                tree.root(),
+                group,
+                |rule| selected.is_none_or(|r| r == rule),
+                None,
+                config,
+            )
+            .expect("valid source");
             let mut rows = expected(true);
             if edition == Edition::E2024 {
                 rows.retain(|h| !matches!(h.rule, "clippy::block_scrutinee" | "clippy::if_let_mutex"));
@@ -300,12 +313,21 @@ fn layout() {
 }
 
 /// Identify recursive calls and caller locations. Preserve the supplied macro definition ranges.
+/// `undocumented_may_panic_call` needs the `may-panic-functions` list of the fixture's `clippy.toml`. Without it the
+/// pinned rule reports nothing (corpus run 102: arrow gave three wrong warnings for `Option::unwrap`).
 #[test]
 fn flow() {
-    compare(
-        include_str!("../fixtures/stock/groups/flow/lib.rs"),
-        Group::Flow(&[("println", 4531..4532), ("panic", 2260..2324), ("write", 21923..21969)]),
-        cases::flow,
+    let source = include_str!("../fixtures/stock/groups/flow/lib.rs");
+    let group = Group::Flow(&[("println", 4531..4532), ("panic", 2260..2324), ("write", 21923..21969)]);
+    let (config, problems) = ClippyConfig::read(include_bytes!("../fixtures/stock/groups/flow/clippy.toml"));
+    assert!(problems.is_empty(), "{problems:?}");
+    configured(source, group, cases::flow, &config);
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let rule = "clippy::undocumented_may_panic_call";
+    assert!(
+        check(tree.root(), group, |r| r == rule)
+            .expect("valid source")
+            .is_empty()
     );
 }
 
@@ -642,6 +664,7 @@ use std::collections::HashMap;";
 /// The name in a generic argument counts too. An inner item keeps the name. The trait of a trait implementation is no
 /// self type.
 /// A trait of the file that names the type in a signature fixes that signature in the implementation.
+/// A tuple variant that no call follows is a function value without the type `Self`, so it keeps its name (toml_edit).
 #[test]
 fn use_self_paths() {
     let input = b"struct P { x: u8 }
@@ -652,7 +675,11 @@ impl E { fn f(&self) -> u8 { match self { E::A => 1, E::B => 2 } } }
 impl Default for P { fn default() -> P { Self::new() } }
 impl std::fmt::Display for P { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { std::fmt::Display::fmt(&self.x, f) } }
 impl T for P { fn t(&self) -> P { P::new() } }
-impl P { fn g() { struct Q; impl Q { fn q() -> Q { Q } } } }";
+impl P { fn g() { struct Q; impl Q { fn q() -> Q { Q } } } }
+enum V { A(u8), B }
+impl V { fn m(o: Option<u8>) -> Option<V> { o.map(V::A) } }
+impl V { fn n() -> V { V::A(1) } }
+impl V { fn p(&self) -> u8 { match self { V::A(x) => *x, V::B => 0 } } }";
     let group = Group::Imports {
         limit: 2,
         rename: ("", ""),
@@ -661,7 +688,7 @@ impl P { fn g() { struct Q; impl Q { fn q() -> Q { Q } } } }";
     let found = by_line(input, group, "clippy::use_self");
     assert_eq!(
         found.into_iter().map(|(line, _)| line).collect::<Vec<_>>(),
-        [3, 3, 3, 3, 3, 4, 4, 5, 7, 8, 8]
+        [3, 3, 3, 3, 3, 4, 4, 5, 7, 8, 8, 10, 11, 11, 12, 12]
     );
 }
 

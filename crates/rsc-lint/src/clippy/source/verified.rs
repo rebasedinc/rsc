@@ -472,7 +472,13 @@ pub fn check_configured(
             by_value,
             variant,
         } => layout::run(root, &mut out, frames, [array, stack, by_value, variant]),
-        Group::Flow(origins) => flow::run(root, &mut out, origins, enabled("clippy::single_call_fn")),
+        Group::Flow(origins) => {
+            let unwrap = config
+                .strings("may-panic-functions")
+                .iter()
+                .any(|p| matches!(*p, "std::option::Option::unwrap" | "core::option::Option::unwrap"));
+            flow::run(root, &mut out, origins, enabled("clippy::single_call_fn"), unwrap);
+        }
         Group::Borrows => borrows::run(root, &mut out, enabled("clippy::ref_patterns")),
         Group::Platform => platform::run(root, &mut out, exports),
         Group::External => external::run(root, &mut out),

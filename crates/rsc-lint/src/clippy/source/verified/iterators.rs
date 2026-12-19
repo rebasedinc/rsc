@@ -24,22 +24,32 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                     i.range(),
                 );
             }
+            // The pinned rule wants `iter` for `&T` and `iter_mut` for `&mut T`, in `T` or in its `Deref` chain. The
+            // type must stand in the file, where its inherent methods and its `Deref` can be read (arrow, sdd).
             if src(t) == "IntoIterator"
-                && let Some(key) = i
-                    .child_nodes()
-                    .filter(|x| x.kind() == N::Type)
-                    .nth(1)
-                    .filter(|t| src(*t).starts_with('&'))
-                    .and_then(|t| child(t, N::Type))
-                && !items(root).any(|m| {
-                    child(m, N::Type).is_some_and(|x| src(x) == src(key)) && items(m).any(|a| name(a) == Some("iter"))
-                })
+                && let Some(r) = i.child_nodes().filter(|x| x.kind() == N::Type).nth(1)
+                && src(r).starts_with('&')
+                && let Some(base) = child(r, N::Type).and_then(self_type)
+                && items(root).any(|d| ["struct", "enum", "union"].iter().any(|k| word(d, k)) && name(d) == Some(base))
             {
-                out.add(
-                    "clippy::into_iter_without_iter",
-                    "`IntoIterator` implemented for a reference type without an `iter` method",
-                    i.range(),
-                );
+                let wanted = if word(r, "mut") { "iter_mut" } else { "iter" };
+                if !items(root).any(|m| {
+                    word(m, "impl")
+                        && m.child_nodes()
+                            .filter(|x| x.kind() == N::Type)
+                            .nth(usize::from(word(m, "for")))
+                            .and_then(self_type)
+                            == Some(base)
+                        && (items(m).any(|a| name(a) == Some(wanted))
+                            || (word(m, "for")
+                                && child(m, N::Type).is_some_and(|x| src(x).rsplit("::").next() == Some("Deref"))))
+                }) {
+                    out.add(
+                        "clippy::into_iter_without_iter",
+                        format!("`IntoIterator` implemented for a reference type without an `{wanted}` method"),
+                        i.range(),
+                    );
+                }
             }
             for m in items(i).filter(|m| name(*m) == Some("iter")) {
                 if child(m, N::Type).is_some_and(|r| src(r).contains("::Iter<")) {
@@ -208,4 +218,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             }
         }
     }
+}
+
+// The name of a type without its generic arguments.
+fn self_type(t: Node<'_>) -> Option<&str> {
+    src(t).split('<').next().map(str::trim)
 }

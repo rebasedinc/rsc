@@ -64,9 +64,18 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
                     .also(v.range())
                     .edit(v.range(), REVIEW, format!("{} - {}", src(a), src(z)));
                 }
+                // The pinned rule needs an unsigned divisor without side effects. A signed `checked_div` also fails
+                // on `MIN / -1` (ndarray), and a call can differ between the test and the division (bytemuck).
                 if let Some((a, z)) = op(c, "!=")
                     && integer(z) == Some(0)
+                    && place(a)
                     && let Some(div) = nodes(b, N::Binary).find(|d| op(*d, "/").is_some_and(|(_, r)| src(r) == src(a)))
+                    && matches!(
+                        rsc_analysis::Declared::of(root, f).ty(a),
+                        Some(rsc_analysis::Type::Stated(
+                            "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
+                        ))
+                    )
                 {
                     out.add("clippy::manual_checked_ops", "manual checked division", c.range())
                         .also(div.range());

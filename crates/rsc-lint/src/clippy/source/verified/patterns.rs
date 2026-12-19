@@ -1,4 +1,5 @@
 use super::*;
+use rsc_syntax::Literal;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output, defaults: bool) {
     for item in items(root) {
@@ -140,6 +141,14 @@ fn arms(root: Node<'_>, n: Node<'_>, statement: Option<Node<'_>>, defaults: bool
                 && let Some(key) = arg(p)
                 && lhs.text() == key.text()
                 && rhs.kind() == N::Literal
+                // The pinned rule needs one type on both sides. A string also compares with `String`, `Ident` and
+                // other types through `PartialEq<str>`, so it needs the type of the binding (thiserror, zvariant).
+                && !matches!(
+                    rhs.single_token(),
+                    Some(Kind::Literal(
+                        Literal::Str | Literal::RawStr | Literal::ByteStr | Literal::RawByteStr | Literal::CStr | Literal::RawCStr
+                    ))
+                )
             {
                 out.add("clippy::redundant_guards", "redundant guard", guard.range())
                     .parts(
@@ -295,9 +304,12 @@ fn pair(n: Node<'_>, [v, p, a, q, b]: [Node<'_>; 5], defaults: bool, out: &mut O
                 )
                 .replace(MACHINE, format!("({x}).as_ref()"));
             } else {
+                // A rebuilt reference needs a coercion: a borrowed scrutinee binds `&T` for another expected type
+                // (aws-smithy-types), and `&mut T` gets a reborrow (sqlx). The pinned rules then stay silent.
+                let coerced = src(value) == key && (x.starts_with('&') || x.contains("&mut") || x.contains("_mut("));
                 // A tuple pattern binds references through a reference scrutinee, so the rebuilt value can have
                 // another type (hashbrown). The pinned rule compares types.
-                if src(value) == key && identifier(binding) {
+                if src(value) == key && identifier(binding) && !coerced {
                     out.add(
                         "clippy::needless_match",
                         "this match expression is unnecessary",
@@ -307,10 +319,18 @@ fn pair(n: Node<'_>, [v, p, a, q, b]: [Node<'_>; 5], defaults: bool, out: &mut O
                 }
                 // A borrow can need a coercion to the expected type, such as a reborrow, and `map` performs none.
                 // The pinned rule then stays silent.
+                // The pinned closure check assumes a moved field of a local, and the driver gives no finding for a
+                // field of `self` (cookie, signal-hook-registry).
                 if ["?", "return", "break", "continue", "await"]
                     .iter()
                     .all(|k| token(value, k).is_none())
                     && !src(value).starts_with('&')
+                    && !coerced
+                    && !nodes(value, N::Postfix).any(|e| {
+                        src(e)
+                            .strip_prefix("self.")
+                            .is_some_and(|f| !f.is_empty() && f.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+                    })
                 {
                     out.add(
                         "clippy::manual_map",

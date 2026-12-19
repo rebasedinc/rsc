@@ -1385,6 +1385,35 @@ fn accepted_forms() {
         hits(Group::Arithmetic(43), "clippy::legacy_numeric_constants", legacy),
         ["(core::isize::MAX)"]
     );
+    // Corpus run 102: each form below gave a wrong warning, and each control keeps its finding.
+    // A string guard can compare `Ident` or `String` through `PartialEq<str>`, so it needs the binding type (thiserror).
+    let guards = "fn f(x: Option<u8>, i: Option<Ident>) {\n    match x {\n        Some(v) if v == 3 => {}\n        _ => {}\n    }\n    match i {\n        Some(v) if v == \"as\" => {}\n        _ => {}\n    }\n}\n";
+    assert_eq!(hits(Group::Patterns, "clippy::redundant_guards", guards), ["v == 3"]);
+    // Only a stated `&str` parameter is a coercion site. The `&Rhs` of `partial_cmp` needs the deref (http).
+    let deref = "fn take(x: &str) {}\nfn f(s: &&str, t: &&str) -> bool {\n    take(*s);\n    \"a\".partial_cmp(*t).is_some()\n}\n";
+    assert_eq!(hits(Group::Expressions, "clippy::explicit_auto_deref", deref), ["*s"]);
+    // A `Deref` target can supply `iter` (arrow), and `&mut T` needs `iter_mut` (sdd).
+    let iters = "pub struct A(Vec<u8>);\nimpl std::ops::Deref for A {\n    type Target = [u8];\n    fn deref(&self) -> &[u8] {\n        &self.0\n    }\n}\nimpl<'a> IntoIterator for &'a A {\n    type Item = &'a u8;\n    type IntoIter = std::slice::Iter<'a, u8>;\n    fn into_iter(self) -> Self::IntoIter {\n        self.0.iter()\n    }\n}\npub struct B(Vec<u8>);\nimpl B {\n    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, u8> {\n        self.0.iter_mut()\n    }\n}\nimpl<'a> IntoIterator for &'a mut B {\n    type Item = &'a mut u8;\n    type IntoIter = std::slice::IterMut<'a, u8>;\n    fn into_iter(self) -> Self::IntoIter {\n        self.iter_mut()\n    }\n}\nimpl<'a> IntoIterator for &'a B {\n    type Item = &'a u8;\n    type IntoIter = std::slice::Iter<'a, u8>;\n    fn into_iter(self) -> Self::IntoIter {\n        self.0.iter()\n    }\n}\n";
+    let found = hits(Group::Iterators, "clippy::into_iter_without_iter", iters);
+    assert_eq!(found.len(), 1);
+    assert!(found.iter().all(|h| h.starts_with("impl<'a> IntoIterator for &'a B {")));
+    // A signed divisor also fails on `MIN / -1` (ndarray), and a call can change between the test and the division.
+    let division = "fn f(a: u32, b: u32, c: isize, d: isize) {\n    if b != 0 {\n        let _ = a / b;\n    }\n    if d != 0 {\n        let _ = c / d;\n    }\n    if g() != 0 {\n        let _ = a / g();\n    }\n}\n";
+    assert_eq!(
+        hits(Group::Arithmetic(u32::MAX), "clippy::manual_checked_ops", division),
+        ["b != 0"]
+    );
+    // A rebuilt reference needs a coercion: a borrowed scrutinee (aws-smithy-types) or a `&mut` reborrow (sqlx).
+    // The driver gives no `manual_map` for a field of `self` in the value (signal-hook-registry).
+    let rebuilt = "struct S {\n    a: Option<Vec<u8>>,\n    b: Vec<u8>,\n}\nimpl S {\n    fn f(&self) -> Option<&[u8]> {\n        match &self.a {\n            Some(v) => Some(v),\n            None => None,\n        }\n    }\n    fn g(m: &mut Vec<Option<u8>>) -> Option<&mut Option<u8>> {\n        match m.get_mut(0) {\n            Some(v) => Some(v),\n            None => None,\n        }\n    }\n    fn h(&mut self, o: Option<usize>) -> Option<usize> {\n        match o {\n            Some(i) => Some(self.b.len() + i),\n            None => None,\n        }\n    }\n    fn k(o: Option<usize>) -> Option<usize> {\n        match o {\n            Some(i) => Some(i + 1),\n            None => None,\n        }\n    }\n}\n";
+    assert_eq!(
+        hits(Group::Patterns, "clippy::manual_map", rebuilt),
+        ["match o {\n            Some(i) => Some(i + 1),\n            None => None,\n        }"]
+    );
+    assert_eq!(
+        hits(Group::Patterns, "clippy::needless_match", rebuilt),
+        Vec::<String>::new()
+    );
 }
 
 /// Two default rules read a type that the syntax states, through `rsc_analysis::Declared` (corpus run 88). The pinned
