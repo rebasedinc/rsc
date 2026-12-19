@@ -4637,6 +4637,10 @@ fn inline_call_body(lim: crate::Limits, tail: SyntaxNode<'_>) -> bool {
             NodeKind::Postfix => {
                 matches!(tail.children().next(), Some(Element::Node(callee)) if free_callee(callee))
                     && !multiline_call(lim, tail)
+                    // A sole method argument past the chain width takes more rows.
+                    && !sole_argument(tail).map(chain_operand).is_some_and(|arg| {
+                        method_call(arg) && Shape::read(lim, arg).is_some_and(|chain| chain.wraps(lim, 0))
+                    })
             }
             NodeKind::Expression => crate::macro_args::Shape::call(lim, tail).is_some_and(|(_, s)| !s.wraps_arguments),
             _ => false,

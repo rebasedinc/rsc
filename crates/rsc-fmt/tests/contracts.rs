@@ -9502,3 +9502,27 @@ fn a_method_with_a_one_row_last_link_does_not_overflow() {
     check_options(target, target, width(120, Heuristics::Default));
     check_options(joined, target, width(120, Heuristics::Default));
 }
+
+/// A closure that returns a call whose sole argument is a chain past the chain width takes more rows, so its method
+/// stays beside the receiver and the closure overflows (`format_last_child` of rustfmt). Before, the chain split before
+/// `.then` at 120 columns. The target is the pinned rustfmt output for the formatted and joined spellings.
+#[test]
+fn a_closure_with_a_breaking_call_overflows_its_method() {
+    let target = br##"fn f() {
+    if a {
+        let entry = (!parts).then(|| {
+            shared_entry(
+                crates
+                    .into_iter()
+                    .chain(state.crates.iter().map(|row| row.0.clone()))
+                    .collect(),
+            )
+        });
+    }
+}
+"##;
+    let joined = br##"fn f() { if a { let entry = (!parts).then(|| { shared_entry( crates .into_iter() .chain(state.crates.iter().map(|row| row.0.clone())) .collect(), ) }); } } 
+"##;
+    check_options(target, target, width(120, Heuristics::Default));
+    check_options(joined, target, width(120, Heuristics::Default));
+}
