@@ -2300,6 +2300,26 @@ fn parentheses(node: SyntaxNode<'_>) -> Body {
     Body::Group(split)
 }
 
+/// Rustfmt keeps a guard beside a long pattern only when the guard takes one row (`rewrite_guard`). A call or a chain
+/// inside the line limit can still take more rows when it passes the width of its heuristic. The check lays out the
+/// guard as one row of a statement. A line comment always takes its own row.
+fn guard_rows(condition: SyntaxNode<'_>, options: Options, edition: Edition) -> bool {
+    let text = condition.text();
+    let mut code = b"fn f() {\n    ".to_vec();
+    for token in rsc_syntax::lex(text, edition) {
+        match token.kind {
+            Kind::Whitespace => code.push(b' '),
+            Kind::LineComment(_) => return true,
+            _ => code.extend_from_slice(&text[token.range]),
+        }
+    }
+    code.extend_from_slice(b";\n}\n");
+    let tree = rsc_syntax::parse(&code, edition);
+    !tree.diagnostics().iter().any(|d| d.rejects_parse())
+        && layout(&tree, options, 0, Vec::new(), Input::File)
+            .is_ok_and(|out| out.iter().filter(|&&b| b == b'\n').count() > 3)
+}
+
 /// Keep one pair around an expression. Tuples and comments have their own delimiters.
 pub(super) fn nested_group(node: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     if !node.text().strip_prefix(b"(")?.trim_ascii_start().starts_with(b"(") {
@@ -7377,6 +7397,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         .as_ref()
                         .is_some_and(|p| matches!(p.role, Role::OriginalExpression) && p.text.contains(&b'\n'))
                     || chains::guard_width(lim, condition).is_some_and(|width| lines.column() + 4 + width + 5 > lim.max)
+                    || !short && guard_rows(condition, options, lines.edition)
                 {
                     if short {
                         lines.space();

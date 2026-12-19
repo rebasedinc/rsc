@@ -9001,3 +9001,70 @@ fn f3() {
     check_options(target, target, Options::new(StyleEdition::E2024));
     check_options(joined, target, Options::new(StyleEdition::E2024));
 }
+
+/// A guard stays beside a pattern wider than an indent only when it takes one row (`rewrite_guard` of rustfmt).
+/// A guard inside the line limit can still take more rows: here the `matches!` arguments pass the call width at 120
+/// columns, and the chains pass the chain width. Before, such a guard stayed on the pattern row with `=> {` after it.
+/// A guard that takes one row stays. The targets are the pinned rustfmt output for the formatted and joined spellings.
+#[test]
+fn a_guard_that_takes_more_rows_starts_below_its_pattern() {
+    let wide = br##"fn f() {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(false);
+        }
+        Err(error) => return Err(error),
+    };
+}
+"##;
+    let wide_joined = br##"fn f() { let entries = match std::fs::read_dir(dir) { Ok(entries) => entries, Err(error) if matches!( error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory ) => { return Ok(false); } Err(error) => return Err(error), }; } 
+"##;
+    check_options(wide, wide, width(120, Heuristics::Default));
+    check_options(wide_joined, wide, width(120, Heuristics::Default));
+    let tall = br##"fn g() {
+    match file {
+        Some(file)
+            if file
+                .candidates
+                .iter()
+                .all(|v| !patch.accepts(requirement, Some(&v.version))) =>
+        {
+            "the version requirement excludes the replacement"
+        }
+        Ok(current)
+            if previous
+                .and_then(|r| r.split_once('\n'))
+                .is_some_and(|(_, n)| n == current) => {}
+        Err(error)
+            if error.kind() == ErrorKind::NotFound
+                && match results.metadata() {
+                    Ok(file) => file.len() == 0,
+                    Err(error) if error.kind() == ErrorKind::NotFound => true,
+                    Err(error) => return Err(named(&results)(error)),
+                } =>
+        {
+            write(&identity_path, &fingerprint)?
+        }
+        Ok(x) if x => {}
+    }
+}
+fn h() {
+    match self {
+        Segment::Symbolic(s, w) => write!(f, "{s}:{w}"),
+        Segment::Constant(c, w) if w % 4 == 0 => {
+            write!(f, "0x{c:0>nibbles$x}", nibbles = w / 4)
+        }
+    }
+}
+"##;
+    let tall_joined = br##"fn g() { match file { Some(file) if file .candidates .iter() .all(|v| !patch.accepts(requirement, Some(&v.version))) => { "the version requirement excludes the replacement" } Ok(current) if previous .and_then(|r| r.split_once('\n')) .is_some_and(|(_, n)| n == current) => {} Err(error) if error.kind() == ErrorKind::NotFound && match results.metadata() { Ok(file) => file.len() == 0, Err(error) if error.kind() == ErrorKind::NotFound => true, Err(error) => return Err(named(&results)(error)), } => { write(&identity_path, &fingerprint)? } Ok(x) if x => {} } } fn h() { match self { Segment::Symbolic(s, w) => write!(f, "{s}:{w}"), Segment::Constant(c, w) if w % 4 == 0 => { write!(f, "0x{c:0>nibbles$x}", nibbles = w / 4) } } } 
+"##;
+    check_options(tall, tall, Options::new(StyleEdition::E2024));
+    check_options(tall_joined, tall, Options::new(StyleEdition::E2024));
+}
