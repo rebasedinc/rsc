@@ -65,9 +65,14 @@ pub enum Group<'a> {
     Patterns,
     /// Standard iterators, slices and simple local control flow.
     Loops,
-    /// Standard formatting macros with direct display arguments.
-    Format,
-    /// Line documentation. Supply the resolved include path and text when available.
+    /// Standard formatting macros with direct arguments.
+    Format {
+        /// The minimum Rust 1.x minor version. Use `u32::MAX` when the package states no version.
+        minor: u32,
+        /// The value of `allow-mixed-uninlined-format-args`, `true` by default.
+        mixed: bool,
+    },
+    /// Line and block documentation. Supply the resolved include path and text when available.
     Docs(Option<(&'a str, &'a str)>),
     /// Unsigned shifts, signed remainders and direct floating constants.
     Numbers,
@@ -251,6 +256,22 @@ impl<'a> Exports<'a> {
         self.facts.active(self.file, &n.range()) == Some(true)
     }
 
+    // Whether the crate root states `#![no_std]`. Another attribute that names `no_std`, such as a `cfg_attr`, gives
+    // no answer.
+    fn no_std(self) -> Option<bool> {
+        let (_, tree) = self.facts.files().next()?;
+        let named: Vec<_> = tree
+            .root()
+            .child_nodes()
+            .filter(|a| a.kind() == N::Attribute && src(*a).starts_with('#') && src(*a).contains("no_std"))
+            .collect();
+        match named.as_slice() {
+            [] => Some(false),
+            [a] if src(*a).split_whitespace().collect::<String>() == "#![no_std]" => Some(true),
+            _ => None,
+        }
+    }
+
     // The source of the crate exports the definition at the re-exported level.
     fn public(self, n: Node<'_>) -> bool {
         self.item(n)
@@ -353,7 +374,7 @@ pub fn check_configured(
         Group::Branches => branches::run(root, &mut out),
         Group::Options => options::run(root, &mut out, &enabled, exports),
         Group::Arithmetic(minor) => arithmetic::run(root, &mut out, minor),
-        Group::Expressions => expressions::run(root, &mut out),
+        Group::Expressions => expressions::run(root, &mut out, exports),
         Group::Collections => collections::run(root, &mut out),
         Group::Modules {
             files,
@@ -393,7 +414,7 @@ pub fn check_configured(
         Group::Operators(minor) => operators::run(root, &mut out, minor),
         Group::Patterns => patterns::run(root, &mut out, enabled("clippy::manual_unwrap_or_default")),
         Group::Loops => loops::run(root, &mut out),
-        Group::Format => format::run(root, &mut out),
+        Group::Format { minor, mixed } => format::run(root, &mut out, minor, mixed),
         Group::Docs(include) => docs::run(root, &mut out, include, exports),
         Group::Numbers => numbers::run(root, &mut out),
         Group::Booleans(minor) => booleans::run(root, &mut out, &enabled, minor),
@@ -454,6 +475,13 @@ fn configure<'a>(group: Group<'a>, config: &ClippyConfig) -> Group<'a> {
         Group::Operators(m) => Group::Operators(minor(m)),
         Group::Booleans(m) => Group::Booleans(minor(m)),
         Group::Arithmetic(m) => Group::Arithmetic(minor(m)),
+        Group::Format { minor: m, mixed } => {
+            let key = "allow-mixed-uninlined-format-args";
+            Group::Format {
+                minor: minor(m),
+                mixed: config.boolean(key).filter(|_| config.sets(key)).unwrap_or(mixed),
+            }
+        }
         Group::Imports { limit, rename, crates } => Group::Imports {
             limit: size("absolute-paths-max-segments", limit),
             rename,

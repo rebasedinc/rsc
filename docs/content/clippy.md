@@ -758,6 +758,10 @@ The `Numbers` group reads it for `identity_op` and for `unnecessary_cast` to the
 A mask of all ones, such as `x & 0xffff_ffff` with `x: u32`, needs the stated width. `usize` and `isize` give no mask.
 `missing_transmute_annotations` reports the call without the suggested `transmute::<A, B>`. That edit needs the
 source and destination types, which the syntax does not state. The finding is the same as the driver's.
+`redundant_closure` needs the adjustment of each argument, the late-bound lifetimes of the closure input and the
+generic arguments of the callee. The syntax states none of them. So the rule reports `|| vec![]`, and a closure that
+passes its parameters to `Some`, `Ok`, `Err` or a local tuple constructor in an argument of a standard adapter such
+as `map`, outside an item with a type parameter. A function callee, a reference field and a type alias stay silent.
 
 ### Active code
 

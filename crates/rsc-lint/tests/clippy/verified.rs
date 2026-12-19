@@ -117,12 +117,13 @@ fn loops() {
     compare(include_str!("../fixtures/stock/loops.rs"), Group::Loops, corpus::loops);
 }
 
-/// Nested macro tokens have offsets relative to their own group.
+/// Nested macro tokens have offsets relative to their own group. The stock driver run did not enable the pedantic
+/// `uninlined_format_args`, so the minimum version 1.57 turns it off.
 #[test]
 fn format() {
     compare(
         include_str!("../fixtures/stock/format.rs"),
-        Group::Format,
+        Group::Format { minor: 57, mixed: true },
         corpus::format,
     );
 }
@@ -931,6 +932,76 @@ fn block_doc_comments() {
     );
 }
 
+/// The pinned `uninlined_format_args` (pedantic, ron and zune-jpeg in corpus run 94) moves each argument that is a plain
+/// identifier or `self` into its placeholder, and removes the argument with the comma and the name before it. A number
+/// repeats the name at each use, and a name that the string holds already does not stop the rule. An argument with a
+/// field stops it while mixed forms are allowed. The driver gives no finding in an assertion and in `unimplemented!`,
+/// which pass the string through a second formatting call (probe format95, colored in corpus run 96). A minimum version
+/// below 1.58 gives no finding.
+#[test]
+fn uninlined_arguments() {
+    let piece = |text: &str| ["{", text].concat();
+    let source = "fn f(w: &mut W, a: u8, b: &str, s: S) {\n    let _ = write!(w, \"{} and DEBUG\", a, b);\n    println!(\"ZERO ZERO\", a);\n    println!(\"{} {}\", a, s.x);\n    println!(\"{a} {}\", b);\n    let _ = format!(\"{x}\", x = a);\n    assert!(a > 0, \"{}\", a);\n    unimplemented!(\"{}\", a);\n}\nimpl S {\n    fn g(&self) -> String {\n        format!(\"{}\", self)\n    }\n}\n"
+        .replace("DEBUG", &piece(":?}"))
+        .replace("ZERO", &piece("0}"));
+    let fixed = |minor| {
+        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+        let group = Group::Format { minor, mixed: true };
+        let hits = check(tree.root(), group, |r| r == "clippy::uninlined_format_args").expect("valid source");
+        let (mut text, mut lines) = (source.clone(), Vec::new());
+        for hit in hits.into_iter().rev() {
+            lines.insert(
+                0,
+                source
+                    .get(..hit.finding.range.start)
+                    .unwrap_or_default()
+                    .matches('\n')
+                    .count()
+                    + 1,
+            );
+            for (range, _, edit) in hit.finding.edits().into_iter().rev() {
+                text.replace_range(range, &edit);
+            }
+        }
+        (lines, text)
+    };
+    let expected = "fn f(w: &mut W, a: u8, b: &str, s: S) {\n    let _ = write!(w, \"{a} and BDEBUG\");\n    println!(\"{a} {a}\");\n    println!(\"{} {}\", a, s.x);\n    println!(\"{a} {b}\");\n    let _ = format!(\"{a}\");\n    assert!(a > 0, \"{}\", a);\n    unimplemented!(\"{}\", a);\n}\nimpl S {\n    fn g(&self) -> String {\n        format!(\"{self}\")\n    }\n}\n"
+        .replace("BDEBUG", &piece("b:?}"));
+    assert_eq!(fixed(u32::MAX), (vec![2, 3, 5, 6, 12], expected));
+    assert_eq!(fixed(57).0, Vec::<usize>::new());
+}
+
+/// The pinned `redundant_closure` replaces `|| vec![]` with `std::vec::Vec::new`, and a closure that passes its
+/// parameter to `Some` or to a local tuple constructor with the constructor (git2 and ignore in corpus run 94). The
+/// syntax cannot prove the conditions of the driver for a reference field, a function or an adapter with a
+/// higher-ranked closure input, so these stay silent. In an item with a type parameter, `Some` and a generic
+/// constructor stay silent, but a constructor without parameters keeps its finding (git2 in run 96, probe closures95).
+#[test]
+fn constructor_closures() {
+    let source = "pub struct Wrap(u32);\npub struct Borrowing(&'static str);\npub enum Kind {\n    Num(u32),\n}\nfn f(x: Option<&'static str>, r: Result<u32, ()>, o: Option<u8>) {\n    let _ = x.map(|s| Some(s));\n    let _ = r.map(|v| Wrap(v));\n    let _ = r.map(|v| Kind::Num(v));\n    let _ = x.map(|s| Borrowing(s));\n    let _ = o.map_or_else(|| vec![], |v| vec![v]);\n    let _ = x.filter(|s| keep(s));\n}\nfn g<T>(x: Option<T>) -> Option<Option<T>> {\n    x.map(|v| Some(v))\n}\npub struct Generic<T>(T);\nfn h<S: Into<u32>>(r: Result<u32, ()>, x: Option<S>) {\n    let _ = r.map(|v| Wrap(v));\n    let _ = x.map(|v| Generic(v));\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let rows: Vec<_> = check(tree.root(), Group::Expressions, |r| r == "clippy::redundant_closure")
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let text = source.get(hit.finding.range.clone()).unwrap_or_default().to_owned();
+            let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
+            (text, edits.join(""))
+        })
+        .collect();
+    let row = |text: &str, edit: &str| (text.to_owned(), edit.to_owned());
+    assert_eq!(
+        rows,
+        [
+            row("|s| Some(s)", "Some"),
+            row("|v| Wrap(v)", "Wrap"),
+            row("|v| Kind::Num(v)", "Kind::Num"),
+            row("|| vec![]", "std::vec::Vec::new"),
+            row("|v| Wrap(v)", "Wrap"),
+        ]
+    );
+}
+
 /// The pinned `needless_lifetimes` counts each input lifetime, also the hidden one of `&mut` and `'_`. A lifetime that
 /// occurs once can go when it is the only input lifetime or the output does not use it, so `'b` goes alone and a type
 /// parameter stays. A named type such as `Stream` can hide a lifetime, so the check stays silent with it.
@@ -1317,18 +1388,20 @@ fn formatting_borrows() {
         .replace("DEBUG", &["{", ":?}"].concat())
         .replace("POINTER", &["{", ":p}"].concat());
     let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
-    let found: Vec<_> = check(tree.root(), Group::Format, |r| {
-        r == "clippy::useless_borrows_in_formatting"
-    })
-    .expect("valid source")
-    .into_iter()
-    .map(|hit| {
-        let text = source.get(hit.finding.range.clone()).unwrap_or_default().to_owned();
-        let message = hit.finding.message.to_string();
-        let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
-        (text, message, edits.join(""))
-    })
-    .collect();
+    let group = Group::Format {
+        minor: u32::MAX,
+        mixed: true,
+    };
+    let found: Vec<_> = check(tree.root(), group, |r| r == "clippy::useless_borrows_in_formatting")
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let text = source.get(hit.finding.range.clone()).unwrap_or_default().to_owned();
+            let message = hit.finding.message.to_string();
+            let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
+            (text, message, edits.join(""))
+        })
+        .collect();
     let row = |text: &str, name: &str, edit: &str| {
         (
             text.to_owned(),

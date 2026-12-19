@@ -8,57 +8,84 @@ enum Trait {
     Other,
 }
 
-// The placeholders of a format string literal: the argument index and the trait. `named[k]` is the name of argument
-// `k`, or empty. An inline name such as `{x}` that no argument gives has no index. A width or a precision from an
-// argument (`$`, `*`) and a `\u{..}` escape give no result.
-fn placeholders(literal: &str, named: &[&str]) -> Option<Vec<(Option<usize>, Trait)>> {
+/// One placeholder of a format string: the index of its argument, its trait, whether a number names the argument,
+/// and the range of that name or number in the literal. An implicit `{}` has the empty range after `{`.
+struct Placeholder {
+    index: Option<usize>,
+    format: Trait,
+    number: bool,
+    name: Span,
+}
+
+// The placeholders of a format string literal. `named[k]` is the name of argument `k`, or empty. An inline name such
+// as `{x}` that no argument gives has no index. A width or a precision from an argument (`$`, `*`) and a `\u{..}`
+// escape give no result.
+fn placeholders(literal: &str, named: &[&str]) -> Option<Vec<Placeholder>> {
     let raw = literal.starts_with('r');
-    let body = literal
-        .trim_start_matches('r')
-        .trim_matches('#')
-        .strip_prefix('"')?
-        .strip_suffix('"')?;
+    let open = literal.find('"')? + 1;
+    let body = literal.get(open..)?.trim_end_matches('#').strip_suffix('"')?;
     if !raw && body.contains("\\u{") {
         return None;
     }
     let mut out = Vec::new();
-    let (mut next, mut rest) = (0, body);
-    while let Some(i) = rest.find(['{', '}']) {
-        let tail = rest.get(i..)?;
+    let (mut next, mut at) = (0, 0);
+    while let Some(i) = body.get(at..)?.find(['{', '}']).map(|i| at + i) {
+        let tail = body.get(i..)?;
         if tail.starts_with("{{") || tail.starts_with("}}") {
-            rest = tail.get(2..)?;
+            at = i + 2;
             continue;
         }
         let end = tail.find('}').filter(|_| tail.starts_with('{'))?;
         let inner = tail.get(1..end)?;
-        rest = tail.get(end + 1..)?;
+        at = i + end + 1;
         let (argument, spec) = inner.split_once(':').unwrap_or((inner, ""));
         if spec.contains(['$', '*']) {
             return None;
         }
+        let start = open + i + 1 + argument.len() - argument.trim_start().len();
         let argument = argument.trim();
+        let number = argument.parse::<usize>().ok();
         let index = if argument.is_empty() {
             next += 1;
             Some(next - 1)
         } else {
-            argument
-                .parse::<usize>()
-                .ok()
-                .or_else(|| named.iter().position(|n| *n == argument))
+            number.or_else(|| named.iter().position(|n| *n == argument))
         };
         let format = match spec.chars().last() {
             Some('?') => Trait::Debug,
             Some('x' | 'X' | 'o' | 'b' | 'e' | 'E' | 'p') => Trait::Other,
             _ => Trait::Display,
         };
-        out.push((index, format));
+        out.push(Placeholder {
+            index,
+            format,
+            number: number.is_some(),
+            name: start..start + argument.len(),
+        });
     }
     Some(out)
 }
 
-// The pinned `useless_borrows_in_formatting`: a `&` before an argument of a `Display` or `Debug` placeholder of a
-// standard formatting macro. A borrow of a dereference or of a range index stays, because its value is unsized.
-fn borrowed(root: Node<'_>, n: Node<'_>, out: &mut Output) {
+/// A direct call of a standard formatting macro: its name, its format string, the arguments after the string, the
+/// placeholders of the string, and the file offset of the token tree that holds the literal and the arguments.
+struct Call<'a> {
+    name: &'a str,
+    literal: Node<'a>,
+    values: &'a [Node<'a>],
+    list: Vec<Placeholder>,
+    base: usize,
+}
+
+// The value of an argument, without the name of a named argument `name = value`.
+fn value_of(v: Node<'_>) -> Node<'_> {
+    match binary(v) {
+        Some([key, o, value]) if src(o) == "=" && identifier(key) => value,
+        _ => v,
+    }
+}
+
+// The rules on the arguments of each direct call of a standard formatting macro.
+fn arguments(root: Node<'_>, n: Node<'_>, minor: u32, mixed: bool, out: &mut Output) {
     let (Some(path), Some(g)) = (first(n), child(n, N::TokenTree)) else {
         return;
     };
@@ -75,7 +102,7 @@ fn borrowed(root: Node<'_>, n: Node<'_>, out: &mut Output) {
     }
     let Some(tree) = g.parse_expression() else { return };
     let parts: Vec<_> = tree.root().child_nodes().collect();
-    let Some(literal) = parts.get(position).filter(|l| l.kind() == N::Literal) else {
+    let Some(&literal) = parts.get(position).filter(|l| l.kind() == N::Literal) else {
         return;
     };
     let values = parts.get(position + 1..).unwrap_or_default();
@@ -87,18 +114,28 @@ fn borrowed(root: Node<'_>, n: Node<'_>, out: &mut Output) {
             _ => "",
         })
         .collect();
-    let Some(list) = placeholders(src(*literal), &named) else {
+    let Some(list) = placeholders(src(literal), &named) else {
         return;
     };
-    let base = g.range().start;
-    for (k, value) in values.iter().enumerate() {
-        let value = match binary(*value) {
-            Some([key, o, v]) if src(o) == "=" && identifier(key) => v,
-            _ => *value,
-        };
-        let uses: Vec<_> = list.iter().filter(|(i, _)| *i == Some(k)).collect();
-        let [(_, format)] = uses.as_slice() else { continue };
-        if *format == Trait::Other {
+    let call = Call {
+        name,
+        literal,
+        values,
+        list,
+        base: g.range().start,
+    };
+    borrows(root, &call, out);
+    uninlined(n, &call, minor, mixed, out);
+}
+
+// The pinned `useless_borrows_in_formatting`: a `&` before an argument of a `Display` or `Debug` placeholder of a
+// standard formatting macro. A borrow of a dereference or of a range index stays, because its value is unsized.
+fn borrows(root: Node<'_>, call: &Call<'_>, out: &mut Output) {
+    for (k, value) in call.values.iter().enumerate() {
+        let value = value_of(*value);
+        let uses: Vec<_> = call.list.iter().filter(|p| p.index == Some(k)).collect();
+        let [p] = uses.as_slice() else { continue };
+        if p.format == Trait::Other {
             continue;
         }
         let mut peeled = value;
@@ -129,17 +166,61 @@ fn borrowed(root: Node<'_>, n: Node<'_>, out: &mut Output) {
         }
         out.add(
             "clippy::useless_borrows_in_formatting",
-            format!("redundant reference in `{name}!` argument"),
-            base + value.range().start..base + value.range().end,
+            format!("redundant reference in `{}!` argument", call.name),
+            call.base + value.range().start..call.base + value.range().end,
         )
         .replace(MACHINE, src(peeled).to_owned());
     }
 }
 
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+// The pinned `uninlined_format_args` from Rust 1.58: the name of each argument that is a plain identifier or `self`
+// moves into its placeholder, and the argument goes. An argument that cannot move stops the rule when a number names it,
+// or when mixed forms are allowed (`allow-mixed-uninlined-format-args`). A name that the string holds does not stop it.
+// An assertion, `todo!` and `unimplemented!` pass the string through a second formatting call, and the driver gives no
+// finding there (probe format95, colored in corpus run 96).
+fn uninlined(n: Node<'_>, call: &Call<'_>, minor: u32, mixed: bool, out: &mut Output) {
+    if minor < 58 || call.name.contains("assert") || matches!(call.name, "todo" | "unimplemented") {
+        return;
+    }
+    let start = call.base + call.literal.range().start;
+    let mut fixes = Vec::new();
+    for p in &call.list {
+        let Some(k) = p.index else { continue };
+        let Some(value) = call.values.get(k).map(|v| value_of(*v)) else {
+            return;
+        };
+        if value.single_token() == Some(Kind::Ident) || src(value) == "self" {
+            // The argument goes with the comma and the name before it.
+            let previous = k
+                .checked_sub(1)
+                .and_then(|i| call.values.get(i))
+                .map_or(call.literal, |v| value_of(*v));
+            fixes.push((start + p.name.start..start + p.name.end, src(value).to_owned()));
+            fixes.push((
+                call.base + previous.range().end..call.base + value.range().end,
+                String::new(),
+            ));
+        } else if p.number || mixed {
+            return;
+        }
+    }
+    if fixes.is_empty() {
+        return;
+    }
+    fixes.sort_by_key(|(r, _)| (r.start, r.end));
+    fixes.dedup_by_key(|(r, _)| (r.start, r.end));
+    out.add(
+        "clippy::uninlined_format_args",
+        "variables can be used directly in the `format!` string",
+        n.range(),
+    )
+    .parts(MACHINE, fixes);
+}
+
+pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, mixed: bool) {
     for f in items(root) {
         for n in f.descendants().filter(|n| n.kind() == N::Expression) {
-            borrowed(root, n, out);
+            arguments(root, n, minor, mixed, out);
             let (Some(path), Some(g)) = (first(n), child(n, N::TokenTree)) else {
                 continue;
             };

@@ -1,6 +1,7 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
+    closures(root, out, exports);
     for f in functions(root) {
         let Some(block) = child(f, N::Block) else { continue };
         let statements: Vec<_> = block.child_nodes().collect();
@@ -178,4 +179,119 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             }
         }
     }
+}
+
+// The pinned `redundant_closure` where the syntax decides it: `|| vec![]` as an argument of a call, and a closure that
+// passes its parameters in order to `Some`, `Ok`, `Err` or a local tuple constructor. The driver needs no adjustment
+// of an argument and no late-bound lifetime in the closure input. So the second form must be an argument of a standard
+// adapter, and its fields must take no coercion. The driver skips a callee whose generic arguments hold a type
+// parameter, so a generic constructor stays silent in an item that declares one (git2, probe closures95).
+fn closures(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
+    const ADAPTERS: &[&str] = &[
+        "map",
+        "and_then",
+        "map_err",
+        "or_else",
+        "map_or",
+        "map_or_else",
+        "unwrap_or_else",
+        "filter_map",
+        "flat_map",
+        "map_while",
+        "find_map",
+    ];
+    for call in nodes(root, N::Postfix).filter(|c| src(*c).ends_with(')')) {
+        let receiver = call.method_receiver().map(|r| r.range());
+        let adapter = method_name(call).is_some_and(|m| ADAPTERS.contains(&m));
+        for c in call.child_nodes().filter(|c| Some(c.range()) != receiver) {
+            let head = c.tokens().next().map(|(_, r)| slice(c, r));
+            if c.kind() != N::Expression || !matches!(head, Some("|" | "||" | "move")) || word(c, "->") {
+                continue;
+            }
+            let Some(body) = c.child_nodes().last().filter(|b| b.kind() != N::Parameter) else {
+                continue;
+            };
+            let names: Vec<_> = params(c)
+                .map(|p| (p.single_token() == Some(Kind::Ident)).then(|| src(p)))
+                .collect();
+            let replacement = if names.is_empty() {
+                if called(body) != Some("vec") || child(body, N::TokenTree).is_none_or(|t| src(t).len() != 2) {
+                    continue;
+                }
+                // The driver names the crate of `Vec`, which a `cfg_attr` on the crate root can choose.
+                match exports.no_std() {
+                    Some(true) => "alloc::vec::Vec::new",
+                    Some(false) => "std::vec::Vec::new",
+                    None => continue,
+                }
+            } else {
+                let mut parts = body.child_nodes();
+                let (Some(callee), args) = (parts.next(), parts.collect::<Vec<_>>()) else {
+                    continue;
+                };
+                let passed = args.len() == names.len()
+                    && args
+                        .iter()
+                        .zip(&names)
+                        .all(|(a, n)| a.single_token() == Some(Kind::Ident) && Some(src(*a)) == *n);
+                let path = src(callee);
+                let generic = if matches!(path, "Some" | "Ok" | "Err") {
+                    Some(true)
+                } else {
+                    constructor(root, path, args.len())
+                };
+                let in_generic = || {
+                    ancestors(root, c).iter().any(|a| {
+                        a.kind() == N::Item
+                            && (word(*a, "trait") || parameters(*a) || params(*a).any(|p| src(p).contains("impl ")))
+                    })
+                };
+                if !adapter
+                    || !passed
+                    || body.kind() != N::Postfix
+                    || method_name(body).is_some()
+                    || generic.is_none_or(|generic| generic && in_generic())
+                {
+                    continue;
+                }
+                path
+            };
+            out.add("clippy::redundant_closure", "redundant closure", c.range())
+                .replace(MACHINE, replacement.to_owned());
+        }
+    }
+}
+
+// Whether an item declares a type parameter.
+fn parameters(item: Node<'_>) -> bool {
+    child(item, N::Generics).is_some_and(|g| child(g, N::TypeParameter).is_some())
+}
+
+// A local tuple struct or tuple variant with `count` fields that take no coercion: each field type is a path without
+// generic arguments, and no local type alias has its name. The answer tells whether its type declares a parameter.
+fn constructor(root: Node<'_>, path: &str, count: usize) -> Option<bool> {
+    let items: Vec<_> = nodes(root, N::Item).collect();
+    let find = |keyword: &str, key: &str| {
+        items
+            .iter()
+            .copied()
+            .find(|i| word(*i, keyword) && name(*i) == Some(key))
+    };
+    let (item, owner) = match path.split_once("::") {
+        None => find("struct", path).map(|s| (s, s))?,
+        Some((owner, variant)) => {
+            let e = find("enum", owner)?;
+            (e, fields(e).find(|v| name(*v) == Some(variant))?)
+        }
+    };
+    let plain = |t: &str| {
+        t.chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':')
+            && !items
+                .iter()
+                .any(|i| word(*i, "type") && name(*i) == t.rsplit("::").next())
+    };
+    let types: Vec<_> = fields(owner)
+        .map(|f| child(f, N::Type).filter(|_| name(f).is_none()).map(src))
+        .collect();
+    (types.len() == count && types.iter().all(|t| t.is_some_and(plain))).then(|| parameters(item))
 }
