@@ -1,7 +1,7 @@
 //! Compare authored standard container types. Resolve all paths and export visibility before calling.
 //! These predicates do not infer layout, public reachability or the effects of changing a borrow.
 
-use rsc_syntax::{NodeKind as N, SyntaxNode};
+use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 use std::ops::Range;
 
 use super::{REVIEW, SourceMatch, UNSPECIFIED, text};
@@ -38,12 +38,53 @@ fn score(ty: SyntaxNode<'_>) -> u64 {
         while ends.last().is_some_and(|end| *end <= node.range().start) {
             ends.pop();
         }
-        if node.text().starts_with(b"&") || node.text().starts_with(b"*") || node.text() == b"_" {
+        let text = node.text();
+        // A binder `for<'a>` holds the function type as its child (pyo3, yoke). The trait of `<X as Trait>::Y`, a
+        // const argument in capitals such as `LIMBS` (crypto-bigint) and a function pointer of another ABI
+        // (libgit2-sys: `extern "C" fn`) add nothing. Their parts still count.
+        let before = ty
+            .source()
+            .get(..node.range().start)
+            .unwrap_or_default()
+            .trim_ascii_end();
+        let constant = text.len() > 1
+            && text.iter().any(u8::is_ascii_uppercase)
+            && text
+                .iter()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_');
+        let foreign = (text.starts_with(b"extern \"") || text.starts_with(b"unsafe extern \""))
+            && !text.windows(6).any(|w| w == b"\"Rust\"");
+        if (text.starts_with(b"for<")
+            && node
+                .child_nodes()
+                .any(|c| c.kind() == N::Type && c.range().end == node.range().end))
+            || before
+                .strip_suffix(b"as")
+                .and_then(|b| b.last())
+                .is_some_and(u8::is_ascii_whitespace)
+            || constant
+            || foreign
+        {
+            continue;
+        }
+        let nest = u64::try_from(ends.len() + 1).expect("type depth fits the syntax index");
+        // As the pinned visitor: `impl Trait` and `!` add nothing, and a trait object without lifetime parameters adds
+        // 20 at its own depth. Lifetime parameters, also the implicit ones of `&` in `Fn(..)`, make it a function type.
+        let sugar = [b"Fn(".as_slice(), b"FnMut(", b"FnOnce("]
+            .iter()
+            .any(|f| text.windows(f.len()).any(|w| w == *f));
+        let bound = text.windows(4).any(|w| w == b"for<") || (sugar && text.contains(&b'&'));
+        if text.starts_with(b"&") || text.starts_with(b"*") || text == b"_" {
             score += 1;
-        } else {
-            let weight = if node.text().starts_with(b"fn(") { 50 } else { 10 };
+        } else if text.starts_with(b"dyn ") && !bound {
+            score += 20 * nest;
+        } else if !text.starts_with(b"impl ") && text != b"!" {
+            let function = [b"fn(".as_slice(), b"unsafe fn(", b"extern \"Rust\" fn(", b"for<"]
+                .iter()
+                .any(|f| text.starts_with(f));
+            let weight = if function || text.starts_with(b"dyn ") { 50 } else { 10 };
             ends.push(node.range().end);
-            score += weight * u64::try_from(ends.len()).expect("type depth fits the syntax index");
+            score += weight * nest;
         }
     }
     score
@@ -178,9 +219,22 @@ impl Limits {
                 .nth(1)
                 .is_some_and(|ty| ty.kind() == N::Type && ty.text() == b"()")
         {
+            // The pinned span starts after the attributes and the docs (once_cell).
+            let start = item
+                .children()
+                .find_map(|c| match c {
+                    Element::Node(n) if n.kind() != N::Attribute => Some(n.range().start),
+                    Element::Token(k, r)
+                        if !matches!(k, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)) =>
+                    {
+                        Some(r.start)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| item.range().start);
             out.push(SourceMatch::new(
                 "clippy::result_unit_err",
-                item.range().start..result.range().end,
+                start..result.range().end,
                 "this returns a `Result<_, ()>`",
             ));
         }

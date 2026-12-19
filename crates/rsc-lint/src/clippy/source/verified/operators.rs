@@ -232,7 +232,15 @@ fn arithmetic(root: Node<'_>, f: Node<'_>, n: Node<'_>, span: Span, minor: u32, 
             "manually reimplementing `div_ceil`",
             span.clone(),
         )
-        .replace(MACHINE, format!("{}.div_ceil({y})", src(l)));
+        // A cast or an operation needs parentheses before the method (zune-jpeg: `(w as usize).div_ceil(8)`).
+        .replace(
+            MACHINE,
+            if matches!(l.kind(), N::Binary | N::Prefix | N::Range) {
+                format!("({}).div_ceil({y})", src(l))
+            } else {
+                format!("{}.div_ceil({y})", src(l))
+            },
+        );
     }
     if s == "%" && t.is_some_and(|v| v.starts_with('i')) {
         out.add(

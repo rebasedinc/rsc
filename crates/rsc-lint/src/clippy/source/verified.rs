@@ -503,7 +503,7 @@ pub fn check_configured(
         Group::Booleans(minor) => booleans::run(root, &mut out, &enabled, minor),
         Group::Spans => spans::run(root, &mut out),
         Group::Statements => statements::run(root, &mut out),
-        Group::Storage => storage::run(root, &mut out),
+        Group::Storage => storage::run(root, &mut out, exports),
         Group::Definitions(minor) => definitions::run(root, &mut out, exports, minor),
         Group::Strings => strings::run(root, &mut out, enabled("clippy::string_add_assign")),
     }

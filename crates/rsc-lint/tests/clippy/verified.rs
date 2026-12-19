@@ -1618,6 +1618,12 @@ fn accepted_forms() {
         hits(Group::Storage, "clippy::mem_replace_with_default", replace),
         ["std::mem::replace(&mut v, vec![])"]
     );
+    // A `&mut self` receiver is a destination, and `Z::zero()` is the default when `Default` returns it (num-bigint-dig).
+    let zero = "pub struct Z;\nimpl Default for Z {\n    fn default() -> Z {\n        Zero::zero()\n    }\n}\nimpl Z {\n    pub fn f(&mut self) -> Z {\n        std::mem::replace(self, Z::zero())\n    }\n}\n";
+    assert_eq!(
+        hits(Group::Storage, "clippy::mem_replace_with_default", zero),
+        ["std::mem::replace(self, Z::zero())"]
+    );
     // `mut_from_ref` reads a `&mut` result whose lifetime comes only from shared inputs such as `&self`, in an `unsafe`
     // function or one with an `unsafe` block (bumpalo). A safe body, `&mut self` and a `&'a mut` input keep it.
     let refs = "pub struct B;\nimpl B {\n    pub fn alloc<T>(&self, v: T) -> &mut T {\n        unsafe { g(v) }\n    }\n    pub fn safe(&self) -> &mut u8 {\n        h()\n    }\n    pub fn own(&mut self) -> &mut u8 {\n        unsafe { h() }\n    }\n}\npub fn two<'a>(a: &'a u8, b: &'a mut u8) -> &'a mut u8 {\n    unsafe { h() }\n}\n";

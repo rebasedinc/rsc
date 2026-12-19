@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::HashMap;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
     // A method and a function of an inline module hold values too.
     for item in functions(root) {
         let Some(block) = child(item, N::Block) else { continue };
@@ -48,7 +48,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             }
             for n in s.descendants() {
                 match n.kind() {
-                    N::Postfix => call(root, item, n, out),
+                    N::Postfix => call(root, item, n, exports, out),
                     N::Binary => {
                         if let Some((a, b)) = op(n, "=")
                             && ty(item, src(a)).is_some_and(|t| t.starts_with("Box<"))
@@ -234,7 +234,7 @@ fn sequence<'a>(
     None
 }
 
-fn call(root: Node<'_>, item: Node<'_>, n: Node<'_>, out: &mut Output) {
+fn call(root: Node<'_>, item: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: &mut Output) {
     let Some(callee) = first(n) else { return };
     if callee.kind() != N::Path || !n.text().ends_with(b")") {
         return;
@@ -247,7 +247,9 @@ fn call(root: Node<'_>, item: Node<'_>, n: Node<'_>, out: &mut Output) {
         | "core::mem::replace"
         | "::std::mem::replace"
         | "::core::mem::replace" => {
-            if let Some(dest) = src(v).strip_prefix("&mut ")
+            // A `&mut self` receiver is a destination too (num-bigint-dig: `mem::replace(self, BigInt::zero())`).
+            let own = src(v) == "self" && params(item).next().is_some_and(|p| src(p).starts_with("&mut self"));
+            if let Some(dest) = src(v).strip_prefix("&mut ").or_else(|| own.then_some("self"))
                 && let Some(value) = n.child_nodes().nth(2)
             {
                 match src(value) {
@@ -261,12 +263,9 @@ fn call(root: Node<'_>, item: Node<'_>, n: Node<'_>, out: &mut Output) {
                     // The pinned rule takes a used call whose value equals the default of a type that is not a plain
                     // primitive: an empty `vec![]`, `&mut []`, a standard `new()` or `default()` (alloc-no-stdlib,
                     // proptest). A crate with `#![no_std]` takes `core::mem::take`.
-                    x if default_value(x, ty(item, dest)) && used(item, n) => {
-                        let top = if nodes(root, N::Attribute).any(|a| src(a).replace(' ', "") == "#![no_std]") {
-                            "core"
-                        } else {
-                            "std"
-                        };
+                    x if default_value(root, x, ty(item, dest)) && used(item, n) => {
+                        // The crate root states `#![no_std]` (alloc-no-stdlib, proptest).
+                        let top = if exports.no_std() == Some(true) { "core" } else { "std" };
                         out.add(
                             "clippy::mem_replace_with_default",
                             "replacing a value of type `T` with `T::default()`",
@@ -414,7 +413,7 @@ fn vector(root: Node<'_>, item: Node<'_>, n: Node<'_>, s: Node<'_>, out: &mut Ou
 
 // A value that equals the default of its type, as the pinned `is_default_equivalent` reads it. `Default::default()`
 // needs a destination that is not a stated primitive, which the pinned rule skips.
-fn default_value(value: &str, dest: Option<&str>) -> bool {
+fn default_value(root: Node<'_>, value: &str, dest: Option<&str>) -> bool {
     let compact: String = value.chars().filter(|c| !c.is_whitespace()).collect();
     let primitive = dest.is_some_and(|t| integer_type(t) || matches!(t, "f32" | "f64" | "bool" | "char"));
     matches!(compact.as_str(), "vec![]" | "&mut[]" | "&[]" | "[]")
@@ -437,6 +436,34 @@ fn default_value(value: &str, dest: Option<&str>) -> bool {
         || compact
             .strip_suffix("::default()")
             .is_some_and(|t| !t.is_empty() && !integer_type(t) && !primitive)
+        || compact
+            .strip_suffix("()")
+            .and_then(|p| p.rsplit_once("::"))
+            .is_some_and(|(owner, f)| !primitive && default_call(root, owner, f))
+}
+
+// `X::f()` gives the default when the `Default` impl of `X` in the file returns a call of `f` without arguments
+// (num-bigint-dig: `BigInt::zero()` beside `fn default() -> BigInt { Zero::zero() }`).
+fn default_call(root: Node<'_>, owner: &str, f: &str) -> bool {
+    nodes(root, N::Item).any(|i| {
+        let mut types = i.child_nodes().filter(|t| t.kind() == N::Type);
+        word(i, "impl")
+            && word(i, "for")
+            && types
+                .next()
+                .is_some_and(|t| src(t).rsplit("::").next() == Some("Default"))
+            && types
+                .next()
+                .is_some_and(|t| src(t).split('<').next().map(str::trim) == Some(owner))
+            && items(i)
+                .find(|m| name(*m) == Some("default"))
+                .and_then(|m| child(m, N::Block))
+                .and_then(inner)
+                .is_some_and(|e| {
+                    let call: String = src(e).chars().filter(|c| !c.is_whitespace()).collect();
+                    call.strip_suffix("()").and_then(|p| p.rsplit("::").next()) == Some(f)
+                })
+    })
 }
 
 // The result of the call is used: it is not the whole expression of a statement that ends with `;`.
