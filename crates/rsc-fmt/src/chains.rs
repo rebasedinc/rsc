@@ -3624,6 +3624,13 @@ pub(super) fn short_receiver(call: SyntaxNode<'_>) -> Option<&[u8]> {
     (receiver.kind() == NodeKind::Path && receiver.range().len() <= 4).then(|| receiver.text())
 }
 
+/// The flat width of a method argument through the opening parenthesis of its last method. `None` for another argument.
+pub(super) fn method_head(lim: crate::Limits, arg: SyntaxNode<'_>) -> Option<usize> {
+    let (call, _) = before_tries(chain_operand(arg))?;
+    let open = call_open(call).filter(|_| method_call(call))?;
+    flat_width(lim, call, open, open, None).map(|(width, _)| width + arg.range().len() - call.range().len())
+}
+
 pub(super) fn short_callee(call: SyntaxNode<'_>) -> bool {
     matches!(call.children().next(), Some(Element::Node(callee))
         if callee.kind() == NodeKind::Path && callee.range().len() < 4

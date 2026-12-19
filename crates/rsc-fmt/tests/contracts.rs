@@ -9296,3 +9296,93 @@ fn an_empty_closure_body_counts_on_its_row() {
     check_options(target, target, width(120, Heuristics::Default));
     check_options(joined, target, width(120, Heuristics::Default));
 }
+
+/// A sole method argument that does not fit its row overflows only when its chain takes one row through its last method
+/// and that row fits the call width (`force_one_line_chain` and `definitive_tactic` of rustfmt). Otherwise the list is
+/// vertical. Before, `usage(Diagnostic::error(..).help(format!(..)))` kept the chain on the call row. An argument that
+/// fits its row stays there past the call width. The targets are the pinned rustfmt output at 100 and 120 columns for
+/// the joined spelling and for each target.
+#[test]
+fn a_wide_method_argument_does_not_overflow_its_call() {
+    let joined = br##"fn f() {
+    match x {
+        (Some(_), None) => {
+            return usage(Diagnostic::error("SR0006", "`--partition` runs a shard of a plan file").help(format!("give the output of `{command} --plan --format json` with `--plan-file`")));
+        }
+    }
+    warnings.push(Diagnostic::warning("SR5043", format!("the shard record gives no weights: {why}")).help(format!("give `--weights` the shard records of an earlier run of `{command} --partition`")));
+    if let Some(collected) = collected {
+        facts.extend([(Kind::Items, Coverage::Complete), (Kind::References, Coverage::Partial)].map(|(kind, coverage)| Fact { kind, coverage, data: Data::Collected(Arc::clone(&collected)) }));
+    }
+    schedule.configure_sets((ExtractCommands, PrepareAssets, PrepareMeshes, Prepare).chain());
+}
+"##;
+    let target = br##"fn f() {
+    match x {
+        (Some(_), None) => {
+            return usage(
+                Diagnostic::error("SR0006", "`--partition` runs a shard of a plan file").help(
+                    format!(
+                        "give the output of `{command} --plan --format json` with `--plan-file`"
+                    ),
+                ),
+            );
+        }
+    }
+    warnings.push(
+        Diagnostic::warning(
+            "SR5043",
+            format!("the shard record gives no weights: {why}"),
+        )
+        .help(format!(
+            "give `--weights` the shard records of an earlier run of `{command} --partition`"
+        )),
+    );
+    if let Some(collected) = collected {
+        facts.extend(
+            [
+                (Kind::Items, Coverage::Complete),
+                (Kind::References, Coverage::Partial),
+            ]
+            .map(|(kind, coverage)| Fact {
+                kind,
+                coverage,
+                data: Data::Collected(Arc::clone(&collected)),
+            }),
+        );
+    }
+    schedule.configure_sets((ExtractCommands, PrepareAssets, PrepareMeshes, Prepare).chain());
+}
+"##;
+    let wide = br##"fn f() {
+    match x {
+        (Some(_), None) => {
+            return usage(
+                Diagnostic::error("SR0006", "`--partition` runs a shard of a plan file").help(format!(
+                    "give the output of `{command} --plan --format json` with `--plan-file`"
+                )),
+            );
+        }
+    }
+    warnings.push(
+        Diagnostic::warning("SR5043", format!("the shard record gives no weights: {why}")).help(format!(
+            "give `--weights` the shard records of an earlier run of `{command} --partition`"
+        )),
+    );
+    if let Some(collected) = collected {
+        facts.extend(
+            [(Kind::Items, Coverage::Complete), (Kind::References, Coverage::Partial)].map(|(kind, coverage)| Fact {
+                kind,
+                coverage,
+                data: Data::Collected(Arc::clone(&collected)),
+            }),
+        );
+    }
+    schedule.configure_sets((ExtractCommands, PrepareAssets, PrepareMeshes, Prepare).chain());
+}
+"##;
+    check_options(joined, target, Options::new(StyleEdition::E2024));
+    check_options(target, target, Options::new(StyleEdition::E2024));
+    check_options(joined, wide, width(120, Heuristics::Default));
+    check_options(wide, wide, width(120, Heuristics::Default));
+}

@@ -5026,6 +5026,18 @@ impl ListStart {
             self.vertical = true;
             return;
         }
+        // A method argument that does not fit its row overflows on one row through its last method
+        // (`force_one_line_chain` of rustfmt), and that row must fit the call width (`last_item_shape`). A callee of
+        // fewer than four characters combines.
+        if let Some(arg) = single
+            && !chains::short_callee(call)
+            && chains::method_head(lim, arg).is_some_and(|head| head > lim.call)
+            && chains::operand_width(lim, arg)
+                .is_none_or(|width| lines.column() + 2 + width + reserve(&source[end..]) > lim.max)
+        {
+            self.vertical = true;
+            return;
+        }
         // A path used as a value has to fit with the closing punctuation before its type arguments can split.
         if let Some(arg) = single
             && arg.kind() == NodeKind::Path
