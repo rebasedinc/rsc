@@ -12,7 +12,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 }
             } else if word(n, "while") {
                 if let Some(test) = first(n).and_then(one) {
-                    while_loop(f, n, test, body, out);
+                    while_loop(root, f, n, test, body, out);
                 }
             } else if word(n, "loop") {
                 if first(body).is_none() {
@@ -412,7 +412,81 @@ fn range_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>
     }
 }
 
-fn while_loop(f: Node<'_>, n: Node<'_>, test: Node<'_>, body: Node<'_>, out: &mut Output) {
+// The pinned rule needs `Iterator::next`. The syntax shows it for a stated `impl` or `dyn` iterator or a standard
+// iterator type, or for a local whose value ends in a standard method that returns one. A type with an inherent `next`
+// gets no finding (aho-corasick, git2, html5ever).
+fn iterator(root: Node<'_>, f: Node<'_>, it: Node<'_>) -> bool {
+    let d = rsc_analysis::Declared::of(root, f);
+    if let Some(rsc_analysis::Type::Stated(t)) = d.ty(it) {
+        let t = target(t).map_or(t, |(r, _)| r);
+        let path = t.split('<').next().unwrap_or(t).trim();
+        let bound = t
+            .strip_prefix("impl ")
+            .or_else(|| t.strip_prefix("dyn "))
+            .map(str::trim_start);
+        return bound.is_some_and(|b| {
+            ["Iterator", "DoubleEndedIterator", "ExactSizeIterator"]
+                .iter()
+                .any(|i| b.starts_with(i))
+        }) || matches!(
+            path.rsplit("::").next(),
+            Some(
+                "Iter"
+                    | "IterMut"
+                    | "IntoIter"
+                    | "Chars"
+                    | "CharIndices"
+                    | "Bytes"
+                    | "Lines"
+                    | "SplitWhitespace"
+                    | "Peekable"
+                    | "Enumerate"
+                    | "Rev"
+                    | "Drain"
+                    | "Keys"
+                    | "Values"
+            )
+        );
+    }
+    let locals = d.locals();
+    !locals.partial()
+        && locals
+            .at(it.range().start)
+            .and_then(|i| d.node(locals.get(i)?.value.as_ref()?))
+            .and_then(rsc_analysis::method_name)
+            .is_some_and(|m| {
+                matches!(
+                    m,
+                    "iter"
+                        | "iter_mut"
+                        | "into_iter"
+                        | "chars"
+                        | "char_indices"
+                        | "bytes"
+                        | "lines"
+                        | "split_whitespace"
+                        | "peekable"
+                        | "enumerate"
+                        | "rev"
+                        | "drain"
+                )
+            })
+}
+
+// A binding, `_`, or a tuple or a reference of them always matches (sysinfo: `Some(Ok(line))`).
+fn irrefutable(p: Node<'_>) -> bool {
+    p.tokens().all(|(k, r)| match k {
+        Kind::Ident => slice(p, r).starts_with(|c: char| c.is_lowercase() || c == '_'),
+        Kind::Keyword => matches!(slice(p, r), "mut" | "ref"),
+        Kind::Punct(b'(' | b')' | b',' | b'&' | b'_')
+        | Kind::Whitespace
+        | Kind::LineComment(_)
+        | Kind::BlockComment(_) => true,
+        _ => false,
+    })
+}
+
+fn while_loop(root: Node<'_>, f: Node<'_>, n: Node<'_>, test: Node<'_>, body: Node<'_>, out: &mut Output) {
     let header = n.range().start..test.range().end;
     if test.kind() == N::Let
         && let (Some(p), Some(next)) = (first(test), arg(test))
@@ -422,11 +496,13 @@ fn while_loop(f: Node<'_>, n: Node<'_>, test: Node<'_>, body: Node<'_>, out: &mu
         && place(it)
         && first(p).map(src) == Some("Some")
         && let Some(v) = arg(p)
+        && irrefutable(v)
         // A body that uses the iterator cannot stand in a `for` loop, which holds the iterator.
         && it
             .tokens()
             .next()
             .is_some_and(|(_, r)| occurrences(body, slice(it, r)).next().is_none())
+        && iterator(root, f, it)
     {
         let hit = out.add(
             "clippy::while_let_on_iterator",

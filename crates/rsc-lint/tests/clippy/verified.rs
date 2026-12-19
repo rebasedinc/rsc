@@ -1278,7 +1278,8 @@ fn accepted_forms() {
         hits(layout, "clippy::default_union_representation", union),
         ["union U {\n    a: u8,\n}"]
     );
-    let next = "fn f(mut it: I, mut d: D) {\n    while let Some(x) = it.next() {\n        g(x);\n    }\n    while let Some(x) = d.next(0) {\n        g(x);\n    }\n}\n";
+    // `Iterator::next` needs a stated iterator and an irrefutable pattern. `Q` can have an inherent `next`.
+    let next = "fn f(mut it: impl Iterator<Item = u8>, mut d: D, mut q: Q) {\n    while let Some(x) = it.next() {\n        g(x);\n    }\n    while let Some(x) = d.next(0) {\n        g(x);\n    }\n    while let Some(x) = q.next() {\n        g(x);\n    }\n    while let Some(Ok(x)) = it.next() {\n        g(x);\n    }\n}\n";
     assert_eq!(
         hits(Group::Loops, "clippy::while_let_on_iterator", next),
         ["while let Some(x) = it.next()"]
