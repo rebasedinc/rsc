@@ -2657,28 +2657,7 @@ impl<'s> Shape<'s> {
     }
 
     pub(super) fn block_root(&self) -> bool {
-        // An index inherits the alignment of the expression inside its brackets. A borrow has its own indentation.
-        let mut root = self.root;
-        while let Some(inner) = grouped_operand(root).or_else(|| match root.kind() {
-            NodeKind::Binary => crate::binary::right_operand(root),
-            NodeKind::Postfix if root.text().ends_with(b"]") => root.child_nodes().nth(1),
-            NodeKind::Prefix if matches!(root.text().first(), Some(b'!' | b'-' | b'*')) => closure_tail(root),
-            _ => None,
-        }) {
-            root = inner;
-        }
-        if root.kind() == NodeKind::Postfix && (root.text().ends_with(b"]") || method_suffix(root).is_some()) {
-            return false;
-        }
-        if matches!(root.kind(), NodeKind::Postfix | NodeKind::Expression | NodeKind::Block)
-            || root.kind() == NodeKind::Aggregate && !root.text().starts_with(b"(")
-        {
-            return true;
-        }
-        let mut rows = root.text().rsplitn(2, |&b| b == b'\n');
-        root.kind() == NodeKind::Literal
-            && rows.next().is_some_and(|last| last.trim_ascii_start().len() <= 4)
-            && rows.next().is_some()
+        block_expr(self.root)
     }
 
     #[expect(clippy::too_many_arguments, reason = "the line limits travel with the measured node")]
@@ -2760,6 +2739,35 @@ impl<'s> Shape<'s> {
 }
 
 /// A closure can return an async or unsafe block. Its own braces follow different layout rules.
+/// Whether rustfmt reads `root` as a block when it spans rows (`is_block_expr`): a call, a method, a macro, a block,
+/// an array or a record. Parentheses, a binary operator, an index, a prefix and a try defer to their last operand.
+/// A field, an await, a tuple and a borrow are not blocks.
+pub(super) fn block_expr(mut root: SyntaxNode<'_>) -> bool {
+    while let Some(inner) = grouped_operand(root).or_else(|| match root.kind() {
+        NodeKind::Binary => crate::binary::right_operand(root),
+        NodeKind::Postfix if root.text().ends_with(b"]") => root.child_nodes().nth(1),
+        NodeKind::Postfix if root.text().ends_with(b"?") => root.child_nodes().next(),
+        NodeKind::Prefix if matches!(root.text().first(), Some(b'!' | b'-' | b'*')) => closure_tail(root),
+        _ => None,
+    }) {
+        root = inner;
+    }
+    if root.kind() == NodeKind::Postfix
+        && (root.text().ends_with(b"]") || method_suffix(root).is_some_and(|suffix| !suffix.ends_with(b")")))
+    {
+        return false;
+    }
+    if matches!(root.kind(), NodeKind::Postfix | NodeKind::Expression | NodeKind::Block)
+        || root.kind() == NodeKind::Aggregate && !root.text().starts_with(b"(")
+    {
+        return true;
+    }
+    let mut rows = root.text().rsplitn(2, |&b| b == b'\n');
+    root.kind() == NodeKind::Literal
+        && rows.next().is_some_and(|last| last.trim_ascii_start().len() <= 4)
+        && rows.next().is_some()
+}
+
 fn keyword_block(mut value: SyntaxNode<'_>) -> bool {
     if value.kind() == NodeKind::Postfix
         && nested_argument(value)

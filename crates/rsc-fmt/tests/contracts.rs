@@ -8947,3 +8947,57 @@ fn macro_chains_keep_the_spacing_of_a_try() {
     let target = b"fn f(&self) -> Result<()> {\n    debug_assert!(\n        self.index(drc_ref(&gc_ref))?\n            .is_in_over_approximated_stack_roots(),\n        \"roots\"\n    );\n    Ok(())\n}\n";
     check_options(spaced, target, Options::new(StyleEdition::E2024));
 }
+
+/// A chain whose root is in parentheses that span rows puts each method on its own row (`is_block_expr` of rustfmt).
+/// The row starts at the indentation of the parentheses when they hold a call or a method, and one level deeper when a
+/// try ends in an await. Before, the first method stayed on the closing row: `.flatten()).count()`.
+/// The target is the pinned rustfmt output for the formatted and the joined spelling.
+#[test]
+fn methods_after_multiline_parentheses_start_rows() {
+    let target = br##"fn f1() {
+    let records = (fs::read_dir(scratch.dir.join("store/results-v13"))
+        .into_iter()
+        .flatten())
+    .count();
+    (solution
+        .records()
+        .chunk_by(|a, b| a.candidate().name == b.candidate().name))
+    .any(|run| {
+        let name = names.text(run[0].candidate().name);
+        run.len() > 1 && addition.names.iter().any(|added| added == name)
+    })
+}
+fn f2() {
+    for set in sets.into_iter().filter(|_| !self.root.deps) {
+        (self.cases(
+            draft,
+            set,
+            edition,
+            (&mut crates, &mut replaced, &mut errors),
+            &mut skipped,
+        ))
+        .await?;
+    }
+}
+fn f3() {
+    for target in &policy.targets {
+        let mut facts = (*cx
+            .get::<toolchain::Target>(&(selection.clone(), target.clone(), None))
+            .await?)
+            .clone();
+    }
+    Runtime::new().unwrap().run(async |runtime| {
+        let mut engine = engine(runtime, store, dist);
+        (*engine
+            .get::<Sysroot>(runtime, &keyed(store, components.to_vec()))
+            .await
+            .unwrap())
+        .clone()
+    })
+}
+"##;
+    let joined = br##"fn f1() { let records = (fs::read_dir(scratch.dir.join("store/results-v13")) .into_iter() .flatten()) .count(); (solution .records() .chunk_by(|a, b| a.candidate().name == b.candidate().name)) .any(|run| { let name = names.text(run[0].candidate().name); run.len() > 1 && addition.names.iter().any(|added| added == name) }) } fn f2() { for set in sets.into_iter().filter(|_| !self.root.deps) { (self.cases( draft, set, edition, (&mut crates, &mut replaced, &mut errors), &mut skipped, )) .await?; } } fn f3() { for target in &policy.targets { let mut facts = (*cx .get::<toolchain::Target>(&(selection.clone(), target.clone(), None)) .await?) .clone(); } Runtime::new().unwrap().run(async |runtime| { let mut engine = engine(runtime, store, dist); (*engine .get::<Sysroot>(runtime, &keyed(store, components.to_vec())) .await .unwrap()) .clone() }) } 
+"##;
+    check_options(target, target, Options::new(StyleEdition::E2024));
+    check_options(joined, target, Options::new(StyleEdition::E2024));
+}

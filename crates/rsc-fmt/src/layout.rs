@@ -6156,6 +6156,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
     let mut imports = Vec::new();
     let mut commas = Commas::new();
     let mut chains = Stack::<BrokenChain, 2>::new();
+    // The end of the last chain that put a method on its own row.
+    let mut split_end = None;
     let mut continuations = Stack::<(Range<usize>, bool), 2>::new();
     let mut type_break = None;
     let mut last_binary_break = 0;
@@ -9118,6 +9120,38 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     if closes_block {
                         lines.line();
                     }
+                    // After parentheses that span rows, each method starts a row: at the indentation of the
+                    // parentheses when rustfmt reads them as a block (`is_block_expr`), one level deeper otherwise.
+                    if !closes_block
+                        && chains.last().is_none_or(|c| c.span.start != receiver.range().start)
+                        && let Some(Element::Node(base)) = receiver.children().next()
+                        && let Some(inner) = chains::grouped_operand(base)
+                        && previous.as_ref().is_some_and(|p| p.range.end == base.range().end)
+                        && (split_end == Some(inner.range().end)
+                            || lines.bytes[lines.start..]
+                                .trim_ascii_start()
+                                .iter()
+                                .all(|b| matches!(b, b')' | b']' | b'}' | b'?')))
+                    {
+                        let span = (parts.stack.iter())
+                            .filter(|f| {
+                                f.node.kind() == NodeKind::Postfix && f.node.range().start == base.range().start
+                            })
+                            .map(|f| f.node.range())
+                            .fold(receiver.range(), |a, b| if b.end > a.end { b } else { a });
+                        chains.push(BrokenChain {
+                            split_last: None,
+                            span,
+                            first_dot: part.range.start,
+                            indent: if chains::block_expr(base) {
+                                ChainIndent::Aligned
+                            } else {
+                                ChainIndent::Pending
+                            },
+                            assignment: false,
+                            root_line: None,
+                        });
+                    }
                     if let Some(List {
                         layout: ListLayout::Horizontal { first_dot, .. },
                         ..
@@ -9273,6 +9307,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             lines.bytes.spaces(column);
         }
         while let Some(chain) = chains.pop_if(|c| next.as_ref().is_none_or(|n| n.range.start >= c.span.end)) {
+            if matches!(chain.indent, ChainIndent::Continuation | ChainIndent::Aligned) {
+                split_end = Some(chain.span.end);
+            }
             let extra = usize::from(chain.indent == ChainIndent::Continuation) + usize::from(chain.assignment);
             lines.depth = lines.depth.checked_sub(extra).ok_or_else(|| part.range.clone())?;
         }
