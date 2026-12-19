@@ -2,10 +2,18 @@ use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output) {
     for item in items(root) {
+        // The innermost function that holds the node, and its stated types once a rule needs them.
+        let (mut functions, mut typed): (Vec<Node<'_>>, _) = (Vec::new(), None);
         // Preorder visits a const context and a parenthesized group before the nodes in them.
         let mut consts = Vec::new();
         let mut group: Option<(Span, Span)> = None;
         for n in item.descendants() {
+            while functions.last().is_some_and(|f| f.range().end <= n.range().start) {
+                functions.pop();
+            }
+            if function(n) {
+                functions.push(n);
+            }
             if n.kind() == N::Aggregate
                 && src(n).starts_with('(')
                 && let Some(content) = one(n)
@@ -51,6 +59,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                         .filter(|(_, inner)| *inner == here)
                         .map_or(here, |(outer, _)| outer);
                     literal_cast(n, span.clone(), out);
+                    if let Some(f) = functions.last() {
+                        stated(root, item, *f, n, span.clone(), &mut typed, out);
+                    }
                     // `contains` is not a const function.
                     if !consts.iter().any(|r| r.contains(&n.range().start))
                         && let Some([a, o, b]) = binary(n)
@@ -419,6 +430,174 @@ fn constant(n: Node<'_>) -> Option<(f64, bool)> {
         .or_else(|| digits.strip_suffix("f64"))
         .unwrap_or(digits);
     float.parse().ok().map(|v| (v, true))
+}
+
+// The rules that read a type that the syntax states: `identity_op` and `unnecessary_cast` to the same type.
+// The stated types of each function come from `rsc_analysis::Declared`, built once per function.
+fn stated<'a>(
+    root: Node<'a>,
+    item: Node<'a>,
+    f: Node<'a>,
+    n: Node<'a>,
+    span: Span,
+    typed: &mut Option<(Span, rsc_analysis::Declared<'a>)>,
+    out: &mut Output,
+) {
+    use rsc_analysis::{INTEGERS, Type};
+    let Some([a, o, b]) = binary(n) else { return };
+    let op = src(o);
+    let (va, vb) = (value(a), value(b));
+    // The literal form of `unnecessary_cast` owns a numeric literal, also a negated one. A byte literal is not one.
+    let numeric = |x: Node<'_>| {
+        let x = bare(x);
+        let x = if x.kind() == N::Prefix {
+            arg(x).map_or(x, bare)
+        } else {
+            x
+        };
+        x.kind() == N::Literal && src(x).starts_with(|c: char| c.is_ascii_digit())
+    };
+    let cast = op == "as" && (INTEGERS.contains(&src(b)) || matches!(src(b), "f32" | "f64" | "char")) && !numeric(a);
+    let identity =
+        matches!(op, "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>") && (va.is_some() || vb.is_some());
+    if !cast && !identity {
+        return;
+    }
+    if typed.as_ref().is_none_or(|(r, _)| *r != f.range()) {
+        *typed = Some((f.range(), rsc_analysis::Declared::of(root, f)));
+    }
+    let Some((_, d)) = typed.as_ref() else { return };
+    // The parent in the compiler's tree, which has no parentheses. Only a finding needs it.
+    let parent = || {
+        ancestors(item, n)
+            .into_iter()
+            .rev()
+            .find(|x| !(x.kind() == N::Aggregate && src(*x).starts_with('(') && one(*x).is_some()))
+    };
+    if cast {
+        let to = src(b);
+        if d.ty(a) != Some(Type::Stated(to)) {
+            return;
+        }
+        // The pinned rule skips a local whose value calls a function of another crate, which can return an alias.
+        let locals = d.locals();
+        let owners: Vec<Span> = nodes(root, N::Item)
+            .filter(|x| word(*x, "impl") || word(*x, "trait"))
+            .map(|x| x.range())
+            .collect();
+        let free = |name: &str| {
+            nodes(root, N::Item).any(|x| {
+                function(x)
+                    && super::name(x) == Some(name)
+                    && !owners
+                        .iter()
+                        .any(|r| r.start < x.range().start && x.range().end <= r.end)
+            })
+        };
+        let external = nodes(a, N::Path)
+            .filter_map(|p| locals.get(locals.at(p.range().start)?)?.value.clone())
+            .filter_map(|r| d.node(&r))
+            .any(|v| {
+                nodes(v, N::Postfix).any(|c| {
+                    first(c).is_some_and(|callee| {
+                        callee.kind() == N::Path
+                            && slice(c, callee.range().end..c.range().end).starts_with('(')
+                            && !src(callee).starts_with("Self::")
+                            && !free(src(callee))
+                    })
+                })
+            });
+        // Removing a cast that holds an unsuffixed literal can change the inference of a method receiver.
+        let unsuffixed = nodes(a, N::Literal).any(|l| {
+            let text = src(l);
+            text.starts_with(|c: char| c.is_ascii_digit())
+                && !INTEGERS.iter().chain(&["f32", "f64"]).any(|t| text.ends_with(t))
+        });
+        if external || unsuffixed && parent().is_some_and(|p| p.kind() == N::Postfix) {
+            return;
+        }
+        let inner = bare(a);
+        let above = parent();
+        let edit = if above.is_some_and(|p| p.kind() == N::Prefix && src(p).starts_with('&')) {
+            format!("{{ {} }}", src(a))
+        } else if above.is_some_and(|p| p.kind() == N::Postfix)
+            && (inner.kind() == N::Prefix || binary(inner).is_some_and(|[_, o, _]| src(o) == "as"))
+            && inner.range() == a.range()
+        {
+            format!("({})", src(a))
+        } else {
+            src(a).to_owned()
+        };
+        out.add(
+            "clippy::unnecessary_cast",
+            format!("casting to the same type is unnecessary (`{to}` -> `{to}`)"),
+            span,
+        )
+        .replace(MACHINE, edit);
+        return;
+    }
+    let (Some(ta), Some(tb), Some(whole)) = (d.ty(a), d.ty(b), d.ty(n)) else {
+        return;
+    };
+    if !ta.integral() || !tb.integral() {
+        return;
+    }
+    // A mask of all ones of the stated unsigned type is `-1` of the pinned constant evaluation.
+    let ones = |v: Option<i128>| match (op, whole, v) {
+        ("&", Type::Stated(t), Some(v)) => match super::super::casts::integer(t) {
+            Some((false, bits)) if bits < 128 && v == (1i128 << bits) - 1 => Some(-1),
+            _ => Some(v),
+        },
+        _ => v,
+    };
+    let operator = crate::clippy::BinaryOperator {
+        text: op.as_bytes(),
+        expanded: false,
+    };
+    let Some(keep) = crate::clippy::identity_op(operator, ones(va), ones(vb)) else {
+        return;
+    };
+    let kept = if keep == crate::clippy::RetainedOperand::Left {
+        a
+    } else {
+        b
+    };
+    let hit = out.add("clippy::identity_op", "this operation has no effect", span);
+    if src(kept).starts_with('&') || bare(kept).kind() == N::Expression {
+        return;
+    }
+    // The driver wraps a kept operation in parentheses inside another expression, not in a statement or a block.
+    let needed =
+        bare(kept).kind() == N::Binary && parent().is_some_and(|p| !matches!(p.kind(), N::Statement | N::Block));
+    let text = if needed {
+        format!("({})", src(kept))
+    } else {
+        src(kept).to_owned()
+    };
+    hit.replace(MACHINE, text);
+}
+
+// The value of an integer literal, also negated or in parentheses.
+fn value(n: Node<'_>) -> Option<i128> {
+    let n = bare(n);
+    if n.kind() == N::Prefix && src(n).starts_with('-') {
+        return value(arg(n)?).map(|v| -v);
+    }
+    if n.kind() != N::Literal {
+        return None;
+    }
+    let text = src(n).replace('_', "");
+    let text = rsc_analysis::INTEGERS
+        .iter()
+        .find_map(|s| text.strip_suffix(s))
+        .unwrap_or(&text);
+    let (digits, radix) = match text.get(..2) {
+        Some("0x") => (text.get(2..)?, 16),
+        Some("0o") => (text.get(2..)?, 8),
+        Some("0b") => (text.get(2..)?, 2),
+        _ => (text, 10),
+    };
+    i128::from_str_radix(digits, radix).ok()
 }
 
 // The pinned `unnecessary_cast` for a literal, which needs no type: an unsuffixed integer or float literal cast to a

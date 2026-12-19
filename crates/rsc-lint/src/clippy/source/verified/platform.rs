@@ -95,7 +95,129 @@ fn undocumented(function: Node<'_>, block: Node<'_>, out: &mut Output) {
     );
 }
 
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+// The names that call `mem::transmute` in this file: the full paths, `mem::transmute` after an import of `mem`, and
+// each imported name, also under an alias such as `use core::mem::transmute as t;`.
+fn transmute_names(root: Node<'_>) -> Vec<String> {
+    let mut names: Vec<String> = ["std", "core", "::std", "::core"]
+        .iter()
+        .flat_map(|c| [format!("{c}::mem::transmute"), format!("{c}::intrinsics::transmute")])
+        .collect();
+    for u in nodes(root, N::Item).filter(|i| word(*i, "use")) {
+        let text = src(u).split_whitespace().collect::<Vec<_>>().join(" ");
+        let Some(tree) = text.split_once("use ").map(|(_, t)| t.trim_end_matches(';').trim()) else {
+            continue;
+        };
+        let tree = tree.trim_start_matches("::");
+        let entry = |e: &str, names: &mut Vec<String>| {
+            let e = e.trim();
+            if e == "transmute" {
+                names.push("transmute".into());
+            } else if let Some(alias) = e.strip_prefix("transmute as ") {
+                names.push(alias.trim().into());
+            }
+        };
+        for krate in ["std::", "core::"] {
+            let Some(rest) = tree.strip_prefix(krate) else { continue };
+            for module in ["mem::", "intrinsics::"] {
+                if let Some(leaf) = rest.strip_prefix(module) {
+                    match leaf.strip_prefix('{').and_then(|l| l.strip_suffix('}')) {
+                        Some(list) => list.split(',').for_each(|e| entry(e, &mut names)),
+                        None => entry(leaf, &mut names),
+                    }
+                }
+            }
+            // `use std::mem;`, `use std::mem::{self, ..}` and `use std::{mem, ..}` name the module `mem`.
+            let module = rest == "mem"
+                || rest
+                    .strip_prefix("mem::{")
+                    .is_some_and(|l| l.split([',', '}']).any(|e| e.trim() == "self"))
+                || rest
+                    .strip_prefix('{')
+                    .is_some_and(|l| l.split([',', '}']).any(|e| e.trim() == "mem"));
+            if module {
+                names.push("mem::transmute".into());
+            }
+        }
+    }
+    names
+}
+
+// The tail value of a block or a block expression, through nested blocks such as `unsafe { .. }`.
+fn peeled(n: Node<'_>) -> Node<'_> {
+    let mut n = n;
+    for _ in 0..64 {
+        // A block expression after its attributes, such as `#[allow(..)] unsafe { .. }`.
+        let text = slice(n, declared(n));
+        let block = if n.kind() == N::Block {
+            Some(n)
+        } else if n.kind() == N::Expression && (text.starts_with("unsafe") || text.starts_with('{')) {
+            child(n, N::Block)
+        } else {
+            None
+        };
+        let Some(last) = block.and_then(|b| b.child_nodes().last()) else {
+            return n;
+        };
+        if src(last).ends_with(';')
+            || block.is_some_and(|b| slice(b, last.range().end..b.range().end).trim_start().starts_with(';'))
+        {
+            return n;
+        }
+        // A statement holds its attributes before its expression.
+        n = if last.kind() == N::Statement {
+            last.child_nodes()
+                .filter(|c| c.kind() != N::Attribute)
+                .last()
+                .unwrap_or(last)
+        } else {
+            last
+        };
+    }
+    n
+}
+
+// The pinned `missing_transmute_annotations`: a call of `mem::transmute` without type arguments, or with `_`. A `let`
+// with a stated type, or the tail of the function body, states the types. The suggested arguments need the source and
+// destination types, which the syntax does not state, so the native finding has no edit.
+// Code that the configuration of the host removes, or cannot decide, stays silent: the driver sees only active code.
+fn transmutes(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
+    let names = transmute_names(root);
+    for f in functions(root) {
+        let Some(body) = child(f, N::Block) else { continue };
+        let typed: Vec<Span> = nodes(body, N::Statement)
+            .filter(|s| word(*s, "let") && child(*s, N::Type).is_some_and(|t| src(t) != "_"))
+            .filter_map(|s| binding(s).map(|(_, v)| peeled(v).range()))
+            .collect();
+        let tail = peeled(body).range();
+        for c in nodes(body, N::Postfix) {
+            let Some(callee) = first(c).filter(|p| p.kind() == N::Path) else {
+                continue;
+            };
+            if !slice(c, callee.range().end..c.range().end).starts_with('(') {
+                continue;
+            }
+            let path = src(callee);
+            let (base, generics) = path.split_once("::<").map_or((path, None), |(b, g)| (b, Some(g)));
+            if !names.iter().any(|n| n == base.trim())
+                || generics.is_some_and(|g| !g.trim_end_matches('>').split(',').any(|a| a.trim() == "_"))
+                || typed.contains(&c.range())
+                || tail == c.range()
+                || !exports.active(c)
+            {
+                continue;
+            }
+            let start = callee.range().start + base.rfind("::").map_or(0, |i| i + 2);
+            out.add(
+                "clippy::missing_transmute_annotations",
+                "transmute used without annotations",
+                start..callee.range().end,
+            );
+        }
+    }
+}
+
+pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
+    transmutes(root, out, exports);
     for n in nodes(root, N::Expression).filter(|x| src(*x).starts_with("asm!(")) {
         if token(n, "att_syntax").is_some() {
             out.add(

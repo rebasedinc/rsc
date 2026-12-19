@@ -246,6 +246,11 @@ impl<'a> Exports<'a> {
         self.facts.item(self.file, n)
     }
 
+    // The node is active in the configuration of the host. A `cfg` that the host cannot decide counts as inactive.
+    fn active(self, n: Node<'_>) -> bool {
+        self.facts.active(self.file, &n.range()) == Some(true)
+    }
+
     // The source of the crate exports the definition at the re-exported level.
     fn public(self, n: Node<'_>) -> bool {
         self.item(n)
@@ -372,7 +377,7 @@ pub fn check_configured(
         } => layout::run(root, &mut out, frames, [array, stack, by_value, variant]),
         Group::Flow(origins) => flow::run(root, &mut out, origins, enabled("clippy::single_call_fn")),
         Group::Borrows => borrows::run(root, &mut out, enabled("clippy::ref_patterns")),
-        Group::Platform => platform::run(root, &mut out),
+        Group::Platform => platform::run(root, &mut out, exports),
         Group::External => external::run(root, &mut out),
         Group::Standard => standard::run(root, &mut out),
         Group::Macros(names) => macros::run(root, &mut out, names),

@@ -110,6 +110,8 @@ pub struct Crate<'s> {
     modules: BTreeMap<usize, (usize, usize)>,
     /// The file and the item start of the `mod` item or macro call that adds each tree. The root has none.
     declared: Vec<Option<(usize, usize)>>,
+    /// The nodes of each file whose `cfg` is false or undecided, in source order.
+    conditions: Vec<Vec<(core::ops::Range<usize>, Option<bool>)>>,
     partial: Option<&'static str>,
 }
 
@@ -220,12 +222,17 @@ impl<'s> Crate<'s> {
                 .collect();
             (parents, items, modules, model.partial)
         };
+        let conditions = files
+            .iter()
+            .map(|(_, tree)| collect::conditions(tree, input.cfg))
+            .collect();
         Self {
             files,
             parents,
             items,
             modules,
             declared,
+            conditions,
             partial: partial.or(incomplete),
         }
     }
@@ -260,6 +267,26 @@ impl<'s> Crate<'s> {
     /// The reason that the facts are partial. A partial result proves reachability only.
     pub fn partial(&self) -> Option<&'static str> {
         self.partial
+    }
+
+    /// Whether the code at `range` of file `file` is active in the configuration of the host: `Some(false)` inside a
+    /// node whose `cfg` attribute is false, `None` inside one that the host cannot decide, else `Some(true)`.
+    #[must_use]
+    pub fn active(&self, file: usize, range: &core::ops::Range<usize>) -> Option<bool> {
+        let inside = self
+            .conditions
+            .get(file)
+            .into_iter()
+            .flatten()
+            .filter(|(r, _)| r.start <= range.start && range.end <= r.end);
+        let mut active = Some(true);
+        for (_, condition) in inside {
+            match condition {
+                Some(false) => return Some(false),
+                _ => active = None,
+            }
+        }
+        active
     }
 }
 

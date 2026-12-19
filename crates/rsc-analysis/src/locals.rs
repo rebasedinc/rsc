@@ -33,6 +33,12 @@ pub struct Local {
     pub kind: LocalKind,
     /// The bytes of the declaring name in the file.
     pub name: Range<usize>,
+    /// The bytes of the type that a parameter or a `let` states, when its pattern binds this name alone.
+    pub ty: Option<Range<usize>>,
+    /// The bytes of the value of a `let`, when its pattern binds this name alone.
+    pub value: Option<Range<usize>>,
+    /// The bytes of the iterator of a `for` loop, when its pattern binds this name alone. The local is an item of it.
+    pub iterator: Option<Range<usize>>,
 }
 
 /// The local names of one function item, and each name in that item that names one of them.
@@ -170,6 +176,30 @@ fn item_name(item: SyntaxNode<'_>) -> Option<Box<[u8]>> {
     })
 }
 
+/// Whether `node`, a pattern or a parameter, binds one name by value: `x` or `mut x`, also with a type.
+fn sole(node: SyntaxNode<'_>, bound: &Bound) -> bool {
+    let pattern = if node.kind() == N::Pattern {
+        Some(node)
+    } else {
+        node.child_nodes().find(|n| n.kind() == N::Pattern)
+    };
+    let words: Vec<_> = pattern
+        .map(|p| {
+            p.tokens()
+                .filter(|(kind, _)| !matches!(kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
+                .collect()
+        })
+        .unwrap_or_default();
+    bound.len() == 1
+        && match words.as_slice() {
+            [(Kind::Ident | Kind::RawIdent, _)] => true,
+            [(Kind::Keyword, range), (Kind::Ident | Kind::RawIdent, _)] => {
+                node.source().get(range.clone()) == Some(b"mut".as_slice())
+            }
+            _ => false,
+        }
+}
+
 /// The elements of `node` after its attributes.
 fn unattributed(node: SyntaxNode<'_>) -> Vec<Element<'_>> {
     let mut elements = significant(node);
@@ -200,6 +230,9 @@ impl Walk {
         self.locals.push(Local {
             kind,
             name: range.clone(),
+            ty: None,
+            value: None,
+            iterator: None,
         });
         self.names.push((range, index));
         self.scopes[space as usize].push((name, Some(index)));
@@ -215,6 +248,9 @@ impl Walk {
                 self.locals.push(Local {
                     kind,
                     name: range.clone(),
+                    ty: None,
+                    value: None,
+                    iterator: None,
                 });
                 self.names.push((range, self.locals.len() - 1));
             } else {
@@ -256,7 +292,11 @@ impl Walk {
                 N::Parameter => {
                     let mut bound = Bound::new();
                     self.parameter(child, 0, &mut bound);
+                    let alone = sole(child, &bound);
                     self.bind(bound, LocalKind::Parameter);
+                    if alone && let Some(local) = self.locals.last_mut() {
+                        local.ty = child.child_nodes().find(|n| n.kind() == N::Type).map(|n| n.range());
+                    }
                 }
                 N::Type | N::Where => self.ty(child, 0),
                 N::Block => self.expr(child, 0),
@@ -512,15 +552,19 @@ impl Walk {
     /// A `let` statement: its type, initializer and `else` block see the names before it, and its names follow it.
     fn local(&mut self, statement: SyntaxNode<'_>, at: usize) {
         let mut bound = Bound::new();
-        let (mut patterned, mut assigned) = (false, false);
+        let (mut patterned, mut assigned, mut alone, mut ty) = (false, false, false, None);
         let mut rest = Vec::new();
         for element in significant(statement) {
             match element {
                 Element::Node(node) if node.kind() == N::Pattern && !patterned => {
                     patterned = true;
                     self.pattern(node, at, &mut bound);
+                    alone = sole(node, &bound);
                 }
-                Element::Node(node) if node.kind() == N::Type && !assigned => self.ty(node, at),
+                Element::Node(node) if node.kind() == N::Type && !assigned => {
+                    ty = Some(shifted(&node.range(), at));
+                    self.ty(node, at);
+                }
                 Element::Token(Kind::Punct(b'='), _) if !assigned => assigned = true,
                 _ if assigned => rest.push(element),
                 _ => {}
@@ -528,6 +572,13 @@ impl Walk {
         }
         self.sequence(statement, &rest, at);
         self.bind(bound, LocalKind::Binding);
+        if alone && let Some(local) = self.locals.last_mut() {
+            local.ty = ty;
+            local.value = rest.iter().find_map(|element| match element {
+                Element::Node(node) => Some(shifted(&node.range(), at)),
+                Element::Token(..) => None,
+            });
+        }
     }
 
     /// The `let` of a condition binds names for the rest of its chain and for the block that the condition guards.
@@ -580,11 +631,18 @@ impl Walk {
             {
                 let mut bound = Bound::new();
                 self.pattern(*pattern, at, &mut bound);
+                let alone = sole(*pattern, &bound);
                 for node in iterator {
                     self.expr(*node, at);
                 }
                 let mark = self.mark();
                 self.bind(bound, LocalKind::Binding);
+                if alone
+                    && let [single] = iterator
+                    && let Some(local) = self.locals.last_mut()
+                {
+                    local.iterator = Some(shifted(&single.range(), at));
+                }
                 self.expr(*body, at);
                 self.reset(mark);
             }

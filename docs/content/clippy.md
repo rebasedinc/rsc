@@ -748,6 +748,26 @@ The [reference cases](../../crates/rsc-lint/tests/fixtures/cases.rs) keep the co
 
 ## Semantic inputs
 
+### Stated types
+
+[`rsc_analysis::Declared`](../../crates/rsc-analysis/src/declared.rs) gives the type that the syntax of one function states.
+It reads the type of a parameter or a `let`, the value of a `let`, the bounds of a `for` range, a literal suffix and a cast.
+It also reads the type of a constant, a static, a field of a local struct and the result of a local function.
+It infers nothing. An expression whose type the syntax does not state has none, and a rule that needs that type stays silent.
+The `Numbers` group reads it for `identity_op` and for `unnecessary_cast` to the same type, as in `n as u64` with `n: u64`.
+A mask of all ones, such as `x & 0xffff_ffff` with `x: u32`, needs the stated width. `usize` and `isize` give no mask.
+`missing_transmute_annotations` reports the call without the suggested `transmute::<A, B>`. That edit needs the
+source and destination types, which the syntax does not state. The finding is the same as the driver's.
+
+### Active code
+
+[`rsc_resolve::Crate::active`](../../crates/rsc-resolve/src/lib.rs) tells whether a node is active in the host
+configuration. It reads the `cfg` and `cfg_attr` attributes of each node of a file, also of a statement or an
+expression, with the `cfg` options of the host. A rule skips code that the configuration removes or cannot decide,
+because the driver checks only active code. `missing_transmute_annotations` reads it.
+
+### Host facts
+
 The semantic comparisons require independent binding, type and constant facts.
 The [operand fixture](../../crates/rsc-lint/tests/fixtures/stock/methods.rs) supplies these facts for one function in both editions.
 Use [`expressions::integer` and `expressions::comparisons`](../../crates/rsc-lint/src/clippy/source/expressions.rs) on direct, independently typed primitive parameters.

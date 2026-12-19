@@ -555,6 +555,7 @@ fn pinned_return_and_signature_exceptions() {
 /// zero and an integer wider than the mantissa for a float, another suffix, and a character literal. Like rustc,
 /// the span of a parenthesized cast holds its parentheses (fiat-crypto, corpus run 68).
 /// Before, the native rules gave none of the 3,817 literal findings of the driver (corpus run 66).
+/// A byte literal and a parameter cast to their own stated type get the same-type message (corpus run 89).
 #[test]
 fn literal_casts() {
     let source = "fn f(x: u32) {\n    let _ = (1 as u32, 0xff as u8, -1 as i32, 1.0 as f32, 1. as f64, 1 as f64, 1_000u32 as u32);\n    let _ = (-1 as i32).abs();\n    let _ = (0 as f64, 16777217 as f32, 1u8 as u32, b'a' as u8, x as u32, 1f64 as f64);\n    let _ = x & ((1 as u32));\n}\n";
@@ -589,6 +590,16 @@ fn literal_casts() {
             row("1 as f64", "integer", "f64", "1_f64"),
             row("1_000u32 as u32", "integer", "u32", "1_000_u32"),
             row("(-1 as i32)", "integer", "i32", "(-1_i32)"),
+            (
+                "b'a' as u8",
+                "casting to the same type is unnecessary (`u8` -> `u8`)".to_owned(),
+                "b'a'".to_owned(),
+            ),
+            (
+                "x as u32",
+                "casting to the same type is unnecessary (`u32` -> `u32`)".to_owned(),
+                "x".to_owned(),
+            ),
             row("((1 as u32))", "integer", "u32", "1_u32"),
         ]
     );
@@ -1143,5 +1154,143 @@ fn accepted_forms() {
     assert_eq!(
         hits(Group::Arithmetic(43), "clippy::legacy_numeric_constants", legacy),
         ["(core::isize::MAX)"]
+    );
+}
+
+/// Two default rules read a type that the syntax states, through `rsc_analysis::Declared` (corpus run 88). The pinned
+/// driver reports a mask of all ones of the stated type (fiat-crypto) and an addition of zero, and keeps a mask that is
+/// narrower than the type. It reports a cast of a parameter to its own type (byteorder), and skips a local whose value
+/// calls a function of another crate, which can return an alias. A type that the syntax does not state gives nothing.
+#[test]
+fn stated_type_rules() {
+    let rows = |rule: &'static str, source: &str| -> Vec<(String, String, String)> {
+        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+        check(tree.root(), Group::Numbers, |r| r == rule)
+            .expect("valid source")
+            .into_iter()
+            .map(|hit| {
+                let text = source.get(hit.finding.range.clone()).unwrap_or_default().to_owned();
+                let message = hit.finding.message.to_string();
+                let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
+                (text, message, edits.join(""))
+            })
+            .collect()
+    };
+    let identity = "fn f(x146: u32, x144: u32) -> u32 {\n    let x206: u32 = ((x144 >> 1) | ((x146 << 31) & 0xffffffff));\n    x206\n}\nfn g(x: u64) -> u64 {\n    (x << 31) & 0xffffffff\n}\nfn h(i: usize) -> usize {\n    i + 0\n}\nfn k(d: Duration) -> Duration {\n    d * 1\n}\n";
+    let none = "this operation has no effect".to_owned();
+    assert_eq!(
+        rows("clippy::identity_op", identity),
+        [
+            (
+                "((x146 << 31) & 0xffffffff)".to_owned(),
+                none.clone(),
+                "((x146 << 31))".to_owned()
+            ),
+            ("i + 0".to_owned(), none, "i".to_owned()),
+        ]
+    );
+    let cast = "fn f(n: u64) -> u64 {\n    n as u64\n}\nfn g() -> u64 {\n    let a: u64 = ext();\n    a as u64\n}\nfn h(n: u32) -> u64 {\n    n as u64\n}\n";
+    assert_eq!(
+        rows("clippy::unnecessary_cast", cast),
+        [(
+            "n as u64".to_owned(),
+            "casting to the same type is unnecessary (`u64` -> `u64`)".to_owned(),
+            "n".to_owned()
+        )]
+    );
+}
+
+/// The pinned `wrong_self_convention` checks the receiver that a name prefix suggests: on each method of a trait
+/// declaration (aho-corasick `as_usize(self)`), and on a method of an inherent impl that the crate does not export
+/// (asn1-rs-derive `from_*`, aho-corasick `to_*` of a `Copy` type). The default `avoid-breaking-exported-api` keeps
+/// an exported method, and a method of a trait impl follows its trait (corpus run 88). `self` by value counts as a
+/// reference for a `Copy` type, also a `Copy` supertrait (arrow-buffer, run 90). A derive on a generic type gives
+/// `Copy` only for `Copy` parameters, so `to_*` of it stays silent (unicase).
+#[test]
+fn self_conventions() {
+    let source = "pub trait T {\n    fn as_u(self) -> usize;\n    fn is_x(&self) -> bool;\n}\n/// A trait: with a `Copy` supertrait.\npub trait K: Copy {\n    fn as_k(self) -> u8;\n}\n#[derive(Clone, Copy)]\npub struct C;\nimpl C {\n    fn as_c(self) -> u8 {\n        0\n    }\n    fn to_n(&self) -> u8 {\n        0\n    }\n    fn from_n(&self) -> u8 {\n        0\n    }\n    pub fn into_n(&self) -> u8 {\n        0\n    }\n}\nimpl From<u8> for C {\n    fn from(_: u8) -> Self {\n        C\n    }\n}\n#[derive(Clone, Copy)]\npub struct U<S>(pub S);\nimpl<S> U<S> {\n    fn to_s(&self) -> u8 {\n        0\n    }\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let found: Vec<_> = check(tree.root(), Group::Members, |r| r == "clippy::wrong_self_convention")
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let text = source.get(hit.finding.range.clone()).unwrap_or_default().to_owned();
+            (text, hit.finding.message.to_string())
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "self".to_owned(),
+                "methods called `as_*` usually take `self` by reference or `self` by mutable reference".to_owned()
+            ),
+            (
+                "&self".to_owned(),
+                "methods with the following characteristics: (`to_*` and `self` type is `Copy`) usually take `self` by value"
+                    .to_owned()
+            ),
+            ("&self".to_owned(), "methods called `from_*` usually take no `self`".to_owned()),
+        ]
+    );
+}
+
+/// The pinned `missing_transmute_annotations` reports a call of `mem::transmute` without type arguments, also under an
+/// alias such as `use core::mem::transmute as t;` (vsimd), and a turbofish with `_`. A `let` with a stated type and
+/// the tail of the function body state the types, also through an attribute on the tail (allocator-api2). Code under
+/// `cfg` stays silent, because the driver sees only the
+/// active configuration. The suggestion needs the types, so the finding has no edit (corpus run 88).
+#[test]
+fn transmute_annotations() {
+    let source = "use core::mem::transmute as t;\nuse std::mem;\nfn a(x: u32) -> f32 {\n    let y = t(x);\n    y\n}\nfn b(x: u32) -> f32 {\n    unsafe { mem::transmute(x) }\n}\nfn c(x: u32) -> f32 {\n    let y: f32 = unsafe { t(x) };\n    y\n}\nfn d(x: u32) -> f32 {\n    let y = std::mem::transmute::<u32, f32>(x);\n    let z = std::mem::transmute::<_, f32>(x);\n    y + z\n}\nfn e(x: u32) -> f32 {\n    #[cfg(unix)]\n    let y = t(x);\n    y\n}\nfn g(x: u32) -> f32 {\n    #[allow(clippy::useless_transmute)]\n    unsafe {\n        mem::transmute(x)\n    }\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let found: Vec<_> = check(tree.root(), Group::Platform, |r| {
+        r == "clippy::missing_transmute_annotations"
+    })
+    .expect("valid source")
+    .into_iter()
+    .map(|hit| source.get(hit.finding.range).unwrap_or_default().to_owned())
+    .collect();
+    assert_eq!(found, ["t", "transmute::<_, f32>"]);
+}
+
+/// The pinned `useless_borrows_in_formatting` reports a `&` before an argument of a `Display` or `Debug` placeholder
+/// of each standard formatting macro, also a named argument (ansi_term `write!`, corpus run 91). A pointer placeholder
+/// and a borrow of an unsized value, a dereference, a range index or an unsized field (ron), keep the `&`. The driver
+/// gives no finding in `panic!` of Rust 2021 and later (wiremock, run 93).
+#[test]
+fn formatting_borrows() {
+    // A placeholder with a format spec comes in pieces: this file holds no format string outside a macro.
+    let source = "fn f(w: &mut W, n: u8, s: &String, v: &[u8]) {\n    let _ = write!(w, \"{} DEBUG POINTER\", &n, &s, &n);\n    println!(\"{x}\", x = &n);\n    println!(\"{}\", &*s);\n    println!(\"{}\", &v[1..]);\n    assert_eq!(n, 1, \"{}\", &n);\n    panic!(\"{}\", &n);\n}\nstruct R {\n    ron: str,\n}\nfn g(r: &R) {\n    let _ = format_args!(\"{}\", &r.ron);\n}\n"
+        .replace("DEBUG", &["{", ":?}"].concat())
+        .replace("POINTER", &["{", ":p}"].concat());
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let found: Vec<_> = check(tree.root(), Group::Format, |r| {
+        r == "clippy::useless_borrows_in_formatting"
+    })
+    .expect("valid source")
+    .into_iter()
+    .map(|hit| {
+        let text = source.get(hit.finding.range.clone()).unwrap_or_default().to_owned();
+        let message = hit.finding.message.to_string();
+        let edits: Vec<_> = hit.finding.edits().into_iter().map(|(_, _, edit)| edit).collect();
+        (text, message, edits.join(""))
+    })
+    .collect();
+    let row = |text: &str, name: &str, edit: &str| {
+        (
+            text.to_owned(),
+            format!("redundant reference in `{name}!` argument"),
+            edit.to_owned(),
+        )
+    };
+    assert_eq!(
+        found,
+        [
+            row("&n", "write", "n"),
+            row("&s", "write", "s"),
+            row("&n", "println", "n"),
+            row("&n", "assert_eq", "n"),
+        ]
     );
 }

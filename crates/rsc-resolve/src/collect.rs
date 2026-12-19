@@ -350,6 +350,19 @@ pub(crate) fn removed(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> bool {
     Attrs::read(tree.root(), cfg, true).active == Some(false)
 }
 
+/// The nodes of `tree` whose outer `cfg` or `cfg_attr` attributes are not active: `Some(false)` when false, `None`
+/// when the host cannot decide them. Each range spans the node with its attributes, in source order.
+pub(crate) fn conditions(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> Vec<(std::ops::Range<usize>, Option<bool>)> {
+    tree.root()
+        .descendants()
+        .filter(|n| n.child_nodes().any(|c| c.kind() == N::Attribute))
+        .filter_map(|n| {
+            let active = Attrs::read(n, cfg, false).active;
+            (active != Some(true)).then(|| (n.range(), active))
+        })
+        .collect()
+}
+
 impl<'t> Attrs<'t> {
     /// Read the outer attributes of an item, or the inner attributes of a module body.
     fn read(node: SyntaxNode<'t>, cfg: Cfg<'_>, inner: bool) -> Self {

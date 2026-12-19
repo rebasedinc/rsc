@@ -63,6 +63,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
             docs(out, i, "a trait", private);
             for m in items(i) {
                 docs(out, m, member(m), exports.private(m));
+                if function(m) {
+                    convention(m, true, supertrait_copy(i), out);
+                }
                 // Clippy reports an exported method with a body.
                 if exports.public(m) && function(m) && child(m, N::Block).is_some() {
                     inline(m, out);
@@ -77,9 +80,30 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
         } else if word(i, "impl") {
             let Some(t) = child(i, N::Type) else { continue };
             if !word(i, "for") {
+                // `to_*` reads whether the type is `Copy`: a derive or an `impl Copy` of this file.
+                let key = src(t).split('<').next().unwrap_or_default().trim();
+                // A derive on a generic type gives `Copy` only for `Copy` parameters, which the impl may not bound.
+                let copy = items(root)
+                    .find(|d| (word(*d, "struct") || word(*d, "enum")) && name(*d) == Some(key))
+                    .filter(|d| child(*d, N::Generics).is_none_or(|g| nodes(g, N::TypeParameter).next().is_none()))
+                    .map(|d| {
+                        has_derive(d, "Copy").is_some()
+                            || items(root).any(|x| {
+                                word(x, "impl")
+                                    && src(x).split('{').next().is_some_and(|h| h.contains("Copy for"))
+                                    && x.child_nodes()
+                                        .filter(|n| n.kind() == N::Type)
+                                        .last()
+                                        .is_some_and(|n| src(n).split('<').next() == Some(key))
+                            })
+                    });
                 for m in items(i) {
                     if function(m) {
                         method_item(root, m, Some(src(t)), exports, out);
+                        // The default `avoid-breaking-exported-api` keeps an exported method as it is.
+                        if exports.private(m) {
+                            convention(m, false, copy, out);
+                        }
                     } else {
                         docs(out, m, member(m), exports.private(m));
                     }
@@ -134,6 +158,94 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
         }
     }
     out.0.extend(late.0);
+}
+
+// Whether `Self` of a trait is `Copy`: a `Copy` supertrait gives `Some(true)`, no supertrait and no `where` clause give
+// `Some(false)`. Another supertrait can imply `Copy`, so it gives `None`.
+fn supertrait_copy(t: Node<'_>) -> Option<bool> {
+    let head = slice(t, declared(t)).split('{').next().unwrap_or_default();
+    let bounds = head.split_once(':').map(|(_, b)| b);
+    if bounds.is_some_and(|b| b.split(['+', ' ', ',']).any(|w| w.trim() == "Copy")) {
+        Some(true)
+    } else if bounds.is_none() && !head.contains("where") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+// The pinned `wrong_self_convention`: the receiver that the prefix of a method name suggests. It checks each method
+// of a trait declaration and each method of an inherent impl; a method of a trait impl follows its trait. `copy` tells
+// whether `Self` is `Copy` when the source shows it: `self` by value then counts as `self` by reference.
+fn convention(m: Node<'_>, trait_item: bool, copy: Option<bool>, out: &mut Output) {
+    let (Some(key), Some(receiver)) = (name(m), params(m).next()) else {
+        return;
+    };
+    // The implicit receiver: `self`, `mut self`, `&self` or `&mut self`, also with a lifetime. `self: T` is not one.
+    let text: String = src(receiver).split_whitespace().collect::<Vec<_>>().join(" ");
+    let kind = match text.strip_prefix('&').map(|r| {
+        let r = r.trim_start();
+        r.strip_prefix('\'').map_or(r, |l| {
+            l.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
+                .trim_start()
+        })
+    }) {
+        None if text == "self" || text == "mut self" => "value",
+        Some("self") => "ref",
+        Some("mut self") => "mut",
+        _ => return,
+    };
+    let starts = |p: &str| key.starts_with(p) && key != p;
+    let ends = |p: &str| key.ends_with(p) && key != p;
+    let (allowed, rule): (&[&str], String) = if key == "new" {
+        (&["no"], "methods called `new`".into())
+    } else if starts("as_") {
+        (&["ref", "mut"], "methods called `as_*`".into())
+    } else if starts("from_") {
+        (&["no"], "methods called `from_*`".into())
+    } else if starts("into_") {
+        (&["value"], "methods called `into_*`".into())
+    } else if starts("is_") {
+        (&["mut", "ref", "no"], "methods called `is_*`".into())
+    } else if key == "to_mut" {
+        (&["mut"], "methods called `to_mut`".into())
+    } else if starts("to_") && ends("_mut") {
+        (
+            &["mut"],
+            "methods with the following characteristics: (`to_*` and `*_mut`)".into(),
+        )
+    } else if starts("to_")
+        && !trait_item
+        && let Some(copy) = copy
+    {
+        let not = if copy { "" } else { " not" };
+        let kinds: &[&str] = if copy { &["value"] } else { &["ref"] };
+        (
+            kinds,
+            format!("methods with the following characteristics: (`to_*` and `self` type is{not} `Copy`)"),
+        )
+    } else {
+        return;
+    };
+    // A `Copy` type takes `self` by value where a reference is the convention. An unknown `Copy` stays silent.
+    let by_reference = allowed.contains(&"ref") && kind == "value";
+    if allowed.contains(&kind) || by_reference && copy != Some(false) {
+        return;
+    }
+    let described: Vec<_> = allowed
+        .iter()
+        .map(|k| match *k {
+            "value" => "`self` by value",
+            "ref" => "`self` by reference",
+            "mut" => "`self` by mutable reference",
+            _ => "no `self`",
+        })
+        .collect();
+    out.add(
+        "clippy::wrong_self_convention",
+        format!("{rule} usually take {}", described.join(" or ")),
+        receiver.range(),
+    );
 }
 
 fn inline(m: Node<'_>, out: &mut Output) {
