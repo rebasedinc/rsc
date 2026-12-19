@@ -516,7 +516,9 @@ The host reads the file. No rule reads a file.
 2. Supply the bytes of the file to `ClippyConfig::read`. It checks the 97 keys and the 3 deprecated names of the pinned driver.
    Show each `ConfigProblem` at its byte range. An `Error` fails the check, as in the driver. A `Warning` does not.
 3. Pass the `ClippyConfig` to `verified::check_configured`. A group reads its threshold with the pinned default.
-   The `msrv` of the file wins over `rust-version` of the package.
+   A threshold that the file sets replaces the value of the group, such as `cognitive-complexity-threshold`,
+   `array-size-threshold` or `absolute-paths-max-segments`. The `msrv` of the file wins over `rust-version` of the package.
+   The list settings of the groups, such as `allowed-idents-below-min-chars`, still come from the host.
 
 The reader follows TOML 1.0 without dates and times. It has no third-party dependency, and it accepts at most 1 MiB.
 An unknown key is an error with the nearest key name. A deprecated key is a warning, and its value applies under the current name.

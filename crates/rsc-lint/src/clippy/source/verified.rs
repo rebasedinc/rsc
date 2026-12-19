@@ -334,7 +334,7 @@ pub fn check_configured(
         }
     };
     let mut out = Output::default();
-    match group {
+    match configure(group, config) {
         Group::Imports { limit, rename, crates } => imports::run(root, &mut out, limit, rename, crates, exports),
         Group::Spelling {
             minimum,
@@ -422,6 +422,89 @@ pub fn check_configured(
         }
     }
     Ok(out.0)
+}
+
+// A setting of `clippy.toml` replaces the threshold or the minimum version that the host passed with the group.
+// `msrv` takes precedence over the `rust-version` of the package, as in the pinned driver.
+fn configure<'a>(group: Group<'a>, config: &ClippyConfig) -> Group<'a> {
+    let set = |key: &str, value: u64| {
+        if config.sets(key) {
+            config.integer(key).unwrap_or(value)
+        } else {
+            value
+        }
+    };
+    let size = |key: &str, value: usize| {
+        usize::try_from(set(key, u64::try_from(value).unwrap_or(u64::MAX))).unwrap_or(usize::MAX)
+    };
+    let minor = |value: u32| {
+        config
+            .msrv()
+            .filter(|v| v[0] == 1)
+            .and_then(|v| u32::try_from(v[1]).ok())
+            .unwrap_or(value)
+    };
+    match group {
+        Group::Bindings(limit) => Group::Bindings(set("single-char-binding-names-threshold", limit)),
+        Group::Operators(m) => Group::Operators(minor(m)),
+        Group::Booleans(m) => Group::Booleans(minor(m)),
+        Group::Arithmetic(m) => Group::Arithmetic(minor(m)),
+        Group::Imports { limit, rename, crates } => Group::Imports {
+            limit: size("absolute-paths-max-segments", limit),
+            rename,
+            crates,
+        },
+        Group::Spelling {
+            minimum,
+            nesting,
+            module,
+            allowed,
+        } => Group::Spelling {
+            minimum: size("min-ident-chars-threshold", minimum),
+            nesting: size("excessive-nesting-threshold", nesting),
+            module,
+            allowed,
+        },
+        Group::Modules {
+            files,
+            limit,
+            braces,
+            ordering,
+        } => Group::Modules {
+            files,
+            limit: size("max-include-file-size", limit),
+            braces,
+            ordering,
+        },
+        Group::Settings {
+            disallowed,
+            minor: m,
+            complexity,
+        } => Group::Settings {
+            disallowed,
+            minor: minor(m),
+            complexity: size("cognitive-complexity-threshold", complexity),
+        },
+        Group::Futures { sizes, limit, held } => Group::Futures {
+            sizes,
+            limit: set("future-size-threshold", limit),
+            held,
+        },
+        Group::Layout {
+            frames,
+            array,
+            stack,
+            by_value,
+            variant,
+        } => Group::Layout {
+            frames,
+            array: set("array-size-threshold", array),
+            stack: set("stack-size-threshold", stack),
+            by_value: set("pass-by-value-size-limit", by_value),
+            variant: set("enum-variant-size-threshold", variant),
+        },
+        other => other,
+    }
 }
 
 // The file alone as the root of a crate: no external crate and no active `cfg` option. Each other module file is empty.

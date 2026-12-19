@@ -209,3 +209,23 @@ fn configured_thresholds() {
     assert_eq!(messages(&three), ["this function has too many arguments (4/3)"]);
     assert_eq!(messages(&ClippyConfig::default()), Vec::<String>::new());
 }
+
+/// `msrv` in the file replaces the minimum version that the host passed with the group, as it takes precedence over
+/// `rust-version` in the pinned driver. Associated constants such as `u32::MAX` need Rust 1.43.
+#[test]
+fn configured_minimum_version() {
+    let tree = rsc_syntax::parse(b"const M: u32 = std::u32::MAX;\n", rsc_syntax::Edition::E2021);
+    let count = |config: &ClippyConfig| {
+        check_configured(
+            tree.root(),
+            Group::Arithmetic(u32::MAX),
+            |r| r == "clippy::legacy_numeric_constants",
+            None,
+            config,
+        )
+        .expect("valid source")
+        .len()
+    };
+    let (old, _) = ClippyConfig::read(b"msrv = \"1.42\"\n");
+    assert_eq!((count(&old), count(&ClippyConfig::default())), (0, 1));
+}
