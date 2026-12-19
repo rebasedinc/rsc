@@ -9108,3 +9108,44 @@ fn a_condition_with_a_one_row_block_stays_on_one_row() {
     check_options(target, target, Options::new(StyleEdition::E2024));
     check_options(joined, wide, width(120, Heuristics::Default));
 }
+
+/// A value moves below its binding only when that saves rows (`choose_rhs` of rustfmt). At 120 columns a call whose
+/// final callback header passes the call width, and an array past the array width, stay vertical below the binding
+/// too, so they stay beside it. Before, both moved below the binding. The target is the pinned rustfmt output for the
+/// formatted and the joined spelling.
+#[test]
+fn a_value_that_stays_vertical_keeps_its_binding_row() {
+    let target = br##"async fn f() {
+    let (slot, copy, (captured, linked)) = copied(
+        runtime,
+        session,
+        (root, &store, DraftSources::default()),
+        move |copy, real, sources| {
+            for file in &captured {
+                write_copy((copy, real), &saved, &file.relative, file.bytes.as_deref())?;
+            }
+            Ok((captured, sources.linked))
+        },
+    )
+    .await?;
+    let defaults = [
+        "/Applications/Xcode.app/Contents/Developer",
+        "/Library/Developer/CommandLineTools",
+    ]
+    .map(PathBuf::from);
+    let relative = run(
+        context,
+        &spec("sh", &[]),
+        &context.tokens().acquire().await.unwrap(),
+        std::future::pending(),
+        |_| {},
+    )
+    .await
+    .unwrap_err();
+}
+"##;
+    let joined = br##"async fn f() { let (slot, copy, (captured, linked)) = copied( runtime, session, (root, &store, DraftSources::default()), move |copy, real, sources| { for file in &captured { write_copy((copy, real), &saved, &file.relative, file.bytes.as_deref())?; } Ok((captured, sources.linked)) }, ) .await?; let defaults = [ "/Applications/Xcode.app/Contents/Developer", "/Library/Developer/CommandLineTools", ] .map(PathBuf::from); let relative = run( context, &spec("sh", &[]), &context.tokens().acquire().await.unwrap(), std::future::pending(), |_| {}, ) .await .unwrap_err(); } 
+"##;
+    check_options(target, target, width(120, Heuristics::Default));
+    check_options(joined, target, width(120, Heuristics::Default));
+}

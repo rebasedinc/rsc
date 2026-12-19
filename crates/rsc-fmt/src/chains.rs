@@ -2600,6 +2600,8 @@ impl<'s> Shape<'s> {
         let move_receiver = if self.root.kind() == NodeKind::Postfix && self.root.text().ends_with(b")") {
             overflows(self.receiver + suffix)
                 && flat_call(lim, self.root)
+                // A final callback whose header passes the call width keeps the list vertical on the next row too.
+                && callback_row(lim, self.root).is_none_or(|(_, required)| required <= lim.call)
                 && !sole_argument(self.root).is_some_and(|arg| {
                     // A receiver that already splits its argument cannot move as a single line.
                     nested_argument(arg) && operand_width(lim, arg).is_some_and(|w| w > lim.call)
@@ -2639,6 +2641,8 @@ impl<'s> Shape<'s> {
                 || self.assignment_width.is_some_and(|width| {
                     column + width + suffix > lim.max
                         && !split_method
+                        // An array past its width heuristic stays vertical below the binding too.
+                        && !multiline_array(lim, self.root)
                         // A vertical receiver still occupies the same lines below the binding.
                         && !(self.links == 1
                             && self.root.kind() == NodeKind::Postfix
