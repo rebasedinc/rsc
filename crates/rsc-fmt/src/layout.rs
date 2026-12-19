@@ -3940,7 +3940,6 @@ impl<'s> Statements<'s> {
         source: &[u8],
         observed: Option<Range<usize>>,
         edition: Edition,
-        style: crate::StyleEdition,
     ) -> Option<Range<usize>> {
         let lim = lines.lim;
         if self.method.is_some_and(|(end, _)| end <= next)
@@ -3948,20 +3947,7 @@ impl<'s> Statements<'s> {
             && let Some(statement) = self.current.as_mut()
             && let Some(output) = lines.bytes.get(start..).filter(|out| out.len() > lim.max)
         {
-            statement.retain |= output.split(|&b| b == b'\n').any(|line| {
-                if line.len() <= lim.max || chains::token_width(line).is_none_or(|w| w <= lim.max) {
-                    return false;
-                }
-                let content = line.trim_ascii_start();
-                let indent = line.len() - content.len();
-                let value = content.strip_suffix(b",").unwrap_or(content);
-                rsc_syntax::lex(value, edition).any(|t| {
-                    matches!(t.kind, Kind::Literal(_))
-                        && (t.range.len() == value.len()
-                            || style == crate::StyleEdition::E2021
-                                && chains::token_width(&value[t.range]).is_some_and(|w| indent + 4 + w + 1 > lim.max))
-                })
-            });
+            statement.retain |= code_row_past(lim, output, edition);
         }
         let mut restored = None;
         while self.current.as_ref().is_some_and(|s| s.scope.end <= next)
@@ -4001,6 +3987,31 @@ impl<'s> Statements<'s> {
         }
         restored
     }
+}
+
+/// Whether a row past the line limit ends in code or in a string. Rustfmt rejects a chain with such a row
+/// (`wrap_str`). It skips a row that ends in a comment (`filter_normal_code`).
+fn code_row_past(lim: crate::Limits, output: &[u8], edition: Edition) -> bool {
+    let past = |row: &[u8]| row.len() > lim.max && chains::token_width(row).is_some_and(|w| w > lim.max);
+    let (mut row, mut comment) = (0, false);
+    for token in rsc_syntax::lex(output, edition) {
+        let ends_comment = match token.kind {
+            Kind::Whitespace => comment,
+            Kind::BlockComment(_) => true,
+            _ => false,
+        };
+        for at in token.range.clone().filter(|&at| output[at] == b'\n') {
+            if !ends_comment && past(&output[row..at]) {
+                return true;
+            }
+            row = at + 1;
+            comment = false;
+        }
+        if token.kind != Kind::Whitespace {
+            comment = matches!(token.kind, Kind::LineComment(_) | Kind::BlockComment(_));
+        }
+    }
+    !comment && past(&output[row..])
 }
 
 /// Count the columns past the line limit in all rows. The first row starts at the given column.
@@ -9417,7 +9428,6 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             source,
             scope.as_ref().map(|s| s.node.range()),
             parts.edition,
-            options.style_edition,
         );
         if scope
             .as_ref()

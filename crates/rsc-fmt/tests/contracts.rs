@@ -9630,3 +9630,42 @@ fn a_range_with_a_conditional_bound_stays_in_its_list() {
     check_options(target, target, Options::new(StyleEdition::E2024));
     check_options(target, target, width(120, Heuristics::Default));
 }
+
+/// Rustfmt rejects a chain when a row of its result passes the line limit, and the statement keeps its source.
+/// It skips a row that ends in a comment. Before, the formatter split the tuple of the first chain because only a
+/// row that holds a literal alone kept the statement. The target is the pinned rustfmt output.
+#[test]
+fn a_chain_with_a_code_row_past_the_limit_keeps_its_source() {
+    let target = br#"fn kept() {
+    let fixture = FIXTURE.get_or_init(|| {
+        let source = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+        (fs::read(&program).unwrap(), fs::metadata(&program).unwrap().permissions())
+    });
+}
+
+fn formatted() {
+    let fixture = FIXTURE.get_or_init(|| {
+        let source = 1; // A comment row past the limit does not keep the chain, because rustfmt skips it.
+        (
+            fs::read(&program).unwrap(),
+            fs::metadata(&program).unwrap().permissions(),
+        )
+    });
+}
+"#;
+    let joined = br#"fn kept() {
+    let fixture = FIXTURE.get_or_init(|| {
+        let source = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+        (fs::read(&program).unwrap(), fs::metadata(&program).unwrap().permissions())
+    });
+}
+
+fn formatted() {
+    let fixture = FIXTURE.get_or_init(|| {
+        let source = 1; // A comment row past the limit does not keep the chain, because rustfmt skips it.
+        (fs::read(&program).unwrap(), fs::metadata(&program).unwrap().permissions())
+    });
+}
+"#;
+    check_options(joined, target, Options::new(StyleEdition::E2024));
+}
