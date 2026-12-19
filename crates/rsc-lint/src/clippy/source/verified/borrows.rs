@@ -193,6 +193,11 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, patterns: bool) {
                 && src(p).starts_with("Some(")
                 && let Some(key) = child(p, N::Pattern)
                 && src(body).contains(&format!("{}[0]", src(key)))
+                // The pinned rule needs a slice or an array. A `Vec` has no slice pattern (bindgen).
+                && arg(c).and_then(|v| ty(i, src(v))).is_some_and(|t| {
+                    let t = t.trim_start_matches("Option<").trim_start_matches('&').trim_start_matches("mut ");
+                    t.starts_with('[')
+                })
             {
                 out.add(
                     "clippy::index_refutable_slice",

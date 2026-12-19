@@ -1551,6 +1551,9 @@ fn accepted_forms() {
         hits(Group::Patterns(42), "clippy::match_like_matches_macro", like).len(),
         1
     );
+    // `index_refutable_slice` needs a slice or an array. A `Vec` has no slice pattern (bindgen).
+    let refutable = "fn f(a: Option<&[u8]>, b: Option<Vec<u8>>) {\n    if let Some(x) = a {\n        g(x[0]);\n    }\n    if let Some(y) = b {\n        g(y[0]);\n    }\n}\n";
+    assert_eq!(hits(Group::Borrows, "clippy::index_refutable_slice", refutable), ["x"]);
 }
 
 /// Two default rules read a type that the syntax states, through `rsc_analysis::Declared` (corpus run 88). The pinned
