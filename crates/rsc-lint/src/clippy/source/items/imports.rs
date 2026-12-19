@@ -119,7 +119,7 @@ fn module<'a>(owner: SyntaxNode<'a>, mut save_candidate: impl FnMut(&'a [u8], us
 
 impl Items {
     pub(in super::super) fn index_imports(&mut self, file: SyntaxNode<'_>, checking_edit: bool) {
-        if file.edition() == Edition::E2015 {
+        if file.edition() == Edition::E2015 || self.public {
             return;
         }
         let bytes = file.source();

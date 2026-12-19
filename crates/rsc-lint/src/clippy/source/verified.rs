@@ -255,6 +255,26 @@ impl<'a> Exports<'a> {
         self.facts.item(self.file, n)
     }
 
+    // Whether a `mod` item written `pub` holds the file at some depth.
+    pub(super) fn public_module(self) -> bool {
+        let Some((file, start)) = self.facts.declaration(self.file) else {
+            return false;
+        };
+        let Some(item) = self.facts.files().nth(file).and_then(|(_, tree)| {
+            let declared = tree
+                .root()
+                .descendants()
+                .find(|n| n.kind() == N::Item && n.range().start == start)?;
+            self.facts.item(file, declared)
+        }) else {
+            return false;
+        };
+        let public = |i: rsc_resolve::Item| i.nominal == rsc_resolve::Visibility::Public;
+        public(item)
+            || std::iter::successors(Some(item.module), |m| self.facts.parent(*m))
+                .any(|m| self.facts.module(m).is_some_and(public))
+    }
+
     // The node is active in the configuration of the host. A `cfg` that the host cannot decide counts as inactive.
     fn active(self, n: Node<'_>) -> bool {
         self.facts.active(self.file, &n.range()) == Some(true)

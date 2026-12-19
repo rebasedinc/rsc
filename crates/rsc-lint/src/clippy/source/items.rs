@@ -25,6 +25,8 @@ pub(super) struct Items {
     scopes: Vec<(usize, Body)>,
     derived_until: usize,
     singles: BTreeMap<usize, Vec<(Range<usize>, bool)>>,
+    // A `mod` item written `pub` holds the file.
+    pub(super) public: bool,
 }
 
 #[derive(Debug)]

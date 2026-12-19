@@ -163,6 +163,8 @@ pub struct SourceChecks {
     patterns: PatternChecks,
     numbers: NumericOptions,
     allow_one_hash: bool,
+    /// The minor number of the package's minimum Rust version.
+    minor: u32,
 }
 
 // Decide once per file. Some predicates return several selectors for the same syntax.
@@ -279,6 +281,13 @@ impl Passes {
             expanded: false,
         }
     }
+
+    // The pinned rules that need a newer Rust than the package's minimum stay off.
+    fn since(&mut self, minor: u32) {
+        self.shorthand &= minor >= 17;
+        self.static_refs &= minor >= 17;
+        self.nested &= minor >= 53;
+    }
 }
 
 impl Default for SourceChecks {
@@ -299,6 +308,7 @@ impl SourceChecks {
             run,
             numbers,
             allow_one_hash,
+            minor: u32::MAX,
             patterns: PatternChecks::default(),
             items: items::Items::new(directory),
         }
@@ -306,10 +316,26 @@ impl SourceChecks {
 
     /// Skip predicates that cannot contribute to this comparison. Call before the first visit.
     /// Include possible source overrides. A shared predicate can still emit a companion rule.
-    /// Verify the package's minimum version before selecting dependent rules.
     #[must_use]
     pub fn select(mut self, include: impl Fn(&'static str) -> bool) -> Self {
         self.run = Passes::new(include);
+        self.run.since(self.minor);
+        self
+    }
+
+    /// Read the module facts of the file. The pinned `single_component_path_imports` skips each module below a `mod`
+    /// item written `pub`.
+    #[must_use]
+    pub fn exports(mut self, exports: verified::Exports<'_>) -> Self {
+        self.items.public = exports.public_module();
+        self
+    }
+
+    /// Apply the package's minimum Rust version `1.minor` as the pinned rules do. Without it the newest version applies.
+    #[must_use]
+    pub fn minimum(mut self, minor: u32) -> Self {
+        self.minor = minor;
+        self.run.since(minor);
         self
     }
 
@@ -338,7 +364,7 @@ impl SourceChecks {
         }
         if run.ranges
             && matches!(node.kind(), N::Range | N::Pattern)
-            && let Some(hit) = expressions::range(node)
+            && let Some(hit) = expressions::range(node, self.minor >= 26)
         {
             emit(hit);
         }

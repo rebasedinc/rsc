@@ -135,40 +135,61 @@ fn return_guard(owner: Node<'_>) -> Option<Report> {
     Some(hit)
 }
 
-// Clippy needs an `is_empty` method on the type of the receiver. Without types, these receivers have none: `self` in a
-// trait or in an impl whose type has no `is_empty` method in this file, a parameter of a generic or `impl` type, and an
-// iterator from `iter` or `into_iter` (arrayvec, scc, arrow-ord, num-bigint, roxmltree).
-fn no_is_empty(root: Node<'_>, item: Node<'_>, n: Node<'_>, recv: Node<'_>) -> bool {
-    let chain = ancestors(item, n);
-    let key = src(recv);
-    let base = |t: Node<'_>| src(t).split('<').next().unwrap_or_default().trim().to_owned();
-    if key == "self" {
-        let Some(holder) = chain.iter().rev().find(|x| word(**x, "impl") || word(**x, "trait")) else {
-            return false;
-        };
-        let own = holder.child_nodes().filter(|t| t.kind() == N::Type).last().map(base);
-        return word(*holder, "trait")
-            || !nodes(root, N::Item).any(|x| {
-                word(x, "impl")
-                    && x.child_nodes().filter(|t| t.kind() == N::Type).last().map(base) == own
-                    && items(x).any(|f| name(f) == Some("is_empty"))
-            });
+// The pinned rule needs an `is_empty(self)` on the receiver type: an array, a slice, `str`, or a type with an inherent
+// `is_empty`, also through `Deref`. The type comes from the syntax. A receiver without a stated type gets no finding.
+fn has_is_empty(root: Node<'_>, f: Node<'_>, recv: Node<'_>) -> bool {
+    fn base(t: &str) -> &str {
+        let path = t.split('<').next().unwrap_or(t).trim();
+        path.rsplit("::").next().unwrap_or(path)
     }
-    let Some(f) = chain.iter().rev().find(|x| function(**x)) else {
+    let Some(rsc_analysis::Type::Stated(mut t)) = rsc_analysis::Declared::of(root, f).ty(recv) else {
         return false;
     };
-    let generic = |t: &str| {
-        chain
-            .iter()
-            .filter_map(|x| child(*x, N::Generics))
-            .any(|g| nodes(g, N::TypeParameter).any(|p| p.tokens().next().is_some_and(|(_, r)| slice(p, r) == t)))
-    };
-    ty(*f, key).is_some_and(|t| {
-        let t = target(t).map_or(t, |(rest, _)| rest);
-        t.starts_with("impl ") || generic(t)
-    }) || nodes(*f, N::Statement).filter_map(binding).any(|(p, v)| {
-        src(p).trim_start_matches("mut ") == key && [".iter()", ".into_iter()"].iter().any(|e| src(v).ends_with(e))
-    })
+    for _ in 0..4 {
+        while let Some((rest, _)) = target(t) {
+            t = rest;
+        }
+        let own = base(t);
+        if t.starts_with('[')
+            || matches!(
+                own,
+                "str"
+                    | "Vec"
+                    | "String"
+                    | "VecDeque"
+                    | "LinkedList"
+                    | "BinaryHeap"
+                    | "HashMap"
+                    | "HashSet"
+                    | "BTreeMap"
+                    | "BTreeSet"
+                    | "OsStr"
+                    | "OsString"
+            )
+        {
+            return true;
+        }
+        if !matches!(own, "Box" | "Rc" | "Arc" | "Cow") {
+            return nodes(root, N::Item).any(|x| {
+                word(x, "impl")
+                    && !word(x, "for")
+                    && x.child_nodes()
+                        .filter(|t| t.kind() == N::Type)
+                        .last()
+                        .is_some_and(|t| base(src(t)) == own)
+                    && items(x).any(|m| name(m) == Some("is_empty") && params(m).count() == 1)
+            });
+        }
+        // A smart pointer dereferences to its type argument. `Cow` states a lifetime first.
+        let inner = t
+            .split_once('<')
+            .map_or("", |(_, a)| a.strip_suffix('>').unwrap_or(a).trim());
+        t = inner
+            .strip_prefix('\'')
+            .and_then(|l| l.split_once(','))
+            .map_or(inner, |(_, b)| b.trim());
+    }
+    false
 }
 
 pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static str) -> bool, minor: u32) {
@@ -256,8 +277,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                             .filter(|f| f.kind() == N::Item && word(*f, "fn") && f.range().contains(&n.range().start))
                             .last();
                         if let Some(s) = method(a, "len")
-                            && inner.is_none_or(|f| name(f) != Some("is_empty"))
-                            && !no_is_empty(root, item, n, s)
+                            && let Some(f) = inner.filter(|f| name(*f) != Some("is_empty"))
+                            && has_is_empty(root, f, s)
                         {
                             out.add("clippy::len_zero", "length comparison to zero", n.range())
                                 .replace(MACHINE, format!("{}.is_empty()", src(s)));

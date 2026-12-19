@@ -1197,6 +1197,47 @@ fn derive_after_doc_gap() {
     assert_eq!(lines, [5]);
 }
 
+/// The pinned rules read the minimum Rust version: field shorthand needs 1.17 and an inclusive range 1.26. Before, a
+/// package that states Rust 1.0 got the shorthand (corpus run 101: autocfg, 6 findings). The default is the newest.
+#[test]
+fn source_minimum_version() {
+    use rsc_lint::clippy::SourceChecks;
+    let src = "fn f(a: u8, c: char) -> bool {\n    let _ = S { a: a };\n    let _ = 'a'..'z';\n    match c {\n        'a'..'z' => true,\n        _ => false,\n    }\n}\n";
+    let tree = rsc_syntax::parse(src.as_bytes(), rsc_syntax::Edition::E2021);
+    let rows = |checks: SourceChecks| {
+        let mut checks =
+            checks.select(|rule| rule == "clippy::redundant_field_names" || rule == "clippy::almost_complete_range");
+        let mut rows = Vec::new();
+        for node in tree.root().descendants() {
+            checks.visit(
+                node,
+                |_, _| true,
+                |hit| {
+                    let rule = hit.rule;
+                    rows.push((
+                        rule,
+                        hit.edits().into_iter().map(|(_, _, text)| text).collect::<Vec<_>>(),
+                    ));
+                },
+            );
+        }
+        rows
+    };
+    let range = "clippy::almost_complete_range";
+    assert_eq!(
+        rows(SourceChecks::default().minimum(16)),
+        [(range, vec![]), (range, vec!["...".to_owned()])]
+    );
+    assert_eq!(
+        rows(SourceChecks::default()),
+        [
+            ("clippy::redundant_field_names", vec!["a".to_owned()]),
+            (range, vec!["..=".to_owned()]),
+            (range, vec!["..=".to_owned()])
+        ]
+    );
+}
+
 /// `clippy::all` selects each default rule, as the wit-bindgen output `#[allow(unused_unsafe, clippy::all)]` does.
 /// The policy read only the canonical groups, so wasip2 and wasip3 gave 22 warnings that the driver allows.
 /// A rule outside the default group keeps its level.

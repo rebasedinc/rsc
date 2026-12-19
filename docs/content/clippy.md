@@ -156,8 +156,8 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 1. Parse each validated file once. Index its source directives with `SourcePolicy`.
 2. Start one `SourceChecks` per file. Supply its numeric options, raw string preference and directory for child modules.
    Use the driver's path spelling. For `src/util.rs` and `src/util/mod.rs`, the directory is `src/util`.
-3. Call `select` with the rules that can contribute. Include local overrides of a package setting.
-   Check the minimum Rust version first. Enable `option_env_unwrap` only at verified calls to the built-in macro.
+3. Call `minimum` with the package's minimum Rust version. Call `select` with the rules that can contribute.
+   Include local overrides of a package setting. Enable `option_env_unwrap` only at verified calls to the built-in macro.
 4. Visit active authored nodes in preorder. Exclude expansions and unresolved conditions.
    The caller must verify the entire item, including its fields. A single active item can contain inactive children.
 5. Resolve each selected match at `site`. A field can have a zero-width range and use the enclosing struct's policy.
@@ -193,6 +193,7 @@ The [import checks](../../crates/rsc-lint/src/clippy/source/items/imports.rs) sh
 The single-component rule first indexes the complete file for later references. Start at the file node.
 Supply all active siblings and paths. Exclude incomplete modules and unresolved conditions.
 The single-component rule skips public modules and their children. A restricted visibility such as `pub(crate)` keeps the check active.
+A module file below a `pub` module of another file needs the module facts. Pass them with `SourceChecks::exports`.
 The other two rules can check an individual import. Resolve each name in a group separately.
 
 Keep the note about the possible change in meaning when removing `::{self}`.
@@ -755,6 +756,8 @@ It reads the type of a parameter or a `let`, the value of a `let`, the bounds of
 It also reads the type of a constant, a static, a field of a local struct and the result of a local function.
 It infers nothing. An expression whose type the syntax does not state has none, and a rule that needs that type stays silent.
 The `Numbers` group reads it for `identity_op` and for `unnecessary_cast` to the same type, as in `n as u64` with `n: u64`.
+`len_zero` needs a receiver whose stated type has an `is_empty(self)`: a slice, an array, `str`, a standard collection,
+a `Box`, `Rc`, `Arc` or `Cow` of one, or a type with an inherent `is_empty` in the file.
 A mask of all ones, such as `x & 0xffff_ffff` with `x: u32`, needs the stated width. `usize` and `isize` give no mask.
 `missing_transmute_annotations` reports the call without the suggested `transmute::<A, B>`. That edit needs the
 source and destination types, which the syntax does not state. The finding is the same as the driver's.

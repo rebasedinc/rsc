@@ -243,7 +243,7 @@ fn one(node: SyntaxNode<'_>) -> bool {
         .eq(*b"1")
 }
 
-pub(super) fn range(node: SyntaxNode<'_>) -> Option<SourceMatch<'_>> {
+pub(super) fn range(node: SyntaxNode<'_>, inclusive: bool) -> Option<SourceMatch<'_>> {
     let bound = |mut n: SyntaxNode<'_>| {
         while let Some(inner) = enclosed(n) {
             n = inner;
@@ -273,8 +273,12 @@ pub(super) fn range(node: SyntaxNode<'_>) -> Option<SourceMatch<'_>> {
     if kind != other || parts.next().is_some() || !matches!((start, end), (b'a', b'z') | (b'A', b'Z') | (b'0', b'9')) {
         return None;
     }
-    let mut hit = SourceMatch::new(RANGE, node.range(), "almost complete ascii range").advice("use an inclusive range");
-    hit.change = Change::Suggest(dots, "MaybeIncorrect", "..=".into());
+    let mut hit = SourceMatch::new(RANGE, node.range(), "almost complete ascii range");
+    // Before Rust 1.26 a pattern takes `...` and an expression has no inclusive form.
+    if inclusive || node.kind() == N::Pattern {
+        hit = hit.advice("use an inclusive range");
+        hit.change = Change::Suggest(dots, "MaybeIncorrect", if inclusive { "..=" } else { "..." }.into());
+    }
     Some(hit)
 }
 

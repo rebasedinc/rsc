@@ -242,6 +242,27 @@ fn read(files: &[(&str, &'static str)]) -> Crate<'static> {
     })
 }
 
+/// The pinned `single_component_path_imports` skips each module below a `mod` item written `pub`, at any depth. A
+/// `pub(crate)` module keeps its finding. Before, the file check reported each module file (corpus run 101:
+/// core-foundation, euclid, fs_extra, proptest, secp256k1, 6 findings).
+#[test]
+fn single_imports_in_public_modules() {
+    use rsc_lint::clippy::{SINGLE_COMPONENT_PATH_IMPORTS, SourceChecks, verified::Exports};
+    let lib = "pub mod a;\npub(crate) mod b;\npub mod c {\n    mod d;\n}\n";
+    let used = "use std;\n";
+    let facts = read(&[("lib.rs", lib), ("a.rs", used), ("b.rs", used), ("c/d.rs", used)]);
+    let mut found = Vec::new();
+    for (file, (path, tree)) in facts.files().enumerate() {
+        let mut checks = SourceChecks::default()
+            .exports(Exports::new(&facts, file))
+            .select(|rule| rule == SINGLE_COMPONENT_PATH_IMPORTS);
+        for node in tree.root().descendants() {
+            checks.visit(node, |_, _| true, |_| found.push(path));
+        }
+    }
+    assert_eq!(found, ["b.rs"]);
+}
+
 /// The facts of a crate whose root file the loader cannot supply are partial and give no report.
 /// Before, the facts read the module table of a crate without a root and panicked.
 #[test]
