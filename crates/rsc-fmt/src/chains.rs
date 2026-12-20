@@ -3382,6 +3382,36 @@ pub(super) fn method_call(call: SyntaxNode<'_>) -> bool {
     matches!(call.children().next(), Some(Element::Node(callee)) if method_suffix(callee).is_some())
 }
 
+/// A method of this chain holds only a comment between its parentheses. Rustfmt drops that comment, detects the
+/// loss and returns the whole chain as written (`recover_comment_removed`).
+pub(super) fn commented_method(mut link: SyntaxNode<'_>) -> bool {
+    while link.kind() == NodeKind::Postfix {
+        if method_call(link) && link.text().contains(&b'/') {
+            let mut comment = false;
+            let empty = link
+                .children()
+                .skip_while(|c| !matches!(c, Element::Token(Kind::Punct(b'('), _)))
+                .skip(1)
+                .all(|c| match c {
+                    Element::Token(Kind::LineComment(_) | Kind::BlockComment(_), _) => {
+                        comment = true;
+                        true
+                    }
+                    Element::Token(Kind::Whitespace | Kind::Punct(b')'), _) => true,
+                    _ => false,
+                });
+            if empty && comment {
+                return true;
+            }
+        }
+        let Some(Element::Node(receiver)) = link.children().next() else {
+            break;
+        };
+        link = receiver;
+    }
+    false
+}
+
 /// A chain can end its first line inside the final method's type argument.
 pub(super) fn method_type_break(lim: crate::Limits, call: SyntaxNode<'_>, column: usize, continuation: usize) -> bool {
     if call.range().len() + column <= lim.max {
@@ -8108,7 +8138,9 @@ fn measure(
             width += columns + usize::from(word || closes_operand && text == b"as");
         } else {
             width += match kind {
-                Kind::BlockComment(Doc::None) if matches!(previous, b"," | b"(" | b"[") => columns + 1,
+                Kind::BlockComment(Doc::None) if matches!(previous, b"," | b"(" | b"[") => {
+                    columns + usize::from(!tokens.peek().is_some_and(|(k, _)| *k == Kind::Punct(b')')))
+                }
                 Kind::Punct(b',') => 0,
                 Kind::Punct(b'[' | b'(') if previous == b"mut" => 2,
                 Kind::Punct(p @ (b'&' | b'|'))

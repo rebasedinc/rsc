@@ -1087,6 +1087,9 @@ impl<'s> Parts<'s> {
                             if (!matches!(parent, NodeKind::Binary | NodeKind::LetChain)
                                 || binary::operator(frame.node) != binary::operator(node))
                                 && binary::commented_operator(node) => Some(Role::OriginalExpression),
+                        NodeKind::Postfix
+                            if (parent != NodeKind::Postfix || node.range().start != frame.node.range().start)
+                                && chains::commented_method(node) => Some(Role::OriginalExpression),
                         NodeKind::Operator if parent == NodeKind::Binary && binary::assignment(node.text()) => {
                             Some(frame.following_node(&mut self.next_child).map_or(Role::Infix, |value| {
                                 Role::ValueAfter(
@@ -4604,8 +4607,12 @@ fn list_open<'s>(
             )
             && value.range().start >= start
         {
-            // A postfix expression can start with an attribute on its receiver.
-            if value.kind() == NodeKind::Attribute || value.text().starts_with(b"#") {
+            // A postfix expression can start with an attribute on its receiver. A chain that keeps the rows of its
+            // source takes rows of its own: rustfmt cannot put it on the row of the call (`force_one_line_chain`).
+            if value.kind() == NodeKind::Attribute
+                || value.text().starts_with(b"#")
+                || value.text().contains(&b'\n') && chains::commented_method(value)
+            {
                 return Role::ListOpen(kind, true);
             }
             arguments += 1;
@@ -4690,8 +4697,10 @@ fn list_open<'s>(
                     .children()
                     .any(|c| matches!(c, Element::Node(n) if chains::multiline_block(lim, n, style).is_some()));
             }
+            // A chain that keeps its source has no rows to choose.
             if operand.kind() == NodeKind::Postfix
                 && (operand.text().len() > 30 || operand.text().contains(&b'\n') || operand.text().contains(&b'/'))
+                && !chains::commented_method(operand)
             {
                 if arguments == 1
                     && kind.call()
@@ -7379,7 +7388,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                     .is_some_and(|width| column + width > lim.max && indent + width <= lim.max)
                         }
                     });
-                let call = if part.text == b"=" {
+                // A chain that keeps its source moves below the binding only as one row that fits there and not here
+                // (`choose_rhs`).
+                let kept = (value.kind() == NodeKind::Postfix && chains::commented_method(value)).then(|| {
+                    let end = usize::from(source[value.range().end..].trim_ascii_start().starts_with(b";"));
+                    !value.text().contains(&b'\n')
+                        && chains::token_width(value.text())
+                            .is_some_and(|width| column + width + end > lim.max && indent + width + end <= lim.max)
+                });
+                let call = if part.text == b"=" && kept.is_none() {
                     chains::binding_call_head(lim, value, lim.max.saturating_sub(column))
                 } else {
                     None
@@ -7441,15 +7458,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     || iterator
                     || first_overflows
                     || call.is_some_and(|head| column + head > lim.max)
-                    || signature.unwrap_or_else(|| {
-                        chains::move_value(
-                            lim,
-                            value,
-                            column,
-                            indent,
-                            usize::from(semicolon),
-                            options.style_edition,
-                        )
+                    || kept.unwrap_or_else(|| {
+                        signature.unwrap_or_else(|| {
+                            chains::move_value(
+                                lim,
+                                value,
+                                column,
+                                indent,
+                                usize::from(semicolon),
+                                options.style_edition,
+                            )
+                        })
                     })
                 {
                     lines.line();

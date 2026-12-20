@@ -10106,3 +10106,49 @@ fn a_macro_call_with_a_multiline_literal_takes_its_own_argument_row() {
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// Rustfmt drops a comment that stands alone between the parentheses of a method call in a chain. It detects the
+/// loss and returns the whole chain as written (`recover_comment_removed`). It formats the code around the chain,
+/// and it moves a one-row chain below its binding only when the chain fits there and not beside it (`choose_rhs`).
+/// A chain that keeps more than one row takes argument rows of its own, because rustfmt cannot put it on the row of
+/// the call. Before, the formatter split such a chain at the chain width (`hickory-proto`). The first target is the
+/// pinned rustfmt output of the source in both styles. The second input is a rustfmt fixed point.
+#[test]
+fn a_chain_with_a_commented_empty_method_call_keeps_its_source() {
+    let source = b"fn f() {
+    let a   =   b.c()   .d(/* x */)  .e();
+    let a   =   g(b.c()  .d(/* x */));
+    let a   =   d(/* x */);
+}
+";
+    let target = b"fn f() {
+    let a = b.c()   .d(/* x */)  .e();
+    let a = g(b.c()  .d(/* x */));
+    let a = d(/* x */);
+}
+";
+    let fixed = b"fn f() {
+    let key_tag = decoder.read_u16()?.unverified(/* any u16 is a valid key_tag */);
+    {
+        let digest =
+            decoder.read_vec(left)?.unverified(/* this is only compared with other digests */);
+        let sig = decoder
+        .read_vec(sig_len)?
+        .unverified(/*will fail in usage if invalid*/);
+    }
+    let protocol = Protocol::from(decoder.read_u8()?.unverified(/*Protocol is verified as safe*/));
+    sig = Some(Box::new(
+        record
+            .map(|data| match data {
+                RData::TSIG(tsig) => Some(tsig),
+                _ => None,
+            })
+            .unwrap(/* match arm ensures correct type */),
+    ))
+}
+";
+    for style in STYLES {
+        check(source, target, Edition::E2024, style);
+        check(fixed, fixed, Edition::E2024, style);
+    }
+}
