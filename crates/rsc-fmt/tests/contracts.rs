@@ -10992,3 +10992,25 @@ fn an_awaited_call_moves_below_its_binding_to_open_its_final_block() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// A tuple field attribute takes its own row when the field type then cannot fit beside it with its comma
+/// (`rewrite_struct_field`: the type moves to a new row when its one-row form does not fit after the attribute).
+/// Before, the attribute stayed beside the type and the type arguments took a row each. The second field is the
+/// control: at exactly 100 columns it keeps its attribute beside it. The source is the pinned rustfmt output in both
+/// styles.
+#[test]
+fn a_tuple_field_attribute_takes_its_own_row_when_the_type_cannot_follow() {
+    let source = br#"struct Wrapper<'a>(
+    #[cfg(feature = "an-unusually-long-feature-name")]
+    &'a Vec<(u32, &'a BTreeMap<bool, String>, Option<HashMap<u64, u64>>)>,
+    #[cfg(not(feature = "an-unusually-long-feature-name"))] Vec<(u32, &'a BTreeMap<bool, String>)>,
+    #[allow(dead_code)] u8,
+);
+"#;
+    let joined = br#"struct Wrapper<'a>(#[cfg(feature = "an-unusually-long-feature-name")] &'a Vec<(u32, &'a BTreeMap<bool, String>, Option<HashMap<u64, u64>>)>, #[cfg(not(feature = "an-unusually-long-feature-name"))] Vec<(u32, &'a BTreeMap<bool, String>)>, #[allow(dead_code)] u8);
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}

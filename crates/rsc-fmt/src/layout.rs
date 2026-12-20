@@ -154,6 +154,8 @@ enum Role<'s> {
         free: bool,
         inline: bool,
         parameter: Option<(u8, u8)>,
+        // The width of a tuple field after its attribute.
+        field: Option<u8>,
         parent: NodeKind,
         comma: bool,
     },
@@ -899,6 +901,9 @@ impl<'s> Parts<'s> {
                                 parameter: if inline && parent == NodeKind::Parameter {
                                     type_width::parameter(lim, frame.node)
                                 } else { None },
+                                field: (inline && frame.body == Body::TupleField)
+                                    .then(|| type_width::flat(lim, frame.node, node.range().end))
+                                    .flatten(),
                                 parent,
                                 // A named field needs its comma. Only style 2021 also reserves it on a variant.
                                 comma: parent == NodeKind::Aggregate || parent == NodeKind::Field
@@ -10183,6 +10188,7 @@ fn write_part(
             free,
             inline,
             parameter,
+            field,
             comma,
             ..
         } => {
@@ -10196,7 +10202,7 @@ fn write_part(
                 // Reserve the space after the attribute and the final comma.
                 let end = lines.column() + 2 + usize::from(name);
                 end > lim.max || end + 2 <= lim.max && end + 2 + usize::from(ty) > lim.max
-            });
+            }) || field.is_some_and(|width| lines.column() + 2 + usize::from(width) > lim.max);
             if inline && !split && start == lines.start && !next.is_some_and(|p| matches!(p.role, Role::Comment(_))) {
                 lines.space();
             } else {
