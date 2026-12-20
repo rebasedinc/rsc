@@ -10923,3 +10923,37 @@ fn a() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// A brace macro of one row is copied as written, so it moves below its binding when it fits only there
+/// (`prefer_next_line`). Before, it stayed beside the binding at column 105 (pyo3-macros-backend `quote! { .. }`). The
+/// shorter macro is the control. The source is the pinned rustfmt output in both styles.
+#[test]
+fn a_brace_macro_of_one_row_moves_below_its_binding() {
+    let source = br#"fn a() {
+    {
+        {
+            {
+                let arg =
+                    quote! { unsafe { #pyo3_path::impl_::extract_argument::#cast_fn(#py, #slf) } };
+                let arg = quote! { unsafe { #pyo3_path::impl_::extract_argument::#cast_fn(#py) } };
+            }
+        }
+    }
+}
+"#;
+    let joined = br#"fn a() {
+    {
+        {
+            {
+                let arg = quote! { unsafe { #pyo3_path::impl_::extract_argument::#cast_fn(#py, #slf) } };
+                let arg = quote! { unsafe { #pyo3_path::impl_::extract_argument::#cast_fn(#py) } };
+            }
+        }
+    }
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}

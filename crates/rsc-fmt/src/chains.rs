@@ -7390,7 +7390,9 @@ pub(super) fn move_value(
         {
             row = first.trim_ascii_end();
         }
-        return !row.starts_with(b"{") && token_width(row).is_some_and(|w| fits_below(prefix + w));
+        // A brace macro of one row is copied as written. It moves below the binding when it fits only there.
+        return (!row.starts_with(b"{") || !group.text().contains(&b'\n'))
+            && token_width(row).is_some_and(|w| fits_below(prefix + w));
     }
     // An awaited call can put the await on its own line. Its head must still fit above it.
     if method_suffix(value) == Some(b"await")
