@@ -9846,3 +9846,62 @@ struct Later;
         check(kept, kept, Edition::E2024, style);
     }
 }
+
+/// Rustfmt aligns a run of comments that each end the row of a list item, for block comments as for line comments
+/// (`write_list`, `post_comment_alignment`). Before, only a line comment started a run, so the formatter removed the
+/// alignment of block comments in arrays, fields, variants, arms and arguments (`libm`, `pxfm`, `glam`,
+/// `openssl-sys`). A block comment before the next item on its row is no row end. The source is the pinned rustfmt
+/// output in both styles.
+#[test]
+fn block_comments_that_end_rows_align_as_line_comments_do() {
+    let source = b"const QS2: [f32; 3] = [
+    3.0365585327e+01,  /* 0x41f2ecb8 */
+    2.6934811401e+02,  /* 0x4386ac8f */
+    -5.3109550476e+00, /* 0xc0a9f358 */
+];
+
+pub struct Digest {
+    pub version: *mut ASN1_INTEGER, /* version 0 */
+    pub md: *mut X509_ALGOR,        /* md used */
+    pub contents: *mut PKCS7,
+    pub digest: *mut ASN1_OCTET_STRING, // line
+    pub other: u8,                      /* block */
+}
+
+enum E {
+    A,    /* a */
+    Bcde, /* b */
+}
+
+fn atan(m: u32) -> f64 {
+    function_name_that_is_long(
+        first_argument_value_that_is_long, /* one */
+        second,                            /* two */
+        third_argument_value_that_is_long_too,
+    );
+    let x = [1, /* a */ 2, /* b */ 3];
+    match m {
+        0 => z,                /* atan(+,+) */
+        1 => -z,               /* atan(-,+) */
+        2 => PI - (z - PI_LO), /* atan(+,-) */
+        _ => (z - PI_LO) - PI, /* atan(-,-) */
+    }
+}
+";
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+    // The joined rows get the same alignment.
+    let joined = b"enum E { A, /* a */
+Bcde, /* b */
+}
+";
+    let target = b"enum E {
+    A,    /* a */
+    Bcde, /* b */
+}
+";
+    for style in STYLES {
+        check(joined, target, Edition::E2024, style);
+    }
+}

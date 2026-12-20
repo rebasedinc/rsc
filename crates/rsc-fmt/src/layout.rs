@@ -182,6 +182,21 @@ impl Part<'_> {
         !source[self.range.end..next.range.start].contains(&b'\n')
     }
 
+    /// A plain comment that ends the row of its item. Rustfmt aligns a run of such comments, line or block.
+    fn ends_row(&self, source: &[u8]) -> bool {
+        match self.role {
+            Role::Comment(Kind::LineComment(Doc::None)) => true,
+            Role::Comment(Kind::BlockComment(Doc::None)) => {
+                !self.text.contains(&b'\n')
+                    && source[self.range.start + self.text.len()..]
+                        .iter()
+                        .find(|b| !matches!(b, b' ' | b'\t' | b'\r'))
+                        .is_none_or(|&b| b == b'\n')
+            }
+            _ => false,
+        }
+    }
+
     fn has_trailing_comment(&self, next: Option<&Self>, source: &[u8]) -> bool {
         next.is_some_and(|p| matches!(p.role, Role::Comment(_)) && self.shares_line(p, source))
     }
@@ -6369,7 +6384,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 .as_ref()
                 .is_some_and(|p| p.text != b"(" && (p.text != b"," || p.shares_line(&part, source)));
         if (parameter_note && !part.text.contains(&b'\n')
-            || matches!(part.role, Role::Comment(Kind::LineComment(Doc::None)))
+            || part.ends_row(source)
                 && (lines.bytes.last() == Some(&b',')
                     || bodies.last() == Some(&Body::Match) && lines.bytes.ends_with(b"{}"))
                 && previous.as_ref().is_some_and(|p| p.shares_line(&part, source)))
@@ -9774,11 +9789,7 @@ fn write_comment(
     {
         lines.space();
     }
-    if inline
-        && part.range.start < lines.comments.0
-        && !lines.continued()
-        && (parameters || matches!(part.role, Role::Comment(Kind::LineComment(Doc::None))))
-    {
+    if inline && part.range.start < lines.comments.0 && !lines.continued() && (parameters || part.ends_row(source)) {
         let column = lines.printed_width(0);
         let width = chains::row_width(part.text);
         if column.max(lines.comments.1) + width > lim.max {
