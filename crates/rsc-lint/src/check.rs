@@ -369,7 +369,7 @@ fn external_module<'a>(owner: SyntaxNode<'_>, source: &[u8], remaining: &mut usi
 }
 
 /// Write the segments of a written path to `words`, without generic arguments.
-fn segments<'t>(path: SyntaxNode<'t>, source: &'t [u8], words: &mut Vec<&'t [u8]>) {
+fn segments<'t>(path: SyntaxNode<'_>, source: &'t [u8], words: &mut Vec<&'t [u8]>) {
     let mut depth = 0usize;
     for (kind, range) in path.tokens() {
         let text = &source[range];
@@ -386,7 +386,7 @@ fn segments<'t>(path: SyntaxNode<'t>, source: &'t [u8], words: &mut Vec<&'t [u8]
 
 /// The macro invocation, method call, call through a path or written path that `owner` is, with the range that a
 /// finding reports. Write the segments of its path or its method name to `words`, without generic arguments.
-fn written<'t>(owner: SyntaxNode<'t>, source: &'t [u8], words: &mut Vec<&'t [u8]>) -> Option<(Form, Range<usize>)> {
+fn written<'t>(owner: SyntaxNode<'_>, source: &'t [u8], words: &mut Vec<&'t [u8]>) -> Option<(Form, Range<usize>)> {
     words.clear();
     if owner.kind() == NodeKind::Path {
         segments(owner, source, words);
@@ -428,6 +428,9 @@ fn written<'t>(owner: SyntaxNode<'t>, source: &'t [u8], words: &mut Vec<&'t [u8]
         _ => None,
     }
 }
+
+/// The deepest chain of macro calls whose arguments a rule reads, such as `vec![vec![x.unwrap()]]`.
+const GROUP_DEPTH: usize = 32;
 
 pub(super) fn opaque(kind: NodeKind) -> bool {
     matches!(kind, NodeKind::Attribute | NodeKind::TokenTree)
@@ -521,8 +524,65 @@ pub(super) struct Evaluation<'p, 'a, 't> {
 
 impl<'a, 't> Evaluation<'_, 'a, 't> {
     pub(super) fn walk(&mut self, root: SyntaxNode<'t>) -> Result<(), CheckError<'a>> {
+        // A macro group is opaque in the tree. Its expression follows the path of its call in source order.
+        let mut groups = Vec::new();
         for owner in root.descendants_pruned(opaque) {
+            for group in groups.extract_if(.., |g: &mut SyntaxNode<'t>| g.range().start < owner.range().start) {
+                self.group(group, 0, GROUP_DEPTH)?;
+            }
             self.visit(owner)?;
+            if self.reads_groups(owner) {
+                groups.extend(owner.child_nodes().filter(|n| n.kind() == NodeKind::TokenTree));
+            }
+        }
+        for group in groups {
+            self.group(group, 0, GROUP_DEPTH)?;
+        }
+        Ok(())
+    }
+
+    // Whether a syntax rule reads the macro group of `owner`, such as the arguments of a macro call.
+    pub(super) fn reads_groups(&self, owner: SyntaxNode<'_>) -> bool {
+        !self.scopes.registry.by_syntax.is_empty() && owner.child_nodes().any(|n| n.kind() == NodeKind::TokenTree)
+    }
+
+    // The expression in a macro group, such as the arguments of `println!`, `assert!` or `vec!`, at `base` in the file.
+    // A macro call in it takes its own group after its path. A group that holds no expression stays opaque.
+    pub(super) fn group(&mut self, group: SyntaxNode<'_>, base: usize, depth: usize) -> Result<(), CheckError<'a>> {
+        let base = base + group.range().start;
+        let source = self.source;
+        let (Some(depth), Some(text)) = (depth.checked_sub(1), source.get(base..base + group.range().len())) else {
+            return Ok(());
+        };
+        let Some(tree) = group.parse_expression() else {
+            return Ok(());
+        };
+        let mut nested = Vec::new();
+        for owner in tree.root().descendants_pruned(opaque) {
+            self.remaining = self
+                .remaining
+                .checked_sub(1)
+                .ok_or_else(|| CheckError::Work(base..base + text.len()))?;
+            for inner in nested.extract_if(.., |g: &mut SyntaxNode<'_>| g.range().start < owner.range().start) {
+                self.group(inner, base, depth)?;
+            }
+            if owner.kind() == NodeKind::Path && !self.scopes.registry.paths() {
+                continue;
+            }
+            let Some((form, range)) = written(owner, text, &mut self.words) else {
+                continue;
+            };
+            let range = base + range.start..base + range.end;
+            if form != Form::Method {
+                self.imports.expand(range.start, &mut self.words);
+            }
+            self.matched(base + owner.range().start, form, range)?;
+            if form == Form::Macro {
+                nested.extend(owner.child_nodes().filter(|n| n.kind() == NodeKind::TokenTree));
+            }
+        }
+        for inner in nested {
+            self.group(inner, base, depth)?;
         }
         Ok(())
     }
@@ -624,7 +684,7 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
         if owner.kind() == NodeKind::Item && paths {
             for (words, range, _) in leaves(owner, self.source) {
                 self.words = words;
-                self.matched(owner, Form::Path, range)?;
+                self.matched(owner.range().start, Form::Path, range)?;
             }
         }
         let Some((form, range)) = written(owner, self.source, &mut self.words) else {
@@ -633,11 +693,10 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
         if form != Form::Method {
             self.imports.expand(range.start, &mut self.words);
         }
-        self.matched(owner, form, range)
+        self.matched(owner.range().start, form, range)
     }
 
-    fn matched(&mut self, owner: SyntaxNode<'t>, form: Form, range: Range<usize>) -> Result<(), CheckError<'a>> {
-        let at = owner.range().start;
+    fn matched(&mut self, at: usize, form: Form, range: Range<usize>) -> Result<(), CheckError<'a>> {
         let registry = self.scopes.registry;
         if let Some(inputs) = self.scopes.capture.module() {
             return inputs.syntax(at, (form, range), &self.words, registry, &mut self.remaining);

@@ -20,6 +20,8 @@ fn f(x: Option<u8>) -> u8 {
     let _ = Vec::<u8>::new();
     // dbg!(x) and "x.unwrap()" stay silent.
     println!("{}", x.unwrap());
+    assert!(vec![Vec::new()].is_empty(), "{:?}", dbg!(x));
+    m!(x => x.unwrap());
     v
 }
 "#;
@@ -36,14 +38,15 @@ fn rows<'a>(findings: &[Finding<'a>], source: &'a str) -> Vec<(&'a str, &'a str)
 }
 
 /// A rule matches the written path when it ends with the rule's segments, without generic arguments.
-/// The range is the macro path and `!`, the method name or the called path.
-/// A shorter path, another method, a comment, a string and a macro input stay silent.
+/// The range is the macro path and `!`, the method name or the called path. A macro group that holds one expression,
+/// such as the arguments of `println!`, `assert!` and `vec!`, is checked too, also inside another group.
+/// A shorter path, another method, a comment, a string and a group that holds no expression stay silent.
+/// An edit inside a group gives the findings of a clean check. Before, `println!("{}", x.unwrap())` gave no finding.
 #[test]
 fn rules_match_macros_methods_and_calls() {
     let rules = compile(RULES);
-    let found = rules
-        .check(&parse(SOURCE.as_bytes(), Edition::E2024), Limits::default())
-        .unwrap();
+    let tree = parse(SOURCE.as_bytes(), Edition::E2024);
+    let found = rules.check(&tree, Limits::default()).unwrap();
     assert_eq!(
         rows(&found, SOURCE),
         [
@@ -53,8 +56,19 @@ fn rules_match_macros_methods_and_calls() {
             ("workspace::no_exit", "process::exit"),
             ("workspace::no_exit", "std::process::exit"),
             ("workspace::no_vec", "Vec::<u8>::new"),
+            ("workspace::no_unwrap", "unwrap"),
+            ("workspace::no_vec", "Vec::new"),
+            ("workspace::no_dbg", "dbg!"),
         ]
     );
+    let edited = SOURCE.replace("println!(\"{}\", x.unwrap())", "println!(\"{}\", x.expect(\"x\"))");
+    let next = parse(edited.as_bytes(), Edition::E2024);
+    let revised = rules
+        .check_file(&tree, Limits::default())
+        .and_then(|file| file.update(&next, Limits::default()))
+        .unwrap();
+    assert_eq!(revised.findings(), rules.check(&next, Limits::default()).unwrap());
+    assert_eq!(revised.findings().len(), found.len() - 1);
 }
 
 /// A native expectation on a module covers each match inside it. An expectation without a match stays visible.

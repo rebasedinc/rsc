@@ -231,6 +231,11 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
                     self.walk(owner)?;
                     continue;
                 }
+                // A macro call walks its group after its path, so it is checked whole.
+                Step::Check(Some(_)) if self.reads_groups(owner) => {
+                    self.walk(owner)?;
+                    continue;
+                }
                 Step::Check(Some(parent)) => parent,
             };
             self.visit(owner)?;

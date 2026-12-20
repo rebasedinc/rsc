@@ -59,7 +59,9 @@ A rename, `self` in a group and `use super::*` in an inline module count.
 A `use` in a function body, a glob other than `use super::*`, and the imports of another file are not followed. Such a path stays as written.
 A shorter path, such as `call exit`, matches each call of a function named `exit`.
 A local binding with the name of an import is not told apart from the import.
-The input of another macro call is not checked. `println!("{}", x.unwrap())` gives no `method unwrap` finding.
+The input of a macro call is checked when it holds one Rust expression, as the arguments of `println!`, `assert!`,
+`vec!` or `bail!` do. So `println!("{}", x.unwrap())` gives a `method unwrap` finding, as Clippy's `disallowed-methods` does.
+An input that holds no expression, such as the body of `macro_rules!`, is not checked. A rule reads 32 nested calls.
 
 To exempt a module, such as the tests, put an expectation on its declaration or at the top of its file.
 The expectation covers each match in the module, also in an out-of-line module file.
