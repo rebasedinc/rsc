@@ -58,7 +58,10 @@ pub(super) fn run(options: &[OsString]) -> Result<(), String> {
         .join("../fuzz/artifacts")
         .join(target);
     fs::create_dir_all(&artifacts).map_err(|e| e.to_string())?;
-    let scratch = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../target/fuzz/corpus-{}", std::process::id()));
+    // A fresh checkout has no `target/fuzz` before the first fuzz build. The scratch directory must still be new.
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/fuzz");
+    fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    let scratch = base.join(format!("corpus-{}", std::process::id()));
     fs::create_dir(&scratch).map_err(|e| e.to_string())?;
     runner
         .args([
