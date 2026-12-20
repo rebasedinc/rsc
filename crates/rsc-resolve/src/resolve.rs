@@ -299,19 +299,7 @@ impl<'t> Model<'t> {
     }
 
     pub(crate) fn macro_def(&self, scope: usize, path: &[&'t str], global: bool) -> Option<usize> {
-        let (&name, prefix) = path.split_last()?;
-        let decl = if prefix.is_empty() && !global {
-            self.first(scope, name, Ns::Macro, None)?
-        } else {
-            let Target::Scope(target) = self.module_path(scope, prefix, global, false) else {
-                return None;
-            };
-            *self.scopes[target].names.get(&Key {
-                name,
-                ns: Ns::Macro,
-                anon: 0,
-            })?
-        };
+        let decl = self.binding(scope, path, global, Ns::Macro)?;
         if !self.accessible(self.decl_vis(decl), scope) {
             return None;
         }
@@ -321,24 +309,24 @@ impl<'t> Model<'t> {
         }
     }
 
+    /// Look up a path before following its final imports or checking the caller's access.
+    fn binding(&self, scope: usize, path: &[&'t str], global: bool, ns: Ns) -> Option<Decl<'t>> {
+        let (&name, prefix) = path.split_last()?;
+        if prefix.is_empty() && !global {
+            return self.first(scope, name, ns, None);
+        }
+        let Target::Scope(target) = self.module_path(scope, prefix, global, false) else {
+            return None;
+        };
+        self.scopes[target].names.get(&Key { name, ns, anon: 0 }).copied()
+    }
+
     /// The definition that a type path names. The caller removes generic parameters and `Self`.
     pub(crate) fn type_def(&self, scope: usize, path: &[&'t str], global: bool) -> Option<usize> {
-        let (&last, prefix) = path.split_last()?;
-        let decl = if prefix.is_empty() {
-            if global || matches!(last, "crate" | "self" | "super") {
-                return None;
-            }
-            self.first(scope, last, Ns::Type, None)?
-        } else {
-            match self.module_path(scope, prefix, global, false) {
-                Target::Scope(s) => *self.scopes[s].names.get(&Key {
-                    name: last,
-                    ns: Ns::Type,
-                    anon: 0,
-                })?,
-                _ => return None,
-            }
-        };
+        if matches!(path, ["crate" | "self" | "super"]) {
+            return None;
+        }
+        let decl = self.binding(scope, path, global, Ns::Type)?;
         match self.end(decl)? {
             Decl::Def(d) => Some(d),
             Decl::Foreign | Decl::Single(..) | Decl::Glob(..) => None,

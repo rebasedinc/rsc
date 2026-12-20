@@ -149,10 +149,14 @@ impl<'s> Expanded<'s> {
         unit: &str,
         root: &str,
         input: Input<'s>,
-        mut load: impl FnMut(&str) -> Option<&'s [u8]>,
+        load: impl FnMut(&str) -> Option<&'s [u8]>,
         cancel: impl Fn() -> bool,
     ) -> Result<Self, Error> {
-        let mut view = Self {
+        Self::new(unit, root, input).expand(load, cancel)
+    }
+
+    fn new(unit: &str, root: &str, input: Input<'s>) -> Self {
+        Self {
             unit: unit.to_owned(),
             root: root.to_owned(),
             input,
@@ -160,7 +164,15 @@ impl<'s> Expanded<'s> {
             streams: BTreeMap::new(),
             calls: Vec::new(),
             gaps: Vec::new(),
-        };
+        }
+    }
+
+    fn expand(
+        mut self,
+        mut load: impl FnMut(&str) -> Option<&'s [u8]>,
+        cancel: impl Fn() -> bool,
+    ) -> Result<Self, Error> {
+        let input = self.input;
         let mut budget = Budget {
             cancel: &cancel,
             ceiling: 0,
@@ -176,9 +188,9 @@ impl<'s> Expanded<'s> {
             }
             let mut included = BTreeSet::new();
             let mut duplicate = None;
-            let loaded = Loaded::read(root, &input, |path| {
-                let id = view.files.len();
-                let file = view.files.entry(path.to_owned()).or_insert_with(|| File {
+            let loaded = Loaded::read(&self.root, &input, |path| {
+                let id = self.files.len();
+                let file = self.files.entry(path.to_owned()).or_insert_with(|| File {
                     id,
                     source: load(path),
                     counted: false,
@@ -187,7 +199,7 @@ impl<'s> Expanded<'s> {
                     duplicate = Some(path.to_owned());
                     return None;
                 }
-                if let Some(stream) = view.streams.get(&file.id) {
+                if let Some(stream) = self.streams.get(&file.id) {
                     return Some(stream.buffer.items());
                 }
                 let source = file.source?;
@@ -211,28 +223,28 @@ impl<'s> Expanded<'s> {
                 return Err(Error::Unsupported(format!("multiple inclusions of {path}")));
             }
             budget.ceiling = source_tokens.saturating_mul(64).min(2_097_152);
-            let round = view.round(&loaded, &mut budget, &cancel)?;
+            let round = self.round(&loaded, &mut budget, &cancel)?;
             if round.changes.is_empty() {
                 drop(loaded);
-                view.gaps = round.gaps;
-                view.invalidate_duplicates();
+                self.gaps = round.gaps;
+                self.invalidate_duplicates();
                 if cancel() {
                     return Err(Error::Cancelled);
                 }
-                return Ok(view);
+                return Ok(self);
             }
             let mut updates = Vec::new();
             for (id, edits) in round.changes {
                 let (_, tree) = loaded
                     .files
                     .iter()
-                    .find(|(path, _)| view.files[path].id == id)
+                    .find(|(path, _)| self.files[path].id == id)
                     .ok_or(Error::Definition)?;
-                updates.push((id, Stream::replace(view.streams.get(&id), id, tree, edits)?));
+                updates.push((id, Stream::replace(self.streams.get(&id), id, tree, edits)?));
             }
             drop(loaded);
-            view.calls.extend(round.pending);
-            view.streams.extend(updates);
+            self.calls.extend(round.pending);
+            self.streams.extend(updates);
         }
         Err(Error::Limit)
     }
@@ -421,16 +433,19 @@ impl<'s> Expanded<'s> {
         Ok(())
     }
 
-    /// Resolve the final token streams with the existing module and visibility owners.
-    pub fn facts(&self) -> Crate<'_> {
-        let loaded = Loaded::read(&self.root, &self.input, |path| {
+    fn loaded(&self) -> Loaded<'_> {
+        Loaded::read(&self.root, &self.input, |path| {
             let file = self.files.get(path)?;
             match self.streams.get(&file.id) {
                 Some(stream) => Some(stream.buffer.items()),
                 None => Some(parse(file.source?, self.input.edition)),
             }
-        });
-        let mut facts = Crate::from_loaded(loaded, &self.input);
+        })
+    }
+
+    /// Resolve the final token streams with the existing module and visibility owners.
+    pub fn facts(&self) -> Crate<'_> {
+        let mut facts = Crate::from_loaded(self.loaded(), &self.input);
         facts.expansion = Some(self);
         if !self.gaps.is_empty() {
             facts.partial.get_or_insert("expansion");
