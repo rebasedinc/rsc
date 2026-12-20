@@ -47,6 +47,8 @@ pub struct Locals {
     locals: Vec<Local>,
     /// The bytes of each declaring name and each use, with the index of its local, in source order.
     names: Vec<(Range<usize>, usize)>,
+    /// The locals in scope at the byte of [`Locals::scope`], innermost first.
+    visible: Vec<usize>,
     partial: bool,
 }
 
@@ -54,7 +56,20 @@ impl Locals {
     /// The locals of `function`, the item node of a function. Another node has none.
     #[must_use]
     pub fn of(function: SyntaxNode<'_>) -> Self {
-        let mut walk = Walk::default();
+        Self::walked(function, None)
+    }
+
+    /// The locals of `function`, and the locals in scope at byte `at` of its file ([`Locals::visible`]).
+    #[must_use]
+    pub fn scope(function: SyntaxNode<'_>, at: usize) -> Self {
+        Self::walked(function, Some(at))
+    }
+
+    fn walked(function: SyntaxNode<'_>, probe: Option<usize>) -> Self {
+        let mut walk = Walk {
+            probe: probe.filter(|probe| function.range().contains(probe)),
+            ..Walk::default()
+        };
         let elements = significant(function);
         if function.kind() == N::Item && elements.iter().any(|element| keyword(function, Some(element), b"fn")) {
             walk.function(function);
@@ -64,8 +79,17 @@ impl Locals {
         Self {
             locals: walk.locals,
             names: walk.names,
+            visible: walk.visible.unwrap_or_default(),
             partial: walk.partial,
         }
+    }
+
+    /// The locals that a name typed at the byte of [`Locals::scope`] can name, innermost first, each once: the values,
+    /// then the types. A local that a later local of its name or an item of a block hides is left out. Labels and
+    /// lifetimes are left out. A byte outside the function gives none, and so does [`Locals::of`].
+    #[must_use]
+    pub fn visible(&self) -> &[usize] {
+        &self.visible
     }
 
     /// The local that the name at byte `at` declares or names. A name holds the byte after its end too.
@@ -120,6 +144,9 @@ struct Walk {
     names: Vec<(Range<usize>, usize)>,
     /// The names in scope in each namespace.
     scopes: [Scope; 4],
+    /// The byte whose locals in scope the walk keeps, and those locals once the walk reaches it.
+    probe: Option<usize>,
+    visible: Option<Vec<usize>>,
     depth: usize,
     partial: bool,
 }
@@ -219,10 +246,38 @@ impl Walk {
         self.scopes.each_ref().map(Vec::len)
     }
 
-    fn reset(&mut self, mark: [usize; 4]) {
+    /// Ends the names after `mark`, whose scope ends at byte `end`. A probe inside that scope keeps them first.
+    fn reset(&mut self, mark: [usize; 4], end: usize) {
+        if self.probe.is_some_and(|probe| probe < end) {
+            self.reached();
+        }
         for (scope, len) in self.scopes.iter_mut().zip(mark) {
             scope.truncate(len);
         }
+    }
+
+    /// Keeps the values and the types in scope as those of the probe, innermost first, once.
+    fn reached(&mut self) {
+        if self.probe.is_none() || self.visible.is_some() {
+            return;
+        }
+        let mut visible = Vec::new();
+        for space in [Space::Value, Space::Type] {
+            let mut seen: Vec<&[u8]> = Vec::new();
+            for (name, local) in self.scopes[space as usize].iter().rev() {
+                if !seen.contains(&&**name) {
+                    seen.push(name);
+                    visible.extend(*local);
+                }
+            }
+        }
+        self.visible = Some(visible);
+    }
+
+    /// Whether the probe is in `range` or at its end, as a cursor after a name is.
+    fn holds(&self, range: &Range<usize>) -> bool {
+        self.probe
+            .is_some_and(|probe| range.start <= probe && probe <= range.end)
     }
 
     fn declare(&mut self, space: Space, kind: LocalKind, name: Box<[u8]>, range: Range<usize>) -> usize {
@@ -268,6 +323,9 @@ impl Walk {
 
     /// Records the name at `range` of `source` as a use of its local in `space`, when one is in scope.
     fn used(&mut self, space: Space, source: &[u8], range: &Range<usize>, at: usize) -> bool {
+        if self.holds(&shifted(range, at)) {
+            self.reached();
+        }
         let Some(local) = self.lookup(space, &name(source, range)) else {
             return false;
         };
@@ -495,7 +553,7 @@ impl Walk {
                     self.scopes[Space::Type as usize].push((named, None));
                 }
                 self.sequence(node, &significant(node), at);
-                self.reset(mark);
+                self.reset(mark, node.range().end + at);
             }
             N::Statement if keyword(node, unattributed(node).first(), b"let") => self.local(node, at),
             N::Path => self.value_path(node, at),
@@ -519,6 +577,13 @@ impl Walk {
     fn sequence(&mut self, node: SyntaxNode<'_>, elements: &[Element<'_>], at: usize) {
         let mut index = 0;
         while let Some(element) = elements.get(index) {
+            let start = match element {
+                Element::Token(_, range) => range.start,
+                Element::Node(child) => child.range().start,
+            };
+            if self.probe.is_some_and(|probe| probe <= start + at) {
+                self.reached();
+            }
             match element {
                 Element::Token(Kind::Lifetime | Kind::RawLifetime, range) if punct(elements.get(index + 1), b':') => {
                     if let Some(Element::Node(target)) = elements.get(index + 2) {
@@ -530,7 +595,7 @@ impl Walk {
                             shifted(range, at),
                         );
                         self.expr(*target, at);
-                        self.reset(mark);
+                        self.reset(mark, target.range().end + at);
                         index += 2;
                     }
                 }
@@ -571,6 +636,11 @@ impl Walk {
             }
         }
         self.sequence(statement, &rest, at);
+        // The names of a `let` follow it, so a probe inside it does not see them.
+        let range = shifted(&statement.range(), at);
+        if self.probe.is_some_and(|probe| range.start < probe && probe < range.end) {
+            self.reached();
+        }
         self.bind(bound, LocalKind::Binding);
         if alone && let Some(local) = self.locals.last_mut() {
             local.ty = ty;
@@ -616,13 +686,13 @@ impl Walk {
                     N::Condition if !guarded => self.condition(child, at),
                     N::Block if !guarded => {
                         self.expr(child, at);
-                        self.reset(mark);
+                        self.reset(mark, child.range().end + at);
                         guarded = true;
                     }
                     _ => self.expr(child, at),
                 }
             }
-            self.reset(mark);
+            self.reset(mark, node.range().end + at);
         } else if word(b"for") {
             // `for`, the pattern, `in`, the iterator, and the body last. The pattern binds names for the body.
             let nodes: Vec<_> = node.child_nodes().collect();
@@ -644,7 +714,7 @@ impl Walk {
                     local.iterator = Some(shifted(&single.range(), at));
                 }
                 self.expr(*body, at);
-                self.reset(mark);
+                self.reset(mark, body.range().end + at);
             }
         } else if word(b"match") {
             self.arms(node, &elements, at);
@@ -666,7 +736,7 @@ impl Walk {
     }
 
     /// The arms of a `match`: each pattern binds names for its guard and its body.
-    fn arms(&mut self, _node: SyntaxNode<'_>, elements: &[Element<'_>], at: usize) {
+    fn arms(&mut self, node: SyntaxNode<'_>, elements: &[Element<'_>], at: usize) {
         let mut opened = false;
         let mut arm = None;
         let mut body = false;
@@ -687,7 +757,7 @@ impl Walk {
                 Element::Node(child) if body => {
                     self.expr(*child, at);
                     if let Some(mark) = arm.take() {
-                        self.reset(mark);
+                        self.reset(mark, child.range().end + at);
                     }
                     body = false;
                 }
@@ -695,7 +765,7 @@ impl Walk {
             }
         }
         if let Some(mark) = arm {
-            self.reset(mark);
+            self.reset(mark, node.range().end + at);
         }
     }
 
@@ -713,7 +783,7 @@ impl Walk {
                 }
             }
         }
-        self.reset(mark);
+        self.reset(mark, node.range().end + at);
     }
 
     /// A struct expression: a field with no value names a local of its name.

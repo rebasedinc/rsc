@@ -127,3 +127,57 @@ fn self_let_else_and_other_macro_groups() {
         "fn s(&self@0, v@1: Option<u8>) -> bool { self@0.check(); let Some(q@2) = v@1 else { return v@1.is_none(); }; q@2; matches!(v@1, Some(y) if y > q@2) && m!(self@0; v@1) }"
     );
 }
+
+/// The names of the locals in scope at `‸` in `source`, innermost first, and whether each is a binding.
+fn visible(source: &str) -> Vec<(String, LocalKind)> {
+    let at = source.find('‸').expect("a cursor");
+    let source = source.replace('‸', "");
+    let tree = parse(source.as_bytes(), Edition::E2024);
+    let function = (tree.root().descendants())
+        .find(|node| node.kind() == NodeKind::Item)
+        .expect("a function");
+    let locals = Locals::scope(function, at);
+    (locals.visible().iter())
+        .map(|&index| {
+            let local = locals.get(index).expect("a local");
+            (source.get(local.name.clone()).expect("a name").to_owned(), local.kind)
+        })
+        .collect()
+}
+
+fn names(visible: &[(String, LocalKind)]) -> Vec<&str> {
+    visible.iter().map(|(name, _)| name.as_str()).collect()
+}
+
+/// A cursor sees the values of the blocks that hold it, innermost first, then the types. A block that ended before it,
+/// a `let` after it, and a local that a later one of its name or an item hides give no name. The names of a `let` do not
+/// reach its own initializer.
+#[test]
+fn the_locals_in_scope_at_a_cursor() {
+    let nested = visible("fn f<T>(x: u8) { let a = 1; { let gone = 0; } { let b = 2; ‸ } let c = 3; }");
+    assert_eq!(names(&nested), ["b", "a", "x", "T"]);
+    let shadowed = visible("fn f(x: u8) { let x = x + 1; ‸ }");
+    assert_eq!(shadowed, [("x".to_owned(), LocalKind::Binding)]);
+    assert_eq!(names(&visible("fn f(a: u8) { let y = a + ‸; }")), ["a"]);
+    assert_eq!(
+        names(&visible("fn f(alpha: u8) { let beta = 1; al‸ }")),
+        ["beta", "alpha"]
+    );
+    assert_eq!(names(&visible("fn f(a: u8) { fn a() {} ‸ }")), Vec::<&str>::new());
+    assert_eq!(names(&visible("fn f() { let c = |p: u8| p‸; }")), ["p"]);
+    assert_eq!(names(&visible("fn f() {} ‸")), Vec::<&str>::new());
+}
+
+/// A match arm sees its own bindings and the names outside the match, and the arm after it does not see them. A
+/// condition reaches its first block, and its `else` block sees only the names outside.
+#[test]
+fn the_locals_in_scope_in_arms_and_conditions() {
+    let arm = "fn f(v: Option<u8>) { match v { Some(w) => { ‸ } None => 0 } }";
+    assert_eq!(names(&visible(arm)), ["w", "v"]);
+    let next = "fn f(v: Option<u8>) { match v { Some(w) => w, None => ‸ } }";
+    assert_eq!(names(&visible(next)), ["v"]);
+    let guarded = "fn f(v: Option<u8>) { if let Some(n) = v { ‸ } else { 0 }; }";
+    assert_eq!(names(&visible(guarded)), ["n", "v"]);
+    let other = "fn f(v: Option<u8>) { if let Some(n) = v { n } else { ‸ }; }";
+    assert_eq!(names(&visible(other)), ["v"]);
+}
