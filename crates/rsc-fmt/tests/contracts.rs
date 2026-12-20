@@ -10207,3 +10207,43 @@ fn a_method_moves_below_its_receiver_before_one_type_argument_wraps() {
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// Rustfmt reserves the semicolon of a statement on each row of its value, so a receiver below the binding ends at
+/// column 99. Before, a receiver with a borrowed argument kept a row of 100 columns (Bevy `QueryBuilder`): the
+/// margin rule knew only a path, a literal or a method as the argument. The first statement is the pinned rustfmt
+/// output for a receiver row of 100 columns in the source. The second is the control with 99 columns.
+#[test]
+fn a_receiver_with_a_borrowed_argument_reserves_the_semicolon() {
+    let source = b"fn a() {
+    {
+        let mut query =
+            QueryBuilder::<(Entity, FilteredEntityRef, FilteredEntityMut), With<D>>::new(&mut world)
+                .data::<&mut A>()
+                .build();
+        let mut query =
+            QueryBuilder::<(Entity, FilteredEntityRef, FilteredEntityMu), With<D>>::new(&mut world)
+                .data::<&mut A>()
+                .build();
+    }
+}
+";
+    let target = b"fn a() {
+    {
+        let mut query =
+            QueryBuilder::<(Entity, FilteredEntityRef, FilteredEntityMut), With<D>>::new(
+                &mut world,
+            )
+            .data::<&mut A>()
+            .build();
+        let mut query =
+            QueryBuilder::<(Entity, FilteredEntityRef, FilteredEntityMu), With<D>>::new(&mut world)
+                .data::<&mut A>()
+                .build();
+    }
+}
+";
+    for style in STYLES {
+        check(source, target, Edition::E2024, style);
+        check(target, target, Edition::E2024, style);
+    }
+}

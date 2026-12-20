@@ -5847,7 +5847,7 @@ fn flat_call(lim: crate::Limits, value: SyntaxNode<'_>) -> bool {
 pub(super) fn method_argument_width(lim: crate::Limits, call: SyntaxNode<'_>) -> Option<usize> {
     let arg = sole_argument(call)?;
     if !method_call(arg)
-        && !matches!(arg.kind(), NodeKind::Path | NodeKind::Literal)
+        && !matches!(chain_operand(arg).kind(), NodeKind::Path | NodeKind::Literal)
         && !matches!(call.children().next(), Some(Element::Node(callee)) if callee.text().ends_with(b">"))
     {
         return None;
