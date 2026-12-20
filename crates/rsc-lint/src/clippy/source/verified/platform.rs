@@ -184,6 +184,7 @@ fn transmutes(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
     let names = transmute_names(root);
     for f in functions(root) {
         let Some(body) = child(f, N::Block) else { continue };
+        let types = exports.typed(f);
         let typed: Vec<Span> = nodes(body, N::Statement)
             .filter(|s| word(*s, "let") && child(*s, N::Type).is_some_and(|t| src(t) != "_"))
             .filter_map(|s| binding(s).map(|(_, v)| peeled(v).range()))
@@ -198,11 +199,33 @@ fn transmutes(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
             }
             let path = src(callee);
             let (base, generics) = path.split_once("::<").map_or((path, None), |(b, g)| (b, Some(g)));
-            if !names.iter().any(|n| n == base.trim())
-                || generics.is_some_and(|g| !g.trim_end_matches('>').split(',').any(|a| a.trim() == "_"))
+            if !names.iter().any(|n| n == base.trim()) || !exports.active(c) {
+                continue;
+            }
+            // The pinned `useless_transmute` wins: a transmute from a type to the same type, where neither holds a
+            // lifetime. The other transmute rules skip such a call. Two equal written type arguments state it.
+            let written: Option<Vec<&str>> =
+                generics.map(|g| g.trim_end().trim_end_matches('>').split(',').map(str::trim).collect());
+            if let (Some(types), Some(value)) = (&types, arg(c))
+                && c.child_nodes().nth(2).is_none()
+                && let Some(from) = types.ty(value)
+                && match written.as_deref() {
+                    None => types.expected(c).is_some_and(|e| e.ty == from),
+                    Some([a, b]) => a == b && !a.contains(['<', '_']),
+                    Some(_) => false,
+                }
+                && let Some(shown) = types.display(&from).filter(|t| !t.contains(['\'', '&']))
+            {
+                out.add(
+                    "clippy::useless_transmute",
+                    format!("transmute from a type (`{shown}`) to itself"),
+                    c.range(),
+                );
+                continue;
+            }
+            if generics.is_some_and(|g| !g.trim_end_matches('>').split(',').any(|a| a.trim() == "_"))
                 || typed.contains(&c.range())
                 || tail == c.range()
-                || !exports.active(c)
             {
                 continue;
             }

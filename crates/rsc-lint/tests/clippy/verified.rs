@@ -2110,3 +2110,73 @@ fn formatting_borrows() {
         ]
     );
 }
+
+/// Contract: `useless_transmute` reports a transmute from a type to the same type where neither holds a lifetime: a
+/// cast or a stated alias on one side, the result of the function or a typed `let` on the other, also through an
+/// `unsafe` block, and two equal written type arguments (probe `transmute149`, run 149: the driver gives these 4).
+/// Defect: the 30 corpus findings in linux-raw-sys passed without a finding. A reference, a different type and a
+/// `let` without a type are the controls.
+#[test]
+fn transmutes_to_the_same_type() {
+    let source = "//! Probe: useless_transmute from the types of the crate (run 149).\n#![allow(dead_code, clippy::missing_safety_doc)]\npub mod ctypes {\n    pub type c_uint = u32;\n}\npub type Word = ctypes::c_uint;\npub struct S {\n    bits: u64,\n}\nimpl S {\n    fn get(&self) -> u64 {\n        self.bits\n    }\n    pub fn p00(&self) -> crate::ctypes::c_uint {\n        unsafe { ::core::mem::transmute(self.get() as u32) }\n    }\n    pub fn p01(&mut self, val: Word) {\n        unsafe {\n            let val: u32 = ::core::mem::transmute(val);\n            self.bits = val as u64;\n        }\n    }\n    pub fn p02(&self) -> i32 {\n        unsafe { core::mem::transmute(self.get() as u32) }\n    }\n    pub fn p03(&self, x: &u32) -> &u32 {\n        unsafe { std::mem::transmute(x) }\n    }\n    pub fn p04(&self, x: [u8; 4]) -> [u8; 4] {\n        unsafe { std::mem::transmute::<[u8; 4], [u8; 4]>(x) }\n    }\n    pub fn p05(&self, x: u32) -> u32 {\n        let y: u32 = unsafe { core::mem::transmute(x) };\n        y\n    }\n    pub fn p06(&self, x: f32) -> u32 {\n        let y = unsafe { core::mem::transmute::<f32, u32>(x) };\n        y\n    }\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let hits: Vec<(String, String)> = check(tree.root(), Group::Platform, |r| r == "clippy::useless_transmute")
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let message = hit.finding.message.to_string();
+            (source.get(hit.finding.range).unwrap_or_default().to_owned(), message)
+        })
+        .collect();
+    let hit = |at: &str, ty: &str| (at.to_owned(), format!("transmute from a type (`{ty}`) to itself"));
+    assert_eq!(
+        hits,
+        [
+            hit("::core::mem::transmute(self.get() as u32)", "u32"),
+            hit("::core::mem::transmute(val)", "u32"),
+            hit("std::mem::transmute::<[u8; 4], [u8; 4]>(x)", "[u8; 4]"),
+            hit("core::mem::transmute(x)", "u32"),
+        ]
+    );
+}
+
+/// Contract: `manual_map` reports `if let Some(b) = x { Some(v) } else { None }` and the same `match`, with the edit
+/// `x.map(..)`: a function path for a call that passes the binding alone and a block for an `else if` (probe `map149`,
+/// run 149: the driver gives these 5). The driver edit of the first form deletes its `// SAFETY:` comment, so the native
+/// finding withholds that edit. Defect: the 16 corpus findings of the `if let` form passed without a finding.
+/// Controls (probe `mapsite151`, run 152): a pattern other than a binding in `if let`, whose `else` is a wildcard arm,
+/// and a value of a reference type, which rustc reborrows (git2, integer-encoding, serde_qs gave wrong warnings).
+#[test]
+fn manual_maps_in_if_let() {
+    let source = "//! Probe: manual_map in `if let` and `match` forms (run 149).\n#![allow(dead_code, clippy::missing_safety_doc)]\npub struct Raw;\nimpl Raw {\n    pub fn try_lock(&self) -> Option<u8> {\n        Some(1)\n    }\n}\npub struct M {\n    raw: Raw,\n}\npub struct G(u8);\nimpl M {\n    unsafe fn make(&self, g: u8) -> G {\n        G(g)\n    }\n    pub fn p00(&self) -> Option<G> {\n        if let Some(guard) = self.raw.try_lock() {\n            // SAFETY: The lock is held, as required.\n            Some(unsafe { self.make(guard) })\n        } else {\n            None\n        }\n    }\n    pub fn p01(&self) -> Option<u16> {\n        if let Some(x) = self.raw.try_lock() { Some(u16::from(x)) } else { None }\n    }\n}\nfn size(x: u8) -> Option<u8> {\n    if x > 0 { Some(x) } else { None }\n}\npub fn p02() -> Option<u8> {\n    if let Some(s) = size(1) {\n        Some(s)\n    } else if let Some(s) = size(2) {\n        Some(s)\n    } else {\n        None\n    }\n}\npub fn p03(v: &str) -> Option<(u8, usize)> {\n    match size(v.len() as u8) {\n        Some(d) => Some((1, usize::from(d))),\n        None => None,\n    }\n}\npub fn p04(x: Option<String>) -> Option<usize> {\n    if let Some(s) = x { Some(s.len()) } else { None }\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let hits: Vec<Vec<String>> = check(tree.root(), Group::Patterns(u32::MAX), |r| r == "clippy::manual_map")
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| hit.finding.edits().into_iter().map(|(_, _, to)| to).collect())
+        .collect();
+    assert_eq!(
+        hits,
+        [
+            vec![],
+            vec!["self.raw.try_lock().map(u16::from)"],
+            vec!["{ size(2).map(|s| s) }"],
+            vec!["size(v.len() as u8).map(|d| (1, usize::from(d)))"],
+            vec!["x.map(|s| s.len())"],
+        ]
+    );
+    let source = "//! Probe: two `if let` forms where the driver gives no manual_map (run 151).\n#![allow(dead_code, clippy::missing_safety_doc)]\nuse std::path::Path;\npub trait VarInt: Sized {\n    fn decode_var(src: &[u8]) -> Option<(Self, usize)>;\n}\nfn zigzag_decode(from: u64) -> i64 {\n    from as i64\n}\nimpl VarInt for u64 {\n    fn decode_var(src: &[u8]) -> Option<(Self, usize)> {\n        Some((u64::from(src[0]), 1))\n    }\n}\nimpl VarInt for i64 {\n    fn decode_var(src: &[u8]) -> Option<(Self, usize)> {\n        if let Some((result, size)) = u64::decode_var(src) {\n            Some((zigzag_decode(result), size))\n        } else {\n            None\n        }\n    }\n}\nfn pair(src: &[u8]) -> Option<(u64, usize)> {\n    Some((u64::from(src[0]), 1))\n}\npub fn p01(src: &[u8]) -> Option<(i64, usize)> {\n    if let Some((result, size)) = pair(src) {\n        Some((zigzag_decode(result), size))\n    } else {\n        None\n    }\n}\npub fn p02(src: &[u8]) -> Option<i64> {\n    if let Some(result) = src.first() {\n        Some(i64::from(*result))\n    } else {\n        None\n    }\n}\nunsafe fn opt_bytes<'a, T>(_anchor: &'a T, c: *const u8) -> Option<&'a [u8]> {\n    if c.is_null() { None } else { Some(&[]) }\n}\nfn bytes2path(b: &[u8]) -> &Path {\n    Path::new(std::str::from_utf8(b).unwrap_or(\"\"))\n}\npub struct H {\n    raw: *const u8,\n}\nimpl H {\n    pub fn p03(&self) -> Option<&Path> {\n        unsafe {\n            if let Some(bytes) = opt_bytes(self, self.raw) {\n                Some(bytes2path(bytes))\n            } else {\n                None\n            }\n        }\n    }\n    pub fn p04(&self) -> Option<&Path> {\n        if let Some(bytes) = unsafe { opt_bytes(self, self.raw) } {\n            Some(bytes2path(bytes))\n        } else {\n            None\n        }\n    }\n    pub fn p05(&self) -> Option<usize> {\n        unsafe {\n            if let Some(bytes) = opt_bytes(self, self.raw) {\n                Some(bytes.len())\n            } else {\n                None\n            }\n        }\n    }\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let hits: Vec<Vec<String>> = check(tree.root(), Group::Patterns(u32::MAX), |r| r == "clippy::manual_map")
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| hit.finding.edits().into_iter().map(|(_, _, to)| to).collect())
+        .collect();
+    assert_eq!(
+        hits,
+        [
+            ["src.first().map(|result| i64::from(*result))"],
+            ["opt_bytes(self, self.raw).map(|bytes| bytes.len())"],
+        ]
+    );
+}

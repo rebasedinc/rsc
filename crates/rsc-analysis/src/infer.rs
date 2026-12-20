@@ -413,7 +413,12 @@ impl<'a> Types<'a> {
                     _ => Ty::Unknown,
                 }
             }
-            Some(Named::Foreign(whole)) => standard_name(&whole).map_or(Ty::Unknown, |name| Ty::Std(name, args)),
+            Some(Named::Foreign(whole)) => match c_type(&whole) {
+                // `c_int` and `c_uint` have 16 bits on a target with 16-bit pointers.
+                Some(("i32" | "u32", _)) if self.facts.pointer().is_none_or(|p| p < 4) => Ty::Unknown,
+                Some((primitive, _)) => Ty::Std(primitive, Vec::new()),
+                None => standard_name(&whole).map_or(Ty::Unknown, |name| Ty::Std(name, args)),
+            },
             _ => Ty::Unknown,
         }
     }
@@ -966,6 +971,28 @@ fn prelude(found: Option<&Named>, name: &str) -> bool {
 }
 
 // The name of a standard type in the table, from its whole path.
+// A C type alias of the standard library whose primitive is the same on each target with 32-bit or 64-bit pointers,
+// with its name, such as `std::os::raw::c_uint`. `c_char` and `c_long` depend on the target.
+fn c_type(whole: &str) -> Option<(&'static str, &'static str)> {
+    const C: [(&str, &str); 10] = [
+        ("i8", "c_schar"),
+        ("u8", "c_uchar"),
+        ("i16", "c_short"),
+        ("u16", "c_ushort"),
+        ("i32", "c_int"),
+        ("u32", "c_uint"),
+        ("i64", "c_longlong"),
+        ("u64", "c_ulonglong"),
+        ("f32", "c_float"),
+        ("f64", "c_double"),
+    ];
+    let (module, name) = whole.rsplit_once("::")?;
+    ["std::os::raw", "core::ffi", "std::ffi"]
+        .contains(&module)
+        .then(|| C.into_iter().find(|(_, c)| *c == name))
+        .flatten()
+}
+
 fn standard_name(whole: &str) -> Option<&'static str> {
     let below = ["std::", "core::", "alloc::"]
         .into_iter()
@@ -2207,6 +2234,10 @@ impl<'t, 'a> Typed<'t, 'a> {
                         && parent.child_nodes().next().is_some_and(|s| s.range() != at.range())
                 }
                 N::Expression if has(parent, "if") => at.kind() != N::Condition,
+                // An `unsafe` block and a bare block give the value of their last expression.
+                N::Expression => {
+                    at.kind() == N::Block && (text(parent).starts_with("unsafe") || text(parent).starts_with('{'))
+                }
                 _ => false,
             };
             if !through {

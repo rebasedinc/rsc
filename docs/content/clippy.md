@@ -788,6 +788,8 @@ So `String` is the standard type only where no item and no import binds that nam
 The types follow a `let` to its value, a pattern to the value that it takes, and a `for` loop to the items of a standard iterator.
 A closure parameter takes its type from the method of `Iterator`, `Option` or `Result` that calls the closure.
 They know the inherent methods of the types of the crate and a table of standard methods.
+A C type alias of `std::os::raw`, `std::ffi` or `core::ffi` is its primitive type where the type does not depend on the target, such as `c_uint` for `u32`. `c_int` and `c_uint` need a target with 32-bit or 64-bit pointers, and `c_char` and `c_long` stay unknown.
+The value of the last expression of an `unsafe` block or a bare block goes where the value of the block goes.
 
 An unknown part of a type stays unknown, and a rule that needs that part stays silent.
 A function with an item in its body has no types. A call of a function of another crate has no result type.
@@ -804,6 +806,7 @@ A function with an item in its body has no types. A call of a function of anothe
 | `needless_range_loop` | `for i in a..b` whose body indexes one sequence with `i` alone, also in a macro group that parses as an expression. | A second sequence, an index with arithmetic, another use of the sequence, and a sequence declared in the loop. |
 | `assign_op_pattern` | `a = a op b`, and `a = b op a` for a commutative operator, where the operands are primitive numbers. | A second use of `a`, a constant context, and the method of the assign operator itself. |
 | `unwrap_or_default` | `unwrap_or(F())` and `unwrap_or_else(F)` on an `Option` or a `Result`, where `F` is `T::default` or a `new` whose type implements `Default`. | A `new` of a type without `Default`, an inherent `default`, and a receiver type with an unknown part. |
+| `useless_transmute` | A transmute from a type to the same type: the type of the argument and the type that the place states, such as the result of the function through an `unsafe` block or a typed `let`, or two equal written type arguments. | A type that holds a reference or a lifetime, and a place without a stated type. |
 | `result_large_err` | A function result `Result<T, E>` where a lower bound of the size of `E` reaches `large-error-threshold`. For an enum of the crate, the bound is the size of its largest variant. | A trait impl, a generic error, a type of another crate, and a closure. |
 | `incompatible_msrv` | A path, a type or an inherent method of `std`, `core` or `alloc` whose `#[stable]` version is newer than the minimum Rust version. A call in a constant context reads `#[rustc_const_stable]`. | A type in a bound or in the trait of an `impl`, a trait method, a file under a `clippy::msrv` attribute of another version, and a name with two definitions of different versions. The type in a path to an associated function, such as `LazyLock` in `LazyLock::new`, is a miss: the table holds no item kind. |
 
@@ -821,7 +824,7 @@ The size of a type is a lower bound that holds on each target: the size and the 
 An unknown part, such as a generic parameter or a type of another crate, counts as empty. `packed` removes the padding, and a pointer to a slice or `str` holds its length.
 [`cargo xtask std-stability`](../../xtask/src/stability.rs) reads the stability attributes from the `rust-src` of the pinned toolchain into [`stability.tsv`](../../crates/rsc-analysis/src/stability.tsv).
 A re-export keeps the version of its definition, so a definition below the module of the path wins over one elsewhere.
-The probes `refs121` to `refs130`, `chunks124`, `first127`, `copy132`, `ranges134`, `assign136`, `defaults138`, `large141` and `msrv141` hold the driver result of each form.
+The probes `refs121` to `refs130`, `chunks124`, `first127`, `copy132`, `ranges134`, `assign136`, `defaults138`, `large141`, `msrv141` and `transmute149` hold the driver result of each form.
 
 ### Active code
 
@@ -904,6 +907,7 @@ The native result differs from the pinned driver in the cases below. The [Boolea
 | `if_then_some_else_none` for `if x.valid() { Some(x) } else { None }` | Proposes `x.valid().then(\|\| x)`. | Proposes `x.valid().then_some(x)`. | The value has no call or operator. `unnecessary_lazy_evaluations` rejects the driver's closure and proposes the native form. |
 | A condition on several lines in `needless_bool` and the other condition edits | Joins the operands of the last operator on one line. | Keeps the source text of the condition. | The formatter owns line breaks. The edit changes only the reported construct. |
 | `collapsible_if` with a comment after the inner `if` or before the outer block | Proposes an edit that removes the comment. | Keeps the warning. Withholds the edit. | An edit must not remove a comment. |
+| `manual_map` for `if let Some(g) = x { // SAFETY: .. \n Some(unsafe { f(g) }) } else { None }` | Proposes `x.map(\|g\| unsafe { f(g) })`, which removes the comment. | Keeps the warning. Withholds the edit. | An edit must not remove a comment, and a fix that removes a `// SAFETY:` comment hides the reason for the `unsafe` block. The [control](../../crates/rsc-lint/tests/clippy/verified.rs) is `manual_maps_in_if_let`. |
 | `doc_markdown` for a word in a table at the end of the documentation | No finding. It reports the word when a paragraph follows the table. | Reports the word in both cases. | The later paragraph does not change the word. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `documentation_words`. |
 | `doc_lazy_continuation` for a lazy line whose range the driver cannot map to the source | No finding. | Reports the line with its edit. | rustdoc renders the line inside the list item or quote. The driver maps each range with `source_span_for_markdown_range`, which gives no span in three forms: an empty range in docs that mix `///` with a `doc` attribute, docs in two files (`///` on `mod m;` and `//!` in `m.rs`), and a range whose text occurs twice on a doc line that an attribute macro writes again. The [control](../../crates/rsc-lint/tests/clippy/verified.rs) is `unmapped_lazy_lines`. |
 | `needless_lifetimes` edit when the parameter before the elidable lifetime has a bound, as in `impl<'a, 'b: 'a, 'c>` | Removes `: 'a, 'c`. | Removes `, 'c`. | The driver measures the previous parameter without its bound, so its edit also removes the bound `'b: 'a`. The [control](../../crates/rsc-lint/tests/clippy/verified.rs) is `bounded_parameter_edit`. |

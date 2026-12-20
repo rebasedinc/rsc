@@ -1,7 +1,7 @@
 use super::*;
 use rsc_syntax::Literal;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, defaults: bool, minor: u32) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, defaults: bool, minor: u32, exports: Exports<'_>) {
     for item in items(root) {
         let mut statement = None;
         let mut consts = Vec::new();
@@ -11,8 +11,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, defaults: bool, minor: u32) 
             }
             match n.kind() {
                 N::Statement => statement = Some(n),
-                N::Expression if word(n, "match") => arms(root, n, statement, defaults, out),
-                N::Expression if word(n, "if") => if_let(n, out),
+                N::Expression if word(n, "match") => arms(root, n, statement, defaults, out, exports),
+                N::Expression if word(n, "if") => if_let(root, n, out, exports),
                 N::Pattern => {
                     if let Some(dots) = n.child_nodes().find(|v| v.kind() == N::PatternField && src(*v) == "..")
                         && let Some(t) = first(n)
@@ -67,14 +67,45 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, defaults: bool, minor: u32) 
     }
 }
 
-fn if_let(n: Node<'_>, out: &mut Output) {
-    let Some((test, yes, None)) = branches(n) else { return };
+fn if_let(root: Node<'_>, n: Node<'_>, out: &mut Output, exports: Exports<'_>) {
+    let Some((test, yes, no)) = branches(n) else { return };
     if test.kind() != N::Let {
         return;
     }
     let (Some(p), Some(v)) = (first(test), arg(test)) else {
         return;
     };
+    // `if let Some(b) = x { Some(value) } else { None }`. The `else` is a wildcard arm, so the pinned rule needs a
+    // plain binding `b`. The edit of an `else if` is a block.
+    if let Some(no) = no {
+        if first(p).map(src) == Some("Some")
+            && let (Some(binding), Some(then)) = (arg(p), inner(yes))
+            && src(binding)
+                .trim_start_matches("ref ")
+                .trim_start_matches("mut ")
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            && then.kind() == N::Postfix
+            && first(then).map(src) == Some("Some")
+            && then.child_nodes().nth(2).is_none()
+            && let Some(value) = arg(then)
+            && no.kind() == N::Block
+            && inner(no).map(src) == Some("None")
+            && !reference(root, exports, value)
+            && let Some(edit) = map_edit(v, binding, value)
+        {
+            let nested = src(root)
+                .get(..n.range().start)
+                .is_some_and(|t| t.trim_end().ends_with("else"));
+            out.add(
+                "clippy::manual_map",
+                "manual implementation of `Option::map`",
+                n.range(),
+            )
+            .replace(MACHINE, if nested { format!("{{ {edit} }}") } else { edit });
+        }
+        return;
+    }
     if src(p) == "Some(_)" {
         out.add(
             "clippy::redundant_pattern_matching",
@@ -104,7 +135,14 @@ fn if_let(n: Node<'_>, out: &mut Output) {
     }
 }
 
-fn arms(root: Node<'_>, n: Node<'_>, statement: Option<Node<'_>>, defaults: bool, out: &mut Output) {
+fn arms(
+    root: Node<'_>,
+    n: Node<'_>,
+    statement: Option<Node<'_>>,
+    defaults: bool,
+    out: &mut Output,
+    exports: Exports<'_>,
+) {
     let nodes: Vec<_> = n.child_nodes().collect();
     // The pinned `wildcard_in_or_patterns` reads the or-pattern of each arm. `GenericDecimal(f, _)` holds `_` as a
     // field (fraction: 11 findings). It skips a scrutinee of a `#[non_exhaustive]` type, so the other alternative
@@ -179,7 +217,7 @@ fn arms(root: Node<'_>, n: Node<'_>, statement: Option<Node<'_>>, defaults: bool
             if src(q) == "_" {
                 wildcard(root, &[p], q, out);
             }
-            pair(n, [v, p, a, q, b], defaults, out);
+            pair(root, n, [v, p, a, q, b], defaults, out, exports);
         }
         [_, p, a, q, b, r, _] => {
             if let (Some((_, h)), Some((l, _))) = (range(p), range(q))
@@ -274,7 +312,14 @@ fn wildcard(root: Node<'_>, patterns: &[Node<'_>], q: Node<'_>, out: &mut Output
     }
 }
 
-fn pair(n: Node<'_>, [v, p, a, q, b]: [Node<'_>; 5], defaults: bool, out: &mut Output) {
+fn pair(
+    root: Node<'_>,
+    n: Node<'_>,
+    [v, p, a, q, b]: [Node<'_>; 5],
+    defaults: bool,
+    out: &mut Output,
+    exports: Exports<'_>,
+) {
     let (x, pat, y, alt, z) = (src(v), src(p), src(a), src(q), src(b));
     if pat == "true" && alt == "false" {
         out.add("clippy::match_bool", "`match` on a boolean expression", n.range())
@@ -332,27 +377,15 @@ fn pair(n: Node<'_>, [v, p, a, q, b]: [Node<'_>; 5], defaults: bool, out: &mut O
                     )
                     .replace(MACHINE, x.to_owned());
                 }
-                // A borrow can need a coercion to the expected type, such as a reborrow, and `map` performs none.
-                // The pinned rule then stays silent.
-                // The pinned closure check assumes a moved field of a local, and the driver gives no finding for a
-                // field of `self` (cookie, signal-hook-registry).
-                if ["?", "return", "break", "continue", "await"]
-                    .iter()
-                    .all(|k| token(value, k).is_none())
-                    && !src(value).starts_with('&')
-                    && !coerced
-                    && !nodes(value, N::Postfix).any(|e| {
-                        src(e)
-                            .strip_prefix("self.")
-                            .is_some_and(|f| !f.is_empty() && f.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
-                    })
+                if !reference(root, exports, value)
+                    && let Some(edit) = map_edit(v, binding, value)
                 {
                     out.add(
                         "clippy::manual_map",
                         "manual implementation of `Option::map`",
                         n.range(),
                     )
-                    .replace(MACHINE, format!("{x}.map(|{key}| {})", expression(value)));
+                    .replace(MACHINE, edit);
                 }
             }
         // A borrowed scrutinee binds `&T`, and the pinned rule needs one type in both arms (cc).
@@ -437,6 +470,67 @@ fn pair(n: Node<'_>, [v, p, a, q, b]: [Node<'_>; 5], defaults: bool, out: &mut O
             .replace(MACHINE, format!("if {x} == {pat} {{ {y} }}"));
         }
     }
+}
+
+// Whether the types of the crate give `value` a reference type. The expected type then makes rustc reborrow the value
+// inside `Some`, and the pinned `manual_map` skips each coercion (`expr_requires_coercion`).
+fn reference(root: Node<'_>, exports: Exports<'_>, value: Node<'_>) -> bool {
+    functions(root)
+        .filter(|f| f.range().start <= value.range().start && value.range().end <= f.range().end)
+        .last()
+        .and_then(|f| exports.typed(f))
+        .and_then(|t| t.ty(value))
+        .is_some_and(|t| t.is_ref())
+}
+
+// The pinned `manual_map` edit for `x` with `Some(binding)` and the value `Some(value)`. The pinned rule stays silent
+// for a value that leaves the closure, for a borrow that can need a coercion such as a reborrow, and for a moved field
+// of `self` (cookie, signal-hook-registry). A borrowed scrutinee needs `as_ref`, which the edit does not give.
+fn map_edit(v: Node<'_>, binding: Node<'_>, value: Node<'_>) -> Option<String> {
+    // A `ref` binding takes the value through `as_ref` or `as_mut`.
+    let (x, key) = (src(v), src(binding));
+    let (key, by) = match key.strip_prefix("ref mut ") {
+        Some(k) => (k, ".as_mut()"),
+        None => key.strip_prefix("ref ").map_or((key, ""), |k| (k, ".as_ref()")),
+    };
+    let coerced = src(value) == key && (x.contains("&mut") || x.contains("_mut("));
+    // A method call such as `self.make(g)` holds `self.make`, which is no field.
+    let moved = nodes(value, N::Postfix).any(|e| {
+        src(e)
+            .strip_prefix("self.")
+            .is_some_and(|f| !f.is_empty() && f.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+            && !slice(value, e.range().end..value.range().end).starts_with('(')
+    });
+    if ["?", "return", "break", "continue", "await"]
+        .iter()
+        .any(|k| token(value, k).is_some())
+        || src(value).starts_with('&')
+        || x.starts_with('&')
+        || coerced
+        || moved
+    {
+        return None;
+    }
+    let x = if binary(v).is_some() || v.kind() == N::Prefix {
+        format!("({x})")
+    } else {
+        x.to_owned()
+    };
+    // A call that passes the binding alone takes the function itself.
+    let body = match (first(value), arg(value)) {
+        (Some(f), Some(a))
+            if value.kind() == N::Postfix
+                && f.kind() == N::Path
+                && key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                && src(a) == key
+                && value.child_nodes().nth(2).is_none()
+                && slice(value, f.range().end..value.range().end).starts_with('(') =>
+        {
+            src(f).to_owned()
+        }
+        _ => format!("|{key}| {}", expression(value)),
+    };
+    Some(format!("{x}{by}.map({body})"))
 }
 
 fn expression(n: Node<'_>) -> String {

@@ -471,6 +471,8 @@ pub fn check_configured(
                 | Group::Loops
                 | Group::Operators(_)
                 | Group::Signatures
+                | Group::Platform
+                | Group::Patterns(_)
         ) {
         types = rsc_analysis::Types::new(exports.facts);
         exports.with_types(&types)
@@ -532,7 +534,15 @@ pub fn check_configured(
         ),
         Group::Bindings(limit) => bindings::run(root, limit, &mut out),
         Group::Operators(minor) => operators::run(root, &mut out, minor, exports),
-        Group::Patterns(minor) => patterns::run(root, &mut out, enabled("clippy::manual_unwrap_or_default"), minor),
+        Group::Patterns(minor) => {
+            patterns::run(
+                root,
+                &mut out,
+                enabled("clippy::manual_unwrap_or_default"),
+                minor,
+                exports,
+            );
+        }
         Group::Loops => loops::run(root, &mut out, exports),
         Group::Format { minor, mixed, macros } => format::run(root, &mut out, minor, mixed, macros, exports),
         Group::Docs(include) => docs::run(root, &mut out, include, exports),
