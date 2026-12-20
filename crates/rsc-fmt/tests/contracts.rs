@@ -10957,3 +10957,38 @@ fn a_brace_macro_of_one_row_moves_below_its_binding() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// A call with a final `.await` moves below its binding when only there its final block opens on the first row
+/// (`prefer_next_line`: beside the binding the first row would end in `(`). Before, the `.await` hid the call, and
+/// its arguments took a row each beside the binding. The sole block argument is the control: it keeps one row below
+/// the binding. The source is the pinned rustfmt output in both styles.
+#[test]
+fn an_awaited_call_moves_below_its_binding_to_open_its_final_block() {
+    let source = br#"fn a() {
+    {
+        {
+            let (mut client, mut server) =
+                join(first_argument_is_long_value_xxxxxxxxxxxxx, async move {
+                    server.perform().await.unwrap()
+                })
+                .await;
+            let mut join =
+                task::spawn(async { tokio::join!(biased; pending::<Infallible>(), async { 1 }) });
+        }
+    }
+}
+"#;
+    let joined = br#"fn a() {
+    {
+        {
+            let (mut client, mut server) = join(first_argument_is_long_value_xxxxxxxxxxxxx, async move { server.perform().await.unwrap() }).await;
+            let mut join = task::spawn(async { tokio::join!(biased; pending::<Infallible>(), async { 1 }) });
+        }
+    }
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}

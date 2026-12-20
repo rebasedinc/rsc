@@ -7092,7 +7092,14 @@ fn argument_opening_width(lim: crate::Limits, call: SyntaxNode<'_>, room: usize)
         }
         NodeKind::Aggregate if sole_argument(call).is_some() && multiline_array(lim, value) => 1,
         NodeKind::Block if inline_block_width(lim, value).is_none() => 1,
-        NodeKind::Expression if BlockPrefix::read(value).is_some() && block_value_width(lim, value).is_none() => {
+        // After earlier arguments, a block of one row still opens on this row when the list passes the call width.
+        // A const block cannot overflow (`can_be_overflowed_expr`).
+        NodeKind::Expression
+            if let Some(kind) = BlockPrefix::read(value)
+                && block_value_width(lim, value).is_none_or(|width| {
+                    kind != BlockPrefix::Const && before > prefix && before - prefix + width > lim.call
+                }) =>
+        {
             let block = closure_tail(value)?;
             flat_width(lim, value, value.range().start, block.range().start, None)?.0 + 2
         }
@@ -7407,6 +7414,11 @@ pub(super) fn move_value(
     if value.kind() == NodeKind::Postfix
         && (value.text().contains(&b'{') || value.text().contains(&b'['))
         && let Some((call, tries)) = before_tries(value)
+        // A final `.await` starts its own row after a multiline call.
+        && let call = match call.children().next() {
+            Some(Element::Node(receiver)) if method_suffix(call) == Some(b"await") => receiver,
+            _ => call,
+        }
         && let Some(width) = argument_opening_width(lim, call, room.saturating_sub(tries))
     {
         return fits_below(width + tries);
