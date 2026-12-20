@@ -10152,3 +10152,26 @@ fn a_chain_with_a_commented_empty_method_call_keeps_its_source() {
         check(fixed, fixed, Edition::E2024, style);
     }
 }
+
+/// Rustfmt gives a closure body braces only when the body takes more than one row (`rewrite_closure_expr`). An
+/// assignment that fits its row takes none. Before, the formatter gave each assignment body braces, removed them on
+/// the next pass and left the method after the parentheses on its own row (Bevy `into_function_mut`). An assignment
+/// that does not fit still takes braces. The source is the pinned rustfmt output in both styles.
+#[test]
+fn an_assignment_closure_body_that_fits_takes_no_braces() {
+    let source = b"fn a() {
+    {
+        let func = (|a: i32, b: i32| total = a + b).into_function_mut();
+        let func = (|a: i32, b: i32| total += a + b).into_function_mut();
+        let f = |a: i32, b: i32| total = a + b;
+    }
+    let f = |a: i32, b: i32| {
+        total_with_a_long_name = first_operand_with_a_long_name + second_operand_with_a_long_name_x
+    };
+    items.iter().for_each(|a| total += a);
+}
+";
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}

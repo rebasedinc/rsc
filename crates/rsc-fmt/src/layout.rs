@@ -7007,6 +7007,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 }
                 lines.space();
                 let tail = chains::closure_tail(node);
+                // The width of an assignment body whose value takes one row.
+                let assigned = tail
+                    .filter(|&body| {
+                        binary::operator(body).is_some_and(binary::assignment)
+                            && binary::right_operand(body).is_some_and(|value| {
+                                !chains::Shape::read(lim, chains::chain_operand(value)).is_some_and(|s| s.wraps(lim, 0))
+                            })
+                    })
+                    .and_then(|body| chains::operand_width(lim, body));
                 if let Some(body) = tail.filter(|&body| binary::starts_with_block(body)) {
                     // Adding braces here changes the parse. Keep the statement if the argument cannot fit.
                     if chains::operand_width(lim, body).is_some_and(|w| lines.column() + w >= lim.max)
@@ -7046,13 +7055,18 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             && (body.range().len() > 20 || body.text().contains(&b'/'))
                             && chains::Shape::read(lim, body).is_some_and(|s| s.wraps(lim, 0))
                         // A body without braces takes one row outside a macro (`rewrite_closure_expr` of rustfmt).
+                        // An assignment takes one row when it fits.
                         || lists.is_empty()
                             && !matches!(parts.input, Input::MacroCall)
                             && body.kind() == NodeKind::Binary
                             && !binary::flat_value(lim, body)
+                            && !assigned.is_some_and(|width| {
+                                let end = closing_punctuation(lim, &source[node.range().end..], true, lists.iter().rev());
+                                lines.column() + width + usize::from(end.0) <= lim.max
+                            })
                         || lists.is_empty()
                             && !(matches!(parts.input, Input::MacroCall) && body.descendants().any(chains::is_closure))
-                            && chains::binary_body_width(lim, body).is_some_and(|width| {
+                            && chains::binary_body_width(lim, body).or(assigned).is_some_and(|width| {
                                 lines.column()
                                     + width
                                     + usize::from(
