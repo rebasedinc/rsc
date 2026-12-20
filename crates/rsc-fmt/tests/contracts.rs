@@ -11133,3 +11133,44 @@ fn a_generic_list_with_a_multi_row_tuple_type_takes_a_row_per_parameter() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// An assignment value moves below `=` when it takes several rows beside `=` and one row below it. The formatter renders
+/// the statement both ways and applies that rule of `choose_rhs` (`prefer_next_line`: the lower render has no line
+/// break, and its row leaves the semicolon column free). Before, width measures predicted the position, and these
+/// values stayed beside `=` and broke. The chain that takes several rows in both positions is the control. The source
+/// is the pinned rustfmt output in both styles.
+#[test]
+fn an_assignment_value_moves_below_its_binding_when_it_then_takes_one_row() {
+    let source = br#"fn a() {
+    {
+        output_chunk[1] =
+            encode_table[((input_chunk[0] << 4 | input_chunk[1] >> 4) & LOW_SIX_BITS_U8) as usize];
+    }
+    let t =
+        std::thread::spawn(move || async_std::task::block_on(async { rx2.stream().next().await }));
+    {
+        let hour =
+            one_to_two_digits_no_padding(unsafe { Hours::new_unchecked(self.hour()) }.expand());
+    }
+    let response = client
+        .get("https://example.com/a/very/long/path/that/keeps/going/and/going")
+        .send()
+        .await?;
+}
+"#;
+    let joined = br#"fn a() {
+    {
+        output_chunk[1] = encode_table[((input_chunk[0] << 4 | input_chunk[1] >> 4) & LOW_SIX_BITS_U8) as usize];
+    }
+    let t = std::thread::spawn(move || async_std::task::block_on(async { rx2.stream().next().await }));
+    {
+        let hour = one_to_two_digits_no_padding(unsafe { Hours::new_unchecked(self.hour()) }.expand());
+    }
+    let response = client.get("https://example.com/a/very/long/path/that/keeps/going/and/going").send().await?;
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}

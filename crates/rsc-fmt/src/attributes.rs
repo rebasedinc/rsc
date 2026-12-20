@@ -16,6 +16,7 @@ pub(super) enum Target {
     Macro,
 }
 
+#[derive(Clone)]
 struct Directive<'s> {
     target: Target,
     name: &'s [u8],
@@ -23,7 +24,7 @@ struct Directive<'s> {
 }
 
 /// The traversal visits a scope before its children. Nested directives expire first.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Directives<'s>(Vec<Directive<'s>>);
 
 impl<'s> Directives<'s> {

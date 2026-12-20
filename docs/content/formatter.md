@@ -276,6 +276,8 @@ A [wide record after a binary operator](../../crates/rsc-fmt/tests/fixtures/macr
 When a method follows a multiline record, [style 2021](../../crates/rsc-fmt/tests/fixtures/macro-wrap/record-receiver-2021.rs) can keep the record name beside the macro name.
 [Style 2024](../../crates/rsc-fmt/tests/fixtures/macro-wrap/record-receiver-2024.rs) uses the same rule as a function call.
 Rustfmt can move a value that fits on the next row. A chain that breaks on either row keeps the indentation of the binding.
+For a call or a method chain after `=`, the formatter renders the statement with the value beside `=` and below it.
+The value moves when it takes several rows beside `=` and one row below it, as in rustfmt. A row at the limit keeps the measured position. [Example](../../crates/rsc-fmt/tests/contracts.rs)
 It also applies to the sole argument of a call and to the value of a vertical field. Rustfmt lets that macro overflow, as in `fold(vec![`. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/in-place-groups.rs)
 A group that fits its row gets the same layout when its arguments pass the call width of 60 columns, as in `assert!(matches!(`.
 The formatter counts display columns when it knows the width of each character. The Japanese long vowel mark `ー` takes [two columns](../../crates/rsc-fmt/tests/fixtures/macro-wrap/display-limit-default.rs).

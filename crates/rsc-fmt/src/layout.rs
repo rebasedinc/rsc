@@ -488,9 +488,116 @@ struct Parts<'s> {
     next_child: Option<Element<'s>>,
     // Each statement or item without a layout keeps its source.
     kept: Vec<Range<usize>>,
+    // A trial renders one statement with a fixed position for one assignment value.
+    trial: Option<Trial>,
+    // The start of the assignment value whose position a trial fixed. The chain renderer keeps that position.
+    decided: Option<usize>,
+}
+
+/// A trial renders the statement that ends at `end` and puts the value at `value` beside or below its `=`.
+/// It records the output offset where the value starts. A trial starts no other trial.
+struct Trial {
+    value: usize,
+    moved: bool,
+    end: usize,
+    file: bool,
+    mark: Option<usize>,
 }
 
 impl<'s> Parts<'s> {
+    /// Render the current statement with its assignment value beside or below `=`. Return the output and the offset
+    /// where the value starts. Only a statement directly in a block has a trial.
+    fn assignment_trial(
+        &self,
+        lim: crate::Limits,
+        options: Options,
+        (statement, depth, file): (SyntaxNode<'s>, usize, bool),
+        value: SyntaxNode<'s>,
+        moved: bool,
+    ) -> Option<(Vec<u8>, usize)> {
+        let span = statement.range();
+        let mut frames = self.stack.iter().rev().skip_while(|f| f.node.range() != span);
+        let block = frames.nth(1)?;
+        if block.node.kind() != NodeKind::Block {
+            return None;
+        }
+        let mut frame = Frame::new(lim, block.node, block.body, block.wrapped);
+        let next_child = frame
+            .children
+            .by_ref()
+            .find(|e| matches!(e, Element::Node(n) if n.range() == span));
+        next_child.as_ref()?;
+        let mut stack = Stack::new();
+        stack.push(frame);
+        let mut parts = Parts {
+            source: self.source,
+            edition: self.edition,
+            style: self.style,
+            // The scope check of an attributed item runs after the real render. A trial compares only layouts.
+            observed: None,
+            rebound: self.rebound,
+            input: self.input,
+            statement: None,
+            control_brace: None,
+            impl_type: None,
+            next_hash: self.source[span.start..]
+                .iter()
+                .position(|&b| b == b'#')
+                .map_or(self.source.len(), |at| span.start + at),
+            chain: None,
+            attributed_chain: None,
+            chain_comments: 0..0,
+            first_argument: None,
+            binary_groups: Stack::new(),
+            directives: self.directives.clone(),
+            stack,
+            next_child,
+            kept: self.kept.clone(),
+            trial: Some(Trial {
+                value: value.range().start,
+                moved,
+                end: span.end,
+                file,
+                mark: None,
+            }),
+            decided: None,
+        };
+        let output = render(self.source, &mut parts, options, depth).ok()?.into_owned();
+        Some((output, parts.trial?.mark?))
+    }
+
+    /// Rustfmt moves an assignment value below `=` when it takes several rows beside `=` and one row below it
+    /// (`choose_rhs`, `prefer_next_line`: the lower render has no line break and fits). Render the statement both ways
+    /// and apply that rule. A value that `wide` marks cannot take one row beside `=`, so it needs no upper render.
+    fn moves_to_one_row(
+        &self,
+        lim: crate::Limits,
+        options: Options,
+        at: (SyntaxNode<'s>, usize, bool),
+        value: SyntaxNode<'s>,
+        wide: bool,
+    ) -> bool {
+        let several = |(output, mark): &(Vec<u8>, usize)| {
+            output[*mark..].trim_ascii().contains(&b'\n') || code_row_past(lim, output, self.edition)
+        };
+        // The row holds the semicolon, so the value leaves that column free (`Local::rewrite`: `shape.sub_width(1)`).
+        // A chain counts each try twice (`format_last_child`). A row at the limit keeps the measured position: there
+        // rustfmt also applies list widths that the one-row render does not check.
+        let tries = value.text().iter().rev().take_while(|&&b| b == b'?').count();
+        self.assignment_trial(lim, options, at, value, true)
+            .is_some_and(|below| {
+                !several(&below)
+                    && below.0[below.1..]
+                        .split(|&b| b == b'\n')
+                        .next()
+                        .is_some_and(|row| chains::row_width(row) + tries < lim.max)
+            })
+            && (wide
+                || self
+                    .assignment_trial(lim, options, at, value, false)
+                    .is_some_and(|beside| several(&beside)))
+    }
+
     /// An argument list can belong to a trait directly or to the result of a callable trait.
     /// Look through only that result. A nested type argument has its own indentation.
     fn continued_bound(&self) -> Option<(SyntaxNode<'s>, SyntaxNode<'s>)> {
@@ -758,7 +865,17 @@ impl<'s> Parts<'s> {
         self.impl_type = None;
         while let Some(frame) = self.stack.last_mut() {
             let parent = frame.node.kind();
-            match self.next_child.take().or_else(|| frame.children.next()) {
+            let child = self.next_child.take().or_else(|| frame.children.next());
+            if let Some(trial) = &self.trial
+                && match &child {
+                    Some(Element::Node(n)) => n.range().start >= trial.end,
+                    Some(Element::Token(_, r)) => r.start >= trial.end,
+                    None => false,
+                }
+            {
+                return Ok(None);
+            }
+            match child {
                 Some(Element::Node(_)) if frame.body == Body::PackedArray => {
                     let array = frame.node;
                     let Some(close @ Element::Token(Kind::Punct(b']'), _)) = frame.children.by_ref().last() else {
@@ -2656,6 +2773,7 @@ fn holder(mut node: SyntaxNode<'_>, range: &Range<usize>) -> Option<Range<usize>
     found
 }
 
+#[derive(Clone, Copy)]
 enum Input {
     File,
     MacroCall,
@@ -2713,6 +2831,8 @@ fn layout<'s>(
         stack,
         next_child: None,
         kept,
+        trial: None,
+        decided: None,
     };
     render(source, &mut parts, options, depth)
 }
@@ -3861,6 +3981,7 @@ impl Retain {
 
 struct Statement<'s> {
     scope: SourceScope<'s>,
+    depth: usize,
     retain: Retain,
     // The pinned rustfmt suite returns this item unchanged. The source always returns.
     keep: bool,
@@ -3898,6 +4019,7 @@ impl<'s> Statements<'s> {
             }
             let statement = Statement {
                 scope: SourceScope::start(node, lines),
+                depth: lines.depth,
                 retain: Retain::default(),
                 keep: matches!(body, Body::Impl | Body::TypeAlias)
                     || node.kind() == NodeKind::Item && type_width::default_overflows(lim, node, indent),
@@ -6343,10 +6465,15 @@ fn inline_room(lines: &Lines<'_>, lists: &Lists, suffix: u8) -> usize {
 
 fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: usize) -> LayoutResult<Cow<'s, [u8]>> {
     // Only a file can start an expression parse. A closure inside that expression cannot recurse.
-    let file = parts
-        .stack
-        .last()
-        .is_some_and(|frame| frame.node.kind() == NodeKind::File);
+    let file = parts.trial.as_ref().map_or_else(
+        || {
+            parts
+                .stack
+                .last()
+                .is_some_and(|frame| frame.node.kind() == NodeKind::File)
+        },
+        |trial| trial.file,
+    );
     let mut lines = Lines::new(source, parts.edition, options);
     lines.depth = depth;
     let lim = lines.lim;
@@ -6826,7 +6953,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     lines.at_start() || jump || previous.as_ref().is_some_and(|p| matches!(p.text, b"if" | b"match")),
                 );
             }
-            let assignment = previous.as_ref().is_some_and(|p| {
+            let assignment = parts.decided != Some(chain.span.start) && previous.as_ref().is_some_and(|p| {
                 matches!(p.role, Role::ValueAfter(value, _) if value.range() == chain.span
                     && binary::assignment(p.text)
                     && chain.move_after_assignment(lim, value, column, indent, suffix, suffix != 0 && options.style_edition == crate::StyleEdition::E2021))
@@ -7526,28 +7653,63 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         lines.depth += 1;
                         continuations.push((value.range(), false));
                     }
-                } else if column >= lim.max
-                    || iterator
-                    || first_overflows
-                    || call.is_some_and(|head| column + head > lim.max)
-                    || kept.unwrap_or_else(|| {
-                        signature.unwrap_or_else(|| {
-                            chains::move_value(
-                                lim,
-                                value,
-                                column,
-                                indent,
-                                usize::from(semicolon),
-                                options.style_edition,
-                            )
-                        })
-                    })
-                {
-                    lines.line();
-                    lines.depth += 1;
-                    continuations.push((value.range(), false));
                 } else {
-                    lines.space();
+                    let predicted = column >= lim.max
+                        || iterator
+                        || first_overflows
+                        || call.is_some_and(|head| column + head > lim.max)
+                        || kept.unwrap_or_else(|| {
+                            signature.unwrap_or_else(|| {
+                                chains::move_value(
+                                    lim,
+                                    value,
+                                    column,
+                                    indent,
+                                    usize::from(semicolon),
+                                    options.style_edition,
+                                )
+                            })
+                        });
+                    let start = value.range().start;
+                    let forced = parts.trial.as_ref().filter(|t| t.value == start).map(|t| t.moved);
+                    let moved = if let Some(moved) = forced {
+                        parts.decided = Some(start);
+                        moved
+                    } else if parts.trial.is_none()
+                        && part.text == b"="
+                        && semicolon
+                        && lists.is_empty()
+                        && kept.is_none()
+                        && signature.is_none()
+                        // A call or a method chain. A `let`-`else` places its value by another rule.
+                        && value.kind() == NodeKind::Postfix
+                        && !source[value.range().end..].trim_ascii_start().starts_with(b"else")
+                        // The rule only moves a value. An upper bound of an unmeasured value joins its source rows.
+                        && !predicted
+                        && let measured = chains::operand_width(lim, value)
+                        && let width = measured.unwrap_or_else(|| {
+                            value.text().split(|&b| b == b'\n').map(|row| row.trim_ascii().len() + 1).sum::<usize>() - 1
+                        })
+                        && column + width >= lim.max
+                        && indent + width < lim.max
+                        && let Some((node, depth)) = statements.current.as_ref().map(|s| (s.scope.node, s.depth))
+                        && parts.moves_to_one_row(lim, options, (node, depth, file), value, measured.is_some())
+                    {
+                        parts.decided = Some(start);
+                        true
+                    } else {
+                        predicted
+                    };
+                    if moved {
+                        lines.line();
+                        lines.depth += 1;
+                        continuations.push((value.range(), false));
+                    } else {
+                        lines.space();
+                    }
+                    if let Some(trial) = parts.trial.as_mut().filter(|t| t.value == start) {
+                        trial.mark = Some(lines.bytes.len());
+                    }
                 }
             }
             // The binding reserves `@ ` before it formats the nested pattern. The leading space can need a break.
