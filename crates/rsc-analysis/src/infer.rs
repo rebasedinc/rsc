@@ -751,6 +751,180 @@ impl<'a> Types<'a> {
     }
 }
 
+/// A lower bound of the layout of a type on one target.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Size {
+    /// rustc gives the type at least this size in bytes.
+    pub bytes: u64,
+    /// rustc gives the type at least this alignment in bytes.
+    pub align: u64,
+    /// False only when each bit pattern of each part is valid, so an enum around the type needs a tag of its own.
+    pub niche: bool,
+}
+
+const UNSIZED: Size = Size {
+    bytes: 0,
+    align: 1,
+    niche: true,
+};
+
+impl Size {
+    // Parts side by side, without padding.
+    fn join(parts: impl Iterator<Item = Self>) -> Self {
+        let empty = Self {
+            bytes: 0,
+            align: 1,
+            niche: false,
+        };
+        parts.fold(empty, |all, p| Self {
+            bytes: all.bytes.saturating_add(p.bytes),
+            align: all.align.max(p.align),
+            niche: all.niche || p.niche,
+        })
+    }
+
+    fn padded(self) -> Self {
+        Self {
+            bytes: self.bytes.checked_next_multiple_of(self.align).unwrap_or(u64::MAX),
+            ..self
+        }
+    }
+}
+
+impl<'a> Types<'a> {
+    /// A lower bound of the layout of `ty` on a target with pointers of `pointer` bytes. Each unknown part counts as
+    /// empty.
+    #[must_use]
+    pub fn size(&self, ty: &Ty, pointer: u64) -> Size {
+        self.sized(ty, pointer, DEPTH)
+    }
+
+    /// The largest sum of the field sizes of one variant of `ty`, an enum of the crate, as the pinned
+    /// `AdtVariantInfo` counts it. Each size is a lower bound.
+    #[must_use]
+    pub fn largest_variant(&self, ty: &Ty, pointer: u64) -> Option<u64> {
+        let Ty::Local(file, start, args) = ty else {
+            return None;
+        };
+        let item = self.items.get(&(*file, *start)).filter(|i| has(**i, "enum"))?;
+        let variants = self.variants(*item, (*file, *start), args, pointer, DEPTH);
+        Some(variants.iter().map(|v| v.bytes).max().unwrap_or(0))
+    }
+
+    // The fields of each variant of a struct or an enum of the crate, side by side.
+    fn variants(
+        &self,
+        item: SyntaxNode<'a>,
+        key: (usize, usize),
+        args: &[Ty],
+        pointer: u64,
+        depth: usize,
+    ) -> Vec<Size> {
+        let scope = Scope {
+            file: key.0,
+            item: key.1,
+            own: Ty::Unknown,
+            params: bind(&generics(item), args),
+        };
+        let fields = |holder: SyntaxNode<'a>| {
+            Size::join(holder.child_nodes().filter(|c| c.kind() == N::Field).map(|f| {
+                child(f, N::Type).map_or(UNSIZED, |t| self.sized(&self.lower(t, &scope, depth), pointer, depth))
+            }))
+        };
+        if has(item, "enum") {
+            item.child_nodes()
+                .filter(|v| v.kind() == N::Field)
+                .map(fields)
+                .collect()
+        } else {
+            vec![fields(item)]
+        }
+    }
+
+    fn sized(&self, ty: &Ty, pointer: u64, depth: usize) -> Size {
+        let Some(depth) = depth.checked_sub(1) else {
+            return UNSIZED;
+        };
+        // A scalar of 64 bits has an alignment of 4 on some 32-bit targets.
+        let scalar = |bytes: u64, niche| Size {
+            bytes,
+            align: bytes.min(pointer).max(1),
+            niche,
+        };
+        // A pointer to a slice holds its length too.
+        let wide = |inner: Option<&Ty>| matches!(inner, Some(Ty::Slice(_) | Ty::Std("str" | "Path" | "OsStr", _)));
+        match ty {
+            Ty::Ref(_, inner) if wide(Some(&**inner)) => Size {
+                bytes: 2 * pointer,
+                ..scalar(pointer, true)
+            },
+            Ty::Std("Box" | "Rc" | "Arc", args) if wide(args.first()) => Size {
+                bytes: 2 * pointer,
+                ..scalar(pointer, true)
+            },
+            Ty::Ref(..) | Ty::Std("Box" | "Rc" | "Arc", _) => scalar(pointer, true),
+            Ty::Array(element, Some(n)) => {
+                let element = self.sized(element, pointer, depth);
+                Size {
+                    bytes: element.bytes.saturating_mul(u64::try_from(*n).unwrap_or(u64::MAX)),
+                    niche: element.niche && *n > 0,
+                    ..element
+                }
+            }
+            Ty::Tuple(parts) => Size::join(parts.iter().map(|p| self.sized(p, pointer, depth))).padded(),
+            Ty::Std("Option", args) => args.first().map_or(UNSIZED, |a| {
+                // Without a niche in its value, `Some` needs a tag beside it.
+                let value = self.sized(a, pointer, depth);
+                Size {
+                    bytes: value.bytes.saturating_add(u64::from(!value.niche)),
+                    niche: true,
+                    ..value
+                }
+                .padded()
+            }),
+            Ty::Std(name, _) => match *name {
+                "bool" => scalar(1, true),
+                "char" => scalar(4, true),
+                "u8" | "i8" => scalar(1, false),
+                "u16" | "i16" => scalar(2, false),
+                "u32" | "i32" | "f32" => scalar(4, false),
+                "u64" | "i64" | "f64" => scalar(8, false),
+                "u128" | "i128" => scalar(16, false),
+                "usize" | "isize" => scalar(pointer, false),
+                "String" | "Vec" | "PathBuf" | "OsString" => Size {
+                    bytes: 3 * pointer,
+                    ..scalar(pointer, true)
+                },
+                _ => UNSIZED,
+            },
+            Ty::Local(file, start, args) => {
+                let Some(&item) = self.items.get(&(*file, *start)).filter(|i| !has(**i, "union")) else {
+                    return UNSIZED;
+                };
+                let variants = self.variants(item, (*file, *start), args, pointer, depth);
+                let mut all = Size {
+                    bytes: variants.iter().map(|v| v.bytes).max().unwrap_or(0),
+                    ..Size::join(variants.iter().copied())
+                };
+                // A `packed` representation removes the padding.
+                if item
+                    .child_nodes()
+                    .any(|a| a.kind() == N::Attribute && text(a).contains("packed"))
+                {
+                    all.align = 1;
+                }
+                // An enum whose fields have no niche keeps its tag beside the largest variant.
+                if has(item, "enum") && variants.len() > 1 {
+                    all.bytes = all.bytes.saturating_add(u64::from(!all.niche));
+                    all.niche = true;
+                }
+                all.padded()
+            }
+            _ => UNSIZED,
+        }
+    }
+}
+
 // The bounds that the generic parameters and the `where` clause of an item state: each path after the name of a
 // parameter or after a bounded type, up to the next `,`, with that name or type.
 fn bounds(item: SyntaxNode<'_>) -> Vec<(&str, SyntaxNode<'_>)> {
@@ -1096,6 +1270,12 @@ impl<'t, 'a> Typed<'t, 'a> {
             return None;
         }
         self.node(&range, Some(node.kind()))
+    }
+
+    /// The result type that the function states, or the unit type.
+    #[must_use]
+    pub fn result(&self) -> Ty {
+        child(self.function, N::Type).map_or_else(|| Ty::Tuple(Vec::new()), |t| self.types.lower(t, &self.scope, DEPTH))
     }
 
     /// The type of an expression of the function. `None` when a part of the type at its top is unknown.

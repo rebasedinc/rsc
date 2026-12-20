@@ -10,6 +10,7 @@ mod infer;
 mod locals;
 mod scope;
 mod sequence;
+pub mod stability;
 mod types;
 
 use std::{
@@ -20,7 +21,7 @@ use std::{
 use rsc_syntax::{Edition, Element, Kind, SyntaxNode, SyntaxTree};
 
 pub use declared::{Declared, INTEGERS, Type};
-pub use infer::{Expected, SelfKind, Ty, Typed, Types};
+pub use infer::{Expected, SelfKind, Size, Ty, Typed, Types};
 pub use locals::{Local, LocalKind, Locals};
 use scope::Scope;
 pub use sequence::{Iteration, Sequence};

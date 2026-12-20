@@ -16,6 +16,8 @@ pub struct Package<'a> {
     /// The minor number of the minimum Rust 1.x version, or `u32::MAX` when the package states none.
     /// The `msrv` of `clippy.toml` wins, as in the driver.
     pub minor: u32,
+    /// The patch number of the same version.
+    pub patch: u32,
     /// The settings of the package's `clippy.toml`.
     pub config: &'a ClippyConfig,
     /// The external crates by the names that the code uses.
@@ -49,6 +51,10 @@ pub fn check_crate<'f>(
 ) -> Vec<(usize, Found<'f>)> {
     let config = package.config;
     let minor = msrv(config, package.minor);
+    let patch = match config.msrv() {
+        Some([1, _, patch]) => u32::try_from(patch).unwrap_or(0),
+        _ => package.patch,
+    };
     // A conditional attribute counts as inactive.
     let policies: Vec<_> = facts
         .files()
@@ -222,7 +228,6 @@ pub fn check_crate<'f>(
             },
             Group::Settings {
                 disallowed: &[],
-                minor,
                 complexity: 25,
             },
             Group::Futures {
@@ -248,6 +253,12 @@ pub fn check_crate<'f>(
                     emit(hit.range.end.saturating_sub(1).max(hit.range.start), hit);
                 }
             }
+        }
+        let mut versions = Output::default();
+        versions::run(root, &mut versions, exports, (minor, patch));
+        for report in versions.0 {
+            let hit = report.finding;
+            emit(hit.range.start, hit);
         }
         let mut checks = SourceChecks::default().minimum(minor).exports(exports);
         for node in root.descendants() {

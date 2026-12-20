@@ -265,7 +265,6 @@ fn settings() {
                 "std::iter::Iterator::sum",
                 "std::collections::HashMap",
             ],
-            minor: 56,
             complexity: 2,
         },
         cases::settings,
@@ -612,7 +611,6 @@ fn c(v: Vec<u8>) { for x in v { match x { 0 => {} 1 if x > 0 => {} _ => {} } } }
 fn d(v: Vec<u8>) { for x in v { info!(\"{x}\"); } }";
     let group = Group::Settings {
         disallowed: &[],
-        minor: u32::MAX,
         complexity: 0,
     };
     let score = |n: u8| format!("the function has a cognitive complexity of ({n}/0)");

@@ -419,6 +419,7 @@ fn crate_check(bytes: &[u8]) {
     let config = rsc_lint::clippy::config::ClippyConfig::default();
     let package = Package {
         minor: u32::MAX,
+        patch: 0,
         config: &config,
         crates: &[],
         macros: &[],

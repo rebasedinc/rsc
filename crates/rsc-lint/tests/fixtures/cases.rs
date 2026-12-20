@@ -1167,8 +1167,8 @@ pub(super) fn modules(_native: bool) -> Vec<Finding> {
     ]
 }
 
-pub(super) fn settings(_native: bool) -> Vec<Finding> {
-    vec![
+pub(super) fn settings(native: bool) -> Vec<Finding> {
+    let mut found = vec![
         warning(
             "clippy::disallowed_fields",
             86..91,
@@ -1193,19 +1193,23 @@ pub(super) fn settings(_native: bool) -> Vec<Finding> {
             "use of a disallowed type `std::collections::HashMap`",
             &[],
         ),
-        warning(
+    ];
+    // The crate check gives `incompatible_msrv` (`verified::check_crate`), so the group alone has no such finding.
+    if !native {
+        found.push(warning(
             "clippy::incompatible_msrv",
             331..350,
             "current MSRV (Minimum Supported Rust Version) is `1.56.0` but this item is stable since `1.70.0`",
             &[],
-        ),
-        warning(
-            "clippy::cognitive_complexity",
-            380..386,
-            "the function has a cognitive complexity of (3/2)",
-            &[],
-        ),
-    ]
+        ));
+    }
+    found.push(warning(
+        "clippy::cognitive_complexity",
+        380..386,
+        "the function has a cognitive complexity of (3/2)",
+        &[],
+    ));
+    found
 }
 
 pub(super) fn futures(native: bool) -> Vec<Finding> {

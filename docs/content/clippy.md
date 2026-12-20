@@ -804,6 +804,8 @@ A function with an item in its body has no types. A call of a function of anothe
 | `needless_range_loop` | `for i in a..b` whose body indexes one sequence with `i` alone, also in a macro group that parses as an expression. | A second sequence, an index with arithmetic, another use of the sequence, and a sequence declared in the loop. |
 | `assign_op_pattern` | `a = a op b`, and `a = b op a` for a commutative operator, where the operands are primitive numbers. | A second use of `a`, a constant context, and the method of the assign operator itself. |
 | `unwrap_or_default` | `unwrap_or(F())` and `unwrap_or_else(F)` on an `Option` or a `Result`, where `F` is `T::default` or a `new` whose type implements `Default`. | A `new` of a type without `Default`, an inherent `default`, and a receiver type with an unknown part. |
+| `result_large_err` | A function result `Result<T, E>` where a lower bound of the size of `E` reaches `large-error-threshold`. For an enum of the crate, the bound is the size of its largest variant. | A trait impl, a generic error, a type of another crate, and a closure. |
+| `incompatible_msrv` | A path, a type or an inherent method of `std`, `core` or `alloc` whose `#[stable]` version is newer than the minimum Rust version. A call in a constant context reads `#[rustc_const_stable]`. | A type in a bound or in the trait of an `impl`, a trait method, a file under a `clippy::msrv` attribute of another version, and a name with two definitions of different versions. The type in a path to an associated function, such as `LazyLock` in `LazyLock::new`, is a miss: the table holds no item kind. |
 
 `len_zero` accepts a slice, an array, `str`, a standard collection, a `Box`, `Rc` or `Arc` of one, and a type of the crate with an inherent `is_empty`.
 The value of the last expression of a block, of a branch of `if` and of an arm of `match` goes where the value of that expression goes.
@@ -815,7 +817,11 @@ A message prints a type as the driver does: each type by its name and each lifet
 `needless_range_loop` reads each macro group that parses as an expression, as the driver reads the expansion.
 A use of the loop variable or of the sequence in another macro group leaves the loop unchecked.
 The edit needs the length of an array for a literal end, and the mutability of each place that a method takes.
-The probes `refs121` to `refs130`, `chunks124`, `first127`, `copy132`, `ranges134`, `assign136` and `defaults138` hold the driver result of each form.
+The size of a type is a lower bound that holds on each target: the size and the alignment of each known part, the padding up to that alignment, and the tag of an enum or an `Option` whose parts have no niche.
+An unknown part, such as a generic parameter or a type of another crate, counts as empty. `packed` removes the padding, and a pointer to a slice or `str` holds its length.
+[`cargo xtask std-stability`](../../xtask/src/stability.rs) reads the stability attributes from the `rust-src` of the pinned toolchain into [`stability.tsv`](../../crates/rsc-analysis/src/stability.tsv).
+A re-export keeps the version of its definition, so a definition below the module of the path wins over one elsewhere.
+The probes `refs121` to `refs130`, `chunks124`, `first127`, `copy132`, `ranges134`, `assign136`, `defaults138`, `large141` and `msrv141` hold the driver result of each form.
 
 ### Active code
 

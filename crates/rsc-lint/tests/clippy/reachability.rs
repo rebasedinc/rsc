@@ -287,6 +287,7 @@ fn crate_check() {
     let config = ClippyConfig::default();
     let package = Package {
         minor: u32::MAX,
+        patch: 0,
         config: &config,
         crates: &[],
         macros: &[],
@@ -401,4 +402,114 @@ fn declarations() {
             ("lib.rs", Some(("lib.rs", call)))
         ]
     );
+}
+
+// The findings of one rule on a crate of one file for a 64-bit target, with the text of each span and its message.
+fn crate_findings(lib: &'static str, rule: &'static str, minor: u32) -> Vec<(String, String)> {
+    use rsc_lint::{
+        Level,
+        clippy::{
+            config::ClippyConfig,
+            verified::{Package, check_crate},
+        },
+    };
+    let input = Input {
+        edition: Edition::E2024,
+        crates: &[],
+        cfg: &|k: &str, v: Option<&str>| Some(k == "target_pointer_width" && v == Some("64")),
+    };
+    let facts = Crate::read("lib.rs", &input, &mut |p: &str| {
+        (p == "lib.rs").then_some(lib.as_bytes())
+    });
+    let config = ClippyConfig::default();
+    let package = Package {
+        minor,
+        patch: 0,
+        config: &config,
+        crates: &[],
+        macros: &[],
+    };
+    let level = |e: rsc_lint::catalog::Entry<'static>| if e.name == rule { Level::Warn } else { Level::Allow };
+    check_crate(&facts, &package, level)
+        .into_iter()
+        .filter_map(|(_, found)| found.ok())
+        .map(|(_, hit)| {
+            (
+                lib.get(hit.range.clone()).unwrap_or_default().to_owned(),
+                hit.message.to_string(),
+            )
+        })
+        .collect()
+}
+
+/// Contract: `result_large_err` reads a lower bound of the layout of the error type on the target: the fields of a
+/// struct with their padding, the tag beside an enum whose fields hold no niche, the tag of `Option` without a niche,
+/// no padding under `packed`, and the largest variant of an enum error (probe `large141`, run 141: the driver gives
+/// exactly these 12 findings). Defect: the 51 corpus findings passed without a finding, and a generic error, a
+/// `packed` struct, a trait impl and an error below 128 bytes are the controls.
+#[test]
+fn large_errors_by_a_lower_bound_of_the_layout() {
+    const LIB: &str = "//! Probe: result_large_err on a lower bound of the layout (run 141).\n#![allow(dead_code)]\n\npub struct Position {\n    pub offset: usize,\n    pub line: usize,\n    pub column: usize,\n}\npub struct Span {\n    pub start: Position,\n    pub end: Position,\n}\n// No field has a niche, so the enum needs a tag: 56 bytes.\npub enum Kind {\n    A,\n    B { original: Span },\n    C(u32),\n}\n// 56 + 24 + 48 = 128 bytes, the default threshold.\npub struct Error {\n    kind: Kind,\n    pattern: String,\n    span: Span,\n}\ntype Result<T> = core::result::Result<T, Error>;\n\npub fn p00() -> Result<()> {\n    Ok(())\n}\npub fn p01(x: u8) -> core::result::Result<u8, Error> {\n    Ok(x)\n}\n// 120 bytes: below the threshold.\npub struct Small {\n    pattern: String,\n    span: Span,\n    more: Span,\n}\npub fn p02() -> core::result::Result<(), Small> {\n    Ok(())\n}\n// A niche in a field holds the tag: 49 bytes padded to 56, so 128 bytes.\npub enum Niched {\n    A,\n    B { original: Span, flag: bool },\n}\npub struct NichedError {\n    kind: Niched,\n    pattern: String,\n    span: Span,\n}\npub fn p03() -> core::result::Result<(), NichedError> {\n    Ok(())\n}\n// An enum error: the largest variant holds 144 bytes.\npub enum Large {\n    A(Span, Span, Span),\n    B,\n}\npub fn p04() -> core::result::Result<(), Large> {\n    Ok(())\n}\n// An enum error whose largest variant holds 96 bytes: silent.\npub enum Medium {\n    A(Span, Span),\n    B,\n}\npub fn p05() -> core::result::Result<(), Medium> {\n    Ok(())\n}\n// Methods of an inherent impl and of a trait, but not of a trait impl.\npub struct S;\nimpl S {\n    pub fn p06(&self) -> Result<u8> {\n        Ok(1)\n    }\n}\npub trait T {\n    fn p07(&self) -> Result<u8> {\n        Ok(1)\n    }\n}\nimpl T for S {\n    fn p07(&self) -> Result<u8> {\n        Ok(2)\n    }\n}\n// A generic error: its size depends on the argument.\npub struct Wrap<E> {\n    inner: E,\n    span: Span,\n}\npub fn p08() -> core::result::Result<(), Wrap<[u8; 100]>> {\n    Ok(())\n}\npub fn p09<E>() -> core::result::Result<(), Wrap<E>> {\n    Ok(())\n}\n// Option without a niche adds a tag.\npub struct Opt {\n    a: Option<u64>,\n    b: [u64; 14],\n}\npub fn p10() -> core::result::Result<(), Opt> {\n    Ok(())\n}\n// A packed struct has no padding: 1 + 8 * 15 = 121 bytes, silent.\n#[repr(packed)]\npub struct Packed {\n    a: u8,\n    b: [u64; 15],\n}\npub fn p11() -> core::result::Result<(), Packed> {\n    Ok(())\n}\n// The same fields without `packed`: 128 bytes.\npub struct Unpacked {\n    a: u8,\n    b: [u64; 15],\n}\npub fn p12() -> core::result::Result<(), Unpacked> {\n    Ok(())\n}\npub async fn p13() -> Result<()> {\n    Ok(())\n}\npub fn p14() -> core::result::Result<(), (Span, Span, Position, u64)> {\n    Ok(())\n}\npub fn p15() -> core::result::Result<(), [Box<str>; 8]> {\n    Ok(())\n}\npub fn p16() -> core::result::Result<(), &'static [u8; 1000]> {\n    Ok(())\n}\n";
+    let found: Vec<String> = crate_findings(LIB, "clippy::result_large_err", u32::MAX)
+        .into_iter()
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "Result<()>",
+            "core::result::Result<u8, Error>",
+            "core::result::Result<(), NichedError>",
+            "core::result::Result<(), Large>",
+            "Result<u8>",
+            "Result<u8>",
+            "core::result::Result<(), Wrap<[u8; 100]>>",
+            "core::result::Result<(), Opt>",
+            "core::result::Result<(), Unpacked>",
+            "Result<()>",
+            "core::result::Result<(), (Span, Span, Position, u64)>",
+            "core::result::Result<(), [Box<str>; 8]>",
+        ]
+    );
+}
+
+/// Contract: `incompatible_msrv` reports a type, a path and an inherent method of the standard library whose
+/// `#[stable]` version is newer than the minimum Rust version, and `#[rustc_const_stable]` for a call in a constant
+/// context (probe `msrv141`, run 144: 14 driver findings). The type part of `LazyLock::new` is the one miss: the table
+/// does not hold the kind of an item. Defect: the 63 corpus findings passed without a finding. A bound, an item stable
+/// before 1.60 and code that a false `cfg` removes are the controls.
+#[test]
+fn newer_standard_items_by_the_stability_table() {
+    const LIB: &str = "//! Probe: incompatible_msrv on the stability table of the standard library (run 143).\n#![feature(custom_inner_attributes)]\n#![clippy::msrv = \"1.60\"]\n#![allow(dead_code, unused_imports)]\nuse std::io::PipeReader;\nuse std::sync::LazyLock;\n\npub fn p00(r: PipeReader) -> PipeReader {\n    r\n}\npub fn p01(times: std::fs::FileTimes) -> std::io::Result<()> {\n    std::fs::set_times(\"x\", times)\n}\npub static P02: u64 = unsafe { std::mem::zeroed() };\npub fn p03() -> u64 {\n    unsafe { std::mem::zeroed() }\n}\npub fn p04(x: &[u8]) -> Option<&[u8; 1]> {\n    x.last_chunk::<1>()\n}\npub fn p05(x: u32) -> u32 {\n    x.div_ceil(2) + u32::BITS\n}\npub fn p06(x: Option<u8>) -> bool {\n    x.is_some_and(|v| v > 1)\n}\npub fn p07() -> usize {\n    std::iter::repeat_n(1, 2).count()\n}\npub static P08: LazyLock<u8> = LazyLock::new(|| 1);\npub fn p09<T: std::io::IsTerminal>(t: T) -> T {\n    t\n}\n// Controls: stable before 1.60.\npub fn p10() -> Vec<u8> {\n    let _ = std::fs::read(\"x\");\n    Vec::new()\n}\npub fn p11(x: u32) -> u32 {\n    x.pow(2).leading_zeros()\n}\n#[cfg(target_arch = \"aarch64\")]\npub mod arm {\n    use core::arch::aarch64 as arch;\n    use core::arch::aarch64::*;\n    pub unsafe fn p12(x: *const u8) -> uint8x16_t {\n        unsafe { vld1q_u8(x) }\n    }\n    pub fn p13(c: u32, d: u64) -> u32 {\n        unsafe { arch::__crc32d(c, d) }\n    }\n    pub unsafe fn p14(x: uint64x2_t) -> u64 {\n        unsafe { vgetq_lane_u64::<1>(x) }\n    }\n}\npub const fn p15(x: &[u8]) -> Option<&[u8; 1]> {\n    x.last_chunk::<1>()\n}\n";
+    let since = |version: &str| {
+        format!(
+            "current MSRV (Minimum Supported Rust Version) is `1.60.0` but this item is stable since `1.{version}.0`"
+        )
+    };
+    let constant = |version: &str| {
+        format!(
+            "current MSRV (Minimum Supported Rust Version) is `1.60.0` but this item is stable in a `const` context since `1.{version}.0`"
+        )
+    };
+    let mut expected: Vec<(String, String)> = [
+        ("PipeReader", since("87")),
+        ("PipeReader", since("87")),
+        ("std::fs::FileTimes", since("75")),
+        ("std::fs::set_times", since("99")),
+        ("std::mem::zeroed", constant("75")),
+        ("last_chunk::<1>()", since("77")),
+        ("div_ceil(2)", since("73")),
+        ("is_some_and(|v| v > 1)", since("70")),
+        ("std::iter::repeat_n", since("82")),
+        ("LazyLock<u8>", since("80")),
+        ("LazyLock::new", constant("80")),
+        ("last_chunk::<1>()", constant("80")),
+    ]
+    .into_iter()
+    .map(|(at, message)| (at.to_owned(), message))
+    .collect();
+    let mut found = crate_findings(LIB, "clippy::incompatible_msrv", 60);
+    found.sort();
+    expected.sort();
+    assert_eq!(found, expected);
 }

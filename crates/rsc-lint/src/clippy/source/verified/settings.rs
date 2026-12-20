@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, disallowed: &[&str], minor: u32, complexity: usize) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, disallowed: &[&str], complexity: usize) {
     for f in functions(root) {
         for n in f.descendants() {
             let s = src(n);
@@ -31,12 +31,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, disallowed: &[&str], minor: 
                         "use of a disallowed method `std::iter::Iterator::sum`",
                         r,
                     );
-                }
-                if let Some(v) = method(n, "is_some_and")
-                    && minor < 70
-                    && ty(f, src(v)).is_some_and(|t| t.starts_with("Option<"))
-                {
-                    out.add("clippy::incompatible_msrv",format!("current MSRV (Minimum Supported Rust Version) is `1.{minor}.0` but this item is stable since `1.70.0`"),v.range().end+1..n.range().end);
                 }
             }
             if n.kind() == N::Path

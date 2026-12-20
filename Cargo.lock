@@ -46,3 +46,6 @@ source = "git+https://github.com/loadingalias/rscrypto?branch=main#20b6b03e1b810
 [[package]]
 name = "xtask"
 version = "0.0.0"
+dependencies = [
+ "rsc-syntax",
+]

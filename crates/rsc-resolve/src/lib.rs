@@ -162,6 +162,8 @@ pub struct Crate<'s> {
     opened: Scopes,
     externs: Vec<String>,
     partial: Option<&'static str>,
+    /// The size of a pointer of the target in bytes, from `target_pointer_width`.
+    pointer: Option<u64>,
 }
 
 impl<'s> Crate<'s> {
@@ -287,6 +289,11 @@ impl<'s> Crate<'s> {
             opened,
             externs: input.crates.iter().map(|c| (*c).to_owned()).collect(),
             partial: partial.or(incomplete),
+            pointer: [("64", 8), ("32", 4), ("16", 2)].into_iter().find_map(|(bits, bytes)| {
+                (input.cfg)("target_pointer_width", Some(bits))
+                    .filter(|on| *on)
+                    .map(|_| bytes)
+            }),
         }
     }
 
@@ -391,6 +398,12 @@ impl<'s> Crate<'s> {
     /// The parent of a module. The crate root has none.
     pub fn parent(&self, module: usize) -> Option<usize> {
         self.parents.get(module).copied().flatten()
+    }
+
+    /// The size of a pointer of the target in bytes, or `None` when the host `cfg` does not state it.
+    #[must_use]
+    pub fn pointer(&self) -> Option<u64> {
+        self.pointer
     }
 
     /// The reason that the facts are partial. A partial result proves reachability only.

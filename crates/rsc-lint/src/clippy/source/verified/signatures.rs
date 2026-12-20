@@ -3,6 +3,10 @@ use super::*;
 pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool, exports: Exports<'_>, config: &ClippyConfig) {
     let arguments = config.integer("too-many-arguments-threshold").unwrap_or(7);
     let max_lines = config.integer("too-many-lines-threshold").unwrap_or(100);
+    let large = config.integer("large-error-threshold").unwrap_or(128);
+    let ignored = config.strings("large-error-ignored");
+    // Without the target, a pointer has the smallest size that Rust supports.
+    let pointer = exports.facts.pointer().unwrap_or(2);
     let functions = || root.descendants().filter(|n| n.kind() == N::Item && word(*n, "fn"));
     for f in functions() {
         for p in params(f).filter_map(first) {
@@ -125,13 +129,17 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, reason: bool, exports: Expor
                 hit.edit(start..start, MACHINE, "#[must_use]\n");
             }
         }
-        if result.starts_with("Result<")
-            && let Some(t) = child(f, N::Type)
-            && let Some((_, size)) = result.rsplit_once("[u8;")
-            && size
-                .strip_suffix("]>")
-                .and_then(|v| v.trim().parse::<usize>().ok())
-                .is_some_and(|s| s > 128)
+        // The pinned rule reads the layout of the error type. A lower bound of the size decides here, so a type that
+        // the crate does not state stays silent. A type of the `large-error-ignored` list stays silent too.
+        if owner != Some(true)
+            && ignored.is_empty()
+            && let (Some(t), Some(types)) = (child(f, N::Type), exports.types)
+            && let Some(rsc_analysis::Ty::Std("Result", args)) = exports.typed(f).map(|d| d.result())
+            && let Some(error) = args.get(1)
+            && types
+                .largest_variant(error, pointer)
+                .unwrap_or_else(|| types.size(error, pointer).bytes)
+                >= large
         {
             out.add(
                 "clippy::result_large_err",

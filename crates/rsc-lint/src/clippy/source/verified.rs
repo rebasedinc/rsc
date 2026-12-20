@@ -42,6 +42,7 @@ mod statements;
 mod storage;
 mod strings;
 mod traits;
+mod versions;
 
 use super::{
     Change, Cow, Element, Kind, MACHINE, N, PLACEHOLDERS, REVIEW, Range, SourceMatch, SyntaxNode, UNSPECIFIED,
@@ -145,12 +146,10 @@ pub enum Group<'a> {
         /// The package value of `source-item-ordering`. Clippy checks `enum`, `impl`, `module`, `struct` and `trait`.
         ordering: &'a [&'a str],
     },
-    /// Verified configuration, minimum Rust version, allow lists, reachable declarations and limits.
+    /// Verified configuration, allow lists, reachable declarations and limits.
     Settings {
         /// Forbidden canonical item paths.
         disallowed: &'a [&'a str],
-        /// Minimum Rust 1.x minor version.
-        minor: u32,
         /// Maximum accepted cognitive complexity.
         complexity: usize,
     },
@@ -471,6 +470,7 @@ pub fn check_configured(
                 | Group::Iterators(_)
                 | Group::Loops
                 | Group::Operators(_)
+                | Group::Signatures
         ) {
         types = rsc_analysis::Types::new(exports.facts);
         exports.with_types(&types)
@@ -500,11 +500,7 @@ pub fn check_configured(
             braces,
             ordering,
         } => modules::run(root, &mut out, files, limit, braces, ordering),
-        Group::Settings {
-            disallowed,
-            minor,
-            complexity,
-        } => settings::run(root, &mut out, disallowed, minor, complexity),
+        Group::Settings { disallowed, complexity } => settings::run(root, &mut out, disallowed, complexity),
         Group::Futures { sizes, limit, held } => futures::run(root, &mut out, sizes, limit, held),
         Group::Iterators(minor) => iterators::run(root, &mut out, minor, exports),
         Group::Layout {
@@ -630,13 +626,8 @@ fn configure<'a>(group: Group<'a>, config: &ClippyConfig) -> Group<'a> {
             braces,
             ordering,
         },
-        Group::Settings {
+        Group::Settings { disallowed, complexity } => Group::Settings {
             disallowed,
-            minor: m,
-            complexity,
-        } => Group::Settings {
-            disallowed,
-            minor: minor(m),
             complexity: size("cognitive-complexity-threshold", complexity),
         },
         Group::Futures { sizes, limit, held } => Group::Futures {
