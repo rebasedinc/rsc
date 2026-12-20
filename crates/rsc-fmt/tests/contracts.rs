@@ -10069,3 +10069,40 @@ struct S<#[cfg(unix)] F: AsFd, #[cfg(not(unix))] F> {
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// Rustfmt lets a macro call overflow only as the sole argument (`can_be_overflowed_expr`). After another argument,
+/// a macro call with a literal that spans rows takes a vertical list, also when a method follows it. A method after
+/// a receiver that takes more than one row starts a row (`ChainFormatterShared::format_last_child`), also when the
+/// last row of the macro call ends in a literal. Before, the formatter put `expect![[r#"` beside the first argument
+/// and `.raw()` beside `"#]]` (`serde_with`, `toml_parser`). The source is the pinned rustfmt output in both styles.
+#[test]
+fn a_macro_call_with_a_multiline_literal_takes_its_own_argument_row() {
+    let source = br##"fn reduced() {
+    t(
+        "-_-",
+        str![[r#"
+[
+"#]]
+        .raw(),
+    );
+    is_equal(
+        SAsVec(vec![true]),
+        expect![[r#"
+        [
+          "true"
+        ]"#]],
+    );
+    check(expect![[r#"
+        [
+          "true"
+        ]"#]]);
+    expect![[r#"
+        a: 1
+    "#]]
+    .assert_eq(&yaml);
+}
+"##;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}

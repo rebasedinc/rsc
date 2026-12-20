@@ -4509,6 +4509,15 @@ fn comment_width(lim: crate::Limits, children: &Children<'_>, source: &[u8], mut
     width
 }
 
+/// The argument is a macro call, or a method chain that starts at one. Rustfmt lets neither overflow after another
+/// argument.
+fn macro_root(mut value: SyntaxNode<'_>) -> bool {
+    while let Some(receiver) = value.method_receiver() {
+        value = receiver;
+    }
+    macro_args::call_group(value).is_some()
+}
+
 /// Short literals with a combined flat width above 60 always occupy packed rows.
 fn packed_literals(lim: crate::Limits, array: SyntaxNode<'_>) -> bool {
     if array.kind() != NodeKind::Aggregate || array.range().len() <= 40 {
@@ -4612,7 +4621,7 @@ fn list_open<'s>(
                         && arguments > 1
                         && !chains::method_call(value)
                         && !value.child_nodes().any(chains::is_closure)
-                    || macro_args::call_group(value).is_some_and(|g| g.text().starts_with(b"{")))
+                    || macro_root(value))
                 && value.tokens().any(|(k, r)| {
                     matches!(k, Kind::Literal(_))
                         && node.text()[r.start - node.range().start..r.end - node.range().start].contains(&b'\n')
@@ -6288,6 +6297,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
     let mut chains = Stack::<BrokenChain, 2>::new();
     // The end of the last chain that put a method on its own row.
     let mut split_end = None;
+    // The source end of a macro call whose output takes more than one row.
+    let mut macro_rows = None;
     let mut continuations = Stack::<(Range<usize>, bool), 2>::new();
     let mut type_break = None;
     let mut last_binary_break = 0;
@@ -8545,6 +8556,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 }
             }
             Role::Macro(node, item, layout) => {
+                let macro_row = lines.start;
                 if matches!(layout, macro_args::Layout::Skipped) {
                     let before = &source[..part.range.start];
                     let path = before.trim_ascii_end();
@@ -8756,6 +8768,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     let first = rows.next().expect("macro delimiter");
                     statement.retain |=
                         first.trim_ascii_end().len() > 1 || rows.any(|row| row.is_ascii() && row.len() > lim.max);
+                }
+                if lines.start != macro_row {
+                    macro_rows = Some(part.range.end);
                 }
                 if (item
                     || part.text.starts_with(b"{")
@@ -9246,6 +9261,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 if let Role::Postfix(receiver) = part.role
                     && part.text == b"."
                 {
+                    // A method starts a row after a receiver that takes more than one row. The last row of a macro
+                    // call can end in a literal.
                     let closes_block = !lines.at_start()
                         && previous.as_ref().is_some_and(|p| {
                             (matches!(
@@ -9260,6 +9277,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                     .trim_ascii_start()
                                     .iter()
                                     .all(|b| matches!(b, b')' | b']' | b'}' | b'?'))
+                                || matches!(p.role, Role::Macro(..)) && macro_rows == Some(p.range.end)
                         });
                     if closes_block {
                         lines.line();
