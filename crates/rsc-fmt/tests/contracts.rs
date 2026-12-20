@@ -10885,3 +10885,41 @@ static WIDE: LiteralTable = [HuffmanCode { value: 0, bits: 0, extra_field_name: 
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// A callee of fewer than four characters keeps its sole binary argument beside it, and the operators break
+/// (`combine_arg_with_callee`). Before, the argument took its own row of up to 283 columns (icu_properties
+/// `GCG((1 << ..) | ..)`, pest `.op(..)`). The four-character callee is the control. The source is the pinned rustfmt
+/// output in both styles.
+#[test]
+fn a_short_callee_keeps_its_binary_argument_and_breaks_the_operators() {
+    let source = br#"pub const CasedLetter: GeneralCategoryGroup = GCG((1 << (GC::UppercaseLetter as u32))
+    | (1 << (GC::LowercaseLetter as u32))
+    | (1 << (GC::TitlecaseLetter as u32)));
+pub const CasedLetter: GeneralCategoryGroup = GCGX(
+    (1 << (GC::UppercaseLetter as u32))
+        | (1 << (GC::LowercaseLetter as u32))
+        | (1 << (GC::TitlecaseLetter as u32)),
+);
+
+fn a() {
+    {
+        builder.op(Op::infix(Rule::times, Assoc::Left)
+            | Op::infix(Rule::divide, Assoc::Left)
+            | Op::infix(Rule::modulus, Assoc::Left));
+    }
+}
+"#;
+    let joined = br#"pub const CasedLetter: GeneralCategoryGroup = GCG((1 << (GC::UppercaseLetter as u32)) | (1 << (GC::LowercaseLetter as u32)) | (1 << (GC::TitlecaseLetter as u32)));
+pub const CasedLetter: GeneralCategoryGroup = GCGX((1 << (GC::UppercaseLetter as u32)) | (1 << (GC::LowercaseLetter as u32)) | (1 << (GC::TitlecaseLetter as u32)));
+
+fn a() {
+    {
+        builder.op(Op::infix(Rule::times, Assoc::Left) | Op::infix(Rule::divide, Assoc::Left) | Op::infix(Rule::modulus, Assoc::Left));
+    }
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}

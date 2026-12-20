@@ -7681,6 +7681,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     && next.as_ref().is_none_or(|p| p.text != b"match")
                     && lists.last().is_some_and(|list| {
                         matches!(list.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
+                            // A callee of fewer than four characters keeps its sole binary argument beside it, and
+                            // the operators break (`combine_arg_with_callee`).
+                            && !matches!(list.kind, ListKind::SingleArgument { combine_chain: true, binary: true, .. })
                             && (list.kind.call()
                                 || matches!(
                                     list.kind,
