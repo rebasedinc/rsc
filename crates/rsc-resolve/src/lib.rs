@@ -166,10 +166,16 @@ pub struct Crate<'s> {
     pointer: Option<u64>,
 }
 
-impl<'s> Crate<'s> {
-    /// Read the crate whose root file is `root`. `load` returns the source of a path, or `None` for no file.
-    /// A path is relative to the base of the loader and uses `/` between components.
-    pub fn read(root: &str, input: &Input<'_>, load: &mut dyn FnMut(&str) -> Option<&'s [u8]>) -> Self {
+struct Loaded<'s> {
+    files: Vec<(String, SyntaxTree<'s>)>,
+    links: BTreeMap<(usize, usize), usize>,
+    removed: BTreeSet<(usize, usize)>,
+    partial: Option<&'static str>,
+    declared: Vec<Option<(usize, usize)>>,
+}
+
+impl<'s> Loaded<'s> {
+    fn read(root: &str, input: &Input<'_>, mut load: impl FnMut(&str) -> Option<SyntaxTree<'s>>) -> Self {
         let mut files: Vec<(String, SyntaxTree<'s>)> = Vec::new();
         let mut links = BTreeMap::new();
         // The `mod` items whose file an inner `cfg` removes. The driver never reads such a file.
@@ -177,8 +183,8 @@ impl<'s> Crate<'s> {
         let mut partial = None;
         let mut queue = Vec::new();
         let mut declared = vec![None];
-        if let Some(source) = load(root) {
-            files.push((root.to_owned(), parse(source, input.edition)));
+        if let Some(tree) = load(root) {
+            files.push((root.to_owned(), tree));
             let dir = directory(root).to_owned();
             queue.push((0, [dir.clone(), dir]));
         } else {
@@ -201,7 +207,7 @@ impl<'s> Crate<'s> {
                 let (path, tree, dirs) = match next {
                     collect::Next::Branch(tree, dirs) => (name.clone(), tree, dirs),
                     collect::Next::Module(candidates, attribute) => {
-                        let Some((source, path)) = candidates.into_iter().find_map(|p| Some((load(&p)?, p))) else {
+                        let Some((tree, path)) = candidates.into_iter().find_map(|p| Some((load(&p)?, p))) else {
                             partial = Some("module file");
                             continue;
                         };
@@ -212,7 +218,6 @@ impl<'s> Crate<'s> {
                             }
                             _ => dir.clone(),
                         };
-                        let tree = parse(source, input.edition);
                         if collect::removed(&tree, input.cfg) {
                             removed.insert((file, start));
                             continue;
@@ -226,9 +231,33 @@ impl<'s> Crate<'s> {
                 files.push((path, tree));
             }
         }
+        Self {
+            files,
+            links,
+            removed,
+            partial,
+            declared,
+        }
+    }
+
+    fn model(&self, input: &Input<'_>) -> collect::Model<'_> {
+        let mut model = collect::collect(&self.files, &self.links, &self.removed, input);
+        model.resolve_imports();
+        model
+    }
+}
+
+impl<'s> Crate<'s> {
+    /// Read the crate whose root file is `root`. `load` returns the source of a path, or `None` for no file.
+    /// A path is relative to the base of the loader and uses `/` between components.
+    pub fn read(root: &str, input: &Input<'_>, load: &mut dyn FnMut(&str) -> Option<&'s [u8]>) -> Self {
+        let loaded = Loaded::read(root, input, |path| Some(parse(load(path)?, input.edition)));
+        Self::from_loaded(loaded, input)
+    }
+
+    fn from_loaded(loaded: Loaded<'s>, input: &Input<'_>) -> Self {
         let (parents, items, modules, incomplete, (names, resolving, opened)) = {
-            let mut model = collect::collect(&files, &links, &removed, input);
-            model.resolve_imports();
+            let mut model = loaded.model(input);
             let (lower, done) = levels::compute(&model, false);
             let (upper, bounded) = levels::compute(&model, true);
             if !done || !bounded {
@@ -273,6 +302,12 @@ impl<'s> Crate<'s> {
                 .collect();
             (parents, items, modules, model.partial, model.tables())
         };
+        let Loaded {
+            files,
+            partial,
+            declared,
+            ..
+        } = loaded;
         let conditions = files
             .iter()
             .map(|(_, tree)| collect::conditions(tree, input.cfg))
