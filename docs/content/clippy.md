@@ -802,6 +802,8 @@ A function with an item in its body has no types. A call of a function of anothe
 | `chunks_exact_to_as_chunks` | `chunks_exact` and `chunks_exact_mut` on a slice with a literal or a constant of the crate, from Rust 1.88. | A size from a variable, and the value of a branch. |
 | `clone_on_copy` | `x.clone()` that selects `Clone::clone` and gives a `Copy` value. The edit dereferences a borrowed receiver. | A receiver behind two references, an inherent `clone`, a borrow of the result and a method that borrows the result. |
 | `needless_range_loop` | `for i in a..b` whose body indexes one sequence with `i` alone, also in a macro group that parses as an expression. | A second sequence, an index with arithmetic, another use of the sequence, and a sequence declared in the loop. |
+| `assign_op_pattern` | `a = a op b`, and `a = b op a` for a commutative operator, where the operands are primitive numbers. | A second use of `a`, a constant context, and the method of the assign operator itself. |
+| `unwrap_or_default` | `unwrap_or(F())` and `unwrap_or_else(F)` on an `Option` or a `Result`, where `F` is `T::default` or a `new` whose type implements `Default`. | A `new` of a type without `Default`, an inherent `default`, and a receiver type with an unknown part. |
 
 `len_zero` accepts a slice, an array, `str`, a standard collection, a `Box`, `Rc` or `Arc` of one, and a type of the crate with an inherent `is_empty`.
 The value of the last expression of a block, of a branch of `if` and of an arm of `match` goes where the value of that expression goes.
@@ -813,7 +815,7 @@ A message prints a type as the driver does: each type by its name and each lifet
 `needless_range_loop` reads each macro group that parses as an expression, as the driver reads the expansion.
 A use of the loop variable or of the sequence in another macro group leaves the loop unchecked.
 The edit needs the length of an array for a literal end, and the mutability of each place that a method takes.
-The probes `refs121` to `refs130`, `chunks124`, `first127`, `copy132` and `ranges134` hold the driver result of each form.
+The probes `refs121` to `refs130`, `chunks124`, `first127`, `copy132`, `ranges134`, `assign136` and `defaults138` hold the driver result of each form.
 
 ### Active code
 

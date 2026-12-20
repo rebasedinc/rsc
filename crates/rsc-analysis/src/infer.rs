@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use rsc_resolve::{Crate, Named, Owner};
 use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 
-use crate::{Local, Locals};
+use crate::{INTEGERS, Local, Locals};
 
 /// The deepest chain of locals, aliases and operands that one answer follows.
 const DEPTH: usize = 16;
@@ -23,8 +23,9 @@ const PRIMITIVES: [&str; 17] = [
 const PRELUDE: [&str; 5] = ["String", "Vec", "Box", "Option", "Result"];
 
 /// The standard types that the analysis names, by their path below `std`, `core` or `alloc`.
-const STANDARD: [(&str, &str); 23] = [
+const STANDARD: [(&str, &str); 24] = [
     ("string::String", "String"),
+    ("io::Result", "Result"),
     ("vec::Vec", "Vec"),
     ("boxed::Box", "Box"),
     ("option::Option", "Option"),
@@ -452,6 +453,36 @@ impl<'a> Types<'a> {
         })
     }
 
+    // Whether a type of the crate implements `Default`: it derives `Default`, or an implementation of the crate names
+    // the trait.
+    fn defaulted(&self, own: &Ty) -> bool {
+        let Ty::Local(file, start, _) = own else {
+            return false;
+        };
+        let Some(&item) = self.items.get(&(*file, *start)) else {
+            return false;
+        };
+        let derived = item.child_nodes().any(|a| {
+            a.kind() == N::Attribute
+                && text(a).starts_with("#[derive(")
+                && a.tokens()
+                    .any(|(kind, range)| kind == Kind::Ident && a.source().get(range).is_some_and(|w| w == b"Default"))
+        });
+        derived
+            || self.traits.get(&(*file, *start)).into_iter().flatten().any(|(f, i)| {
+                let names = child(*i, N::Type).and_then(|t| child(t, N::Path)).and_then(segments);
+                names.is_some_and(
+                    |(names, _)| match self.facts.named(*f, i.range().start, &names, false) {
+                        Some(Named::Free | Named::Glob(true)) => names == ["Default"],
+                        Some(Named::Foreign(whole)) => {
+                            whole == "core::default::Default" || whole == "std::default::Default"
+                        }
+                        _ => false,
+                    },
+                )
+            })
+    }
+
     // Whether a bound names the trait `Copy` of the standard library in the scope of the item at `item`.
     fn marker(&self, file: usize, item: usize, bound: SyntaxNode<'_>) -> bool {
         let Some((names, None)) = segments(bound) else {
@@ -669,6 +700,37 @@ impl<'a> Types<'a> {
             .map_or(Ty::Unknown, |t| self.lower(t, &scope, depth))
     }
 
+    // The type of field `name` of a value of type `own`, as a field access reads it: under each reference, each
+    // standard owner, and the `Deref` of a type of the crate without a field of that name.
+    fn reach(&self, mut own: Ty, name: &str, depth: usize) -> Ty {
+        for _ in 0..DEPTH {
+            own = match &own {
+                Ty::Ref(..) | Ty::Std("Box" | "Rc" | "Arc", _) => self.deref(&own, depth),
+                Ty::Local(..) if !self.holds(&own, name) => self.deref(&own, depth),
+                _ => break,
+            };
+        }
+        self.field(&own, None, name, depth)
+    }
+
+    // Whether a struct or a union of the crate declares a field with this name or position.
+    fn holds(&self, own: &Ty, name: &str) -> bool {
+        let Ty::Local(file, start, _) = own else {
+            return false;
+        };
+        let Some(&item) = self.items.get(&(*file, *start)) else {
+            return false;
+        };
+        let fields: Vec<_> = item.child_nodes().filter(|c| c.kind() == N::Field).collect();
+        if has(item, "enum") {
+            return false;
+        }
+        match name.parse::<usize>() {
+            Ok(index) => index < fields.len() && has(item, "("),
+            Err(_) => fields.iter().any(|f| named(*f) == Some(name)),
+        }
+    }
+
     // The result of a function: its stated type, or the unit type. An `async` function gives a future.
     fn result(&self, callee: &Callee<'a>, depth: usize) -> Ty {
         if has(callee.item, "async") {
@@ -708,6 +770,14 @@ fn bounds(item: SyntaxNode<'_>) -> Vec<(&str, SyntaxNode<'_>)> {
         }
     }
     found
+}
+
+// The index of the file and the start of the item of a type of the crate.
+fn own_key(ty: &Ty) -> Option<(usize, usize)> {
+    match ty {
+        Ty::Local(file, start, _) => Some((*file, *start)),
+        _ => None,
+    }
 }
 
 // Whether a single name names its item of the standard prelude. Nothing binds it, or only a glob import of the
@@ -778,6 +848,17 @@ fn literal(text: &str) -> Ty {
     } else {
         Ty::Unknown
     }
+}
+
+// A number literal without a type suffix, also after `-`. Its type comes from the code around it.
+fn unsuffixed(node: SyntaxNode<'_>) -> bool {
+    let node = match node.child_nodes().last() {
+        Some(operand) if node.kind() == N::Prefix && text(node).starts_with('-') => operand,
+        _ => node,
+    };
+    node.kind() == N::Literal
+        && text(node).starts_with(|c: char| c.is_ascii_digit())
+        && literal(text(node)) == Ty::Unknown
 }
 
 // The value of an integer literal without a suffix of another type, such as the length of an array.
@@ -1100,11 +1181,21 @@ impl<'t, 'a> Typed<'t, 'a> {
                 [a, operator, b] => match text(*operator) {
                     "as" if b.kind() == N::Type => self.types.lower(*b, &self.here(b.range().start), depth),
                     "==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||" => Ty::std("bool"),
+                    // A number literal without a suffix takes the type of the other operand.
                     "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" => {
                         let (left, right) = (self.typed(*a, depth), self.typed(*b, depth));
-                        let primitive = matches!(&left, Ty::Std(p, _) if PRIMITIVES.contains(p) && *p != "str");
-                        if primitive && left == right { left } else { Ty::Unknown }
+                        let number = |t: &Ty| matches!(t, Ty::Std(p, _) if PRIMITIVES.contains(p) && !matches!(*p, "str" | "char"));
+                        match (number(&left), number(&right)) {
+                            (true, _) if left == right || unsuffixed(*b) => left,
+                            (false, true) if unsuffixed(*a) => right,
+                            _ => Ty::Unknown,
+                        }
                     }
+                    // A shift has the type of its left operand.
+                    "<<" | ">>" => match self.typed(*a, depth) {
+                        Ty::Std(p, _) if INTEGERS.contains(&p) => Ty::std(p),
+                        _ => Ty::Unknown,
+                    },
                     _ => Ty::Unknown,
                 },
                 _ => Ty::Unknown,
@@ -1159,7 +1250,7 @@ impl<'t, 'a> Typed<'t, 'a> {
             N::Expression
                 if parts.first().is_some_and(|p| p.kind() == N::Path && text(*p) == "vec")
                     && !self.types.vec
-                    && self.free("vec", false, expr.range().start) =>
+                    && self.vec(expr.range().start) =>
             {
                 let Some(group) = child(expr, N::TokenTree) else {
                     return Ty::Unknown;
@@ -1188,6 +1279,16 @@ impl<'t, 'a> Typed<'t, 'a> {
     fn free(&self, name: &str, value: bool, at: usize) -> bool {
         let found = self.types.facts.named(self.scope.file, self.key(at), &[name], value);
         prelude(found.as_ref(), name)
+    }
+
+    // Whether `vec` at this offset names the macro of the standard library: nothing binds it, or the module that
+    // exports the macro, as `use alloc::vec;` imports both.
+    fn vec(&self, at: usize) -> bool {
+        match self.types.facts.named(self.scope.file, self.key(at), &["vec"], false) {
+            Some(Named::Free | Named::Glob(true)) => true,
+            Some(Named::Foreign(whole)) => whole == "alloc::vec" || whole == "std::vec",
+            _ => false,
+        }
     }
 
     // The type of `self`, a local, a constant or a static.
@@ -1456,15 +1557,7 @@ impl<'t, 'a> Typed<'t, 'a> {
             };
         }
         if let Some(name) = rest.strip_prefix('.') {
-            // A field of the type under its references and its standard owners.
-            let mut own = base();
-            for _ in 0..DEPTH {
-                own = match own {
-                    Ty::Ref(..) | Ty::Std("Box" | "Rc" | "Arc", _) => self.types.deref(&own, depth),
-                    _ => break,
-                };
-            }
-            return self.types.field(&own, None, name.trim(), depth);
+            return self.types.reach(base(), name.trim(), depth);
         }
         if rest.starts_with('[') {
             let ranged = parts.get(1).is_some_and(|i| i.kind() == N::Range);
@@ -1595,6 +1688,12 @@ impl<'t, 'a> Typed<'t, 'a> {
                         Some(Named::Foreign(whole)) => standard_name(&whole),
                         _ => None,
                     };
+                if let Some(primitive) = PRIMITIVES.iter().copied().find(|p| p == owner)
+                    && *constructor == "from"
+                    && self.free(owner, false, at)
+                {
+                    return Ty::std(primitive);
+                }
                 match (named, *constructor) {
                     (Some("PathBuf"), "new" | "from") => Ty::std("PathBuf"),
                     (Some("Path"), "new") => Ty::shared(Ty::std("Path")),
@@ -1666,6 +1765,70 @@ impl<'t, 'a> Typed<'t, 'a> {
     pub fn inherent(&self, receiver: &Ty, name: &str) -> Option<SelfKind> {
         self.method(receiver, name, DEPTH)
             .and_then(|(kind, inherent, _)| inherent.then_some(kind))
+    }
+
+    /// Whether the function that a path names gives the default value of its type, as the pinned `unwrap_or_default`
+    /// reads it: `T::default` where `T` has no inherent `default`, or a `new` whose result implements `Default`. A
+    /// standard collection, `String`, `PathBuf` and `OsString` implement it, and so does a type of the crate that
+    /// derives `Default` or implements it.
+    #[must_use]
+    pub fn default_function(&self, path: SyntaxNode<'_>) -> bool {
+        let Some(path) = self.own(path).filter(|p| p.kind() == N::Path) else {
+            return false;
+        };
+        let Some((names, None)) = segments(path) else {
+            return false;
+        };
+        let Some((last, prefix)) = names.split_last().filter(|(_, prefix)| !prefix.is_empty()) else {
+            return false;
+        };
+        let key = self.key(path.range().start);
+        let own = match self.types.facts.named(self.scope.file, key, prefix, false) {
+            Some(Named::Local(file, start))
+                if self
+                    .types
+                    .items
+                    .get(&(file, start))
+                    .is_some_and(|i| has(*i, "struct") || has(*i, "enum") || has(*i, "union")) =>
+            {
+                Ty::Local(file, start, Vec::new())
+            }
+            Some(Named::Foreign(whole)) => standard_name(&whole).map_or(Ty::Unknown, Ty::std),
+            Some(Named::Free | Named::Glob(true)) => match prefix {
+                ["Default"] => return *last == "default",
+                [one] => PRELUDE.iter().copied().find(|p| p == one).map_or(Ty::Unknown, Ty::std),
+                _ => Ty::Unknown,
+            },
+            _ => Ty::Unknown,
+        };
+        match *last {
+            "default" => match &own {
+                Ty::Std(..) => true,
+                Ty::Local(..) => self.types.member(&own, "default").is_none(),
+                _ => false,
+            },
+            "new" => match &own {
+                Ty::Std(name, _) => matches!(
+                    *name,
+                    "String"
+                        | "Vec"
+                        | "VecDeque"
+                        | "HashMap"
+                        | "HashSet"
+                        | "BTreeMap"
+                        | "BTreeSet"
+                        | "PathBuf"
+                        | "OsString"
+                ),
+                Ty::Local(..) => self.types.member(&own, "new").is_some_and(|callee| {
+                    let result = self.types.result(&callee, DEPTH);
+                    matches!(&result, Ty::Local(f, s, _) if Some((*f, *s)) == own_key(&own))
+                        && self.types.defaulted(&result)
+                }),
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     /// The method that gives the first element, where `get(0)` on this type selects the `get` of a slice or of a
@@ -1775,13 +1938,7 @@ impl<'t, 'a> Typed<'t, 'a> {
             self.stated(at, &[name], DEPTH)?
         };
         for field in fields {
-            for _ in 0..DEPTH {
-                own = match own {
-                    Ty::Ref(..) | Ty::Std("Box" | "Rc" | "Arc", _) => self.types.deref(&own, DEPTH),
-                    _ => break,
-                };
-            }
-            own = self.types.field(&own, None, field, DEPTH);
+            own = self.types.reach(own, field, DEPTH);
         }
         Some(own).filter(|t| *t != Ty::Unknown)
     }

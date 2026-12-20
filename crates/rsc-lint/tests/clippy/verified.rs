@@ -425,6 +425,65 @@ fn needless_range_loop_by_the_body_of_the_loop() {
     );
 }
 
+/// Contract: `assign_op_pattern` reports `a = a op b`, and `a = b op a` for a commutative operator, where the
+/// operands are primitive numbers and the value holds `a` once. A shift takes each integer on its right (probe
+/// `assign136`, run 136).
+/// Defect: the findings of fnv, globset and seahash passed without a finding, because the check read `+` alone. A
+/// second use of the target, a constant function and the method of the assign operator, also with a type argument
+/// as in `AddAssign<Duration>` (quanta, run 137), are the controls.
+#[test]
+fn assign_op_pattern_by_the_types_of_the_operands() {
+    let source = "pub struct Fnv(pub u64);\npub struct Pair(pub u32);\nimpl std::ops::AddAssign<Pair> for Pair {\n    fn add_assign(&mut self, other: Pair) {\n        self.0 = self.0 + other.0;\n    }\n}\nimpl Fnv {\n    pub fn write(&mut self, bytes: &[u8]) {\n        let Fnv(mut hash) = *self;\n        for byte in bytes.iter() {\n            hash = hash ^ (*byte as u64);\n        }\n        self.0 = self.0 ^ u64::from(bytes.len() as u8);\n    }\n}\npub const fn konst(mut x: u32) -> u32 {\n    x = x + 1;\n    x\n}\npub fn f(buf: &[u8], mut b: bool, c: bool, y: u16) -> usize {\n    let mut e = buf.len() % 32;\n    e = 2 * e;\n    e = e >> y;\n    b = b & c;\n    e = e + e;\n    e + usize::from(b)\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let edits: Vec<_> = check(tree.root(), Group::Operators(u32::MAX), |r| {
+        r == "clippy::assign_op_pattern"
+    })
+    .expect("valid source")
+    .into_iter()
+    .flat_map(|hit| hit.finding.edits().into_iter().map(|(_, _, to)| to))
+    .collect();
+    assert_eq!(
+        edits,
+        [
+            "hash ^= (*byte as u64)",
+            "self.0 ^= u64::from(bytes.len() as u8)",
+            "e *= 2",
+            "e >>= y",
+            "b &= c"
+        ]
+    );
+}
+
+/// Contract: `unwrap_or_default` reports `unwrap_or(F())` and `unwrap_or_else(F)` on an `Option` or a `Result`, where
+/// `F` is `T::default` or a `new` whose type implements `Default`, as the pinned rule reads it (probe `defaults138`,
+/// run 138). A `Result` needs Rust 1.16.
+/// Defect: the findings of git2, dirs-sys and proptest passed without a finding. A `new` of a type without `Default`
+/// is the control.
+#[test]
+fn unwrap_or_default_by_the_type_of_the_value() {
+    let source = "#[derive(Default)]\npub struct Options;\npub struct Callbacks;\nimpl Callbacks {\n    pub fn new() -> Callbacks {\n        Callbacks\n    }\n}\nimpl Default for Callbacks {\n    fn default() -> Self {\n        Self::new()\n    }\n}\npub struct Plain;\nimpl Plain {\n    pub fn new() -> Plain {\n        Plain\n    }\n}\npub fn f(a: Option<Callbacks>, b: Option<Options>, c: Option<Vec<u8>>, e: Option<Plain>, g: Result<String, ()>) {\n    let _ = a.unwrap_or_else(Callbacks::new);\n    let _ = b.unwrap_or_else(Options::default);\n    let _ = c.unwrap_or(Vec::new());\n    let _ = e.unwrap_or_else(Plain::new);\n    let _ = g.unwrap_or(String::new());\n}\n";
+    let hits = |minor: u32| -> Vec<String> {
+        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+        check(tree.root(), Group::Iterators(minor), |r| {
+            r == "clippy::unwrap_or_default"
+        })
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| source.get(hit.finding.range).unwrap_or_default().to_owned())
+        .collect()
+    };
+    assert_eq!(
+        hits(16),
+        [
+            "unwrap_or_else(Callbacks::new)",
+            "unwrap_or_else(Options::default)",
+            "unwrap_or(Vec::new())",
+            "unwrap_or(String::new())"
+        ]
+    );
+    assert_eq!(hits(15).len(), 3);
+}
+
 /// Contract: `chunks_exact_to_as_chunks` reports a constant chunk size on a slice from Rust 1.88, as the pinned driver
 /// does (probe `chunks124`, run 124). Defect: the 15 findings of 9 corpus packages passed without a finding. A size
 /// from a variable and an older minimum Rust version are the controls.

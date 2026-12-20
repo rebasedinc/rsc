@@ -11,8 +11,19 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                 if let (Some(p), Some(v)) = (first(n), arg(n)) {
                     for_loop(f, n, p, v, body, out);
                 }
-                if let Some(typed) = &typed {
-                    super::ranges::check(typed, f, n, out);
+                // The innermost function item that holds the loop gives its types.
+                let inner = nodes(f, N::Item)
+                    .filter(|g| function(*g) && g.range().start <= n.range().start && n.range().end <= g.range().end)
+                    .last()
+                    .filter(|g| g.range() != f.range());
+                match (inner, &typed) {
+                    (Some(g), _) => {
+                        if let Some(own) = exports.typed(g) {
+                            super::ranges::check(&own, g, n, out);
+                        }
+                    }
+                    (None, Some(typed)) => super::ranges::check(typed, f, n, out),
+                    (None, None) => {}
                 }
             } else if word(n, "while") {
                 if let Some(test) = first(n).and_then(one) {

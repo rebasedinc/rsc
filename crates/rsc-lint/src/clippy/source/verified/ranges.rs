@@ -53,9 +53,9 @@ struct Walk {
     opaque: Vec<Span>,
     /// The walk met a form that it cannot read.
     unknown: bool,
-    /// A method takes an index of the loop variable as its receiver, and the walk cannot tell whether it takes it
-    /// mutably. The edit stays unknown.
-    unsure: bool,
+    /// The base names of the receivers that hold the loop variable where the walk cannot tell whether the method takes
+    /// the receiver mutably. `*` stands for a receiver without such a name.
+    unsure: BTreeSet<String>,
 }
 
 // The value of an integer literal, also with a type suffix.
@@ -90,6 +90,21 @@ fn field(n: Node<'_>) -> Option<(Node<'_>, &str)> {
         .then_some((base, rest))
 }
 
+// The name under each index and field of a place, such as `v` of `v.list[i]`.
+fn base(n: Node<'_>) -> Option<Node<'_>> {
+    let mut at = n;
+    for _ in 0..DEPTH {
+        at = match indexed(at)
+            .map(|(inner, _)| inner)
+            .or_else(|| field(at).map(|(inner, _)| inner))
+        {
+            Some(inner) => inner,
+            None => break,
+        };
+    }
+    single(at).then_some(at)
+}
+
 // A single name: a local, `self`, a constant or a static.
 fn single(n: Node<'_>) -> bool {
     n.kind() == N::Path && (identifier(n) || src(n) == "self")
@@ -114,10 +129,19 @@ fn exclusive(typed: &Typed<'_, '_>, receiver: Option<Ty>, name: &str) -> Option<
     }
     // A shared reference has no method that needs a mutable place. Among the inherent methods of the primitive
     // types, only the `make_ascii_` methods take `&mut self`, and no trait method of the prelude does.
+    // A generic parameter has the methods of its bounds. These methods of the standard traits take `&self` or `self`.
     match receiver {
         Ty::Ref(false, _) => Some(false),
         Ty::Std(p, _) if INTEGERS.contains(&p) || matches!(p, "bool" | "char" | "f32" | "f64") => {
             Some(name.starts_with("make_ascii_"))
+        }
+        Ty::Param(_)
+            if matches!(
+                name,
+                "borrow" | "clone" | "eq" | "ne" | "cmp" | "partial_cmp" | "hash" | "as_ref" | "to_string" | "into"
+            ) =>
+        {
+            Some(false)
         }
         _ => None,
     }
@@ -197,7 +221,7 @@ fn visit(typed: &Typed<'_, '_>, var: usize, w: &mut Walk, e: Node<'_>, at: usize
         }
         let taken = exclusive(typed, ty(receiver), name);
         if taken.is_none() && uses(receiver) {
-            w.unsure = true;
+            w.unsure.insert(base(receiver).map_or("*", src).to_owned());
         }
         visit(typed, var, w, receiver, at, taken == Some(true), depth);
         for a in e.child_nodes().skip(1) {
@@ -416,14 +440,16 @@ pub(super) fn check(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, out: &mut O
     }
     let zero = value(*start) == Some(0);
     let mutated = w.mutable.contains(&d.name);
+    // A method may take the sequence mutably. Another place that takes it mutably settles the question.
+    let unsure = !mutated && (w.unsure.contains(&d.name) || w.unsure.contains("*"));
     let skip = if zero {
         String::new()
-    } else if mutated && mentions(*start, &d.name) {
+    } else if (mutated || unsure) && mentions(*start, &d.name) {
         return;
     } else {
         format!(".skip({})", src(*start))
     };
-    let mut edit = !w.unsure;
+    let mut edit = !unsure;
     let mut swapped = false;
     let take = match end {
         None => String::new(),
@@ -447,7 +473,7 @@ pub(super) fn check(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, out: &mut O
             };
             if length || whole == Some(true) {
                 String::new()
-            } else if mutated && mentions(take, &d.name) {
+            } else if (mutated || unsure) && mentions(take, &d.name) {
                 return;
             } else {
                 edit &= whole.is_some();

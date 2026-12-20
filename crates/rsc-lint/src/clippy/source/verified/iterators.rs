@@ -26,6 +26,7 @@ fn chunks(root: Node<'_>, minor: u32, exports: Exports<'_>, out: &mut Output) {
         let Some(typed) = exports.typed(f) else { continue };
         for call in nodes(f, N::Postfix) {
             get_first(&typed, call, out);
+            unwrap_or_default(&typed, call, minor, out);
             let Some(method) = method_name(call).filter(|m| matches!(*m, "chunks_exact" | "chunks_exact_mut")) else {
                 continue;
             };
@@ -110,6 +111,61 @@ fn get_first(typed: &rsc_analysis::Typed<'_, '_>, call: Node<'_>, out: &mut Outp
             call.range(),
         )
         .replace(MACHINE, format!("{}.{element}()", src(receiver)));
+    }
+}
+
+// The pinned `unwrap_or_default`: `unwrap_or(F())` and `unwrap_or_else(F)` on an `Option`, or on a `Result` from Rust
+// 1.16, where `F` gives the default value of its type. The receiver needs a known type without an unknown part, as the
+// driver needs a type without inference.
+fn unwrap_or_default(typed: &rsc_analysis::Typed<'_, '_>, call: Node<'_>, minor: u32, out: &mut Output) {
+    use rsc_analysis::Ty;
+    fn certain(t: &Ty) -> bool {
+        match t {
+            Ty::Unknown => false,
+            Ty::Ref(_, inner) | Ty::Slice(inner) | Ty::Array(inner, _) => certain(inner),
+            Ty::Tuple(parts) | Ty::Std(_, parts) | Ty::Local(_, _, parts) => parts.iter().all(certain),
+            Ty::Param(_) => true,
+        }
+    }
+    let (Some(name), Some(receiver), Some(value), None, Some(member)) = (
+        method_name(call),
+        call.method_receiver(),
+        arg(call),
+        call.child_nodes().nth(2),
+        first(call),
+    ) else {
+        return;
+    };
+    // A call without arguments, or a path to a function.
+    let function = match name {
+        "unwrap_or" => first(value).filter(|p| {
+            value.kind() == N::Postfix
+                && p.kind() == N::Path
+                && arg(value).is_none()
+                && slice(value, p.range().end..value.range().end).trim() == "()"
+        }),
+        "unwrap_or_else" => Some(value).filter(|p| p.kind() == N::Path),
+        _ => None,
+    };
+    let Some(function) = function else { return };
+    let usable = typed.ty(receiver).is_some_and(|t| {
+        certain(&t)
+            && match t.peeled() {
+                Ty::Std("Option", _) => true,
+                Ty::Std("Result", _) => minor >= 16,
+                _ => false,
+            }
+    });
+    let Some(start) = ident(member).map(|r| r.start) else {
+        return;
+    };
+    if usable && typed.default_function(function) {
+        out.add(
+            "clippy::unwrap_or_default",
+            format!("use of `{name}` to construct default value"),
+            start..call.range().end,
+        )
+        .replace(MACHINE, "unwrap_or_default()");
     }
 }
 

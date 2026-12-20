@@ -1,7 +1,10 @@
+use rsc_analysis::{Ty, Typed};
+
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, exports: Exports<'_>) {
     for f in functions(root) {
+        let typed = exports.typed(f);
         let mut grouped = None;
         let mut compound = None;
         let mut test = None;
@@ -25,18 +28,13 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
                                     format!("self-assignment of `{x}` to `{y}`"),
                                     span,
                                 );
-                            // The pinned rule needs one use of the target in the value (unicode-segmentation).
-                            } else if let Some((v, r)) = op(b, "+")
-                                && src(v) == x
-                                && number(f, x)
-                                && occurrences(r, x).next().is_none()
-                            {
+                            } else if let Some((value, sign)) = assigned(typed.as_ref(), (root, f, n), a, b) {
                                 out.add(
                                     "clippy::assign_op_pattern",
                                     "manual implementation of an assign operation",
                                     span,
                                 )
-                                .replace(MACHINE, format!("{x} += {}", src(r)));
+                                .replace(MACHINE, format!("{x} {sign}= {}", src(value)));
                             } else if let Some(v) = x.strip_prefix('*')
                                 && y == "Vec::new()"
                                 && ty(f, v).is_some_and(|t| t.starts_with("&mut Vec<"))
@@ -459,9 +457,149 @@ fn constant(x: Node<'_>) -> bool {
         || binary(x).is_some_and(|[l, o, r]| matches!(src(o), "+" | "-" | "*") && constant(l) && constant(r))
 }
 
-// The pinned `assign_op_pattern` needs the `AddAssign` trait of the target's type. A declared primitive number has it.
-fn number(f: Node<'_>, name: &str) -> bool {
-    declared(f, name).is_some_and(|t| integer_type(t) || matches!(t, "f32" | "f64"))
+/// A primitive type that has the assign operators: an integer, a float or `bool`, with its name when it is known.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Number<'a> {
+    Integer(Option<&'a str>),
+    Float(Option<&'a str>),
+    Bool,
+}
+
+fn number(name: &str) -> Option<Number<'_>> {
+    if integer_type(name) {
+        Some(Number::Integer(Some(name)))
+    } else if matches!(name, "f32" | "f64") {
+        Some(Number::Float(Some(name)))
+    } else {
+        (name == "bool").then_some(Number::Bool)
+    }
+}
+
+// The primitive number type of an operand: its type, with `shared` also a shared reference to one, a literal without a
+// suffix, or the stated type of a binding. A binding with an integer literal and no stated type is an integer of
+// unknown width.
+fn class<'a>(typed: Option<&Typed<'_, '_>>, f: Node<'a>, e: Node<'a>, shared: bool) -> Option<Number<'a>> {
+    let e = bare(e);
+    let known = typed.and_then(|t| t.ty(e)).and_then(|t| match t {
+        Ty::Ref(false, inner) if shared => match *inner {
+            Ty::Std(p, _) => number(p),
+            _ => None,
+        },
+        Ty::Std(p, _) => number(p),
+        _ => None,
+    });
+    if known.is_some() {
+        return known;
+    }
+    if e.kind() == N::Literal && src(e).starts_with(|c: char| c.is_ascii_digit()) {
+        let float = src(e).contains(['.', 'e', 'E']) && !src(e).starts_with("0x");
+        return Some(if float {
+            Number::Float(None)
+        } else {
+            Number::Integer(None)
+        });
+    }
+    if !identifier(e) {
+        return None;
+    }
+    match ty(f, src(e)) {
+        Some(stated) => number(stated),
+        None => declared(f, src(e))
+            .filter(|t| *t == "i32")
+            .map(|_| Number::Integer(None)),
+    }
+}
+
+// The pinned `assign_op_pattern` on the assignment `n` of `a = b` in function `f`: `b` is `a op r`, or `r op a` with a
+// commutative operator. The value holds `a` once, outside closures and macro groups, and `a` has no side effect. The
+// native check takes primitive numbers, whose assign operators exist for the same type, a reference to it and a
+// literal, and for each integer on the right of a shift. The driver skips a constant context, because the assign
+// operators are not `const`, and the method of the assign operator itself.
+fn assigned<'a>(
+    typed: Option<&Typed<'_, '_>>,
+    (root, f, n): (Node<'a>, Node<'a>, Node<'a>),
+    a: Node<'a>,
+    b: Node<'a>,
+) -> Option<(Node<'a>, &'a str)> {
+    let value = bare(b);
+    let [l, o, r] = binary(value)?;
+    let sign = src(o);
+    let trait_name = match sign {
+        "+" => "AddAssign",
+        "-" => "SubAssign",
+        "*" => "MulAssign",
+        "/" => "DivAssign",
+        "%" => "RemAssign",
+        "&" => "BitAndAssign",
+        "|" => "BitOrAssign",
+        "^" => "BitXorAssign",
+        "<<" => "ShlAssign",
+        ">>" => "ShrAssign",
+        _ => return None,
+    };
+    let call = |d: Node<'_>| {
+        d.kind() == N::TokenTree
+            || d.kind() == N::Postfix
+                && first(d).is_some_and(|c| slice(d, c.range().end..d.range().end).trim_start().starts_with('('))
+    };
+    if a.descendants().any(call) || ancestors(f, n).iter().any(|p| const_context(*p)) {
+        return None;
+    }
+    let own = root
+        .descendants()
+        .find(|i| i.kind() == N::Item && word(*i, "impl") && i.child_nodes().any(|m| m.range() == f.range()));
+    if own
+        .and_then(|i| child(i, N::Type))
+        .is_some_and(|t| src(t).split('<').next().and_then(|p| p.trim().rsplit("::").next()) == Some(trait_name))
+    {
+        return None;
+    }
+    // Each expression of the value outside closures that equals the target, and each macro group that names it.
+    let key: String = src(a).split_whitespace().collect();
+    let closures: Vec<Span> = nodes(value, N::Expression)
+        .filter(|c| closure(*c))
+        .map(|c| c.range())
+        .collect();
+    let open = |d: &Node<'_>| {
+        !closures
+            .iter()
+            .any(|c| c.start < d.range().start && d.range().end <= c.end)
+    };
+    let uses = value
+        .descendants()
+        .filter(|d| open(d) && src(*d).split_whitespace().collect::<String>() == key)
+        .count();
+    let base = a
+        .tokens()
+        .find(|(k, _)| matches!(k, Kind::Ident | Kind::Keyword))
+        .map(|(_, t)| slice(a, t))?;
+    let grouped = nodes(value, N::TokenTree).any(|g| {
+        g.tokens()
+            .any(|(k, t)| matches!(k, Kind::Ident | Kind::Keyword) && slice(g, t) == base)
+    });
+    if uses != 1 || grouped {
+        return None;
+    }
+    let target = class(typed, f, a, false)?;
+    let shift = matches!(sign, "<<" | ">>");
+    let fits = |e: Node<'a>| match (target, class(typed, f, e, true)) {
+        (Number::Integer(_), Some(Number::Integer(_))) if shift => true,
+        (Number::Integer(t), Some(Number::Integer(o))) | (Number::Float(t), Some(Number::Float(o))) => {
+            !shift
+                && (t.is_none() || o.is_none() || t == o)
+                && (matches!(target, Number::Integer(_)) || !matches!(sign, "&" | "|" | "^"))
+        }
+        (Number::Bool, Some(Number::Bool)) => matches!(sign, "&" | "|" | "^"),
+        _ => false,
+    };
+    let same = |e: Node<'_>| src(e).split_whitespace().collect::<String>() == key;
+    if same(l) && fits(r) {
+        Some((r, sign))
+    } else if same(r) && matches!(sign, "+" | "*" | "&" | "|" | "^") && fits(l) {
+        Some((l, sign))
+    } else {
+        None
+    }
 }
 
 // An integer literal, a binding that the function declares as an integer, or arithmetic of such operands.
