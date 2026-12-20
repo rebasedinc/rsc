@@ -3887,6 +3887,39 @@ pub(super) fn argument_value(mut node: SyntaxNode<'_>) -> SyntaxNode<'_> {
     }
 }
 
+/// A block, also behind `unsafe`, `async`, `const` or a `try` block with its type (`try bikeshed T { .. }`).
+fn block_like(value: SyntaxNode<'_>) -> bool {
+    BlockPrefix::read(value).is_some()
+        || value.kind() == NodeKind::Expression
+            && value.text().starts_with(b"try")
+            && value.child_nodes().last().is_some_and(|n| n.kind() == NodeKind::Block)
+}
+
+/// Rustfmt gives each item of a list its own row when an item takes several rows, unless only the last item does
+/// and it can overflow: a closure or a block behind any prefix, try or cast (`can_be_overflowed_expr`).
+pub(super) fn holds_multi_row_item(list: SyntaxNode<'_>, start: usize) -> bool {
+    let mut items = list.child_nodes().filter(|n| n.range().start >= start).peekable();
+    while let Some(item) = items.next() {
+        if items.peek().is_none() && (is_closure(argument_value(item)) || block_like(argument_value(item))) {
+            return false;
+        }
+        // A line comment, a match with arms or a block with a statement takes several rows in every layout.
+        if item.tokens().any(|(kind, _)| matches!(kind, Kind::LineComment(_)))
+            || item.descendants().any(|n| {
+                n.kind() == NodeKind::Block
+                    && n.child_nodes()
+                        .filter(|s| s.kind() == NodeKind::Statement)
+                        .enumerate()
+                        .any(|(i, s)| i > 0 || s.text().ends_with(b";"))
+                    || is_match(n) && n.text().windows(2).any(|pair| pair == b"=>")
+            })
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// A single statement without a semicolon can supply a block value.
 pub(super) fn tail_statement(block: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     let mut children = block
@@ -5434,6 +5467,7 @@ pub(super) fn multiline_call(lim: crate::Limits, node: SyntaxNode<'_>) -> bool {
     arguments > 1
         && start.is_some_and(|at| {
             arguments_width(lim, node, at).is_some_and(|width| width > lim.call)
+                || holds_multi_row_item(node, at)
                 || node.children().any(|c| {
                     matches!(c, Element::Node(arg) if arg.range().start >= at
                 && (multiline_tuple(lim, arg) || crate::layout::block_argument(lim, arg)))

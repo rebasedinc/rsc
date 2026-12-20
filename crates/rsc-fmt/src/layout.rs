@@ -4969,6 +4969,7 @@ fn list_open<'s>(
         || prior_block == Some(chains::BlockPrefix::Const) && kind.call() && !short_callee
         || arguments > 1 && opaque_group && !kind.call()
         || matches!(kind, ListKind::Tuple { packed: false, .. }) && chains::multiline_tuple(lim, node)
+        || arguments > 1 && chains::holds_multi_row_item(node, start)
         || closure_list.as_ref().is_some_and(|args| usize::from(args.match_block.unwrap_or(args.required)) > lim.call)
         || nested_chain && !short_callee
             && !matches!(kind, ListKind::Array { elements: Elements::Single, .. })

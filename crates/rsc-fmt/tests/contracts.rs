@@ -10507,3 +10507,58 @@ fn a_borrowed_closure_does_not_prevent_the_overflow_of_the_last() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// A list gives each item a row when an item takes several rows in every layout (a block with a statement, a match
+/// with arms or a line comment), unless only the last item does and it can overflow: a closure or a block
+/// (`can_be_overflowed_expr`). Before, a nested call with a callback overflowed after a sibling argument (hyper-util
+/// `serve_connection`, aws-config `first_try`) and an array packed a tuple with a block (weezl). The final closure is
+/// the control. The source is the pinned rustfmt output in both styles.
+#[test]
+fn a_list_with_an_item_of_several_rows_takes_a_row_for_each_item() {
+    let source = br#"async fn a() {
+    {
+        builder
+            .serve_connection(
+                stream,
+                service_fn(|req| async move {
+                    assert_eq!(req.headers().get("host"), None);
+                    Ok::<_, hyper::Error>(Response::new(Full::<Bytes>::from("Hello, world")))
+                }),
+            )
+            .await;
+        let chain = CredentialsProviderChain::first_try(
+            "provider1",
+            provide_credentials_fn(|| async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                Err(CredentialsError::not_loaded("no providers"))
+            }),
+        )
+        .or_else("provider2", FallbackCredentials(Credentials::for_tests()));
+        let inputs: &[(&str, &[u8])] = &[
+            ("hello_world", b"Hello, world"),
+            ("ramp_256", &{
+                let mut r = [0u8; 256];
+                r
+            }),
+        ];
+        spawn(stream, |req| {
+            log(req);
+            respond(req)
+        });
+    }
+}
+"#;
+    let joined = br#"async fn a() {
+    {
+        builder.serve_connection(stream, service_fn(|req| async move { assert_eq!(req.headers().get("host"), None); Ok::<_, hyper::Error>(Response::new(Full::<Bytes>::from("Hello, world"))) })).await;
+        let chain = CredentialsProviderChain::first_try("provider1", provide_credentials_fn(|| async { tokio::time::sleep(Duration::from_millis(200)).await; Err(CredentialsError::not_loaded("no providers")) })).or_else("provider2", FallbackCredentials(Credentials::for_tests()));
+        let inputs: &[(&str, &[u8])] = &[("hello_world", b"Hello, world"), ("ramp_256", &{ let mut r = [0u8; 256]; r })];
+        spawn(stream, |req| { log(req); respond(req) });
+    }
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}
