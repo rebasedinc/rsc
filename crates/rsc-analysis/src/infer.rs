@@ -177,12 +177,14 @@ pub struct Types<'a> {
     items: BTreeMap<(usize, usize), SyntaxNode<'a>>,
     /// The inherent implementations of each type of the crate, with the index of their file.
     impls: BTreeMap<(usize, usize), Vec<(usize, SyntaxNode<'a>)>>,
-    /// The trait implementations of each type of the crate.
-    traits: BTreeMap<(usize, usize), Vec<SyntaxNode<'a>>>,
+    /// The trait implementations of each type of the crate, with the index of their file.
+    traits: BTreeMap<(usize, usize), Vec<(usize, SyntaxNode<'a>)>>,
     /// The only `Deref` implementation of a type of the crate, with the index of its file.
     derefs: BTreeMap<(usize, usize), (usize, SyntaxNode<'a>)>,
     /// The crate defines a macro with the name `format`.
     format: bool,
+    /// A trait of the crate declares a method with the name `clone`.
+    clone: bool,
 }
 
 fn text(node: SyntaxNode<'_>) -> &str {
@@ -252,6 +254,7 @@ impl<'a> Types<'a> {
             traits: BTreeMap::new(),
             derefs: BTreeMap::new(),
             format: false,
+            clone: false,
         };
         for (file, (_, tree)) in facts.files().enumerate() {
             for item in tree.root().descendants().filter(|n| n.kind() == N::Item) {
@@ -282,7 +285,7 @@ impl<'a> Types<'a> {
                 types.impls.entry(key).or_default().push((file, item));
                 continue;
             }
-            types.traits.entry(key).or_default().push(item);
+            types.traits.entry(key).or_default().push((file, item));
             // The trait is the first type of the implementation.
             let deref = child(item, N::Type)
                 .and_then(|t| child(t, N::Path))
@@ -300,6 +303,11 @@ impl<'a> Types<'a> {
             .items
             .values()
             .any(|i| named(*i) == Some("macro_rules") && has(*i, "format"));
+        types.clone = types.items.values().any(|i| {
+            has(*i, "trait")
+                && i.child_nodes()
+                    .any(|m| m.kind() == N::Item && has(m, "fn") && named(m) == Some("clone"))
+        });
         types
     }
 
@@ -431,9 +439,120 @@ impl<'a> Types<'a> {
 
     // Whether a trait implementation of the crate gives a type of the crate a function with this name.
     fn implemented(&self, file: usize, start: usize, name: &str) -> bool {
-        self.traits.get(&(file, start)).into_iter().flatten().any(|i| {
+        self.traits.get(&(file, start)).into_iter().flatten().any(|(_, i)| {
             i.child_nodes()
                 .any(|m| m.kind() == N::Item && has(m, "fn") && named(m) == Some(name))
+        })
+    }
+
+    // Whether a bound names the trait `Copy` of the standard library in the scope of the item at `item`.
+    fn marker(&self, file: usize, item: usize, bound: SyntaxNode<'_>) -> bool {
+        let Some((names, None)) = segments(bound) else {
+            return false;
+        };
+        match self.facts.named(file, item, &names, false) {
+            Some(Named::Free | Named::Glob(true)) => names == ["Copy"],
+            Some(Named::Foreign(whole)) => whole == "core::marker::Copy" || whole == "std::marker::Copy",
+            _ => false,
+        }
+    }
+
+    // Whether a type of the crate is `Copy` with these arguments, where `copied` tells it for each argument. A derive
+    // of `Copy` bounds each type parameter by `Copy`. The only implementation of `Copy` in the crate holds when each
+    // argument that it bounds is `Copy`. It must write the type with its parameters and bound them by `Copy` only.
+    fn copy_local(&self, file: usize, start: usize, args: &[Ty], copied: &dyn Fn(&Ty) -> bool) -> bool {
+        let Some(&item) = self.items.get(&(file, start)) else {
+            return false;
+        };
+        let derived = item.child_nodes().any(|a| {
+            a.kind() == N::Attribute
+                && text(a).starts_with("#[derive(")
+                && a.tokens()
+                    .any(|(kind, range)| kind == Kind::Ident && a.source().get(range).is_some_and(|w| w == b"Copy"))
+        });
+        if derived {
+            let prelude = matches!(
+                self.facts.named(file, start, &["Copy"], false),
+                Some(Named::Free | Named::Glob(true))
+            );
+            return prelude && args.iter().all(copied);
+        }
+        let mut found = self.traits.get(&(file, start)).into_iter().flatten().filter(|(f, i)| {
+            child(*i, N::Type)
+                .and_then(|t| child(t, N::Path))
+                .is_some_and(|p| self.marker(*f, i.range().start, p))
+        });
+        let (Some(&(f, implementation)), None) = (found.next(), found.next()) else {
+            return false;
+        };
+        let names = generics(implementation);
+        let written: Vec<&str> = implementation
+            .child_nodes()
+            .filter(|c| c.kind() == N::Type)
+            .last()
+            .and_then(|t| child(t, N::Path))
+            .and_then(|p| child(p, N::Generics))
+            .into_iter()
+            .flat_map(|g| g.child_nodes().filter(|c| c.kind() == N::Type).map(text))
+            .collect();
+        // Each argument names another parameter of the implementation.
+        if written.len() != args.len() || written.len() != names.len() || !names.iter().all(|n| written.contains(n)) {
+            return false;
+        }
+        let scope = self.members(f, implementation, &Ty::Local(file, start, args.to_vec()));
+        let stated = bounds(implementation);
+        let key = implementation.range().start;
+        stated
+            .iter()
+            .all(|(name, bound)| names.contains(name) && self.marker(f, key, *bound))
+            && scope
+                .params
+                .iter()
+                .all(|(name, ty)| !stated.iter().any(|(n, _)| n == name) || copied(ty))
+    }
+
+    // The type as rustc prints it with forced trimmed paths.
+    fn display(&self, ty: &Ty, depth: usize) -> Option<String> {
+        let depth = depth.checked_sub(1)?;
+        let list = |parts: &[Ty]| -> Option<Vec<String>> { parts.iter().map(|p| self.display(p, depth)).collect() };
+        let applied = |name: &str, all: Vec<String>| {
+            if all.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{name}<{}>", all.join(", "))
+            }
+        };
+        Some(match ty {
+            Ty::Ref(mutable, inner) => {
+                format!("&{}{}", if *mutable { "mut " } else { "" }, self.display(inner, depth)?)
+            }
+            Ty::Slice(inner) => format!("[{}]", self.display(inner, depth)?),
+            Ty::Tuple(parts) => match list(parts)?.as_slice() {
+                [one] => format!("({one},)"),
+                all => format!("({})", all.join(", ")),
+            },
+            Ty::Std(name, args) if *name != "Iterator" => applied(name, list(args)?),
+            Ty::Local(file, start, args) => {
+                let item = *self.items.get(&(*file, *start))?;
+                let declared = child(item, N::Generics);
+                // rustc prints the value of a const parameter, and it omits an argument that equals its default.
+                if declared.is_some_and(|g| has(g, "const") || has(g, "=")) {
+                    return None;
+                }
+                let lifetimes = declared.map_or(0, |g| {
+                    g.child_nodes().filter(|c| c.kind() == N::LifetimeParameter).count()
+                });
+                let name = words(item)
+                    .skip_while(|(_, w)| !matches!(*w, "struct" | "enum" | "union"))
+                    .nth(1)
+                    .filter(|(kind, _)| *kind == Kind::Ident)?
+                    .1;
+                let mut all = vec!["'_".to_owned(); lifetimes];
+                all.extend(list(args)?);
+                applied(name, all)
+            }
+            Ty::Param(name) => name.clone(),
+            Ty::Array(_) | Ty::Std(..) | Ty::Unknown => return None,
         })
     }
 
@@ -560,6 +679,27 @@ impl<'a> Types<'a> {
             .and_then(|p| child(p, N::Type))
             .map_or(Ty::Unknown, |t| self.lower(t, &callee.scope, depth))
     }
+}
+
+// The bounds that the generic parameters and the `where` clause of an item state: each path after the name of a
+// parameter or after a bounded type, up to the next `,`, with that name or type.
+fn bounds(item: SyntaxNode<'_>) -> Vec<(&str, SyntaxNode<'_>)> {
+    let mut found = Vec::new();
+    for (list, kind) in [
+        (child(item, N::Generics), N::TypeParameter),
+        (child(item, N::Where), N::Type),
+    ] {
+        let mut current = None;
+        for c in list.iter().flat_map(|l| l.children()) {
+            match c {
+                Element::Node(n) if n.kind() == kind => current = Some(text(n)),
+                Element::Node(n) if n.kind() == N::Path => found.extend(current.map(|name| (name, n))),
+                Element::Node(_) | Element::Token(Kind::Punct(b','), _) => current = None,
+                Element::Token(..) => {}
+            }
+        }
+    }
+    found
 }
 
 // Whether a single name names its item of the standard prelude. Nothing binds it, or only a glob import of the
@@ -744,6 +884,8 @@ fn standard(own: &Ty, name: &str) -> Option<Standard> {
 pub struct Typed<'t, 'a> {
     types: &'t Types<'a>,
     function: SyntaxNode<'a>,
+    /// The implementation or the trait that holds the function directly.
+    owner: Option<SyntaxNode<'a>>,
     scope: Scope<'a>,
     locals: Locals,
     /// The items in the body. Their code has other locals and another `self`, so it has no types here.
@@ -817,6 +959,7 @@ impl<'t, 'a> Typed<'t, 'a> {
         Some(Self {
             types,
             function,
+            owner,
             scope,
             locals,
             inner,
@@ -1491,6 +1634,65 @@ impl<'t, 'a> Typed<'t, 'a> {
             .clone();
         }
         None
+    }
+
+    /// Whether a value of this type is `Copy`, by what the crate states: a primitive type other than `str`, a shared
+    /// reference, a tuple or an array of such types, an `Option` of one, a type of the crate that derives `Copy` or
+    /// implements it with `Copy` bounds only, or a generic parameter with a `Copy` bound. Each other type is not.
+    #[must_use]
+    pub fn copy(&self, ty: &Ty) -> bool {
+        self.copied(ty, DEPTH)
+    }
+
+    fn copied(&self, ty: &Ty, depth: usize) -> bool {
+        let Some(depth) = depth.checked_sub(1) else {
+            return false;
+        };
+        match ty {
+            Ty::Ref(mutable, _) => !mutable,
+            Ty::Std("Option", args) => args.len() == 1 && args.iter().all(|a| self.copied(a, depth)),
+            Ty::Std(name, _) => *name != "str" && PRIMITIVES.contains(name),
+            Ty::Tuple(parts) => parts.iter().all(|p| self.copied(p, depth)),
+            Ty::Array(element) => self.copied(element, depth),
+            Ty::Local(file, start, args) => self.types.copy_local(*file, *start, args, &|a| self.copied(a, depth)),
+            Ty::Param(name) => self.bounded(name),
+            Ty::Slice(_) | Ty::Unknown => false,
+        }
+    }
+
+    // Whether the function or the item that holds it bounds the generic parameter `name` by `Copy`. A trait bounds
+    // `Self` by its supertraits.
+    fn bounded(&self, name: &str) -> bool {
+        [Some(self.function), self.owner].into_iter().flatten().any(|item| {
+            let key = item.range().start;
+            let marker = |b: SyntaxNode<'_>| self.types.marker(self.scope.file, key, b);
+            let supertrait =
+                name == "Self" && has(item, "trait") && item.child_nodes().any(|b| b.kind() == N::Path && marker(b));
+            supertrait || bounds(item).into_iter().any(|(n, b)| n == name && marker(b))
+        })
+    }
+
+    /// The `Copy` type that `clone` gives on a receiver of this type, with the number of dereferences that the receiver
+    /// takes before its borrow, when the call selects `Clone::clone`. The receiver is the type or one reference to
+    /// it. Behind two references, the call clones the inner reference. An inherent `clone` of the type and a trait of
+    /// the crate with a method `clone` give none.
+    #[must_use]
+    pub fn copied_clone(&self, receiver: &Ty) -> Option<(Ty, usize)> {
+        let (ty, derefs) = match receiver {
+            Ty::Ref(_, inner) if inner.is_ref() => return None,
+            Ty::Ref(_, inner) => ((**inner).clone(), 1),
+            other => (other.clone(), 0),
+        };
+        let selected = !self.types.clone && self.types.member(&ty, "clone").is_none();
+        (selected && self.copy(&ty)).then_some((ty, derefs))
+    }
+
+    /// The type as rustc prints it in a diagnostic with forced trimmed paths: each type by its name without its path,
+    /// and each lifetime as `'_`. `None` when a part has no known text, such as the length of an array, the value of
+    /// a const argument or an argument that rustc omits because it equals its default.
+    #[must_use]
+    pub fn display(&self, ty: &Ty) -> Option<String> {
+        self.types.display(ty, DEPTH)
     }
 
     /// Whether a path names a constant of the crate. A local, a static and a const parameter are none.

@@ -1,5 +1,6 @@
-//! The pinned `dereference` pass on the types of the crate: a borrow that the compiler removes again
-//! (`needless_borrow`) and a dereference that it adds itself (`explicit_auto_deref`).
+//! The pinned rules on references and the types of the crate: a borrow that the compiler removes again
+//! (`needless_borrow`), a dereference that it adds itself (`explicit_auto_deref`) and a `clone` of a `Copy` value
+//! (`clone_on_copy`).
 
 use rsc_analysis::{SelfKind, Ty, Typed};
 
@@ -137,6 +138,63 @@ pub(super) fn check(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, auto: bool,
     };
     out.add("clippy::needless_borrow", message, outer.range())
         .replace(MACHINE, text);
+}
+
+/// The pinned `clone_on_copy` on the method call `n` of function `f`: `x.clone()` where the call selects
+/// `Clone::clone` and gives a `Copy` value. The driver skips a call under `&`, the value of a `let ref` and the receiver
+/// of a method that borrows its receiver. The edit is the receiver with a `*` for each dereference that it takes,
+/// in parentheses before a field, an index, `?` or a method.
+pub(super) fn clone_on_copy(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, out: &mut Output) {
+    let (Some("clone"), Some(receiver), None) = (method_name(n), n.method_receiver(), arg(n)) else {
+        return;
+    };
+    let Some((ty, derefs)) = typed.ty(receiver).and_then(|t| typed.copied_clone(&t)) else {
+        return;
+    };
+    let Some(shown) = typed.display(&ty) else { return };
+    let above = ancestors(f, n);
+    // rustc gives a parenthesized expression the range of its parentheses and no node of its own.
+    let paren = |p: Node<'_>| p.kind() == N::Aggregate && src(p).starts_with('(') && one(p).is_some() && !word(p, ",");
+    let wrapped = above.last().copied().filter(|p| paren(*p));
+    let outer = wrapped.unwrap_or(n);
+    let up = above
+        .get(..above.len() - usize::from(wrapped.is_some()))
+        .unwrap_or_default();
+    let same = |c: Node<'_>| c.range() == outer.range();
+    let called = |p: Node<'_>| slice(p, outer.range().end..p.range().end).trim_start().starts_with('(');
+    // Whether the call is the base of a field, an index, `?`, `.await` or a method that takes `self`.
+    let suffix = match up {
+        [.., p] if paren(*p) || prefix(*p).is_some_and(|(o, _)| matches!(o, "&" | "&mut")) => return,
+        [.., p] if p.kind() == N::Statement && word(*p, "let") => {
+            if first(*p).is_some_and(|pattern| word(pattern, "ref")) {
+                return;
+            }
+            false
+        }
+        [.., call, p]
+            if p.kind() == N::Postfix && first(*p).is_some_and(same) && call.method_receiver().is_some_and(same) =>
+        {
+            let kind = method_name(*call).and_then(|name| typed.inherent(&ty, name));
+            if kind != Some(SelfKind::Value) {
+                return;
+            }
+            true
+        }
+        [.., p] if p.kind() == N::Postfix && first(*p).is_some_and(same) => !called(*p),
+        _ => false,
+    };
+    let stars = "*".repeat(derefs);
+    let text = match (derefs, suffix) {
+        (0, _) => src(receiver).to_owned(),
+        (_, true) => format!("({stars}{})", src(receiver)),
+        _ => format!("{stars}{}", src(receiver)),
+    };
+    out.add(
+        "clippy::clone_on_copy",
+        format!("using `clone` on type `{shown}` which implements the `Copy` trait"),
+        outer.range(),
+    )
+    .replace(MACHINE, text);
 }
 
 // An expression that needs no parentheses as a receiver or after a prefix operator.

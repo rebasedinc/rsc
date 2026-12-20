@@ -331,6 +331,52 @@ fn get_first_by_the_type_of_the_receiver() {
     );
 }
 
+/// Contract: `clone_on_copy` reports `x.clone()` where the call selects `Clone::clone` and the value is `Copy`: a
+/// primitive type, a tuple, an `Option`, a type that derives or implements `Copy`, and a generic parameter or `Self`
+/// with a `Copy` bound. The message prints the type as the driver does, and the edit dereferences a borrowed receiver
+/// (probe `copy132`, run 132).
+/// Defect: the 29 findings of 13 corpus packages passed without a finding. A type that is not `Copy`, a receiver behind
+/// two references, a borrow of the result, a `let ref` and a method that borrows the result are the controls.
+#[test]
+fn clone_on_copy_by_the_type_of_the_receiver() {
+    let source = "#[derive(Clone, Copy)]\npub struct Span {\n    pub end: usize,\n}\nimpl Span {\n    pub fn width(self) -> usize {\n        self.end\n    }\n    pub fn wide(&self) -> bool {\n        self.end > 1\n    }\n}\n#[derive(Clone, Copy)]\npub struct Stream<'a>(&'a str);\n#[derive(Clone)]\npub struct Owned(Vec<u8>);\npub struct Scale<T, U>(T, U);\nimpl<T: Clone, U: Clone> Clone for Scale<T, U> {\n    fn clone(&self) -> Self {\n        Scale(self.0.clone(), self.1.clone())\n    }\n}\nimpl<T: Copy, U: Copy> Copy for Scale<T, U> {}\npub trait Interval: Clone + Copy {\n    fn twice(&self) -> Self {\n        self.clone()\n    }\n}\npub fn f(span: &Span, n: usize, m: &mut u32, s: Stream<'_>, o: &Owned, t: &(u8, u16), r: &&Span) -> usize {\n    let _ = (span.clone(), n.clone(), m.clone(), s.clone(), o.clone(), t.clone(), r.clone());\n    let _ = (&span.clone(), span.clone().wide(), Some(n).clone());\n    let ref z = n.clone();\n    let p = (span.clone());\n    span.clone().end + span.clone().width() + *z + p.end\n}\npub fn g<T: Copy>(x: Scale<T, u8>, v: &T, w: Scale<String, u8>) -> T {\n    let _ = (x.clone(), w.clone());\n    v.clone()\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let hits: Vec<_> = check(tree.root(), Group::Spans, |r| r == "clippy::clone_on_copy")
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let text = source.get(hit.finding.range.clone()).unwrap_or_default().to_owned();
+            let message = hit.finding.message.to_string();
+            let edit = hit.finding.edits().into_iter().map(|(_, _, to)| to).collect::<Vec<_>>();
+            (text, message, edit)
+        })
+        .collect();
+    let hit = |at: &str, ty: &str, to: &str| {
+        (
+            at.to_owned(),
+            format!("using `clone` on type `{ty}` which implements the `Copy` trait"),
+            vec![to.to_owned()],
+        )
+    };
+    assert_eq!(
+        hits,
+        [
+            hit("self.clone()", "Self", "*self"),
+            hit("span.clone()", "Span", "*span"),
+            hit("n.clone()", "usize", "n"),
+            hit("m.clone()", "u32", "*m"),
+            hit("s.clone()", "Stream<'_>", "s"),
+            hit("t.clone()", "(u8, u16)", "*t"),
+            hit("Some(n).clone()", "Option<usize>", "Some(n)"),
+            hit("(span.clone())", "Span", "*span"),
+            hit("span.clone()", "Span", "(*span)"),
+            hit("span.clone()", "Span", "(*span)"),
+            hit("x.clone()", "Scale<T, u8>", "x"),
+            hit("v.clone()", "T", "*v"),
+        ]
+    );
+}
+
 /// Contract: `chunks_exact_to_as_chunks` reports a constant chunk size on a slice from Rust 1.88, as the pinned driver
 /// does (probe `chunks124`, run 124). Defect: the 15 findings of 9 corpus packages passed without a finding. A size
 /// from a variable and an older minimum Rust version are the controls.

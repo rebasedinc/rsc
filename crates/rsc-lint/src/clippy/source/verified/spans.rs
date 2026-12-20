@@ -3,6 +3,11 @@ use super::*;
 pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
     // The types of each function, in the order of the source.
     let known: Vec<_> = functions(root).filter_map(|f| Some((f, exports.typed(f)?))).collect();
+    // The function that holds a node, with its types.
+    let around = |n: Node<'_>| {
+        let at = known.partition_point(|(f, _)| f.range().end <= n.range().start);
+        known.get(at).filter(|(f, _)| f.range().start <= n.range().start)
+    };
     for item in items(root) {
         for n in item.descendants() {
             match n.kind() {
@@ -46,12 +51,16 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                 }
                 N::Prefix => {
                     borrow(item, n, out);
-                    let at = known.partition_point(|(f, _)| f.range().end <= n.range().start);
-                    if let Some((f, typed)) = known.get(at).filter(|(f, _)| f.range().start <= n.range().start) {
+                    if let Some((f, typed)) = around(n) {
                         references::check(typed, *f, n, false, out);
                     }
                 }
-                N::Postfix => postfix(root, item, n, out),
+                N::Postfix => {
+                    postfix(root, item, n, out);
+                    if let Some((f, typed)) = around(n) {
+                        references::clone_on_copy(typed, *f, n, out);
+                    }
+                }
                 N::Binary => comparison(item, n, out),
                 _ => {}
             }
