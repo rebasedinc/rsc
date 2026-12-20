@@ -11407,3 +11407,47 @@ macro_rules! uuid_handle {
     }
     check(matcher, matcher, Edition::E2024, StyleEdition::E2024);
 }
+
+/// A trailing comma in an attribute list stays, but it does not count toward the 70-column width of the list
+/// (`attr_fn_like_width`; `definitive_tactic` measures the horizontal list without its trailing separator). Before,
+/// `all(..,)` with 70 columns of arguments took a row for each argument. The list of 71 columns is the control. The
+/// source is the pinned rustfmt output in both styles.
+#[test]
+fn a_trailing_comma_does_not_count_toward_the_attribute_list_width() {
+    let source = br#"#[cfg(all(feature = "Document", feature = "DomQuad", feature = "DomRectReadOnly",))]
+fn a() {}
+#[cfg(all(feature = "Document", feature = "DomQuad",))]
+fn b() {}
+#[cfg(all(feature = "Document", feature = "DomQuad", feature = "DomRectReadOnly"))]
+fn c() {}
+#[cfg(all(
+    feature = "Document",
+    feature = "DomQuad",
+    feature = "DomRectReadOnly",
+    feature = "Text",
+    feature = "X"
+))]
+fn d() {}
+#[cfg(all(
+    feature = "Document",
+    feature = "DomQuad",
+    feature = "DomRectReadOnlyX",
+))]
+fn e() {}
+"#;
+    let joined = br#"#[cfg(all(feature = "Document", feature = "DomQuad", feature = "DomRectReadOnly",))]
+fn a() {}
+#[cfg(all(feature = "Document", feature = "DomQuad",))]
+fn b() {}
+#[cfg(all(feature = "Document", feature = "DomQuad", feature = "DomRectReadOnly"))]
+fn c() {}
+#[cfg(all(feature = "Document", feature = "DomQuad", feature = "DomRectReadOnly", feature = "Text", feature = "X"))]
+fn d() {}
+#[cfg(all(feature = "Document", feature = "DomQuad", feature = "DomRectReadOnlyX",))]
+fn e() {}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}

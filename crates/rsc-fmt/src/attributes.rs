@@ -314,7 +314,8 @@ pub(super) fn write_meta(
                 && let Some(i) = current
             {
                 let group = &mut groups[i];
-                group.width = offset - group.width;
+                // A trailing comma stays, but the width limit of a horizontal list does not count it.
+                group.width = offset - group.width - usize::from(after_comma);
                 group.vertical = group.multiple && (group.vertical || group.width > lim.attr);
                 current = group.parent;
                 if group.vertical
