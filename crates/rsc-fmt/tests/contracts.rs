@@ -9986,3 +9986,41 @@ fn f() {
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// Rustfmt takes one column for `]` from the width of each nested attribute list (`MetaItem::rewrite_result`), so
+/// a list at depth `d` has `2 * d` columns less than the row. Before, the formatter counted the closing delimiters
+/// once and joined an attribute that ends at the line limit (`reqwest`, `sysinfo`). The first attribute is the
+/// pinned rustfmt output at column 12, where its row would end at column 100. The second is its control at column 8.
+/// Rustfmt lays out an item beside other items at the indentation of a vertical list, and the count starts again
+/// there. So the row limit splits neither `not(..)` in the third attribute nor `any(..)` in the fourth, which both
+/// end at column 100.
+#[test]
+fn a_nested_attribute_list_loses_a_column_at_each_depth() {
+    let source = b"fn reduced() {
+    {
+        {
+            #[cfg(not(all(
+                target_arch = \"wasm32\",
+                any(target_os = \"unknown\", target_os = \"none\")
+            )))]
+            if let Some(hyper_err) = err.downcast_ref::<hyper::Error>() {}
+        }
+        #[cfg(not(all(target_arch = \"wasm32\", any(target_os = \"unknown\", target_os = \"none\"))))]
+        if let Some(hyper_err) = err.downcast_ref::<hyper::Error>() {}
+        {
+            {
+                {
+                    #[cfg(all(feature = \"webgl\", target_arch = \"wasm32\", not(feature = \"webgpu\")))]
+                    {}
+                }
+                #[cfg(all(linux_raw, not(any(target_arch = \"powerpc64\", target_arch = \"x86_64\"))))]
+                check_renamed_struct_field!(Stat, stat, __pad1);
+            }
+        }
+    }
+}
+";
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}

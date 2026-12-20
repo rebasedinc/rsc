@@ -285,6 +285,7 @@ pub(super) fn write_meta(
     if !derive && (column + width > limit || width - open.len() > lim.attr) {
         let mut current: Option<usize> = None;
         let mut offset = open.len();
+        let mut item = offset;
         let mut after_comma = false;
         metadata(node, prefix, derive, |text, space, _, _| {
             if let Some(i) = current {
@@ -300,6 +301,8 @@ pub(super) fn write_meta(
             if text == b"(" {
                 groups.push(MetaGroup {
                     parent: current,
+                    item,
+                    open: offset + 1,
                     width: offset + 1,
                     multiple: false,
                     has_child: false,
@@ -321,6 +324,9 @@ pub(super) fn write_meta(
             }
             after_comma = text == b",";
             offset += text.iter().position(|&b| b == b'\n').unwrap_or(text.len()) + usize::from(space);
+            if matches!(text, b"(" | b",") {
+                item = offset;
+            }
         })
         .expect("the metadata passed validation");
         if groups.is_empty() && column + width > lim.max && path != Some(b"doc") {
@@ -334,7 +340,7 @@ pub(super) fn write_meta(
     let mut col = column + open.len();
     let mut indent = 0;
     let mut newline = false;
-    metadata(node, prefix, derive, |text, space, depth, _| {
+    metadata(node, prefix, derive, |text, space, _, _| {
         let closing = text == b")" && current.is_some_and(|i| groups[i].vertical);
         if closing {
             indent -= 1;
@@ -353,10 +359,26 @@ pub(super) fn write_meta(
         col += text.len();
         newline = false;
         if text == b"(" && !groups.is_empty() {
+            // Rustfmt takes one column for `]` from the width at each nested list, beside the column of each `)`.
+            // It lays out an item of a list with more items at the indentation of a vertical list, with the full
+            // row and a comma. The count of nested lists starts again at that item.
+            let (mut root, mut levels) = (next, 0);
+            let outer = loop {
+                match groups[root].parent {
+                    Some(parent) if groups[parent].multiple => break Some(parent),
+                    Some(parent) => (root, levels) = (parent, levels + 1),
+                    None => break None,
+                }
+            };
+            let end = match outer {
+                Some(list) if groups[list].vertical => col + 3,
+                Some(_) => column + (indent + 1) * 4 + groups[next].open - groups[root].item + 3,
+                None => col + 2,
+            };
             let group = &mut groups[next];
             group.vertical |= !(safety_wrapper && group.parent.is_none())
                 && (group.multiple || !group.has_child)
-                && col + group.width + depth + 2 > limit;
+                && end + group.width + 2 * levels > limit;
             newline = group.vertical;
             indent += usize::from(newline);
             current = Some(next);
@@ -462,6 +484,9 @@ fn write_derive(
 
 struct MetaGroup {
     parent: Option<usize>,
+    // The flat offsets of the name and of the first item.
+    item: usize,
+    open: usize,
     width: usize,
     multiple: bool,
     has_child: bool,
