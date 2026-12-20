@@ -10858,3 +10858,30 @@ fn a_slice_type_counts_its_space_after_const_or_a_lifetime() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// A repeat array is a pair, not a list: below its binding it takes one row unless a record in it must break
+/// (`prefer_next_line`). Before, a repeat array with a short record stayed beside its binding at column 101
+/// (brotli-decompressor `[HuffmanCode { .. }; LITERAL_TABLE_WINDOW]`). The wide record is the control. The source
+/// is the pinned rustfmt output in both styles.
+#[test]
+fn a_repeat_array_moves_below_its_binding_as_one_row() {
+    let source = br#"static EMPTY_LITERAL_TABLE: LiteralTable =
+    [HuffmanCode { value: 0, bits: 0 }; LITERAL_TABLE_WINDOW];
+const _: [(); 1] =
+    [(); (BROTLI_HUFFMAN_MAX_SIZE_258 as usize <= INSERT_COPY_TABLE_WINDOW) as usize];
+static WIDE: LiteralTable = [HuffmanCode {
+    value: 0,
+    bits: 0,
+    extra_field_name: 0,
+}; LITERAL_TABLE_WINDOW];
+"#;
+    let joined =
+        br#"static EMPTY_LITERAL_TABLE: LiteralTable = [HuffmanCode { value: 0, bits: 0 }; LITERAL_TABLE_WINDOW];
+const _: [(); 1] = [(); (BROTLI_HUFFMAN_MAX_SIZE_258 as usize <= INSERT_COPY_TABLE_WINDOW) as usize];
+static WIDE: LiteralTable = [HuffmanCode { value: 0, bits: 0, extra_field_name: 0 }; LITERAL_TABLE_WINDOW];
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}

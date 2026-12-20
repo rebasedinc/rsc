@@ -7818,6 +7818,17 @@ pub(super) fn move_value(
             _ => return false,
         }
     }
+    // A repeat array is a pair, not a list. Below the binding it takes one row unless a record must break.
+    if value.kind() == NodeKind::Aggregate
+        && value.text().starts_with(b"[")
+        && value
+            .children()
+            .any(|c| matches!(c, Element::Token(Kind::Punct(b';'), _)))
+    {
+        return !value
+            .descendants()
+            .any(|n| crate::layout::record_open(lim, n).is_some());
+    }
     matches!(value.kind(), NodeKind::Path | NodeKind::Literal)
         || value.kind() == NodeKind::Expression && value.child_nodes().any(|n| n.kind() == NodeKind::Block)
         || value.kind() == NodeKind::Aggregate
