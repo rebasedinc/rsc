@@ -10378,3 +10378,36 @@ fn a_tuple_with_a_multi_row_macro_call_takes_its_own_rows() {
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// A cast counts toward the call width of the arguments before a final closure, as in rustfmt's
+/// `LimitedHorizontalVertical` list tactic. Before, the sum skipped a binary argument, so the closure overflowed
+/// after a first row of 150 columns (pyo3 `PyCapsule::new_with_value_and_destructor`). The source is the pinned
+/// rustfmt output in both styles.
+#[test]
+fn a_cast_argument_counts_toward_the_call_width() {
+    let source = br#"fn a() {
+    let capsule = PyCapsule::new_with_value_and_destructor(
+        py,
+        (&mut dropped) as *mut _ as usize,
+        c"borrowed_ptr_constructors",
+        |ptr, _| unsafe { core::ptr::write(ptr as *mut bool, true) },
+    )
+    .unwrap();
+    let capsule = PyCapsule::new_with_value_and_destructor(
+        py,
+        x as *mut _,
+        "borrowed_ptr_constructors_and_more_text_and_more",
+        |ptr, _| unsafe { core::ptr::write(ptr as *mut bool, true) },
+    );
+}
+"#;
+    let joined = br#"fn a() {
+    let capsule = PyCapsule::new_with_value_and_destructor(py, (&mut dropped) as *mut _ as usize, c"borrowed_ptr_constructors", |ptr, _| unsafe { core::ptr::write(ptr as *mut bool, true) }).unwrap();
+    let capsule = PyCapsule::new_with_value_and_destructor(py, x as *mut _, "borrowed_ptr_constructors_and_more_text_and_more", |ptr, _| unsafe { core::ptr::write(ptr as *mut bool, true) });
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}

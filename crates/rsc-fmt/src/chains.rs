@@ -5509,7 +5509,7 @@ pub(super) fn long_argument_list(lim: crate::Limits, node: SyntaxNode<'_>) -> bo
             // Count tuple arguments from their own delimiters in that case.
             if matches!(
                 arg.kind(),
-                NodeKind::Path | NodeKind::Literal | NodeKind::Postfix | NodeKind::Prefix
+                NodeKind::Path | NodeKind::Literal | NodeKind::Postfix | NodeKind::Prefix | NodeKind::Binary
             ) || arg.kind() == NodeKind::Aggregate && arg.text().starts_with(b"(")
             {
                 // A nested closure can gain a block after the surrounding argument list has split.
