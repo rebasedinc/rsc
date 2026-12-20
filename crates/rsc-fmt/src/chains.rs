@@ -2108,11 +2108,19 @@ impl<'s> Shape<'s> {
                     && (self.root.kind() == NodeKind::Aggregate && self.root.text().starts_with(b"(")
                         || crate::macro_args::call_group(self.root).is_some())
                     && flat_call(lim, method)
-                // A long function name has no earlier break unless its type arguments wrap.
+                // A long function name has no earlier break unless its type arguments wrap. Rustfmt keeps the method
+                // beside its receiver when the wrapped arguments take five rows or more, or when they also wrap on a
+                // row of their own: the name then passes the call width at the closing bracket
+                // (`format_last_child`, `last_item_shape`).
                 || argument.is_some_and(|arg| {
                     function_open(arg).is_some_and(|open| {
-                        !arg.text()[..open - arg.range().start].contains(&b'<')
-                            && flat_width(lim, arg, open, open, None).is_some_and(|(prefix, _)| prefix > lim.call)
+                        !arg.descendants().any(|n| {
+                            let end = n.range().end;
+                            n.kind() == NodeKind::Generics
+                                && end <= open
+                                && (n.children().filter(|c| matches!(c, Element::Token(Kind::Punct(b','), _))).count() > 1
+                                    || flat_width(lim, arg, end, end, None).is_none_or(|(name, _)| name > lim.call))
+                        }) && flat_width(lim, arg, open, open, None).is_some_and(|(prefix, _)| prefix > lim.call)
                     }) && !multiline_call(lim, arg)
                 })
                 || inline_chain(lim,

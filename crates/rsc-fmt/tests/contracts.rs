@@ -10175,3 +10175,35 @@ fn an_assignment_closure_body_that_fits_takes_no_braces() {
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// Rustfmt keeps the last method beside its receiver, with a split argument, only when the split takes five rows or
+/// more, or when the argument takes as many rows below the receiver (`format_last_child`). The type arguments of a
+/// call argument wrap below the receiver when its name passes the call width at the closing bracket
+/// (`last_item_shape`). Before, the formatter kept each method with a type argument beside its receiver and wrapped
+/// the type (Bevy `in_set`). The source is the pinned rustfmt output in both styles: the first chain splits, the
+/// second and the third wrap the types beside the receiver.
+#[test]
+fn a_method_moves_below_its_receiver_before_one_type_argument_wraps() {
+    let source = b"fn a() {
+    app.add_systems(
+        StateTransition,
+        register_transition(\"computed transition\")
+            .in_set(TransitionSchedules::<TransitionTestingComputedState>::default()),
+    );
+    let x = register_transition(\"computed transition\").in_set(TransitionSchedules::<
+        TransitionTestingComputedStateeeeeeeeeeeeeeeeeeee,
+    >::default());
+    app.add_systems(
+        StateTransition,
+        register_transition(\"computed transition\").in_set(TransitionSchedules::<
+            Transition,
+            Bbbbbbbbbbbbbbbbbbbbb,
+            C,
+        >::defaulttttttt()),
+    );
+}
+";
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}
