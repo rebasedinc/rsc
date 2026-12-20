@@ -10411,3 +10411,40 @@ fn a_cast_argument_counts_toward_the_call_width() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// A free call overflows its final callback only when the row fits through the opening brace of the callback, as
+/// in rustfmt's `last_item_shape`. Before, a flat callback after short arguments overflowed on a row of 112 columns
+/// (arrow-buffer `from_bitwise_binary_op`). The second call is the control: its callback header fits and keeps
+/// its braces. The source is the pinned rustfmt output in both styles.
+#[test]
+fn a_free_call_overflows_its_callback_only_when_the_header_fits() {
+    let source = br#"fn a() {
+    {
+        let result = BooleanBuffer::from_bitwise_binary_op(
+            left,
+            left_offset,
+            right,
+            right_offset,
+            len,
+            |a, b| a & b,
+        );
+        let matches = BooleanArray::from_unary(array, |haystack| {
+            finder.find(haystack).is_some() != negate && haystack.len() > minimum_length
+        });
+    }
+}
+"#;
+    let joined = br#"fn a() {
+    {
+        let result = BooleanBuffer::from_bitwise_binary_op(left, left_offset, right, right_offset, len, |a, b| a & b);
+        let matches = BooleanArray::from_unary(array, |haystack| {
+            finder.find(haystack).is_some() != negate && haystack.len() > minimum_length
+        });
+    }
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}

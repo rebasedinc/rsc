@@ -4996,6 +4996,13 @@ fn list_open<'s>(
             } else {
                 CallFit::ClosureList(args.required)
             };
+        } else if closure_list
+            .as_ref()
+            .is_some_and(|list| list.call_tail && !chains::method_call(node))
+            && let Some((_, header)) = chains::callback_row(lim, node)
+        {
+            // A free call overflows its final callback only when the row fits through the opening brace.
+            fit = CallFit::ClosureList(chains::line_width(header));
         } else if let Some(args) = closure_list
             .as_ref()
             .filter(|list| list.call_tail && chains::method_call(node))
