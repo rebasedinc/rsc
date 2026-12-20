@@ -27,6 +27,7 @@ mod modules;
 mod numbers;
 mod operators;
 mod options;
+mod package;
 mod patterns;
 mod platform;
 mod reachability;
@@ -45,6 +46,8 @@ use super::{
 };
 use crate::clippy::{binary, config::ClippyConfig};
 use rsc_analysis::method_name;
+
+pub use package::{Found, Package, check_crate};
 
 type Node<'a> = SyntaxNode<'a>;
 type Span = Range<usize>;
@@ -536,23 +539,11 @@ pub fn check_configured(
 // A setting of `clippy.toml` replaces the threshold or the minimum version that the host passed with the group.
 // `msrv` takes precedence over the `rust-version` of the package, as in the pinned driver.
 fn configure<'a>(group: Group<'a>, config: &ClippyConfig) -> Group<'a> {
-    let set = |key: &str, value: u64| {
-        if config.sets(key) {
-            config.integer(key).unwrap_or(value)
-        } else {
-            value
-        }
-    };
+    let set = |key: &str, value: u64| setting(config, key, value);
     let size = |key: &str, value: usize| {
         usize::try_from(set(key, u64::try_from(value).unwrap_or(u64::MAX))).unwrap_or(usize::MAX)
     };
-    let minor = |value: u32| {
-        config
-            .msrv()
-            .filter(|v| v[0] == 1)
-            .and_then(|v| u32::try_from(v[1]).ok())
-            .unwrap_or(value)
-    };
+    let minor = |value: u32| msrv(config, value);
     match group {
         Group::Bindings(limit) => Group::Bindings(set("single-char-binding-names-threshold", limit)),
         Group::Operators(m) => Group::Operators(minor(m)),
@@ -630,6 +621,24 @@ fn configure<'a>(group: Group<'a>, config: &ClippyConfig) -> Group<'a> {
         },
         other => other,
     }
+}
+
+// The integer value of a key that `clippy.toml` sets, else `value`.
+fn setting(config: &ClippyConfig, key: &str, value: u64) -> u64 {
+    if config.sets(key) {
+        config.integer(key).unwrap_or(value)
+    } else {
+        value
+    }
+}
+
+// The minor number of the `msrv` of `clippy.toml`, else `minor`.
+fn msrv(config: &ClippyConfig, minor: u32) -> u32 {
+    config
+        .msrv()
+        .filter(|v| v[0] == 1)
+        .and_then(|v| u32::try_from(v[1]).ok())
+        .unwrap_or(minor)
 }
 
 // The file alone as the root of a crate: no external crate and no active `cfg` option. Each other module file is empty.

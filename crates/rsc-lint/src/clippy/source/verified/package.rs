@@ -1,0 +1,293 @@
+//! One crate as the driver checks it in one build: each group, [`SourceChecks`], [`AttributeChecks`] and
+//! [`types::Limits`] on each module file, with the levels of the package, the crate and each file.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::*;
+use crate::{
+    CheckError, Level,
+    catalog::{Entry, clippy},
+    clippy::{AttributeChecks, Decision, SourceChecks, SourcePolicy, types},
+};
+
+/// The settings of the package around one crate. The host reads them, and the check reads no file.
+#[derive(Clone, Copy, Debug)]
+pub struct Package<'a> {
+    /// The minor number of the minimum Rust 1.x version, or `u32::MAX` when the package states none.
+    /// The `msrv` of `clippy.toml` wins, as in the driver.
+    pub minor: u32,
+    /// The settings of the package's `clippy.toml`.
+    pub config: &'a ClippyConfig,
+    /// The external crates by the names that the code uses.
+    pub crates: &'a [&'a str],
+    /// The dependency macros that `#[clippy::format_args]` marks, as `log::info`. See [`format_macros`].
+    pub macros: &'a [&'a str],
+}
+
+/// A finding with its effective level, or the error of a file.
+pub type Found<'f> = Result<(Level, SourceMatch<'f>), CheckError<'static>>;
+
+// The rules of the passes before expansion. The driver runs them on each loaded file before `cfg` removes code
+// (attrs::EarlyAttributes, nonstandard_macro_braces), so they also report inactive code.
+const EARLY: [&str; 5] = [
+    "clippy::non_minimal_cfg",
+    "clippy::deprecated_cfg_attr",
+    "clippy::deprecated_clippy_cfg_attr",
+    "clippy::unnecessary_clippy_cfg",
+    "clippy::nonstandard_macro_braces",
+];
+
+/// Check each module file of a crate in a build without tests. `level` gives the level of a rule before source
+/// attributes: from the `[lints]` table of Cargo, the command line or the default of the pinned driver.
+/// Apply the attributes of the crate root, of each `mod` item above a file and of the file. Drop each finding in code
+/// that the host `cfg` removes or in a `#[test]` function. Each result holds the index of its file in `facts`.
+/// A file with a syntax error or an unreadable policy gives its error and no finding.
+pub fn check_crate<'f>(
+    facts: &'f rsc_resolve::Crate<'_>,
+    package: &Package<'_>,
+    level: impl Fn(Entry<'static>) -> Level,
+) -> Vec<(usize, Found<'f>)> {
+    let config = package.config;
+    let minor = msrv(config, package.minor);
+    // A conditional attribute counts as inactive.
+    let policies: Vec<_> = facts
+        .files()
+        .map(|(_, tree)| SourcePolicy::read(tree, 1 << 24, |_| false))
+        .collect();
+    let crate_policy = match policies.first() {
+        Some(Ok(policy)) => policy,
+        Some(Err(e)) => return vec![(0, Err(e.clone()))],
+        None => return Vec::new(),
+    };
+    // A file inherits the levels at the `mod` items above it, as the driver applies `#[allow(..)] mod m;` to `m.rs`.
+    let inherit = |file: usize, e: Entry<'static>| -> Option<Level> {
+        let Decision::Level(mut inherited) = crate_policy.crate_level(e.name, e.groups, level(e)) else {
+            return None;
+        };
+        let mut chain = Vec::new();
+        let mut at = facts.declaration(file);
+        while let Some(d) = at.filter(|_| chain.len() < 64) {
+            chain.push(d);
+            at = facts.declaration(d.0);
+        }
+        for (parent, offset) in chain.into_iter().rev() {
+            match policies
+                .get(parent)?
+                .as_ref()
+                .ok()?
+                .at(offset, e.name, e.groups, inherited)?
+            {
+                Decision::Level(l) => inherited = l,
+                Decision::Expect(_) => return None,
+            }
+        }
+        Some(inherited)
+    };
+    let limits = types::Limits {
+        avoid_breaking_exported_api: config
+            .boolean("avoid-breaking-exported-api")
+            .filter(|_| config.sets("avoid-breaking-exported-api"))
+            .unwrap_or(true),
+        complexity: setting(config, "type-complexity-threshold", 250),
+        vec_box: setting(config, "vec-box-size-threshold", 4096),
+    };
+    let rust = (1, u16::try_from(minor).unwrap_or(u16::MAX));
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (file, ((path, tree), policy)) in facts.files().zip(&policies).enumerate() {
+        // The selected branch of a `cfg_if!` is a second tree of its file. The file holds it as a macro call.
+        if !seen.insert(path) {
+            continue;
+        }
+        let policy = match (tree.diagnostics().first(), policy) {
+            (Some(d), _) => Err(CheckError::Syntax(d.clone())),
+            (None, policy) => policy.as_ref().map_err(Clone::clone),
+        };
+        let policy = match policy {
+            Ok(policy) => policy,
+            Err(e) => {
+                out.push((file, Err(e)));
+                continue;
+            }
+        };
+        let root = tree.root();
+        let exports = Exports::new(facts, file);
+        // A rule can be on in part of the file when the file names it or one of its groups.
+        let text = src(root);
+        let named: BTreeSet<&str> = text
+            .match_indices("clippy::")
+            .filter_map(|(i, _)| {
+                text.get(i..)?
+                    .split(|c: char| !c.is_alphanumeric() && c != '_' && c != ':')
+                    .next()
+            })
+            .collect();
+        let enabled = |rule: &'static str| {
+            clippy(rule).is_some_and(|e| {
+                inherit(file, e).is_none_or(|l| l != Level::Allow) || e.selectors().any(|s| named.contains(s))
+            })
+        };
+        // The driver lints after `cfg` removes code, and the build has no tests. An item without facts is removed.
+        // A macro call, a `macro_rules!` and an extern block have no facts of their own.
+        let dead: Vec<Span> = nodes(root, N::Item)
+            .filter(|n| facts.item(file, *n).is_none() && !word(*n, "!") && !(word(*n, "extern") && word(*n, "{")))
+            .chain(
+                root.descendants()
+                    .filter(|n| n.child_nodes().any(|a| a.kind() == N::Attribute && src(a) == "#[test]")),
+            )
+            .map(|n| n.range())
+            .collect();
+        let mut emit = |site: usize, hit: SourceMatch<'f>| {
+            let r = &hit.range;
+            let removed =
+                facts.active(file, r) == Some(false) || dead.iter().any(|d| d.start <= r.start && r.end <= d.end);
+            if removed && !EARLY.contains(&hit.rule) {
+                return;
+            }
+            if let Some(e) = clippy(hit.rule)
+                && let Some(Decision::Level(l)) = inherit(file, e).and_then(|i| policy.at(site, hit.rule, e.groups, i))
+                && l != Level::Allow
+            {
+                out.push((file, Ok((l, hit))));
+            }
+        };
+        // The files below the directory of the module, by their path in that directory.
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let dir = match name {
+            "mod.rs" | "lib.rs" | "main.rs" => parent,
+            _ => path.strip_suffix(".rs").unwrap_or(path),
+        };
+        let files: Vec<(&str, &str)> = facts
+            .files()
+            .filter_map(|(p, t)| {
+                let p = if dir.is_empty() {
+                    p
+                } else {
+                    p.strip_prefix(dir)?.strip_prefix('/')?
+                };
+                Some((p, str::from_utf8(t.source()).ok()?))
+            })
+            .collect::<BTreeMap<_, _>>()
+            .into_iter()
+            .collect();
+        for group in [
+            Group::Signatures,
+            Group::Bindings(4),
+            Group::Operators(minor),
+            Group::Patterns(minor),
+            Group::Loops,
+            Group::Format {
+                minor,
+                mixed: true,
+                macros: package.macros,
+            },
+            Group::Docs(None),
+            Group::Numbers,
+            Group::Booleans(minor),
+            Group::Spans,
+            Group::Statements,
+            Group::Storage,
+            Group::Definitions(minor),
+            Group::Strings,
+            Group::Lifetimes,
+            Group::Traits,
+            Group::Members,
+            Group::Branches,
+            Group::Options,
+            Group::Arithmetic(minor),
+            Group::Expressions,
+            Group::Collections,
+            Group::Iterators(minor),
+            Group::Borrows,
+            Group::Platform,
+            Group::External,
+            Group::Standard(minor),
+            Group::Imports {
+                limit: 2,
+                rename: ("", ""),
+                crates: package.crates,
+            },
+            Group::Spelling {
+                minimum: 1,
+                nesting: 0,
+                module: None,
+                allowed: &["i", "j", "x", "y", "z", "w", "n"],
+            },
+            Group::Modules {
+                files: &files,
+                limit: 1_000_000,
+                braces: &[],
+                ordering: &["enum", "impl", "module", "struct", "trait"],
+            },
+            Group::Settings {
+                disallowed: &[],
+                minor,
+                complexity: 25,
+            },
+            Group::Futures {
+                sizes: &[],
+                limit: 16_384,
+                held: &[],
+            },
+            Group::Layout {
+                frames: &[],
+                array: 16_384,
+                stack: 512_000,
+                by_value: 256,
+                variant: 200,
+            },
+            Group::Flow(&[]),
+            Group::Macros(&[]),
+        ] {
+            // The only error is invalid UTF-8, a syntax error that stopped the file above.
+            for report in check_configured(root, group, enabled, Some(exports), config).unwrap_or_default() {
+                // An included report refers to other source.
+                if !report.included {
+                    let hit = report.finding;
+                    emit(hit.range.end.saturating_sub(1).max(hit.range.start), hit);
+                }
+            }
+        }
+        let mut checks = SourceChecks::default().minimum(minor).exports(exports);
+        for node in root.descendants() {
+            checks.visit(node, |_, _| true, |hit| emit(hit.site, hit));
+        }
+        // The policy read above succeeded on the same tree, so this check has no other error.
+        if let Ok((_, found)) = AttributeChecks::new(|_| true).check(tree, usize::MAX, rust, |_| true) {
+            for hit in found {
+                emit(hit.site, hit);
+            }
+        }
+        // Each field type, and each signature outside a trait impl.
+        let exported = |n: Node<'_>| {
+            facts
+                .item(file, n)
+                .and_then(|i| i.effective)
+                .is_some_and(|e| e.reachable == rsc_resolve::Visibility::Public)
+        };
+        let impls: Vec<Span> = nodes(root, N::Item)
+            .filter(|n| word(*n, "impl") && word(*n, "for"))
+            .map(|n| n.range())
+            .collect();
+        for node in root.descendants() {
+            if node.kind() == N::Field
+                && let Some(ty) = child(node, N::Type)
+                && let Ok(Some(hit)) = limits.check(ty, exported(node), None)
+            {
+                emit(hit.site, hit);
+            }
+            if function(node)
+                && child(node, N::Block).is_some()
+                && !impls
+                    .iter()
+                    .any(|r| r.start < node.range().start && node.range().end <= r.end)
+                && let Ok(found) = limits.signature(node, exported(node))
+            {
+                for hit in found {
+                    emit(hit.site, hit);
+                }
+            }
+        }
+    }
+    out
+}

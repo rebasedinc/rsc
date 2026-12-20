@@ -747,6 +747,22 @@ Count a raw use such as `r#name.capacity()` against the binding `name`. Keep the
 Recheck each proposal after the previous change. A stale range can select a different expression.
 The [reference cases](../../crates/rsc-lint/tests/fixtures/cases.rs) keep the competing edits and their original applicability.
 
+## Check a crate
+
+[`verified::check_crate`](../../crates/rsc-lint/src/clippy/source/verified/package.rs) checks one crate as the
+driver does in one build without tests. A host calls it once for each crate.
+
+1. Read the module facts with `rsc_resolve::Crate::read`. Supply the edition, the external crates and the host `cfg`.
+2. Supply a `Package`: the minimum Rust minor version, the `clippy.toml` settings, the external crates and the format macros.
+3. Supply the level of each rule before source attributes. Read it from the Cargo `[lints]` table and the command line.
+
+The check runs each group, `SourceChecks`, `AttributeChecks` and `types::Limits` on each module file.
+The attributes of the crate root, of each `mod` item above a file and of the file then decide each level.
+Code that a false `cfg` removes and a `#[test]` function give no finding.
+The rules of the passes before expansion, such as `non_minimal_cfg`, also report removed code, as in the driver.
+A rule that reads the level of another rule, such as `question_mark` with `question_mark_used`, reads the file level.
+A file with a syntax error gives its error and no finding.
+
 ## Semantic inputs
 
 ### Stated types

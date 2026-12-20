@@ -263,6 +263,56 @@ fn single_imports_in_public_modules() {
     assert_eq!(found, ["b.rs"]);
 }
 
+/// `check_crate` gives a host the result of the driver for one crate build without tests. The host level of a rule
+/// applies below the attributes of the crate root, of the `mod` item above a file and of the file. Code that a false
+/// `cfg` removes and a `#[test]` function give no finding. A file with a syntax error gives its error and no finding.
+/// A defect in the level order, in code removal or in the error of a file changes a row.
+#[test]
+fn crate_check() {
+    use rsc_lint::{
+        CheckError, Level,
+        clippy::{
+            config::ClippyConfig,
+            verified::{Package, check_crate},
+        },
+    };
+    const ROOT: &str = "#[allow(clippy::needless_return)]\nmod quiet;\nmod loud;\nmod broken;\n#[cfg(feature = \"off\")]\nfn gone() -> u32 {\n    return 1;\n}\n#[test]\nfn t() -> Result<(), ()> {\n    return Ok(());\n}\npub fn f() -> u32 {\n    return 1;\n}\n";
+    const BODY: &str = "pub fn g() -> u32 {\n    return 1;\n}\n";
+    let facts = read(&[
+        ("lib.rs", ROOT),
+        ("quiet.rs", BODY),
+        ("loud.rs", BODY),
+        ("broken.rs", "fn f( {}\n"),
+    ]);
+    let config = ClippyConfig::default();
+    let package = Package {
+        minor: u32::MAX,
+        config: &config,
+        crates: &[],
+        macros: &[],
+    };
+    let rule = "clippy::needless_return";
+    let level = |e: rsc_lint::catalog::Entry<'static>| if e.name == rule { Level::Deny } else { Level::Allow };
+    let paths: Vec<&str> = facts.files().map(|(p, _)| p).collect();
+    let mut found: Vec<_> = check_crate(&facts, &package, level)
+        .into_iter()
+        .map(|(file, r)| {
+            let r = r.map(|(level, hit)| (level, hit.rule, hit.range.start));
+            (paths[file], r.map_err(|e| matches!(e, CheckError::Syntax(_))))
+        })
+        .collect();
+    found.sort_by_key(|row| row.0);
+    let at = |text: &str| text.rfind("return 1;").unwrap_or_default();
+    assert_eq!(
+        found,
+        [
+            ("broken.rs", Err(true)),
+            ("lib.rs", Ok((Level::Deny, rule, at(ROOT)))),
+            ("loud.rs", Ok((Level::Deny, rule, at(BODY)))),
+        ]
+    );
+}
+
 /// The facts of a crate whose root file the loader cannot supply are partial and give no report.
 /// Before, the facts read the module table of a crate without a root and panicked.
 #[test]
