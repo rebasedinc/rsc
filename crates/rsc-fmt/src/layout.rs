@@ -840,7 +840,7 @@ impl<'s> Parts<'s> {
                         NodeKind::Item => {
                             let (item_body, role) = item_layout(node, self.source, &mut self.observed);
                             body = item_body;
-                            if matches!(body, Body::Fields | Body::Enum | Body::LiteralItem | Body::Impl)
+                            if matches!(body, Body::Fields | Body::Enum | Body::LiteralItem | Body::Impl | Body::TypeAlias)
                                 || commented_constant(node, self.source)
                             {
                                 self.statement = Some((node, body));
@@ -3819,18 +3819,19 @@ impl<'s> Statements<'s> {
                     && node.child_nodes().any(|n| n.kind() == NodeKind::Binary))
         {
             let indent = (lines.depth + 1) * 4;
-            // A method that cannot fit must never restore an entire implementation.
-            if body == Body::Impl
-                && !node
-                    .child_nodes()
+            let overflows = |indent| {
+                node.child_nodes()
                     .any(|ty| ty.kind() == NodeKind::Type && type_width::type_overflows(lim, ty, indent, 0))
-            {
+            };
+            // A method that cannot fit must never restore an entire implementation. Rustfmt keeps an alias whose
+            // type cannot fit (`typenum`).
+            if body == Body::Impl && !overflows(indent) || body == Body::TypeAlias && !overflows(indent - 4) {
                 return;
             }
             let statement = Statement {
                 scope: SourceScope::start(node, lines),
                 retain: Retain::default(),
-                keep: body == Body::Impl
+                keep: matches!(body, Body::Impl | Body::TypeAlias)
                     || node.kind() == NodeKind::Item && type_width::default_overflows(lim, node, indent),
                 wrapped_pattern: false,
             };

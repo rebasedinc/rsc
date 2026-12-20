@@ -1667,10 +1667,12 @@ fn missing_field_separator_and_raw_terminator() {
 }
 
 /// Tuple types, negative const arguments and qualified paths must survive malformed-neighbor recovery.
-/// The depth guard must also permit an explicit sequence of first type arguments.
+/// The depth guard must also permit an explicit sequence of first type arguments, and a trailing comma in each list
+/// (the vertical layout of a deep type).
 #[test]
 fn ambiguous_type_boundaries() {
     let chain = format!("type T={}u8{};", "F::<".repeat(96), ">".repeat(96));
+    let vertical = format!("type T={}u8,{}B,>;", "F<".repeat(96), "B,>,".repeat(95));
     for edition in [Edition::E2015, Edition::E2024] {
         for source in [
             "impl(crate::T) {} impl (A, B) {}",
@@ -1678,6 +1680,7 @@ fn ambiguous_type_boundaries() {
             "fn f(){ g::<<T as Tr>::Assoc>(); if flag { module::run() } }",
             "fn f(){ let x = (v as usize).to_string(); let y = v? + 1; }",
             &chain,
+            &vertical,
         ] {
             let tree = parse(source.as_bytes(), edition);
             assert!(tree.diagnostics().is_empty(), "{source}: {:?}", tree.diagnostics());

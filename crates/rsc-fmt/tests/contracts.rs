@@ -9737,3 +9737,43 @@ fn a_method_with_a_final_closure_moves_to_its_own_row_when_that_takes_one_row() 
 ";
     check_options(control, control, Options::new(StyleEdition::E2024));
 }
+
+/// Rustfmt keeps the source of a type alias when a row of its vertical layout cannot fit, as each nested list adds
+/// one indent. Before, the formatter laid out such an alias: `typenum` `src/gen/consts.rs` grew from 280 KB to
+/// 1.46 MB, and its trailing commas passed the parser depth limit. The target is the pinned rustfmt output at
+/// `max_width = 20`, where the fourth level cannot fit at the top and the third cannot fit in an implementation.
+#[test]
+fn an_alias_whose_type_cannot_fit_keeps_its_source() {
+    let source = b"pub type U3 = UInt<UInt<UInt<UTerm, B1>, B0>, B0>;
+pub type U4 = UInt<UInt<UInt<UInt<UTerm, B1>, B0>, B0>, B0>;
+
+impl A for B {
+    type U2 = UInt<UInt<UTerm, B1>, B0>;
+    type U3 = UInt<UInt<UInt<UTerm, B1>, B0>, B0>;
+}
+";
+    let target = b"pub type U3 = UInt<
+    UInt<
+        UInt<
+            UTerm,
+            B1,
+        >,
+        B0,
+    >,
+    B0,
+>;
+pub type U4 = UInt<UInt<UInt<UInt<UTerm, B1>, B0>, B0>, B0>;
+
+impl A for B {
+    type U2 = UInt<
+        UInt<
+            UTerm,
+            B1,
+        >,
+        B0,
+    >;
+    type U3 = UInt<UInt<UInt<UTerm, B1>, B0>, B0>;
+}
+";
+    check_options(source, target, width(20, Heuristics::Default));
+}

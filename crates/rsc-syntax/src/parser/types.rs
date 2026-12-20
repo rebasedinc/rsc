@@ -574,6 +574,9 @@ impl Parser<'_> {
             }
             while self.word_at(next) == b"," {
                 next = self.significant(next + 1);
+                if self.word_at(next) == b">" {
+                    break;
+                }
                 if !self.name_at(next) {
                     return false;
                 }
@@ -600,7 +603,7 @@ impl Parser<'_> {
             self.simple_type_name();
         }
         while let Some((path, args)) = frames.pop() {
-            while self.eat(b",") {
+            while self.eat(b",") && !self.at(b">") {
                 self.simple_type_name();
             }
             self.expect(">");
