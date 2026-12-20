@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use rsc_resolve::{Crate, Named, Owner};
 use rsc_syntax::{Element, Kind, NodeKind as N, SyntaxNode};
 
-use crate::Locals;
+use crate::{Local, Locals};
 
 /// The deepest chain of locals, aliases and operands that one answer follows.
 const DEPTH: usize = 16;
@@ -56,8 +56,8 @@ pub enum Ty {
     Ref(bool, Box<Ty>),
     /// `[T]`.
     Slice(Box<Ty>),
-    /// `[T; N]`.
-    Array(Box<Ty>),
+    /// `[T; N]`, with `N` when a literal states it.
+    Array(Box<Ty>, Option<u128>),
     /// A tuple. The unit type has no part.
     Tuple(Vec<Ty>),
     /// A primitive type or a type of the standard library by its name, such as `str`, `u8`, `String` or `HashMap`.
@@ -138,7 +138,7 @@ impl Expected {
             Ty::Unknown => false,
             Ty::Param(_) => self.returned,
             Ty::Std(_, args) | Ty::Local(_, _, args) => args.iter().all(|a| known(a, self.returned)),
-            Ty::Slice(_) | Ty::Array(_) | Ty::Tuple(_) | Ty::Ref(..) => true,
+            Ty::Slice(_) | Ty::Array(..) | Ty::Tuple(_) | Ty::Ref(..) => true,
         }
     }
 }
@@ -148,7 +148,7 @@ fn known(ty: &Ty, params: bool) -> bool {
     match ty {
         Ty::Unknown => false,
         Ty::Param(_) => params,
-        Ty::Ref(_, inner) | Ty::Slice(inner) | Ty::Array(inner) => known(inner, params),
+        Ty::Ref(_, inner) | Ty::Slice(inner) | Ty::Array(inner, _) => known(inner, params),
         Ty::Tuple(parts) | Ty::Std(_, parts) | Ty::Local(_, _, parts) => parts.iter().all(|p| known(p, params)),
     }
 }
@@ -183,6 +183,8 @@ pub struct Types<'a> {
     derefs: BTreeMap<(usize, usize), (usize, SyntaxNode<'a>)>,
     /// The crate defines a macro with the name `format`.
     format: bool,
+    /// The crate defines a macro with the name `vec`.
+    vec: bool,
     /// A trait of the crate declares a method with the name `clone`.
     clone: bool,
 }
@@ -254,6 +256,7 @@ impl<'a> Types<'a> {
             traits: BTreeMap::new(),
             derefs: BTreeMap::new(),
             format: false,
+            vec: false,
             clone: false,
         };
         for (file, (_, tree)) in facts.files().enumerate() {
@@ -303,6 +306,10 @@ impl<'a> Types<'a> {
             .items
             .values()
             .any(|i| named(*i) == Some("macro_rules") && has(*i, "format"));
+        types.vec = types
+            .items
+            .values()
+            .any(|i| named(*i) == Some("macro_rules") && has(*i, "vec"));
         types.clone = types.items.values().any(|i| {
             has(*i, "trait")
                 && i.child_nodes()
@@ -334,7 +341,7 @@ impl<'a> Types<'a> {
             (Some(b'['), [inner, ..]) if inner.kind() == N::Type => {
                 let element = Box::new(lowered(inner));
                 if has(ty, ";") {
-                    Ty::Array(element)
+                    Ty::Array(element, parts.get(1).and_then(|n| count(*n)))
                 } else {
                     Ty::Slice(element)
                 }
@@ -552,7 +559,8 @@ impl<'a> Types<'a> {
                 applied(name, all)
             }
             Ty::Param(name) => name.clone(),
-            Ty::Array(_) | Ty::Std(..) | Ty::Unknown => return None,
+            Ty::Array(inner, Some(length)) => format!("[{}; {length}]", self.display(inner, depth)?),
+            Ty::Array(_, None) | Ty::Std(..) | Ty::Unknown => return None,
         })
     }
 
@@ -772,6 +780,19 @@ fn literal(text: &str) -> Ty {
     }
 }
 
+// The value of an integer literal without a suffix of another type, such as the length of an array.
+fn count(node: SyntaxNode<'_>) -> Option<u128> {
+    if node.kind() != N::Literal {
+        return None;
+    }
+    let digits = text(node).replace('_', "");
+    let digits = digits.strip_suffix("usize").unwrap_or(&digits);
+    match digits.strip_prefix("0x") {
+        Some(hex) => u128::from_str_radix(hex, 16).ok(),
+        None => digits.parse().ok(),
+    }
+}
+
 // The receiver and the result of a method of the standard library on a type under its references. `inherent` tells
 // a method of the type or of the type that it dereferences to, which wins over each trait method.
 #[derive(Debug)]
@@ -790,7 +811,7 @@ fn standard(own: &Ty, name: &str) -> Option<Standard> {
         })
     };
     let (Ty::Std(ty, args), sequence) = (match own {
-        Ty::Slice(e) | Ty::Array(e) => (Ty::Std("Vec", vec![(**e).clone()]), true),
+        Ty::Slice(e) | Ty::Array(e, _) => (Ty::Std("Vec", vec![(**e).clone()]), true),
         other => (other.clone(), false),
     }) else {
         return None;
@@ -1047,7 +1068,13 @@ impl<'t, 'a> Typed<'t, 'a> {
                 all => Ty::Tuple(all.iter().map(|p| self.settled(*p, depth)).collect()),
             },
             N::Aggregate if source.starts_with('[') => {
-                Ty::Array(Box::new(parts.first().map_or(Ty::Unknown, |p| self.settled(*p, depth))))
+                let element = parts.first().map_or(Ty::Unknown, |p| self.settled(*p, depth));
+                let length = if has(expr, ";") {
+                    parts.get(1).and_then(|n| count(*n))
+                } else {
+                    u128::try_from(parts.len()).ok()
+                };
+                Ty::Array(Box::new(element), length)
             }
             N::Aggregate => match parts.first() {
                 Some(path) if path.kind() == N::Path && has(expr, "{") => {
@@ -1127,6 +1154,23 @@ impl<'t, 'a> Typed<'t, 'a> {
             {
                 Ty::std("String")
             }
+            // `vec!` gives a `Vec`, unless the crate defines or imports a macro of that name. A literal that forms the
+            // first element alone gives the type of the elements.
+            N::Expression
+                if parts.first().is_some_and(|p| p.kind() == N::Path && text(*p) == "vec")
+                    && !self.types.vec
+                    && self.free("vec", false, expr.range().start) =>
+            {
+                let Some(group) = child(expr, N::TokenTree) else {
+                    return Ty::Unknown;
+                };
+                let mut tokens = words(group).skip(1);
+                let element = match (tokens.next(), tokens.next()) {
+                    (Some((Kind::Literal(_) | Kind::Keyword, value)), Some((_, "," | ";" | "]"))) => literal(value),
+                    _ => Ty::Unknown,
+                };
+                Ty::Std("Vec", vec![element])
+            }
             _ => Ty::Unknown,
         }
     }
@@ -1149,34 +1193,48 @@ impl<'t, 'a> Typed<'t, 'a> {
     // The type of `self`, a local, a constant or a static.
     fn path(&self, expr: SyntaxNode<'a>, depth: usize) -> Ty {
         if text(expr) == "self" {
-            let kind = self
-                .function
-                .child_nodes()
-                .find(|c| c.kind() == N::Parameter)
-                .and_then(receiver_kind);
-            return match kind {
-                Some(SelfKind::Value) => self.scope.own.clone(),
-                Some(SelfKind::Shared) => Ty::shared(self.scope.own.clone()),
-                Some(SelfKind::Exclusive) => Ty::Ref(true, Box::new(self.scope.own.clone())),
-                None => Ty::Unknown,
-            };
+            return self.receiver();
         }
         if let Some(local) = self.locals.at(expr.range().start).and_then(|i| self.locals.get(i)) {
-            if let Some(stated) = &local.ty {
-                let stated = self.node(stated, Some(N::Type));
-                return stated.map_or(Ty::Unknown, |t| self.types.lower(t, &self.here(t.range().start), depth));
-            }
-            return match &local.value {
-                Some(value) => self.node(value, None).map_or(Ty::Unknown, |v| self.typed(v, depth)),
-                None => self.bound(&local.name, depth),
-            };
+            return self.binding(local, depth);
         }
         let Some((names, None)) = segments(expr) else {
             return Ty::Unknown;
         };
-        let key = self.key(expr.range().start);
-        let Some(Named::Local(file, start)) = self.types.facts.named(self.scope.file, key, &names, true) else {
-            return Ty::Unknown;
+        self.stated(expr.range().start, &names, depth).unwrap_or(Ty::Unknown)
+    }
+
+    // The type of `self`.
+    fn receiver(&self) -> Ty {
+        let kind = self
+            .function
+            .child_nodes()
+            .find(|c| c.kind() == N::Parameter)
+            .and_then(receiver_kind);
+        match kind {
+            Some(SelfKind::Value) => self.scope.own.clone(),
+            Some(SelfKind::Shared) => Ty::shared(self.scope.own.clone()),
+            Some(SelfKind::Exclusive) => Ty::Ref(true, Box::new(self.scope.own.clone())),
+            None => Ty::Unknown,
+        }
+    }
+
+    // The type of a local: its stated type, its value or the value that its pattern takes.
+    fn binding(&self, local: &Local, depth: usize) -> Ty {
+        if let Some(stated) = &local.ty {
+            let stated = self.node(stated, Some(N::Type));
+            return stated.map_or(Ty::Unknown, |t| self.types.lower(t, &self.here(t.range().start), depth));
+        }
+        match &local.value {
+            Some(value) => self.node(value, None).map_or(Ty::Unknown, |v| self.typed(v, depth)),
+            None => self.bound(&local.name, depth),
+        }
+    }
+
+    // The stated type of the constant or the static of the crate that a path names at byte `at`.
+    fn stated(&self, at: usize, names: &[&str], depth: usize) -> Option<Ty> {
+        let Some(Named::Local(file, start)) = self.types.facts.named(self.scope.file, self.key(at), names, true) else {
+            return None;
         };
         let scope = Scope {
             file,
@@ -1184,12 +1242,9 @@ impl<'t, 'a> Typed<'t, 'a> {
             own: Ty::Unknown,
             params: Vec::new(),
         };
-        match self.types.items.get(&(file, start)) {
-            Some(item) if (has(*item, "const") || has(*item, "static")) && !has(*item, "fn") => {
-                child(*item, N::Type).map_or(Ty::Unknown, |t| self.types.lower(t, &scope, depth))
-            }
-            _ => Ty::Unknown,
-        }
+        let item = *self.types.items.get(&(file, start))?;
+        ((has(item, "const") || has(item, "static")) && !has(item, "fn"))
+            .then(|| child(item, N::Type).map_or(Ty::Unknown, |t| self.types.lower(t, &scope, depth)))
     }
 
     // The type of a name that a pattern binds, from the type of the value that the pattern takes: the value or the
@@ -1321,14 +1376,14 @@ impl<'t, 'a> Typed<'t, 'a> {
                 .unwrap_or(Ty::Unknown);
         }
         let element = |own: &Ty| match own {
-            Ty::Slice(e) | Ty::Array(e) => Some((**e).clone()),
+            Ty::Slice(e) | Ty::Array(e, _) => Some((**e).clone()),
             Ty::Std("Vec" | "VecDeque", args) => args.first().cloned(),
             _ => None,
         };
         match self.typed(iterator, depth) {
             Ty::Std("Iterator", mut item) if item.len() == 1 => item.remove(0),
             Ty::Ref(mutable, inner) => element(&inner).map_or(Ty::Unknown, |e| Ty::Ref(mutable, Box::new(e))),
-            own @ (Ty::Array(_) | Ty::Std("Vec" | "VecDeque", _)) => element(&own).unwrap_or(Ty::Unknown),
+            own @ (Ty::Array(..) | Ty::Std("Vec" | "VecDeque", _)) => element(&own).unwrap_or(Ty::Unknown),
             _ => Ty::Unknown,
         }
     }
@@ -1414,10 +1469,10 @@ impl<'t, 'a> Typed<'t, 'a> {
         if rest.starts_with('[') {
             let ranged = parts.get(1).is_some_and(|i| i.kind() == N::Range);
             return match (base().peeled(), ranged) {
-                (Ty::Slice(e) | Ty::Array(e), true) => Ty::Slice(e.clone()),
+                (Ty::Slice(e) | Ty::Array(e, _), true) => Ty::Slice(e.clone()),
                 (Ty::Std("Vec", args), true) => Ty::Slice(Box::new(args.first().cloned().unwrap_or(Ty::Unknown))),
                 (Ty::Std("String" | "str", _), true) => Ty::std("str"),
-                (Ty::Slice(e) | Ty::Array(e), false) => (**e).clone(),
+                (Ty::Slice(e) | Ty::Array(e, _), false) => (**e).clone(),
                 (Ty::Std("Vec", args), false) => args.first().cloned().unwrap_or(Ty::Unknown),
                 _ => Ty::Unknown,
             };
@@ -1620,7 +1675,7 @@ impl<'t, 'a> Typed<'t, 'a> {
         let mut own = ty.peeled().clone();
         for _ in 0..DEPTH {
             own = match &own {
-                Ty::Slice(_) | Ty::Array(_) | Ty::Std("Vec", _) => return Some("first"),
+                Ty::Slice(_) | Ty::Array(..) | Ty::Std("Vec", _) => return Some("first"),
                 Ty::Std("VecDeque", _) => return Some("front"),
                 Ty::Std("Box" | "Rc" | "Arc" | "Cow" | "ManuallyDrop", _) => self.types.deref(&own, DEPTH),
                 Ty::Local(file, start, _)
@@ -1653,7 +1708,7 @@ impl<'t, 'a> Typed<'t, 'a> {
             Ty::Std("Option", args) => args.len() == 1 && args.iter().all(|a| self.copied(a, depth)),
             Ty::Std(name, _) => *name != "str" && PRIMITIVES.contains(name),
             Ty::Tuple(parts) => parts.iter().all(|p| self.copied(p, depth)),
-            Ty::Array(element) => self.copied(element, depth),
+            Ty::Array(element, _) => self.copied(element, depth),
             Ty::Local(file, start, args) => self.types.copy_local(*file, *start, args, &|a| self.copied(a, depth)),
             Ty::Param(name) => self.bounded(name),
             Ty::Slice(_) | Ty::Unknown => false,
@@ -1695,6 +1750,42 @@ impl<'t, 'a> Typed<'t, 'a> {
         self.types.display(ty, DEPTH)
     }
 
+    /// The locals of the function.
+    #[must_use]
+    pub fn locals(&self) -> &Locals {
+        &self.locals
+    }
+
+    /// Whether the single name `name` at byte `at` of the file names a constant or a static of the crate.
+    #[must_use]
+    pub fn global(&self, at: usize, name: &str) -> bool {
+        self.locals.at(at).is_none() && self.stated(at, &[name], DEPTH).is_some()
+    }
+
+    /// The type of a place that the function writes, also in a macro group: `self`, the local or the constant or
+    /// static of the crate named `name` at byte `at` of the file, then each field in `fields`, under references and
+    /// standard owners. `None` when a part of the type at its top is unknown.
+    #[must_use]
+    pub fn place(&self, at: usize, name: &str, fields: &[&str]) -> Option<Ty> {
+        let mut own = if name == "self" {
+            self.receiver()
+        } else if let Some(local) = self.locals.at(at).and_then(|i| self.locals.get(i)) {
+            self.binding(local, DEPTH)
+        } else {
+            self.stated(at, &[name], DEPTH)?
+        };
+        for field in fields {
+            for _ in 0..DEPTH {
+                own = match own {
+                    Ty::Ref(..) | Ty::Std("Box" | "Rc" | "Arc", _) => self.types.deref(&own, DEPTH),
+                    _ => break,
+                };
+            }
+            own = self.types.field(&own, None, field, DEPTH);
+        }
+        Some(own).filter(|t| *t != Ty::Unknown)
+    }
+
     /// Whether a path names a constant of the crate. A local, a static and a const parameter are none.
     #[must_use]
     pub fn constant(&self, path: SyntaxNode<'_>) -> bool {
@@ -1719,7 +1810,7 @@ impl<'t, 'a> Typed<'t, 'a> {
         let mut own = ty.peeled().clone();
         for _ in 0..DEPTH {
             own = match own {
-                Ty::Slice(_) | Ty::Array(_) => return true,
+                Ty::Slice(_) | Ty::Array(..) => return true,
                 Ty::Std("Box" | "Rc" | "Arc" | "Cow" | "ManuallyDrop", _) => {
                     self.types.deref(&own, DEPTH).peeled().clone()
                 }
@@ -1928,7 +2019,7 @@ fn cloned(receiver: &Ty) -> Option<Ty> {
             Ty::Ref(mutable, _) => !mutable,
             Ty::Std(name, args) => !matches!(*name, "str" | "Path" | "OsStr") && args.iter().all(cloneable),
             Ty::Tuple(parts) => parts.iter().all(cloneable),
-            Ty::Array(element) => cloneable(element),
+            Ty::Array(element, _) => cloneable(element),
             Ty::Slice(_) | Ty::Local(..) | Ty::Param(_) | Ty::Unknown => false,
         }
     }

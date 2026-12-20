@@ -1,14 +1,18 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
     // A method and a function of an inline module have loops too.
     for f in functions(root) {
         let Some(block) = child(f, N::Block) else { continue };
+        let typed = exports.typed(f);
         for n in block.descendants().filter(|n| n.kind() == N::Expression) {
             let Some(body) = child(n, N::Block) else { continue };
             if word(n, "for") {
                 if let (Some(p), Some(v)) = (first(n), arg(n)) {
                     for_loop(f, n, p, v, body, out);
+                }
+                if let Some(typed) = &typed {
+                    super::ranges::check(typed, f, n, out);
                 }
             } else if word(n, "while") {
                 if let Some(test) = first(n).and_then(one) {
@@ -381,40 +385,6 @@ fn range_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>
         } else if full.map(src) == Some(src(dest)) && r.kind() == N::Literal {
             out.add("clippy::manual_slice_fill", "manually filling a slice", n.range())
                 .replace(MACHINE, format!("{}.fill({});", src(dest), src(r)));
-        }
-    }
-    // The index must have no other use in the body, also not in a macro. The body must not use the container, or the
-    // local that holds it, without the index: `self.name` beside `self.actions[i]` (tokio-test).
-    if let Some(base) = full
-        && let Some(index) = s
-            .descendants()
-            .find(|v| indexed(*v) && first(*v).map(src) == Some(src(base)))
-        && occurrences(body, src(p)).count() == 1
-        && base
-            .tokens()
-            .next()
-            .is_some_and(|(_, r)| occurrences(body, slice(base, r)).count() == 1)
-    {
-        let hit = out.add(
-            "clippy::needless_range_loop",
-            format!("the loop variable `{}` is only used to index `{}`", src(p), src(base)),
-            v.range(),
-        );
-        hit.also(index.range());
-        if ty(f, src(base))
-            .and_then(|t| t.strip_prefix("&[")?.strip_suffix(']'))
-            .is_some_and(integer_type)
-            && identifier(p)
-            && passes(s, index)
-        {
-            hit.parts(
-                REVIEW,
-                vec![
-                    (p.range(), format!("&{}", src(p))),
-                    (v.range(), src(base).into()),
-                    (index.range(), src(p).into()),
-                ],
-            );
         }
     }
 }

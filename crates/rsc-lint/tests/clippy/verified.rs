@@ -377,6 +377,54 @@ fn clone_on_copy_by_the_type_of_the_receiver() {
     );
 }
 
+/// Contract: `needless_range_loop` reports a range loop whose body indexes one sequence with the loop variable alone,
+/// as the pinned visitor reads the body: through a field, a static, an index in a macro group, a `vec!` local and the
+/// length of an array. A use outside an index gives the `enumerate` form (probe `ranges134`, run 134).
+/// Defect: the 22 findings of 16 corpus packages passed without a finding. Another use of the sequence, an index with
+/// arithmetic and a sequence declared in the loop are the controls.
+#[test]
+fn needless_range_loop_by_the_body_of_the_loop() {
+    let source = "static NAMES: [&str; 3] = [\"a\", \"b\", \"c\"];\npub struct S {\n    pub v: Vec<u8>,\n    pub t: [u32; 4],\n}\nimpl S {\n    pub fn f(&mut self, w: &[u8], k: usize) -> usize {\n        let mut total = 0;\n        for i in 0..4 {\n            total += self.t[i] as usize;\n        }\n        for i in 1..NAMES.len() {\n            if NAMES[i] == \"b\" {\n                total += i;\n            }\n        }\n        for i in k..k + 3 {\n            println!(\"{}\", w[i]);\n        }\n        let flags = vec![false; k];\n        for i in 0..k {\n            if flags[i] {\n                total += 1;\n            }\n        }\n        for i in 0..k {\n            self.v[i] += 1;\n        }\n        for i in 0..w.len() {\n            total += w[i] as usize + w.len() + w[(i + 2) % 3] as usize;\n        }\n        for i in 0..k {\n            let local = [1u8, 2];\n            total += local[i] as usize;\n        }\n        total\n    }\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let hits: Vec<_> = check(tree.root(), Group::Loops, |r| r == "clippy::needless_range_loop")
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let text = source.get(hit.finding.range.clone()).unwrap_or_default().to_owned();
+            let message = hit.finding.message.to_string();
+            let edit = hit.finding.edits().into_iter().map(|(_, _, to)| to).collect::<Vec<_>>();
+            (text, message, edit)
+        })
+        .collect();
+    let hit = |at: &str, form: &str, name: &str, edit: [&str; 2]| {
+        (
+            at.to_owned(),
+            format!("the loop variable `i` is {form} index `{name}`"),
+            edit.map(str::to_owned).to_vec(),
+        )
+    };
+    assert_eq!(
+        hits,
+        [
+            hit("0..4", "only used to", "self.t", ["<item>", "&self.t"]),
+            hit(
+                "1..NAMES.len()",
+                "used to",
+                "NAMES",
+                ["(i, <item>)", "NAMES.iter().enumerate().skip(1)"]
+            ),
+            hit("k..k + 3", "only used to", "w", ["<item>", "w.iter().skip(k).take(3)"]),
+            hit("0..k", "only used to", "flags", ["<item>", "flags.iter().take(k)"]),
+            hit(
+                "0..k",
+                "only used to",
+                "self.v",
+                ["<item>", "self.v.iter_mut().take(k)"]
+            ),
+        ]
+    );
+}
+
 /// Contract: `chunks_exact_to_as_chunks` reports a constant chunk size on a slice from Rust 1.88, as the pinned driver
 /// does (probe `chunks124`, run 124). Defect: the 15 findings of 9 corpus packages passed without a finding. A size
 /// from a variable and an older minimum Rust version are the controls.
@@ -1744,10 +1792,14 @@ fn accepted_forms() {
     // `index_refutable_slice` needs a slice or an array. A `Vec` has no slice pattern (bindgen).
     let refutable = "fn f(a: Option<&[u8]>, b: Option<Vec<u8>>) {\n    if let Some(x) = a {\n        g(x[0]);\n    }\n    if let Some(y) = b {\n        g(y[0]);\n    }\n}\n";
     assert_eq!(hits(Group::Borrows, "clippy::index_refutable_slice", refutable), ["x"]);
-    // `needless_range_loop` needs no other use of the local that holds the container (tokio-test: `self.name`), and a
-    // use of the index in a macro counts. A field such as `self.v` can be the container (bit-vec).
+    // `needless_range_loop` needs no other use of the local that holds the container (tokio-test: `self.name`). A
+    // use of the index in a macro is a use outside an index, as the driver reads the expansion. A field such as `self.v`
+    // can be the container (bit-vec).
     let range = "struct S {\n    v: Vec<u8>,\n}\nimpl S {\n    fn f(&self, w: &[u8]) {\n        for i in 0..self.v.len() {\n            g(self.v[i], self.n);\n        }\n        for i in 0..w.len() {\n            g(w[i]);\n            dbg!(i);\n        }\n        for i in 0..w.len() {\n            g(w[i]);\n        }\n    }\n}\n";
-    assert_eq!(hits(Group::Loops, "clippy::needless_range_loop", range), ["0..w.len()"]);
+    assert_eq!(
+        hits(Group::Loops, "clippy::needless_range_loop", range),
+        ["0..w.len()", "0..w.len()"]
+    );
     let field = "struct S {\n    v: Vec<u8>,\n}\nimpl S {\n    fn h(&self) {\n        for i in 0..self.v.len() {\n            g(self.v[i]);\n        }\n    }\n}\n";
     assert_eq!(
         hits(Group::Loops, "clippy::needless_range_loop", field),

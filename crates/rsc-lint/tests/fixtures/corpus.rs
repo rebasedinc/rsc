@@ -677,15 +677,7 @@ pub(super) fn loops(native: bool) -> Vec<Finding> {
             "clippy::needless_range_loop",
             513..523,
             "the loop variable `i` is only used to index `a`",
-            if native {
-                &[
-                    (508..509, REVIEW, "&i"),
-                    (513..523, REVIEW, "a"),
-                    (530..534, REVIEW, "i"),
-                ]
-            } else {
-                &[(508..509, PLACEHOLDERS, "<item>"), (513..523, PLACEHOLDERS, "&a")]
-            },
+            &[(508..509, PLACEHOLDERS, "<item>"), (513..523, PLACEHOLDERS, "&a")],
         ),
         warning(
             "clippy::manual_memcpy",
@@ -828,14 +820,10 @@ pub(super) fn loops(native: bool) -> Vec<Finding> {
             "clippy::needless_range_loop",
             1652..1663,
             "the loop variable `i` is only used to index `xs`",
-            if native {
-                &[]
-            } else {
-                &[
-                    (1647..1648, PLACEHOLDERS, "<item>"),
-                    (1652..1663, PLACEHOLDERS, "&mut xs"),
-                ]
-            },
+            &[
+                (1647..1648, PLACEHOLDERS, "<item>"),
+                (1652..1663, PLACEHOLDERS, "&mut xs"),
+            ],
         ),
         warning(
             "clippy::missing_spin_loop",

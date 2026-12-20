@@ -10,7 +10,7 @@ const DEREFERENCED: &str = "this expression creates a reference which is immedia
 const BORROWED: &str = "this expression borrows a value the compiler would automatically borrow";
 
 // The operator of a prefix expression and its operand.
-fn prefix(n: Node<'_>) -> Option<(&str, Node<'_>)> {
+pub(super) fn prefix(n: Node<'_>) -> Option<(&str, Node<'_>)> {
     let operand = n.child_nodes().last().filter(|_| n.kind() == N::Prefix)?;
     Some((slice(n, n.range().start..operand.range().start).trim(), operand))
 }
@@ -71,12 +71,12 @@ pub(super) fn check(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, auto: bool,
         let sliced = matches!(&stated.ty, Ty::Ref(_, t) if matches!(**t, Ty::Slice(_)));
         let fires = if head == "*" {
             // An array behind two references does not unsize after the automatic dereference.
-            first.is_ref() && !(sliced && matches!(last.peeled(), Ty::Array(_)) && layers(last) >= 2)
+            first.is_ref() && !(sliced && matches!(last.peeled(), Ty::Array(..)) && layers(last) >= 2)
         } else {
             // `&*x` on a reference is a reborrow. A dereference that gives a reference is a needless borrow.
             let target = stars.first().and_then(|s| typed.ty(*s));
             (stars.len() > 1 || !first.is_ref())
-                && target.is_some_and(|t| !t.is_ref() && !(sliced && matches!(t, Ty::Array(_))))
+                && target.is_some_and(|t| !t.is_ref() && !(sliced && matches!(t, Ty::Array(..))))
         };
         let lead = match (last.is_ref(), head) {
             (true, _) => "",

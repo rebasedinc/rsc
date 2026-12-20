@@ -30,6 +30,7 @@ mod options;
 mod package;
 mod patterns;
 mod platform;
+mod ranges;
 mod reachability;
 mod references;
 mod settings;
@@ -464,7 +465,7 @@ pub fn check_configured(
     let exports = if exports.types.is_none()
         && matches!(
             group,
-            Group::Spans | Group::Expressions | Group::Booleans(_) | Group::Iterators(_)
+            Group::Spans | Group::Expressions | Group::Booleans(_) | Group::Iterators(_) | Group::Loops
         ) {
         types = rsc_analysis::Types::new(exports.facts);
         exports.with_types(&types)
@@ -531,7 +532,7 @@ pub fn check_configured(
         Group::Bindings(limit) => bindings::run(root, limit, &mut out),
         Group::Operators(minor) => operators::run(root, &mut out, minor),
         Group::Patterns(minor) => patterns::run(root, &mut out, enabled("clippy::manual_unwrap_or_default"), minor),
-        Group::Loops => loops::run(root, &mut out),
+        Group::Loops => loops::run(root, &mut out, exports),
         Group::Format { minor, mixed, macros } => format::run(root, &mut out, minor, mixed, macros, exports),
         Group::Docs(include) => docs::run(root, &mut out, include, exports),
         Group::Numbers => numbers::run(root, &mut out),

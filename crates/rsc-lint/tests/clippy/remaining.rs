@@ -1097,11 +1097,15 @@ fn nonzero_divisors() {
     );
 }
 
-/// Keep an index used by arithmetic and an option read after mutation. Do not move work before a call.
+/// Keep an index used by arithmetic and an option read after mutation. Do not move work before a call. The edit of
+/// `needless_range_loop` keeps the body and names the item with a placeholder, as the driver does.
 #[test]
 fn evaluation_order() {
     let input = "fn f(a:&[u8]){for i in 0..a.len(){see(a[i]+1);}}";
-    assert_eq!(proposals(input, Group::Loops, "clippy::needless_range_loop"), [None]);
+    assert_eq!(
+        proposals(input, Group::Loops, "clippy::needless_range_loop"),
+        [Some("fn f(a:&[u8]){for <item> in &a{see(a[i]+1);}}".to_owned())]
+    );
     let input = "fn f(mut v:Option<u32>){if v.is_some(){v=Some(3);take(v.unwrap());}}";
     assert_eq!(proposals(input, Group::Options, "clippy::unnecessary_unwrap"), [None]);
     let input = "fn f(){if flag(){take(1);a();}else{take(1);b();}}";

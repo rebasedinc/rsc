@@ -45,7 +45,7 @@ fn chunks(root: Node<'_>, minor: u32, exports: Exports<'_>, out: &mut Output) {
             let sliced = typed.ty(receiver).is_some_and(|t| {
                 matches!(
                     t.peeled(),
-                    rsc_analysis::Ty::Slice(_) | rsc_analysis::Ty::Array(_) | rsc_analysis::Ty::Std("Vec", _)
+                    rsc_analysis::Ty::Slice(_) | rsc_analysis::Ty::Array(..) | rsc_analysis::Ty::Std("Vec", _)
                 )
             });
             let above = ancestors(f, call);
