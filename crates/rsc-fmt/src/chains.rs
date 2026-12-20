@@ -4978,6 +4978,12 @@ pub(super) fn closure_arguments(lim: crate::Limits, call: SyntaxNode<'_>, start:
     let mut width = 0;
     let mut closures = 0;
     let mut args = call.child_nodes().filter(|&n| n.range().start >= start).peekable();
+    // Rustfmt counts only unborrowed closures when it refuses to overflow one of several (`args_have_many_closure`).
+    let many = call
+        .child_nodes()
+        .filter(|&n| n.range().start >= start && is_closure(n))
+        .nth(1)
+        .is_some();
     while let Some(arg) = args.next() {
         let inner = chain_operand(arg);
         let closure = is_closure(inner);
@@ -4989,7 +4995,7 @@ pub(super) fn closure_arguments(lim: crate::Limits, call: SyntaxNode<'_>, start:
             arg
         };
         // Only one final closure can extend the line. Measure earlier closures in full.
-        let extend = closure && closures == 0 && args.peek().is_none();
+        let extend = closure && (borrowed || !many) && args.peek().is_none();
         closures += usize::from(closure);
         // An async block keeps its own braces. Its opening line must fit after the closure parameters.
         if extend

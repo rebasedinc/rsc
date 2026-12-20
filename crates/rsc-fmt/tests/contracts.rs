@@ -10475,3 +10475,35 @@ fn an_array_element_counts_a_brace_macro_of_one_row() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// A borrowed closure does not count as one of several closures, so the final closure can overflow, as in rustfmt's
+/// `args_have_many_closure`. Before, the two borrowed closures took a row for each argument (libm `test_sets`). The
+/// second call is the control: two unborrowed closures keep a row for each argument. The source is the pinned
+/// rustfmt output in both styles.
+#[test]
+fn a_borrowed_closure_does_not_prevent_the_overflow_of_the_last() {
+    let source = br#"fn a() {
+    {
+        test_sets(ALL, &|v: f64| pow(f64::NEG_INFINITY, v), &|v: f64| {
+            pow(-0.0, -v)
+        });
+        test_sets(
+            ALL,
+            |v: f64| pow(f64::NEG_INFINITY, v),
+            |v: f64| pow(-0.0, -v) + pow(1.0, v),
+        );
+    }
+}
+"#;
+    let joined = br#"fn a() {
+    {
+        test_sets(ALL, &|v: f64| pow(f64::NEG_INFINITY, v), &|v: f64| pow(-0.0, -v));
+        test_sets(ALL, |v: f64| pow(f64::NEG_INFINITY, v), |v: f64| pow(-0.0, -v) + pow(1.0, v));
+    }
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}
