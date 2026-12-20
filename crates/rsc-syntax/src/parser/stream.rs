@@ -22,6 +22,8 @@ pub enum Fragment {
     Path,
     /// A block expression.
     Block,
+    /// An attribute item without the enclosing brackets.
+    Meta,
     /// An optional visibility.
     Vis,
     /// One item.
@@ -57,6 +59,8 @@ pub enum Spacing {
 /// The location and hygiene of one leaf, including each opening and closing delimiter.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Span {
+    /// Source unit in this revision. File numbers are local to this unit.
+    pub unit: usize,
     /// Source index in this request.
     pub file: usize,
     /// Byte range in that source.
@@ -227,8 +231,28 @@ impl TokenBuffer {
     /// # Errors
     /// Return the first grammar error. An editor recovery cannot match an arm.
     pub fn fragment(&self, kind: Fragment) -> Result<usize, ParseDiagnostic> {
+        self.fragment_at(kind, 0)
+    }
+
+    /// Start a strict capture at an input token. Return the number of tokens that this capture consumed.
+    /// The cursor skips inserted whitespace. Diagnostics retain their coordinates in the full token buffer.
+    ///
+    /// # Errors
+    /// Return a grammar error or a diagnostic at the end for an invalid cursor.
+    pub fn fragment_at(&self, kind: Fragment, at: usize) -> Result<usize, ParseDiagnostic> {
+        if at > self.starts.len() {
+            return Err(ParseDiagnostic {
+                reason: ParseError::Expected("input token"),
+                range: self.bytes.len()..self.bytes.len(),
+            });
+        }
+        let offset = self.starts.get(at).copied().unwrap_or(self.bytes.len());
+        let first =
+            u32::try_from(self.leaves.partition_point(|l| (l.start as usize) < offset)).expect("bounded token buffer");
         let mut p = self.parser();
         p.tree.leaves = &self.leaves;
+        p.pos = first;
+        p.end = first;
         p.skip_trivia();
         match kind {
             Fragment::Expr | Fragment::Expr2021 => {
@@ -242,6 +266,7 @@ impl TokenBuffer {
             Fragment::Pat | Fragment::PatParam => p.pattern(kind == Fragment::Pat && self.edition >= Edition::E2021),
             Fragment::Ty => p.ty(),
             Fragment::Path => p.path(true),
+            Fragment::Meta => p.attribute_item(),
             Fragment::Vis => p.visibility(Visibility::Item),
             Fragment::Block => p.block(),
             Fragment::Item => {
@@ -259,19 +284,59 @@ impl TokenBuffer {
                 }
             }
         }
-        if p.end == 0 && kind != Fragment::Vis {
+        if p.end == first && kind != Fragment::Vis {
             p.diagnostic(ParseError::Expected("fragment"));
         }
         if let Some(error) = p.tree.errors.into_iter().next() {
             return Err(error);
         }
         // The semicolon of an expression statement remains available to the matcher.
-        let end = if kind == Fragment::Stmt && p.end > 1 && self.leaves[p.end as usize - 1].kind == Kind::Punct(b';') {
-            p.end - 1
-        } else {
-            p.end
-        };
+        let end =
+            if kind == Fragment::Stmt && p.end > first + 1 && self.leaves[p.end as usize - 1].kind == Kind::Punct(b';')
+            {
+                p.end - 1
+            } else {
+                p.end
+            };
         let end = super::offset(&self.leaves, self.bytes.len(), end);
-        Ok(self.starts.partition_point(|&s| s < end))
+        Ok(self.starts.partition_point(|&s| s < end) - at)
     }
+}
+
+/// Supply the attribute tokens of a documentation comment at the macro boundary.
+/// All of the tokens belong to the original comment. Leave the source tree unchanged.
+///
+/// # Errors
+/// Reject a truncated comment or an unrepresentable raw string.
+pub fn doc_attribute(kind: Kind, text: &str, mut emit: impl FnMut(Kind, &str)) -> Result<(), ParseError> {
+    use crate::{Doc, Literal};
+    let (doc, body) = match kind {
+        Kind::LineComment(doc) => (doc, text.get(3..)),
+        Kind::BlockComment(doc) => (doc, text.strip_suffix("*/").and_then(|s| s.get(3..))),
+        _ => return Err(ParseError::Expected("documentation comment")),
+    };
+    let body = body
+        .filter(|_| doc != Doc::None)
+        .ok_or(ParseError::Expected("documentation comment"))?;
+    let count = body
+        .split('"')
+        .skip(1)
+        .map(|s| 1 + s.bytes().take_while(|&b| b == b'#').count())
+        .max()
+        .unwrap_or(0);
+    if count > 255 {
+        return Err(ParseError::SizeLimit);
+    }
+    let hashes = "#".repeat(count);
+    let literal = alloc::format!("r{hashes}\"{body}\"{hashes}");
+    emit(Kind::Punct(b'#'), "#");
+    if doc == Doc::Inner {
+        emit(Kind::Punct(b'!'), "!");
+    }
+    emit(Kind::Punct(b'['), "[");
+    emit(Kind::Ident, "doc");
+    emit(Kind::Punct(b'='), "=");
+    emit(Kind::Literal(Literal::RawStr), &literal);
+    emit(Kind::Punct(b']'), "]");
+    Ok(())
 }

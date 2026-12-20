@@ -8,6 +8,7 @@
 
 mod collect;
 pub mod expand;
+pub use collect::Ns as Namespace;
 mod levels;
 mod resolve;
 
@@ -169,7 +170,7 @@ pub struct Crate<'s> {
 }
 
 struct Loaded<'s> {
-    missing: Vec<String>,
+    missing: BTreeMap<(usize, usize), Vec<String>>,
     files: Vec<(String, SyntaxTree<'s>)>,
     links: BTreeMap<(usize, usize), usize>,
     removed: BTreeSet<(usize, usize)>,
@@ -178,7 +179,12 @@ struct Loaded<'s> {
 }
 
 impl<'s> Loaded<'s> {
-    fn read(root: &str, input: &Input<'_>, mut load: impl FnMut(&str) -> Option<SyntaxTree<'s>>) -> Self {
+    fn read(
+        root: &str,
+        input: &Input<'_>,
+        structural: bool,
+        mut load: impl FnMut(&str) -> expand::Read<SyntaxTree<'s>>,
+    ) -> Self {
         let mut files: Vec<(String, SyntaxTree<'s>)> = Vec::new();
         let mut links = BTreeMap::new();
         // The `mod` items whose file an inner `cfg` removes. The driver never reads such a file.
@@ -186,13 +192,13 @@ impl<'s> Loaded<'s> {
         let mut partial = None;
         let mut queue = Vec::new();
         let mut declared = vec![None];
-        let mut missing = Vec::new();
-        if let Some(tree) = load(root) {
+        let mut missing = BTreeMap::new();
+        if let Ok(Some(tree)) = load(root) {
             files.push((root.to_owned(), tree));
             let dir = directory(root).to_owned();
             queue.push((0, [dir.clone(), dir]));
         } else {
-            missing.push(root.to_owned());
+            missing.insert((0, 0), vec![root.to_owned()]);
             partial = Some("module file");
         }
         // Each queued tree is new, so the queue holds at most `FILES` entries.
@@ -202,7 +208,15 @@ impl<'s> Loaded<'s> {
                 partial = Some("syntax");
             }
             let mut found = Vec::new();
-            collect::declarations(tree, tree.root(), input.cfg, [&own, &base], &mut found, &mut partial);
+            collect::declarations(
+                tree,
+                tree.root(),
+                input.cfg,
+                [&own, &base],
+                structural,
+                &mut found,
+                &mut partial,
+            );
             let name = name.clone();
             for (start, next) in found {
                 if files.len() >= FILES {
@@ -210,12 +224,22 @@ impl<'s> Loaded<'s> {
                     break;
                 }
                 let (path, tree, dirs) = match next {
+                    collect::Next::Empty => {
+                        removed.insert((file, start));
+                        continue;
+                    }
                     collect::Next::Branch(tree, dirs) => (name.clone(), tree, dirs),
                     collect::Next::Module(candidates, attribute) => {
-                        let Some((tree, path)) = candidates.iter().find_map(|p| Some((load(p)?, p.clone()))) else {
-                            missing.extend(candidates);
-                            partial = Some("module file");
-                            continue;
+                        // A denied candidate cannot establish that another path is the module.
+                        let selected = candidates.iter().find_map(|p| Some((load(p).transpose()?, p.clone())));
+                        let (tree, path) = match selected {
+                            Some((Ok(tree), path)) => (tree, path),
+                            other => {
+                                let paths = other.map_or(candidates, |(_, path)| vec![path]);
+                                missing.insert((file, start), paths);
+                                partial = Some("module file");
+                                continue;
+                            }
                         };
                         let dir = directory(&path).to_owned();
                         let children = match path.strip_suffix(".rs") {
@@ -247,8 +271,16 @@ impl<'s> Loaded<'s> {
         }
     }
 
-    fn model(&self, input: &Input<'_>, expanding: bool) -> collect::Model<'_> {
+    fn model<'a>(
+        &'a self,
+        input: &Input<'_>,
+        expanding: bool,
+        view: Option<&'a expand::Expanded<'_>>,
+    ) -> collect::Model<'a> {
         let mut model = collect::collect(&self.files, &self.links, &self.removed, input, expanding);
+        if let Some(view) = view {
+            view.link(self, &mut model);
+        }
         model.resolve_imports();
         model
     }
@@ -258,13 +290,15 @@ impl<'s> Crate<'s> {
     /// Read the crate whose root file is `root`. `load` returns the source of a path, or `None` for no file.
     /// A path is relative to the base of the loader and uses `/` between components.
     pub fn read(root: &str, input: &Input<'_>, load: &mut dyn FnMut(&str) -> Option<&'s [u8]>) -> Self {
-        let loaded = Loaded::read(root, input, |path| Some(parse(load(path)?, input.edition)));
-        Self::from_loaded(loaded, input)
+        let loaded = Loaded::read(root, input, true, |path| {
+            Ok(load(path).map(|bytes| parse(bytes, input.edition)))
+        });
+        Self::from_loaded(loaded, input, None)
     }
 
-    fn from_loaded(loaded: Loaded<'s>, input: &Input<'_>) -> Self {
+    fn from_loaded(loaded: Loaded<'s>, input: &Input<'_>, view: Option<&'s expand::Expanded<'s>>) -> Self {
         let (parents, items, modules, incomplete, (names, resolving, opened)) = {
-            let mut model = loaded.model(input, false);
+            let mut model = loaded.model(input, false, view);
             let (lower, done) = levels::compute(&model, false);
             let (upper, bounded) = levels::compute(&model, true);
             if !done || !bounded {
@@ -320,7 +354,7 @@ impl<'s> Crate<'s> {
             .map(|(_, tree)| collect::conditions(tree, input.cfg))
             .collect();
         Self {
-            expansion: None,
+            expansion: view,
             files,
             parents,
             items,

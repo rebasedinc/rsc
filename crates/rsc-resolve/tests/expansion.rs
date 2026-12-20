@@ -458,3 +458,117 @@ fn moved_module() {
         first = Some(entry);
     }
 }
+
+/// A long repetition must charge each parsed fragment. Rebuilding every suffix exhausted the unit budget.
+#[test]
+fn repeated_fragments() {
+    let mut src = String::from("macro_rules! list { ($($x:literal,)*)=>{const ITEMS:&[usize]=&[$($x,)*];} } list!{");
+    src.push_str(&"0,".repeat(4200));
+    src.push_str("7,}");
+    let view = expand(&src, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let last = src.rfind('7').expect("last literal");
+    let leaf = view.uses("lib.rs", 0, last).next().expect("final capture");
+    assert_eq!(leaf.step.repetition, [4200]);
+    assert_eq!(leaf.span.range, last..last + 1);
+}
+
+/// Independent modules must not exhaust the round budget. A macro-use module still affects later calls outside it.
+#[test]
+fn sibling_scopes() {
+    use std::fmt::Write as _;
+    let mut src = String::from("macro_rules! install {()=>{macro_rules! m {()=>{fn generated(){}}}}}");
+    for i in 0..260 {
+        write!(src, "mod a{i} {{ install!(); m!(); }}").expect("module");
+    }
+    src.push_str("#[macro_use] mod shared { install!(); } m!(); fn caller(){generated()}");
+    let view = expand(&src, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let facts = view.facts();
+    let caller = facts
+        .files()
+        .next()
+        .expect("root")
+        .1
+        .root()
+        .child_nodes()
+        .last()
+        .expect("caller");
+    assert!(matches!(
+        facts.named(0, caller.range().start, &["generated"], true),
+        Some(Named::Local(0, _))
+    ));
+}
+
+/// A forwarded attribute item stays opaque. Matching its spelling instead would select the first arm.
+#[test]
+fn meta_forwarding() {
+    let src = r#"
+        macro_rules! nested {
+            (cfg(target_arch = "aarch64")) => { compile_error!("transparent meta"); };
+            ($m:meta) => { #[$m] pub const CHOSEN:u8=17; };
+        }
+        macro_rules! forward { ($m:meta) => { nested!($m); }; }
+        forward!(cfg(target_arch = "aarch64"));
+        macro_rules! value { ($m:meta) => { #[$m] pub const DOC:u8=13; }; }
+        value!(doc = "retained");
+        fn read()->u8 { CHOSEN + DOC }
+    "#;
+    let mut input = input(Edition::E2024);
+    input.cfg = &|k, v| Some(k == "target_arch" && v == Some("aarch64"));
+    let view = Expanded::read("unit", "lib.rs", input, |_| Some(src.as_bytes()), || false).expect("forward");
+    assert_eq!(view.gaps(), &[]);
+    assert_eq!(
+        view.calls().iter().find(|c| c.name == "nested").expect("nested").arm,
+        Some(1)
+    );
+    let facts = view.facts();
+    let caller = facts
+        .files()
+        .next()
+        .expect("root")
+        .1
+        .root()
+        .child_nodes()
+        .last()
+        .expect("caller");
+    for name in ["CHOSEN", "DOC"] {
+        assert!(matches!(
+            facts.named(0, caller.range().start, &[name], true),
+            Some(Named::Local(0, _))
+        ));
+    }
+}
+
+/// Match outer and inner documentation as attributes. A raw delimiter that is too short loses the final hash.
+#[test]
+fn documentation_tokens() {
+    let src = r###"
+        macro_rules! read {
+            (# [doc = $x:literal])=>{($x, stringify!($x))};
+            (# ! [doc = $x:literal])=>{($x, stringify!($x))};
+        }
+        pub const A:(&str,&str)=read!(
+            /// Hello "a"#
+        );
+        pub const B:(&str,&str)=read!(/*! inner */);
+        pub const C:(&str,&str)=read!(/** outer */);
+    "###;
+    let view = expand(src, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let facts = view.facts();
+    let tree = facts.files().next().expect("root").1;
+    for (prefix, want, arm) in [
+        ("///", "r##\" Hello \"a\"#\"##", 0),
+        ("/*!", "r\" inner \"", 1),
+        ("/**", "r\" outer \"", 0),
+    ] {
+        let at = src.find(prefix).expect("comment");
+        let mut uses = view.uses("lib.rs", 0, at);
+        let copy = uses.next().expect("attribute literal");
+        assert_eq!(&tree.source()[copy.range], want.as_bytes());
+        assert_eq!(view.calls()[copy.step.call].arm, Some(arm));
+        let combined = uses.next().expect("stringified spelling");
+        assert_eq!(&tree.source()[combined.range], format!("{want:?}").as_bytes());
+    }
+}

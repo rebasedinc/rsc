@@ -29,6 +29,15 @@ pub struct Capture {
     pub inputs: Vec<Span>,
 }
 
+/// The observation that supplied a built-in result. The view keeps both the key and the read outcome.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Observation {
+    /// File number in the invoking view.
+    File(usize),
+    /// Variable name in the unit environment.
+    Environment(String),
+}
+
 /// An invocation in this view. Indices never identify calls across revisions.
 #[derive(Debug)]
 pub struct Call {
@@ -50,6 +59,10 @@ pub struct Call {
     pub captures: Vec<Capture>,
     /// All input spans, including spelling observations of built-ins.
     pub inputs: Vec<Span>,
+    /// Calls that supplied the arguments of an eager built-in, in expansion order.
+    pub operands: Vec<usize>,
+    /// Host input of this call.
+    pub observation: Option<Observation>,
     pub(super) depth: usize,
 }
 
@@ -58,6 +71,10 @@ pub struct Call {
 pub enum Contribution {
     /// Definition token.
     Definition,
+    /// The defining unit of a `$crate` token, even through a forwarded capture.
+    CrateRoot(usize),
+    /// Rust source from an observed file.
+    Included,
     /// A copy of an argument under this metavariable.
     Capture(String),
     /// Group boundary with no physical spelling.
@@ -69,7 +86,9 @@ pub enum Contribution {
 /// A single edge in the chain from an output token to its original source.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Step {
-    /// Expansion index in this view.
+    /// Unit that performed this substitution. It can differ from the unit of its physical source.
+    pub unit: usize,
+    /// Expansion index in that unit.
     pub call: usize,
     /// Template token position.
     pub slot: usize,
@@ -97,6 +116,20 @@ pub(super) struct File<'s> {
     pub id: usize,
     pub source: Option<&'s [u8]>,
     pub counted: bool,
+    pub revision: Option<rsc_syntax::ParseRevision<'s>>,
+    pub failure: Option<super::Failure>,
+}
+
+impl<'s> File<'s> {
+    pub(super) fn read(id: usize, result: super::Read<&'s [u8]>) -> Self {
+        Self {
+            id,
+            source: result.ok().flatten(),
+            failure: result.err(),
+            counted: false,
+            revision: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -124,6 +157,18 @@ impl Piece {
         }
     }
 
+    pub(super) fn crate_root(&self) -> Option<usize> {
+        if self.text() != "crate" {
+            return None;
+        }
+        for step in std::iter::successors(self.step.as_deref(), |s| s.previous.as_deref()) {
+            if let Contribution::CrateRoot(slot) = step.contribution {
+                return Some(slot);
+            }
+        }
+        None
+    }
+
     pub(super) fn open(&self) -> bool {
         self.invisible
             .map_or_else(|| matches!(self.text(), "(" | "[" | "{"), |(_, open)| open)
@@ -145,7 +190,7 @@ impl Piece {
         }
     }
 
-    pub(super) fn derive(&mut self, call: usize, slot: usize, path: &[usize], variable: Option<&str>) {
+    pub(super) fn derive(&mut self, (unit, call): (usize, usize), slot: usize, path: &[usize], variable: Option<&str>) {
         let contribution = if self.invisible.is_some() {
             Contribution::Boundary
         } else if let Some(name) = variable {
@@ -155,6 +200,7 @@ impl Piece {
             Contribution::Definition
         };
         self.step = Some(Arc::new(Step {
+            unit,
             call,
             slot,
             repetition: path.to_vec(),
@@ -180,7 +226,7 @@ pub(super) fn buffer(tokens: &[Piece], edition: Edition) -> Result<TokenBuffer, 
     TokenBuffer::new(edition, tokens.iter().map(Piece::input)).map_err(Error::Syntax)
 }
 
-fn physical(id: usize, node: SyntaxNode<'_>) -> Result<Vec<Piece>, Error> {
+pub(super) fn physical(unit: usize, id: usize, node: SyntaxNode<'_>) -> Result<Vec<Piece>, Error> {
     let mut iter = node.tokens().peekable();
     let mut pieces = Vec::new();
     while let Some((kind, range)) = iter.next() {
@@ -195,6 +241,7 @@ fn physical(id: usize, node: SyntaxNode<'_>) -> Result<Vec<Piece>, Error> {
             spelling: Arc::from(text),
             spacing,
             span: Span {
+                unit,
                 file: id,
                 range,
                 context: 0,
@@ -216,6 +263,7 @@ pub(super) struct Stream {
 impl Stream {
     pub(super) fn replace(
         old: Option<&Self>,
+        unit: usize,
         id: usize,
         tree: &SyntaxTree<'_>,
         mut changes: Vec<Change>,
@@ -224,7 +272,7 @@ impl Stream {
         let tokens = if let Some(stream) = old {
             &stream.pieces
         } else {
-            original = physical(id, tree.root())?;
+            original = physical(unit, id, tree.root())?;
             &original
         };
         changes.sort_by_key(|c| c.range.start);
@@ -252,28 +300,69 @@ impl Stream {
 
 impl Expanded<'_> {
     pub(super) fn pieces(&self, id: usize, node: SyntaxNode<'_>) -> Result<Vec<Piece>, Error> {
+        self.pieces_at(id, node, node.range())
+    }
+
+    pub(super) fn pieces_at(&self, id: usize, node: SyntaxNode<'_>, range: Range<usize>) -> Result<Vec<Piece>, Error> {
         let mut pieces = match self.streams.get(&id) {
-            None => physical(id, node)?,
-            Some(s) => s.pieces[s.buffer.indices(node.range())].to_vec(),
+            None => {
+                let mut tokens = physical(self.slot(), id, node)?;
+                tokens.retain(|p| range.contains(&p.span.range.start));
+                tokens
+            }
+            Some(s) => s.pieces[s.buffer.indices(range)].to_vec(),
         };
         pieces.retain(|p| !p.trivia());
-        Ok(pieces)
+        let comment = |p: &Piece| matches!(p.kind, Kind::LineComment(_) | Kind::BlockComment(_));
+        if !pieces.iter().any(comment) {
+            return Ok(pieces);
+        }
+        let mut tokens = Vec::with_capacity(pieces.len());
+        for piece in pieces {
+            if comment(&piece) {
+                rsc_syntax::stream::doc_attribute(piece.kind, piece.text(), |kind, text| {
+                    tokens.push(Piece {
+                        kind,
+                        spelling: Arc::from(text),
+                        spacing: Spacing::Alone,
+                        ..piece.clone()
+                    });
+                })
+                .map_err(Error::Syntax)?;
+            } else {
+                tokens.push(piece);
+            }
+            if tokens.len() > 2_097_152 {
+                return Err(Error::Limit);
+            }
+        }
+        Ok(tokens)
     }
 
     pub(super) fn span(&self, id: usize, node: SyntaxNode<'_>) -> Span {
+        self.span_at(id, node, node.range())
+    }
+
+    pub(super) fn site_span(&self, id: usize, site: &Site<'_>) -> Span {
+        self.span_at(id, site.node, site.range.clone())
+    }
+
+    fn span_at(&self, id: usize, node: SyntaxNode<'_>, range: Range<usize>) -> Span {
         if let Some(stream) = self.streams.get(&id) {
-            let tokens = &stream.pieces[stream.buffer.indices(node.range())];
+            let tokens = &stream.pieces[stream.buffer.indices(range.clone())];
             if let (Some(first), Some(last)) = (tokens.first(), tokens.last()) {
                 let mut span = first.span.clone();
-                if last.span.file == span.file && last.span.range.end >= span.range.start {
+                if last.span.unit == span.unit && last.span.file == span.file && last.span.range.end >= span.range.start
+                {
                     span.range.end = last.span.range.end;
                 }
                 return span;
             }
         }
         Span {
+            unit: self.links.slot,
             file: id,
-            range: node.range(),
+            range,
             context: 0,
             edition: node.edition(),
         }
@@ -330,13 +419,39 @@ impl Expanded<'_> {
 
     /// Trace an original token to every generated copy and combined use in the requested file.
     pub fn uses(&self, output: &str, file: usize, at: usize) -> impl Iterator<Item = Occurrence<'_>> {
-        self.occurrences(output).filter(move |o| {
-            let includes = |span: &Span| span.file == file && span.range.contains(&at);
-            if o.step.contribution == Contribution::Combined {
-                self.calls[o.step.call].inputs.iter().any(includes)
-            } else {
-                o.step.contribution != Contribution::Boundary && includes(o.span)
+        self.uses_in(output, self.links.slot, file, at)
+    }
+
+    /// Trace one input from a particular unit of the project. File numbers can coincide across units.
+    pub fn uses_in(&self, output: &str, unit: usize, file: usize, at: usize) -> impl Iterator<Item = Occurrence<'_>> {
+        let includes = move |span: &Span| span.unit == unit && span.file == file && span.range.contains(&at);
+        // A producer precedes every eager consumer. One forward pass follows their combined inputs.
+        let mut reads = BTreeSet::new();
+        for (index, call) in self.calls.iter().enumerate() {
+            if call.arm.is_some() {
+                continue;
             }
+            let contents = call.name != "include"
+                && unit == self.slot()
+                && call.observation == Some(Observation::File(file))
+                && self
+                    .path(file)
+                    .and_then(|p| self.source(p))
+                    .is_some_and(|bytes| at < bytes.len());
+            if contents || call.inputs.iter().any(includes) || call.operands.iter().any(|i| reads.contains(i)) {
+                reads.insert(index);
+            }
+        }
+        self.occurrences(output).filter(move |o| {
+            if o.step.contribution == Contribution::Boundary {
+                return false;
+            }
+            for step in std::iter::successors(Some(o.step), |s| s.previous.as_deref()) {
+                if step.unit == self.slot() && step.contribution == Contribution::Combined {
+                    return reads.contains(&step.call);
+                }
+            }
+            includes(o.span)
         })
     }
 
@@ -366,7 +481,10 @@ impl Expanded<'_> {
             else {
                 return false;
             };
-            if declared.span.file != def.file || declared.span.range.start >= def.range.start {
+            if declared.span.unit != def.unit
+                || declared.span.file != def.file
+                || declared.span.range.start >= def.range.start
+            {
                 return false;
             }
             context = def.context;
@@ -407,6 +525,8 @@ impl Expanded<'_> {
             return false;
         };
         if self.unit != candidate.unit
+            || self.env != candidate.env
+            || !self.links.same_revision(&candidate.links)
             || self.root != candidate.root
             || self.input.edition != candidate.input.edition
             || self.input.crates != candidate.input.crates
@@ -414,10 +534,9 @@ impl Expanded<'_> {
             || after.get(deleted.start..) != Some(&before[deleted.end..])
             || self.files.len() != candidate.files.len()
             || self.files.iter().any(|(name, file)| {
-                candidate
-                    .files
-                    .get(name)
-                    .is_none_or(|new| file.id != new.id || name != path && file.source != new.source)
+                candidate.files.get(name).is_none_or(|new| {
+                    file.id != new.id || file.failure != new.failure || name != path && file.source != new.source
+                })
             })
             || self.calls.len() != candidate.calls.len()
             || self.streams.keys().ne(candidate.streams.keys())
@@ -427,7 +546,7 @@ impl Expanded<'_> {
         }
         let moved = |span: &Span| {
             let mut s = span.clone();
-            if s.file == id {
+            if s.unit == self.links.slot && s.file == id {
                 if s.range.start >= deleted.end {
                     s.range.start -= deleted.len()
                 }
@@ -450,6 +569,7 @@ impl Expanded<'_> {
                 return false;
             }
             if let Some(site) = &a.site
+                && site.unit == self.links.slot
                 && site.file == id
                 && site.range.start >= deleted.end
                 && (removed.contains(&b'\n') || site.range.start <= next_line)
@@ -461,6 +581,8 @@ impl Expanded<'_> {
             if a.name != b.name
                 || a.arm != b.arm
                 || a.form != b.form
+                || a.operands != b.operands
+                || a.observation != b.observation
                 || a.parent != b.parent
                 || moved(&a.site) != b.site
                 || a.definition.as_ref().map(moved) != b.definition
@@ -471,7 +593,7 @@ impl Expanded<'_> {
         for (file, stream) in &self.streams {
             let mut after = candidate.streams[file].pieces.iter();
             for p in &stream.pieces {
-                if p.span.file == id && deleted.contains(&p.span.range.start) {
+                if p.span.unit == self.links.slot && p.span.file == id && deleted.contains(&p.span.range.start) {
                     if !matches!(
                         p.step.as_deref().map(|s| &s.contribution),
                         Some(Contribution::Capture(_))

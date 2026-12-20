@@ -21,6 +21,7 @@ fn value(n: SyntaxNode<'_>) -> u32 {
 fn invisible_precedence() {
     let number = Kind::Literal(Literal::Integer(Base::Decimal));
     let span = Span {
+        unit: 0,
         file: 4,
         range: 11..12,
         edition: Edition::E2021,
@@ -59,6 +60,7 @@ fn invisible_precedence() {
 #[test]
 fn spacing_and_ends() {
     let span = Span {
+        unit: 0,
         file: 0,
         range: 3..4,
         edition: Edition::E2024,
@@ -88,4 +90,18 @@ fn spacing_and_ends() {
         TokenBuffer::new(Edition::E2024, [op]).expect_err("stray closer"),
         ParseError::Delimiter
     );
+}
+
+/// Host macros consume literal values. Raw strings, escapes and continuations must yield different paths.
+#[test]
+fn string_tokens() {
+    for (kind, text, want) in [
+        (Literal::Str, r#""\x61\u{2f}b""#, Some("a/b")),
+        (Literal::RawStr, "r#\"\\x61\"#", Some("\\x61")),
+        (Literal::Str, "\"a\\\r\n  b\"", Some("ab")),
+        (Literal::Str, r#""\x80""#, None),
+        (Literal::Str, r#""a"suffix"#, None),
+    ] {
+        assert_eq!(kind.string_value(text).as_deref(), want);
+    }
 }

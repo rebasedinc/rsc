@@ -696,15 +696,16 @@ pub fn expanded_identity(
     let file = facts.files().position(|(p, _)| p == path).ok_or(E::Origin)?;
     if !view.calls().iter().any(|call| {
         call.parent.is_none()
+            && call.site.unit == view.slot()
             && call.site.file == id
             && call
                 .inputs
                 .iter()
-                .any(|input| input.file == id && input.range.start == range.start)
+                .any(|input| input.unit == view.slot() && input.file == id && input.range.start == range.start)
             && call
                 .inputs
                 .iter()
-                .any(|input| input.file == id && input.range.end == range.end)
+                .any(|input| input.unit == view.slot() && input.file == id && input.range.end == range.end)
     }) {
         return Err(E::Origin);
     }
@@ -740,6 +741,8 @@ pub fn expanded_identity(
         if a.range() != copy.range
             || plus.step != copy.step
             || zero.step != copy.step
+            || plus.span.unit != view.slot()
+            || zero.span.unit != view.slot()
             || plus.span.file != id
             || zero.span.file != id
             || zero.span.range.end != range.end

@@ -172,6 +172,14 @@ impl<'s> ParseRevision<'s> {
         &self.tree
     }
 
+    /// Borrow the source and share the immutable syntax tables with another reader of this revision.
+    pub fn snapshot(&self) -> SyntaxTree<'s> {
+        SyntaxTree {
+            source: self.tree.source,
+            tables: self.tree.tables.clone(),
+        }
+    }
+
     /// The replacement grammar node and its byte range in the new source. Equal bytes require no parse.
     pub fn reparsed(&self) -> Option<(N, Range<usize>)> {
         self.reparsed.clone()

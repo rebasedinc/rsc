@@ -1,0 +1,168 @@
+//! Eager built-ins consume classified arguments after their nested calls resolve.
+//! Only the request host can supply files and environment variables.
+use super::{Budget, Contribution, Error, Expanded, Form, Piece, Round, Site, matcher, origins};
+use crate::{directory, join};
+use rsc_syntax::stream::Spacing;
+use rsc_syntax::{Kind, Literal, parse, parse_expression};
+use std::sync::Arc;
+
+fn strings(args: &[Piece], name: &str, budget: &mut Budget) -> Result<Vec<String>, Error> {
+    let mut result = Vec::new();
+    let mut comma = false;
+    let mut left = budget.bytes;
+    for p in args.iter().filter(|p| p.invisible.is_none()) {
+        budget.charge(1)?;
+        if comma {
+            if p.text() != "," {
+                return Err(Error::Unsupported(name.into()));
+            }
+        } else {
+            let Kind::Literal(form) = p.kind else {
+                return Err(Error::Unsupported(name.into()));
+            };
+            left = left.checked_sub(p.text().len()).ok_or(Error::Limit)?;
+            result.push(
+                form.string_value(p.text())
+                    .ok_or_else(|| Error::Unsupported(name.into()))?,
+            );
+        }
+        comma = !comma;
+    }
+    Ok(result)
+}
+
+impl Expanded<'_> {
+    pub(super) fn observe(
+        &self,
+        site: &Site<'_>,
+        head: &Piece,
+        args: &[Piece],
+        budget: &mut Budget,
+        round: &mut Round,
+    ) -> Result<matcher::Match, Error> {
+        let name = site.parts[0];
+        let values = strings(args, name, budget)?;
+        let call = (self.slot(), self.calls.len() + round.pending.len());
+        let mut output = Vec::new();
+        let mut observation = None;
+        let mut emit = |kind: Kind, text: &str, spacing: Spacing| -> Result<(), Error> {
+            let mut p = head.clone();
+            p.kind = kind;
+            p.spelling = Arc::from(text);
+            p.spacing = spacing;
+            p.derive(call, output.len(), &[], None);
+            let step = p.step.as_mut().ok_or(Error::Definition)?;
+            Arc::make_mut(step).contribution = Contribution::Combined;
+            budget.emit(&p)?;
+            output.push(p);
+            Ok(())
+        };
+        let string = Kind::Literal(Literal::Str);
+        let (key, rest) = values.split_first().map_or(("", &[][..]), |(s, r)| (s.as_str(), r));
+        match name {
+            "concat" => emit(string, &quoted(&values.concat())?, Spacing::Alone)?,
+            "env" | "option_env" if !values.is_empty() && (rest.is_empty() || name == "env" && rest.len() == 1) => {
+                observation = Some(super::Observation::Environment(key.into()));
+                let Some(value) = self.env_read(key) else {
+                    round.env.insert(key.to_owned());
+                    return Err(Error::Environment(key.into()));
+                };
+                let value = value.map_err(|failure| Error::Observation(key.into(), failure))?;
+                if name == "env" {
+                    let value = value.ok_or_else(|| Error::Environment(key.into()))?;
+                    emit(string, &quoted(value)?, Spacing::Alone)?;
+                } else {
+                    for segment in [
+                        "core",
+                        "option",
+                        "Option",
+                        if value.is_some() { "Some" } else { "None" },
+                    ] {
+                        emit(Kind::Punct(b':'), ":", Spacing::Joint)?;
+                        emit(Kind::Punct(b':'), ":", Spacing::JointHidden)?;
+                        emit(Kind::Ident, segment, Spacing::JointHidden)?;
+                    }
+                    if let Some(text) = value {
+                        emit(Kind::Punct(b'('), "(", Spacing::JointHidden)?;
+                        emit(string, &quoted(text)?, Spacing::JointHidden)?;
+                        emit(Kind::Punct(b')'), ")", Spacing::Alone)?;
+                    }
+                }
+            }
+            "include" | "include_bytes" | "include_str" if values.len() == 1 => {
+                let path = if key.starts_with('/') {
+                    key.to_owned()
+                } else {
+                    let base = self.source_path(head).ok_or(Error::Definition)?;
+                    join(directory(base), key)
+                };
+                let Some(read) = self.file_read(&path) else {
+                    round
+                        .files
+                        .entry(path.clone())
+                        .and_modify(|b| *b |= name == "include")
+                        .or_insert(name == "include");
+                    return Err(Error::Missing(path));
+                };
+                let bytes = read
+                    .map_err(|e| Error::Observation(path.clone(), e))?
+                    .ok_or_else(|| Error::Missing(path.clone()))?;
+                let file = self.file(&path).ok_or(Error::Definition)?;
+                observation = Some(super::Observation::File(file));
+                if name == "include" {
+                    let tree = match site.form {
+                        Form::Item => parse(bytes, self.input.edition),
+                        Form::Expression | Form::Statement => parse_expression(bytes, self.input.edition),
+                        _ => return Err(Error::Unsupported(name.into())),
+                    };
+                    if let Some(d) = tree.diagnostics().iter().find(|d| d.rejects_parse()) {
+                        return Err(Error::Syntax(d.reason));
+                    }
+                    output = origins::physical(self.slot(), file, tree.root())?;
+                    for (slot, p) in output.iter_mut().enumerate() {
+                        p.derive(call, slot, &[], None);
+                        p.span.context = head.span.context;
+                        let step = p.step.as_mut().ok_or(Error::Definition)?;
+                        Arc::make_mut(step).contribution = Contribution::Included;
+                        budget.emit(p)?;
+                    }
+                } else if name == "include_str" {
+                    let s = std::str::from_utf8(bytes).map_err(|_| Error::Unsupported(name.into()))?;
+                    emit(string, &quoted(s)?, Spacing::Alone)?;
+                } else {
+                    if bytes.len() > ((64 << 20) - 3) / 4 {
+                        return Err(Error::Limit);
+                    }
+                    let mut text = String::from("b\"");
+                    for b in bytes {
+                        text.extend(std::ascii::escape_default(*b).map(char::from));
+                    }
+                    text.push('"');
+                    emit(Kind::Literal(Literal::ByteStr), &text, Spacing::Alone)?;
+                }
+            }
+            _ => return Err(Error::Unsupported(name.into())),
+        }
+        Ok(matcher::Match {
+            arm: 0,
+            captures: Vec::new(),
+            output,
+            observation,
+        })
+    }
+
+    fn source_path(&self, head: &Piece) -> Option<&str> {
+        if head.span.unit == self.slot() {
+            return self.path(head.span.file);
+        }
+        self.links.path(head.span.unit, head.span.file)
+    }
+}
+
+// Rust's debug representation quotes a string literal. Bound the allocation before escaping.
+fn quoted(value: &str) -> Result<String, Error> {
+    if value.len() > ((64 << 20) - 2) / 10 {
+        return Err(Error::Limit);
+    }
+    Ok(format!("{value:?}"))
+}

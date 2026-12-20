@@ -110,7 +110,7 @@ pub(crate) fn compute(model: &Model<'_>, seeded: bool) -> (BTreeMap<usize, Level
         .iter()
         .filter_map(|(decl, levels)| match decl {
             Decl::Single(i, _) | Decl::Glob(i, _) => Some((model.imports[*i].def, *levels)),
-            Decl::Def(_) | Decl::Foreign => None,
+            Decl::Def(_) | Decl::Linked(_) | Decl::Foreign => None,
         })
         .collect();
     for (d, levels) in raised {
@@ -202,7 +202,7 @@ impl<'t> Pass<'_, 't> {
                 let current = match decl {
                     Decl::Def(d) => self.defs.entry(d).or_insert([private; 3]),
                     Decl::Single(..) | Decl::Glob(..) => self.imports.entry(decl).or_insert([private; 3]),
-                    Decl::Foreign => return,
+                    Decl::Linked(_) | Decl::Foreign => return,
                 };
                 self.changed |= raise(self.model, current, Some(nominal), inherited, parent.level());
             }
@@ -214,7 +214,7 @@ impl<'t> Pass<'_, 't> {
                     }
                     None => return,
                 },
-                Decl::Def(_) | Decl::Foreign => return,
+                Decl::Def(_) | Decl::Linked(_) | Decl::Foreign => return,
             }
         }
     }

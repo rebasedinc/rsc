@@ -1,5 +1,6 @@
 //! Validation of literal contents in physical source coordinates.
 
+use alloc::{format, string::String};
 use core::{ops::Range, str::Chars};
 
 use crate::{Error, Literal, LiteralExpr, scan::Cursor};
@@ -138,5 +139,48 @@ fn escape(chars: &mut Chars<'_>, byte: bool, c_string: bool) -> Result<char, Esc
         }
         Some(c) => Err(Character(c)),
         None => Err(Sequence),
+    }
+}
+
+impl Literal {
+    /// Decode a complete unsuffixed string token. Keep raw contents and apply Rust line continuations.
+    pub fn string_value(self, text: &str) -> Option<String> {
+        let raw = match self {
+            Self::Str => false,
+            Self::RawStr => true,
+            _ => return None,
+        };
+        let body = if raw {
+            let rest = text.strip_prefix('r')?;
+            let (hashes, content) = rest.split_once('"')?;
+            if hashes.len() > 255 || !hashes.bytes().all(|b| b == b'#') {
+                return None;
+            }
+            let body = content.strip_suffix(hashes)?.strip_suffix('"')?;
+            if body.contains(&format!("\"{hashes}")) {
+                return None;
+            }
+            body
+        } else {
+            text.strip_prefix('"')?.strip_suffix('"')?
+        };
+        let mut value = String::with_capacity(body.len());
+        let mut chars = body.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\r' if chars.next() == Some('\n') => value.push('\n'),
+                '\r' => return None,
+                '"' if !raw => return None,
+                '\\' if !raw => {
+                    if chars.as_str().starts_with('\n') || chars.as_str().starts_with("\r\n") {
+                        chars = chars.as_str().trim_start_matches([' ', '\t', '\r', '\n']).chars();
+                    } else {
+                        value.push(escape(&mut chars, false, false).ok()?);
+                    }
+                }
+                _ => value.push(c),
+            }
+        }
+        Some(value)
     }
 }

@@ -1,6 +1,7 @@
 //! Paths, imports and the fixed point of the import tables.
 
 use crate::collect::{DEPTH, Decl, DefKind, Key, Model, Ns, Space, Target};
+use crate::expand::{Address, Error};
 use crate::{Named, Names, Scopes, Visibility};
 
 /// The primitive types and the types and traits of the standard prelude. None of them is a local definition.
@@ -129,7 +130,9 @@ impl<'t> Model<'t> {
 
     /// A crate in the extern prelude.
     fn external(&self, name: &str) -> bool {
-        matches!(name, "std" | "core" | "alloc") || self.externs.iter().any(|c| c == name)
+        self.links.and_then(|l| l.root(name)).is_some()
+            || matches!(name, "std" | "core" | "alloc")
+            || self.externs.iter().any(|c| c == name)
     }
 
     /// Look a name up in a scope and in each block around it, up to the nearest module.
@@ -151,6 +154,12 @@ impl<'t> Model<'t> {
         None
     }
 
+    fn extern_decl(&self, name: &str) -> Decl<'t> {
+        self.links
+            .and_then(|links| links.root(name))
+            .map_or(Decl::Foreign, Decl::Linked)
+    }
+
     /// The binding that import `i` names in one namespace.
     fn lookup(&self, i: usize, name: &'t str, ns: Ns) -> Option<Decl<'t>> {
         if ns == Ns::Macro
@@ -168,8 +177,9 @@ impl<'t> Model<'t> {
             }
             Target::Lexical => self
                 .first(self.imports[i].scope, name, ns, Some(i))
-                .or_else(|| (ns == Ns::Type && self.external(name)).then_some(Decl::Foreign)),
-            Target::External => (ns == Ns::Type).then_some(Decl::Foreign),
+                .or_else(|| (ns == Ns::Type && self.external(name)).then(|| self.extern_decl(name))),
+            Target::External => (ns == Ns::Type).then(|| self.extern_decl(name)),
+            Target::Linked(module) => self.links?.get(module, name, ns).ok().map(Decl::Linked),
             Target::Missing | Target::Unknown => None,
         }
     }
@@ -177,10 +187,11 @@ impl<'t> Model<'t> {
     /// The binding that an import binding refers to.
     pub(crate) fn source(&self, decl: Decl<'t>) -> Option<Decl<'t>> {
         match decl {
-            Decl::Def(_) | Decl::Foreign => None,
+            Decl::Def(_) | Decl::Linked(_) | Decl::Foreign => None,
             Decl::Single(i, ns) => self.lookup(i, self.imports[i].name?, ns),
             Decl::Glob(i, key) => match self.imports[i].target {
                 Target::Scope(s) => self.scopes[s].names.get(&key).copied(),
+                Target::Linked(module) => self.links?.get(module, key.name, key.ns).ok().map(Decl::Linked),
                 Target::External => Some(Decl::Foreign),
                 _ => None,
             },
@@ -191,7 +202,7 @@ impl<'t> Model<'t> {
     pub(crate) fn end(&self, mut decl: Decl<'t>) -> Option<Decl<'t>> {
         for _ in 0..DEPTH {
             match decl {
-                Decl::Def(_) | Decl::Foreign => return Some(decl),
+                Decl::Def(_) | Decl::Linked(_) | Decl::Foreign => return Some(decl),
                 _ => decl = self.source(decl)?,
             }
         }
@@ -209,7 +220,7 @@ impl<'t> Model<'t> {
                     vis = self.defs[d].nominal;
                     break;
                 }
-                Decl::Foreign => break,
+                Decl::Foreign | Decl::Linked(_) => break,
                 Decl::Single(i, _) | Decl::Glob(i, _) => {
                     chain.push(i);
                     match self.source(at) {
@@ -233,7 +244,7 @@ impl<'t> Model<'t> {
         match decl {
             Decl::Def(d) => self.defs[d].scope,
             Decl::Single(i, _) | Decl::Glob(i, _) => self.imports[i].scope,
-            Decl::Foreign => 0,
+            Decl::Foreign | Decl::Linked(_) => 0,
         }
     }
 
@@ -242,9 +253,18 @@ impl<'t> Model<'t> {
         match self.end(decl) {
             Some(Decl::Def(d)) => match self.defs[d].kind {
                 DefKind::Mod(s) | DefKind::Enum(s) | DefKind::Trait(s) => Target::Scope(s),
-                DefKind::ExternCrate => Target::External,
+                DefKind::ExternCrate => {
+                    let words = crate::collect::direct(self.defs[d].node);
+                    let original = words.get(2).map(|w| w.0);
+                    match original.and_then(|name| self.links?.root(name)) {
+                        Some(address) => Target::Linked(address),
+                        None if original == Some("self") && self.links.is_some() => Target::Scope(0),
+                        None => Target::External,
+                    }
+                }
                 _ => Target::Missing,
             },
+            Some(Decl::Linked(addr)) => Target::Linked(addr),
             Some(_) => Target::External,
             None => Target::Missing,
         }
@@ -252,8 +272,20 @@ impl<'t> Model<'t> {
 
     /// The scope that a path of modules names. A `use` path in Rust 2015 starts at the crate root.
     fn module_path(&self, scope: usize, path: &[&'t str], global: bool, import: bool) -> Target {
+        self.module_from(scope, path, global, import, None)
+            .unwrap_or(Target::Missing)
+    }
+
+    fn module_from(
+        &self,
+        scope: usize,
+        path: &[&'t str],
+        global: bool,
+        import: bool,
+        origin: Option<usize>,
+    ) -> Result<Target, Error> {
         let Some((first, rest)) = path.split_first() else {
-            return Target::Missing;
+            return Ok(Target::Missing);
         };
         let root = |name: &'t str| match self.scopes[0].names.get(&Key {
             name,
@@ -261,20 +293,20 @@ impl<'t> Model<'t> {
             anon: 0,
         }) {
             Some(decl) => self.follow(*decl),
-            None if self.external(name) => Target::External,
+            None if self.external(name) => self.follow(self.extern_decl(name)),
             None => Target::Missing,
         };
         let mut at = match *first {
-            "crate" => Target::Scope(0),
+            "crate" => origin.map_or(Target::Scope(0), |slot| Target::Linked(Address::root(slot))),
             "self" => Target::Scope(self.normal(scope)),
             "super" => self
                 .parent_module(self.normal(scope))
                 .map_or(Target::Missing, Target::Scope),
-            _ if global && self.modern => Target::External,
+            name if global && self.modern => self.follow(self.extern_decl(name)),
             name if global || (import && !self.modern) => root(name),
             name => match self.first(scope, name, Ns::Type, None) {
                 Some(decl) => self.follow(decl),
-                None if self.external(name) => Target::External,
+                None if self.external(name) => self.follow(self.extern_decl(name)),
                 None => Target::Missing,
             },
         };
@@ -292,33 +324,97 @@ impl<'t> Model<'t> {
                     Some(decl) => self.follow(*decl),
                     None => Target::Missing,
                 },
+                Target::Linked(module) => {
+                    Target::Linked(self.links.ok_or(Error::Definition)?.get(module, name, Ns::Type)?)
+                }
                 other => other,
             };
         }
-        at
+        Ok(at)
     }
 
-    pub(crate) fn macro_def(&self, scope: usize, path: &[&'t str], global: bool) -> Option<usize> {
-        let decl = self.binding(scope, path, global, Ns::Macro)?;
-        if !self.accessible(self.decl_vis(decl), scope) {
+    /// An unavailable module or a private dependency name also prevents the use of its alias.
+    pub(crate) fn import_issue(&self, import: &crate::collect::Import<'t>) -> Option<Error> {
+        if import.resolved || import.path.is_empty() {
             return None;
         }
-        match self.end(decl)? {
-            Decl::Def(d) if self.defs[d].kind == DefKind::Macro => Some(d),
+        match self.module_from(import.scope, &import.path, import.global, true, import.root) {
+            Err(error) => Some(error),
+            Ok(Target::Scope(s)) => self.unavailable.get(&self.scopes[s].def).cloned(),
+            Ok(Target::Linked(module)) => {
+                let links = self.links?;
+                let name = import.name.unwrap_or("*");
+                [Ns::Type, Ns::Value, Ns::Macro]
+                    .into_iter()
+                    .filter_map(|ns| links.get(module, name, ns).err())
+                    .find(|e| !matches!(e, Error::Unresolved(_)))
+            }
             _ => None,
         }
     }
 
-    /// Look up a path before following its final imports or checking the caller's access.
-    fn binding(&self, scope: usize, path: &[&'t str], global: bool, ns: Ns) -> Option<Decl<'t>> {
-        let (&name, prefix) = path.split_last()?;
-        if prefix.is_empty() && !global {
-            return self.first(scope, name, ns, None);
-        }
-        let Target::Scope(target) = self.module_path(scope, prefix, global, false) else {
-            return None;
+    /// Follow the final import in the requested namespace after checking access.
+    pub(crate) fn bound(
+        &self,
+        scope: usize,
+        path: &[&'t str],
+        global: bool,
+        ns: Ns,
+        root: Option<usize>,
+    ) -> Result<Address, Error> {
+        let unresolved = || Error::Unresolved(path.join("::"));
+        let Some(decl) = self.binding(scope, path, global, ns, root)? else {
+            if let [name] = path
+                && let Some(issue) = self
+                    .imports
+                    .iter()
+                    .filter(|i| i.scope == scope && i.binding == *name)
+                    .find_map(|i| self.import_issue(i))
+            {
+                return Err(issue);
+            }
+            return Err(unresolved());
         };
-        self.scopes[target].names.get(&Key { name, ns, anon: 0 }).copied()
+        if !self.accessible(self.decl_vis(decl), scope) {
+            return Err(Error::Private(path.join("::")));
+        }
+        match self.end(decl) {
+            Some(Decl::Def(def)) => Ok(Address {
+                unit: self.links.ok_or(Error::Definition)?.slot,
+                def,
+            }),
+            Some(Decl::Linked(address)) => Ok(address),
+            _ => Err(unresolved()),
+        }
+    }
+
+    /// Look up a path before following its final imports or checking the caller's access.
+    fn binding(
+        &self,
+        scope: usize,
+        path: &[&'t str],
+        global: bool,
+        ns: Ns,
+        root: Option<usize>,
+    ) -> Result<Option<Decl<'t>>, Error> {
+        let (&name, prefix) = path.split_last().ok_or(Error::Definition)?;
+        if prefix.is_empty() && !global {
+            return Ok(self.first(scope, name, ns, None));
+        }
+        match self.module_from(scope, prefix, global, false, root)? {
+            Target::Scope(target) => {
+                if let Some(error) = self.unavailable.get(&self.scopes[target].def) {
+                    return Err(error.clone());
+                }
+                Ok(self.scopes[target].names.get(&Key { name, ns, anon: 0 }).copied())
+            }
+            Target::Linked(module) => self
+                .links
+                .ok_or(Error::Definition)?
+                .get(module, name, ns)
+                .map(|d| Some(Decl::Linked(d))),
+            _ => Ok(None),
+        }
     }
 
     /// The definition that a type path names. The caller removes generic parameters and `Self`.
@@ -326,10 +422,10 @@ impl<'t> Model<'t> {
         if matches!(path, ["crate" | "self" | "super"]) {
             return None;
         }
-        let decl = self.binding(scope, path, global, Ns::Type)?;
+        let decl = self.binding(scope, path, global, Ns::Type, None).ok()??;
         match self.end(decl)? {
             Decl::Def(d) => Some(d),
-            Decl::Foreign | Decl::Single(..) | Decl::Glob(..) => None,
+            Decl::Foreign | Decl::Linked(_) | Decl::Single(..) | Decl::Glob(..) => None,
         }
     }
 
@@ -341,6 +437,7 @@ impl<'t> Model<'t> {
         [Ns::Type, Ns::Value, Ns::Macro].into_iter().any(|ns| {
             match self.lookup(i, name, ns).and_then(|decl| self.end(decl)) {
                 Some(Decl::Foreign) => true,
+                Some(Decl::Linked(_)) => ns == Ns::Macro,
                 Some(Decl::Def(d)) => self.defs[d].kind == DefKind::Macro,
                 _ => false,
             }
@@ -365,6 +462,9 @@ impl<'t> Model<'t> {
                 anon: 0,
             }),
             Target::Missing => true,
+            Target::Linked(module) => self
+                .links
+                .is_none_or(|links| links.get(module, last, Ns::Type).is_err()),
             Target::External | Target::Lexical | Target::Unknown => false,
         }
     }
@@ -375,7 +475,7 @@ impl<'t> Model<'t> {
         let depth = depth.checked_sub(1)?;
         let Decl::Single(i, _) = decl else { return None };
         let source = self.source(decl)?;
-        if source != Decl::Foreign {
+        if !matches!(source, Decl::Foreign | Decl::Linked(_)) {
             return self.foreign_path(source, depth);
         }
         let import = &self.imports[i];
@@ -393,7 +493,7 @@ impl<'t> Model<'t> {
             None => head.to_owned(),
             Some(local) => match self.end(local)? {
                 Decl::Def(_) if self.external(head) => head.to_owned(),
-                Decl::Foreign => self.foreign_path(local, depth)?,
+                Decl::Foreign | Decl::Linked(_) => self.foreign_path(local, depth)?,
                 _ => return None,
             },
         };
@@ -426,7 +526,7 @@ impl<'t> Model<'t> {
                 for (k, decl) in scope.names.iter().filter(|(k, _)| k.anon == 0) {
                     let named = match self.end(*decl) {
                         Some(Decl::Def(d)) => Some(Named::Local(key(d).0, key(d).1)),
-                        Some(Decl::Foreign) => self.foreign_path(*decl, DEPTH).map(Named::Foreign),
+                        Some(Decl::Foreign | Decl::Linked(_)) => self.foreign_path(*decl, DEPTH).map(Named::Foreign),
                         _ => None,
                     };
                     match k.ns {
@@ -493,7 +593,8 @@ impl<'t> Model<'t> {
                 (false, true) => Target::Lexical,
             }
         } else {
-            self.module_path(scope, &import.path, import.global, true)
+            self.module_from(scope, &import.path, import.global, true, import.root)
+                .unwrap_or(Target::Missing)
         };
         let mut changed = self.imports[i].target != target;
         self.imports[i].target = target;
@@ -525,6 +626,14 @@ impl<'t> Model<'t> {
                     for (key, decl) in &self.scopes[t].names {
                         if self.accessible(self.decl_vis(*decl), scope) {
                             add.push((*key, Decl::Glob(i, *key), false));
+                        }
+                    }
+                }
+                Target::Linked(module) => {
+                    if let Some(links) = self.links {
+                        for (name, ns, _) in links.glob(module) {
+                            let key = Key { name, ns, anon: 0 };
+                            add.push((key, Decl::Glob(i, key), false));
                         }
                     }
                 }

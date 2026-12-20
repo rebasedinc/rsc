@@ -64,6 +64,10 @@ const INERT: &[&str] = &[
     "recursion_limit",
     "repr",
     "should_panic",
+    "stable",
+    "unstable",
+    "rustc_const_stable",
+    "rustc_const_unstable",
     "target_feature",
     "track_caller",
     "type_length_limit",
@@ -76,9 +80,13 @@ const INERT: &[&str] = &[
 const TOOLS: &[&str] = &["clippy", "diagnostic", "rust_analyzer", "rustdoc", "rustfmt"];
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(crate) enum Ns {
+/// The namespace of an item or import.
+pub enum Ns {
+    /// Modules, types and traits.
     Type,
+    /// Functions, constants and other values.
     Value,
+    /// Declarative and built-in macros.
     Macro,
 }
 
@@ -96,6 +104,7 @@ pub(crate) enum Decl<'t> {
     Def(usize),
     Single(usize, Ns),
     Glob(usize, Key<'t>),
+    Linked(crate::expand::Address),
     Foreign,
 }
 
@@ -111,6 +120,8 @@ pub(crate) struct Scope<'t> {
     /// The scope that holds this one. The crate root has none.
     pub(crate) parent: Option<usize>,
     pub(crate) space: Space,
+    /// Textual macros escape this module through `#[macro_use]`.
+    pub(crate) macro_use: bool,
     /// The definition of a module, an enum or a trait. A block has the definition of the root.
     pub(crate) def: usize,
     pub(crate) names: BTreeMap<Key<'t>, Decl<'t>>,
@@ -167,12 +178,14 @@ pub(crate) enum Target {
     Unknown,
     Lexical,
     Scope(usize),
+    Linked(crate::expand::Address),
     External,
     Missing,
 }
 
 pub(crate) struct Import<'t> {
     pub(crate) textual: Option<usize>,
+    pub(crate) root: Option<usize>,
     pub(crate) scope: usize,
     /// The `use` item.
     pub(crate) def: usize,
@@ -192,6 +205,8 @@ pub(crate) struct Import<'t> {
 }
 
 pub(crate) struct Model<'t> {
+    pub(crate) links: Option<&'t crate::expand::Links>,
+    pub(crate) unavailable: BTreeMap<usize, crate::expand::Error>,
     pub(crate) sites: Vec<Site<'t>>,
     pub(crate) attributes: Vec<(usize, SyntaxNode<'t>, &'t str)>,
     pub(crate) scopes: Vec<Scope<'t>>,
@@ -491,6 +506,8 @@ pub(crate) enum Next<'s> {
     Module(Vec<String>, bool),
     /// The selected branch of a `cfg_if!` or `cfg_select!` call with the directories of its module.
     Branch(SyntaxTree<'s>, [String; 2]),
+    /// No branch was active in the structural view.
+    Empty,
 }
 
 /// Find the trees that one module body of `tree` adds: each active external module and each selected macro branch.
@@ -500,6 +517,7 @@ pub(crate) fn declarations<'s>(
     body: SyntaxNode<'_>,
     cfg: Cfg<'_>,
     dirs: [&str; 2],
+    structural: bool,
     found: &mut Vec<(usize, Next<'s>)>,
     partial: &mut Option<&'static str>,
 ) {
@@ -520,13 +538,16 @@ pub(crate) fn declarations<'s>(
             }
         }
         if call {
-            if let Some(Some(branch)) = select(item, cfg)
-                && let Some(items) = tree.parse_items(branch)
-            {
-                found.push((
-                    item.range().start,
-                    Next::Branch(items, [own.to_owned(), base.to_owned()]),
-                ));
+            // Only the structural loader predicts branches. A project resolves the actual macro first.
+            if structural && let Some(branch) = select(item, cfg) {
+                let next = match branch {
+                    Some(n) => {
+                        let Some(items) = tree.parse_items(n) else { continue };
+                        Next::Branch(items, [own.to_owned(), base.to_owned()])
+                    }
+                    None => Next::Empty,
+                };
+                found.push((item.range().start, next));
             }
             continue;
         }
@@ -535,7 +556,7 @@ pub(crate) fn declarations<'s>(
         };
         if words.iter().any(|t| t.0 == "{") {
             let dir = join(base, attrs.path.unwrap_or(name));
-            declarations(tree, item, cfg, [&dir, &dir], found, partial);
+            declarations(tree, item, cfg, [&dir, &dir], structural, found, partial);
         } else {
             let candidates = match attrs.path {
                 Some(path) => vec![join(own, path)],
@@ -618,6 +639,54 @@ pub(crate) fn select<'t>(item: SyntaxNode<'t>, cfg: Cfg<'_>) -> Option<Option<Sy
     }
 }
 
+impl<'t> Site<'t> {
+    /// One macro argument of an eager built-in. Leave each child token tree opaque until its call resolves.
+    fn operand(&self) -> Option<Self> {
+        let mut parts = Vec::new();
+        let mut start = None;
+        let mut global = false;
+        let mut bang = false;
+        for element in self.group.children() {
+            match element {
+                Element::Token(k, _) if trivia(k) => {}
+                Element::Token(Kind::Punct(b','), _) => {
+                    parts.clear();
+                    start = None;
+                    bang = false;
+                    global = false;
+                }
+                Element::Token(k, r) if word(k) => {
+                    start.get_or_insert(r.start);
+                    parts.push(text(self.group, r));
+                }
+                Element::Token(Kind::Punct(b':'), r) if start.is_none() => {
+                    start = Some(r.start);
+                    global = true;
+                }
+                Element::Token(Kind::Punct(b'!'), _) => bang = true,
+                Element::Node(group) if bang && !parts.is_empty() => {
+                    return Some(Self {
+                        file: self.file,
+                        node: self.group,
+                        group,
+                        scope: self.scope,
+                        form: Form::Expression,
+                        range: start?..group.range().end,
+                        local: None,
+                        previous: None,
+                        parts,
+                        global,
+                        owners: self.owners.clone(),
+                        operand: None,
+                    });
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
 struct Collector<'t, 'c> {
     files: &'t [(String, SyntaxTree<'t>)],
     links: &'c BTreeMap<(usize, usize), usize>,
@@ -651,6 +720,8 @@ pub(crate) fn collect<'t>(
         textual: Vec::new(),
         owners: Vec::new(),
         model: Model {
+            links: None,
+            unavailable: BTreeMap::new(),
             sites: Vec::new(),
             attributes: Vec::new(),
             scopes: Vec::new(),
@@ -695,6 +766,7 @@ impl<'t> Collector<'t, '_> {
         self.model.scopes.push(Scope {
             parent,
             space,
+            macro_use: false,
             def,
             names: BTreeMap::new(),
             shadowed: BTreeMap::new(),
@@ -755,23 +827,38 @@ impl<'t> Collector<'t, '_> {
             .map(|t| t.0)
             .collect();
         let global = path.text().starts_with(b"::");
-        let mut textual = self
-            .textual
-            .iter()
-            .rev()
-            .filter_map(|&(n, d)| (!global && parts.as_slice() == [n]).then_some(d));
-        self.model.sites.push(Site {
+        let mut site = Site {
             file,
             node,
             group,
             scope,
             form,
-            local: textual.next(),
-            previous: textual.next(),
+            range: node.range(),
+            local: None,
+            previous: None,
             parts,
             global,
             owners: self.owners.clone(),
-        });
+            operand: None,
+        };
+        let mut current = &mut site;
+        // Resolve the enclosing call first. Only an eager built-in can request an operand.
+        // The next round sees the changed argument and can request its next operand.
+        for _ in 0..DEPTH {
+            let mut textual = self
+                .textual
+                .iter()
+                .rev()
+                .filter_map(|&(n, d)| (!current.global && current.parts.as_slice() == [n]).then_some(d));
+            current.local = textual.next();
+            current.previous = textual.next();
+            if !current.eager() {
+                break;
+            }
+            let Some(operand) = current.operand() else { break };
+            current = current.operand.insert(Box::new(operand));
+        }
+        self.model.sites.push(site);
     }
 
     /// Read an item-level macro call: a path, `!` and a token tree. A selected `cfg_if!` or `cfg_select!` branch adds
@@ -780,12 +867,13 @@ impl<'t> Collector<'t, '_> {
         if words.first().is_none_or(|t| t.0 != "!") {
             return false;
         }
-        match (select(node, self.cfg), self.links.get(&(file, node.range().start))) {
-            (Some(Some(_)), Some(&linked)) => {
+        let key = (file, node.range().start);
+        match self.links.get(&key) {
+            Some(&linked) => {
                 let files = self.files;
                 self.module(linked, files[linked].1.root(), scope);
             }
-            (Some(None), _) => {}
+            None if self.removed.contains(&key) => {}
             _ => {
                 if let (Some(path), Some(tokens)) = (child(node, N::Path), child(node, N::TokenTree)) {
                     if last(path) == "include" {
@@ -995,6 +1083,7 @@ impl<'t> Collector<'t, '_> {
             "static" => (DefKind::Static, Some((name, Ns::Value))),
             "mod" => {
                 let inner = self.scope(Some(scope), Space::Module, self.model.defs.len());
+                self.model.scopes[inner].macro_use = attrs.macro_use;
                 (DefKind::Mod(inner), Some((name, Ns::Type)))
             }
             "enum" => {
@@ -1360,6 +1449,7 @@ impl<'t> Collector<'t, '_> {
             None
         };
         self.model.imports.push(Import {
+            root: None,
             textual,
             scope: tree.scope,
             def: tree.def,

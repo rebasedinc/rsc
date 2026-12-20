@@ -29,6 +29,7 @@ impl Spec {
             "pat_param" => Self::Opaque(Fragment::PatParam),
             "ty" => Self::Opaque(Fragment::Ty),
             "path" => Self::Opaque(Fragment::Path),
+            "meta" => Self::Opaque(Fragment::Meta),
             "vis" => Self::Opaque(Fragment::Vis),
             "block" => Self::Opaque(Fragment::Block),
             "item" => Self::Opaque(Fragment::Item),
@@ -65,6 +66,7 @@ impl Spec {
             Self::Ident => name && p.text() != "_",
             Self::Lifetime => matches!(p.kind, Kind::Lifetime | Kind::RawLifetime),
             Self::Opaque(F::Literal) => literal,
+            Self::Opaque(F::Meta) => name || p.text() == ":",
             Self::Opaque(F::Block) => p.text() == "{",
             Self::Opaque(F::Expr | F::Expr2021) => {
                 let modern = self == Self::Opaque(F::Expr) && edition >= Edition::E2024;
@@ -246,7 +248,13 @@ struct Bindings<'a> {
 }
 
 impl<'a> Program<'a> {
-    fn run(&self, args: &[Piece], edition: Edition, budget: &mut Budget) -> Result<Option<Bindings<'a>>, Error> {
+    fn run(
+        &self,
+        args: &[Piece],
+        edition: Edition,
+        buffer: &mut Option<TokenBuffer>,
+        budget: &mut Budget,
+    ) -> Result<Option<Bindings<'a>>, Error> {
         let mut threads = vec![Thread::default()];
         let mut log = Vec::new();
         let mut at = 0;
@@ -357,20 +365,30 @@ impl<'a> Program<'a> {
                     Spec::Tree => compound(&args[at..]),
                     Spec::Ident | Spec::Lifetime => 1,
                     Spec::Opaque(
-                        Fragment::Vis | Fragment::Literal | Fragment::Block | Fragment::Item | Fragment::Stmt,
+                        Fragment::Meta
+                        | Fragment::Vis
+                        | Fragment::Literal
+                        | Fragment::Block
+                        | Fragment::Item
+                        | Fragment::Stmt,
                     ) if args[at].invisible.is_some() => group_end(args, at)? + 1 - at,
                     Spec::Opaque(f) => {
-                        let rest = &args[at..];
-                        budget.charge(rest.len())?;
-                        let input = TokenBuffer::new(edition, rest.iter().map(Piece::input)).map_err(Error::Syntax)?;
-                        input.fragment(f).map_err(|e| {
+                        let input = match buffer {
+                            Some(input) => input,
+                            None => buffer.insert(
+                                TokenBuffer::new(edition, args.iter().map(Piece::input)).map_err(Error::Syntax)?,
+                            ),
+                        };
+                        let consumed = input.fragment_at(f, at).map_err(|e| {
                             let index = input.indices(e.range.start..usize::MAX).start;
-                            let mut span = rest[index.min(rest.len() - 1)].span.clone();
-                            if index == rest.len() {
+                            let mut span = args[index.min(args.len() - 1)].span.clone();
+                            if index == args.len() {
                                 span.range.start = span.range.end
                             }
                             Error::Fragment(f, span, e.reason)
-                        })?
+                        })?;
+                        budget.charge(consumed)?;
+                        consumed
                     }
                 };
                 if length == 0 {
@@ -431,6 +449,7 @@ fn compound(tokens: &[Piece]) -> usize {
 }
 
 pub(super) struct Match {
+    pub observation: Option<super::Observation>,
     pub arm: usize,
     pub captures: Vec<Capture>,
     pub output: Vec<Piece>,
@@ -440,7 +459,7 @@ struct Template<'a, 'b, 'c> {
     program: &'b Program<'a>,
     bindings: Bindings<'a>,
     args: &'b [Piece],
-    call: usize,
+    call: (usize, usize),
     output: Vec<Piece>,
     budget: &'b mut Budget<'c>,
 }
@@ -504,6 +523,9 @@ impl Template<'_, '_, '_> {
                 i = r.op + 1;
             } else if name == "crate" {
                 self.emit(tokens[i + 1].clone(), slot, path, None)?;
+                let last = self.output.last_mut().ok_or(Error::Definition)?;
+                let step = last.step.as_mut().ok_or(Error::Definition)?;
+                std::sync::Arc::make_mut(step).contribution = super::Contribution::CrateRoot(tokens[i].span.unit);
                 i += 2;
             } else if matches!(name, "{" | "$") {
                 return Err(Error::Feature("macro_metavar_expr"));
@@ -534,7 +556,7 @@ impl Template<'_, '_, '_> {
 pub(super) fn expand(
     body: &[Piece],
     args: &[Piece],
-    call: usize,
+    call: (usize, usize),
     edition: Edition,
     budget: &mut Budget,
 ) -> Result<Match, Error> {
@@ -565,8 +587,9 @@ pub(super) fn expand(
             i += 1;
         }
     }
+    let mut buffer = None;
     for (arm, (program, tokens)) in arms.into_iter().enumerate() {
-        if let Some(bindings) = program.run(args, edition, budget)? {
+        if let Some(bindings) = program.run(args, edition, &mut buffer, budget)? {
             let captures = bindings
                 .values
                 .iter()
@@ -586,6 +609,7 @@ pub(super) fn expand(
             };
             template.write(tokens, 0, &mut Vec::new())?;
             return Ok(Match {
+                observation: None,
                 arm,
                 captures,
                 output: template.output,
