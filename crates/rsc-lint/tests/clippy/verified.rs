@@ -276,6 +276,31 @@ fn types_follow_names_patterns_and_variants() {
     assert_eq!(hits(Group::Booleans(u32::MAX), "clippy::len_zero"), ["b.len() == 0"]);
 }
 
+/// Contract: a closure parameter takes its type from the method that calls the closure, and a `for` loop from the
+/// items of its iterator, for the standard iterators, `Option` and `Result` (probe `refs130`, run 130).
+/// Defect: a name that a closure or an iterator chain binds had no type, so `len_zero` and `needless_borrow` missed it
+/// (run 128: yasna, getopts, backtrace). The error value of `map_err` is a `String`, whose borrow is needed.
+#[test]
+fn closure_parameters_and_iterator_items_have_types() {
+    let source = "use std::collections::HashMap;\nfn is_arg(_: &str) -> bool {\n    true\n}\npub fn f(v: &Vec<String>, names: &[&str], r: Result<&str, String>, m: &HashMap<String, Vec<u8>>) -> usize {\n    let mut args = v.iter().peekable();\n    let a = args.peek().map_or(true, |n| is_arg(&n));\n    let b = names.iter().any(|nm| is_arg(&nm));\n    let e = r.map(|s| is_arg(&s)).map_err(|x| is_arg(&x));\n    for (k, list) in m.iter() {\n        let _ = is_arg(&k) || list.len() == 0;\n    }\n    for (_, s) in names.iter().enumerate() {\n        let _ = is_arg(&s);\n    }\n    usize::from(a) + usize::from(b) + usize::from(e.is_ok()) + v.iter().map(|s| s.len() == 0).count()\n}\n";
+    let hits = |group: Group<'_>, rule: &'static str| -> Vec<String> {
+        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+        check(tree.root(), group, |r| r == rule)
+            .expect("valid source")
+            .into_iter()
+            .map(|hit| source.get(hit.finding.range).unwrap_or_default().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        hits(Group::Spans, "clippy::needless_borrow"),
+        ["&n", "&nm", "&s", "&k", "&s"]
+    );
+    assert_eq!(
+        hits(Group::Booleans(u32::MAX), "clippy::len_zero"),
+        ["list.len() == 0", "s.len() == 0"]
+    );
+}
+
 /// Contract: `get_first` reports `get(0)` where the call selects the `get` of a slice or of a `VecDeque`, as the
 /// pinned rule reads the implementation of the method (probe `first127`, run 127).
 /// Defect: the 12 findings of 10 corpus packages passed without a finding. A map, another index and a type of the

@@ -785,7 +785,8 @@ as `map`, outside an item with a type parameter. A function callee, a reference 
 It reads the types of parameters, locals, fields, constants and function results in each file of the crate.
 [`rsc_resolve::Crate::named`](../../crates/rsc-resolve/src/lib.rs) names each path through the imports of its module.
 So `String` is the standard type only where no item and no import binds that name.
-The types follow a `let` to its value, a pattern to the value that it takes, and a `for` loop to the items of a standard sequence.
+The types follow a `let` to its value, a pattern to the value that it takes, and a `for` loop to the items of a standard iterator.
+A closure parameter takes its type from the method of `Iterator`, `Option` or `Result` that calls the closure.
 They know the inherent methods of the types of the crate and a table of standard methods.
 
 An unknown part of a type stays unknown, and a rule that needs that part stays silent.
@@ -803,7 +804,7 @@ A function with an item in its body has no types. A call of a function of anothe
 `len_zero` accepts a slice, an array, `str`, a standard collection, a `Box`, `Rc` or `Arc` of one, and a type of the crate with an inherent `is_empty`.
 The value of the last expression of a block, of a branch of `if` and of an arm of `match` goes where the value of that expression goes.
 The stated type of an argument lets the compiler dereference only where the function writes it without a generic parameter.
-The probes `refs121` to `refs125`, `chunks124` and `first127` hold the driver result of each form.
+The probes `refs121` to `refs130`, `chunks124` and `first127` hold the driver result of each form.
 
 ### Active code
 

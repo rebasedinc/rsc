@@ -656,6 +656,19 @@ fn standard(own: &Ty, name: &str) -> Option<Standard> {
         return None;
     };
     let element = || args.first().cloned().unwrap_or(Ty::Unknown);
+    let second = || args.get(1).cloned().unwrap_or(Ty::Unknown);
+    // A method of the trait `Iterator`. The marker type `Iterator` stands for each standard iterator with its item.
+    let adapter = |result| {
+        Some(Standard {
+            kind: SelfKind::Value,
+            inherent: false,
+            result,
+        })
+    };
+    let items = |item| Ty::Std("Iterator", vec![item]);
+    let option = |value| Ty::Std("Option", vec![value]);
+    let iterator = ty == "Iterator";
+    let map = matches!(ty, "HashMap" | "BTreeMap");
     let string = matches!(ty, "String" | "str");
     let list = matches!(ty, "Vec" | "VecDeque");
     let keyed = matches!(ty, "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet");
@@ -665,8 +678,43 @@ fn standard(own: &Ty, name: &str) -> Option<Standard> {
     match name {
         "len" if string || list || keyed || os => method(SelfKind::Shared, Ty::std("usize")),
         "is_empty" if string || list || keyed || os => method(SelfKind::Shared, Ty::std("bool")),
-        "iter" if list || keyed => method(SelfKind::Shared, Ty::Unknown),
-        "iter_mut" if list || matches!(ty, "HashMap" | "BTreeMap") => method(SelfKind::Exclusive, Ty::Unknown),
+        "iter" if map => method(
+            SelfKind::Shared,
+            items(Ty::Tuple(vec![Ty::shared(element()), Ty::shared(second())])),
+        ),
+        "iter" if list || keyed || ty == "Option" => method(SelfKind::Shared, items(Ty::shared(element()))),
+        "iter_mut" if list => method(SelfKind::Exclusive, items(Ty::Ref(true, Box::new(element())))),
+        "iter_mut" if map => method(SelfKind::Exclusive, Ty::Unknown),
+        "keys" if map => method(SelfKind::Shared, items(Ty::shared(element()))),
+        "values" if map => method(SelfKind::Shared, items(Ty::shared(second()))),
+        "chars" if string => method(SelfKind::Shared, items(Ty::std("char"))),
+        "bytes" if string => method(SelfKind::Shared, items(Ty::std("u8"))),
+        "lines" | "split_whitespace" if string => method(SelfKind::Shared, items(Ty::shared(Ty::std("str")))),
+        "char_indices" if string => method(
+            SelfKind::Shared,
+            items(Ty::Tuple(vec![Ty::std("usize"), Ty::std("char")])),
+        ),
+        "as_ref" if ty == "Option" => method(SelfKind::Shared, option(Ty::shared(element()))),
+        "as_mut" if ty == "Option" => method(SelfKind::Exclusive, option(Ty::Ref(true, Box::new(element())))),
+        "ok" if ty == "Result" => method(SelfKind::Value, option(element())),
+        "err" if ty == "Result" => method(SelfKind::Value, option(second())),
+        "enumerate" if iterator => adapter(items(Ty::Tuple(vec![Ty::std("usize"), element()]))),
+        "rev" | "skip" | "take" | "peekable" | "filter" | "skip_while" | "take_while" | "step_by" | "fuse"
+        | "inspect" | "chain" | "cycle" | "by_ref"
+            if iterator =>
+        {
+            adapter(items(element()))
+        }
+        "cloned" | "copied" if iterator || ty == "Option" => match element() {
+            Ty::Ref(false, item) if iterator => adapter(items(*item)),
+            Ty::Ref(false, item) => method(SelfKind::Value, option(*item)),
+            _ => None,
+        },
+        "next" | "last" | "max" | "min" | "nth" | "find" if iterator => adapter(option(element())),
+        "peek" if iterator => adapter(option(Ty::shared(element()))),
+        "count" if iterator => adapter(Ty::std("usize")),
+        "position" if iterator => adapter(option(Ty::std("usize"))),
+        "any" | "all" if iterator => adapter(Ty::std("bool")),
         "first" | "last" if ty == "Vec" => method(SelfKind::Shared, Ty::Std("Option", vec![Ty::shared(element())])),
         "as_slice" if ty == "Vec" && !sequence => method(SelfKind::Shared, Ty::shared(Ty::Slice(Box::new(element())))),
         "as_str" if ty == "String" => method(SelfKind::Shared, Ty::shared(Ty::std("str"))),
@@ -1040,7 +1088,9 @@ impl<'t, 'a> Typed<'t, 'a> {
                 self.typed(*value, depth)
             }
             (N::Expression, [_, iterator, ..]) if has(*context, "for") => self.item(*iterator, depth),
-            (N::Parameter, _) => stated.unwrap_or(Ty::Unknown),
+            (N::Parameter, _) => {
+                stated.unwrap_or_else(|| self.closure_parameter(chain.get(..first).unwrap_or_default(), depth))
+            }
             _ => Ty::Unknown,
         };
         // `None` binds by value. `Some(true)` binds by `&mut`.
@@ -1132,21 +1182,52 @@ impl<'t, 'a> Typed<'t, 'a> {
             Ty::Std("Vec" | "VecDeque", args) => args.first().cloned(),
             _ => None,
         };
-        if let (Some(name), Some(receiver)) = (crate::method_name(iterator), iterator.method_receiver()) {
-            let own = self.typed(receiver, depth);
-            let string = matches!(own.peeled(), Ty::Std("String" | "str", _));
-            return match (name, element(own.peeled())) {
-                ("into_iter", _) => self.item(receiver, depth),
-                ("iter", Some(e)) => Ty::shared(e),
-                ("iter_mut", Some(e)) => Ty::Ref(true, Box::new(e)),
-                ("chars", _) if string => Ty::std("char"),
-                ("bytes", _) if string => Ty::std("u8"),
-                _ => Ty::Unknown,
-            };
-        }
         match self.typed(iterator, depth) {
+            Ty::Std("Iterator", mut item) if item.len() == 1 => item.remove(0),
             Ty::Ref(mutable, inner) => element(&inner).map_or(Ty::Unknown, |e| Ty::Ref(mutable, Box::new(e))),
             own @ (Ty::Array(_) | Ty::Std("Vec" | "VecDeque", _)) => element(&own).unwrap_or(Ty::Unknown),
+            _ => Ty::Unknown,
+        }
+    }
+
+    // The type of a parameter of a closure without a stated type, where the closure is an argument of a method of
+    // `Iterator`, `Option` or `Result`. `above` ends with the call, the closure and the parameter.
+    fn closure_parameter(&self, above: &[SyntaxNode<'a>], depth: usize) -> Ty {
+        let [.., call, closure, parameter] = above else {
+            return Ty::Unknown;
+        };
+        let (Some(name), Some(receiver)) = (crate::method_name(*call), call.method_receiver()) else {
+            return Ty::Unknown;
+        };
+        let index = closure
+            .child_nodes()
+            .filter(|c| c.kind() == N::Parameter)
+            .position(|c| c.range() == parameter.range());
+        if !call.child_nodes().any(|c| c.range() == closure.range()) {
+            return Ty::Unknown;
+        }
+        let (Ty::Std(owner, args), Some(index)) = (self.typed(receiver, depth).peeled().clone(), index) else {
+            return Ty::Unknown;
+        };
+        let value = || args.first().cloned().unwrap_or(Ty::Unknown);
+        match (owner, name, index) {
+            (
+                "Iterator",
+                "map" | "for_each" | "filter_map" | "flat_map" | "any" | "all" | "position" | "find_map" | "map_while",
+                0,
+            )
+            | ("Iterator", "fold", 1)
+            | ("Option", "map" | "and_then" | "map_or" | "map_or_else" | "is_some_and" | "is_none_or", 0)
+            | ("Result", "map" | "and_then" | "is_ok_and", 0) => value(),
+            (
+                "Iterator",
+                "filter" | "find" | "take_while" | "skip_while" | "inspect" | "max_by_key" | "min_by_key",
+                0,
+            )
+            | ("Option", "filter" | "inspect", 0) => Ty::shared(value()),
+            ("Result", "map_err" | "or_else" | "unwrap_or_else" | "is_err_and", 0) => {
+                args.get(1).cloned().unwrap_or(Ty::Unknown)
+            }
             _ => Ty::Unknown,
         }
     }
@@ -1333,6 +1414,23 @@ impl<'t, 'a> Typed<'t, 'a> {
         let mut own = receiver.peeled().clone();
         if name == "clone" && !matches!(own, Ty::Local(..)) {
             return cloned(receiver).map(|result| (SelfKind::Shared, false, result));
+        }
+        // `IntoIterator` of a standard sequence gives its elements by value, or by the reference of the receiver.
+        if name == "into_iter" {
+            if matches!(own, Ty::Std("Iterator", _)) {
+                return Some((SelfKind::Value, false, own));
+            }
+            let element = match &own {
+                Ty::Slice(e) => (**e).clone(),
+                Ty::Std("Vec" | "VecDeque", args) => args.first().cloned()?,
+                _ => return None,
+            };
+            let item = match receiver {
+                Ty::Ref(mutable, inner) if !inner.is_ref() => Ty::Ref(*mutable, Box::new(element)),
+                Ty::Ref(..) => return None,
+                _ => element,
+            };
+            return Some((SelfKind::Value, false, Ty::Std("Iterator", vec![item])));
         }
         // A trait method of `&T` wins on `&&T`, and one of an owner wins on its target. So the entry of a trait method
         // holds for at most one reference and no other dereference.
