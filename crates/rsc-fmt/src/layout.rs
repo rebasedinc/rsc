@@ -3647,7 +3647,10 @@ impl<'s> Lines<'s> {
             .strip_suffix(b"!")?
             .strip_suffix(path)?
             .trim_ascii();
-        let value = before.ends_with(b" =") && !before.ends_with(b"= =") || before.ends_with(b"return");
+        // A prefix operator such as `&` can stand between `=` and the macro.
+        let operand = &before[..before.iter().rposition(|b| !b"&*!-".contains(b)).map_or(0, |at| at + 1)];
+        let prefix = before.len() - operand.len();
+        let value = operand.ends_with(b" =") && !operand.ends_with(b"= =") || operand.ends_with(b"return");
         let sole = in_place && before.strip_suffix(b"&").unwrap_or(before).ends_with(b"(");
         // A method on its own row can rejoin the receiver. Let the array choose its rows at the final column.
         if fits && sole && before.starts_with(b".") && text.starts_with(b"[") {
@@ -3656,7 +3659,7 @@ impl<'s> Lines<'s> {
         if value
             && !fits
             && !text.contains(&b'\n')
-            && (self.depth + 1) * 4 + path.len() + 1 + width + closing <= lim.max
+            && (self.depth + 1) * 4 + prefix + path.len() + 1 + width + closing <= lim.max
             && !macro_args::MethodChain::breaks(lim, group, width)
         {
             return None;

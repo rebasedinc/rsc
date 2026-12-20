@@ -7380,21 +7380,25 @@ pub(super) fn move_value(
             return true;
         }
     }
-    if let Some(group) = crate::macro_args::call_group(value)
+    // A prefix operator such as `&` stays beside its macro call.
+    let mut call = value;
+    while call.kind() == NodeKind::Prefix
+        && let Some(inner) = call.child_nodes().find(|&n| n.kind() != NodeKind::Operator)
+    {
+        call = inner;
+    }
+    if let Some(group) = crate::macro_args::call_group(call)
         && let Some((prefix, _)) = flat_width(lim, value, value.range().start, group.range().start, None)
     {
         if group.text().starts_with(b"[")
-            && matches!(
-                crate::macro_args::layout(value, style),
-                crate::macro_args::Layout::Array
-            )
+            && matches!(crate::macro_args::layout(call, style), crate::macro_args::Layout::Array)
             && crate::macro_args::repeated_tuple(lim, group, indent).is_some()
         {
             return fits_below(prefix + 1);
         }
         if let Some((inner, _, _)) = crate::macro_args::nested_arguments(lim, group, style)
             && matches!(
-                crate::macro_args::layout(value, style),
+                crate::macro_args::layout(call, style),
                 crate::macro_args::Layout::Separate
             )
         {
@@ -7409,10 +7413,7 @@ pub(super) fn move_value(
         // A vector can keep a multiline record unchanged. Only its first row shares the binding.
         let mut row = group.text();
         if row.starts_with(b"[")
-            && matches!(
-                crate::macro_args::layout(value, style),
-                crate::macro_args::Layout::Array
-            )
+            && matches!(crate::macro_args::layout(call, style), crate::macro_args::Layout::Array)
             && crate::macro_args::block_group(group)
             && let Some((first, _)) = row.split_once(|&b| b == b'\n')
         {

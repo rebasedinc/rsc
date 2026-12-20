@@ -11343,3 +11343,32 @@ fn a_short_macro_name_keeps_its_chain_beside_the_parenthesis() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// A macro call behind a prefix operator such as `&` moves below `=` when it then fits on one row, as a macro call
+/// without the operator does (`prefer_next_line`). Before, the operator hid the macro call, and its argument took a
+/// row of its own beside the binding. The function call and the value that fits are the controls. The source is the
+/// pinned rustfmt output in both styles.
+#[test]
+fn a_borrowed_macro_call_moves_below_its_binding_as_one_row() {
+    let source = br#"const COMPACT_BASEPOINT: &[u8] =
+    &hex!("05 8e38fc4ffe677662dde8e1a63fbcd45959d2a4c3004d27e98c4fedf2d0c14c01");
+static COMPACT_BASEPOINT: &[u8] =
+    &hex_literal_x("05 8e38fc4ffe677662dde8e1a63fbcd45959d2a4c3004d27e9");
+const DEFAULT_TIMEOUT_FOR_THE_CLIENT: Duration = Duration::from_secs(DEFAULT_SECONDS_VALUE_XX);
+fn f() {
+    let compact_basepoint: &[u8] =
+        &hex!("05 8e38fc4ffe677662dde8e1a63fbcd45959d2a4c3004d27e98c4fed");
+}
+"#;
+    let joined = br#"const COMPACT_BASEPOINT: &[u8] = &hex!("05 8e38fc4ffe677662dde8e1a63fbcd45959d2a4c3004d27e98c4fedf2d0c14c01");
+static COMPACT_BASEPOINT: &[u8] = &hex_literal_x("05 8e38fc4ffe677662dde8e1a63fbcd45959d2a4c3004d27e9");
+const DEFAULT_TIMEOUT_FOR_THE_CLIENT: Duration = Duration::from_secs(DEFAULT_SECONDS_VALUE_XX);
+fn f() {
+    let compact_basepoint: &[u8] = &hex!("05 8e38fc4ffe677662dde8e1a63fbcd45959d2a4c3004d27e98c4fed");
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}
