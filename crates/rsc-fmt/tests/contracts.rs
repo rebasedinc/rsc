@@ -10448,3 +10448,30 @@ fn a_free_call_overflows_its_callback_only_when_the_header_fits() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// An array element counts a brace macro of one row by its spelling, as rustfmt copies such a macro. Before, the
+/// array had no width, so its calls were packed on shared rows (syn `TokenStream::from_iter([..])` with
+/// `quote! { ty }`). The short array is the control: it fits and keeps one row. The source is the pinned rustfmt
+/// output in both styles.
+#[test]
+fn an_array_element_counts_a_brace_macro_of_one_row() {
+    let source = br#"fn a() {
+    let tokens = TokenStream::from_iter([
+        TokenTree::Group(Group::new(Delimiter::None, quote! { ty })),
+        TokenTree::Punct(Punct::new('<', Spacing::Alone)),
+        TokenTree::Ident(Ident::new("T", Span::call_site())),
+        TokenTree::Punct(Punct::new('>', Spacing::Alone)),
+    ]);
+    let short = TokenStream::from_iter([group(quote! { ty }), punct('<')]);
+}
+"#;
+    let joined = br#"fn a() {
+    let tokens = TokenStream::from_iter([TokenTree::Group(Group::new(Delimiter::None, quote! { ty })), TokenTree::Punct(Punct::new('<', Spacing::Alone)), TokenTree::Ident(Ident::new("T", Span::call_site())), TokenTree::Punct(Punct::new('>', Spacing::Alone))]);
+    let short = TokenStream::from_iter([group(quote! { ty }), punct('<')]);
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}

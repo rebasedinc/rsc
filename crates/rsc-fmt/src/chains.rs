@@ -7878,7 +7878,12 @@ fn measure(
         if previous == b"!"
             && (matches!(kind, Kind::Punct(b'(' | b'['))
                 || kind == Kind::Punct(b'{')
-                    && (last_dot.is_some() || function_open(node).is_some() && node.child_nodes().nth(2).is_some()))
+                    && (last_dot.is_some()
+                        || function_open(node).is_some() && node.child_nodes().nth(2).is_some()
+                        || arguments && source[mark - start - 1] == b'[' && {
+                            let group = token_owner(node, range.start);
+                            group.kind() == NodeKind::TokenTree && !group.text().contains(&b'\n')
+                        }))
         {
             while groups.next_if(|g| g.range().start < range.start).is_some() {}
             let group = groups.next_if(|g| g.range().start == range.start && g.range().end <= end);
