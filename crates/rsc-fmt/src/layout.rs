@@ -10337,7 +10337,15 @@ fn write_part(
         }
         Role::MacroRules(item) => {
             let saved = (lines.bytes.len(), lines.start, lines.depth);
-            if lines.rules(item, part.range.start, source).is_none() {
+            // A rewritten expansion row past the limit keeps the source, as rustfmt keeps a body that it cannot fit.
+            // A matcher row can pass the limit in style 2024, where a short block shares it.
+            let past = |text: &[u8]| {
+                text.split(|&b| b == b'\n')
+                    .any(|row| chains::row_width(row) > lim.max && !row.windows(2).any(|pair| pair == b"=>"))
+            };
+            if lines.rules(item, part.range.start, source).is_none()
+                || past(&lines.bytes[saved.0..]) && !past(part.text)
+            {
                 lines.bytes.truncate(saved.0);
                 lines.start = saved.1;
                 lines.depth = saved.2;

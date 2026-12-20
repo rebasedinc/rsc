@@ -11372,3 +11372,38 @@ fn f() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// A `macro_rules!` definition keeps its source when the rewrite of an expansion would pass the limit, as rustfmt keeps
+/// a body that it cannot fit. Before, the formatter joined `compile_error!(` and its long string into a row of 102
+/// columns. A matcher row can still pass the limit: style 2024 keeps a short block in double braces on it (the
+/// control). The source is the pinned rustfmt output in both styles; the control is the style 2024 output.
+#[test]
+fn a_macro_definition_keeps_an_expansion_that_cannot_fit() {
+    let source = br#"macro_rules! __require_serde_not_serde_core {
+    () => {
+        ::core::compile_error!(
+            "Serde derive requires a dependency on the serde crate, not serde_core"
+        );
+    };
+}
+macro_rules! short {
+    () => {
+        ::core::compile_error!("Serde derive requires a dependency on the serde crate");
+    };
+}
+fn f() {
+    ::core::compile_error!(
+        "Serde derive requires a dependency on the serde crate, not serde_core_x"
+    );
+}
+"#;
+    let matcher = br#"#[macro_export]
+macro_rules! uuid_handle {
+    ($uuid:expr) => {{ $crate::Handle::Uuid($crate::uuid::uuid!($uuid), core::marker::PhantomData) }};
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+    check(matcher, matcher, Edition::E2024, StyleEdition::E2024);
+}
