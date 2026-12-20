@@ -10796,3 +10796,32 @@ fn f(
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// A macro call whose expression arguments pass the call width wraps them below the pattern too, so it keeps its
+/// opening row beside `in`, as a function call does. Before, the chain moved below `in` (wide `simd_chunks!(..)
+/// .chain(..)`). The function call is the control. The source is the pinned rustfmt output in both styles.
+#[test]
+fn a_macro_receiver_that_wraps_its_arguments_stays_beside_in() {
+    let source = br#"fn reduced() {
+    for [value, other] in simd_chunks!(
+        [1, 2, T::MIN + 1, T::MIN, 6, -8, 12, 9],
+        [17, -18, 1, 1, 19, -5, -1, -9],
+    )
+    .chain(random_iter())
+    {
+        let expected = 1;
+    }
+    for [value, other] in simd_chunks(
+        [1, 2, T::MIN + 1, T::MIN, 6, -8, 12, 9],
+        [17, -18, 1, 1, 19, -5, -1, -9],
+    )
+    .chain(random_iter())
+    {
+        let expected = 1;
+    }
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}

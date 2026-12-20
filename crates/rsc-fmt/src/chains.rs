@@ -2689,6 +2689,13 @@ impl<'s> Shape<'s> {
                 || column + self.receiver > lim.max
                     && free_call_head(lim, self.root, lim.max.saturating_sub(column + suffix))
                         .is_some_and(|head| overflows(head + suffix))
+        } else if let Some(group) = crate::macro_args::call_group(self.root)
+            .filter(|g| !g.text().starts_with(b"{") && g.parse_expression().is_some())
+            && token_width(&self.root.text()[..group.range().start - self.root.range().start])
+                .is_some_and(|head| self.receiver > head + 2 + lim.call)
+        {
+            // Expression arguments past the call width wrap below the binding too. The macro keeps its opening row.
+            false
         } else {
             overflows(self.receiver + suffix)
         };
