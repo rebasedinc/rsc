@@ -10691,3 +10691,29 @@ fn a_final_block_of_a_tuple_overflows_only_within_the_call_width() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// The first bound of a generic parameter takes the continuation indent when the parameter's bounds take a row
+/// each, as a where bound does. Before, the inputs of `Fn(..)` stood one level left (windows-future,
+/// windows-collections `F: Fn(..) -> Result<()> + Send`). The source is the pinned rustfmt output in both styles.
+#[test]
+fn the_first_bound_of_a_parameter_takes_the_continuation_indent() {
+    let source = br#"fn handler<
+    K: windows_core::RuntimeType + 'static,
+    F: Fn(
+            windows_core::Ref<IObservableMap<K, V>>,
+            windows_core::Ref<IMapChangedEventArgs<K>>,
+        ) -> windows_core::Result<()>
+        + Send
+        + 'static,
+>(
+    f: F,
+) {
+}
+"#;
+    let joined = br#"fn handler<K: windows_core::RuntimeType + 'static, F: Fn(windows_core::Ref<IObservableMap<K, V>>, windows_core::Ref<IMapChangedEventArgs<K>>) -> windows_core::Result<()> + Send + 'static>(f: F) {}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}

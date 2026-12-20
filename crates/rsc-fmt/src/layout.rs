@@ -7247,7 +7247,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         && let Some(bounds) = bounds
                         && lines.depth * 4 + usize::from(bounds.width) >= lim.max
                     {
-                        where_wrap = Some((indent, source.len(), None));
+                        // The first bound of a parameter takes the continuation indent like a where bound.
+                        where_wrap = Some((indent, source.len(), bounds.first_inputs));
                     }
                 } else if let Some(bounds) = bounds
                     && part.range.start >= flat_bound_end
