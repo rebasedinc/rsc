@@ -10717,3 +10717,32 @@ fn the_first_bound_of_a_parameter_takes_the_continuation_indent() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// An operand with a line comment takes several rows, so the binary expression breaks before its operator. Rustfmt
+/// keeps such an operand beside a block opening or beside a prefix of at most one indent (`rewrite_pairs_one_line`).
+/// Before, the call stayed beside `ax *` (pxfm `bk.fma(..)` with commented constants). The second and third
+/// statements are the controls. The source is the pinned rustfmt output in both styles.
+#[test]
+fn an_operand_with_a_line_comment_breaks_before_its_operator() {
+    let source = br#"fn a() {
+    let e = ax
+        * bk.fma(
+            x4,
+            f64::from_bits(0x3c76a09e667f3bcd), // 2^-55.5
+            f64::from_bits(0x39b0000000000000), // 2^-100
+        );
+    let e = x * bk.fma(
+        x4,
+        f64::from_bits(0x3c76a09e667f3bcd), // 2^-55.5
+        f64::from_bits(0x39b0000000000000), // 2^-100
+    );
+    let n = data_layout.buffers.len() + {
+        // If the layout has a null buffer by Arrow spec.
+        usize::from(data_layout.can_contain_null_mask)
+    };
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}

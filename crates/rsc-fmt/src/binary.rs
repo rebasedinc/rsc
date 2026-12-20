@@ -222,7 +222,13 @@ pub(super) fn wraps(lim: crate::Limits, mut group: SyntaxNode<'_>, first: usize,
                         || crate::macro_args::call_group(operand)
                             .is_some_and(|g| op.range().start != first || g.text().contains(&b'\n')))
                 || crate::layout::record_open(lim, right).is_some()
-                    && chains::operand_width(lim, left).is_some_and(|width| width > 4);
+                    && chains::operand_width(lim, left).is_some_and(|width| width > 4)
+                // A line comment gives the operand several rows. They stay beside a block opening or a prefix of
+                // at most one indent (`rewrite_pairs_one_line`).
+                || arithmetic_or_bitwise(op.text())
+                    && !right.text().starts_with(b"{")
+                    && right.tokens().any(|(kind, _)| matches!(kind, Kind::LineComment(_)))
+                    && chains::operand_width(lim, left).is_none_or(|w| w + 2 + op.text().len() > 4);
         };
         let spaces = if group.kind() == NodeKind::Range { 0 } else { 2 };
         let Some(remaining) = room.checked_sub(op.text().len() + spaces + width) else {
