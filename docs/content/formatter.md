@@ -251,6 +251,7 @@ It checks a macro's delimiters, punctuation spacing, and literal spellings separ
 | Empty `where` clauses | Ignore the keyword only when the clause contains no predicate. [Declarations](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/items.rs#L3400) · [Functions](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/items.rs#L2783) |
 | Empty statements | Ignore a statement that consists solely of a semicolon. Permit a final semicolon on a return, break, or continue statement. [Pinned statement visitor](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/visitor.rs#L190) · [Jump terminators](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/utils.rs#L341) |
 | External ABI | Compare an implicit C ABI with an explicit `extern "C"`. [Pinned ABI option](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/Configurations.md#force_explicit_abi) |
+| Shebang line | Ignore trailing spaces and tabs. Rustfmt removes them. |
 
 ## Macro compatibility
 

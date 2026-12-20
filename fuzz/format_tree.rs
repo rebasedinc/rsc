@@ -312,6 +312,12 @@ fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
                         continue;
                     }
                 }
+                // Rustfmt removes trailing spaces from the shebang line.
+                let text = if kind == Kind::Shebang {
+                    text.trim_ascii_end()
+                } else {
+                    text
+                };
                 events.push(Event::Token(kind, text));
                 *prior = if text == b"extern" {
                     Previous::Extern
