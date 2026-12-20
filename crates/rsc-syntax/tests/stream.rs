@@ -1,0 +1,91 @@
+//! Direct parsing of classified leaves.
+
+use rsc_syntax::{
+    Base, Edition, Kind, Literal, NodeKind as N, ParseError, SyntaxNode,
+    stream::{Fragment, InputToken, Invisible, Spacing, Span, TokenBuffer},
+};
+
+fn value(n: SyntaxNode<'_>) -> u32 {
+    let children: Vec<_> = n.child_nodes().collect();
+    match (n.kind(), children.as_slice()) {
+        (N::File | N::Aggregate, [inner]) => value(*inner),
+        (N::Binary, [a, op, b]) if op.text() == b"+" => value(*a) + value(*b),
+        (N::Binary, [a, op, b]) if op.text() == b"*" => value(*a) * value(*b),
+        (N::Literal, []) => std::str::from_utf8(n.text()).expect("number").parse().expect("integer"),
+        _ => 0,
+    }
+}
+
+/// A captured operand keeps its precedence. Treating all invisible groups alike changes one of these values.
+#[test]
+fn invisible_precedence() {
+    let number = Kind::Literal(Literal::Integer(Base::Decimal));
+    let span = Span {
+        file: 4,
+        range: 11..12,
+        edition: Edition::E2021,
+        context: 5,
+    };
+    for (origin, want) in [(Invisible::MetaVar(Fragment::Expr), 4), (Invisible::Procedural, 3)] {
+        let token = |kind, text, invisible| InputToken {
+            kind,
+            text,
+            spacing: Spacing::JointHidden,
+            invisible,
+            span: &span,
+        };
+        let stream = TokenBuffer::new(
+            Edition::E2024,
+            [
+                token(Kind::Whitespace, "", Some((origin, true))),
+                token(number, "1", None),
+                token(Kind::Punct(b'+'), "+", None),
+                token(number, "1", None),
+                token(Kind::Whitespace, "", Some((origin, false))),
+                token(Kind::Punct(b'*'), "*", None),
+                token(number, "2", None),
+            ],
+        )
+        .expect("balanced");
+        let tree = stream.expression();
+        assert_eq!(tree.diagnostics(), &[]);
+        assert_eq!(value(tree.root()), want);
+        assert_eq!(stream.origin(4).expect("closer").invisible, Some((origin, false)));
+        assert_eq!(stream.origin(1).expect("operand").span, span);
+    }
+}
+
+/// A separated operator must not become a shift. A mismatched invisible closer must not escape its capture.
+#[test]
+fn spacing_and_ends() {
+    let span = Span {
+        file: 0,
+        range: 3..4,
+        edition: Edition::E2024,
+        context: 0,
+    };
+    let token = |kind, text, spacing| InputToken {
+        kind,
+        text,
+        spacing,
+        invisible: None,
+        span: &span,
+    };
+    let name = token(Kind::Ident, "x", Spacing::Alone);
+    let mut op = token(Kind::Punct(b'>'), ">", Spacing::Joint);
+    for (spacing, accepted) in [(Spacing::Joint, true), (Spacing::Alone, false)] {
+        op.spacing = spacing;
+        let stream =
+            TokenBuffer::new(Edition::E2024, [name.clone(), op.clone(), op.clone(), name.clone()]).expect("tokens");
+        let tree = stream.expression();
+        assert_eq!(tree.diagnostics().is_empty(), accepted);
+        if accepted {
+            assert_eq!(tree.root().operators().next().expect("shift").text(), b">>");
+        }
+    }
+    op.invisible = Some((Invisible::Procedural, false));
+    assert_eq!(
+        TokenBuffer::new(Edition::E2024, [op]).expect_err("stray closer"),
+        ParseError::Delimiter
+    );
+}

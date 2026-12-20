@@ -3,6 +3,7 @@
 pub(crate) mod edit;
 mod expr;
 mod item;
+pub mod stream;
 mod types;
 
 use alloc::{vec, vec::Vec};
@@ -318,6 +319,7 @@ impl Buffers<'_> {
 }
 
 struct Parser<'s> {
+    stream: Option<&'s stream::TokenBuffer>,
     points: Option<Records<edit::Point>>,
     scope: Scope,
     in_condition: bool,
@@ -342,6 +344,7 @@ enum Visibility {
 impl<'s> Parser<'s> {
     fn new(source: &'s [u8], edition: Edition) -> Self {
         Self {
+            stream: None,
             points: None,
             damaged: Vec::new(),
             tree: Buffers {
@@ -448,6 +451,15 @@ impl<'s> Parser<'s> {
                 kind,
             },
         );
+    }
+    fn token_edition(&self) -> Edition {
+        if let Some(stream) = self.stream {
+            let at = self.tree.offset(self.pos);
+            if let Some(origin) = stream.indices(at..at + 1).next().and_then(|i| stream.origin(i)) {
+                return origin.span.edition;
+            }
+        }
+        self.edition
     }
     fn current(&self) -> Option<Kind> {
         self.kind_at(self.pos)
@@ -592,7 +604,9 @@ impl<'s> Parser<'s> {
         }
         // A dangling prefix owns the error at EOF, even when trivia follows the prefix.
         let previous = self.end.saturating_sub(1);
-        let dangling = self.eof()
+        // A macro fragment ends at the argument boundary. Keep that insertion point.
+        let dangling = self.stream.is_none()
+            && self.eof()
             && self.end != 0
             && match expected {
                 "expression" => matches!(self.word_at(previous), b"=" | b"+" | b"-" | b"/" | b"*"),

@@ -153,6 +153,11 @@ impl<'t> Model<'t> {
 
     /// The binding that import `i` names in one namespace.
     fn lookup(&self, i: usize, name: &'t str, ns: Ns) -> Option<Decl<'t>> {
+        if ns == Ns::Macro
+            && let Some(d) = self.imports[i].textual
+        {
+            return Some(Decl::Def(d));
+        }
         match self.imports[i].target {
             Target::Scope(s) => {
                 let key = Key { name, ns, anon: 0 };
@@ -291,6 +296,29 @@ impl<'t> Model<'t> {
             };
         }
         at
+    }
+
+    pub(crate) fn macro_def(&self, scope: usize, path: &[&'t str], global: bool) -> Option<usize> {
+        let (&name, prefix) = path.split_last()?;
+        let decl = if prefix.is_empty() && !global {
+            self.first(scope, name, Ns::Macro, None)?
+        } else {
+            let Target::Scope(target) = self.module_path(scope, prefix, global, false) else {
+                return None;
+            };
+            *self.scopes[target].names.get(&Key {
+                name,
+                ns: Ns::Macro,
+                anon: 0,
+            })?
+        };
+        if !self.accessible(self.decl_vis(decl), scope) {
+            return None;
+        }
+        match self.end(decl)? {
+            Decl::Def(d) if self.defs[d].kind == DefKind::Macro => Some(d),
+            _ => None,
+        }
     }
 
     /// The definition that a type path names. The caller removes generic parameters and `Self`.

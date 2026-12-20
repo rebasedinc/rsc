@@ -7,6 +7,7 @@ extern crate alloc;
 mod parser;
 mod tree;
 pub use parser::edit::{OwnedRevision, ParseRevision};
+pub use parser::stream;
 pub use tree::{
     Children, Condition, Element, LiteralExpr, NodeKind, ParseDiagnostic, ParseError, SyntaxNode, SyntaxOperator,
     SyntaxTree, parse, parse_expression,

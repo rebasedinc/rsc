@@ -1,0 +1,460 @@
+//! Whole-crate controls for the local expansion and import fixed point.
+use rsc_resolve::{
+    Input, Named, Visibility,
+    expand::{Error, Expanded},
+};
+use rsc_syntax::{Edition, NodeKind as N};
+
+fn input(edition: Edition) -> Input<'static> {
+    Input {
+        edition,
+        crates: &[],
+        cfg: &|_, _| Some(false),
+    }
+}
+
+fn expand(source: &str, edition: Edition) -> Expanded<'_> {
+    Expanded::read("test", "lib.rs", input(edition), |_| Some(source.as_bytes()), || false).expect("bounded crate")
+}
+
+/// The matcher must commit before transcription. Falling back hides ambiguity or a repetition error.
+#[test]
+fn strict_errors() {
+    for (source, error) in [
+        (
+            "macro_rules! a { ($($i:ident)* $j:ident)=>{} } a!(x);",
+            Error::Ambiguous,
+        ),
+        (
+            "macro_rules! a { ($($i:ident),*; $($j:ident),*)=>{$(fn $i(){ $j(); })*}; ($($t:tt)*)=>{} } a!(x,y;z);",
+            Error::Repetition,
+        ),
+        ("macro_rules! a { ($x:expr x)=>{} } a!(1 x);", Error::Definition),
+        ("macro_rules! m {($($e:vis)*)=>{};} m!();", Error::Definition),
+        ("macro_rules! m {()= >{};} m!();", Error::Definition),
+        (
+            "macro_rules! a { ($($x:tt)*)=>{${count($x)}} } a!(x);",
+            Error::Feature("macro_metavar_expr"),
+        ),
+        (
+            "#![recursion_limit=\"3\"] macro_rules! a { ()=>{a!();} } a!();",
+            Error::Recursion(3),
+        ),
+    ] {
+        let view = expand(source, Edition::E2024);
+        assert_eq!(view.gaps().first().map(|g| &g.reason), Some(&error), "{source}");
+    }
+}
+
+/// A forwarded expression is opaque. Old fragment rules must not accept newer syntax.
+#[test]
+fn forwarding_and_editions() {
+    let source = "macro_rules! inner { (3)=>{fn wrong(){}}; ($e:expr)=>{fn good(){}} } macro_rules! pass { ($e:expr)=>{inner!($e);} } pass!(3);";
+    let view = expand(source, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    assert_eq!(view.calls()[1].arm, Some(1));
+    for (spec, arg, old, new, arm) in [
+        ("expr", "const { 2 }", Edition::E2021, Edition::E2024, 0),
+        ("expr_2021", "_", Edition::E2021, Edition::E2024, 1),
+        ("pat", "A | B", Edition::E2018, Edition::E2021, 0),
+        ("pat_param", "A | B", Edition::E2018, Edition::E2021, 1),
+    ] {
+        let s = format!("macro_rules! m {{ ($e:{spec})=>{{}}; ($($t:tt)*)=>{{}} }} m!({arg});");
+        for (edition, want) in [(old, 1), (new, arm)] {
+            let view = expand(&s, edition);
+            assert_eq!(view.gaps(), &[], "{s}");
+            assert_eq!(view.calls()[0].arm, Some(want), "{s}");
+        }
+    }
+}
+
+/// An import can precede its producer. Resolving it once leaves the exported macro inaccessible.
+#[test]
+fn generated_import() {
+    let s = r#"
+        #[macro_export] macro_rules! make { ($v:vis $n:ident)=>{$v fn $n(){}} }
+        macro_rules! alias { ()=>{use crate::make as later;} }
+        later!(found);
+        alias!();
+    "#;
+    let view = expand(s, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let facts = view.facts();
+    let found = facts
+        .files()
+        .next()
+        .expect("root")
+        .1
+        .root()
+        .child_nodes()
+        .find(|i| i.text().starts_with(b"fn"))
+        .expect("generated function");
+    assert_eq!(facts.item(0, found).expect("found").nominal, Visibility::Restricted(0));
+}
+
+/// Cancellation must discard a pending replacement. The next view must see the original source.
+#[test]
+fn cancelled() {
+    let source = "macro_rules! m {()=>{fn f(){}}} m!();";
+    let count = std::cell::Cell::new(0);
+    let result = Expanded::read(
+        "test",
+        "lib.rs",
+        input(Edition::E2024),
+        |_| Some(source.as_bytes()),
+        || {
+            count.set(count.get() + 1);
+            count.get() > 1
+        },
+    );
+    assert!(matches!(result, Err(Error::Cancelled)));
+    assert_eq!(expand(source, Edition::E2024).calls()[0].name, "m");
+}
+
+const UNICODE: &str = r#"
+macro_rules! properties {
+    ($module:ident, $table:ident, [$($prop:ident,)*]) => {
+        mod $module;
+        $(pub fn $prop(c: char) -> bool { self::$module::$prop == c })*
+        pub static $table: &[&str] = &[$(stringify!($prop),)*];
+    };
+}
+macro_rules! unicode {
+    ($(mod $m:ident; static $t:ident = [$($p:ident,)*];)*) => {
+        $(properties!($m,$t,[$($p,)*]);)*
+    };
+    ($(mod $m:ident; static $t:ident = [$(($n:tt,$p:ident),)*];)*) => {
+        $(properties!($m,$t,[$($p,)*]);)*
+    };
+}
+unicode! { mod binary; static BINARY_PROPERTY_NAMES = [ALPHABETIC,]; }
+unicode! { mod category; static CATEGORY_PROPERTY_NAMES = [("Cased_Letter",CASED_LETTER),];
+           mod script; static SCRIPT_PROPERTY_NAMES = [("Adlam",ADLAM),]; }
+"#;
+
+/// Generated modules must open the right file. A missing file must never retain its old binding.
+#[test]
+fn generated_modules() {
+    for present in [true, false, true] {
+        let sources = [
+            ("lib.rs", UNICODE),
+            ("binary.rs", "pub const ALPHABETIC: char = 'a';"),
+            ("category.rs", "pub const CASED_LETTER: char = 'A';"),
+            ("script.rs", "pub const ADLAM: char = 'x';"),
+        ];
+        let view = Expanded::read(
+            "pest",
+            "lib.rs",
+            input(Edition::E2024),
+            |path| {
+                if path == "binary.rs" && !present {
+                    return None;
+                }
+                sources.iter().find(|(p, _)| *p == path).map(|(_, s)| s.as_bytes())
+            },
+            || false,
+        )
+        .expect("bounded crate");
+        if present {
+            assert_eq!(view.gaps(), &[]);
+        } else {
+            assert!(
+                view.gaps()
+                    .iter()
+                    .any(|g| g.reason == Error::Missing("binary.rs".into()))
+            );
+        }
+        let facts = view.facts();
+        let root = facts.files().next().expect("root").1.root();
+        assert_eq!(
+            view.calls()
+                .iter()
+                .filter(|c| c.name == "unicode")
+                .map(|c| c.arm)
+                .collect::<Vec<_>>(),
+            [Some(0), Some(1)]
+        );
+        for (module, prop, table) in [
+            ("binary", "ALPHABETIC", "BINARY_PROPERTY_NAMES"),
+            ("category", "CASED_LETTER", "CATEGORY_PROPERTY_NAMES"),
+            ("script", "ADLAM", "SCRIPT_PROPERTY_NAMES"),
+        ] {
+            let item = |word: &str| {
+                root.child_nodes()
+                    .find(|n| {
+                        n.kind() == N::Item
+                            && n.tokens().any(|(_, r)| &n.source()[r] == word.as_bytes())
+                            && facts.item(0, *n).is_some()
+                    })
+                    .expect("generated item")
+            };
+            let function = item(prop);
+            let names = item(table);
+            assert_eq!(facts.item(0, function).expect("function").nominal, Visibility::Public);
+            assert_eq!(
+                facts.item(0, names).expect("table").effective.expect("export").direct,
+                Visibility::Public
+            );
+            assert_eq!(
+                facts.item(0, item(module)).expect("module").nominal,
+                Visibility::Restricted(0)
+            );
+            let target = facts.files().position(|(path, _)| path == format!("{module}.rs"));
+            let reference = function
+                .descendants()
+                .find(|n| n.kind() == N::Path && n.text().starts_with(b"self"))
+                .expect("generated reference");
+            let parts = reference
+                .tokens()
+                .filter(|(k, _)| matches!(k, rsc_syntax::Kind::Keyword | rsc_syntax::Kind::Ident))
+                .map(|(_, r)| std::str::from_utf8(&reference.source()[r]).expect("segment"))
+                .collect::<Vec<_>>();
+            assert_eq!(parts, ["self", module, prop]);
+            let found = facts.named(0, function.range().start, &parts, true);
+            assert_eq!(found, target.map(|f| Named::Local(f, 0)));
+            assert_eq!(target.is_some(), present || module != "binary");
+            assert_eq!(
+                names.literals().map(|l| l.text()).collect::<Vec<_>>(),
+                [format!("\"{prop}\"").as_bytes()]
+            );
+        }
+    }
+}
+
+/// A shifted call keeps its key. A duplicate or changed import must never carry an old binding.
+#[test]
+fn revisions() {
+    let base = r#"
+        mod a { macro_rules! make {()=>{fn old(){}}} pub(crate) use make; }
+        mod b { macro_rules! make {()=>{fn new(){}}} pub(crate) use make; }
+        use a::make;
+        make!();
+        fn caller(){ old(); }
+    "#;
+    let original = expand(base, Edition::E2024);
+    assert_eq!(original.gaps(), &[]);
+    let call = &original.calls()[0];
+    let key = call.anchor.as_ref().expect("unique");
+    let anchor = |view: &Expanded<'_>| {
+        let facts = view.facts();
+        let root = facts.files().next().expect("root").1;
+        let caller = root
+            .root()
+            .child_nodes()
+            .find(|n| n.text().starts_with(b"fn caller"))
+            .expect("caller");
+        (
+            facts.definition_anchor(0, caller.range().start).expect("definition"),
+            facts.named(0, caller.range().start, &["old"], true),
+            facts.named(0, caller.range().start, &["new"], true),
+        )
+    };
+    let first = anchor(&original);
+    assert!(matches!(first.1, Some(Named::Local(0, _))));
+    for source in [
+        format!("\n\n{base}"),
+        base.replace("old();", "old(); old();"),
+        base.replace("use a::make", "use b::make"),
+        base.replace("use a::make;", "use a::make; macro_rules! make {()=>{fn new(){}}}"),
+        base.replace("fn old()", "fn new()"),
+    ] {
+        let revised = original
+            .revised("lib.rs", source.as_bytes(), || false)
+            .expect("revision");
+        let fresh = expand(&source, Edition::E2024);
+        assert_eq!(revised.gaps(), &[]);
+        assert_eq!(anchor(&revised), anchor(&fresh));
+        assert_eq!(revised.calls()[0].anchor.as_ref(), Some(key));
+        let (definition, old, new) = anchor(&revised);
+        assert_eq!(first.0, definition);
+        if source.starts_with("\n\n") {
+            assert_eq!(revised.calls()[0].site.range.start, call.site.range.start + 2);
+        } else if !source.contains("old(); old();") {
+            assert_eq!(old, Some(Named::Free));
+            assert!(matches!(new, Some(Named::Local(0, _))));
+        }
+    }
+    let duplicate = base.replace("make!();", "make!(); make!();");
+    let siblings = expand(&duplicate, Edition::E2024);
+    assert_eq!(
+        siblings.calls().iter().map(|c| &c.anchor).collect::<Vec<_>>(),
+        [&None, &None]
+    );
+    assert_eq!(anchor(&original), first);
+}
+
+/// A generated macro can conflict with an earlier definition. Choosing either loses rustc error E0659.
+#[test]
+fn generated_shadow() {
+    for ambiguous in [
+        "macro_rules! m {()=>{fn old(){}}} macro_rules! install {()=>{macro_rules! m {()=>{fn new(){}}}}} install!(); m!();",
+        "macro_rules! m {()=>{fn old(){}}} macro_rules! install {()=>{emit!();}} macro_rules! emit {()=>{macro_rules! m {()=>{fn new(){}}}}} install!(); m!();",
+    ] {
+        let view = expand(ambiguous, Edition::E2024);
+        assert_eq!(view.gaps()[0].reason, Error::Ambiguous);
+        assert_eq!(view.gaps()[0].name, "m");
+    }
+    let src = "macro_rules! install {()=>{macro_rules! m {()=>{fn old(){}}}}} install!(); macro_rules! m {()=>{fn new(){}}} m!(); fn user(){new()}";
+    let view = expand(src, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let facts = view.facts();
+    let user = facts
+        .files()
+        .next()
+        .expect("root")
+        .1
+        .root()
+        .child_nodes()
+        .last()
+        .expect("user");
+    assert_eq!(facts.named(0, user.range().start, &["old"], true), Some(Named::Free));
+    assert!(matches!(
+        facts.named(0, user.range().start, &["new"], true),
+        Some(Named::Local(0, _))
+    ));
+}
+
+/// An exponential transcription must hit the output budget independently of Rust's recursion limit.
+#[test]
+fn resource_limit() {
+    let src = b"macro_rules! grow { ($($i:ident)*)=>{grow!($($i)* $($i)*);} } grow!(x);";
+    let result = Expanded::read("test", "lib.rs", input(Edition::E2021), |_| Some(src), || false);
+    assert!(matches!(result, Err(Error::Limit)));
+}
+
+/// Unavailable host reads and unknown configuration must leave gaps. A false branch cannot add its declaration.
+#[test]
+fn coverage() {
+    let source =
+        b"#[cfg(unknown)] mod maybe; #[cfg(off)] mod removed; fn f(){ let _=include_str!(\"missing\"); external!(); }";
+    let mut options = input(Edition::E2024);
+    options.cfg = &|key, _| (key != "unknown").then_some(false);
+    let view = Expanded::read(
+        "test",
+        "lib.rs",
+        options,
+        |path| (path == "lib.rs").then_some(source.as_slice()),
+        || false,
+    )
+    .expect("bounded");
+    assert_eq!(
+        view.gaps().iter().map(|g| g.reason.clone()).collect::<Vec<_>>(),
+        [
+            Error::Unsupported("include_str".into()),
+            Error::Unresolved("external".into()),
+            Error::Configuration
+        ]
+    );
+    assert_eq!(view.facts().partial(), Some("cfg"));
+}
+
+/// Forwarded fragments hide their spelling. A transparent name, lifetime or joint operator still matches literally.
+#[test]
+fn transparent_tokens() {
+    let src = r#"
+        macro_rules! inner {
+            (field 'a => u32, X) => { fn wrong() {} };
+            (field 'a => $t:ty, $p:pat) => { fn good(_: $t) {} };
+        }
+        macro_rules! outer {
+            ($id:ident $l:lifetime $op:tt $ty:ty, $p:pat) => { inner!($id $l $op $ty, $p); }
+        }
+        outer!(field 'a => u32, X);
+        macro_rules! operator { (=>)=>{}; (= >)=>{} }
+        operator!(= >);
+        operator!(=>);
+    "#;
+    let view = expand(src, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    assert_eq!(
+        view.calls()
+            .iter()
+            .map(|c| (c.name.as_str(), c.arm))
+            .collect::<Vec<_>>(),
+        [
+            ("outer", Some(0)),
+            ("inner", Some(1)),
+            ("operator", Some(1)),
+            ("operator", Some(0))
+        ]
+    );
+}
+
+/// A committed expression cannot fall through to a catch-all. An attribute may replace the entire item.
+#[test]
+fn unavailable_input() {
+    let src = "macro_rules! m { ($e:expr)=>{}; ($($t:tt)*)=>{} } m!(1+); #[foreign] fn f(){ m!(1); }";
+    let view = expand(src, Edition::E2024);
+    assert!(view.calls().is_empty());
+    assert_eq!(view.gaps()[0].reason, Error::Unsupported("foreign".into()));
+    let Error::Fragment(rsc_syntax::stream::Fragment::Expr, span, _) = &view.gaps()[1].reason else {
+        panic!("expected expression error")
+    };
+    let end = src.find("1+").expect("input") + 2;
+    assert_eq!(span.range, end..end);
+}
+
+/// An outer repetition still runs for empty inner rows. Counting only captured names loses the last two rows.
+#[test]
+fn empty_rows() {
+    let source = r#"macro_rules! fill { ( $( [ $( $i:ident ),* ] )* )=>{ [ $( [ "z", $( stringify!($i) ),* ].len() ),* ] }; }
+        fn f(){let _ = fill!([X,Y][][]);}"#;
+    let view = expand(source, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let facts = view.facts();
+    let file = facts.files().next().expect("root").1;
+    let f = file.root().child_nodes().last().expect("function");
+    assert_eq!(
+        f.literals()
+            .map(|l| std::str::from_utf8(l.text()).expect("text"))
+            .collect::<Vec<_>>(),
+        [r#""z""#, r#""X""#, r#""Y""#, r#""z""#, r#""z""#]
+    );
+    let input = source.find("\"z\"").expect("template");
+    assert_eq!(
+        view.uses("lib.rs", 0, input)
+            .map(|c| c.step.repetition.clone())
+            .collect::<Vec<_>>(),
+        [vec![0], vec![1], vec![2]]
+    );
+}
+
+/// A module move preserves its logical owner. A same-named macro in that module cannot replace a $crate helper.
+#[test]
+fn moved_module() {
+    let mut first = None;
+    for path in ["old.rs", "new.rs"] {
+        let root = format!(
+            r#"#[macro_export] macro_rules! make {{()=>{{fn found(){{}}}}}}
+            macro_rules! wrapper {{()=>{{$crate::make!();}}}}
+            #[path="{path}"] mod storage;"#
+        );
+        let view = Expanded::read(
+            "test",
+            "lib.rs",
+            input(Edition::E2024),
+            |p| match p {
+                "lib.rs" => Some(root.as_bytes()),
+                p if p == path => Some(b"macro_rules! make {()=>{fn wrong(){}}} wrapper!();"),
+                _ => None,
+            },
+            || false,
+        )
+        .expect("module");
+        assert_eq!(view.gaps(), &[]);
+        let facts = view.facts();
+        let (source, tree) = facts.files().nth(1).expect("module");
+        assert_eq!(source, path);
+        let item = tree.root().child_nodes().last().expect("generated item");
+        assert!(item.tokens().any(|(_, r)| &item.source()[r] == b"found"));
+        let entry = (
+            view.calls()[0].anchor.clone().expect("wrapper"),
+            view.calls()[1].anchor.clone().expect("helper"),
+            facts.definition_anchor(1, item.range().start).expect("function"),
+        );
+        if let Some(previous) = first {
+            assert_eq!(entry, previous);
+        }
+        first = Some(entry);
+    }
+}

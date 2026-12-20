@@ -1240,7 +1240,7 @@ impl Parser<'_> {
             self.closure_or_block(structs);
             N::Expression
         } else if self.eat(b"for") {
-            if self.at(b"await") && self.edition >= Edition::E2018 {
+            if self.at(b"await") && self.token_edition() >= Edition::E2018 {
                 self.unstable("async_for_loop");
                 self.bump();
             }
@@ -1267,7 +1267,7 @@ impl Parser<'_> {
             }
             self.binary(5, structs, Boundary::Expression);
             N::Let
-        } else if self.at(b"await") && self.edition >= Edition::E2018 {
+        } else if self.at(b"await") && self.token_edition() >= Edition::E2018 {
             self.prefix_await(structs);
             N::Error
         } else if self.at(b"do") && self.following() == b"catch" && self.after_next() == b"{" {
@@ -1313,7 +1313,9 @@ impl Parser<'_> {
                 }
             }
             N::Expression
-        } else if (self.at(b"async") && self.edition == Edition::E2015 && matches!(self.following(), b"move" | b"use")
+        } else if (self.at(b"async")
+            && self.token_edition() == Edition::E2015
+            && matches!(self.following(), b"move" | b"use")
             || self.at(b"move") && self.following() == b"async")
             && matches!(self.after_next(), b"{" | b"|")
         {
@@ -1335,7 +1337,7 @@ impl Parser<'_> {
             self.expect(")");
             N::Expression
         } else if self.at(b"try")
-            && self.edition >= Edition::E2018
+            && self.token_edition() >= Edition::E2018
             && self.following() == b"!"
             && self.after_next() == b"("
         {
@@ -1346,7 +1348,10 @@ impl Parser<'_> {
                 self.diagnostic_span(m.token, self.end, E::Expected("expression"));
             }
             N::Error
-        } else if self.at(b"try") && self.edition >= Edition::E2018 && matches!(self.following(), b"{" | b"bikeshed") {
+        } else if self.at(b"try")
+            && self.token_edition() >= Edition::E2018
+            && matches!(self.following(), b"{" | b"bikeshed")
+        {
             let typed = self.following() == b"bikeshed";
             self.unstable(if typed {
                 "try_blocks_heterogeneous"
@@ -1367,8 +1372,8 @@ impl Parser<'_> {
             N::Expression
         } else if self.at(b"|")
             || matches!(self.word(), b"move" | b"use" | b"static" | b"const")
-            || self.at(b"async") && self.edition >= Edition::E2018
-            || self.at(b"gen") && self.edition >= Edition::E2024
+            || self.at(b"async") && self.token_edition() >= Edition::E2018
+            || self.at(b"gen") && self.token_edition() >= Edition::E2024
         {
             blocklike = self.closure_or_block(structs);
             N::Expression
@@ -1429,7 +1434,8 @@ impl Parser<'_> {
     fn condition(&mut self, structs: bool) {
         let m = self.mark();
         let outer = core::mem::replace(&mut self.in_condition, true);
-        let previous = core::mem::replace(&mut self.chain_allowed, structs || self.edition >= Edition::E2024);
+        let allowed = structs || self.token_edition() >= Edition::E2024;
+        let previous = core::mem::replace(&mut self.chain_allowed, allowed);
         self.binary(1, structs, Boundary::Expression);
         self.chain_allowed = previous;
         self.in_condition = outer;
@@ -1500,7 +1506,7 @@ impl Parser<'_> {
             self.bump();
         }
         let asynchronous = self.eat(b"async");
-        let generator = self.edition >= Edition::E2024 && self.at(b"gen");
+        let generator = self.token_edition() >= Edition::E2024 && self.at(b"gen");
         if generator {
             self.unstable("gen_blocks");
             self.bump();

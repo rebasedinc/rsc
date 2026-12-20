@@ -416,6 +416,23 @@ fn crate_check(bytes: &[u8]) {
         cfg: &|_: &str, _: Option<&str>| Some(false),
     };
     let facts = rsc_lint::resolve::Crate::read("lib.rs", &input, &mut |p: &str| (p == "lib.rs").then_some(bytes));
+    if bytes.windows(12).any(|s| s == b"macro_rules!")
+        && let Ok(view) = rsc_lint::resolve::expand::Expanded::read(
+            "fuzz",
+            "lib.rs",
+            input,
+            |p| (p == "lib.rs").then_some(bytes),
+            || false,
+        )
+    {
+        let expanded = view.facts();
+        let (_, tree) = expanded.files().next().expect("root");
+        for token in view.occurrences("lib.rs") {
+            assert!(tree.source().get(token.range.clone()).is_some());
+            assert!(bytes.get(token.span.range.clone()).is_some());
+            assert_eq!(view.origin("lib.rs", token.range.start), Some(token));
+        }
+    }
     let config = rsc_lint::clippy::config::ClippyConfig::default();
     let package = Package {
         minor: u32::MAX,

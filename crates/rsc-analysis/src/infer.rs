@@ -1204,7 +1204,7 @@ impl<'t, 'a> Typed<'t, 'a> {
     #[must_use]
     pub fn of(types: &'t Types<'a>, file: usize, range: &Range<usize>) -> Option<Self> {
         let function = *types.items.get(&(file, range.start))?;
-        let locals = Locals::of(function);
+        let locals = Locals::in_crate(function, types.facts, file);
         let body = child(function, N::Block)?;
         if locals.partial() {
             return None;
@@ -1216,7 +1216,10 @@ impl<'t, 'a> Typed<'t, 'a> {
             .collect();
         let mut blocks = Vec::new();
         for block in body.descendants().filter(|n| n.kind() == N::Block) {
-            let mut held = block.child_nodes().filter(|c| c.kind() == N::Item).peekable();
+            let mut held = block
+                .child_nodes()
+                .filter(|c| c.kind() == N::Item && (types.facts.expansion().is_none() || !has(*c, "macro_rules")))
+                .peekable();
             let nested = |i: &Range<usize>| i.start < block.range().start && block.range().end <= i.end;
             if held.peek().is_some() && !inner.iter().any(nested) {
                 // The module facts hold the scope of the block under each of its items, but a macro call has none.
@@ -1504,12 +1507,70 @@ impl<'t, 'a> Typed<'t, 'a> {
             return self.receiver();
         }
         if let Some(local) = self.locals.at(expr.range().start).and_then(|i| self.locals.get(i)) {
-            return self.binding(local, depth);
+            let ty = self.binding(local, depth);
+            if ty == Ty::Unknown && self.types.facts.expansion().is_some() && self.array_index(local) {
+                return Ty::std("usize");
+            }
+            return ty;
         }
         let Some((names, None)) = segments(expr) else {
             return Ty::Unknown;
         };
         self.stated(expr.range().start, &names, depth).unwrap_or(Ty::Unknown)
+    }
+
+    // In compiler-validated code an integer that directly indexes an array must be usize.
+    // Require a literal array initializer. A user-defined Index implementation proves nothing.
+    fn array_index(&self, local: &Local) -> bool {
+        if local.ty.is_some() {
+            return false;
+        }
+        let integer = |n| count(n).is_some() && unsuffixed(n);
+        let numeric = if let Some(value) = &local.value {
+            self.node(value, None).is_some_and(integer)
+        } else if let Some(iterator) = &local.iterator {
+            self.node(iterator, Some(N::Range)).is_some_and(|range| {
+                let mut bounds = range.child_nodes().filter(|n| n.kind() != N::Operator);
+                bounds.next().is_some_and(integer) && bounds.all(integer)
+            })
+        } else {
+            false
+        };
+        if !numeric {
+            return false;
+        }
+        let Some(index) = self.locals.at(local.name.start) else {
+            return false;
+        };
+        self.locals.names(index).any(|use_site| {
+            let Some(path) = self.node(&use_site, Some(N::Path)) else {
+                return false;
+            };
+            let Some(parent) = self
+                .above(path)
+                .last()
+                .copied()
+                .filter(|p| p.kind() == N::Postfix && has(*p, "["))
+            else {
+                return false;
+            };
+            let mut children = parent.child_nodes();
+            let Some(base) = children.next().filter(|b| b.kind() == N::Path) else {
+                return false;
+            };
+            if children.next().is_none_or(|i| i.range() != use_site) {
+                return false;
+            }
+            let Some(array) = self.locals.at(base.range().start).and_then(|i| self.locals.get(i)) else {
+                return false;
+            };
+            array.ty.is_none()
+                && array
+                    .value
+                    .as_ref()
+                    .and_then(|v| self.node(v, Some(N::Aggregate)))
+                    .is_some_and(|a| text(a).starts_with('['))
+        })
     }
 
     // The type of `self`.
@@ -2397,5 +2458,71 @@ fn cloned(receiver: &Ty) -> Option<Ty> {
         Ty::Ref(false, inner) if unsized_target(inner) => Some(receiver.clone()),
         Ty::Ref(..) => None,
         owned => cloneable(owned).then(|| owned.clone()),
+    }
+}
+
+/// A local use in its actual function and syntax context. Indices belong only to this function.
+#[derive(Debug)]
+pub struct LocalUse<'a> {
+    /// The path in the expanded tree.
+    pub path: SyntaxNode<'a>,
+    /// Its immediate enclosing binary operation, if any.
+    pub operation: Option<SyntaxNode<'a>>,
+    /// Whether this operation supplies a value to a cast, return or simple binding.
+    pub value: bool,
+    /// Declaration range in the expanded file.
+    pub binding: Range<usize>,
+    /// Local number in the containing function.
+    pub local: usize,
+    /// The type of the path.
+    pub ty: Option<Ty>,
+    /// The type of the operation.
+    pub result: Option<Ty>,
+}
+
+impl<'a> Types<'a> {
+    /// Find a use of a local in the exact function that owns this expanded range.
+    /// A declaration or unverified binding gives no answer.
+    pub fn local_use(&self, file: usize, range: &Range<usize>) -> Option<LocalUse<'a>> {
+        let (_, function) = self
+            .items
+            .range((file, 0)..=(file, range.start))
+            .rev()
+            .find(|(_, f)| f.range().contains(&range.start) && has(**f, "fn"))?;
+        if self.facts.expansion()?.gaps().iter().any(|g| {
+            g.output
+                .as_ref()
+                .is_none_or(|(f, r)| *f == file && function.range().contains(&r.start))
+        }) {
+            return None;
+        }
+        let typed = Typed::of(self, file, &function.range())?;
+        let path = typed.node(range, Some(N::Path))?;
+        let local = typed.locals.at(range.start)?;
+        let binding = typed.locals.get(local)?.name.clone();
+        if binding == *range {
+            return None;
+        }
+        let mut above = typed.above(path);
+        let operation = above.pop().filter(|p| p.kind() == N::Binary);
+        let parent = above
+            .iter()
+            .rev()
+            .copied()
+            .find(|n| n.kind() != N::Aggregate || !text(*n).starts_with('(') || has(*n, ","));
+        let value = parent.is_some_and(|n| match n.kind() {
+            N::Statement => !has(n, "let") || child(n, N::Pattern).is_some_and(|p| p.tokens().count() == 1),
+            N::Binary => child(n, N::Operator).is_some_and(|op| text(op) == "as"),
+            _ => false,
+        });
+        Some(LocalUse {
+            path,
+            operation,
+            value,
+            binding,
+            local,
+            ty: typed.ty(path),
+            result: operation.and_then(|op| typed.ty(op)),
+        })
     }
 }

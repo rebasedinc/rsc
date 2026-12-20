@@ -1,0 +1,277 @@
+//! Direct input for expansion. The grammar consumes leaves. The byte view only supplies their spellings.
+
+use super::{Grammar, Leaf, Parser, Records, Visibility, parse_tree};
+use crate::{Edition, Kind, ParseDiagnostic, ParseError, SyntaxTree};
+use alloc::vec::Vec;
+use core::ops::Range;
+
+/// The grammar of an opaque capture. Identifiers, lifetimes and token trees stay transparent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Fragment {
+    /// An expression under the definition edition.
+    Expr,
+    /// An expression without a top-level underscore or const block.
+    Expr2021,
+    /// A pattern under the definition edition.
+    Pat,
+    /// A pattern without top-level alternatives.
+    PatParam,
+    /// A type.
+    Ty,
+    /// A path in type syntax.
+    Path,
+    /// A block expression.
+    Block,
+    /// An optional visibility.
+    Vis,
+    /// One item.
+    Item,
+    /// One statement.
+    Stmt,
+    /// A possibly negative literal.
+    Literal,
+}
+
+/// The origin of a delimiter with no physical spelling.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Invisible {
+    /// Rust protects the captured grammar from literal matching.
+    MetaVar(Fragment),
+    /// A procedural group can be transparent to the parser.
+    Procedural,
+    /// An expression result occupies one operand at the invocation site.
+    Expression,
+}
+
+/// Adjacency of this token to the next one.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Spacing {
+    /// A gap separates the tokens.
+    Alone,
+    /// Adjacent punctuation can form a compound token.
+    Joint,
+    /// Adjacent tokens stay separate in a procedural token stream.
+    JointHidden,
+}
+
+/// The location and hygiene of one leaf, including each opening and closing delimiter.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Span {
+    /// Source index in this request.
+    pub file: usize,
+    /// Byte range in that source.
+    pub range: Range<usize>,
+    /// Expansion context. Zero denotes the root context.
+    pub context: usize,
+    /// Edition of the token.
+    pub edition: Edition,
+}
+
+/// A physical or invisible leaf. Both delimiters of a group have their own spans.
+#[derive(Clone, Debug)]
+pub struct InputToken<'a> {
+    /// Original token kind. An invisible delimiter has no physical kind.
+    pub kind: Kind,
+    /// Original spelling. The parser never scans this as source.
+    pub text: &'a str,
+    /// Adjacency to the next token.
+    pub spacing: Spacing,
+    /// Origin and side of an invisible delimiter. True opens a group.
+    pub invisible: Option<(Invisible, bool)>,
+    /// Physical source and syntax context.
+    pub span: &'a Span,
+}
+
+/// Metadata of one input leaf. Synthetic separators have no entry.
+#[derive(Debug)]
+pub struct Origin {
+    /// Source position, edition and hygiene.
+    pub span: Span,
+    /// Adjacency before parsing.
+    pub spacing: Spacing,
+    /// Invisible group kind and side.
+    pub invisible: Option<(Invisible, bool)>,
+}
+
+/// A parser input with a separate mapping from byte positions to input tokens.
+#[derive(Debug)]
+pub struct TokenBuffer {
+    bytes: Vec<u8>,
+    leaves: Vec<Leaf>,
+    starts: Vec<usize>,
+    origins: Vec<Origin>,
+    edition: Edition,
+}
+
+impl TokenBuffer {
+    /// Build the cursor from classified tokens. Keep one byte position for each invisible delimiter.
+    ///
+    /// # Errors
+    /// Reject malformed delimiters, empty physical leaves and buffers above 64 MiB.
+    pub fn new<'a>(edition: Edition, tokens: impl IntoIterator<Item = InputToken<'a>>) -> Result<Self, ParseError> {
+        let mut input = Self {
+            edition,
+            bytes: Vec::new(),
+            leaves: Vec::new(),
+            starts: Vec::new(),
+            origins: Vec::new(),
+        };
+        let mut groups = Vec::new();
+        let mut separate = false;
+        for token in tokens {
+            if input.starts.len() >= 2_097_152 || token.span.range.end < token.span.range.start {
+                return Err(ParseError::SizeLimit);
+            }
+            let (kind, text) = if let Some((origin, open)) = token.invisible {
+                if open {
+                    if groups.len() == super::GROUP_LIMIT {
+                        return Err(ParseError::DepthLimit);
+                    }
+                    groups.push(origin);
+                } else if groups.pop() != Some(origin) {
+                    return Err(ParseError::Delimiter);
+                }
+                // Only a grammar that needs an operand boundary gets one. In particular an empty
+                // visibility must not turn into a tuple. The matcher still sees the original group.
+                match origin {
+                    Invisible::Expression
+                    | Invisible::MetaVar(
+                        Fragment::Expr | Fragment::Expr2021 | Fragment::Pat | Fragment::PatParam | Fragment::Ty,
+                    ) => {
+                        if open {
+                            (Kind::Punct(b'('), "(")
+                        } else {
+                            (Kind::Punct(b')'), ")")
+                        }
+                    }
+                    _ => (Kind::Whitespace, " "),
+                }
+            } else {
+                if token.text.is_empty()
+                    || token.kind == Kind::Invalid
+                    || matches!(token.kind, Kind::ForcedKeyword) && token.text.len() < 3
+                    || matches!(token.kind, Kind::Punct(c) if token.text.as_bytes() != [c])
+                {
+                    return Err(ParseError::Expected("valid input token"));
+                }
+                (token.kind, token.text)
+            };
+            if separate && kind != Kind::Whitespace {
+                input.push(Kind::Whitespace, " ")?;
+            }
+            input.starts.push(input.bytes.len());
+            input.origins.push(Origin {
+                span: token.span.clone(),
+                spacing: token.spacing,
+                invisible: token.invisible,
+            });
+            input.push(kind, text)?;
+            separate = kind != Kind::Whitespace && token.spacing == Spacing::Alone;
+        }
+        if !groups.is_empty() {
+            return Err(ParseError::Delimiter);
+        }
+        Ok(input)
+    }
+
+    fn push(&mut self, kind: Kind, text: &str) -> Result<(), ParseError> {
+        if self.bytes.len().saturating_add(text.len()) > 64 << 20 {
+            return Err(ParseError::SizeLimit);
+        }
+        let start = u32::try_from(self.bytes.len()).map_err(|_| ParseError::SizeLimit)?;
+        self.leaves.push(Leaf { start, kind });
+        self.bytes.extend_from_slice(text.as_bytes());
+        Ok(())
+    }
+
+    /// Input token indices whose starts fall in this byte range.
+    pub fn indices(&self, bytes: Range<usize>) -> Range<usize> {
+        self.starts.partition_point(|&s| s < bytes.start)..self.starts.partition_point(|&s| s < bytes.end)
+    }
+
+    /// The byte range occupied by an input token, without an inserted separator.
+    pub fn range(&self, index: usize) -> Option<Range<usize>> {
+        let start = *self.starts.get(index)?;
+        let next = self.leaves.partition_point(|l| l.start as usize <= start);
+        Some(start..self.leaves.get(next).map_or(self.bytes.len(), |l| l.start as usize))
+    }
+
+    /// The original metadata for an input index, independent of the grammar view.
+    pub fn origin(&self, index: usize) -> Option<&Origin> {
+        self.origins.get(index)
+    }
+
+    fn parser(&self) -> Parser<'_> {
+        let mut parser = Parser::new(&self.bytes, self.edition);
+        parser.stream = Some(self);
+        parser
+    }
+
+    /// Parse a complete module or crate.
+    pub fn items(&self) -> SyntaxTree<'_> {
+        parse_tree(self.parser(), Records::New(self.leaves.clone()), Grammar::Items, None)
+    }
+
+    /// Parse one complete expression.
+    pub fn expression(&self) -> SyntaxTree<'_> {
+        parse_tree(
+            self.parser(),
+            Records::New(self.leaves.clone()),
+            Grammar::Expression,
+            None,
+        )
+    }
+
+    /// Parse one strict capture and return the number of input tokens it consumed.
+    ///
+    /// # Errors
+    /// Return the first grammar error. An editor recovery cannot match an arm.
+    pub fn fragment(&self, kind: Fragment) -> Result<usize, ParseDiagnostic> {
+        let mut p = self.parser();
+        p.tree.leaves = &self.leaves;
+        p.skip_trivia();
+        match kind {
+            Fragment::Expr | Fragment::Expr2021 => {
+                let old = kind == Fragment::Expr2021 || self.edition < Edition::E2024;
+                if p.at(b"let") || old && matches!(p.word(), b"_" | b"const") {
+                    p.diagnostic(ParseError::Expected("expression"));
+                } else {
+                    p.expr();
+                }
+            }
+            Fragment::Pat | Fragment::PatParam => p.pattern(kind == Fragment::Pat && self.edition >= Edition::E2021),
+            Fragment::Ty => p.ty(),
+            Fragment::Path => p.path(true),
+            Fragment::Vis => p.visibility(Visibility::Item),
+            Fragment::Block => p.block(),
+            Fragment::Item => {
+                if let Some(error) = p.declaration(false) {
+                    p.tree.errors.push(error);
+                }
+            }
+            Fragment::Stmt => p.statement(),
+            Fragment::Literal => {
+                p.eat(b"-");
+                if p.literal() {
+                    p.bump();
+                } else {
+                    p.diagnostic(ParseError::Expected("literal"));
+                }
+            }
+        }
+        if p.end == 0 && kind != Fragment::Vis {
+            p.diagnostic(ParseError::Expected("fragment"));
+        }
+        if let Some(error) = p.tree.errors.into_iter().next() {
+            return Err(error);
+        }
+        // The semicolon of an expression statement remains available to the matcher.
+        let end = if kind == Fragment::Stmt && p.end > 1 && self.leaves[p.end as usize - 1].kind == Kind::Punct(b';') {
+            p.end - 1
+        } else {
+            p.end
+        };
+        let end = super::offset(&self.leaves, self.bytes.len(), end);
+        Ok(self.starts.partition_point(|&s| s < end))
+    }
+}

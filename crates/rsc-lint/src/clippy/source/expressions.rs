@@ -625,3 +625,204 @@ fn surrounds(outer: SyntaxNode<'_>, start: usize, inner: SyntaxNode<'_>) -> bool
     source[start..inner.range().start].trim_ascii() == b"("
         && source[inner.range().end..outer.range().end].trim_ascii() == b")"
 }
+
+/// A reason to decline a comparison of an authored argument.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum ExpressionError {
+    /// The source or revision does not match.
+    Stale,
+    /// An incomplete expansion can affect the answer.
+    Coverage,
+    /// An occurrence lacks an exact argument mapping.
+    Origin,
+    /// A local binding or primitive operation lacks proof.
+    Binding,
+    /// Effective levels are absent or disagree.
+    Policy,
+    /// The comparison exceeded its work limit.
+    Work,
+    /// The host cancelled this comparison.
+    Cancelled,
+}
+
+/// Why a diagnostic has no candidate edit.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum Refusal {
+    /// Another occurrence observes the spelling.
+    Spelling,
+    /// The edit would delete a comment.
+    Comment,
+    /// The expression can change from a value to a place.
+    Context,
+    /// A fresh expansion or binding comparison failed.
+    Recheck,
+}
+
+/// A single shadow finding after comparison of all copies. The host still controls any write.
+#[derive(Debug)]
+pub struct ExpressionMatch {
+    /// Effective level at the authored argument.
+    pub level: crate::Level,
+    /// One diagnostic in the original bytes.
+    pub finding: SourceMatch<'static>,
+    /// Local declaration ranges in expanded order.
+    pub bindings: Vec<std::ops::Range<usize>>,
+    /// A failed edit check does not suppress a verified finding.
+    pub refusal: Option<Refusal>,
+}
+
+/// Compare an integer local plus zero in a compiler-validated view. Supply the current original file
+/// and the effective Clippy level at each expanded operation. The host verifies the remaining inputs.
+/// This does not select a lint provider, run a compiler or write a file.
+///
+/// # Errors
+/// Decline stale input, incomplete coverage, conflicting policy or any unproved occurrence.
+pub fn expanded_identity(
+    facts: &rsc_resolve::Crate<'_>,
+    path: &str,
+    current: &[u8],
+    range: std::ops::Range<usize>,
+    mut policy: impl FnMut(usize) -> Option<crate::Level>,
+    cancel: impl Fn() -> bool,
+) -> Result<Option<ExpressionMatch>, ExpressionError> {
+    use ExpressionError as E;
+    use rsc_resolve::expand::Contribution;
+    let view = facts.expansion().ok_or(E::Coverage)?;
+    if view.source(path) != Some(current) {
+        return Err(E::Stale);
+    }
+    let source = current.get(range.clone()).ok_or(E::Stale)?;
+    let id = view.file(path).ok_or(E::Origin)?;
+    let file = facts.files().position(|(p, _)| p == path).ok_or(E::Origin)?;
+    if !view.calls().iter().any(|call| {
+        call.parent.is_none()
+            && call.site.file == id
+            && call
+                .inputs
+                .iter()
+                .any(|input| input.file == id && input.range.start == range.start)
+            && call
+                .inputs
+                .iter()
+                .any(|input| input.file == id && input.range.end == range.end)
+    }) {
+        return Err(E::Origin);
+    }
+    let mut refusal = None;
+    let mut bindings = Vec::new();
+    let mut checks = Vec::new();
+    let mut level = None;
+    let mut keep = None;
+    let types = rsc_analysis::Types::new(facts);
+    for copy in view.uses(path, id, range.start) {
+        if cancel() {
+            return Err(E::Cancelled);
+        }
+        if copy.step.contribution == Contribution::Combined {
+            refusal = Some(Refusal::Spelling);
+            continue;
+        }
+        if checks.len() >= 4096 {
+            return Err(E::Work);
+        }
+        if !std::iter::successors(Some(copy.step), |s| s.previous.as_deref())
+            .all(|s| matches!(s.contribution, Contribution::Capture(_)))
+            || copy.span.range.start != range.start
+            || copy.span.context != 0
+        {
+            return Err(E::Origin);
+        }
+        let local = types.local_use(file, &copy.range).ok_or(E::Binding)?;
+        let operation = local.operation.ok_or(E::Origin)?;
+        let [a, op, b] = binary(operation).ok_or(E::Origin)?;
+        let plus = view.origin(path, op.range().start).ok_or(E::Origin)?;
+        let zero = view.origin(path, b.range().start).ok_or(E::Origin)?;
+        if a.range() != copy.range
+            || plus.step != copy.step
+            || zero.step != copy.step
+            || plus.span.file != id
+            || zero.span.file != id
+            || zero.span.range.end != range.end
+            || plus.span.range.start < copy.span.range.end
+            || plus.span.range.end > zero.span.range.start
+            || b.text() != b"0"
+            || op.text() != b"+"
+            || parameter(a).is_none()
+        {
+            return Err(E::Origin);
+        }
+        if !matches!(&local.ty,Some(rsc_analysis::Ty::Std(t,_)) if rsc_analysis::INTEGERS.contains(t))
+            || local.ty != local.result
+        {
+            return Err(E::Binding);
+        }
+        let retained = identity_op(authored(op), None, Some(0i128)).ok_or(E::Binding)?;
+        if !local.value {
+            refusal.get_or_insert(Refusal::Context);
+        }
+        let active = policy(operation.range().start).ok_or(E::Policy)?;
+        if level.replace(active).is_some_and(|previous| previous != active) {
+            return Err(E::Policy);
+        }
+        bindings.push(local.binding);
+        checks.push((local.local, local.ty, plus.span.range.start, zero.span.range.start));
+        keep = Some((copy.span.range.end, retained));
+    }
+    let (end, retained) = keep.ok_or(E::Origin)?;
+    let level = level.ok_or(E::Policy)?;
+    if level == crate::Level::Allow {
+        return Ok(None);
+    }
+    // Each suffix token must belong to precisely these operations. Reject any additional use.
+    for at in [checks[0].2, checks[0].3] {
+        let mut count = 0;
+        for use_site in view.uses(path, id, at) {
+            if use_site.step.contribution == Contribution::Combined {
+                refusal = Some(Refusal::Spelling);
+            } else {
+                count += 1
+            }
+        }
+        if count != checks.len() {
+            return Err(E::Origin);
+        }
+    }
+    if source.windows(2).any(|pair| matches!(pair, b"//" | b"/*")) {
+        refusal.get_or_insert(Refusal::Comment);
+    }
+    let mut finding = SourceMatch::new(IDENTITY_OP, range.clone(), retained.to_string());
+    if refusal.is_none() {
+        let mut bytes = current.to_vec();
+        bytes.drain(end..range.end);
+        let next = view.revised(path, &bytes, &cancel).map_err(|error| match error {
+            rsc_resolve::expand::Error::Cancelled => E::Cancelled,
+            _ => E::Coverage,
+        })?;
+        let fresh = next.facts();
+        let after = rsc_analysis::Types::new(&fresh);
+        let mut copies = next.uses(path, id, range.start);
+        if view.same_except(&next, path, end..range.end)
+            && checks.iter().all(|(index, ty, _, _)| {
+                copies
+                    .next()
+                    .and_then(|c| after.local_use(file, &c.range))
+                    .is_some_and(|u| u.local == *index && u.ty == *ty)
+            })
+            && copies.next().is_none()
+        {
+            let name = std::str::from_utf8(current.get(range.start..end).ok_or(E::Origin)?).map_err(|_| E::Origin)?;
+            finding = finding.replace(MACHINE, name.to_owned());
+        } else {
+            refusal = Some(Refusal::Recheck);
+        }
+    }
+    if cancel() {
+        return Err(E::Cancelled);
+    }
+    Ok(Some(ExpressionMatch {
+        level,
+        finding,
+        bindings,
+        refusal,
+    }))
+}

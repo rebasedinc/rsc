@@ -56,17 +56,30 @@ impl Locals {
     /// The locals of `function`, the item node of a function. Another node has none.
     #[must_use]
     pub fn of(function: SyntaxNode<'_>) -> Self {
-        Self::walked(function, None)
+        Self::walked(function, None, None)
     }
 
     /// The locals of `function`, and the locals in scope at byte `at` of its file ([`Locals::visible`]).
     #[must_use]
     pub fn scope(function: SyntaxNode<'_>, at: usize) -> Self {
-        Self::walked(function, Some(at))
+        Self::walked(function, Some(at), None)
     }
 
-    fn walked(function: SyntaxNode<'_>, probe: Option<usize>) -> Self {
+    /// Resolve local uses and labels in a function of this exact crate view.
+    pub fn in_crate(function: SyntaxNode<'_>, facts: &rsc_resolve::Crate<'_>, file: usize) -> Self {
+        if facts.expansion().is_none() {
+            return Self::of(function);
+        }
+        Self::walked(
+            function,
+            None,
+            Some(&|decl, usage| facts.local_visible(file, decl, usage)),
+        )
+    }
+
+    fn walked(function: SyntaxNode<'_>, probe: Option<usize>, visible: Option<&dyn Fn(usize, usize) -> bool>) -> Self {
         let mut walk = Walk {
+            hygiene: visible,
             probe: probe.filter(|probe| function.range().contains(probe)),
             ..Walk::default()
         };
@@ -139,7 +152,8 @@ type Bound = Vec<(Box<[u8]>, Range<usize>)>;
 type Scope = Vec<(Box<[u8]>, Option<usize>)>;
 
 #[derive(Default)]
-struct Walk {
+struct Walk<'a> {
+    hygiene: Option<&'a dyn Fn(usize, usize) -> bool>,
     locals: Vec<Local>,
     names: Vec<(Range<usize>, usize)>,
     /// The names in scope in each namespace.
@@ -241,7 +255,7 @@ fn keyword(node: SyntaxNode<'_>, element: Option<&Element<'_>>, word: &[u8]) -> 
     matches!(element, Some(Element::Token(Kind::Keyword, range)) if node.source().get(range.clone()) == Some(word))
 }
 
-impl Walk {
+impl Walk<'_> {
     fn mark(&self) -> [usize; 4] {
         self.scopes.each_ref().map(Vec::len)
     }
@@ -316,9 +330,19 @@ impl Walk {
     }
 
     /// The local in scope for `name` in `space`. `None` also for a name that an item of a block hides.
-    fn lookup(&self, space: Space, name: &[u8]) -> Option<usize> {
+    fn lookup(&self, space: Space, name: &[u8], at: usize) -> Option<usize> {
         let scope = &self.scopes[space as usize];
-        scope.iter().rev().find(|(found, _)| **found == *name)?.1
+        scope
+            .iter()
+            .rev()
+            .find(|(found, local)| {
+                **found == *name
+                    && local.is_none_or(|i| {
+                        self.hygiene
+                            .is_none_or(|visible| visible(self.locals[i].name.start, at))
+                    })
+            })?
+            .1
     }
 
     /// Records the name at `range` of `source` as a use of its local in `space`, when one is in scope.
@@ -326,7 +350,7 @@ impl Walk {
         if self.holds(&shifted(range, at)) {
             self.reached();
         }
-        let Some(local) = self.lookup(space, &name(source, range)) else {
+        let Some(local) = self.lookup(space, &name(source, range), at + range.start) else {
             return false;
         };
         self.names.push((shifted(range, at), local));
@@ -506,7 +530,7 @@ impl Walk {
         if let Some(Element::Token(Kind::Ident | Kind::RawIdent, range)) = elements.first()
             && !self.used(Space::Type, path.source(), range, at)
             && elements.len() == 1
-            && let Some(local) = self.lookup(Space::Value, &name(path.source(), range))
+            && let Some(local) = self.lookup(Space::Value, &name(path.source(), range), at + range.start)
             && self
                 .locals
                 .get(local)

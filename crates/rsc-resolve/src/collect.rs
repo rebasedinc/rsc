@@ -4,7 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rsc_syntax::{Edition, Element, Kind, NodeKind as N, SyntaxNode, SyntaxTree};
 
-use crate::{Input, Visibility, join};
+use crate::{
+    Input, Visibility,
+    expand::{Form, Site},
+    join,
+};
 
 /// The bound of each walk along a chain of scopes, imports or aliases.
 pub(crate) const DEPTH: usize = 256;
@@ -168,6 +172,7 @@ pub(crate) enum Target {
 }
 
 pub(crate) struct Import<'t> {
+    pub(crate) textual: Option<usize>,
     pub(crate) scope: usize,
     /// The `use` item.
     pub(crate) def: usize,
@@ -187,6 +192,8 @@ pub(crate) struct Import<'t> {
 }
 
 pub(crate) struct Model<'t> {
+    pub(crate) sites: Vec<Site<'t>>,
+    pub(crate) attributes: Vec<(usize, SyntaxNode<'t>, &'t str)>,
     pub(crate) scopes: Vec<Scope<'t>>,
     pub(crate) defs: Vec<Def<'t>>,
     pub(crate) imports: Vec<Import<'t>>,
@@ -205,8 +212,9 @@ struct Attrs<'t> {
     active: Option<bool>,
     path: Option<&'t str>,
     export: bool,
+    macro_use: bool,
     /// An attribute macro or a derive outside the standard library can add items.
-    unknown: bool,
+    unknown: Option<&'t str>,
 }
 
 type Cfg<'c> = &'c dyn Fn(&str, Option<&str>) -> Option<bool>;
@@ -239,6 +247,42 @@ pub(crate) fn tokens(node: SyntaxNode<'_>) -> Vec<Token<'_>> {
         .filter(|(kind, _)| !trivia(*kind))
         .map(|(kind, range)| (text(node, range), kind))
         .collect()
+}
+
+/// The kind and name that identify a named item within its parent.
+pub(crate) fn header<'t>(words: &[Token<'t>]) -> (&'t str, &'t str) {
+    let kind = if words.iter().any(|t| t.0 == "fn") {
+        "fn"
+    } else {
+        words
+            .iter()
+            .map(|t| t.0)
+            .find(|w| {
+                matches!(
+                    *w,
+                    "mod"
+                        | "struct"
+                        | "enum"
+                        | "union"
+                        | "trait"
+                        | "type"
+                        | "use"
+                        | "impl"
+                        | "const"
+                        | "static"
+                        | "extern"
+                        | "macro_rules"
+                )
+            })
+            .unwrap_or_default()
+    };
+    let name = words
+        .iter()
+        .skip_while(|t| t.0 != kind)
+        .skip(1)
+        .find(|(_, k)| name(*k))
+        .map_or("_", |t| t.0);
+    (kind, name)
 }
 
 /// The direct tokens of a node without trivia.
@@ -301,7 +345,7 @@ fn unquote(literal: &str) -> &str {
 }
 
 /// Evaluate a `cfg` predicate with the decisions of the host.
-fn evaluate(tokens: &[Token<'_>], cfg: Cfg<'_>, depth: usize) -> Option<bool> {
+pub(crate) fn evaluate(tokens: &[Token<'_>], cfg: Cfg<'_>, depth: usize) -> Option<bool> {
     let ((name, _), rest) = tokens.split_first()?;
     if depth > DEPTH {
         return None;
@@ -370,7 +414,8 @@ impl<'t> Attrs<'t> {
             active: Some(true),
             path: None,
             export: false,
-            unknown: false,
+            macro_use: false,
+            unknown: None,
         };
         for attribute in node.child_nodes().filter(|c| c.kind() == N::Attribute) {
             let all = tokens(attribute);
@@ -426,13 +471,16 @@ impl<'t> Attrs<'t> {
             ["derive"] => {
                 for derive in group(rest).map(commas).unwrap_or_default() {
                     let name = derive.iter().rev().find(|(_, kind)| word(*kind)).map(|t| t.0);
-                    self.unknown |= !name.is_some_and(|n| DERIVES.contains(&n));
+                    if !name.is_some_and(|n| DERIVES.contains(&n)) {
+                        self.unknown = Some(name.unwrap_or("derive"));
+                    }
                 }
             }
+            ["macro_use"] => self.macro_use = true,
             ["macro_export"] => self.export = true,
             [tool, _, ..] if TOOLS.contains(tool) => {}
             [one] if INERT.contains(one) => {}
-            _ => self.unknown = true,
+            _ => self.unknown = Some(path.last().copied().unwrap_or("attribute")),
         }
     }
 }
@@ -581,6 +629,9 @@ struct Collector<'t, 'c> {
     calls: Vec<(&'t str, SyntaxNode<'t>)>,
     /// The body of each local `macro_rules!` by name.
     bodies: BTreeMap<&'t str, Vec<SyntaxNode<'t>>>,
+    expanding: bool,
+    textual: Vec<(&'t str, usize)>,
+    owners: Vec<&'t str>,
 }
 
 /// Collect the scopes, definitions and imports of the crate. Index 0 is the root file, its scope and its definition.
@@ -589,13 +640,19 @@ pub(crate) fn collect<'t>(
     links: &BTreeMap<(usize, usize), usize>,
     removed: &BTreeSet<(usize, usize)>,
     input: &Input<'_>,
+    expanding: bool,
 ) -> Model<'t> {
     let mut collector = Collector {
         files,
         links,
         removed,
         cfg: input.cfg,
+        expanding,
+        textual: Vec::new(),
+        owners: Vec::new(),
         model: Model {
+            sites: Vec::new(),
+            attributes: Vec::new(),
             scopes: Vec::new(),
             defs: Vec::new(),
             imports: Vec::new(),
@@ -686,6 +743,37 @@ impl<'t> Collector<'t, '_> {
             .extend(all.iter().filter(|(_, kind)| word(*kind)).map(|t| t.0));
     }
 
+    // A textual binding lives from the declaration to the end of its block or module.
+    // Resolve path bindings only after the import tables settle.
+    fn site(&mut self, file: usize, node: SyntaxNode<'t>, scope: usize, form: Form) {
+        let (Some(path), Some(group)) = (child(node, N::Path), child(node, N::TokenTree)) else {
+            return;
+        };
+        let parts: Vec<_> = tokens(path)
+            .into_iter()
+            .filter(|(_, k)| word(*k))
+            .map(|t| t.0)
+            .collect();
+        let global = path.text().starts_with(b"::");
+        let mut textual = self
+            .textual
+            .iter()
+            .rev()
+            .filter_map(|&(n, d)| (!global && parts.as_slice() == [n]).then_some(d));
+        self.model.sites.push(Site {
+            file,
+            node,
+            group,
+            scope,
+            form,
+            local: textual.next(),
+            previous: textual.next(),
+            parts,
+            global,
+            owners: self.owners.clone(),
+        });
+    }
+
     /// Read an item-level macro call: a path, `!` and a token tree. A selected `cfg_if!` or `cfg_select!` branch adds
     /// its items to the scope. The output of another call can name each word in its tokens. `include!` is partial.
     fn call(&mut self, file: usize, node: SyntaxNode<'t>, words: &[Token<'t>], scope: usize) -> bool {
@@ -702,6 +790,9 @@ impl<'t> Collector<'t, '_> {
                 if let (Some(path), Some(tokens)) = (child(node, N::Path), child(node, N::TokenTree)) {
                     if last(path) == "include" {
                         self.partial("include");
+                    }
+                    if self.expanding {
+                        self.site(file, node, scope, Form::Item);
                     }
                     self.calls.push((last(path), tokens));
                 }
@@ -803,9 +894,33 @@ impl<'t> Collector<'t, '_> {
 
     /// Walk a body for blocks that hold items. Such a block is a scope.
     fn body(&mut self, file: usize, node: SyntaxNode<'t>, scope: usize) {
+        let mark = self.textual.len();
         for c in node.child_nodes() {
+            if self.expanding && c.kind() != N::Item && c.child_nodes().any(|n| n.kind() == N::Attribute) {
+                match Attrs::read(c, self.cfg, false).active {
+                    Some(true) => {}
+                    Some(false) => continue,
+                    None => {
+                        self.partial("cfg");
+                        continue;
+                    }
+                }
+            }
             match c.kind() {
                 N::Item => self.item(file, c, scope),
+                N::Expression | N::Type | N::Pattern if self.expanding && child(c, N::TokenTree).is_some() => {
+                    let form = match c.kind() {
+                        N::Type => Form::Type,
+                        N::Pattern => Form::Pattern,
+                        _ if node.kind() == N::Statement
+                            && node.child_nodes().next().is_some_and(|n| n.range() == c.range()) =>
+                        {
+                            Form::Statement
+                        }
+                        _ => Form::Expression,
+                    };
+                    self.site(file, c, scope, form);
+                }
                 N::Block if c.child_nodes().any(|i| i.kind() == N::Item) => {
                     let def = self.model.scopes[scope].def;
                     let inner = self.scope(Some(scope), Space::Block, def);
@@ -814,6 +929,9 @@ impl<'t> Collector<'t, '_> {
                 N::TokenTree | N::Attribute => {}
                 _ => self.body(file, c, scope),
             }
+        }
+        if node.kind() == N::Block {
+            self.textual.truncate(mark);
         }
     }
 
@@ -828,40 +946,14 @@ impl<'t> Collector<'t, '_> {
         if self.call(file, node, &words, scope) {
             return;
         }
-        if attrs.unknown {
+        if let Some(name) = attrs.unknown {
+            if self.expanding {
+                self.model.attributes.push((file, node, name));
+                return;
+            }
             self.seed(node);
         }
-        let kind = if words.iter().any(|t| t.0 == "fn") {
-            "fn"
-        } else {
-            words
-                .iter()
-                .map(|t| t.0)
-                .find(|w| {
-                    matches!(
-                        *w,
-                        "mod"
-                            | "struct"
-                            | "enum"
-                            | "union"
-                            | "trait"
-                            | "type"
-                            | "use"
-                            | "impl"
-                            | "const"
-                            | "static"
-                            | "extern"
-                            | "macro_rules"
-                    )
-                })
-                .unwrap_or_default()
-        };
-        let name = words
-            .iter()
-            .skip_while(|t| t.0 != kind)
-            .skip(1)
-            .find(|(_, k)| name(*k))
-            .map_or("_", |t| t.0);
+        let (kind, name) = header(&words);
         let module = self.model.normal(scope);
         // An inner `cfg` of a module body removes the whole module item.
         if kind == "mod" && self.removed.contains(&(file, node.range().start)) {
@@ -893,6 +985,7 @@ impl<'t> Collector<'t, '_> {
             children: Vec::new(),
             params: Self::params(node),
         };
+        let keyword = kind;
         let (kind, binding) = match kind {
             "fn" => (DefKind::Fn, Some((name, Ns::Value))),
             "struct" => (DefKind::Struct, Some((name, Ns::Type))),
@@ -923,16 +1016,23 @@ impl<'t> Collector<'t, '_> {
                 if let Some(tokens) = child(node, N::TokenTree) {
                     self.bodies.entry(name).or_default().push(tokens);
                 }
-                if attrs.export {
-                    self.add(
+                if attrs.export || self.expanding {
+                    let d = self.add(
                         Def {
                             kind: DefKind::Macro,
-                            scope: 0,
-                            nominal: Visibility::Public,
+                            scope: if attrs.export { 0 } else { scope },
+                            nominal: if attrs.export {
+                                Visibility::Public
+                            } else {
+                                Visibility::Restricted(0)
+                            },
                             ..def
                         },
-                        Some((name, Ns::Macro)),
+                        attrs.export.then_some((name, Ns::Macro)),
                     );
+                    if self.expanding {
+                        self.textual.push((name, d));
+                    }
                 }
                 return;
             }
@@ -940,6 +1040,10 @@ impl<'t> Collector<'t, '_> {
         };
         let d = self.add(Def { kind, ..def }, binding);
         self.model.scopes[scope].items.push(d);
+        let mark = self.textual.len();
+        if self.expanding {
+            self.owners.extend([keyword, name]);
+        }
         match kind {
             DefKind::Mod(inner) if words.iter().any(|t| t.0 == "{") => self.module(file, node, inner),
             DefKind::Mod(inner) => match self.links.get(&(file, node.range().start)) {
@@ -956,6 +1060,12 @@ impl<'t> Collector<'t, '_> {
             DefKind::Use => self.imports(node, scope, d, nominal),
             DefKind::Fn | DefKind::Const | DefKind::Static => self.body(file, node, scope),
             _ => {}
+        }
+        if self.expanding {
+            self.owners.truncate(self.owners.len() - 2);
+            if !attrs.macro_use {
+                self.textual.truncate(mark);
+            }
         }
     }
 
@@ -1057,7 +1167,11 @@ impl<'t> Collector<'t, '_> {
             if self.call(file, member, &words, at) {
                 continue;
             }
-            if attrs.unknown {
+            if let Some(name) = attrs.unknown {
+                if self.expanding {
+                    self.model.attributes.push((file, member, name));
+                    continue;
+                }
                 self.seed(member);
             }
             let (kind, ns, keyword) = if words.iter().any(|t| t.0 == "fn") {
@@ -1094,7 +1208,13 @@ impl<'t> Collector<'t, '_> {
                 },
                 space.map(|_| (name, ns)),
             );
+            if self.expanding {
+                self.owners.push(name);
+            }
             self.body(file, member, at);
+            if self.expanding {
+                self.owners.pop();
+            }
         }
     }
 
@@ -1230,7 +1350,17 @@ impl<'t> Collector<'t, '_> {
         name: Option<(&'t str, bool)>,
         binding: (&'t str, usize),
     ) {
+        let textual = if !global && path.is_empty() && self.model.modern {
+            self.textual
+                .iter()
+                .rev()
+                .find(|(n, _)| Some((*n, false)) == name)
+                .map(|(_, d)| *d)
+        } else {
+            None
+        };
         self.model.imports.push(Import {
+            textual,
             scope: tree.scope,
             def: tree.def,
             path,

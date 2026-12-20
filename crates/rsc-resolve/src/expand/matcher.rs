@@ -1,0 +1,596 @@
+//! Match one arm at a time. Only one unopposed fragment transition may enter the Rust parser.
+
+use super::{Budget, Capture, Error, Piece, word};
+use rsc_syntax::stream::{Fragment, Invisible, TokenBuffer};
+use rsc_syntax::{Edition, Kind};
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+const DEPTH: usize = 32;
+const THREADS: usize = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Spec {
+    Ident,
+    Lifetime,
+    Tree,
+    Opaque(Fragment),
+}
+
+impl Spec {
+    fn read(name: &str) -> Result<Self, Error> {
+        Ok(match name {
+            "ident" => Self::Ident,
+            "lifetime" => Self::Lifetime,
+            "tt" => Self::Tree,
+            "expr" => Self::Opaque(Fragment::Expr),
+            "expr_2021" => Self::Opaque(Fragment::Expr2021),
+            "pat" => Self::Opaque(Fragment::Pat),
+            "pat_param" => Self::Opaque(Fragment::PatParam),
+            "ty" => Self::Opaque(Fragment::Ty),
+            "path" => Self::Opaque(Fragment::Path),
+            "vis" => Self::Opaque(Fragment::Vis),
+            "block" => Self::Opaque(Fragment::Block),
+            "item" => Self::Opaque(Fragment::Item),
+            "stmt" => Self::Opaque(Fragment::Stmt),
+            "literal" => Self::Opaque(Fragment::Literal),
+            "guard" => return Err(Error::Feature("macro_guard_matcher")),
+            _ => return Err(Error::Unsupported(name.to_owned())),
+        })
+    }
+
+    fn starts(self, p: &Piece, edition: Edition) -> bool {
+        use Fragment as F;
+        if let Some((Invisible::MetaVar(kind), true)) = p.invisible {
+            return match self {
+                Self::Tree => true,
+                Self::Opaque(f) => {
+                    f == kind
+                        || matches!(
+                            (f, kind),
+                            (
+                                F::Expr | F::Expr2021,
+                                F::Expr | F::Expr2021 | F::Block | F::Literal | F::Path
+                            ) | (F::Pat | F::PatParam, F::Pat | F::PatParam | F::Literal | F::Path)
+                                | (F::Ty, F::Path)
+                        )
+                }
+                _ => false,
+            };
+        }
+        let name = matches!(p.kind, Kind::Ident | Kind::RawIdent | Kind::Keyword);
+        let literal = matches!(p.kind, Kind::Literal(_)) || matches!(p.text(), "true" | "false" | "-");
+        match self {
+            Self::Tree => !p.close(),
+            Self::Ident => name && p.text() != "_",
+            Self::Lifetime => matches!(p.kind, Kind::Lifetime | Kind::RawLifetime),
+            Self::Opaque(F::Literal) => literal,
+            Self::Opaque(F::Block) => p.text() == "{",
+            Self::Opaque(F::Expr | F::Expr2021) => {
+                let modern = self == Self::Opaque(F::Expr) && edition >= Edition::E2024;
+                match p.text() {
+                    "_" | "const" => modern,
+                    "let" | "fn" | "pub" | "struct" | "mod" | "enum" | "type" => false,
+                    _ => name || literal || p.open() || matches!(p.text(), "&" | "*" | "!" | "|" | "<" | "." | ":"),
+                }
+            }
+            Self::Opaque(_) => !p.close() && !matches!(p.text(), "," | ";" | "="),
+        }
+    }
+
+    fn follow(self, next: &[Piece], edition: Edition) -> bool {
+        use Fragment as F;
+        let Some(first) = next.first().filter(|p| !p.close()) else {
+            return true;
+        };
+        let text = first.text();
+        let arrow = text == "=" && word(next, 1) == ">" && compound(next) == 2;
+        match self {
+            Self::Opaque(F::Expr | F::Expr2021 | F::Stmt) => arrow || matches!(text, "," | ";"),
+            Self::Opaque(F::Pat | F::PatParam) => {
+                matches!(text, "," | "=" | "if" | "in")
+                    || text == "|" && (self == Self::Opaque(F::PatParam) || edition < Edition::E2021)
+            }
+            Self::Opaque(F::Ty | F::Path) => {
+                matches!(text, "," | "=" | "|" | ";" | ":" | ">" | "[" | "{" | "as" | "where")
+                    || text == "$" && word(next, 3) == "block"
+            }
+            _ => true,
+        }
+    }
+}
+
+fn group_end(tokens: &[Piece], at: usize) -> Result<usize, Error> {
+    let mut depth = 0usize;
+    for (i, p) in tokens.iter().enumerate().skip(at) {
+        if p.open() {
+            depth += 1;
+        } else if p.close() {
+            depth = depth.checked_sub(1).ok_or(Error::Definition)?;
+            if depth == 0 {
+                return Ok(i);
+            }
+        }
+    }
+    Err(Error::Definition)
+}
+
+struct Repeat {
+    body: Range<usize>,
+    separator: Option<usize>,
+    op: usize,
+}
+
+fn repeat(tokens: &[Piece], at: usize) -> Result<Repeat, Error> {
+    let end = group_end(tokens, at + 1)?;
+    let op = |i| matches!(word(tokens, i), "*" | "+" | "?");
+    let separator = (!op(end + 1)).then_some(end + 1);
+    let index = end + 1 + separator.map_or(0, |start| compound(&tokens[start..]));
+    if !op(index) || separator.is_some() && word(tokens, index) == "?" {
+        return Err(Error::Definition);
+    }
+    Ok(Repeat {
+        body: at + 2..end,
+        separator,
+        op: index,
+    })
+}
+
+enum Step<'a> {
+    Token(&'a [Piece]),
+    Bind(&'a str, Spec),
+    Enter(Option<usize>),
+    Exit(usize, Option<usize>),
+    Again(usize),
+}
+
+#[derive(Default)]
+struct Program<'a> {
+    code: Vec<Step<'a>>,
+    variables: BTreeMap<&'a str, (Spec, Vec<usize>)>,
+}
+
+impl<'a> Program<'a> {
+    fn compile(
+        &mut self,
+        tokens: &'a [Piece],
+        path: &mut Vec<usize>,
+        edition: Edition,
+        after: &'a [Piece],
+    ) -> Result<bool, Error> {
+        let mut empty = true;
+        if path.len() > DEPTH {
+            return Err(Error::Limit);
+        }
+        let mut i = 0;
+        while i < tokens.len() {
+            if word(tokens, i) != "$" {
+                empty = false;
+                let next = i + compound(&tokens[i..]);
+                self.code.push(Step::Token(&tokens[i..next]));
+                i = next;
+            } else if word(tokens, i + 1) == "(" {
+                let r = repeat(tokens, i)?;
+                let op = word(tokens, r.op);
+                let enter = self.code.len();
+                self.code.push(Step::Enter(None));
+                path.push(enter);
+                let tail = &tokens[r.separator.unwrap_or(r.op + 1)..];
+                let nullable = self.compile(
+                    &tokens[r.body],
+                    path,
+                    edition,
+                    if tail.is_empty() { after } else { tail },
+                )?;
+                path.pop();
+                if nullable && r.separator.is_none() && op != "?" {
+                    return Err(Error::Definition);
+                }
+                empty &= nullable || op != "+";
+                let again = self.code.len() + 1;
+                self.code.push(Step::Exit(enter, (op != "?").then_some(again)));
+                if let Some(separator) = r.separator {
+                    self.code.push(Step::Token(&tokens[separator..r.op]));
+                }
+                self.code.push(Step::Again(enter + 1));
+                if op != "+" {
+                    self.code[enter] = Step::Enter(Some(self.code.len()));
+                }
+                i = r.op + 1;
+            } else {
+                if word(tokens, i + 1) == "{" || word(tokens, i + 1) == "$" {
+                    return Err(Error::Feature("macro_metavar_expr"));
+                }
+                let name = word(tokens, i + 1);
+                if word(tokens, i + 2) != ":" || name.is_empty() {
+                    return Err(Error::Definition);
+                }
+                let spec = Spec::read(word(tokens, i + 3))?;
+                i += 4;
+                if !spec.follow(if i == tokens.len() { after } else { &tokens[i..] }, edition)
+                    || self.variables.insert(name, (spec, path.clone())).is_some()
+                {
+                    return Err(Error::Definition);
+                }
+                empty &= spec == Spec::Opaque(Fragment::Vis);
+                self.code.push(Step::Bind(name, spec));
+            }
+        }
+        Ok(empty)
+    }
+}
+
+#[derive(Clone, Default)]
+struct Thread {
+    pc: usize,
+    path: Vec<usize>,
+    log: Option<usize>,
+}
+
+struct Entry<'a> {
+    prev: Option<usize>,
+    path: Vec<usize>,
+    event: Event<'a>,
+}
+
+enum Event<'a> {
+    Capture(&'a str, Range<usize>),
+    // Record the count even if every nested repetition was empty.
+    Count(usize, usize),
+}
+
+#[derive(Default)]
+struct Bindings<'a> {
+    values: BTreeMap<(&'a str, Vec<usize>), Range<usize>>,
+    counts: BTreeMap<(usize, Vec<usize>), usize>,
+}
+
+impl<'a> Program<'a> {
+    fn run(&self, args: &[Piece], edition: Edition, budget: &mut Budget) -> Result<Option<Bindings<'a>>, Error> {
+        let mut threads = vec![Thread::default()];
+        let mut log = Vec::new();
+        let mut at = 0;
+        // Each round consumes a token or an empty visibility. The step budget bounds empty cycles.
+        loop {
+            let mut next = Vec::new();
+            let mut capture = None;
+            let mut done = None;
+            let token = args.get(at);
+            let width = compound(&args[at..]);
+            while let Some(mut t) = threads.pop() {
+                budget.charge(1)?;
+                if threads.len() + next.len() >= THREADS || log.len() >= 65_536 {
+                    return Err(Error::Limit);
+                }
+                let Some(step) = self.code.get(t.pc) else {
+                    if token.is_none() && done.replace(t).is_some() {
+                        return Err(Error::Ambiguous);
+                    }
+                    continue;
+                };
+                t.pc += 1;
+                match *step {
+                    Step::Token(p) => {
+                        if token.is_some()
+                            && p.len() == width
+                            && p.iter()
+                                .zip(&args[at..at + width])
+                                .all(|(p, a)| a.invisible.is_none() && p.text() == a.text())
+                        {
+                            next.push(t);
+                        }
+                        continue;
+                    }
+                    Step::Bind(name, spec) => {
+                        if spec == Spec::Opaque(Fragment::Vis)
+                            && token.is_none_or(|a| a.text() != "pub" && a.invisible.is_none())
+                        {
+                            log.push(Entry {
+                                prev: t.log,
+                                path: t.path.clone(),
+                                event: Event::Capture(name, at..at),
+                            });
+                            t.log = Some(log.len() - 1);
+                        } else {
+                            if token.is_some_and(|a| spec.starts(a, edition))
+                                && capture.replace((t, name, spec)).is_some()
+                            {
+                                return Err(Error::Ambiguous);
+                            }
+                            continue;
+                        }
+                    }
+                    Step::Enter(skip) => {
+                        if let Some(pc) = skip {
+                            threads.push(Thread { pc, ..t.clone() });
+                        }
+                        t.path.push(0);
+                    }
+                    Step::Exit(level, again) => {
+                        if let Some(pc) = again {
+                            threads.push(Thread { pc, ..t.clone() });
+                        }
+                        let count = t.path.pop().ok_or(Error::Definition)? + 1;
+                        log.push(Entry {
+                            prev: t.log,
+                            path: t.path.clone(),
+                            event: Event::Count(level, count),
+                        });
+                        t.log = Some(log.len() - 1);
+                        // Skip the separator and jump instruction.
+                        t.pc += if matches!(self.code.get(t.pc), Some(Step::Again(_))) {
+                            1
+                        } else {
+                            2
+                        };
+                    }
+                    Step::Again(start) => {
+                        *t.path.last_mut().ok_or(Error::Definition)? += 1;
+                        t.pc = start;
+                    }
+                }
+                threads.push(t);
+            }
+            if let Some(t) = done {
+                let mut bindings = Bindings::default();
+                let mut tail = t.log;
+                while let Some(i) = tail {
+                    let entry = &log[i];
+                    match &entry.event {
+                        Event::Capture(name, input) => {
+                            bindings.values.insert((name, entry.path.clone()), input.clone());
+                        }
+                        Event::Count(level, count) => {
+                            bindings.counts.insert((*level, entry.path.clone()), *count);
+                        }
+                    }
+                    tail = entry.prev;
+                }
+                return Ok(Some(bindings));
+            }
+            if let Some((mut t, name, spec)) = capture {
+                if !next.is_empty() {
+                    return Err(Error::Ambiguous);
+                }
+                let length = match spec {
+                    Spec::Tree if args[at].open() => group_end(args, at)? + 1 - at,
+                    Spec::Tree => compound(&args[at..]),
+                    Spec::Ident | Spec::Lifetime => 1,
+                    Spec::Opaque(
+                        Fragment::Vis | Fragment::Literal | Fragment::Block | Fragment::Item | Fragment::Stmt,
+                    ) if args[at].invisible.is_some() => group_end(args, at)? + 1 - at,
+                    Spec::Opaque(f) => {
+                        let rest = &args[at..];
+                        budget.charge(rest.len())?;
+                        let input = TokenBuffer::new(edition, rest.iter().map(Piece::input)).map_err(Error::Syntax)?;
+                        input.fragment(f).map_err(|e| {
+                            let index = input.indices(e.range.start..usize::MAX).start;
+                            let mut span = rest[index.min(rest.len() - 1)].span.clone();
+                            if index == rest.len() {
+                                span.range.start = span.range.end
+                            }
+                            Error::Fragment(f, span, e.reason)
+                        })?
+                    }
+                };
+                if length == 0 {
+                    return Err(Error::Definition);
+                }
+                log.push(Entry {
+                    prev: t.log,
+                    path: t.path.clone(),
+                    event: Event::Capture(name, at..at + length),
+                });
+                t.log = Some(log.len() - 1);
+                next.push(t);
+                at += length;
+            } else if next.is_empty() {
+                return Ok(None);
+            } else {
+                at += width;
+            }
+            threads = next;
+        }
+    }
+}
+
+fn compound(tokens: &[Piece]) -> usize {
+    use rsc_syntax::stream::Spacing;
+    let joint = |i: usize| tokens.get(i).is_some_and(|p| p.spacing == Spacing::Joint);
+    if tokens.len() < 2 || !joint(0) {
+        return 1;
+    }
+    let pair = (word(tokens, 0), word(tokens, 1));
+    if joint(1)
+        && matches!(
+            (pair, word(tokens, 2)),
+            ((">", ">") | ("<", "<") | (".", "."), "=") | ((".", "."), ".")
+        )
+    {
+        return 3;
+    }
+    if matches!(
+        pair,
+        (":", ":")
+            | ("=", ">")
+            | ("-", ">")
+            | (".", ".")
+            | ("<", "<")
+            | (">", ">")
+            | ("&", "&")
+            | ("|", "|")
+            | (
+                "+" | "-" | "*" | "/" | "%" | "^" | "&" | "|" | "=" | "!" | "<" | ">",
+                "="
+            )
+    ) {
+        2
+    } else {
+        1
+    }
+}
+
+pub(super) struct Match {
+    pub arm: usize,
+    pub captures: Vec<Capture>,
+    pub output: Vec<Piece>,
+}
+
+struct Template<'a, 'b, 'c> {
+    program: &'b Program<'a>,
+    bindings: Bindings<'a>,
+    args: &'b [Piece],
+    call: usize,
+    output: Vec<Piece>,
+    budget: &'b mut Budget<'c>,
+}
+
+impl Template<'_, '_, '_> {
+    fn emit(&mut self, mut piece: Piece, slot: usize, path: &[usize], variable: Option<&str>) -> Result<(), Error> {
+        if self.output.len() >= 1 << 20 {
+            return Err(Error::Limit);
+        }
+        self.budget.emit(&piece)?;
+        piece.derive(self.call, slot, path, variable);
+        self.output.push(piece);
+        Ok(())
+    }
+
+    fn write(&mut self, tokens: &[Piece], offset: usize, path: &mut Vec<usize>) -> Result<(), Error> {
+        if path.len() > DEPTH {
+            return Err(Error::Limit);
+        }
+        let mut i = 0;
+        while i < tokens.len() {
+            self.budget.charge(1)?;
+            let slot = offset + i;
+            if word(tokens, i) != "$" {
+                self.emit(tokens[i].clone(), slot, path, None)?;
+                i += 1;
+                continue;
+            }
+            let name = word(tokens, i + 1);
+            if name == "(" {
+                let r = repeat(tokens, i)?;
+                let mut count = None;
+                let body = &tokens[r.body.clone()];
+                self.budget.charge(body.len())?;
+                for pair in body.windows(2).filter(|w| w[0].text() == "$") {
+                    if let Some((_, levels)) = self.program.variables.get(pair[1].text())
+                        && let Some(&level) = levels.get(path.len())
+                    {
+                        let n = *self.bindings.counts.get(&(level, path.clone())).unwrap_or(&0);
+                        if count.replace(n).is_some_and(|prev| prev != n) {
+                            return Err(Error::Repetition);
+                        }
+                    }
+                }
+                let n = count.ok_or(Error::Repetition)?;
+                if n == 0 && word(tokens, r.op) == "+" || n > 1 && word(tokens, r.op) == "?" {
+                    return Err(Error::Repetition);
+                }
+                for index in 0..n {
+                    if index != 0
+                        && let Some(sep) = r.separator
+                    {
+                        for (j, p) in tokens[sep..r.op].iter().enumerate() {
+                            self.emit(p.clone(), offset + sep + j, path, None)?;
+                        }
+                    }
+                    path.push(index);
+                    self.write(body, offset + r.body.start, path)?;
+                    path.pop();
+                }
+                i = r.op + 1;
+            } else if name == "crate" {
+                self.emit(tokens[i + 1].clone(), slot, path, None)?;
+                i += 2;
+            } else if matches!(name, "{" | "$") {
+                return Err(Error::Feature("macro_metavar_expr"));
+            } else {
+                let (spec, levels) = self.program.variables.get(name).ok_or(Error::Definition)?;
+                let key = path.get(..levels.len()).ok_or(Error::Repetition)?.to_vec();
+                let range = self.bindings.values.get(&(name, key)).ok_or(Error::Repetition)?.clone();
+                let marker = |open| match spec {
+                    Spec::Opaque(f) => Some(Piece::marker(&tokens[i], Invisible::MetaVar(*f), open)),
+                    _ => None,
+                };
+                if let Some(p) = marker(true) {
+                    self.emit(p, slot, path, Some(name))?;
+                }
+                for index in range {
+                    self.emit(self.args[index].clone(), slot, path, Some(name))?;
+                }
+                if let Some(p) = marker(false) {
+                    self.emit(p, slot, path, Some(name))?;
+                }
+                i += 2;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn expand(
+    body: &[Piece],
+    args: &[Piece],
+    call: usize,
+    edition: Edition,
+    budget: &mut Budget,
+) -> Result<Match, Error> {
+    budget.charge(body.len() + args.len())?;
+    let mut arms = Vec::new();
+    let mut i = 0;
+    while i < body.len() {
+        if !body[i].open() {
+            return Err(Error::Definition);
+        }
+        let end = group_end(body, i)?;
+        if word(body, end + 1) != "="
+            || word(body, end + 2) != ">"
+            || compound(&body[end + 1..]) != 2
+            || !body.get(end + 3).is_some_and(Piece::open)
+        {
+            return Err(Error::Definition);
+        }
+        let mut program = Program::default();
+        program.compile(&body[i + 1..end], &mut Vec::new(), edition, &[])?;
+        let close = group_end(body, end + 3)?;
+        arms.push((program, &body[end + 4..close]));
+        i = close + 1;
+        if i < body.len() {
+            if word(body, i) != ";" {
+                return Err(Error::Definition);
+            }
+            i += 1;
+        }
+    }
+    for (arm, (program, tokens)) in arms.into_iter().enumerate() {
+        if let Some(bindings) = program.run(args, edition, budget)? {
+            let captures = bindings
+                .values
+                .iter()
+                .map(|((name, path), range)| Capture {
+                    name: (*name).to_owned(),
+                    repetition: path.clone(),
+                    inputs: args[range.clone()].iter().map(|p| p.span.clone()).collect(),
+                })
+                .collect();
+            let mut template = Template {
+                program: &program,
+                bindings,
+                args,
+                call,
+                output: Vec::new(),
+                budget,
+            };
+            template.write(tokens, 0, &mut Vec::new())?;
+            return Ok(Match {
+                arm,
+                captures,
+                output: template.output,
+            });
+        }
+    }
+    Err(Error::NoMatch)
+}

@@ -38,7 +38,8 @@ impl Parser<'_> {
             }
             return None;
         }
-        if self.edition >= Edition::E2018 && self.at(b"async") && matches!(self.following(), b"pub" | b"const") {
+        if self.token_edition() >= Edition::E2018 && self.at(b"async") && matches!(self.following(), b"pub" | b"const")
+        {
             self.bump();
             self.missing("function qualifier order");
         }
@@ -121,7 +122,9 @@ impl Parser<'_> {
             b"static" => !matches!(self.following(), b"|" | b"move" | b"use"),
             b"const" => !matches!(self.following(), b"{" | b"|" | b"move" | b"use"),
             b"reuse" => self.reuse_item(),
-            b"gen" if self.edition >= Edition::E2024 => matches!(self.following(), b"fn" | b"unsafe" | b"extern"),
+            b"gen" if self.token_edition() >= Edition::E2024 => {
+                matches!(self.following(), b"fn" | b"unsafe" | b"extern")
+            }
             b"async" => {
                 matches!(self.following(), b"fn" | b"unsafe" | b"extern")
                     || self.following() == b"gen" && matches!(self.after_next(), b"fn" | b"unsafe" | b"extern")
@@ -213,7 +216,7 @@ impl Parser<'_> {
                     self.bump();
                     continue;
                 }
-                b"gen" if self.edition >= Edition::E2024 => {
+                b"gen" if self.token_edition() >= Edition::E2024 => {
                     self.unstable("gen_blocks");
                     self.bump();
                     continue;
@@ -221,13 +224,13 @@ impl Parser<'_> {
                 b"const"
                     if matches!(
                         self.following(),
-                        b"fn" | b"unsafe" | b"extern" | b"impl" | b"trait" | b"auto" | b"gen" | b"async" if self.following() != b"async" || self.edition >= Edition::E2018
+                        b"fn" | b"unsafe" | b"extern" | b"impl" | b"trait" | b"auto" | b"gen" | b"async" if self.following() != b"async" || self.token_edition() >= Edition::E2018
                     ) =>
                 {
                     2
                 }
                 b"async" => {
-                    if self.edition == Edition::E2015 {
+                    if self.token_edition() == Edition::E2015 {
                         self.diagnostic(E::Expected("Rust 2018 or later for an async function"));
                     }
                     3
@@ -624,7 +627,7 @@ impl Parser<'_> {
             self.bump();
         }
         if !self.variadic() && !self.receiver(first) {
-            let anonymous = self.scope == Scope::Trait && self.edition == Edition::E2015;
+            let anonymous = self.scope == Scope::Trait && self.token_edition() == Edition::E2015;
             if anonymous
                 && (self.at(b"[")
                     || self.path_start()
@@ -856,7 +859,7 @@ impl Parser<'_> {
             && (self.name() || matches!(self.word(), b"pub" | b"#" | b"fn" | b"struct"))
             && !self.rejected_since(previous)
         {
-            if self.edition >= Edition::E2018
+            if self.token_edition() >= Edition::E2018
                 && self.word_at(self.end - 1) == b"dyn"
                 && matches!(self.word(), b"fn" | b"struct")
             {

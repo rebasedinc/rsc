@@ -7,6 +7,7 @@
 //! Another unexpanded macro can add items and imports. [`Item::largest`] bounds what its output can reach.
 
 mod collect;
+pub mod expand;
 mod levels;
 mod resolve;
 
@@ -145,6 +146,7 @@ pub(crate) type Scopes = BTreeMap<(usize, usize), usize>;
 /// The module facts of one crate.
 #[derive(Debug)]
 pub struct Crate<'s> {
+    expansion: Option<&'s expand::Expanded<'s>>,
     files: Vec<(String, SyntaxTree<'s>)>,
     parents: Vec<Option<usize>>,
     items: BTreeMap<(usize, usize), Item>,
@@ -167,6 +169,7 @@ pub struct Crate<'s> {
 }
 
 struct Loaded<'s> {
+    missing: Vec<String>,
     files: Vec<(String, SyntaxTree<'s>)>,
     links: BTreeMap<(usize, usize), usize>,
     removed: BTreeSet<(usize, usize)>,
@@ -183,11 +186,13 @@ impl<'s> Loaded<'s> {
         let mut partial = None;
         let mut queue = Vec::new();
         let mut declared = vec![None];
+        let mut missing = Vec::new();
         if let Some(tree) = load(root) {
             files.push((root.to_owned(), tree));
             let dir = directory(root).to_owned();
             queue.push((0, [dir.clone(), dir]));
         } else {
+            missing.push(root.to_owned());
             partial = Some("module file");
         }
         // Each queued tree is new, so the queue holds at most `FILES` entries.
@@ -207,7 +212,8 @@ impl<'s> Loaded<'s> {
                 let (path, tree, dirs) = match next {
                     collect::Next::Branch(tree, dirs) => (name.clone(), tree, dirs),
                     collect::Next::Module(candidates, attribute) => {
-                        let Some((tree, path)) = candidates.into_iter().find_map(|p| Some((load(&p)?, p))) else {
+                        let Some((tree, path)) = candidates.iter().find_map(|p| Some((load(p)?, p.clone()))) else {
+                            missing.extend(candidates);
                             partial = Some("module file");
                             continue;
                         };
@@ -232,6 +238,7 @@ impl<'s> Loaded<'s> {
             }
         }
         Self {
+            missing,
             files,
             links,
             removed,
@@ -240,8 +247,8 @@ impl<'s> Loaded<'s> {
         }
     }
 
-    fn model(&self, input: &Input<'_>) -> collect::Model<'_> {
-        let mut model = collect::collect(&self.files, &self.links, &self.removed, input);
+    fn model(&self, input: &Input<'_>, expanding: bool) -> collect::Model<'_> {
+        let mut model = collect::collect(&self.files, &self.links, &self.removed, input, expanding);
         model.resolve_imports();
         model
     }
@@ -257,7 +264,7 @@ impl<'s> Crate<'s> {
 
     fn from_loaded(loaded: Loaded<'s>, input: &Input<'_>) -> Self {
         let (parents, items, modules, incomplete, (names, resolving, opened)) = {
-            let mut model = loaded.model(input);
+            let mut model = loaded.model(input, false);
             let (lower, done) = levels::compute(&model, false);
             let (upper, bounded) = levels::compute(&model, true);
             if !done || !bounded {
@@ -313,6 +320,7 @@ impl<'s> Crate<'s> {
             .map(|(_, tree)| collect::conditions(tree, input.cfg))
             .collect();
         Self {
+            expansion: None,
             files,
             parents,
             items,
@@ -330,6 +338,20 @@ impl<'s> Crate<'s> {
                     .map(|_| bytes)
             }),
         }
+    }
+
+    /// Whether a local or label in lexical scope can bind this use under mixed-site hygiene.
+    pub fn local_visible(&self, file: usize, declaration: usize, usage: usize) -> bool {
+        let Some((path, _)) = self.files.get(file) else {
+            return false;
+        };
+        self.expansion
+            .is_none_or(|view| view.local_visible(path, declaration, usage))
+    }
+
+    /// The expansion that supplied this syntax, if any.
+    pub fn expansion(&self) -> Option<&expand::Expanded<'_>> {
+        self.expansion
     }
 
     /// What `path` names where the definition at `start` of file `file` writes it: a type, a module or, with `value`,

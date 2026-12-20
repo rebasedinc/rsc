@@ -443,7 +443,7 @@ impl Parser<'_> {
                 self.bump();
             }
             if self.at(b"async") {
-                if self.edition >= crate::Edition::E2018 {
+                if self.token_edition() >= crate::Edition::E2018 {
                     self.unstable("async_trait_bounds");
                     self.bump();
                 } else if self.name_at(self.significant(self.pos + 1)) {
@@ -527,7 +527,7 @@ impl Parser<'_> {
             return false;
         }
         let next = self.significant(self.pos + 1);
-        self.edition >= crate::Edition::E2018
+        self.token_edition() >= crate::Edition::E2018
             || matches!(
                 self.kind_at(next),
                 Some(Kind::Ident | Kind::RawIdent | Kind::Lifetime | Kind::RawLifetime)
@@ -752,7 +752,9 @@ impl Parser<'_> {
             if !bounds && (count > 1 || self.word_at(self.end - 1) == b"+") && !self.rejected_since(previous) {
                 self.diagnostic_span(start, self.end, E::Expected("parenthesized type with multiple bounds"));
             }
-        } else if self.edition >= crate::Edition::E2018 && self.at(b"async") && matches!(self.following(), b"(" | b";")
+        } else if self.token_edition() >= crate::Edition::E2018
+            && self.at(b"async")
+            && matches!(self.following(), b"(" | b";")
         {
             self.bump();
             let at = self.pos;
@@ -765,7 +767,7 @@ impl Parser<'_> {
         } else if self.lifetime() || self.at(b"?") || self.at(b"use") && self.following() == b"<" {
             if self.lifetime()
                 && self.following() != b"+"
-                && (self.edition == crate::Edition::E2015 || !self.following().starts_with(b"'"))
+                && (self.token_edition() == crate::Edition::E2015 || !self.following().starts_with(b"'"))
             {
                 self.missing("trait bound after lifetime");
             }
