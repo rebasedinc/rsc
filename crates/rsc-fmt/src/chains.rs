@@ -8252,7 +8252,13 @@ fn measure(
                     columns + usize::from(!tokens.peek().is_some_and(|(k, _)| *k == Kind::Punct(b')')))
                 }
                 Kind::Punct(b',') => 0,
-                Kind::Punct(b'[' | b'(') if previous == b"mut" => 2,
+                // A slice or tuple type keeps one space after `mut`, `const` or a lifetime.
+                Kind::Punct(b'[' | b'(')
+                    if matches!(previous, b"mut" | b"const")
+                        || previous.len() > 1 && previous[0] == b'\'' && !previous.ends_with(b"'") =>
+                {
+                    2
+                }
                 Kind::Punct(p @ (b'&' | b'|'))
                     if !parameters
                         && !matches!(previous, b"" | b"(" | b"[" | b"," | b"&")

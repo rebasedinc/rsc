@@ -10825,3 +10825,36 @@ fn a_macro_receiver_that_wraps_its_arguments_stays_beside_in() {
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// A slice type keeps one space after `const`, `mut` or a lifetime, so the width of `*const [u8]` and
+/// `&'static [u8]` counts it. Before, each such slice was one column short, and an initializer of 101 columns
+/// stayed beside its binding (cssparser `as *const [MaybeUninit<u8>]`). The last statement is the control: it ends
+/// at column 100. The source is the pinned rustfmt output in both styles.
+#[test]
+fn a_slice_type_counts_its_space_after_const_or_a_lifetime() {
+    let source = br#"fn a() {
+    {
+        let input_bytes =
+            unsafe { &*(input.as_bytes() as *const [u8] as *const [MaybeUninit<u8>]) };
+        let input_bytes =
+            unsafe { &*(input.as_bytes() as &'static [u8] as &'static [MaybeUninit]) };
+        let input_bytes =
+            unsafe { &*(input.as_bytes() as *mut [u8] as *mut [MaybeUninit<u8, u8>]) };
+        let input_bytes = unsafe { ptr_cast(input.as_bytes(), the_type_of_value_xx, other_arg_xx) };
+    }
+}
+"#;
+    let joined = br#"fn a() {
+    {
+        let input_bytes = unsafe { &*(input.as_bytes() as *const [u8] as *const [MaybeUninit<u8>]) };
+        let input_bytes = unsafe { &*(input.as_bytes() as &'static [u8] as &'static [MaybeUninit]) };
+        let input_bytes = unsafe { &*(input.as_bytes() as *mut [u8] as *mut [MaybeUninit<u8, u8>]) };
+        let input_bytes = unsafe { ptr_cast(input.as_bytes(), the_type_of_value_xx, other_arg_xx) };
+    }
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}
