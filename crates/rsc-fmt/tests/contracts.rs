@@ -10048,3 +10048,24 @@ fn a_relaxed_bound_in_a_parameter_has_a_width() {
         check(target, target, Edition::E2024, style);
     }
 }
+
+/// Rustfmt keeps the one attribute of a generic parameter on the row of the parameter (`GenericParam::rewrite`).
+/// Before, the formatter ended the row after each such attribute (`zbus`, `zvariant`). The source is the pinned
+/// rustfmt output in both styles.
+#[test]
+fn a_generic_parameter_keeps_its_attribute_on_its_row() {
+    let source = b"impl<'de, #[cfg(unix)] F: AsFd, #[cfg(not(unix))] F> SeqAccess<'de>
+    for ArraySeqDeserializer<'_, 'de, '_, '_, F>
+{
+}
+
+fn f<#[cfg(unix)] F: AsFd, #[cfg(not(unix))] F>(a: F) {}
+
+struct S<#[cfg(unix)] F: AsFd, #[cfg(not(unix))] F> {
+    a: F,
+}
+";
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}

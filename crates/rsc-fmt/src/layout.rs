@@ -881,7 +881,7 @@ impl<'s> Parts<'s> {
                                 return Err(node.range());
                             }
                             let inline = (matches!(frame.body, Body::TupleField | Body::FunctionPointer)
-                                || parent == NodeKind::Parameter
+                                || matches!(parent, NodeKind::Parameter | NodeKind::Generics)
                                 || parent == NodeKind::Field
                                     && matches!(
                                         frame.children.clone().find(|c| !matches!(c, Element::Token(Kind::Whitespace, _))),
