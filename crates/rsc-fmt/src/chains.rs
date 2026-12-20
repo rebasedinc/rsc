@@ -8273,6 +8273,15 @@ fn measure(
                     4
                 }
                 Kind::Punct(b'&' | b'*') if matches!(previous, b"as" | b"mut" | b"const") => 2,
+                // A keyword that starts an operand leaves a prefix operator after one space.
+                Kind::Punct(b'-' | b'*' | b'&' | b'!')
+                    if matches!(
+                        previous,
+                        b"return" | b"break" | b"in" | b"if" | b"match" | b"while" | b"yield"
+                    ) =>
+                {
+                    2
+                }
                 Kind::Punct(b'&' | b'*' | b'-') if !word && !closes_operand => 1,
                 Kind::Punct(b'=') if source[..range.start - start].ends_with(b"..") => 1,
                 Kind::Punct(b'=') => 3,

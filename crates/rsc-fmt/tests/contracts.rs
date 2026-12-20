@@ -10746,3 +10746,25 @@ fn an_operand_with_a_line_comment_breaks_before_its_operator() {
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// A keyword that starts an operand leaves a prefix operator after one space. Before, the width of `return -1.0`
+/// counted a binary minus and `return !x` counted no space, so arm comments aligned one column off (pxfm
+/// `cotpi`). The source is the pinned rustfmt output in both styles.
+#[test]
+fn a_prefix_operator_after_return_counts_one_space() {
+    let source = br#"fn a() {
+    match k & 127 {
+        32 => return 1.0,  // cotpi(n + 1/4) = 1
+        96 => return -1.0, // cotpi(n + 3/4) = -1
+        _ => {}
+    }
+    match k {
+        32 => return x,  // one
+        96 => return !x, // two
+    }
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}
