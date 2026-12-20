@@ -10562,3 +10562,33 @@ fn a_list_with_an_item_of_several_rows_takes_a_row_for_each_item() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// A literal of several rows takes several rows in every layout, so its list gives each item a row. Before, a tuple
+/// overflowed a method call on a macro with a raw string of several rows (toml_parser `str![[r#"..."#]].raw()`). The
+/// source is the pinned rustfmt output in both styles.
+#[test]
+fn a_literal_of_several_rows_takes_a_row_for_each_item() {
+    let source = br##"fn a() {
+    let cases = [
+        (
+            "a",
+            str!["a"].raw(),
+            str![[r#"
+[]
+
+"#]]
+            .raw(),
+        ),
+        ("b", str!["b"].raw(), str![[r#"[]"#]].raw()),
+    ];
+    check(
+        input,
+        "first row
+second row",
+    );
+}
+"##;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}

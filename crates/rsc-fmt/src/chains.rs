@@ -3903,17 +3903,19 @@ pub(super) fn holds_multi_row_item(list: SyntaxNode<'_>, start: usize) -> bool {
         if items.peek().is_none() && (is_closure(argument_value(item)) || block_like(argument_value(item))) {
             return false;
         }
-        // A line comment, a match with arms or a block with a statement takes several rows in every layout.
-        if item.tokens().any(|(kind, _)| matches!(kind, Kind::LineComment(_)))
-            || item.descendants().any(|n| {
-                n.kind() == NodeKind::Block
-                    && n.child_nodes()
-                        .filter(|s| s.kind() == NodeKind::Statement)
-                        .enumerate()
-                        .any(|(i, s)| i > 0 || s.text().ends_with(b";"))
-                    || is_match(n) && n.text().windows(2).any(|pair| pair == b"=>")
-            })
-        {
+        // A line comment, a literal of several rows, a match with arms or a block with a statement takes several rows
+        // in every layout.
+        if item.tokens().any(|(kind, r)| {
+            matches!(kind, Kind::LineComment(_))
+                || matches!(kind, Kind::Literal(_)) && item.source()[r].contains(&b'\n')
+        }) || item.descendants().any(|n| {
+            n.kind() == NodeKind::Block
+                && n.child_nodes()
+                    .filter(|s| s.kind() == NodeKind::Statement)
+                    .enumerate()
+                    .any(|(i, s)| i > 0 || s.text().ends_with(b";"))
+                || is_match(n) && n.text().windows(2).any(|pair| pair == b"=>")
+        }) {
             return true;
         }
     }
