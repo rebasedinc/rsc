@@ -181,6 +181,24 @@ pub(super) fn source_rows(group: SyntaxNode<'_>) -> bool {
     })
 }
 
+/// Whether each token that starts a source row of the group starts at a multiple of four columns. Rows inside a
+/// nested brace group keep their spelling, so they do not count.
+pub(super) fn indented_rows(group: SyntaxNode<'_>) -> bool {
+    let source = group.source();
+    let braces: Vec<_> = group
+        .descendants()
+        .filter(|n| n.kind() == NodeKind::TokenTree && n.text().starts_with(b"{"))
+        .map(|n| n.range())
+        .collect();
+    group.tokens().all(|(kind, range)| {
+        let gap = &source[range.clone()];
+        kind != Kind::Whitespace
+            || !gap.contains(&b'\n')
+            || braces.iter().any(|b| b.start < range.start && range.end < b.end)
+            || (gap.len() - 1 - gap.iter().rposition(|&b| b == b'\n').unwrap_or(0)) % 4 == 0
+    })
+}
+
 pub(super) fn call_group(owner: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     if owner.kind() != NodeKind::Expression {
         return None;

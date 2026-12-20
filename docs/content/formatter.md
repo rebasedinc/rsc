@@ -297,7 +297,8 @@ A sole array macro argument with a line comment stays beside its caller.
 In `vec![value; count]`, a [multiline count](../../crates/rsc-fmt/tests/fixtures/macro-wrap/repeated-count-default.rs) can start below the semicolon. The count never takes a trailing comma.
 Rustfmt reads a tracing argument such as `?kind` as a type, and formats the call. The formatter parses that argument as a borrow of the same width and gives back the `?`.
 A call with `%kind` or `?self.kind` keeps its source, as in rustfmt. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/tracing-arguments.rs)
-A line comment inside the group keeps its line end. Any other line end in the source keeps the source of the group.
+A line comment inside the group keeps its line end. A group whose source rows start at multiples of four columns keeps those rows.
+Other source rows, such as two-space indentation, get the layout of a call. Rows inside a nested brace group do not count. [Example](../../crates/rsc-fmt/tests/contracts.rs)
 The formatter keeps each token and each pair of joint punctuation. A macro matcher or `Punct::spacing` can read them.
 A gap after other punctuation can change, as in rustfmt. Rust documents the spacing that `stringify!` and `TokenStream::to_string` print as unstable.
 For example, `assert_eq!(a,"b")` becomes `assert_eq!(a, "b")`, and a long `vec![(a, b, c);n]` puts `n` on its own row.

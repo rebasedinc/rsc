@@ -11174,3 +11174,42 @@ fn an_assignment_value_moves_below_its_binding_when_it_then_takes_one_row() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// A macro group whose source rows do not start at multiples of four columns gets the layout of a call, as rustfmt
+/// formats a macro whose arguments parse as expressions. A group whose rows follow the indentation keeps them, so
+/// formatted code stays as it is. Before, every group with source line breaks kept its rows, also with two-space
+/// indentation. The source is the pinned rustfmt output in both styles. Pinned rustfmt formats the two-space spelling
+/// to the source.
+#[test]
+fn a_macro_group_with_unaligned_source_rows_takes_the_layout_of_a_call() {
+    let source = br#"fn a() {
+    if ready {
+        assert_eq!(
+            BrotliGetRemainingBytes(&reader) as usize,
+            (input.len() * 8 - consumed) / 8
+        );
+        let message = format!(
+            "{} bytes remain after {} were consumed from the reader",
+            remaining_bytes, consumed
+        );
+    }
+}
+"#;
+    let unaligned = br#"fn a() {
+  if ready {
+    assert_eq!(
+      BrotliGetRemainingBytes(&reader) as usize,
+      (input.len() * 8 - consumed) / 8
+    );
+    let message = format!(
+      "{} bytes remain after {} were consumed from the reader",
+      remaining_bytes, consumed
+    );
+  }
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(unaligned, source, Edition::E2024, style);
+    }
+}

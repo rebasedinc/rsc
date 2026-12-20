@@ -3632,7 +3632,8 @@ impl<'s> Lines<'s> {
         {
             return None;
         }
-        if !untidy && macro_args::source_rows(group) {
+        // A group whose source rows follow the block indentation keeps them. Other rows get the layout of a call.
+        if !untidy && macro_args::source_rows(group) && macro_args::indented_rows(group) {
             return None;
         }
         // Rustfmt can move a value to the next row if only the indentation prevents a fit.
