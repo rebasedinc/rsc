@@ -4512,6 +4512,18 @@ fn comment_width(lim: crate::Limits, children: &Children<'_>, source: &[u8], mut
     width
 }
 
+/// The argument is a chain on a block of more than one row. Rustfmt keeps a chain off the row of its call when the
+/// chain cannot take one row (`force_one_line_chain`).
+fn block_chain(lim: crate::Limits, value: SyntaxNode<'_>, style: crate::StyleEdition) -> bool {
+    let mut root = value;
+    while root.kind() == NodeKind::Postfix
+        && let Some(Element::Node(receiver)) = root.children().next()
+    {
+        root = receiver;
+    }
+    root.range() != value.range() && chains::multiline_block(lim, root, style).is_some()
+}
+
 /// The argument is a macro call, or a method chain that starts at one. Rustfmt lets neither overflow after another
 /// argument.
 fn macro_root(mut value: SyntaxNode<'_>) -> bool {
@@ -4612,6 +4624,7 @@ fn list_open<'s>(
             if value.kind() == NodeKind::Attribute
                 || value.text().starts_with(b"#")
                 || value.text().contains(&b'\n') && chains::commented_method(value)
+                || kind.call() && block_chain(lim, value, style)
             {
                 return Role::ListOpen(kind, true);
             }

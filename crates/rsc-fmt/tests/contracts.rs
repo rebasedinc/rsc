@@ -10247,3 +10247,39 @@ fn a_receiver_with_a_borrowed_argument_reserves_the_semicolon() {
         check(target, target, Edition::E2024, style);
     }
 }
+
+/// Rustfmt lets a chain overflow as the sole argument only when the chain takes one row up to its last method
+/// (`force_one_line_chain`). A chain on a block of more than one row cannot, so the argument takes rows of its own.
+/// Before, the formatter put the block beside the call for each block but `async move` (Zed `futures.push`, uv
+/// `join_paths`). A block of one row and a block that is the whole argument stay beside the call. The source is the
+/// pinned rustfmt output in both styles.
+#[test]
+fn a_chain_on_a_multi_row_block_takes_its_own_argument_rows() {
+    let source = b"fn a() {
+    futures.push(
+        async {
+            background.timer(Duration::from_millis(100)).await;
+            2
+        }
+        .boxed(),
+    );
+    let path = std::env::join_paths(
+        {
+            let mut paths = std::env::split_paths(&path).collect::<Vec<_>>();
+            paths.reverse();
+            paths
+        }
+        .iter(),
+    )
+    .unwrap();
+    futures.push(async { 2 }.boxed());
+    f(async {
+        background.timer(Duration::from_millis(100)).await;
+        2
+    });
+}
+";
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}
