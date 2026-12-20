@@ -2551,11 +2551,13 @@ fn item_layout<'s>(
                     return (Body::Block, Some(Role::Import(node, ImportKind::ExternCrate)));
                 }
                 if head.is_none() || matches!(word, b"impl" | b"trait") {
-                    if import
-                        && word == b"use"
-                        && let Some(commented) = Import::comments(node)
-                    {
-                        return (Body::Block, Some(Role::Import(node, ImportKind::Use { commented })));
+                    if word == b"use" {
+                        // An import that a macro can read, or one with a comment inside a name, keeps its source.
+                        let role = match Import::comments(node).filter(|_| import) {
+                            Some(commented) => Role::Import(node, ImportKind::Use { commented }),
+                            None => Role::ProtectedItem,
+                        };
+                        return (Body::Block, Some(role));
                     }
                     if matches!(word, b"macro_rules" | b"macro") {
                         return (Body::MacroDefinition, None);

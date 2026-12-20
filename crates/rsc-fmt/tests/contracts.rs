@@ -9905,3 +9905,25 @@ Bcde, /* b */
         check(joined, target, Edition::E2024, style);
     }
 }
+
+/// The import writer takes no `use` item that an attribute macro can read, and none with a comment inside a name.
+/// Such an item keeps its source. Before, the item layout wrote its braces as a block, as in `use super:: {`
+/// (`pyo3`, `curve25519-dalek`). Rustfmt returns the attributed imports unchanged, and it deletes the comment.
+#[test]
+fn an_import_outside_the_import_writer_keeps_its_source() {
+    let source = b"use a::{b /* x */ as d, c};
+mod m {
+    #[observe]
+    use super::{do_something, foo};
+    #[observe]
+    use super::{
+        // first
+        do_something,
+        foo,
+    };
+}
+";
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}
