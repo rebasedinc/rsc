@@ -9948,3 +9948,41 @@ fn a_block_keeps_a_prefixed_or_opaque_macro_call_on_its_row() {
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// A block comment that ends the row of an array element, a tuple element or an argument takes a vertical list, as
+/// a line comment does. Before, the list measure ignored such a comment, chose one row and wrote each comment row
+/// without indentation (`libm` constant tables). The source is the pinned rustfmt output in both styles.
+/// Rustfmt joins a short list and moves each comment before its comma. The formatter keeps the rows of such a list.
+#[test]
+fn a_block_comment_that_ends_a_row_takes_a_vertical_list() {
+    let source = b"const V0: [f32; 5] = [
+    1.9916731864e-02, /* 0x3ca3286a */
+    2.0255257550e-04, /* 0x3954644b */
+    1.3560879779e-06, /* 0x35b602d4 */
+    6.2274145840e-09, /* 0x31d5f8eb */
+    1.6655924903e-11, /* 0x2d9281cf */
+];
+const QR8: [f32; 3] = [
+    /* for x in [inf, 8]=1/[0,0.125] */
+    0.0000000000e+00, /* 0x00000000 */
+    7.3242187500e-02, /* 0x3d960000 */
+];
+fn f() {
+    let v: [f32; 2] = [
+        1.9916731864e-02, /* 0x3ca3286a */
+        2.0255257550e-04, /* 0x3954644b */
+    ];
+    let t = (
+        first_element_of_the_tuple_value,  /* one */
+        second_element_of_the_tuple_value, /* two */
+    );
+    function(
+        first_argument_of_the_call_value,  /* one */
+        second_argument_of_the_call_value, /* two */
+    );
+}
+";
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}

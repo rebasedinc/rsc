@@ -4793,13 +4793,18 @@ fn list_open<'s>(
                             },
                     );
                 }
-                Kind::BlockComment(Doc::None) if kind.call() => {
-                    let before = &node.text()[..range.start - node.range().start];
+                Kind::BlockComment(Doc::None)
+                    if kind.call() || matches!(kind, ListKind::Array { .. } | ListKind::Tuple { .. }) =>
+                {
+                    let (before, after) = node.text().split_at(range.start - node.range().start);
                     let code = before.trim_ascii_end();
                     if code.ends_with(b",") {
-                        line_comment |= before[code.len()..].contains(&b'\n');
+                        // A comment on its own row, or one that ends the row of its item, takes a vertical list.
+                        line_comment |= before[code.len()..].contains(&b'\n')
+                            || after[range.len()..].iter().find(|b| !matches!(b, b' ' | b'\t' | b'\r')) == Some(&b'\n');
                         // The final note shares the packed row. Count the same padding as for parameters.
-                        if short_elements
+                        if kind.call()
+                            && short_elements
                             && arguments > 1
                             && node.text()[range.end - node.range().start..].trim_ascii() == b")"
                         {
