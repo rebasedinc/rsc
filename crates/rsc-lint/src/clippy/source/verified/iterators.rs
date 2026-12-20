@@ -227,22 +227,23 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
     }
 }
 
-// The variant that a receiver of `map_or` holds when the file shows it: a local or a parameter of a stated type, or a
-// method that returns an `Option` or a `Result` in the standard library. `next` and `peek` of a parser can return a
-// `Result`, so they show nothing.
-fn variant_of(f: Node<'_>, recv: Node<'_>) -> Option<&'static str> {
-    if identifier(recv) {
-        let t = ty(f, src(recv))?;
-        return if t.starts_with("Option<") {
-            Some("Some")
-        } else if t.starts_with("Result<") {
-            Some("Ok")
-        } else {
-            None
+// The variant that a receiver of `map_or` holds: `Some` for an `Option`, `Ok` for a `Result`, and an empty name for
+// another stated type, which has its own `map_or`. A local, a field, a call of a function of the file and a standard
+// method show it, also through an adapter such as `as_ref`. `next` and `peek` of a parser can return a `Result`.
+fn variant_of<'a>(d: &rsc_analysis::Declared<'a>, recv: Node<'a>) -> Option<&'static str> {
+    if let Some(rsc_analysis::Type::Stated(t)) = d.ty(recv) {
+        let t = target(t).map_or(t, |(t, _)| t);
+        return match t.split('<').next()?.rsplit("::").next()?.trim() {
+            "Option" => Some("Some"),
+            "Result" => Some("Ok"),
+            _ => Some(""),
         };
     }
     let count = recv.child_nodes().count().saturating_sub(1);
     match (method_name(recv)?, count) {
+        ("as_ref" | "as_mut" | "as_deref" | "as_deref_mut" | "copied" | "cloned", 0) => {
+            variant_of(d, recv.method_receiver()?).filter(|v| !v.is_empty())
+        }
         ("ok" | "err" | "first" | "last", 0)
         | (
             "get" | "find" | "position" | "strip_prefix" | "strip_suffix" | "checked_add" | "checked_sub"
@@ -269,11 +270,17 @@ fn closure_value(c: Node<'_>) -> Option<Node<'_>> {
 
 // The pinned `unnecessary_map_or` (globset, ignore, pulldown-cmark). `map_or` exists on `Option` and `Result` only.
 // `map_or(false, f)` gives `is_some_and` or `is_ok_and` from Rust 1.70, and `map_or(true, f)` on an `Option` gives
-// `is_none_or` from Rust 1.82. A closure `|x| x == y` can take the edit `== Some(y)`, which needs the types, so it
-// gets no edit. A constant closure on a `Result` is another query. The edit needs the variant.
+// `is_none_or` from Rust 1.82. The pinned rule gives `recv == Some(y)` for `|x| x == y` when one side is the bare
+// closure parameter and the other side does not use it. That edit needs the types, so it is withheld. Each other closure
+// takes the method edit. A constant closure on a `Result` is another query. The edit needs the variant.
 fn map_or(root: Node<'_>, minor: u32, out: &mut Output) {
     for f in functions(root) {
-        for n in f.descendants().filter(|n| method_name(*n) == Some("map_or")) {
+        let calls: Vec<_> = f.descendants().filter(|n| method_name(*n) == Some("map_or")).collect();
+        if calls.is_empty() {
+            continue;
+        }
+        let declared = rsc_analysis::Declared::of(root, f);
+        for n in calls {
             let (Some(recv), Some(member)) = (n.method_receiver(), first(n)) else {
                 continue;
             };
@@ -285,14 +292,26 @@ fn map_or(root: Node<'_>, minor: u32, out: &mut Output) {
                 "true" => true,
                 _ => continue,
             };
-            let variant = variant_of(f, recv);
+            let variant = variant_of(&declared, recv);
             let value = closure(map).then(|| closure_value(map)).flatten();
-            if value.is_some_and(|v| matches!(src(v), "true" | "false")) && variant != Some("Some") {
+            if variant == Some("")
+                || value.is_some_and(|v| matches!(src(v), "true" | "false")) && variant != Some("Some")
+            {
                 continue;
             }
+            let param = match params(map).collect::<Vec<_>>().as_slice() {
+                [p] => child(*p, N::Pattern).map(|b| src(b).trim_start_matches("mut ")),
+                _ => None,
+            }
+            .filter(|b| b.chars().all(|c| c.is_alphanumeric() || c == '_'));
+            let uses = |n: Node<'_>, b: &str| n.tokens().any(|(_, r)| slice(n, r) == b);
             let compares = value
                 .and_then(|v| binary(v).filter(|_| v.kind() == N::Binary))
-                .is_some_and(|[_, o, _]| src(o) == if default { "!=" } else { "==" });
+                .zip(param)
+                .is_some_and(|([l, o, r], b)| {
+                    let (left, right) = (src(l) == b, src(r) == b);
+                    src(o) == if default { "!=" } else { "==" } && left != right && !uses(if left { r } else { l }, b)
+                });
             let name = match (default, variant) {
                 (false, Some("Some")) if minor >= 70 => "is_some_and",
                 (false, Some(_)) if minor >= 70 => "is_ok_and",

@@ -768,10 +768,11 @@ The `Numbers` group reads it for `identity_op` and for `unnecessary_cast` to the
 `len_zero` needs a receiver whose stated type has an `is_empty(self)`: a slice, an array, `str`, a standard collection,
 a `Box`, `Rc`, `Arc` or `Cow` of one, or a type with an inherent `is_empty` in the file.
 A mask of all ones, such as `x & 0xffff_ffff` with `x: u32`, needs the stated width. `usize` and `isize` give no mask.
-`unnecessary_map_or` reports `map_or(false, f)` from Rust 1.70, because `map_or` exists only on `Option` and `Result`.
-Its edit names `is_some_and` or `is_ok_and`, so it needs the variant: a stated type or a standard method such as `ok`,
-`get` or `find`. `map_or(true, f)` needs a stated `Option`. A closure `|x| x == y` gets no edit, because the driver
-proposes `== Some(y)` when the types allow it. `question_mark` gives `x.as_ref()?;` for `if x.is_none() { return None; }`
+`unnecessary_map_or` reports `map_or(false, f)` from Rust 1.70. Its edit names `is_some_and` or `is_ok_and`, so it
+needs the variant: the stated type of a local, a field or a function of the file, or a standard method such as `ok`,
+`get` or `find`, also through `as_ref`. A receiver of another stated type has its own `map_or` and gives no finding.
+`map_or(true, f)` needs an `Option`. A closure `|x| x == y` with the bare parameter on one side gets no edit, because
+the driver proposes `== Some(y)` when the types allow it. `question_mark` gives `x.as_ref()?;` for `if x.is_none() { return None; }`
 when the stated `Option` holds a type that is not `Copy`.
 `missing_transmute_annotations` reports the call without the suggested `transmute::<A, B>`. That edit needs the
 source and destination types, which the syntax does not state. The finding is the same as the driver's.

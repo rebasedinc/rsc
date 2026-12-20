@@ -1601,8 +1601,9 @@ async fn d(x: Option<u8>) -> Option<u8> {
 }
 
 /// The pinned `unnecessary_map_or` reports `map_or(false, f)` from Rust 1.70, and `map_or(true, f)` on an `Option`
-/// from Rust 1.82. The edit names the variant when the file shows it. A comparison closure can take another edit,
-/// so it gets none. Before, the native groups had no rule (corpus run 114: globset, ignore, pulldown-cmark).
+/// from Rust 1.82. The edit names the variant when the file shows it, also through `as_ref`. A comparison with the bare
+/// closure parameter on one side can take another edit, so it gets none. A receiver of another stated type has its
+/// own `map_or`. Before, `|x| *x == 3` withheld the edit (proc-macro-error-attr), and `w.map_or` was reported.
 #[test]
 fn map_or_forms() {
     let input = "fn f(a: Option<u8>, r: Result<u8, E>, s: &str, w: W) {
@@ -1614,6 +1615,8 @@ fn map_or_forms() {
     let _ = r.map_or(true, |x| x > 1);
     let _ = w.next().map_or(true, |x| x > 1);
     let _ = a.map_or(0, |x| x);
+    let _ = w.map_or(false, |x| x > 1);
+    let _ = a.as_ref().map_or(false, |x| *x == 3);
 }
 ";
     let found = |minor| proposals(input, Group::Iterators(minor), "clippy::unnecessary_map_or");
@@ -1624,8 +1627,15 @@ fn map_or_forms() {
         "s.find('a').map_or(true, |i| i > 2)",
         "s.find('a').is_none_or(|i| i > 2)",
     );
-    assert_eq!(found(u32::MAX), [some.clone(), ok.clone(), None, none, None]);
-    assert_eq!(found(81), [some, ok, None, None]);
+    let adapted = edit(
+        "a.as_ref().map_or(false, |x| *x == 3)",
+        "a.as_ref().is_some_and(|x| *x == 3)",
+    );
+    assert_eq!(
+        found(u32::MAX),
+        [some.clone(), ok.clone(), None, none, None, adapted.clone()]
+    );
+    assert_eq!(found(81), [some, ok, None, None, adapted]);
     assert!(found(69).is_empty());
 }
 
