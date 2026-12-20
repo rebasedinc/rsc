@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
+    map_or(root, minor, out);
     // A method and a function of an inline module have bodies too.
     for (i, top) in units(root) {
         if let Some(r) = has_derive(i, "Hash")
@@ -221,6 +222,97 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
                 {
                     hit.replace(REVIEW, format!("for {} in {} {}", src(param), src(r), src(body)));
                 }
+            }
+        }
+    }
+}
+
+// The variant that a receiver of `map_or` holds when the file shows it: a local or a parameter of a stated type, or a
+// method that returns an `Option` or a `Result` in the standard library. `next` and `peek` of a parser can return a
+// `Result`, so they show nothing.
+fn variant_of(f: Node<'_>, recv: Node<'_>) -> Option<&'static str> {
+    if identifier(recv) {
+        let t = ty(f, src(recv))?;
+        return if t.starts_with("Option<") {
+            Some("Some")
+        } else if t.starts_with("Result<") {
+            Some("Ok")
+        } else {
+            None
+        };
+    }
+    let count = recv.child_nodes().count().saturating_sub(1);
+    match (method_name(recv)?, count) {
+        ("ok" | "err" | "first" | "last", 0)
+        | (
+            "get" | "find" | "position" | "strip_prefix" | "strip_suffix" | "checked_add" | "checked_sub"
+            | "checked_mul" | "checked_div",
+            1,
+        ) => Some("Some"),
+        ("parse", 0) => Some("Ok"),
+        _ => None,
+    }
+}
+
+// The value of a closure body without blocks around it.
+fn closure_value(c: Node<'_>) -> Option<Node<'_>> {
+    let mut v = c.child_nodes().last()?;
+    while v.kind() == N::Block
+        && let Some(stmt) = one(v)
+        && !src(stmt).ends_with(';')
+        && let Some(x) = one(stmt)
+    {
+        v = x;
+    }
+    Some(v)
+}
+
+// The pinned `unnecessary_map_or` (globset, ignore, pulldown-cmark). `map_or` exists on `Option` and `Result` only.
+// `map_or(false, f)` gives `is_some_and` or `is_ok_and` from Rust 1.70, and `map_or(true, f)` on an `Option` gives
+// `is_none_or` from Rust 1.82. A closure `|x| x == y` can take the edit `== Some(y)`, which needs the types, so it
+// gets no edit. A constant closure on a `Result` is another query. The edit needs the variant.
+fn map_or(root: Node<'_>, minor: u32, out: &mut Output) {
+    for f in functions(root) {
+        for n in f.descendants().filter(|n| method_name(*n) == Some("map_or")) {
+            let (Some(recv), Some(member)) = (n.method_receiver(), first(n)) else {
+                continue;
+            };
+            let [def, map] = *n.child_nodes().skip(1).collect::<Vec<_>>().as_slice() else {
+                continue;
+            };
+            let default = match src(def) {
+                "false" => false,
+                "true" => true,
+                _ => continue,
+            };
+            let variant = variant_of(f, recv);
+            let value = closure(map).then(|| closure_value(map)).flatten();
+            if value.is_some_and(|v| matches!(src(v), "true" | "false")) && variant != Some("Some") {
+                continue;
+            }
+            let compares = value
+                .and_then(|v| binary(v).filter(|_| v.kind() == N::Binary))
+                .is_some_and(|[_, o, _]| src(o) == if default { "!=" } else { "==" });
+            let name = match (default, variant) {
+                (false, Some("Some")) if minor >= 70 => "is_some_and",
+                (false, Some(_)) if minor >= 70 => "is_ok_and",
+                (false, None) if minor >= 70 => "",
+                (true, Some("Some")) if minor >= 82 => "is_none_or",
+                _ => continue,
+            };
+            let hit = out.add(
+                "clippy::unnecessary_map_or",
+                "this `map_or` can be simplified",
+                n.range(),
+            );
+            if let Some(r) = ident(member).filter(|_| !compares && !name.is_empty()) {
+                hit.parts(
+                    MACHINE,
+                    vec![
+                        (r, name.to_owned()),
+                        (def.range().start..map.range().start, String::new()),
+                    ],
+                );
             }
         }
     }

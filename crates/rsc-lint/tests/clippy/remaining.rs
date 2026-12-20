@@ -1554,6 +1554,81 @@ fn newline_and_plain_formats() {
     );
 }
 
+/// The pinned `question_mark` reports a `match` of two arms whose other arm returns `None` or `Err(e)`. The edit is
+/// `x?` when the arm gives its binding back, else a block that binds the value first. A closure without a stated
+/// result type, an async fn and a `return` statement in a block keep the `match` (aho-corasick, ndarray, rust-ini).
+#[test]
+fn question_mark_matches() {
+    let input = "fn a(x: Option<u8>) -> Option<u8> {
+    let v = match x {
+        Some(v) => v,
+        None => return None,
+    };
+    Some(v)
+}
+fn b(x: Result<u8, E>) -> Result<u8, E> {
+    match x {
+        Ok(v) => {
+            g(v);
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ok(1)
+}
+fn c(x: Option<u8>) -> Option<u8> {
+    let f = || match x {
+        Some(v) => v,
+        None => return None,
+    };
+    let v = match x { Some(v) => v, None => { return None; } };
+    Some(f() + v)
+}
+async fn d(x: Option<u8>) -> Option<u8> {
+    let v = match x { Some(v) => v, None => return None };
+    Some(v)
+}
+";
+    let direct = "match x {\n        Some(v) => v,\n        None => return None,\n    }";
+    let manual =
+        "match x {\n        Ok(v) => {\n            g(v);\n        }\n        Err(e) => return Err(e.into()),\n    }";
+    assert_eq!(
+        proposals(input, Group::Options, "clippy::question_mark"),
+        [
+            Some(input.replacen(direct, "x?", 1)),
+            Some(input.replacen(manual, "{\n        let v = x?;\n        g(v);\n    }", 1)),
+        ]
+    );
+}
+
+/// The pinned `unnecessary_map_or` reports `map_or(false, f)` from Rust 1.70, and `map_or(true, f)` on an `Option`
+/// from Rust 1.82. The edit names the variant when the file shows it. A comparison closure can take another edit,
+/// so it gets none. Before, the native groups had no rule (corpus run 114: globset, ignore, pulldown-cmark).
+#[test]
+fn map_or_forms() {
+    let input = "fn f(a: Option<u8>, r: Result<u8, E>, s: &str, w: W) {
+    let _ = a.map_or(false, |x| x > 1);
+    let _ = r.map_or(false, |x| x > 1);
+    let _ = w.get_value().map_or(false, |x| x > 1);
+    let _ = s.find('a').map_or(true, |i| i > 2);
+    let _ = a.map_or(false, |x| x == 3);
+    let _ = r.map_or(true, |x| x > 1);
+    let _ = w.next().map_or(true, |x| x > 1);
+    let _ = a.map_or(0, |x| x);
+}
+";
+    let found = |minor| proposals(input, Group::Iterators(minor), "clippy::unnecessary_map_or");
+    let edit = |from: &str, to: &str| Some(input.replacen(from, to, 1));
+    let some = edit("a.map_or(false, |x| x > 1)", "a.is_some_and(|x| x > 1)");
+    let ok = edit("r.map_or(false, |x| x > 1)", "r.is_ok_and(|x| x > 1)");
+    let none = edit(
+        "s.find('a').map_or(true, |i| i > 2)",
+        "s.find('a').is_none_or(|i| i > 2)",
+    );
+    assert_eq!(found(u32::MAX), [some.clone(), ok.clone(), None, none, None]);
+    assert_eq!(found(81), [some, ok, None, None]);
+    assert!(found(69).is_empty());
+}
+
 /// A restricted item such as `pub(crate)` is not exported. Clippy reports an item without its documentation.
 /// A finding on a restricted item fails a build that denies warnings. A range with documentation selects other text.
 #[test]

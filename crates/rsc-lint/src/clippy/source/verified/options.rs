@@ -114,9 +114,23 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
             .chain(nodes(b, N::Expression).filter(|r| word(*r, "return")).filter_map(first))
             .map(|v| v.range())
             .collect();
+        // The pinned `question_mark` skips a `match` in a closure without a stated result type, and in an async block
+        // or an async fn, whose body is such a closure. It skips a const context too.
+        let open: Vec<_> = b
+            .descendants()
+            .filter(|c| closure(*c) && (src(*c).starts_with("async") || !word(*c, "-")))
+            .map(|c| c.range())
+            .collect();
+        let tried = !forbid && !word(f, "async") && !word(f, "const");
         for n in b.descendants() {
             let s = src(n);
             if n.kind() == N::Expression {
+                if tried
+                    && word(n, "match")
+                    && !open.iter().any(|r| r.start < n.range().start && n.range().end <= r.end)
+                {
+                    try_match(n, out);
+                }
                 if let Some(k) = s.strip_prefix("assert!(").and_then(|v| v.strip_suffix(".is_ok())"))
                     && ty(f, k).is_some_and(|t| t.starts_with("Result<"))
                 {
@@ -128,7 +142,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                     .replace(MACHINE, format!("{k}.unwrap()"));
                 }
                 if_let_else(root, f, n, &chained, out);
-                if let Some((c, body, _)) = branches(n) {
+                if let Some((c, body, other)) = branches(n) {
                     if c.kind() == N::Let
                         && let Some(p) = child(c, N::Pattern)
                         && let Some(pat) = src(p).strip_prefix("Some")
@@ -141,16 +155,30 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                         )
                         .replace(MACHINE, format!("if let Ok{pat} = {}", src(r)));
                     }
-                    if !forbid
-                        && src(body) == "{return None;}"
+                    // The pinned `check_is_none_or_err_and_early_return`: `if x.is_none() { return None; }` without
+                    // `else` and outside an `else if`, on a stated `Option`. The edit borrows a value that is not
+                    // `Copy`, and an unknown type gets no edit.
+                    if tried
+                        && other.is_none()
+                        && !chained.contains(&n.range().start)
+                        && one(body).and_then(one).is_some_and(|r| {
+                            word(r, "return") && first(r).and_then(|v| variant(src(v))) == Some(("None", None))
+                        })
                         && let Some(v) = method(c, "is_none")
+                        && let Some(t) = ty(f, src(v)).and_then(|t| t.strip_prefix("Option<")?.strip_suffix('>'))
                     {
-                        out.add(
+                        let hit = out.add(
                             "clippy::question_mark",
                             "this block may be rewritten with the `?` operator",
                             n.range(),
-                        )
-                        .replace(MACHINE, format!("{}?;", src(v)));
+                        );
+                        let copy =
+                            integer_type(t) || matches!(t, "bool" | "char" | "f32" | "f64") || t.starts_with('&');
+                        if copy {
+                            hit.replace(MACHINE, format!("{}?;", src(v)));
+                        } else if matches!(t.split('<').next(), Some("String" | "Vec" | "Box")) {
+                            hit.replace(MACHINE, format!("{}.as_ref()?;", src(v)));
+                        }
                     }
                 }
             }
@@ -243,6 +271,127 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
             }
         }
     }
+}
+
+// A pattern or a value `Some`, `None`, `Ok` or `Err`, also with the path of `Option` or `Result`: its variant and the
+// text between its parentheses.
+fn variant(text: &str) -> Option<(&str, Option<&str>)> {
+    let (path, inner) = match text.split_once('(') {
+        Some((p, rest)) => (p.trim(), Some(rest.strip_suffix(')')?.trim())),
+        None => (text.trim(), None),
+    };
+    let (prefix, last) = path.rsplit_once("::").unwrap_or(("", path));
+    let owner = match last {
+        "Some" | "None" => "Option",
+        "Ok" | "Err" => "Result",
+        _ => return None,
+    };
+    (prefix.is_empty() || prefix.rsplit("::").next() == Some(owner)).then_some((last, inner))
+}
+
+// The name that a plain binding pattern such as `x`, `ref x` or `mut x` binds.
+fn plain_binding(text: &str) -> Option<&str> {
+    let name = ["ref mut ", "ref ", "mut "]
+        .iter()
+        .find_map(|k| text.strip_prefix(k))
+        .unwrap_or(text)
+        .trim();
+    (name != "_"
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    .then_some(name)
+}
+
+// The arms of a `match` that `?` can replace: the pattern and the body of the arm that keeps the value, when the
+// other arm returns `None` for `None`, or `Err(e)` (also `e.into()`) for `Err(e)`.
+fn try_arms<'a>(keep: Node<'a>, value: Node<'a>, exit: Node<'a>, body: Node<'a>) -> Option<(Node<'a>, Node<'a>)> {
+    let ret = peeled(body);
+    let returned = first(ret).filter(|_| ret.kind() == N::Expression && word(ret, "return"))?;
+    let (kept, inner) = variant(src(keep))?;
+    plain_binding(inner?)?;
+    match (kept, variant(src(exit))?, variant(src(returned))?) {
+        ("Some", ("None", None), ("None", None)) => {}
+        ("Ok", ("Err", Some(e)), ("Err", Some(v))) => {
+            let e = plain_binding(e)?;
+            let into = format!("{e}.into()");
+            let call = format!("Into::into({e})");
+            if !(v == e || v == into || v == call) {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    Some((keep, value))
+}
+
+// The pinned `reindent_multiline` with the first line kept.
+fn reindent(text: &str, indent: usize) -> String {
+    let once = |s: &str, ch: char| {
+        let x = s
+            .lines()
+            .skip(1)
+            .filter(|l| !l.is_empty())
+            .map(|l| l.len() - l.trim_start_matches(ch).len())
+            .min()
+            .unwrap_or(0);
+        s.lines()
+            .enumerate()
+            .map(|(i, l)| {
+                if i == 0 || l.is_empty() {
+                    l.to_owned()
+                } else if x > indent {
+                    l.get(x - indent..).unwrap_or_default().to_owned()
+                } else {
+                    " ".repeat(indent - x) + l
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    once(once(once(text, ' ').as_str(), '\t').as_str(), ' ')
+}
+
+// The pinned `question_mark` on a `match` of two arms without guards (aho-corasick, ndarray, rust-ini). The edit is
+// `scrutinee?` when the arm gives its binding back. Else a block binds the value with `?` before the body of the arm.
+// A `#[cfg]` in the `match` stops the rule.
+fn try_match(n: Node<'_>, out: &mut Output) {
+    let [v, p, a, q, b] = *n.child_nodes().collect::<Vec<_>>().as_slice() else {
+        return;
+    };
+    if p.kind() != N::Pattern || q.kind() != N::Pattern || src(n).contains("#[cfg") {
+        return;
+    }
+    let Some((keep, value)) = try_arms(p, a, q, b).or_else(|| try_arms(q, b, p, a)) else {
+        return;
+    };
+    let Some(pattern) = variant(src(keep)).and_then(|(_, inner)| inner) else {
+        return;
+    };
+    let scrutinee = src(v);
+    let edit = if plain_binding(pattern).is_some_and(|name| src(peeled(value)) == name) {
+        format!("{scrutinee}?")
+    } else {
+        let start = n.range().start;
+        let line = slice(n, 0..start).rfind('\n').map_or(0, |i| i + 1);
+        let indent = slice(n, line..n.range().end)
+            .find(|c: char| !c.is_whitespace())
+            .unwrap_or_default();
+        let inner = " ".repeat(indent + 4);
+        let mut body = reindent(src(value), indent);
+        if body.starts_with('{') {
+            body.insert_str(1, &format!("\n{inner}let {pattern} = {scrutinee}?;"));
+            body
+        } else {
+            let outer = " ".repeat(indent);
+            format!("{{\n{inner}let {pattern} = {scrutinee}?;\n{inner}{body}\n{outer}}}")
+        }
+    };
+    out.add(
+        "clippy::question_mark",
+        "this `match` expression can be replaced with `?`",
+        n.range(),
+    )
+    .replace(MACHINE, edit);
 }
 
 // The macros of the standard library whose expansion holds no `return` and no `?`.
