@@ -10655,3 +10655,39 @@ fn the_standard_test_attribute_reads_no_token() {
         }
     }
 }
+
+/// A final block of a tuple or an array overflows only when the earlier entries and its row through the opening
+/// brace fit the call width (`last_item_shape`). Before, the block overflowed after an entry of 55 columns (pyo3
+/// `Some((unsafe { .. }, unsafe { .. }))`). The call is the control: its earlier arguments are short. The source is
+/// the pinned rustfmt output in both styles.
+#[test]
+fn a_final_block_of_a_tuple_overflows_only_within_the_call_width() {
+    let source = br#"fn a() {
+    {
+        let pair = Some((
+            unsafe { key.assume_borrowed_unchecked(py).to_owned() },
+            unsafe { value.assume_borrowed_unchecked(py).to_owned() },
+        ));
+        let x = [
+            unsafe { key.assume_borrowed_unchecked(py).to_owned() },
+            unsafe { value.assume_borrowed_unchecked(py).to_owned() },
+        ];
+        consume_values(first_argument_value, second_argument_value, unsafe {
+            value.assume_borrowed_unchecked(py).to_owned()
+        });
+    }
+}
+"#;
+    let joined = br#"fn a() {
+    {
+        let pair = Some((unsafe { key.assume_borrowed_unchecked(py).to_owned() }, unsafe { value.assume_borrowed_unchecked(py).to_owned() }));
+        let x = [unsafe { key.assume_borrowed_unchecked(py).to_owned() }, unsafe { value.assume_borrowed_unchecked(py).to_owned() }];
+        consume_values(first_argument_value, second_argument_value, unsafe { value.assume_borrowed_unchecked(py).to_owned() });
+    }
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}

@@ -4716,6 +4716,20 @@ fn multiline_array(lim: crate::Limits, mut node: SyntaxNode<'_>) -> bool {
     false
 }
 
+/// The earlier entries of a list and the first row of its final block through the opening brace. A final block can
+/// overflow only when this row fits the call width (`last_item_shape`).
+pub(super) fn final_block_row(lim: crate::Limits, list: SyntaxNode<'_>) -> Option<usize> {
+    let last = list.child_nodes().last()?;
+    let value = argument_value(last);
+    if !block_like(value) {
+        return None;
+    }
+    let block = value.child_nodes().last()?;
+    // The width from the opening delimiter counts it once. The block adds ` {`.
+    let (width, _) = measure(lim, list, last.range().start, block.range().start, None, true, true)?;
+    Some(width + 1)
+}
+
 /// A tuple needs its own lines when its entries exceed the call width or a line comment separates them.
 pub(super) fn multiline_tuple(lim: crate::Limits, mut node: SyntaxNode<'_>) -> bool {
     if !node.text().starts_with(b"(") {
@@ -4763,6 +4777,9 @@ pub(super) fn multiline_tuple(lim: crate::Limits, mut node: SyntaxNode<'_>) -> b
                 .children()
                 .any(|c| matches!(c, Element::Node(n) if crate::layout::record_open(lim, n).is_some()))
     {
+        return true;
+    }
+    if final_block_row(lim, node).is_some_and(|row| row > lim.call) {
         return true;
     }
     if let Some(width) = guard_width(lim, node) {
