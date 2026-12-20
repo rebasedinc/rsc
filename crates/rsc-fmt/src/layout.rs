@@ -1495,7 +1495,13 @@ impl<'s> Parts<'s> {
                                 || parent == NodeKind::Item
                                     && matches!(item_head(frame.node, self.source), b"const" | b"static") =>
                         {
-                            let item = parent == NodeKind::Item;
+                            // A foreign static has no value and reserves only its semicolon (`rewrite_static`).
+                            let item = parent == NodeKind::Item
+                                && (item_head(frame.node, self.source) != b"static"
+                                    || frame
+                                        .node
+                                        .children()
+                                        .any(|c| matches!(c, Element::Token(Kind::Punct(b'='), _))));
                             frame
                                 .following_node(&mut self.next_child)
                                 .filter(|n| n.kind() == NodeKind::Type)

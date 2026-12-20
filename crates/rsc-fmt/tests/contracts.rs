@@ -11213,3 +11213,40 @@ fn a_macro_group_with_unaligned_source_rows_takes_the_layout_of_a_call() {
         check(unaligned, source, Edition::E2024, style);
     }
 }
+
+/// A foreign static has no value, so its type reserves only the semicolon: a row of 100 columns stays (`rewrite_static`).
+/// An associated constant without a value still reserves a space and `=`. Before, the foreign static also reserved
+/// them and moved its type to a new row at 99 columns. The rows of 99, 100 and 101 columns are the controls. The source
+/// is the pinned rustfmt output in both styles.
+#[test]
+fn a_foreign_static_reserves_only_its_semicolon() {
+    let source = br#"extern "C" {
+    pub static NSTextEncodingNameDocumentAttribute: &'static NSAttributedStringDocumentXXXXXXXXKey;
+    pub static NSTextEncodingNameDocumentAttribute: &'static NSAttributedStringDocumentXXXXXXXXXKey;
+    pub static NSTextEncodingNameDocumentAttribute:
+        &'static NSAttributedStringDocumentXXXXXXXXXXKey;
+}
+trait T {
+    const NSTextEncodingNameDocumentAttribute: &'static NSAttributedStringDocumentXXXXXXXXXXXXXKey;
+    const NSTextEncodingNameDocumentAttribute:
+        &'static NSAttributedStringDocumentXXXXXXXXXXXXXXKey;
+    const NSTextEncodingNameDocumentAttribute:
+        &'static NSAttributedStringDocumentXXXXXXXXXXXXXXXKey;
+}
+"#;
+    let joined = br#"extern "C" {
+    pub static NSTextEncodingNameDocumentAttribute: &'static NSAttributedStringDocumentXXXXXXXXKey;
+    pub static NSTextEncodingNameDocumentAttribute: &'static NSAttributedStringDocumentXXXXXXXXXKey;
+    pub static NSTextEncodingNameDocumentAttribute: &'static NSAttributedStringDocumentXXXXXXXXXXKey;
+}
+trait T {
+    const NSTextEncodingNameDocumentAttribute: &'static NSAttributedStringDocumentXXXXXXXXXXXXXKey;
+    const NSTextEncodingNameDocumentAttribute: &'static NSAttributedStringDocumentXXXXXXXXXXXXXXKey;
+    const NSTextEncodingNameDocumentAttribute: &'static NSAttributedStringDocumentXXXXXXXXXXXXXXXKey;
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}
