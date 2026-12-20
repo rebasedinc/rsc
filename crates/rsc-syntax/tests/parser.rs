@@ -1729,3 +1729,24 @@ fn included_expression() {
         );
     }
 }
+
+/// rustc reports one missing type at the plus of `impl + Send {}`. Before, the parser also reported a single trait
+/// path before the plus with the inverted range `5..4`, which the parser fuzz target found. A parsed type before the
+/// plus still gets that diagnostic.
+#[test]
+fn impl_plus_without_a_type() {
+    for edition in [Edition::E2015, Edition::E2024] {
+        let tree = parse(b"impl + Send {}", edition);
+        let expected = ParseDiagnostic {
+            reason: ParseError::Expected("type"),
+            range: 5..6,
+        };
+        assert_eq!(tree.diagnostics(), [expected]);
+        let reasons: Vec<_> = parse(b"impl (A) + B {}", edition)
+            .diagnostics()
+            .iter()
+            .map(|d| d.reason)
+            .collect();
+        assert_eq!(reasons, [ParseError::Expected("single trait path before plus")]);
+    }
+}

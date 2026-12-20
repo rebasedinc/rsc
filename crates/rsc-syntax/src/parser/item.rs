@@ -961,7 +961,8 @@ impl Parser<'_> {
                 .rev()
                 .nth(1)
                 .is_some_and(|n| n.kind == N::Path && n.first == start);
-            if !path {
+            // A missing type already has its own diagnostic at the plus.
+            if !path && self.end > start {
                 self.diagnostic_span(start, self.end, E::Expected("single trait path before plus"));
             }
             self.bump();

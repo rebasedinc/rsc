@@ -9777,3 +9777,24 @@ impl A for B {
 ";
     check_options(source, target, width(20, Heuristics::Default));
 }
+
+/// The grammar permits a match arm without a body, such as a never pattern, and rustfmt keeps such a match unchanged.
+/// Before, the formatter laid it out and added a comma after the last arm, which is a syntax error unless the pattern
+/// holds `!` (formatter fuzz target). The target is the pinned rustfmt output in both styles.
+#[test]
+fn a_match_with_an_arm_without_a_body_keeps_its_source() {
+    let source = b"fn f() { match s { _ => x, H }; match s { _ => x, H if c }; }
+fn g(x: Result<u8, !>) -> u8 { match x { Ok(v) => v, Err(!) } }
+";
+    let target = b"fn f() {
+    match s { _ => x, H };
+    match s { _ => x, H if c };
+}
+fn g(x: Result<u8, !>) -> u8 {
+    match x { Ok(v) => v, Err(!) }
+}
+";
+    for style in STYLES {
+        check_options(source, target, Options::new(style));
+    }
+}

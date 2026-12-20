@@ -1177,7 +1177,7 @@ impl<'s> Parts<'s> {
                             Body::Fields
                         };
                     } else if node.kind() == NodeKind::Expression && item_head(node, self.source) == b"match" {
-                        if keep_commented_match(lim, node, self.source, self.style) {
+                        if keep_commented_match(lim, node, self.source, self.style) || arm_without_body(node) {
                             return Ok(Some(Part {
                                 role: Role::OriginalExpression,
                                 text: node.text(),
@@ -2362,6 +2362,28 @@ fn block_comments(block: SyntaxNode<'_>) -> Option<bool> {
         }
     }
     Some(line)
+}
+
+/// The grammar permits an arm without a body, such as a never pattern. Rustfmt keeps such a match unchanged. A comma
+/// after the last such arm is a syntax error unless its pattern holds `!`.
+fn arm_without_body(node: SyntaxNode<'_>) -> bool {
+    let mut children = node
+        .children()
+        .filter(|c| {
+            !matches!(
+                c,
+                Element::Token(Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_), _)
+            )
+        })
+        .peekable();
+    while let Some(child) = children.next() {
+        if matches!(child, Element::Node(n) if matches!(n.kind(), NodeKind::Pattern | NodeKind::Condition))
+            && matches!(children.peek(), Some(Element::Token(Kind::Punct(b',' | b'}'), _)))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Keep the match if a guard cannot fit or rewriting alternatives would drop a comment.
