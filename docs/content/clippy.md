@@ -1,7 +1,7 @@
-# Compare native rules with Clippy
+# Native Clippy rules
 
-Clippy still supplies every Clippy diagnostic. The [comparison API](../../crates/rsc-lint/src/clippy.rs) has no entry in the active registry.
-The comparison API starts no process. It cannot fail a project check, claim an expectation or authorize an edit.
+`rsc-lint` ports Clippy rules to the syntax tree and to the facts of `rsc-resolve` and `rsc-analysis`. It starts no process.
+Until the [release condition](#release-condition) holds, Clippy decides each project result. A native finding cannot fail a project check, claim an expectation or authorize an edit.
 
 ## Compatibility rule
 
@@ -9,6 +9,22 @@ Match Clippy where its result is correct and gives the best form of the Rust cod
 Differ only where the native result is correct and the Clippy result is not, or where the native result is provably better.
 Each [difference](#differences-from-clippy) names the pinned driver result, a counterexample and a control.
 A missing fact, such as a type or the minimum Rust version, makes a comparison incomplete. It makes no difference.
+
+## Check a crate
+
+[`verified::check_crate`](../../crates/rsc-lint/src/clippy/source/verified/package.rs) checks one crate as the
+driver does in one build without tests. A host calls it once for each crate.
+
+1. Read the module facts with `rsc_resolve::Crate::read`. Supply the edition, the external crates and the host `cfg`.
+2. Supply a `Package`: the minimum Rust minor version, the `clippy.toml` settings, the external crates and the format macros.
+3. Supply the level of each rule before source attributes. Read it from the Cargo `[lints]` table and the command line.
+
+The check runs each group, `SourceChecks`, `AttributeChecks` and `types::Limits` on each module file.
+The attributes of the crate root, of each `mod` item above a file and of the file then decide each level.
+Code that a false `cfg` removes and a `#[test]` function give no finding.
+The rules of the passes before expansion, such as `non_minimal_cfg`, also report removed code, as in the driver.
+A rule that reads the level of another rule, such as `question_mark` with `question_mark_used`, reads the file level.
+A file with a syntax error gives its error and no finding.
 
 ## Discover rules
 
@@ -34,6 +50,8 @@ An empty destination can take the source's reserved capacity. A later `source.ca
 Compare an empty destination with a larger one. Successful compilation alone cannot authorize the edit.
 
 ## Inputs and scope
+
+`check_crate` applies these steps. A host that compares one rule alone applies them itself.
 
 1. Select the same package, source revision, edition, Clippy configuration and levels for both checks.
 2. Use `SourcePolicy::read` on the compiler-validated file. Supply the host's activation decision for each conditional payload.
@@ -414,20 +432,11 @@ Another unexpanded macro can add items, imports and implementations. Each name i
 Two items of one name in one namespace and one scope exist only when a macro rewrites one of them, such as `#[wasm_bindgen]`. The item without the binding counts as macro output.
 The check gives an edit only when the macros cannot change the reachable scope.
 
-On 17 December 2026 the check gave the findings, ranges and edits of rustc for 49 item forms of a probe crate and for 10 of 12 findings in bindgen 0.73.2.
-tracing-opentelemetry 0.34.0 has no finding in either check.
-The two other bindgen findings are methods of `BindgenOptions`, which the `options!` macro defines. The native check stays silent for them.
-The expansion of local `macro_rules!` macros would supply these two findings. That producer needs a decision of the owner.
+On the crates.io corpus, each package with complete facts gives the findings, ranges and edits of rustc, and no other finding.
+A glob path in macro tokens, an item-level `include!` or a module file that a macro declares makes the facts partial.
+A name in the tokens of an unexpanded macro, such as a method that `options!` defines, gives no report. The expansion of local `macro_rules!` macros would supply these findings.
 
-The corpus check of 18 December 2026 compared the native check with rustc on 868 packages from crates.io.
-rustc ran with `--force-warn unreachable_pub`. The native check read the edition, the root, the `cfg` values and the external crates of the same rustc command.
-801 packages have complete facts. All 6,042 native findings equal those of rustc, with equal ranges and edits. The native check gives no finding that rustc does not give.
-rustc gives 906 more findings in these packages. 905 are on items that the tokens of an unexpanded macro name. One is on an item inside the input of a macro call.
-54 packages have partial facts and give no report. 22 have a glob path in macro tokens. 17 include a file at item level. 12 declare a module file in another macro, such as the `prelude!` macro of libc. 3 lack a module file.
-12 packages did not build their library on Linux AArch64, and one had a compiler error. The native check took 38 seconds for all packages, and at most 2.0 seconds and 118 MB for one package.
-The expansion of local `macro_rules!` macros would supply most of the silent findings.
-
-The rules that depend on exports read the same facts through `verified::check_with`. Supply `Exports::new` for each file of the crate.
+The rules that depend on exports read the same facts. `check_crate` supplies them. With `verified::check_with`, supply `Exports::new` for each file of the crate.
 These rules are `redundant_pub_crate`, `missing_docs_in_private_items`, `missing_inline_in_public_items`, `must_use_candidate`, `return_self_not_must_use`, `unnecessary_wraps`, `exhaustive_enums`, `exhaustive_structs`, `missing_errors_doc`, `missing_panics_doc` and `too_long_first_doc_paragraph`.
 A rule for an exported item reports only when the source proves the export. A rule for a private item reports only when no macro output can export the item.
 `verified::check` reads the file alone as the root of a crate. Each module file that it declares then counts as empty.
@@ -746,22 +755,6 @@ The [edit controls](../../crates/rsc-lint/tests/clippy/remaining.rs) also check 
 Count a raw use such as `r#name.capacity()` against the binding `name`. Keep the authored identifier in retained expressions.
 Recheck each proposal after the previous change. A stale range can select a different expression.
 The [reference cases](../../crates/rsc-lint/tests/fixtures/cases.rs) keep the competing edits and their original applicability.
-
-## Check a crate
-
-[`verified::check_crate`](../../crates/rsc-lint/src/clippy/source/verified/package.rs) checks one crate as the
-driver does in one build without tests. A host calls it once for each crate.
-
-1. Read the module facts with `rsc_resolve::Crate::read`. Supply the edition, the external crates and the host `cfg`.
-2. Supply a `Package`: the minimum Rust minor version, the `clippy.toml` settings, the external crates and the format macros.
-3. Supply the level of each rule before source attributes. Read it from the Cargo `[lints]` table and the command line.
-
-The check runs each group, `SourceChecks`, `AttributeChecks` and `types::Limits` on each module file.
-The attributes of the crate root, of each `mod` item above a file and of the file then decide each level.
-Code that a false `cfg` removes and a `#[test]` function give no finding.
-The rules of the passes before expansion, such as `non_minimal_cfg`, also report removed code, as in the driver.
-A rule that reads the level of another rule, such as `question_mark` with `question_mark_used`, reads the file level.
-A file with a syntax error gives its error and no finding.
 
 ## Semantic inputs
 
