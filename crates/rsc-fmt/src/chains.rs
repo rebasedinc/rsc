@@ -7620,6 +7620,23 @@ pub(super) fn move_value(
             shape.split_at(lim, column, indent, suffix)
                 && (shape.links == 1 || head > lim.call || !value.text().contains(&b'{') && shape.wraps(lim, indent))
         })
+        // A free call stays beside the binding when its sole argument then takes one row and the call also breaks
+        // after an opening parenthesis below the binding (`prefer_next_line` compares the row counts).
+        && !(!method_call(call)
+            && value.source().get(open - 1) == Some(&b'(')
+            && call_open(call).is_some_and(|outer| {
+                outer < open
+                    && flat_width(lim, value, value.range().start, outer, None)
+                        .is_some_and(|(width, _)| column + width + suffix <= lim.max)
+                    && arguments_width(lim, call, outer).is_some_and(|width| width > lim.call)
+            })
+            && sole_argument(call).is_some_and(|arg| {
+                let inner = chain_operand(arg);
+                operand_width(lim, arg).is_some_and(|width| indent + width < lim.max)
+                    && call_open(inner)
+                        .and_then(|at| arguments_width(lim, inner, at))
+                        .is_none_or(|width| width <= lim.call)
+            }))
     {
         return true;
     }

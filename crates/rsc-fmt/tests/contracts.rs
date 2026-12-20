@@ -10592,3 +10592,32 @@ second row",
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// A free call stays beside its binding when its sole argument then takes one row and the call also breaks after an
+/// opening parenthesis below the binding (`prefer_next_line`). Before, the call moved below the binding and split
+/// the inner list (scc `Arc::new(HashMap::with_capacity_and_hasher(..))`). The other two statements are the
+/// controls: below the binding the first row ends in `vec![`, and the last call fits beside the binding.
+/// The source is the pinned rustfmt output in both styles.
+#[test]
+fn a_free_call_stays_beside_its_binding_when_its_argument_takes_one_row() {
+    let source = br#"fn a() {
+    {
+        let hashmap: Arc<HashMap<usize, usize, FnvBuildHasher>> = Arc::new(
+            HashMap::with_capacity_and_hasher(48, FnvBuildHasher::default()),
+        );
+        let truthy_list_array_scalar =
+            Scalar::new(ListArray::from_iter_primitive::<Int32Type, _, _>(vec![
+                truthy_list_item_scalar.clone(),
+            ]));
+        let value_flat: Option<T> = Deserialize::deserialize(content::de::FlatMapDeserializer(
+            &mut collect,
+            PhantomData,
+            self.is_human_readable,
+        ))?;
+    }
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}
