@@ -10327,3 +10327,54 @@ fn an_argument_of_several_rows_gives_each_argument_a_row() {
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// A tuple with a macro call that keeps the rows of its source takes a row for each entry, and a list of such
+/// tuples takes a row for each tuple. Before, the tuple measure knew no macro rows, so the formatter packed the
+/// tuples as `&[(` .. `), (` .. `)]` (uv `indoc!`, serde_json `treemap!`). The source is the pinned rustfmt output
+/// in both styles.
+#[test]
+fn a_tuple_with_a_multi_row_macro_call_takes_its_own_rows() {
+    let source = br##"fn a() {
+    write(
+        file,
+        &[
+            (
+                "demo-2.0.0/PKG-INFO",
+                indoc! {r"
+                    Metadata-Version: 2.3
+                "},
+            ),
+            (
+                "demo-2.0.0/pyproject.toml",
+                indoc! {r#"
+                    [project]
+                "#},
+            ),
+        ],
+    )?;
+    test_pretty_encode_ok(&[
+        (
+            treemap![
+                "a".to_owned() => treemap![],
+                "b".to_owned() => treemap![],
+            ],
+            pretty_str!({
+                "a": {},
+                "b": {}
+            }),
+        ),
+        (
+            treemap![
+                "a".to_owned() => treemap![],
+            ],
+            pretty_str!({
+                "a": {}
+            }),
+        ),
+    ]);
+}
+"##;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}

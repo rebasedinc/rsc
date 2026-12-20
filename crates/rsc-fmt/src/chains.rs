@@ -4696,17 +4696,31 @@ pub(super) fn multiline_tuple(lim: crate::Limits, mut node: SyntaxNode<'_>) -> b
         return false;
     }
     let mut entries = 0;
+    let mut macro_rows = false;
     for child in node.children() {
         match child {
             Element::Token(Kind::LineComment(_), _) => return true,
             Element::Node(n) if n.kind() == NodeKind::Attribute || n.text().starts_with(b"#") => return true,
             Element::Node(n) if is_if(n) && crate::layout::short_if_width(lim, n).is_none() => return true,
-            Element::Node(_) => entries += 1,
+            Element::Node(n) => {
+                entries += 1;
+                // A macro call that keeps the rows of its source, or holds a literal of several rows.
+                macro_rows |= crate::macro_args::call_group(n).is_some_and(|group| {
+                    group.text().contains(&b'\n')
+                        && (crate::macro_args::Shape::measure(lim, group).is_none()
+                            || group
+                                .tokens()
+                                .any(|(kind, r)| matches!(kind, Kind::Literal(_)) && n.source()[r].contains(&b'\n')))
+                });
+            }
             _ => {}
         }
     }
     if entries < 2 || node.text().len() < 20 {
         return false;
+    }
+    if macro_rows {
+        return true;
     }
     if contains_block_closure(lim, node, node.range().start)
         || node.text().contains(&b'{')
