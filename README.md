@@ -1,14 +1,19 @@
 # rsc
 
-rsc provides Rust syntax for Subrosa’s formatter, linter, and editor. The lexer and parser accept source in Rust editions 2015, 2018, 2021, and 2024.
+rsc is the Rust toolchain core of Subrosa. It reads, formats and checks Rust source of editions 2015, 2018, 2021 and 2024 without a compiler process.
 
-Call `rsc_syntax::lex(source_bytes, edition)` to iterate over the original byte ranges. Each token gives its kind and an optional lexical error.
-The iterator borrows its input and allocates no token buffer.
+| Crate | Purpose |
+| --- | --- |
+| `rsc-syntax` | Lossless lexer and parser |
+| `rsc-fmt` | Formatter with the rustfmt layout |
+| `rsc-lint` | Native Clippy rules and workspace lints |
+| `rsc-resolve`, `rsc-analysis` | Module, import, visibility and method facts for the lints |
 
-- [Use the lossless lexer](docs/content/lexer.md)
+- [Read Rust source without losing bytes](docs/content/lexer.md)
 - [Inspect a Rust syntax tree](docs/content/parser.md)
+- [Format Rust code](docs/content/formatter.md)
+- [Native lint rules](docs/content/linter.md)
 - [Write and evaluate a workspace lint](docs/content/workspace-lints.md)
-- [Test the experimental formatter](docs/content/formatter.md)
 - [Build and check rsc](CONTRIBUTING.md)
 
 ## License
