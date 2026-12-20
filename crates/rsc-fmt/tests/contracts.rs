@@ -11318,3 +11318,28 @@ fn a_block_with_a_wide_nested_call_takes_rows_of_its_own() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// A macro whose name with `!` is shorter than four columns keeps a multiline method chain beside its opening
+/// parenthesis in both styles (`combine_arg_with_callee`). Before, style 2024 gave the chain its own rows, as for a
+/// longer name such as `assert!`. The source is the pinned rustfmt output in both styles.
+#[test]
+fn a_short_macro_name_keeps_its_chain_beside_the_parenthesis() {
+    let source = br#"fn reduced() {
+    let builder = p!(TlsConnector::builder()
+        .add_root_certificate(root_ca_certificate_value_long)
+        .build());
+    p!(TlsConnector::builder()
+        .add_root_certificate(root_ca_certificate_value)
+        .build_this_one());
+}
+"#;
+    let joined = br#"fn reduced() {
+    let builder = p!(TlsConnector::builder().add_root_certificate(root_ca_certificate_value_long).build());
+    p!(TlsConnector::builder().add_root_certificate(root_ca_certificate_value).build_this_one());
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}

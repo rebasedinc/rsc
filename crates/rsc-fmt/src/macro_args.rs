@@ -199,6 +199,20 @@ pub(super) fn indented_rows(group: SyntaxNode<'_>) -> bool {
     })
 }
 
+/// Whether the macro name before the group, with its `!`, is shorter than four columns.
+fn short_name(group: SyntaxNode<'_>) -> bool {
+    group.source()[..group.range().start]
+        .strip_suffix(b"!")
+        .is_some_and(|path| {
+            let name = path
+                .iter()
+                .rev()
+                .take_while(|&&b| b.is_ascii_alphanumeric() || b == b'_')
+                .count();
+            name + 1 < 4 && !path[..path.len() - name].ends_with(b"::")
+        })
+}
+
 pub(super) fn call_group(owner: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     if owner.kind() != NodeKind::Expression {
         return None;
@@ -1267,7 +1281,10 @@ impl<'s> MethodChain<'s> {
         let legacy = style == crate::StyleEdition::E2021;
         let mut flat = !multiline && column + width + 2 + suffix <= lim.max && (count == 1 || width <= lim.call);
         let tail = value.strip_suffix(b",").unwrap_or(value).trim_ascii_end();
-        let mut share = legacy && root <= lim.call && tail.strip_suffix(b"?").unwrap_or(tail).ends_with(b")");
+        // A macro name shorter than four columns with `!` keeps its sole argument beside the parenthesis in both styles
+        // (`combine_arg_with_callee`).
+        let mut share =
+            (legacy || short_name(node)) && root <= lim.call && tail.strip_suffix(b"?").unwrap_or(tail).ends_with(b")");
         // A trailing comma counts on the closure line, outside the macro's argument budget.
         // Style 2024 moves a method with a chained argument below the opening parenthesis.
         let mut join_methods = final_chain && flat && !legacy;
