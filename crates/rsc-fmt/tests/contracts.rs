@@ -10283,3 +10283,47 @@ fn a_chain_on_a_multi_row_block_takes_its_own_argument_rows() {
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// After another argument, rustfmt lets only a closure or a block share the row of the call
+/// (`can_be_overflowed_expr`). An argument that takes more than one row for a line comment or for an `if` past the
+/// width of a one-row conditional gives each argument a row. Before, the formatter kept such an argument beside
+/// the call and put the next arguments after its closing row, as in `], Some(base.as_path()), cfg!(windows));`
+/// (Codex, Iggy). A borrowed closure with a comment still shares the row. The source is the pinned rustfmt output
+/// in both styles.
+#[test]
+fn an_argument_of_several_rows_gives_each_argument_a_row() {
+    let source = b"fn a() {
+    let joined = join_write_paths(
+        &[
+            \"build/../../escape\".to_string(),
+            if cfg!(windows) {
+                \"C:\\\\abs\\\\a\\\\..\\\\b\".to_string()
+            } else {
+                \"/abs/a/../b\".to_string()
+            },
+        ],
+        Some(base.as_path()),
+        cfg!(windows),
+    );
+    let response = handle_request(
+        API_KEY_FETCH,
+        12,
+        Bytes::from_static(&[
+            0xff, 0xff, 0xff, 0xff, // replica_id
+            0x00, 0x00, 0x00, 0x64, // max_wait_ms
+        ]),
+        &default_broker(),
+    )
+    .expect_response(\"fetch must return error response\");
+    input.take(1, &mut |slice| {
+        // SAFETY: the block owns the items.
+        unsafe {
+            *self = Some(slice[0].assume_init_read());
+        }
+    });
+}
+";
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}

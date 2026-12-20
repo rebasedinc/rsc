@@ -4690,8 +4690,20 @@ fn list_open<'s>(
                         Element::Node(n) => n.kind() == NodeKind::Attribute || n.text().starts_with(b"#"),
                     });
             prior_block = chains::multiline_block(lim, value, style);
-            // A final block shares only its header with the preceding arguments.
-            nested_call = nested_call || prior_block.is_none() && block_argument(lim, value);
+            // A final block shares only its header with the preceding arguments. An argument with a line comment
+            // takes more than one row, and only a closure or a block can then share the row of the call.
+            nested_call = nested_call
+                || prior_block.is_none()
+                    && (block_argument(lim, value)
+                        || kind.call()
+                            && !chains::is_closure(chains::chain_operand(value))
+                            && (value.text().contains(&b'/')
+                                && value.tokens().any(|(k, _)| matches!(k, Kind::LineComment(_)))
+                                // An `if` past the width of a one-row conditional takes rows wherever it stands.
+                                || value.text().contains(&b'{')
+                                    && value
+                                        .descendants()
+                                        .any(|n| chains::is_if(n) && short_if_width(lim, n).is_none())));
             nested_list |= matches!(
                 value.kind(),
                 NodeKind::Aggregate
