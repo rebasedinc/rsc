@@ -476,6 +476,8 @@ struct Parts<'s> {
     impl_type: Option<u8>,
     next_hash: usize,
     chain: Option<SyntaxNode<'s>>,
+    // A chain whose attributes print before its receiver.
+    attributed_chain: Option<SyntaxNode<'s>>,
     chain_comments: Range<usize>,
     // The list and the renderer inspect the first argument in succession.
     first_argument: Option<chains::Shape<'s>>,
@@ -2698,6 +2700,7 @@ fn layout<'s>(
         impl_type: None,
         next_hash,
         chain: None,
+        attributed_chain: None,
         chain_comments: 0..0,
         first_argument: None,
         binary_groups: Stack::new(),
@@ -6414,7 +6417,14 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             part.range.end = part.range.start + part.text.len();
             part.role = Role::OriginalSignature;
         }
-        let chain = parts.chain.take();
+        // The attributes of a chain come before its receiver. The chain starts on the receiver row.
+        let attributed = parts.attributed_chain.take();
+        let chain = if matches!(part.role, Role::Attribute { .. }) {
+            parts.attributed_chain = parts.chain.take().or(attributed);
+            None
+        } else {
+            parts.chain.take().or(attributed)
+        };
         // Remember the starting column before a call or a group can split across lines.
         let mut operand = if chain.is_some() || part.text == b"(" || matches!(part.role, Role::Prefix) {
             parts

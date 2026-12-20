@@ -1000,6 +1000,15 @@ impl<'s> Shape<'s> {
                 (open < end).then(|| flat_width(lim, node, dot, open, last_dot))?
             })
         };
+        // An attribute on an earlier argument takes its own row, so each link takes a row.
+        if links > 1
+            && let Some(last) = last_dot
+            && node
+                .descendants()
+                .any(|n| n.kind() == NodeKind::Attribute && n.range().start > dot && n.range().end <= last)
+        {
+            return broken();
+        }
         // Only the last method can put part of its argument below an inline chain.
         if measured.is_none()
             && links > 1
@@ -1028,7 +1037,6 @@ impl<'s> Shape<'s> {
                             || is_closure(n)
                                 && closure_head(lim, n)
                                     .is_some_and(|h| h.typed_body.is_some() && usize::from(h.width) >= lim.call)
-                            || n.kind() == NodeKind::Attribute && n.range().start > dot
                             || n.kind() == NodeKind::Pattern && n.text().contains(&b'{') && n.range().start > dot
                             || n.kind() == NodeKind::Literal && n.text().contains(&b'\n')
                             || n.kind() == NodeKind::Postfix && long_argument_list(lim, n))

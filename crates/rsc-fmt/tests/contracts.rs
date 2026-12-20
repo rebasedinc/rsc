@@ -11014,3 +11014,45 @@ fn a_tuple_field_attribute_takes_its_own_row_when_the_type_cannot_follow() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// A chain with an attribute before its receiver starts on the receiver row, and its links indent from there. A chain
+/// with an attributed argument before its last link takes a row for each link (rustfmt writes the attribute on its own
+/// row, so the argument spans rows: `rewrite_chain`). Before, the attribute took the chain start, the links of the
+/// attributed chain stayed at the receiver indentation, and the outer chain kept its first method beside the receiver.
+/// The source is the pinned rustfmt output in both styles.
+#[test]
+fn an_attributed_chain_indents_its_links_from_the_receiver() {
+    let source = br#"fn a() {
+    let conf = ProviderConfig::empty()
+        .with_profile_config(
+            Some(
+                #[allow(deprecated)]
+                ProfileFiles::builder()
+                    .with_file(
+                        #[allow(deprecated)]
+                        ProfileFileKind::Config,
+                        "conf",
+                    )
+                    .build(),
+            ),
+            None,
+        )
+        .with_fs(fs);
+    let files = Some(
+        #[allow(deprecated)]
+        ProfileFiles::builder()
+            .with_file(ProfileFileKind::Config, "conf")
+            .build(),
+    );
+}
+"#;
+    let joined = br#"fn a() {
+    let conf = ProviderConfig::empty().with_profile_config(Some(#[allow(deprecated)] ProfileFiles::builder().with_file(#[allow(deprecated)] ProfileFileKind::Config, "conf").build()), None).with_fs(fs);
+    let files = Some(#[allow(deprecated)] ProfileFiles::builder().with_file(ProfileFileKind::Config, "conf").build());
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}
