@@ -4,7 +4,10 @@ use rsc_lint::{
     CheckError, CheckedFile, Finding, Level, Limits, LinkProblem, ModuleError, ModuleFindings, Origin, PreparedModule,
     RuleFile, Rules, UNFULFILLED_EXPECTATION,
     analysis::{Analysis, Base, Deref, Input, Owner},
-    clippy::{AttributeChecks, GET_FIRST, SourceChecks, element_access, iterator_call, method_edit},
+    clippy::{
+        AttributeChecks, GET_FIRST, SourceChecks, element_access, iterator_call, method_edit,
+        verified::{Package, check_crate},
+    },
 };
 use rsc_syntax::{Edition, Kind, SyntaxTree, lex, parse};
 
@@ -44,6 +47,7 @@ pub(super) fn input(bytes: &[u8]) {
             }
         }
     }
+    crate_check(bytes);
     let tree = parse(bytes, Edition::E2024);
     if tree.diagnostics().is_empty() {
         if let Ok((_, hits)) = AttributeChecks::new(|_| true).check(&tree, usize::MAX, (1, 102), |_| true) {
@@ -401,4 +405,32 @@ fn quoted_body(source: &[u8]) -> (Option<u8>, &[u8]) {
         source.first().copied().filter(|b| matches!(b, b'b' | b'c')),
         &source[first + 1..last],
     )
+}
+
+// The crate check runs every native group, `SourceChecks`, `AttributeChecks` and `types::Limits` on the input as a
+// crate root with each rule on. Each finding names a pinned rule, keeps an effective level and lies in the file.
+fn crate_check(bytes: &[u8]) {
+    let input = rsc_lint::resolve::Input {
+        edition: Edition::E2024,
+        crates: &[],
+        cfg: &|_: &str, _: Option<&str>| Some(false),
+    };
+    let facts = rsc_lint::resolve::Crate::read("lib.rs", &input, &mut |p: &str| (p == "lib.rs").then_some(bytes));
+    let config = rsc_lint::clippy::config::ClippyConfig::default();
+    let package = Package {
+        minor: u32::MAX,
+        config: &config,
+        crates: &[],
+        macros: &[],
+    };
+    for (file, found) in check_crate(&facts, &package, |_| Level::Warn) {
+        assert_eq!(file, 0);
+        let Ok((level, hit)) = found else { continue };
+        assert_ne!(level, Level::Allow);
+        assert!(rsc_lint::catalog::clippy(hit.rule).is_some());
+        assert!(bytes.get(hit.range.clone()).is_some());
+        for (edit, _, _) in hit.edits() {
+            assert!(bytes.get(edit).is_some());
+        }
+    }
 }
