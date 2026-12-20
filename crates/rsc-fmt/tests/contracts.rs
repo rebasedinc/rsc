@@ -11056,3 +11056,40 @@ fn an_attributed_chain_indents_its_links_from_the_receiver() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// A list with several arguments gives each argument a row when an argument that cannot overflow takes several rows:
+/// a record wider than the record limit or a macro group that keeps the row breaks of its source (`definitive_tactic`;
+/// with several arguments rustfmt overflows only a closure or a block, `can_be_overflowed_expr`). Before, the list
+/// stayed on the opening row and the rows of each argument followed in the middle of the list. The source is the
+/// pinned rustfmt output in both styles. Its spelling on one row keeps another open defect: the formatter adds no
+/// comma inside `vec!`.
+#[test]
+fn a_list_with_a_multi_row_argument_gives_each_argument_a_row() {
+    let source = br#"fn a() {
+    {
+        assert_patch_composition(
+            Patch(vec![Edit {
+                old: 1..3,
+                new: 1..4,
+            }]),
+            Patch(vec![Edit {
+                old: 3..5,
+                new: 3..6,
+            }]),
+        );
+    }
+    invoke_empty(
+        &mcp_client,
+        "update_user",
+        Some(json!({
+            "user_id": seeds::names::USER,
+            "active": false
+        })),
+    )
+    .await;
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}

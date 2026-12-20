@@ -4980,7 +4980,7 @@ fn list_open<'s>(
         || prior_block == Some(chains::BlockPrefix::Const) && kind.call() && !short_callee
         || arguments > 1 && opaque_group && !kind.call()
         || matches!(kind, ListKind::Tuple { packed: false, .. }) && chains::multiline_tuple(lim, node)
-        || arguments > 1 && chains::holds_multi_row_item(node, start)
+        || arguments > 1 && chains::holds_multi_row_item(lim, node, start)
         || arguments > 1
             && matches!(kind, ListKind::Array { .. })
             && chains::final_block_row(lim, node).is_some_and(|row| row > lim.call)
