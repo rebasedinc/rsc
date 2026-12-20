@@ -765,8 +765,6 @@ It reads the type of a parameter or a `let`, the value of a `let`, the bounds of
 It also reads the type of a constant, a static, a field of a local struct and the result of a local function.
 It infers nothing. An expression whose type the syntax does not state has none, and a rule that needs that type stays silent.
 The `Numbers` group reads it for `identity_op` and for `unnecessary_cast` to the same type, as in `n as u64` with `n: u64`.
-`len_zero` needs a receiver whose stated type has an `is_empty(self)`: a slice, an array, `str`, a standard collection,
-a `Box`, `Rc`, `Arc` or `Cow` of one, or a type with an inherent `is_empty` in the file.
 A mask of all ones, such as `x & 0xffff_ffff` with `x: u32`, needs the stated width. `usize` and `isize` give no mask.
 `unnecessary_map_or` reports `map_or(false, f)` from Rust 1.70. Its edit names `is_some_and` or `is_ok_and`, so it
 needs the variant: the stated type of a local, a field or a function of the file, or a standard method such as `ok`,
@@ -780,6 +778,32 @@ source and destination types, which the syntax does not state. The finding is th
 generic arguments of the callee. The syntax states none of them. So the rule reports `|| vec![]`, and a closure that
 passes its parameters to `Some`, `Ok`, `Err` or a local tuple constructor in an argument of a standard adapter such
 as `map`, outside an item with a type parameter. A function callee, a reference field and a type alias stay silent.
+
+### Types of the crate
+
+[`rsc_analysis::Typed`](../../crates/rsc-analysis/src/infer.rs) gives the type of an expression from what the crate states.
+It reads the types of parameters, locals, fields, constants and function results in each file of the crate.
+[`rsc_resolve::Crate::named`](../../crates/rsc-resolve/src/lib.rs) names each path through the imports of its module.
+So `String` is the standard type only where no item and no import binds that name.
+The types follow a `let` to its value, a pattern to the value that it takes, and a `for` loop to the items of a standard sequence.
+They know the inherent methods of the types of the crate and a table of standard methods.
+
+An unknown part of a type stays unknown, and a rule that needs that part stays silent.
+A function with an item in its body has no types. A call of a function of another crate has no result type.
+
+| Rule | Finding | No finding |
+| --- | --- | --- |
+| `needless_borrow` | `f(&x)` where `x` is a reference and the parameter is a reference to a stated type. The same holds for a field value, a typed `let` and a result. | A generic parameter of the callee, `impl Trait` and `dyn Trait`. `&String` for `&str`, which needs its one dereference. |
+| `needless_borrow` | `(&x).f()` where `f` is an inherent method with `&self` or `&mut self`. | A trait method, because an implementation for `&T` can win. |
+| `explicit_auto_deref` | `*x`, `&*x` and `&**x` where the stated type lets the compiler dereference. | `&*x` on a reference, which is a reborrow. A type that needs inference. |
+| `len_zero` | `x.len()` compared with zero or one in each order, where the type of `x` has `is_empty(self)`. | A type without that method, and the body of an `is_empty` method. |
+| `get_first` | `x.get(0)` where `x` is a slice, an array, a `Vec` or a `VecDeque`, also behind `Deref`. | A map, and a type of the crate with a `get` of its own. |
+| `chunks_exact_to_as_chunks` | `chunks_exact` and `chunks_exact_mut` on a slice with a literal or a constant of the crate, from Rust 1.88. | A size from a variable, and the value of a branch. |
+
+`len_zero` accepts a slice, an array, `str`, a standard collection, a `Box`, `Rc` or `Arc` of one, and a type of the crate with an inherent `is_empty`.
+The value of the last expression of a block, of a branch of `if` and of an arm of `match` goes where the value of that expression goes.
+The stated type of an argument lets the compiler dereference only where the function writes it without a generic parameter.
+The probes `refs121` to `refs125`, `chunks124` and `first127` hold the driver result of each form.
 
 ### Active code
 

@@ -92,6 +92,7 @@ pub fn check_crate<'f>(
         vec_box: setting(config, "vec-box-size-threshold", 4096),
     };
     let rust = (1, u16::try_from(minor).unwrap_or(u16::MAX));
+    let types = rsc_analysis::Types::new(facts);
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for (file, ((path, tree), policy)) in facts.files().zip(&policies).enumerate() {
@@ -111,7 +112,7 @@ pub fn check_crate<'f>(
             }
         };
         let root = tree.root();
-        let exports = Exports::new(facts, file);
+        let exports = Exports::new(facts, file).with_types(&types);
         // A rule can be on in part of the file when the file names it or one of its groups.
         let text = src(root);
         let named: BTreeSet<&str> = text

@@ -53,7 +53,7 @@ A registered tool name such as `#[allow(sr::empty_else)]` fails with `E0710`, an
 | Input or result | Owner |
 | --- | --- |
 | Syntax tree and byte ranges | `rsc-syntax`, shared with the formatter and the editor |
-| Module tree and visibility | `rsc-resolve` |
-| Stated types and local names | `rsc-analysis` |
+| Module tree, names and visibility | `rsc-resolve` |
+| Types of expressions and local names | `rsc-analysis`, on the names of `rsc-resolve` |
 | Rule evaluation, catalog and suppressions | `rsc-lint` |
 | Project scope, levels, reuse, display and `sr fix` | The host |

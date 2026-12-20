@@ -222,6 +222,110 @@ fn resolution_and_comments() {
     assert!(hit.edits().is_empty());
 }
 
+/// Contract: `needless_borrow`, `explicit_auto_deref` and `len_zero` read the types that the crate states, as the
+/// pinned driver reads them from the compiler (probes `refs121` and `refs122`, runs 121 and 122).
+/// Defect: a borrow of a reference, a dereference before a stated reference type or a length comparison passes
+/// without a finding (run 120: 199 such misses in 65 packages). Each control would be a wrong warning: a generic
+/// parameter and `dyn` take the borrow as it is, and `&String` to `&str` needs its one dereference.
+#[test]
+fn borrows_and_lengths_by_the_types_of_the_crate() {
+    let source = "use std::collections::HashMap;\npub struct S {\n    pub name: String,\n    pub tag: &'static str,\n    pub map: HashMap<u8, u8>,\n    pub list: Vec<u8>,\n}\npub struct W<'a> {\n    pub glob: &'a str,\n}\nfn takes_str(_: &str) {}\nfn takes_generic<T>(_: &T) {}\nfn takes_dyn(_: &dyn std::fmt::Debug) {}\nimpl S {\n    fn by_ref(&self) -> usize {\n        0\n    }\n    pub fn f<'a>(&'a self, a: &'a str, b: &String, s: &&str) -> W<'a> {\n        takes_str(&a);\n        takes_str(&b);\n        takes_generic(&a);\n        takes_dyn(&a);\n        takes_str(&self.name);\n        takes_str(&self.tag);\n        let _ = (&self.map).len() + (&self).by_ref();\n        takes_str(*s);\n        takes_str(&*self.name);\n        let _ = self.list.len() > 0 || 1 > self.name.len() || self.list.len() > 1;\n        W { glob: &a }\n    }\n}\n";
+    let hits = |group: Group<'_>, rule: &'static str| -> Vec<String> {
+        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+        check(tree.root(), group, |r| r == rule)
+            .expect("valid source")
+            .into_iter()
+            .map(|hit| source.get(hit.finding.range).unwrap_or_default().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        hits(Group::Spans, "clippy::needless_borrow"),
+        ["&a", "&b", "&self.tag", "(&self.map)", "(&self)", "&a"]
+    );
+    assert_eq!(
+        hits(Group::Expressions, "clippy::explicit_auto_deref"),
+        ["*s", "&*self.name"]
+    );
+    assert_eq!(
+        hits(Group::Booleans(u32::MAX), "clippy::len_zero"),
+        ["self.list.len() > 0", "1 > self.name.len()"]
+    );
+}
+
+/// Contract: the types follow the names of the crate as the compiler does: a primitive type beside `use std::str`,
+/// a prelude type beside a glob import of the standard library, an item in a body, a pattern, a `for` loop, the
+/// value of a `match`, the `Deref` of a type of the crate and the fields of an enum variant (probes `refs123` to
+/// `refs125`, runs 123 to 125).
+/// Defect: one `use std::fmt::*;` or one `use` in a body removed each type of a file, so the rules stayed silent.
+#[test]
+fn types_follow_names_patterns_and_variants() {
+    let source = "use std::fmt::*;\nuse std::str;\npub enum Info<'a> {\n    Static(&'static str),\n    Named { name: &'a str },\n}\npub struct Buf(Vec<u8>);\nimpl std::ops::Deref for Buf {\n    type Target = [u8];\n    fn deref(&self) -> &[u8] {\n        &self.0\n    }\n}\nfn takes_str(_: &str) {}\nfn takes_bytes(_: &[u8]) {}\nimpl<'a> Info<'a> {\n    pub fn f(&self, o: Option<&str>, v: &Vec<&str>, b: &Buf) -> Info<'a> {\n        use std::cmp::min;\n        if let Some(x) = o {\n            takes_str(&x);\n        }\n        for x in v {\n            takes_str(&x);\n        }\n        let s = match o {\n            Some(y) => y,\n            None => return Info::Static(\"\"),\n        };\n        takes_str(&s);\n        takes_bytes(&**b);\n        let _ = min(b.len(), 1) == 0 || b.len() == 0;\n        match self {\n            Info::Static(t) => Info::Static(*t),\n            Info::Named { name } => Info::Named { name: *name },\n        }\n    }\n}\n";
+    let hits = |group: Group<'_>, rule: &'static str| -> Vec<String> {
+        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+        check(tree.root(), group, |r| r == rule)
+            .expect("valid source")
+            .into_iter()
+            .map(|hit| source.get(hit.finding.range).unwrap_or_default().to_owned())
+            .collect()
+    };
+    assert_eq!(hits(Group::Spans, "clippy::needless_borrow"), ["&x", "&x", "&s"]);
+    assert_eq!(
+        hits(Group::Expressions, "clippy::explicit_auto_deref"),
+        ["&**b", "*t", "*name"]
+    );
+    assert_eq!(hits(Group::Booleans(u32::MAX), "clippy::len_zero"), ["b.len() == 0"]);
+}
+
+/// Contract: `get_first` reports `get(0)` where the call selects the `get` of a slice or of a `VecDeque`, as the
+/// pinned rule reads the implementation of the method (probe `first127`, run 127).
+/// Defect: the 12 findings of 10 corpus packages passed without a finding. A map, another index and a type of the
+/// crate with its own `get` are the controls.
+#[test]
+fn get_first_by_the_type_of_the_receiver() {
+    let source = "use std::collections::{HashMap, VecDeque};\npub struct Own(Vec<u8>);\nimpl Own {\n    pub fn get(&self, i: usize) -> Option<&u8> {\n        self.0.get(i)\n    }\n}\npub struct S {\n    pub tokens: Vec<u8>,\n    pub map: HashMap<usize, u8>,\n}\nimpl S {\n    pub fn f(&self, a: &[u8], d: &VecDeque<u8>, o: &Own) -> Option<u8> {\n        let _ = a.get(0);\n        let _ = d.get(0);\n        let _ = o.get(0);\n        let _ = self.map.get(&0);\n        let _ = a.get(1);\n        self.tokens.get(0).copied()\n    }\n}\n";
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let hits: Vec<_> = check(tree.root(), Group::Iterators(u32::MAX), |r| r == "clippy::get_first")
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let text = source.get(hit.finding.range.clone()).unwrap_or_default().to_owned();
+            (text, hit.finding.edits())
+        })
+        .collect();
+    let edit = |at: &str, to: &str| {
+        let start = source.find(at).unwrap_or_default();
+        (at.to_owned(), vec![(start..start + at.len(), MACHINE, to.to_owned())])
+    };
+    assert_eq!(
+        hits,
+        [
+            edit("a.get(0)", "a.first()"),
+            edit("d.get(0)", "d.front()"),
+            edit("self.tokens.get(0)", "self.tokens.first()"),
+        ]
+    );
+}
+
+/// Contract: `chunks_exact_to_as_chunks` reports a constant chunk size on a slice from Rust 1.88, as the pinned driver
+/// does (probe `chunks124`, run 124). Defect: the 15 findings of 9 corpus packages passed without a finding. A size
+/// from a variable and an older minimum Rust version are the controls.
+#[test]
+fn chunks_exact_with_a_constant_size() {
+    let source = "const SIZE: usize = 4;\npub fn f(a: &[u8], n: usize) -> usize {\n    let mut total = 0;\n    for chunk in a.chunks_exact(SIZE) {\n        total += chunk.len();\n    }\n    total + a.chunks_exact(2).count() + a.chunks_exact(n).count()\n}\n";
+    let hits = |minor: u32| -> Vec<String> {
+        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+        check(tree.root(), Group::Iterators(minor), |r| {
+            r == "clippy::chunks_exact_to_as_chunks"
+        })
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| source.get(hit.finding.range).unwrap_or_default().to_owned())
+        .collect()
+    };
+    assert_eq!(hits(88), ["chunks_exact(SIZE)", "chunks_exact(2)"]);
+    assert!(hits(87).is_empty());
+}
+
 /// The package limit counts visible names. Leaking a sibling scope or counting a shadow changes the spans.
 #[test]
 fn binding_thresholds() {
@@ -333,7 +437,7 @@ fn nested_doc_lists() {
 /// `#[test]` in a `no_run` block. Before, each one gave a finding (corpus run 59: aho-corasick, backtrace).
 #[test]
 fn pinned_doc_and_length_exceptions() {
-    let source = "impl S {\n    fn is_empty(&self) -> bool {\n        self.len() == 0\n    }\n    fn other(&self) -> bool {\n        self.len() == 0\n    }\n}\n/// ```\n/// use std::fmt;\n/// fn main() {}\n/// ```\n///\n/// ```no_run\n/// #[test]\n/// fn t() {}\n/// ```\n///\n/// ```\n/// fn main() {\n/// }\n/// ```\npub fn f() {}\n";
+    let source = "struct S;\nimpl S {\n    fn len(&self) -> usize {\n        0\n    }\n    fn is_empty(&self) -> bool {\n        self.len() == 0\n    }\n    fn other(&self) -> bool {\n        self.len() == 0\n    }\n}\n/// ```\n/// use std::fmt;\n/// fn main() {}\n/// ```\n///\n/// ```no_run\n/// #[test]\n/// fn t() {}\n/// ```\n///\n/// ```\n/// fn main() {\n/// }\n/// ```\npub fn f() {}\n";
     let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
     let selected = |rule: &str| {
         matches!(
@@ -1267,7 +1371,7 @@ fn accepted_forms() {
             .map(|hit| source.get(hit.finding.range).unwrap_or_default().to_owned())
             .collect()
     };
-    let shadowed = "fn g(a: &A) {}\nfn f(a: &A, b: &A) {\n    let a = A;\n    g(&a);\n    g(&b);\n}\n";
+    let shadowed = "struct A;\nfn g(a: &A) {}\nfn f(a: &A, b: &A) {\n    let a = A;\n    g(&a);\n    g(&b);\n}\n";
     assert_eq!(hits(Group::Spans, "clippy::needless_borrow", shadowed), ["&b"]);
     let named = "fn g<'a>(a: &'a mut A) {}\nfn h(a: &A) {}\nfn f(mut a: A) {\n    g(&mut a);\n    h(&mut a);\n}\n";
     assert_eq!(hits(Group::Spans, "clippy::unnecessary_mut_passed", named), ["&mut a"]);

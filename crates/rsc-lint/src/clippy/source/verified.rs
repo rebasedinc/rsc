@@ -31,6 +31,7 @@ mod package;
 mod patterns;
 mod platform;
 mod reachability;
+mod references;
 mod settings;
 mod signatures;
 mod spans;
@@ -247,12 +248,31 @@ impl Output {
 pub struct Exports<'a> {
     facts: &'a rsc_resolve::Crate<'a>,
     file: usize,
+    types: Option<&'a rsc_analysis::Types<'a>>,
 }
 
 impl<'a> Exports<'a> {
     /// The facts of the file with this index in `facts`.
     pub fn new(facts: &'a rsc_resolve::Crate<'a>, file: usize) -> Self {
-        Self { facts, file }
+        Self {
+            facts,
+            file,
+            types: None,
+        }
+    }
+
+    /// The same facts with the definitions of the crate, which a host builds once for all files.
+    #[must_use]
+    pub fn with_types(self, types: &'a rsc_analysis::Types<'a>) -> Self {
+        Self {
+            types: Some(types),
+            ..self
+        }
+    }
+
+    // The types of the expressions of a function of the file.
+    fn typed(self, f: Node<'_>) -> Option<rsc_analysis::Typed<'a, 'a>> {
+        rsc_analysis::Typed::of(self.types?, self.file, &f.range())
     }
 
     fn item(self, n: Node<'_>) -> Option<rsc_resolve::Item> {
@@ -439,6 +459,18 @@ pub fn check_configured(
             Exports::new(&own, 0)
         }
     };
+    // The rules of these groups read the types of the crate. A host passes them once for all files.
+    let types;
+    let exports = if exports.types.is_none()
+        && matches!(
+            group,
+            Group::Spans | Group::Expressions | Group::Booleans(_) | Group::Iterators(_)
+        ) {
+        types = rsc_analysis::Types::new(exports.facts);
+        exports.with_types(&types)
+    } else {
+        exports
+    };
     let mut out = Output::default();
     match configure(group, config) {
         Group::Imports { limit, rename, crates } => imports::run(root, &mut out, limit, rename, crates, exports),
@@ -468,7 +500,7 @@ pub fn check_configured(
             complexity,
         } => settings::run(root, &mut out, disallowed, minor, complexity),
         Group::Futures { sizes, limit, held } => futures::run(root, &mut out, sizes, limit, held),
-        Group::Iterators(minor) => iterators::run(root, &mut out, minor),
+        Group::Iterators(minor) => iterators::run(root, &mut out, minor, exports),
         Group::Layout {
             frames,
             array,
@@ -503,8 +535,8 @@ pub fn check_configured(
         Group::Format { minor, mixed, macros } => format::run(root, &mut out, minor, mixed, macros, exports),
         Group::Docs(include) => docs::run(root, &mut out, include, exports),
         Group::Numbers => numbers::run(root, &mut out),
-        Group::Booleans(minor) => booleans::run(root, &mut out, &enabled, minor),
-        Group::Spans => spans::run(root, &mut out),
+        Group::Booleans(minor) => booleans::run(root, &mut out, &enabled, minor, exports),
+        Group::Spans => spans::run(root, &mut out, exports),
         Group::Statements => statements::run(root, &mut out),
         Group::Storage => storage::run(root, &mut out, exports),
         Group::Definitions(minor) => definitions::run(root, &mut out, exports, minor),

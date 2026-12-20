@@ -4,6 +4,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
     closures(root, out, exports);
     for f in functions(root) {
         let Some(block) = child(f, N::Block) else { continue };
+        let typed = exports.typed(f);
         let statements: Vec<_> = block.child_nodes().collect();
         let assign = |s| one(s).and_then(|n| op(n, "="));
         for p in statements.windows(3) {
@@ -109,6 +110,11 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                 }
             }
             for n in s.descendants() {
+                if n.kind() == N::Prefix
+                    && let Some(typed) = &typed
+                {
+                    references::check(typed, f, n, true, out);
+                }
                 if n.kind() == N::Postfix {
                     if let Some(fun) = arg(n)
                         && let Some(r) = method(n, "map")
@@ -138,27 +144,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                             "try not to call a closure in the expression where it is declared",
                             n.range(),
                         );
-                    }
-                    // Only a stated `&str` parameter makes the argument a coercion site. A generic parameter, such as
-                    // the `&Rhs` of `partial_cmp`, needs the deref (http, jiff-core).
-                    if let Some(x) = arg(n)
-                        && let Some(key) = src(x).strip_prefix('*')
-                        && ty(f, key) == Some("&&str")
-                        && let Some(callee) = first(n).filter(|c| identifier(*c) && method_name(n).is_none())
-                        && functions(root).any(|g| {
-                            name(g) == Some(src(callee))
-                                && params(g)
-                                    .next()
-                                    .and_then(|p| child(p, N::Type))
-                                    .is_some_and(|t| src(t) == "&str")
-                        })
-                    {
-                        out.add(
-                            "clippy::explicit_auto_deref",
-                            "deref which would be done by auto-deref",
-                            x.range(),
-                        )
-                        .replace(MACHINE, key.to_owned());
                     }
                 }
                 if n.kind() == N::Expression

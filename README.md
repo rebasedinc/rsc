@@ -7,7 +7,7 @@ rsc is the Rust toolchain core of Subrosa. It reads, formats and checks Rust sou
 | `rsc-syntax` | Lossless lexer and parser |
 | `rsc-fmt` | Formatter with the rustfmt layout |
 | `rsc-lint` | Native Clippy rules and workspace lints |
-| `rsc-resolve`, `rsc-analysis` | Module, import, visibility and method facts for the lints |
+| `rsc-resolve`, `rsc-analysis` | Module, import, visibility, type and method facts for the lints |
 
 - [Read Rust source without losing bytes](docs/content/lexer.md)
 - [Inspect a Rust syntax tree](docs/content/parser.md)

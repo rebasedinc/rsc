@@ -135,64 +135,52 @@ fn return_guard(owner: Node<'_>) -> Option<Report> {
     Some(hit)
 }
 
-// The pinned rule needs an `is_empty(self)` on the receiver type: an array, a slice, `str`, or a type with an inherent
-// `is_empty`, also through `Deref`. The type comes from the syntax. A receiver without a stated type gets no finding.
-fn has_is_empty(root: Node<'_>, f: Node<'_>, recv: Node<'_>) -> bool {
-    fn base(t: &str) -> &str {
-        let path = t.split('<').next().unwrap_or(t).trim();
-        path.rsplit("::").next().unwrap_or(path)
-    }
-    let Some(rsc_analysis::Type::Stated(mut t)) = rsc_analysis::Declared::of(root, f).ty(recv) else {
-        return false;
+// The pinned `len_zero`: `x.len()` compared with zero or one, where the type of `x` has `is_empty`. The pinned rule
+// skips a comparison in the body of an `is_empty` method. A receiver without a known type gets no finding.
+fn len_zero(item: Node<'_>, n: Node<'_>, [a, symbol, b]: [Node<'_>; 3], exports: Exports<'_>, out: &mut Output) {
+    // For each operator: whether `len()` stands on the left, the negation, and the number.
+    let forms: &[(bool, &str, u64)] = match src(symbol) {
+        "==" => &[(true, "", 0), (false, "", 0)],
+        "!=" => &[(true, "!", 0), (false, "!", 0)],
+        ">" => &[(true, "!", 0), (false, "", 1)],
+        "<" => &[(true, "", 1), (false, "!", 0)],
+        ">=" => &[(true, "!", 1)],
+        "<=" => &[(false, "!", 1)],
+        _ => &[],
     };
-    for _ in 0..4 {
-        while let Some((rest, _)) = target(t) {
-            t = rest;
-        }
-        let own = base(t);
-        if t.starts_with('[')
-            || matches!(
-                own,
-                "str"
-                    | "Vec"
-                    | "String"
-                    | "VecDeque"
-                    | "LinkedList"
-                    | "BinaryHeap"
-                    | "HashMap"
-                    | "HashSet"
-                    | "BTreeMap"
-                    | "BTreeSet"
-                    | "OsStr"
-                    | "OsString"
-            )
+    for &(left, not, number) in forms {
+        let (call, literal) = if left { (a, b) } else { (b, a) };
+        // The literal can state its type, as `0usize`.
+        let digits = src(literal).split(['u', 'i']).next().unwrap_or_default();
+        if literal.kind() == N::Literal
+            && digits.replace('_', "").parse() == Ok(number)
+            && let Some(receiver) = method(call, "len")
+            && arg(call).is_none()
+            && let Some(f) = item
+                .descendants()
+                .filter(|f| function(*f) && f.range().contains(&n.range().start))
+                .last()
+            && name(f) != Some("is_empty")
+            && let Some(typed) = exports.typed(f)
+            && typed.ty(receiver).is_some_and(|t| typed.has_is_empty(&t))
         {
-            return true;
+            out.add(
+                "clippy::len_zero",
+                format!("length comparison to {}", if number == 0 { "zero" } else { "one" }),
+                n.range(),
+            )
+            .replace(MACHINE, format!("{not}{}.is_empty()", src(receiver)));
         }
-        if !matches!(own, "Box" | "Rc" | "Arc" | "Cow") {
-            return nodes(root, N::Item).any(|x| {
-                word(x, "impl")
-                    && !word(x, "for")
-                    && x.child_nodes()
-                        .filter(|t| t.kind() == N::Type)
-                        .last()
-                        .is_some_and(|t| base(src(t)) == own)
-                    && items(x).any(|m| name(m) == Some("is_empty") && params(m).count() == 1)
-            });
-        }
-        // A smart pointer dereferences to its type argument. `Cow` states a lifetime first.
-        let inner = t
-            .split_once('<')
-            .map_or("", |(_, a)| a.strip_suffix('>').unwrap_or(a).trim());
-        t = inner
-            .strip_prefix('\'')
-            .and_then(|l| l.split_once(','))
-            .map_or(inner, |(_, b)| b.trim());
     }
-    false
 }
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static str) -> bool, minor: u32) {
+pub(super) fn run(
+    root: Node<'_>,
+    out: &mut Output,
+    enabled: &impl Fn(&'static str) -> bool,
+    minor: u32,
+    exports: Exports<'_>,
+) {
     // Let chains need Rust 2024 and Rust 1.88.
     let chains = root.edition() >= rsc_syntax::Edition::E2024 && minor >= 88;
     const COMPLEX: &str = "clippy::overly_complex_bool_expr";
@@ -249,6 +237,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                         .also(w.range())
                         .replace(UNSPECIFIED, src(a).to_owned());
                 }
+                len_zero(item, n, [a, symbol, b], exports, out);
                 if symbol.text() != b"==" {
                     continue;
                 }
@@ -272,20 +261,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                             n.range(),
                         )
                         .replace(MACHINE, format!("{}.is_none()", operand(a))),
-                    b"0" => {
-                        // The pinned rule skips a comparison in the body of an `is_empty` method.
-                        let inner = item
-                            .descendants()
-                            .filter(|f| f.kind() == N::Item && word(*f, "fn") && f.range().contains(&n.range().start))
-                            .last();
-                        if let Some(s) = method(a, "len")
-                            && let Some(f) = inner.filter(|f| name(*f) != Some("is_empty"))
-                            && has_is_empty(root, f, s)
-                        {
-                            out.add("clippy::len_zero", "length comparison to zero", n.range())
-                                .replace(MACHINE, format!("{}.is_empty()", src(s)));
-                        }
-                    }
                     _ => {}
                 }
             } else if simple

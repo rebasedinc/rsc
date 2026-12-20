@@ -1,6 +1,8 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
+    // The types of each function, in the order of the source.
+    let known: Vec<_> = functions(root).filter_map(|f| Some((f, exports.typed(f)?))).collect();
     for item in items(root) {
         for n in item.descendants() {
             match n.kind() {
@@ -42,7 +44,13 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                         .replace(REVIEW, format!("({}..{}).rev()", src(b), src(a)));
                     }
                 }
-                N::Prefix => borrow(item, n, out),
+                N::Prefix => {
+                    borrow(item, n, out);
+                    let at = known.partition_point(|(f, _)| f.range().end <= n.range().start);
+                    if let Some((f, typed)) = known.get(at).filter(|(f, _)| f.range().start <= n.range().start) {
+                        references::check(typed, *f, n, false, out);
+                    }
+                }
                 N::Postfix => postfix(root, item, n, out),
                 N::Binary => comparison(item, n, out),
                 _ => {}
@@ -208,21 +216,13 @@ fn postfix(root: Node<'_>, item: Node<'_>, n: Node<'_>, out: &mut Output) {
         && let Some(f) = items(root).find(|f| name(*f) == Some(src(v)))
         && let Some(t) = params(f).next().and_then(|a| child(a, N::Type)).map(src)
         && target(t).is_some_and(|(_, mutable)| !mutable)
+        && src(i).starts_with("&mut ")
     {
-        if src(i).starts_with("&mut ") {
-            out.add(
-                "clippy::unnecessary_mut_passed",
-                format!("the function `{}` doesn't need a mutable reference", src(v)),
-                i.range(),
-            )
-            .edit(i.range().start + 1..p.range().start, MACHINE, "");
-        } else if ty(item, src(p)) == Some(t) {
-            out.add(
-                "clippy::needless_borrow",
-                "this expression creates a reference which is immediately dereferenced by the compiler",
-                i.range(),
-            )
-            .replace(MACHINE, src(p).to_owned());
-        }
+        out.add(
+            "clippy::unnecessary_mut_passed",
+            format!("the function `{}` doesn't need a mutable reference", src(v)),
+            i.range(),
+        )
+        .edit(i.range().start + 1..p.range().start, MACHINE, "");
     }
 }

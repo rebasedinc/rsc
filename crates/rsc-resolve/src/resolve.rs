@@ -1,7 +1,7 @@
 //! Paths, imports and the fixed point of the import tables.
 
-use crate::Visibility;
 use crate::collect::{DEPTH, Decl, DefKind, Key, Model, Ns, Space, Target};
+use crate::{Named, Names, Scopes, Visibility};
 
 /// The primitive types and the types and traits of the standard prelude. None of them is a local definition.
 const PRELUDE: &[&str] = &[
@@ -351,6 +351,85 @@ impl<'t> Model<'t> {
             Target::Missing => true,
             Target::External | Target::Lexical | Target::Unknown => false,
         }
+    }
+
+    /// The path of the item of another crate that an import binding names, from the name of that crate.
+    /// A crate that `extern crate` renames gives none.
+    fn foreign_path(&self, decl: Decl<'t>, depth: usize) -> Option<String> {
+        let depth = depth.checked_sub(1)?;
+        let Decl::Single(i, _) = decl else { return None };
+        let source = self.source(decl)?;
+        if source != Decl::Foreign {
+            return self.foreign_path(source, depth);
+        }
+        let import = &self.imports[i];
+        let name = import.name?;
+        let Some((&head, rest)) = import.path.split_first() else {
+            return Some(name.to_owned());
+        };
+        // The first name is a crate, or a local name for a crate or for a module of one.
+        let alias = if import.global && self.modern {
+            None
+        } else {
+            self.first(if self.modern { import.scope } else { 0 }, head, Ns::Type, Some(i))
+        };
+        let mut path = match alias {
+            None => head.to_owned(),
+            Some(local) => match self.end(local)? {
+                Decl::Def(_) if self.external(head) => head.to_owned(),
+                Decl::Foreign => self.foreign_path(local, depth)?,
+                _ => return None,
+            },
+        };
+        for part in rest.iter().chain([&name]) {
+            path.push_str("::");
+            path.push_str(part);
+        }
+        Some(path)
+    }
+
+    /// The names of each scope in owned form, the scope that resolves the paths of each definition, and the scope
+    /// that each module, enum and trait opens.
+    pub(crate) fn tables(&self) -> (Vec<Names>, Scopes, Scopes) {
+        let key = |d: usize| (self.defs[d].file, self.defs[d].node.range().start);
+        let names = self
+            .scopes
+            .iter()
+            .map(|scope| {
+                // The key of a glob import of another crate holds the index of the import after its own.
+                let mut globs = scope.names.keys().filter(|k| k.name == "*").map(|k| {
+                    let import = k.anon.checked_sub(1).and_then(|i| self.imports.get(i));
+                    import.is_some_and(|i| matches!(i.path.first(), Some(&("std" | "core" | "alloc"))))
+                });
+                let mut names = Names {
+                    parent: scope.parent,
+                    block: scope.space == Space::Block,
+                    open: globs.next().map(|first| first && globs.all(|standard| standard)),
+                    ..Names::default()
+                };
+                for (k, decl) in scope.names.iter().filter(|(k, _)| k.anon == 0) {
+                    let named = match self.end(*decl) {
+                        Some(Decl::Def(d)) => Some(Named::Local(key(d).0, key(d).1)),
+                        Some(Decl::Foreign) => self.foreign_path(*decl, DEPTH).map(Named::Foreign),
+                        _ => None,
+                    };
+                    match k.ns {
+                        Ns::Type => names.types.insert(k.name.into(), named),
+                        Ns::Value => names.values.insert(k.name.into(), named),
+                        Ns::Macro => None,
+                    };
+                }
+                names
+            })
+            .collect();
+        let resolving = (1..self.defs.len()).map(|d| (key(d), self.defs[d].at)).collect();
+        let opened = (1..self.defs.len())
+            .filter_map(|d| match self.defs[d].kind {
+                DefKind::Mod(s) | DefKind::Enum(s) | DefKind::Trait(s) => Some((key(d), s)),
+                _ => None,
+            })
+            .collect();
+        (names, resolving, opened)
     }
 
     /// Resolve the imports to a fixed point. A round that changes no table ends the work.

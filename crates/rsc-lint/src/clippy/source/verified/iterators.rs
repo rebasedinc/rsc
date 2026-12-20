@@ -1,7 +1,121 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
+// The pinned `get_first`, and the pinned `chunks_exact_to_as_chunks`: `chunks_exact` or `chunks_exact_mut` on a slice
+// with a constant size, from Rust 1.88. The receiver needs a known slice, array or `Vec` type. The size is a literal or a constant of the crate.
+// The driver gives an edit in a `for` loop and before an `Iterator` method, and a help text in another place.
+fn chunks(root: Node<'_>, minor: u32, exports: Exports<'_>, out: &mut Output) {
+    const ADAPTERS: [&str; 16] = [
+        "map",
+        "zip",
+        "enumerate",
+        "rev",
+        "for_each",
+        "filter",
+        "filter_map",
+        "flat_map",
+        "take",
+        "skip",
+        "chain",
+        "all",
+        "any",
+        "fold",
+        "count",
+        "collect",
+    ];
+    for f in functions(root) {
+        let Some(typed) = exports.typed(f) else { continue };
+        for call in nodes(f, N::Postfix) {
+            get_first(&typed, call, out);
+            let Some(method) = method_name(call).filter(|m| matches!(*m, "chunks_exact" | "chunks_exact_mut")) else {
+                continue;
+            };
+            let (Some(receiver), Some(member), Some(size), None) = (
+                call.method_receiver(),
+                first(call),
+                arg(call),
+                call.child_nodes().nth(2),
+            ) else {
+                continue;
+            };
+            let constant = match size.kind() {
+                N::Literal => integer(size).is_some(),
+                N::Path => typed.constant(size),
+                _ => false,
+            };
+            let sliced = typed.ty(receiver).is_some_and(|t| {
+                matches!(
+                    t.peeled(),
+                    rsc_analysis::Ty::Slice(_) | rsc_analysis::Ty::Array(_) | rsc_analysis::Ty::Std("Vec", _)
+                )
+            });
+            let above = ancestors(f, call);
+            let (Some(start), Some(parent)) = (ident(member).map(|r| r.start), above.last().copied()) else {
+                continue;
+            };
+            // The value of a branch takes a type from the other branch. The driver skips that place.
+            let placed = match parent.kind() {
+                N::Statement => src(parent).ends_with(';'),
+                N::Postfix => true,
+                N::Expression => word(parent, "for"),
+                _ => false,
+            };
+            if !(constant && sliced && placed && minor >= 88) {
+                continue;
+            }
+            let (chunked, iter) = if method == "chunks_exact" {
+                ("as_chunks", "iter")
+            } else {
+                ("as_chunks_mut", "iter_mut")
+            };
+            let hit = out.add(
+                "clippy::chunks_exact_to_as_chunks",
+                format!("using `{method}` with a constant chunk size"),
+                start..call.range().end,
+            );
+            let outer = above.len().checked_sub(2).and_then(|i| above.get(i)).copied();
+            let adapted = first(parent).is_some_and(|r| r.range() == call.range())
+                && outer.and_then(method_name).is_some_and(|m| ADAPTERS.contains(&m));
+            if parent.kind() == N::Expression {
+                hit.edit(
+                    start..call.range().end,
+                    MACHINE,
+                    format!("{chunked}::<{}>().0", src(size)),
+                );
+            } else if adapted {
+                hit.edit(
+                    start..call.range().end,
+                    MACHINE,
+                    format!("{chunked}::<{}>().0.{iter}()", src(size)),
+                );
+            }
+        }
+    }
+}
+
+// The pinned `get_first`: `x.get(0)` where the call selects the `get` of a slice or of a `VecDeque`. The receiver needs
+// a known type that is a slice, an array, a `Vec` or a `VecDeque`, also behind `Deref`.
+fn get_first(typed: &rsc_analysis::Typed<'_, '_>, call: Node<'_>, out: &mut Output) {
+    if method_name(call) == Some("get")
+        && let (Some(receiver), Some(index), None) = (call.method_receiver(), arg(call), call.child_nodes().nth(2))
+        && index.kind() == N::Literal
+        && src(index)
+            .split(['u', 'i'])
+            .next()
+            .is_some_and(|d| d.replace('_', "") == "0")
+        && let Some(element) = typed.ty(receiver).and_then(|t| typed.first_element(&t))
+    {
+        out.add(
+            "clippy::get_first",
+            format!("accessing first element with `{}.get(0)`", src(receiver)),
+            call.range(),
+        )
+        .replace(MACHINE, format!("{}.{element}()", src(receiver)));
+    }
+}
+
+pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, exports: Exports<'_>) {
     map_or(root, minor, out);
+    chunks(root, minor, exports, out);
     // A method and a function of an inline module have bodies too.
     for (i, top) in units(root) {
         if let Some(r) = has_derive(i, "Hash")

@@ -100,6 +100,48 @@ pub struct Item {
     pub macros: bool,
 }
 
+/// What a path names after the imports of the crate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Named {
+    /// A definition of the crate: the index of its file and the start of its item.
+    Local(usize, usize),
+    /// An item of another crate, by its path from the name of that crate, such as `std::collections::HashMap`.
+    Foreign(String),
+    /// No item, import or crate binds the single name. The prelude or a generic parameter can.
+    Free,
+    /// As `Free`, but a glob import of another crate can bind the name. With `true`, each such import names the
+    /// standard library.
+    Glob(bool),
+}
+
+/// The type and value names of one scope after the imports. A name with `None` names what the facts cannot state.
+#[derive(Debug, Default)]
+pub(crate) struct Names {
+    pub(crate) parent: Option<usize>,
+    /// A block of a body. A name that it lacks can come from the scope around it.
+    pub(crate) block: bool,
+    /// A glob import of another crate can bind any name here. With `true`, each such import names the standard
+    /// library.
+    pub(crate) open: Option<bool>,
+    pub(crate) types: BTreeMap<Box<str>, Option<Named>>,
+    pub(crate) values: BTreeMap<Box<str>, Option<Named>>,
+}
+
+impl Names {
+    // An import of another crate binds its name in the type table alone, because its namespace is unknown.
+    fn get(&self, name: &str, value: bool) -> Option<&Option<Named>> {
+        let foreign = || self.types.get(name).filter(|n| matches!(n, Some(Named::Foreign(_))));
+        if value {
+            self.values.get(name).or_else(foreign)
+        } else {
+            self.types.get(name)
+        }
+    }
+}
+
+/// A table from the file and the start of a definition to a scope.
+pub(crate) type Scopes = BTreeMap<(usize, usize), usize>;
+
 /// The module facts of one crate.
 #[derive(Debug)]
 pub struct Crate<'s> {
@@ -112,6 +154,13 @@ pub struct Crate<'s> {
     declared: Vec<Option<(usize, usize)>>,
     /// The nodes of each file whose `cfg` is false or undecided, in source order.
     conditions: Vec<Vec<(core::ops::Range<usize>, Option<bool>)>>,
+    /// The names of each scope.
+    names: Vec<Names>,
+    /// The scope that resolves the paths of each definition, by its file and its start.
+    resolving: Scopes,
+    /// The scope that each module, enum and trait opens.
+    opened: Scopes,
+    externs: Vec<String>,
     partial: Option<&'static str>,
 }
 
@@ -175,7 +224,7 @@ impl<'s> Crate<'s> {
                 files.push((path, tree));
             }
         }
-        let (parents, items, modules, incomplete) = {
+        let (parents, items, modules, incomplete, (names, resolving, opened)) = {
             let mut model = collect::collect(&files, &links, &removed, input);
             model.resolve_imports();
             let (lower, done) = levels::compute(&model, false);
@@ -220,7 +269,7 @@ impl<'s> Crate<'s> {
                     ((def.file, def.node.range().start), item)
                 })
                 .collect();
-            (parents, items, modules, model.partial)
+            (parents, items, modules, model.partial, model.tables())
         };
         let conditions = files
             .iter()
@@ -233,8 +282,88 @@ impl<'s> Crate<'s> {
             modules,
             declared,
             conditions,
+            names,
+            resolving,
+            opened,
+            externs: input.crates.iter().map(|c| (*c).to_owned()).collect(),
             partial: partial.or(incomplete),
         }
+    }
+
+    /// What `path` names where the definition at `start` of file `file` writes it: a type, a module or, with `value`,
+    /// a function, a constant or a static. The lookup starts at the scope of the definition, so a body that declares
+    /// items of its own needs the start of an item of that block. `None` when the facts cannot tell: a definition
+    /// without facts, a path below a name that a glob import can bind, or a crate that `extern crate` renames.
+    #[must_use]
+    pub fn named(&self, file: usize, start: usize, path: &[&str], value: bool) -> Option<Named> {
+        // A parent has a smaller index than its scope, so each walk ends.
+        let module = |mut scope: usize| {
+            while self.names.get(scope)?.block {
+                scope = self.names.get(scope)?.parent?;
+            }
+            Some(scope)
+        };
+        let mut scope = *self.resolving.get(&(file, start))?;
+        let mut found = None;
+        let mut foreign: Option<String> = None;
+        let mut open = None;
+        for (i, part) in path.iter().enumerate() {
+            if let Some(whole) = &mut foreign {
+                whole.push_str("::");
+                whole.push_str(part);
+                continue;
+            }
+            let value = value && i + 1 == path.len();
+            let bound = match *part {
+                "crate" if i == 0 => {
+                    scope = 0;
+                    continue;
+                }
+                "self" => {
+                    scope = module(scope)?;
+                    continue;
+                }
+                "super" => {
+                    scope = module(self.names.get(module(scope)?)?.parent?)?;
+                    continue;
+                }
+                name if i == 0 => {
+                    let mut at = scope;
+                    loop {
+                        let names = self.names.get(at)?;
+                        if let Some(bound) = names.get(name, value) {
+                            break Some(bound);
+                        }
+                        if let Some(standard) = names.open {
+                            open = Some(standard && open.unwrap_or(true));
+                        }
+                        match names.parent.filter(|_| names.block) {
+                            Some(parent) => at = parent,
+                            None => break None,
+                        }
+                    }
+                }
+                name => self.names.get(scope)?.get(name, value),
+            };
+            match bound {
+                Some(Some(Named::Foreign(whole))) => foreign = Some(whole.clone()),
+                Some(Some(Named::Local(f, s))) => {
+                    if i + 1 < path.len() {
+                        scope = *self.opened.get(&(*f, *s))?;
+                    }
+                    found = Some(Named::Local(*f, *s));
+                }
+                Some(_) => return None,
+                None if i == 0
+                    && (matches!(*part, "std" | "core" | "alloc") || self.externs.iter().any(|c| c == part)) =>
+                {
+                    foreign = Some((*part).to_owned());
+                }
+                None if path.len() == 1 => return Some(open.map_or(Named::Free, Named::Glob)),
+                None => return None,
+            }
+        }
+        foreign.map(Named::Foreign).or(found)
     }
 
     /// Each tree of the crate with the path of its file. Index 0 is the crate root.
