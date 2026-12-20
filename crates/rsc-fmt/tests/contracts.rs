@@ -11093,3 +11093,43 @@ fn a_list_with_a_multi_row_argument_gives_each_argument_a_row() {
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// A generic parameter list takes a row for each parameter when a tuple type in it takes several rows (the tuple
+/// passes the call width, so the parameter spans rows and `definitive_tactic` gives the list a row per item). Before,
+/// the list stayed on the name row because its flat width fit, and the tuple rows followed `<T: JsTuple7 = (`. The two
+/// short defaults are the control. The source is the pinned rustfmt output in both styles.
+#[test]
+fn a_generic_list_with_a_multi_row_tuple_type_takes_a_row_per_parameter() {
+    let source = br#"extern "C" {
+    pub fn get6<
+        T: JsTuple7 = (
+            JsValue,
+            JsValue,
+            JsValue,
+            JsValue,
+            JsValue,
+            JsValue,
+            JsValue,
+        ),
+    >(
+        this: &ArrayTuple<T>,
+    ) -> <T as JsTuple7>::T7;
+    pub fn get2<T: JsTuple2 = (JsValue, JsValue)>(this: &ArrayTuple<T>) -> <T as JsTuple2>::T2;
+    pub fn get3<T: JsTuple3 = Foo>(
+        this: &ArrayTuple<T>,
+        that: &ArrayTuple<T>,
+        other: &ArrayTuple<T>,
+    ) -> <T as JsTuple3>::T3;
+}
+"#;
+    let joined = br#"extern "C" {
+    pub fn get6<T: JsTuple7 = (JsValue, JsValue, JsValue, JsValue, JsValue, JsValue, JsValue)>(this: &ArrayTuple<T>) -> <T as JsTuple7>::T7;
+    pub fn get2<T: JsTuple2 = (JsValue, JsValue)>(this: &ArrayTuple<T>) -> <T as JsTuple2>::T2;
+    pub fn get3<T: JsTuple3 = Foo>(this: &ArrayTuple<T>, that: &ArrayTuple<T>, other: &ArrayTuple<T>) -> <T as JsTuple3>::T3;
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}

@@ -1598,7 +1598,12 @@ impl<'s> Parts<'s> {
                         }
                         Kind::Punct(b'<') if let Body::TypeParameters(owner) = frame.body => Role::ListOpen(
                             ListKind::Generics {
-                                width: type_width::flat(lim, frame.node, range.start).unwrap_or(0),
+                                // A tuple type that takes several rows makes its parameter take several rows.
+                                width: if type_width::breaks_tuple(lim, frame.node) {
+                                    lim.over
+                                } else {
+                                    type_width::flat(lim, frame.node, range.start).unwrap_or(0)
+                                },
                                 owner,
                             },
                             false,
