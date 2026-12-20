@@ -6457,7 +6457,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             && part.range.start >= lines.comments.0
             && let Some(frame) = parts.stack.last_mut()
             && (matches!(frame.body, Body::Fields | Body::Enum | Body::Match)
-                || (frame.body == Body::Function
+                || (matches!(frame.body, Body::Function | Body::FunctionPointer)
                     || matches!(frame.node.kind(), NodeKind::Aggregate | NodeKind::Postfix))
                     && lists.last().is_some_and(|l| l.vertical() && !l.kind.packed()))
             && !attribute_row(frame.node, part.range.start)

@@ -10768,3 +10768,31 @@ fn a_prefix_operator_after_return_counts_one_space() {
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// The trailing comments of a function pointer's parameters align as those of a function do. Before, each comment
+/// followed its own parameter (ring `unsafe extern "C" fn(r: *mut Limb, // ..`). The function is the control. The
+/// source is the pinned rustfmt output in both styles.
+#[test]
+fn the_comments_of_function_pointer_parameters_align() {
+    let source = br#"pub struct PrivateKeyOps {
+    point_mul_impl: unsafe extern "C" fn(
+        r: *mut Limb,          // [3][num_limbs]
+        p_scalar: *const Limb, // [num_limbs]
+        p_x: *const Limb,      // [num_limbs]
+    ),
+    point_mul: fn(
+        r: Limb,          // [3][num_limbs]
+        p_scalar: Limbbb, // [num_limbs]
+    ),
+}
+
+fn f(
+    r: *mut Limb,          // [3][num_limbs]
+    p_scalar: *const Limb, // [num_limbs]
+) {
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}
