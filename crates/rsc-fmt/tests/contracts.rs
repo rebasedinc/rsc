@@ -10024,3 +10024,27 @@ fn a_nested_attribute_list_loses_a_column_at_each_depth() {
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// A parameter list takes a row for each parameter when it does not fit one row. The parameter measure rejected the
+/// `?` of a relaxed bound, so a list with `&mut (impl io::Write + ?Sized)` had no width. The formatter then kept
+/// the list on one row and split a record pattern inside it (`time`). The target is the pinned rustfmt output in
+/// both styles.
+#[test]
+fn a_relaxed_bound_in_a_parameter_has_a_width() {
+    let source = b"fn fmt_iso_year_last_two(output: &mut (impl io::Write + ?Sized), last_two: LastTwo, modifier::IsoYearLastTwo { padding }: modifier::IsoYearLastTwo) -> io::Result<usize> {
+    format_two_digits(output, last_two, padding)
+}
+";
+    let target = b"fn fmt_iso_year_last_two(
+    output: &mut (impl io::Write + ?Sized),
+    last_two: LastTwo,
+    modifier::IsoYearLastTwo { padding }: modifier::IsoYearLastTwo,
+) -> io::Result<usize> {
+    format_two_digits(output, last_two, padding)
+}
+";
+    for style in STYLES {
+        check(source, target, Edition::E2024, style);
+        check(target, target, Edition::E2024, style);
+    }
+}

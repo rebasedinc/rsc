@@ -840,7 +840,14 @@ fn measure(
                     }
                     chains::token_width(text)? + 1
                 }
-                Kind::Punct(b'?') if matches!(node.kind(), NodeKind::Where | NodeKind::Type | NodeKind::Item) => 1,
+                Kind::Punct(b'?')
+                    if matches!(
+                        node.kind(),
+                        NodeKind::Where | NodeKind::Type | NodeKind::Item | NodeKind::Parameter | NodeKind::Field
+                    ) =>
+                {
+                    1
+                }
                 Kind::Punct(b'=') if node.kind() == NodeKind::Pattern && previous == b"." => 1,
                 Kind::Punct(b'=' | b'+') => 3,
                 Kind::Punct(b',')
