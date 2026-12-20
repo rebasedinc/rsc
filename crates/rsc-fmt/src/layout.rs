@@ -467,8 +467,7 @@ struct Parts<'s> {
     edition: Edition,
     style: crate::StyleEdition,
     observed: Option<SyntaxNode<'s>>,
-    // A `use` item names `derive`, so no derive list is free of macro readers.
-    derive_imported: bool,
+    rebound: observable::Rebound,
     input: Input,
     statement: Option<(SyntaxNode<'s>, Body)>,
     control_brace: Option<usize>,
@@ -804,7 +803,7 @@ impl<'s> Parts<'s> {
                     }
                     if self.next_hash < range.end
                         && self.observed.is_none_or(|outer| outer.range().end <= range.start)
-                        && observable::fragment(node)
+                        && observable::fragment(node, self.rebound)
                     {
                         self.observed = Some(node);
                     }
@@ -857,7 +856,7 @@ impl<'s> Parts<'s> {
                             None
                         }
                         NodeKind::Item => {
-                            let (item_body, role) = item_layout(node, self.source, &mut self.observed);
+                            let (item_body, role) = item_layout(node, self.source, &mut self.observed, self.rebound);
                             body = item_body;
                             if matches!(body, Body::Fields | Body::Enum | Body::LiteralItem | Body::Impl | Body::TypeAlias)
                                 || commented_constant(node, self.source)
@@ -875,7 +874,7 @@ impl<'s> Parts<'s> {
                                 self.directives.enter(frame.node, self.source)?;
                                 frame.inspected_attributes = true;
                             }
-                            if observable::attribute(node)
+                            if observable::attribute(node, self.rebound)
                                 && !self.observed.is_some_and(|n| n.range().contains(&node.range().start))
                             {
                                 return Err(node.range());
@@ -893,9 +892,9 @@ impl<'s> Parts<'s> {
                             Some(Role::Attribute {
                                 node: (!verbatim).then_some(node),
                                 free: parent == NodeKind::Item
-                                    && !self.derive_imported
                                     && self.observed.is_some_and(|o| o.range() == frame.node.range())
-                                    && crate::observable::free_derive(frame.node).is_some_and(|c| node.range().contains(&c)),
+                                    && observable::free_derive(frame.node, self.rebound)
+                                        .is_some_and(|c| node.range().contains(&c)),
                                 inline,
                                 parameter: if inline && parent == NodeKind::Parameter {
                                     type_width::parameter(lim, frame.node)
@@ -2500,6 +2499,7 @@ fn item_layout<'s>(
     node: SyntaxNode<'s>,
     source: &'s [u8],
     observed: &mut Option<SyntaxNode<'s>>,
+    rebound: observable::Rebound,
 ) -> (Body, Option<Role<'s>>) {
     let mut head: Option<&[u8]> = None;
     let mut import = true;
@@ -2513,7 +2513,7 @@ fn item_layout<'s>(
                     Skip::Scoped => import = false,
                     Skip::None => {}
                 }
-                if observable::attribute(n) {
+                if observable::attribute(n, rebound) {
                     import = false;
                     if observed.is_none_or(|outer| outer.range().end <= node.range().start) {
                         *observed = Some(node);
@@ -2531,7 +2531,7 @@ fn item_layout<'s>(
             Element::Node(n) if n.kind() == NodeKind::Literal && matches!(head, Some(b"const" | b"static")) => {
                 return (Body::LiteralItem, None);
             }
-            Element::Node(n) if function && observable::function_body(n) => {
+            Element::Node(n) if function && observable::function_body(n, rebound) => {
                 if observed.is_none_or(|outer| outer.range().end <= node.range().start) {
                     *observed = Some(node);
                 }
@@ -2661,6 +2661,9 @@ fn layout<'s>(
     let root = tree.root();
     let next_hash = source.iter().position(|&b| b == b'#').unwrap_or(source.len());
     let mut observed = matches!(input, Input::Observed).then_some(root);
+    let mut rebound = observable::Rebound::read(root, source);
+    // A part of a file does not hold the imports of the file.
+    rebound.test |= !matches!(input, Input::File);
     if observed.is_none() && next_hash < source.len() {
         for child in root.children() {
             if let Element::Node(n) = child
@@ -2669,7 +2672,7 @@ fn layout<'s>(
                 if skip(n, source) == Skip::Item {
                     return Ok(Cow::Borrowed(source));
                 }
-                if observable::attribute(n) {
+                if observable::attribute(n, rebound) {
                     observed = Some(root);
                 }
             }
@@ -2683,7 +2686,7 @@ fn layout<'s>(
         edition: tree.edition(),
         style: options.style_edition,
         observed,
-        derive_imported: crate::observable::imports_derive(root, source),
+        rebound,
         input,
         statement: None,
         control_brace: None,
@@ -6662,9 +6665,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             && node.range().contains(&part.range.start)
         {
             scope = Some(SourceScope::start(node, &lines));
-            free_derive = (!parts.derive_imported)
-                .then(|| crate::observable::free_derive(node))
-                .flatten();
+            free_derive = observable::free_derive(node, parts.rebound);
         }
         // A binding can split after its modifiers. A single identifier has no internal break.
         let mut binding_name = false;

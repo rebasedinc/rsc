@@ -352,8 +352,10 @@ It restores observable punctuation spacing. When a rewrite changes a token or de
 The rest of the item keeps its layout only if the item then has fewer columns past the line limit than its source. Otherwise the item keeps its source.
 Formatted code therefore keeps such an item. Code without line breaks gets the layout, and only the changed statement stays on one row. [Example](../../crates/rsc-fmt/tests/contracts.rs)
 The formatter works from syntax alone. It cannot resolve an attribute name to a particular macro.
-For example, it protects a function marked `#[test]` when formatting a long call would add a comma.
-This can leave a difference from rustfmt even when the project uses the built-in test attribute.
+The standard `#[test]` and `#[bench]` attributes read the signature of their function and no other token. Such a function gets its full layout.
+A `use` item or a `macro_rules!` definition in the file can bind `test` or `bench` to another macro. The formatter then protects the function.
+It also protects a function marked `#[tokio::test]` or `#[test(flavor)]`, because a procedural macro reads that item. [Example](../../crates/rsc-fmt/tests/contracts.rs)
+A glob import or a definition in another file can bind the name too. The formatter cannot see that binding, and it formats the function as rustfmt does.
 An inner attribute on a function can read its signature. An attribute on a statement or expression can read its operands.
 The compiler tests cover these locations, conditional attributes, and derives. [Compiler examples](../../crates/rsc-fmt/tests/fixtures/attribute-input)
 Rust passes a block documentation comment to a derive as a string. Changing the indentation before `*/` can change that string.

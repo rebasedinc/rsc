@@ -10621,3 +10621,37 @@ fn a_free_call_stays_beside_its_binding_when_its_argument_takes_one_row() {
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// The standard `test` and `bench` attributes read the signature of their function and no other token, so the
+/// function gets its full layout. Before, each such function kept the source of a statement whose layout changes a
+/// comma, and then its whole source (1,623 items of the top 1,000 crates). An argument, a qualified path, a `use` item
+/// that binds the name and a macro definition with the name keep the token contract. A renamed import and the `test`
+/// crate in a path bind nothing. The first target is the pinned rustfmt output of the two standard functions.
+#[test]
+fn the_standard_test_attribute_reads_no_token() {
+    let call = "    let value = compute_a_long_function_name(first_argument_value, second_argument_value, third_argument_value, 4);\n";
+    let wrapped = "    let value = compute_a_long_function_name(
+        first_argument_value,
+        second_argument_value,
+        third_argument_value,
+        4,
+    );\n";
+    let file = |body: &str| {
+        format!(
+            "use other::test as renamed;\nuse test::Bencher;\n\n#[test]\nfn standard() {{\n{body}}}\n\n#[bench]\nfn measured(b: &mut Bencher) {{\n{body}}}\n\n#[test(flavor)]\nfn with_arguments() {{\n{call}}}\n\n#[tokio::test]\nasync fn qualified() {{\n{call}}}\n"
+        )
+    };
+    let rebound = [
+        "use tokio::test;\n",
+        "use tokio::{main, test};\n",
+        "use tokio::main as test;\n",
+        "macro_rules! test {\n    () => {};\n}\n",
+    ];
+    for style in STYLES {
+        check(file(call).as_bytes(), file(wrapped).as_bytes(), Edition::E2024, style);
+        for item in rebound {
+            let kept = format!("{item}\n#[test]\nfn standard() {{\n{call}}}\n");
+            check(kept.as_bytes(), kept.as_bytes(), Edition::E2024, style);
+        }
+    }
+}

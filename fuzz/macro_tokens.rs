@@ -60,7 +60,7 @@ fn attributed_import(node: SyntaxNode<'_>, source: &[u8]) -> bool {
 fn groups<'a>(tree: &'a SyntaxTree<'_>) -> Vec<(&'a [u8], bool)> {
     let mut end = 0;
     let mut import_end = 0;
-    let derive_imported = observable::imports_derive(tree.root(), tree.source());
+    let rebound = observable::Rebound::read(tree.root(), tree.source());
     let mut groups = Vec::new();
     for node in tree.root().descendants() {
         if node.range().start < end {
@@ -68,11 +68,11 @@ fn groups<'a>(tree: &'a SyntaxTree<'_>) -> Vec<(&'a [u8], bool)> {
         }
         let observed = match node.kind() {
             NodeKind::TokenTree => true,
-            NodeKind::File => observable::direct(node),
-            NodeKind::Item => node
-                .children()
-                .any(|e| matches!(e, Element::Node(n) if observable::attribute(n) || observable::function_body(n))),
-            _ => observable::fragment(node),
+            NodeKind::File => observable::direct(node, rebound),
+            NodeKind::Item => node.children().any(
+                |e| matches!(e, Element::Node(n) if observable::attribute(n, rebound) || observable::function_body(n, rebound)),
+            ),
+            _ => observable::fragment(node, rebound),
         };
         if !observed {
             if node.kind() == NodeKind::Item && attributed_import(node, tree.source()) {
@@ -84,7 +84,7 @@ fn groups<'a>(tree: &'a SyntaxTree<'_>) -> Vec<(&'a [u8], bool)> {
         let import = node.range().start < import_end;
         // No macro reads the list of a free derive. Compare the item around that attribute.
         let start = node.range().start;
-        match observable::free_derive(node).filter(|_| !derive_imported) {
+        match observable::free_derive(node, rebound) {
             Some(close) => {
                 let derive = node
                     .child_nodes()
