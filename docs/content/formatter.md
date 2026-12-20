@@ -668,6 +668,9 @@ For example, pinned rustfmt removes `/* before */` from `mod child /* before */ 
 It also removes a line comment in the same position. The native formatter preserves the comment.
 The comparison counts these cases as byte differences.
 
+Both styles also delete a comment inside an import name, as in `use a::{b /* note */ as c, d};`.
+The native formatter keeps such an import as written. It also keeps an import that an attribute macro can read. [Example](../../crates/rsc-fmt/tests/contracts.rs)
+
 Both styles can also remove two spaces at the end of a `///` line above a skipped method.
 Those spaces belong to the documentation token. They can mark a Markdown line break.
 The native formatter aligns the comment and preserves its text. This difference still counts against byte equality.
