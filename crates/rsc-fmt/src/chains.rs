@@ -4190,7 +4190,7 @@ pub(super) fn single_tail_width(lim: crate::Limits, block: SyntaxNode<'_>, closu
             && (Shape::read(lim, operand).is_some_and(|shape| shape.wraps(lim, 0))
                 || operand
                     .descendants()
-                    .any(|n| n.kind() == NodeKind::Postfix && multiline_call(lim, n))
+                    .any(|n| n.kind() == NodeKind::Postfix && (multiline_call(lim, n) || wide_arguments(lim, n)))
                 || sole_argument(operand).is_some_and(|arg| {
                     argument_break(lim, arg, true).is_some()
                         || arg.kind() == NodeKind::Postfix
@@ -5552,6 +5552,16 @@ pub(super) fn contains_block_closure(lim: crate::Limits, list: SyntaxNode<'_>, s
 
 pub(super) fn arguments_width(lim: crate::Limits, node: SyntaxNode<'_>, start: usize) -> Option<usize> {
     flat_width(lim, node, start, node.range().end, None).map(|(width, prefix)| width.saturating_sub(prefix + 1))
+}
+
+/// A function call as the sole argument of a call must fit the call width (`last_item_shape` for a nested call). A
+/// qualified path keeps its row.
+fn wide_arguments(lim: crate::Limits, call: SyntaxNode<'_>) -> bool {
+    sole_argument(call).is_some_and(|arg| {
+        function_open(arg).is_some()
+            && !arg.text().starts_with(b"<")
+            && operand_width(lim, arg).is_some_and(|width| width > lim.call)
+    })
 }
 
 /// Simple arguments alone can require a vertical call even when another argument contains a block.

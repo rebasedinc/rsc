@@ -11250,3 +11250,71 @@ trait T {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// A block keeps its body beside the braces only when the body takes one row. A function call as the sole argument of
+/// another call must fit the call width of 60 columns, so that call takes several rows (`last_item_shape` for a nested
+/// call). Before, `unsafe { cvt(..` stayed on the brace row while its arguments broke below it. The qualified path call
+/// is the control: it keeps one row. The source is the pinned rustfmt output in both styles.
+#[test]
+fn a_block_with_a_wide_nested_call_takes_rows_of_its_own() {
+    let source = br#"fn f() {
+    {
+        unsafe {
+            cvt(ffi::X509_VERIFY_PARAM_set_flags_xxxxxxxxxxxxxx(
+                self.as_ptr(),
+            ))
+            .map(|_| ())
+        }
+    }
+    {
+        unsafe {
+            cvt(ffi::X509_VERIFY_PARAM_set_flags(
+                self.as_ptr(),
+                flags.bits(),
+            ))
+        }
+    }
+    {
+        unsafe {
+            Ok(ffi::X509_VERIFY_PARAM_set_flags(
+                self.as_ptr(),
+                flags.bits(),
+            ))
+        }
+    }
+    {
+        unsafe { Ok(<DefaultAllocator as Allocator<Const<R>, Const<C>>>::assume_init(out, x)) }
+    }
+    {
+        unsafe {
+            foo_bar(ffi::X509_VERIFY_PARAM_set_flags(
+                self.as_ptr(),
+                flags.bits(),
+            ))
+        }
+    }
+}
+"#;
+    let joined = br#"fn f() {
+    {
+        unsafe { cvt(ffi::X509_VERIFY_PARAM_set_flags_xxxxxxxxxxxxxx(self.as_ptr())).map(|_| ()) }
+    }
+    {
+        unsafe { cvt(ffi::X509_VERIFY_PARAM_set_flags(self.as_ptr(), flags.bits())) }
+    }
+    {
+        unsafe { Ok(ffi::X509_VERIFY_PARAM_set_flags(self.as_ptr(), flags.bits())) }
+    }
+    {
+        unsafe { Ok(<DefaultAllocator as Allocator<Const<R>, Const<C>>>::assume_init(out, x)) }
+    }
+    {
+        unsafe { foo_bar(ffi::X509_VERIFY_PARAM_set_flags(self.as_ptr(), flags.bits())) }
+    }
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}
