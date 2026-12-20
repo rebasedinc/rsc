@@ -3916,7 +3916,12 @@ pub(super) fn inline_block_width(lim: crate::Limits, block: SyntaxNode<'_>) -> O
             let (header, _) = flat_width(lim, tail, tail.range().start, body.range().start, None)?;
             return Some(line_width(header + b" {}".len()));
         }
-        if let Some((group, shape)) = crate::macro_args::Shape::call(lim, tail)
+        // A prefix operator stays beside the macro call that it applies to.
+        let mut call = tail;
+        while call.kind() == NodeKind::Prefix {
+            call = call.child_nodes().find(|&n| n.kind() != NodeKind::Operator)?;
+        }
+        if let Some((group, shape)) = crate::macro_args::Shape::call(lim, call)
             && !shape.wraps_arguments
         {
             let (head, _) = flat_width(lim, tail, tail.range().start, group.range().start, None)?;
@@ -3924,11 +3929,10 @@ pub(super) fn inline_block_width(lim: crate::Limits, block: SyntaxNode<'_>) -> O
             return (width <= lim.max).then(|| line_width(width));
         }
         // Count an opaque macro input as written. An async block also keeps its original tokens.
-        if let Some(group) = crate::macro_args::call_group(tail)
+        if let Some(group) = crate::macro_args::call_group(call)
             && !tail.text().contains(&b'\n')
             && (group.text().starts_with(b"(async ") && group.text().ends_with(b"})")
-                || group.text().starts_with(b"(")
-                    && !group.text().contains(&b',')
+                || matches!(group.text().first(), Some(b'(' | b'['))
                     && crate::macro_args::Shape::measure(lim, group).is_none())
         {
             return token_width(tail.text())

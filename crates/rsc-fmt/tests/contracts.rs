@@ -9927,3 +9927,24 @@ mod m {
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// Rustfmt keeps a block with one expression on its row when the expression fits (`rewrite_single_line_block`).
+/// It returns a macro call that it cannot parse as written. Before, the block measure knew no macro call after a
+/// prefix operator and no opaque group with a comma or with brackets, so the formatter split such a block
+/// (`objc2` `msg_send!`, `heapless`, `rayon-core`). The source is the pinned rustfmt output in both styles.
+#[test]
+fn a_block_keeps_a_prefixed_or_opaque_macro_call_on_its_row() {
+    let source = b"fn reduced() {
+    let rb = unsafe { &mut *addr_of_mut!(RB) };
+    let rb = unsafe { *addr_of_mut!(RB) };
+    let rb = { &mut *addr_of_mut!(RB) };
+    unsafe { msg_send![obj, lengthOfBytesUsingEncoding: UTF8_ENCODING] }
+    let _: () = unsafe { new_objc2::msg_send![obj, a: obj, b: obj] };
+    unsafe { core::arch::asm!(\"nop\", inout(\"x16\") ptr) };
+    let the_registry = unsafe { &*ptr::addr_of!(THE_REGISTRY) };
+}
+";
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}
