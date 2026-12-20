@@ -9798,3 +9798,51 @@ fn g(x: Result<u8, !>) -> u8 {
         check_options(source, target, Options::new(style));
     }
 }
+
+/// Rustfmt measures a derive list with the final comma that its vertical layout adds, so a derive stays on one row
+/// up to `max_width - 4` columns. The list of a derive whose other attributes are inert has no macro reader: the
+/// derives that it names receive the item without it. Before, the formatter kept each long derive without a final
+/// comma on one row (930 rows of the top 1,000 crates, `aws-sdk-*`). An attribute macro or an earlier derive can read
+/// the list, so those keep their source. The targets are the pinned rustfmt output in both styles.
+#[test]
+fn a_long_derive_takes_its_own_rows_when_no_macro_reads_it() {
+    let source = br#"#[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug)]
+#[non_exhaustive]
+pub struct Builder {
+    pub(crate) bucket: Option<String>,
+}
+#[derive(std::clone::Clone, std::cmp::PartialEq, std::default::Default, std::fmt::Debug, AAAAA)]
+struct Fits;
+mod nested {
+    #[derive(Clone, PartialEq, Default, Debug, Eq, Hash, PartialOrd, Ord, Copy, Serialize, AAAA)]
+    struct Unit;
+}
+"#;
+    let target = br#"#[derive(
+    ::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug,
+)]
+#[non_exhaustive]
+pub struct Builder {
+    pub(crate) bucket: Option<String>,
+}
+#[derive(std::clone::Clone, std::cmp::PartialEq, std::default::Default, std::fmt::Debug, AAAAA)]
+struct Fits;
+mod nested {
+    #[derive(
+        Clone, PartialEq, Default, Debug, Eq, Hash, PartialOrd, Ord, Copy, Serialize, AAAA,
+    )]
+    struct Unit;
+}
+"#;
+    let kept = br#"#[observe]
+#[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug)]
+struct Read;
+#[derive(Hash)]
+#[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug)]
+struct Later;
+"#;
+    for style in STYLES {
+        check(source, target, Edition::E2024, style);
+        check(kept, kept, Edition::E2024, style);
+    }
+}

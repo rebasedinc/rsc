@@ -7,8 +7,8 @@ use std::iter::Peekable;
 mod observable;
 
 pub(crate) fn preserved(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>, edition: Edition) -> bool {
-    let mut old = groups(before).peekable();
-    let mut new = groups(after).peekable();
+    let mut old = groups(before).into_iter().peekable();
+    let mut new = groups(after).into_iter().peekable();
     loop {
         match (old.next(), new.next()) {
             (None, None) => return true,
@@ -57,12 +57,14 @@ fn attributed_import(node: SyntaxNode<'_>, source: &[u8]) -> bool {
     false
 }
 
-fn groups<'a>(tree: &'a SyntaxTree<'_>) -> impl Iterator<Item = (&'a [u8], bool)> {
+fn groups<'a>(tree: &'a SyntaxTree<'_>) -> Vec<(&'a [u8], bool)> {
     let mut end = 0;
     let mut import_end = 0;
-    tree.root().descendants().filter_map(move |node| {
+    let derive_imported = observable::imports_derive(tree.root(), tree.source());
+    let mut groups = Vec::new();
+    for node in tree.root().descendants() {
         if node.range().start < end {
-            return None;
+            continue;
         }
         let observed = match node.kind() {
             NodeKind::TokenTree => true,
@@ -76,11 +78,25 @@ fn groups<'a>(tree: &'a SyntaxTree<'_>) -> impl Iterator<Item = (&'a [u8], bool)
             if node.kind() == NodeKind::Item && attributed_import(node, tree.source()) {
                 import_end = node.range().end;
             }
-            return None;
+            continue;
         }
         end = node.range().end;
-        Some((node.text(), node.range().start < import_end))
-    })
+        let import = node.range().start < import_end;
+        // No macro reads the list of a free derive. Compare the item around that attribute.
+        let start = node.range().start;
+        match observable::free_derive(node).filter(|_| !derive_imported) {
+            Some(close) => {
+                let derive = node
+                    .child_nodes()
+                    .find(|n| n.range().contains(&close))
+                    .expect("an attribute holds the list");
+                groups.push((&node.text()[..derive.range().start - start], import));
+                groups.push((&node.text()[derive.range().end - start..], import));
+            }
+            None => groups.push((node.text(), import)),
+        }
+    }
+    groups
 }
 
 fn tokens(source: &[u8], edition: Edition) -> impl Iterator<Item = (Kind, &[u8], bool)> {

@@ -44,6 +44,30 @@ pub(super) fn fragment(node: SyntaxNode<'_>) -> bool {
     }
 }
 
+/// The derive attribute of an item whose other attributes are inert. No macro reads its list: the derives that it
+/// names receive the item without it. Returns the offset of its closing parenthesis.
+pub(super) fn free_derive(item: SyntaxNode<'_>) -> Option<usize> {
+    if item.kind() != NodeKind::Item {
+        return None;
+    }
+    let mut observable = item.child_nodes().filter(|&n| attribute(n));
+    let derive = observable.next().filter(|_| observable.next().is_none())?;
+    let mut parts = derive.child_nodes();
+    let (path, args) = (parts.next()?, parts.next()?);
+    (path.text() == b"derive" && args.kind() == NodeKind::TokenTree && args.text().starts_with(b"("))
+        .then(|| args.range().end - 1)
+}
+
+/// A `use` item can bind `derive` to another attribute macro, which reads its own list. Any mention counts.
+pub(super) fn imports_derive(root: SyntaxNode<'_>, source: &[u8]) -> bool {
+    root.descendants().any(|n| {
+        n.kind() == NodeKind::Item
+            && n.children()
+                .any(|c| matches!(c, Element::Token(Kind::Keyword, r) if &source[r.clone()] == b"use"))
+            && n.text().windows(6).any(|w| w == b"derive")
+    })
+}
+
 pub(super) fn attribute(node: SyntaxNode<'_>) -> bool {
     if node.kind() != NodeKind::Attribute || !node.text().starts_with(b"#") {
         return false;

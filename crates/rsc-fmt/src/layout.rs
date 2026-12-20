@@ -150,6 +150,8 @@ enum Role<'s> {
     Brace(Body),
     Attribute {
         node: Option<SyntaxNode<'s>>,
+        // No macro reads the list of this derive.
+        free: bool,
         inline: bool,
         parameter: Option<(u8, u8)>,
         parent: NodeKind,
@@ -450,6 +452,8 @@ struct Parts<'s> {
     edition: Edition,
     style: crate::StyleEdition,
     observed: Option<SyntaxNode<'s>>,
+    // A `use` item names `derive`, so no derive list is free of macro readers.
+    derive_imported: bool,
     input: Input,
     statement: Option<(SyntaxNode<'s>, Body)>,
     control_brace: Option<usize>,
@@ -873,6 +877,10 @@ impl<'s> Parts<'s> {
                             let verbatim = self.directives.protects(Target::Attribute, node);
                             Some(Role::Attribute {
                                 node: (!verbatim).then_some(node),
+                                free: parent == NodeKind::Item
+                                    && !self.derive_imported
+                                    && self.observed.is_some_and(|o| o.range() == frame.node.range())
+                                    && crate::observable::free_derive(frame.node).is_some_and(|c| node.range().contains(&c)),
                                 inline,
                                 parameter: if inline && parent == NodeKind::Parameter {
                                     type_width::parameter(lim, frame.node)
@@ -2655,6 +2663,7 @@ fn layout<'s>(
         edition: tree.edition(),
         style: options.style_edition,
         observed,
+        derive_imported: crate::observable::imports_derive(root, source),
         input,
         statement: None,
         control_brace: None,
@@ -3225,9 +3234,9 @@ impl<'s> Lines<'s> {
         None
     }
 
-    fn attribute(&mut self, node: SyntaxNode<'_>, comma: bool) {
+    fn attribute(&mut self, node: SyntaxNode<'_>, comma: bool, free: bool) {
         let lim = self.lim;
-        if !crate::attributes::write_meta(lim, node, self.column(), self.style, comma, |text| {
+        if !crate::attributes::write_meta(lim, node, self.column(), self.style, comma, free, |text| {
             if text.starts_with(b"/*")
                 && text.contains(&b'\n')
                 && let Ok(comment) = core::str::from_utf8(text)
@@ -3713,8 +3722,9 @@ impl<'s> SourceScope<'s> {
         edition: Edition,
         groups: &[(Range<usize>, Vec<u8>)],
         partial: bool,
+        free_derive: Option<usize>,
     ) -> bool {
-        match macro_input::compare(self.node, source, &lines.bytes[self.output..], edition) {
+        match macro_input::compare_with(self.node, source, &lines.bytes[self.output..], edition, free_derive) {
             macro_input::Edit::Keep if !partial => return false,
             macro_input::Edit::Keep => {}
             macro_input::Edit::Spacing(bytes) => {
@@ -3963,6 +3973,7 @@ impl<'s> Statements<'s> {
         source: &[u8],
         observed: Option<Range<usize>>,
         edition: Edition,
+        free_derive: Option<usize>,
     ) -> Option<Range<usize>> {
         let lim = lines.lim;
         if self.method.is_some_and(|(end, _)| end <= next)
@@ -3983,7 +3994,7 @@ impl<'s> Statements<'s> {
                 .as_ref()
                 .is_some_and(|r| r.start <= scope.node.range().start && scope.end <= r.end)
                 && matches!(
-                    macro_input::compare(scope.node, source, &lines.bytes[scope.output..], edition),
+                    macro_input::compare_with(scope.node, source, &lines.bytes[scope.output..], edition, free_derive),
                     macro_input::Edit::Original
                 );
             if !(retain.set || keep || tokens) {
@@ -6283,6 +6294,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
     let mut where_wrap = None;
     let mut previous: Option<Part<'_>> = None;
     let mut scope: Option<SourceScope<'_>> = None;
+    // The closing parenthesis of the free derive list of the observed scope.
+    let mut free_derive = None;
     let mut assertions = Vec::new();
     let mut statements = Statements::default();
     if let Some(header) = parts.stack.last_mut().and_then(Frame::script_header) {
@@ -6574,6 +6587,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             && node.range().contains(&part.range.start)
         {
             scope = Some(SourceScope::start(node, &lines));
+            free_derive = (!parts.derive_imported)
+                .then(|| crate::observable::free_derive(node))
+                .flatten();
         }
         // A binding can split after its modifiers. A single identifier has no internal break.
         let mut binding_name = false;
@@ -8786,7 +8802,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             lines.write(prefix.text());
                             lines.space();
                         } else {
-                            lines.attribute(prefix, false);
+                            lines.attribute(prefix, false, false);
                             lines.line();
                         }
                     }
@@ -9451,6 +9467,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             source,
             scope.as_ref().map(|s| s.node.range()),
             parts.edition,
+            free_derive,
         );
         if scope
             .as_ref()
@@ -9466,7 +9483,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 .is_some_and(|r| r.start <= finished.node.range().start && finished.end <= r.end)
             {
                 // The macro can require an original line that exceeds the layout budget.
-                kept_macro |= finished.check_macro(&mut lines, source, parts.edition, &assertions, partial);
+                kept_macro |=
+                    finished.check_macro(&mut lines, source, parts.edition, &assertions, partial, free_derive);
             }
             assertions.clear();
         }
@@ -10052,6 +10070,7 @@ fn write_part(
         }
         Role::Attribute {
             node,
+            free,
             inline,
             parameter,
             comma,
@@ -10059,7 +10078,7 @@ fn write_part(
         } => {
             let start = lines.start;
             if let Some(node) = node {
-                lines.attribute(node, comma);
+                lines.attribute(node, comma, free);
             } else {
                 lines.write(part.text);
             }

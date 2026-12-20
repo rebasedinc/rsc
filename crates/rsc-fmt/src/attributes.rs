@@ -209,6 +209,7 @@ pub(super) fn write_meta(
     column: usize,
     style: crate::StyleEdition,
     comma: bool,
+    free: bool,
     mut write: impl FnMut(&[u8]),
 ) -> bool {
     let raw = node.text();
@@ -265,16 +266,18 @@ pub(super) fn write_meta(
         matches!(c, Element::Token(Kind::Keyword, r)
         if &raw[r.start - node.range().start..r.end - node.range().start] == b"unsafe")
     });
+    // Measure a derive with the final comma that its vertical layout adds, as rustfmt does.
+    let width = width + usize::from(derive && !trailing_comma);
     if derive && (multiline || column + width + 3 > lim.max) {
-        // Keep punctuation visible to other attributes. A vertical derive normally adds a final comma.
-        if !trailing_comma {
+        // A vertical derive adds a final comma. Keep the source when a macro can read the list or a comment ends it.
+        if !trailing_comma && (!free || comments != 0) {
             return false;
         }
         let items = width.saturating_sub(open.len() + b"derive(,)]".len());
         // The list budget charges six columns per comment. The flat width already includes a space.
         let vertical = multiline || column + 4 + items + (COMMENT_COST - 1) * comments > lim.max;
         write(open);
-        write_derive(lim, node, prefix, column + 4, vertical, write);
+        write_derive(lim, node, prefix, column + 4, vertical, !trailing_comma, write);
         return true;
     }
     let mut groups = Vec::new();
@@ -379,6 +382,7 @@ fn write_derive(
     prefix: usize,
     indent: usize,
     vertical: bool,
+    add_comma: bool,
     mut write: impl FnMut(&[u8]),
 ) {
     let raw = node.text();
@@ -439,6 +443,9 @@ fn write_derive(
             newline = indent + comment_width + COMMENT_COST + name + b", ".len() > lim.max;
         }
         if closing {
+            if add_comma {
+                write(b",");
+            }
             write(b"\n");
         } else if newline {
             write(b"\n");

@@ -502,6 +502,10 @@ Both rustfmt styles add a comma after `TOGGLE`.
 The [native output](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2479.rs) keeps the original ending.
 These observations depend on the imported derives.
 
+A long derive takes its own rows with a final comma, as rustfmt writes it, when no macro can read its list.
+That holds when its other attributes are inert and the file imports nothing named `derive`: the derives that it names receive the item without it.
+An attribute macro or an earlier derive attribute can read the list. Such a derive keeps its source when its layout would add the comma.
+
 ### Assignment spacing and lint policy
 
 The formatter follows the parsed operation. Both styles format `x =- y` as `x = -y` and keep `x -= y` unchanged.

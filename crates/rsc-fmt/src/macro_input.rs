@@ -12,6 +12,17 @@ pub(super) enum Edit {
 }
 
 pub(super) fn compare(node: SyntaxNode<'_>, source: &[u8], candidate: &[u8], edition: Edition) -> Edit {
+    compare_with(node, source, candidate, edition, None)
+}
+
+/// As [`compare`], and the candidate can add one comma before the source token at `comma`.
+pub(super) fn compare_with(
+    node: SyntaxNode<'_>,
+    source: &[u8],
+    candidate: &[u8],
+    edition: Edition,
+    comma: Option<usize>,
+) -> Edit {
     if candidate == node.text() || candidate.trim_ascii() == node.text() {
         return Edit::Keep;
     }
@@ -22,9 +33,15 @@ pub(super) fn compare(node: SyntaxNode<'_>, source: &[u8], candidate: &[u8], edi
     let mut copied = 0;
     let mut replacement = None;
     for (kind, range) in node.tokens().filter(|&(kind, _)| !trivia(kind)) {
-        let Some(token) = after.next() else {
+        let Some(mut token) = after.next() else {
             return Edit::Original;
         };
+        if comma == Some(range.start) && token.kind == Kind::Punct(b',') && kind != token.kind {
+            let Some(next) = after.next() else {
+                return Edit::Original;
+            };
+            token = next;
+        }
         if token.error.is_some() || token.kind != kind || source[range.clone()] != candidate[token.range.clone()] {
             return Edit::Original;
         }
