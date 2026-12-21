@@ -102,6 +102,7 @@ pub struct Origin {
 pub struct TokenBuffer {
     bytes: Vec<u8>,
     leaves: Vec<Leaf>,
+    items: Option<super::Tables>,
     starts: Vec<usize>,
     origins: Vec<Origin>,
     edition: Edition,
@@ -117,6 +118,7 @@ impl TokenBuffer {
             edition,
             bytes: Vec::new(),
             leaves: Vec::new(),
+            items: None,
             starts: Vec::new(),
             origins: Vec::new(),
         };
@@ -196,8 +198,8 @@ impl TokenBuffer {
     /// The byte range occupied by an input token, without an inserted separator.
     pub fn range(&self, index: usize) -> Option<Range<usize>> {
         let start = *self.starts.get(index)?;
-        let next = self.leaves.partition_point(|l| l.start as usize <= start);
-        Some(start..self.leaves.get(next).map_or(self.bytes.len(), |l| l.start as usize))
+        let next = self.leaves().partition_point(|l| l.start as usize <= start);
+        Some(start..self.leaves().get(next).map_or(self.bytes.len(), |l| l.start as usize))
     }
 
     /// The original metadata for an input index, independent of the grammar view.
@@ -211,8 +213,28 @@ impl TokenBuffer {
         parser
     }
 
-    /// Parse a complete module or crate.
+    /// Parse this immutable stream once for repeated module reads.
+    /// Keep the classified leaves and their origins available to other grammar entries.
+    pub fn with_items(mut self) -> Self {
+        if self.items.is_none() {
+            let leaves = Records::New(core::mem::take(&mut self.leaves));
+            self.items = Some(parse_tree(self.parser(), leaves, Grammar::Items, None).tables);
+        }
+        self
+    }
+
+    fn leaves(&self) -> &[Leaf] {
+        self.items.as_ref().map_or(&self.leaves, |t| &t.leaves)
+    }
+
+    /// Parse a complete module or crate. Share the tables prepared by [`Self::with_items`].
     pub fn items(&self) -> SyntaxTree<'_> {
+        if let Some(tables) = &self.items {
+            return SyntaxTree {
+                source: &self.bytes,
+                tables: tables.clone(),
+            };
+        }
         parse_tree(self.parser(), Records::New(self.leaves.clone()), Grammar::Items, None)
     }
 
@@ -220,7 +242,7 @@ impl TokenBuffer {
     pub fn expression(&self) -> SyntaxTree<'_> {
         parse_tree(
             self.parser(),
-            Records::New(self.leaves.clone()),
+            Records::New(self.leaves().to_vec()),
             Grammar::Expression,
             None,
         )
@@ -247,10 +269,10 @@ impl TokenBuffer {
             });
         }
         let offset = self.starts.get(at).copied().unwrap_or(self.bytes.len());
-        let first =
-            u32::try_from(self.leaves.partition_point(|l| (l.start as usize) < offset)).expect("bounded token buffer");
+        let first = u32::try_from(self.leaves().partition_point(|l| (l.start as usize) < offset))
+            .expect("bounded token buffer");
         let mut p = self.parser();
-        p.tree.leaves = &self.leaves;
+        p.tree.leaves = self.leaves();
         p.pos = first;
         p.end = first;
         p.skip_trivia();
@@ -291,14 +313,15 @@ impl TokenBuffer {
             return Err(error);
         }
         // The semicolon of an expression statement remains available to the matcher.
-        let end =
-            if kind == Fragment::Stmt && p.end > first + 1 && self.leaves[p.end as usize - 1].kind == Kind::Punct(b';')
-            {
-                p.end - 1
-            } else {
-                p.end
-            };
-        let end = super::offset(&self.leaves, self.bytes.len(), end);
+        let end = if kind == Fragment::Stmt
+            && p.end > first + 1
+            && self.leaves()[p.end as usize - 1].kind == Kind::Punct(b';')
+        {
+            p.end - 1
+        } else {
+            p.end
+        };
+        let end = super::offset(self.leaves(), self.bytes.len(), end);
         Ok(self.starts.partition_point(|&s| s < end) - at)
     }
 }

@@ -100,7 +100,7 @@ fn parse_tree<'s>(
         p.tree.errors.sort_by_key(|d| d.range.start);
     }
     p.tree.errors.shrink_to_fit();
-    let editable = p.points.is_some();
+    let shared = p.points.is_some() || p.stream.is_some() && grammar == Grammar::Items;
     if let Some(points) = points {
         let mut entries = p.points.expect("an editable parse records grammar entries");
         entries.compact();
@@ -111,9 +111,9 @@ fn parse_tree<'s>(
         tables: Tables {
             edition: p.edition,
             grammar,
-            nodes: Table::new(p.tree.nodes, editable),
-            errors: Table::new(p.tree.errors, editable),
-            leaves: leaves.finish(editable),
+            nodes: Table::new(p.tree.nodes, shared),
+            errors: Table::new(p.tree.errors, shared),
+            leaves: leaves.finish(shared),
         },
     }
 }

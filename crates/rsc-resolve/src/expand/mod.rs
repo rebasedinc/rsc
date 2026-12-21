@@ -40,8 +40,7 @@ pub(crate) struct Site<'t> {
     pub operand: Option<Box<Site<'t>>>,
     pub scope: usize,
     pub form: Form,
-    pub local: Option<usize>,
-    pub previous: Option<usize>,
+    pub textual: Option<usize>,
     pub parts: Vec<&'t str>,
     pub global: bool,
     pub owners: Vec<&'t str>,
@@ -126,6 +125,7 @@ pub struct Gap {
 
 struct Budget<'a> {
     cancel: &'a dyn Fn() -> bool,
+    site: Option<Span>,
     ceiling: usize,
     steps: usize,
     calls: usize,
@@ -139,8 +139,8 @@ impl Budget<'_> {
         if (n >= 1024 || self.steps.is_multiple_of(1024)) && (self.cancel)() {
             return Err(Error::Cancelled);
         }
-        self.steps = self.steps.checked_sub(n).ok_or(Error::MatcherLimit {
-            site: None,
+        self.steps = self.steps.checked_sub(n).ok_or_else(|| Error::MatcherLimit {
+            site: self.site.clone(),
             round: self.round,
             calls: self.calls,
             tokens: self.tokens,
@@ -174,6 +174,63 @@ pub struct Expanded<'s> {
     gaps: Vec<Gap>,
 }
 
+// Definition indices in the local model can change after each round. A dependency
+// interface stays fixed. A local range is valid only until its stream changes.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum RuleKey {
+    Local { file: usize, start: usize, end: usize },
+    Imported(Address),
+}
+
+struct Compiled {
+    span: Span,
+    rules: Result<matcher::Rules, Error>,
+    // Reuse only a declarative refusal, with this exact definition, call stream,
+    // grammar and recursion limit. Host reads and unresolved names never enter here.
+    refused: BTreeMap<(usize, usize, usize, Form, usize), Error>,
+}
+
+#[derive(Default)]
+struct Matches {
+    rules: BTreeMap<RuleKey, Compiled>,
+}
+
+impl Matches {
+    fn get(
+        &mut self,
+        key: RuleKey,
+        budget: &mut Budget,
+        load: impl FnOnce() -> Result<(Span, Vec<Piece>), Error>,
+    ) -> Result<&mut Compiled, Error> {
+        use std::collections::btree_map::Entry;
+        match self.rules.entry(key) {
+            Entry::Occupied(entry) => Ok(entry.into_mut()),
+            Entry::Vacant(entry) => {
+                let (span, tokens) = load()?;
+                budget.charge(interior(&tokens)?.len())?;
+                let rules = matcher::Rules::compile(tokens, span.edition);
+                Ok(entry.insert(Compiled {
+                    span,
+                    rules,
+                    refused: BTreeMap::new(),
+                }))
+            }
+        }
+    }
+
+    fn invalidate(&mut self, changes: &BTreeMap<usize, Vec<Change>>) {
+        self.rules.retain(|key, definition| {
+            if let RuleKey::Local { file, .. } = key
+                && changes.contains_key(file)
+            {
+                return false;
+            }
+            definition.refused.retain(|(file, ..), _| !changes.contains_key(file));
+            true
+        });
+    }
+}
+
 struct Change {
     range: Range<usize>,
     output: Vec<Piece>,
@@ -187,6 +244,7 @@ struct Round {
     env: BTreeSet<String>,
     gaps: Vec<Gap>,
     rescan: BTreeSet<usize>,
+    recursion_limit: usize,
 }
 
 impl<'s> Expanded<'s> {
@@ -227,10 +285,23 @@ impl<'s> Expanded<'s> {
         host: Option<&dyn Host<'s>>,
         cancel: impl Fn() -> bool,
     ) -> Result<Self, Error> {
-        let input = self.input;
+        // Each distinct option comes from this unit's bounded source or output.
+        // Keep an unknown answer distinct from false. Drop all answers after this read.
+        let options = std::cell::RefCell::new(BTreeMap::new());
+        let cfg = |key: &str, value: Option<&str>| {
+            *options
+                .borrow_mut()
+                .entry((key.to_owned(), value.map(str::to_owned)))
+                .or_insert_with(|| (self.input.cfg)(key, value))
+        };
+        let input = Input {
+            cfg: &cfg,
+            ..self.input
+        };
         self.observed |= host.is_some();
         let mut budget = Budget {
             cancel: &cancel,
+            site: None,
             ceiling: 0,
             steps: 1 << 24,
             calls: 0,
@@ -238,6 +309,7 @@ impl<'s> Expanded<'s> {
             tokens: 0,
             bytes: 64 << 20,
         };
+        let mut matches = Matches::default();
         let mut source_tokens = 0usize;
         let mut source_bytes = 0usize;
         for iteration in 1..=256 {
@@ -287,7 +359,7 @@ impl<'s> Expanded<'s> {
                 return Err(Error::Unsupported(format!("multiple inclusions of {path}")));
             }
             budget.ceiling = source_tokens.saturating_mul(64).min(2_097_152);
-            let round = self.round(&loaded, &mut budget, &cancel)?;
+            let round = self.round(&loaded, &input, &mut budget, &mut matches)?;
             if round.changes.is_empty() && round.files.is_empty() && round.env.is_empty() {
                 drop(loaded);
                 self.gaps = round.gaps;
@@ -297,6 +369,7 @@ impl<'s> Expanded<'s> {
                 }
                 return Ok(self);
             }
+            matches.invalidate(&round.changes);
             let mut updates = Vec::new();
             for (id, edits) in round.changes {
                 let (_, tree) = loaded
@@ -338,8 +411,21 @@ impl<'s> Expanded<'s> {
         Err(Error::RoundLimit)
     }
 
-    fn round(&self, loaded: &Loaded<'_>, budget: &mut Budget, cancel: &impl Fn() -> bool) -> Result<Round, Error> {
-        let mut round = Round::default();
+    fn round(
+        &self,
+        loaded: &Loaded<'_>,
+        input: &Input<'_>,
+        budget: &mut Budget,
+        matches: &mut Matches,
+    ) -> Result<Round, Error> {
+        let mut round = Round {
+            recursion_limit: loaded
+                .files
+                .first()
+                .and_then(|(_, t)| recursion_limit(t.root()))
+                .unwrap_or(128),
+            ..Round::default()
+        };
         for (path, tree) in &loaded.files {
             if let Some(d) = tree.diagnostics().iter().find(|d| d.rejects_parse()) {
                 round.gaps.push(Gap {
@@ -350,12 +436,7 @@ impl<'s> Expanded<'s> {
                 });
             }
         }
-        let limit = loaded
-            .files
-            .first()
-            .and_then(|(_, t)| recursion_limit(t.root()))
-            .unwrap_or(128);
-        let model = loaded.model(&self.input, true, Some(self));
+        let model = loaded.model(input, true, Some(self));
         for &(file, node, name) in &model.attributes {
             let id = self.files[&loaded.files[file].0].id;
             round.gaps.push(Gap {
@@ -365,7 +446,8 @@ impl<'s> Expanded<'s> {
                 reason: Error::Unsupported(name.to_owned()),
             });
         }
-        for outer in &model.sites {
+        let mut closed = BTreeMap::new();
+        for (position, outer) in model.sites.iter().enumerate() {
             let mut site = outer;
             if !round.rescan.is_empty()
                 && std::iter::successors(Some(site.scope), |&s| model.scopes[s].parent)
@@ -374,21 +456,29 @@ impl<'s> Expanded<'s> {
             {
                 continue;
             }
-            if cancel() {
+            if (budget.cancel)() {
                 return Err(Error::Cancelled);
             }
+            budget.site = None;
+            budget.calls = self.calls.len() + round.pending.len();
             budget.charge(1)?;
-            if self.calls.len() + round.pending.len() + round.gaps.len() >= 65_536 {
+            if budget.calls + round.gaps.len() >= 65_536 {
                 return Err(Error::Limit);
             }
             let path = &loaded.files[site.file].0;
+            let id = self.files[path].id;
             let item = |d: usize| {
                 let def = &model.defs[d];
                 (self.files[&loaded.files[def.file].0].id, def.node)
             };
-            let definition = loop {
-                if let Some(def) = site.local {
-                    break Ok(Address { unit: self.slot(), def });
+            let (definition, previous) = loop {
+                if !site.global
+                    && let [name] = site.parts.as_slice()
+                {
+                    let mut names = model.textual(site.textual, name);
+                    if let Some(def) = names.next() {
+                        break (Ok(Address { unit: self.slot(), def }), names.next());
+                    }
                 }
                 let resolved = model.bound(
                     site.scope,
@@ -404,50 +494,74 @@ impl<'s> Expanded<'s> {
                     site = child;
                     continue;
                 }
-                break resolved;
+                break (resolved, None);
+            };
+            let location = self.site_span(id, site);
+            budget.site = Some(location.clone());
+            let gap = |reason| Gap {
+                site: Some(location.clone()),
+                output: Some((site.file, site.range.clone())),
+                name: site.parts.join("::"),
+                reason,
             };
             // A generated definition cannot displace a name from a different expansion
             // at an authored call. An authored declaration can shadow either one.
-            if let (Some(local), Some(previous)) = (site.local, site.previous) {
-                let (file, node) = item(local);
+            if let (Ok(local), Some(previous)) = (&definition, previous) {
+                let (file, node) = item(local.def);
                 let context = self.span(file, node).context;
                 let (other, old) = item(previous);
-                let location = self.site_span(self.files[path].id, site);
                 if context != 0 && context != location.context && context != self.span(other, old).context {
-                    round.gaps.push(Gap {
-                        site: Some(location),
-                        output: Some((site.file, site.range.clone())),
-                        name: site.parts.join("::"),
-                        reason: Error::Ambiguous,
-                    });
+                    round.gaps.push(gap(Error::Ambiguous));
                     continue;
                 }
             }
             let rules = match definition {
                 Ok(addr) if addr.unit == self.slot() => {
-                    let (f, node) = item(addr.def);
-                    let body = node
-                        .child_nodes()
-                        .find(|n| n.kind() == N::TokenTree)
-                        .ok_or(Error::Definition)?;
-                    Some((self.span(f, node), self.pieces(f, body)?))
+                    let (file, node) = item(addr.def);
+                    let Range { start, end } = node.range();
+                    Some(matches.get(RuleKey::Local { file, start, end }, budget, || {
+                        let body = node
+                            .child_nodes()
+                            .find(|n| n.kind() == N::TokenTree)
+                            .ok_or(Error::Definition)?;
+                        Ok((self.span(file, node), self.pieces(file, body)?))
+                    })?)
                 }
-                Ok(addr) => {
+                Ok(addr) => Some(matches.get(RuleKey::Imported(addr), budget, || {
                     let (span, tokens) = self.links.rules(addr)?;
-                    Some((span.clone(), tokens.to_vec()))
-                }
+                    Ok((span.clone(), tokens.to_vec()))
+                })?),
                 Err(Error::Unresolved(_)) => None,
                 Err(reason) => {
-                    round.gaps.push(Gap {
-                        site: Some(self.site_span(self.files[path].id, site)),
-                        output: Some((site.file, site.range.clone())),
-                        name: site.parts.join("::"),
-                        reason,
-                    });
+                    round.gaps.push(gap(reason));
                     continue;
                 }
             };
-            self.invoke(path, site, rules, limit, budget, &mut round)?;
+            let call = (id, site.range.start, site.range.end, site.form, round.recursion_limit);
+            if let Some(reason) = rules.as_ref().and_then(|d| d.refused.get(&call)) {
+                round.gaps.push(gap(reason.clone()));
+                continue;
+            }
+            let gaps = round.gaps.len();
+            self.invoke(id, site, rules.as_deref(), input, budget, &mut round)?;
+            if let Some(gap) = round.gaps.get(gaps) {
+                if let Some(def) = rules {
+                    def.refused.insert(call, gap.reason.clone());
+                }
+                continue;
+            }
+            let change = round
+                .changes
+                .get(&id)
+                .and_then(|edits| edits.last())
+                .ok_or(Error::Definition)?;
+            // Only adjacent item calls in one textual scope can advance together.
+            let sibling = model.sites.get(position + 1).is_some_and(|next| {
+                next.form == Form::Item && site.scope == next.scope && site.textual == next.textual
+            });
+            if let Some(scope) = rescan(&model, site, &change.output, sibling, &mut closed)? {
+                round.rescan.insert(scope);
+            }
             // Only a macro-use module can introduce a textual binding to its parent.
             let mut scope = site.scope;
             while round.rescan.contains(&scope) && model.scopes[scope].macro_use {
@@ -501,14 +615,13 @@ impl<'s> Expanded<'s> {
 
     fn invoke(
         &self,
-        path: &str,
+        id: usize,
         site: &Site<'_>,
-        mut definition: Option<(Span, Vec<Piece>)>,
-        limit: usize,
+        definition: Option<&Compiled>,
+        input: &Input<'_>,
         budget: &mut Budget,
         round: &mut Round,
     ) -> Result<(), Error> {
-        let id = self.files[path].id;
         let at = self.pieces_at(id, site.node, site.range.clone())?;
         let group = self.pieces(id, site.group)?;
         let Some(head) = at.first() else {
@@ -517,42 +630,31 @@ impl<'s> Expanded<'s> {
         let name = site.parts.join("::");
         let parent = head.step.as_ref().map(|s| s.call);
         let depth = parent.map_or(1, |p| self.calls[p].depth + 1);
-        let location = self.site_span(id, site);
+        let location = budget.site.clone().ok_or(Error::Definition)?;
         let args = interior(&group)?;
-        let index = self.calls.len() + round.pending.len();
-        budget.calls = index;
-        let result = if depth > limit {
-            Err(Error::Recursion(limit))
-        } else if let Some((span, rules)) = definition.as_mut() {
-            budget
-                .charge(interior(rules)?.len() + args.len())
-                .and_then(|()| matcher::Rules::compile(std::mem::take(rules), span.edition))
-                .and_then(|program| program.expand(args, (self.slot(), index), budget))
+        let index = budget.calls;
+        let result = if depth > round.recursion_limit {
+            Err(Error::Recursion(round.recursion_limit))
+        } else if let Some(def) = definition {
+            def.rules.as_ref().map_err(Clone::clone).and_then(|rules| {
+                budget.charge(args.len())?;
+                rules.expand(args, (self.slot(), index), budget)
+            })
         } else if self.observed
             && matches!(
                 name.as_str(),
                 "cfg_select" | "crate::cfg_select" | "core::cfg_select" | "std::cfg_select"
             )
         {
-            self.select(id, site, index, budget)
+            self.select(id, site, index, input, budget)
         } else if self.observed && site.eager() {
             self.observe(site, head, args, budget, round)
         } else {
-            builtin(&name, args, head, (self.slot(), index), &self.input, budget)
+            builtin(&name, args, head, (self.slot(), index), input, budget)
         };
         let mut matched = match result {
             Ok(m) => m,
-            Err(Error::MatcherLimit {
-                round, calls, tokens, ..
-            }) => {
-                return Err(Error::MatcherLimit {
-                    site: Some(location),
-                    round,
-                    calls,
-                    tokens,
-                });
-            }
-            Err(e @ (Error::Limit | Error::Cancelled)) => return Err(e),
+            Err(e @ (Error::Limit | Error::Cancelled | Error::MatcherLimit { .. })) => return Err(e),
             Err(reason) => {
                 round.gaps.push(Gap {
                     site: Some(location),
@@ -564,7 +666,7 @@ impl<'s> Expanded<'s> {
             }
         };
         if site.form == Form::Expression {
-            let buffer = origins::buffer(&matched.output, self.input.edition)?;
+            let buffer = origins::buffer(&matched.output, input.edition)?;
             let expression = buffer.expression();
             if let Some(error) = expression.diagnostics().iter().find(|d| d.rejects_parse()) {
                 round.gaps.push(Gap {
@@ -586,27 +688,7 @@ impl<'s> Expanded<'s> {
                 }
             }
         }
-        // An item invocation can introduce a textual binding. An attribute argument cannot.
-        let mut nesting = 0usize;
-        for token in &matched.output {
-            if token.open() {
-                nesting += 1
-            }
-            if token.close() {
-                nesting = nesting.checked_sub(1).ok_or(Error::Definition)?
-            }
-            if token.text() == "macro_export" {
-                round.rescan.insert(0);
-                break;
-            }
-            if nesting == 0
-                && (matches!(token.text(), "macro_rules" | "use") || site.form == Form::Item && token.text() == "!")
-                || token.text() == "macro_use"
-            {
-                round.rescan.insert(site.scope);
-            }
-        }
-        let def_span = definition.as_ref().map(|(span, _)| span.clone());
+        let def_span = definition.map(|def| def.span.clone());
         let anchor = self.anchor(site, head);
         let operands = if definition.is_none() && site.eager() {
             args.iter()
@@ -641,9 +723,16 @@ impl<'s> Expanded<'s> {
         Ok(())
     }
 
-    fn select(&self, file: usize, site: &Site<'_>, call: usize, budget: &mut Budget) -> Result<matcher::Match, Error> {
+    fn select(
+        &self,
+        file: usize,
+        site: &Site<'_>,
+        call: usize,
+        input: &Input<'_>,
+        budget: &mut Budget,
+    ) -> Result<matcher::Match, Error> {
         let mut output = Vec::new();
-        if let Some(group) = collect::select(site.node, self.input.cfg).ok_or(Error::Configuration)? {
+        if let Some(group) = collect::select(site.node, input.cfg).ok_or(Error::Configuration)? {
             let pieces = self.pieces(file, group)?;
             for (slot, p) in interior(&pieces)?.iter().enumerate() {
                 let mut token = p.clone();
@@ -751,6 +840,107 @@ impl<'s> Expanded<'s> {
     pub fn source(&self, path: &str) -> Option<&'s [u8]> {
         self.files.get(path)?.source
     }
+}
+
+// A declarative macro can only forward tokens or take them from its template.
+// An argument with a call or a binding can change the effect of a template.
+fn scope_token(text: &str) -> bool {
+    matches!(
+        text,
+        "!" | "use" | "macro" | "macro_rules" | "macro_use" | "macro_export" | "mod" | "extern"
+    )
+}
+
+fn unique_macro(model: &collect::Model<'_>, scope: Option<usize>, name: &str) -> Option<usize> {
+    let mut names = model.textual(scope, name);
+    let def = names.next()?;
+    names.next().is_none().then_some(def)
+}
+
+// Check all arms, including recursive helpers, in the invocation's textual scope.
+// Only a literal, unqualified call with no call inside its arguments can continue
+// the proof. A dynamic name, path, unknown binding or other use of `!` stops it.
+fn closed_rules(model: &collect::Model<'_>, scope: Option<usize>, root: usize) -> bool {
+    let mut pending = vec![root];
+    let mut seen = BTreeSet::from([root]);
+    // Each definition enters the work list at most once.
+    while let Some(def) = pending.pop() {
+        let Some(body) = model.defs[def].node.child_nodes().find(|n| n.kind() == N::TokenTree) else {
+            return false;
+        };
+        let words = collect::tokens(body);
+        let mut argument = 0usize;
+        let mut words_iter = words.iter().enumerate();
+        while let Some((i, &(text, _))) = words_iter.next() {
+            if argument > 0 {
+                match text {
+                    "(" | "[" | "{" => argument += 1,
+                    ")" | "]" | "}" => argument -= 1,
+                    _ => {}
+                }
+            }
+            if text == "!" {
+                if argument != 0
+                    || i < 2
+                    || !matches!(words[i - 2].0, "{" | "(" | ";" | "}")
+                    || !matches!(words_iter.next(), Some((_, ("{" | "(" | "[", _))))
+                {
+                    return false;
+                }
+                let Some(child) = unique_macro(model, scope, words[i - 1].0) else {
+                    return false;
+                };
+                if seen.insert(child) {
+                    pending.push(child);
+                }
+                argument = 1;
+            } else if scope_token(text) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn rescan(
+    model: &collect::Model<'_>,
+    site: &Site<'_>,
+    output: &[Piece],
+    sibling: bool,
+    closed: &mut BTreeMap<(Option<usize>, usize), bool>,
+) -> Result<Option<usize>, Error> {
+    let mut nesting = 0usize;
+    let mut child = false;
+    let mut uncertain = !sibling;
+    let mut binding = false;
+    for (i, token) in output.iter().enumerate() {
+        if token.open() {
+            nesting += 1;
+        }
+        if token.close() {
+            nesting = nesting.checked_sub(1).ok_or(Error::Definition)?;
+        }
+        match token.text() {
+            "macro_export" => return Ok(Some(0)),
+            "macro_use" => binding = true,
+            "use" | "macro_rules" if nesting == 0 => binding = true,
+            "!" if nesting == 0 && site.form == Form::Item => {
+                child = true;
+                if uncertain || i == 0 || i > 1 && output[i - 2].text() == ":" {
+                    uncertain = true;
+                    continue;
+                }
+                uncertain = unique_macro(model, site.textual, output[i - 1].text()).is_none_or(|d| {
+                    !*closed
+                        .entry((site.textual, d))
+                        .or_insert_with(|| closed_rules(model, site.textual, d))
+                });
+            }
+            text if nesting > 0 && scope_token(text) => uncertain = true,
+            _ => {}
+        }
+    }
+    Ok((binding || child && uncertain).then_some(site.scope))
 }
 
 fn interior(group: &[Piece]) -> Result<&[Piece], Error> {

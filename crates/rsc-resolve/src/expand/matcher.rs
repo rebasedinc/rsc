@@ -161,7 +161,7 @@ impl Program {
         offset: usize,
         path: &mut Vec<usize>,
         edition: Edition,
-        after: &[Piece],
+        preceding: &mut Vec<Spec>,
     ) -> Result<bool, Error> {
         let mut empty = true;
         if path.len() > DEPTH {
@@ -169,6 +169,14 @@ impl Program {
         }
         let mut i = 0;
         while i < tokens.len() {
+            // Each nullable group has two paths to check. At most one entry
+            // per fragment kind can reach the next literal or capture.
+            if !(word(tokens, i) == "$" && word(tokens, i + 1) == "(") {
+                if preceding.iter().any(|spec| !spec.follow(&tokens[i..], edition)) {
+                    return Err(Error::Definition);
+                }
+                preceding.clear();
+            }
             if word(tokens, i) != "$" {
                 empty = false;
                 let next = i + compound(&tokens[i..]);
@@ -180,19 +188,27 @@ impl Program {
                 let enter = self.code.len();
                 self.code.push(Step::Enter(None));
                 path.push(enter);
-                let tail = &tokens[r.separator.unwrap_or(r.op + 1)..];
-                let nullable = self.compile(
-                    &tokens[r.body.clone()],
-                    offset + r.body.start,
-                    path,
-                    edition,
-                    if tail.is_empty() { after } else { tail },
-                )?;
+                let mut ends = preceding.clone();
+                let nullable =
+                    self.compile(&tokens[r.body.clone()], offset + r.body.start, path, edition, &mut ends)?;
                 path.pop();
-                if nullable && r.separator.is_none() && op != "?" {
+                if nullable && r.separator.is_none() {
                     return Err(Error::Definition);
                 }
-                empty &= nullable || op != "+";
+                if let Some(start) = r.separator
+                    && ends.iter().any(|spec| !spec.follow(&tokens[start..r.op], edition))
+                {
+                    return Err(Error::Definition);
+                }
+                if op == "+" && !nullable {
+                    preceding.clear();
+                    empty = false;
+                }
+                for spec in ends {
+                    if !preceding.contains(&spec) {
+                        preceding.push(spec);
+                    }
+                }
                 let again = self.code.len() + 1;
                 self.code.push(Step::Exit(enter, (op != "?").then_some(again)));
                 if let Some(separator) = r.separator {
@@ -213,11 +229,11 @@ impl Program {
                 }
                 let spec = Spec::read(word(tokens, i + 3))?;
                 i += 4;
-                if !spec.follow(if i == tokens.len() { after } else { &tokens[i..] }, edition)
-                    || self
-                        .variables
-                        .insert(tokens[name].spelling.clone(), (spec, path.clone()))
-                        .is_some()
+                preceding.push(spec);
+                if self
+                    .variables
+                    .insert(tokens[name].spelling.clone(), (spec, path.clone()))
+                    .is_some()
                 {
                     return Err(Error::Definition);
                 }
@@ -540,7 +556,18 @@ impl Template<'_, '_, '_> {
             } else if matches!(name, "{" | "$") {
                 return Err(Error::Feature("macro_metavar_expr"));
             } else {
-                let (spec, levels) = self.program.variables.get(name).ok_or(Error::Definition)?;
+                // An unbound metavariable can belong to a generated matcher.
+                // Pass both tokens through with their own definition sites.
+                let Some((spec, levels)) = self.program.variables.get(name) else {
+                    let variable = tokens.get(i + 1).ok_or(Error::Definition)?;
+                    if !Spec::Ident.starts(variable, tokens[i].span.edition) {
+                        return Err(Error::Definition);
+                    }
+                    self.emit(tokens[i].clone(), slot, path, None)?;
+                    self.emit(variable.clone(), slot + 1, path, None)?;
+                    i += 2;
+                    continue;
+                };
                 let key = path.get(..levels.len()).ok_or(Error::Repetition)?.to_vec();
                 let range = self.bindings.values.get(&(name, key)).ok_or(Error::Repetition)?.clone();
                 let marker = |open| match spec {
@@ -587,7 +614,7 @@ impl Rules {
                 return Err(Error::Definition);
             }
             let mut program = Program::default();
-            program.compile(&body[i + 1..end], i + 1, &mut Vec::new(), edition, &[])?;
+            program.compile(&body[i + 1..end], i + 1, &mut Vec::new(), edition, &mut Vec::new())?;
             let close = group_end(body, end + 3)?;
             arms.push((program, end + 4..close));
             i = close + 1;

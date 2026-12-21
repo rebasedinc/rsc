@@ -47,7 +47,11 @@ fn invisible_precedence() {
                 token(number, "2", None),
             ],
         )
-        .expect("balanced");
+        .expect("balanced")
+        .with_items();
+        // A shared item parse must leave the original cursor and expression grammar intact.
+        assert_eq!(stream.fragment(Fragment::Expr), Ok(7));
+        assert_eq!(stream.range(4), Some(4..5));
         let tree = stream.expression();
         assert_eq!(tree.diagnostics(), &[]);
         assert_eq!(value(tree.root()), want);

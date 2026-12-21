@@ -292,7 +292,7 @@ impl Stream {
         }
         pieces.extend_from_slice(&tokens[before..]);
         Ok(Self {
-            buffer: buffer(&pieces, tree.edition())?,
+            buffer: buffer(&pieces, tree.edition())?.with_items(),
             pieces,
         })
     }

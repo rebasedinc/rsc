@@ -204,7 +204,27 @@ pub(crate) struct Import<'t> {
     pub(crate) resolved: bool,
 }
 
+struct Textual<'t> {
+    name: &'t str,
+    def: usize,
+    previous: Option<usize>,
+}
+
+impl Model<'_> {
+    // Save the textual scope at each invocation. A child can name a different
+    // macro from its parent, including one brought in through `#[macro_use]`.
+    pub(crate) fn textual<'a>(&'a self, start: Option<usize>, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+        std::iter::successors(start, |&index| self.textual[index].previous)
+            .take(self.textual.len())
+            .filter_map(move |index| {
+                let binding = &self.textual[index];
+                (binding.name == name).then_some(binding.def)
+            })
+    }
+}
+
 pub(crate) struct Model<'t> {
+    textual: Vec<Textual<'t>>,
     pub(crate) links: Option<&'t crate::expand::Links>,
     pub(crate) unavailable: BTreeMap<usize, crate::expand::Error>,
     pub(crate) sites: Vec<Site<'t>>,
@@ -672,8 +692,7 @@ impl<'t> Site<'t> {
                         scope: self.scope,
                         form: Form::Expression,
                         range: start?..group.range().end,
-                        local: None,
-                        previous: None,
+                        textual: self.textual,
                         parts,
                         global,
                         owners: self.owners.clone(),
@@ -699,7 +718,7 @@ struct Collector<'t, 'c> {
     /// The body of each local `macro_rules!` by name.
     bodies: BTreeMap<&'t str, Vec<SyntaxNode<'t>>>,
     expanding: bool,
-    textual: Vec<(&'t str, usize)>,
+    textual: Option<usize>,
     owners: Vec<&'t str>,
 }
 
@@ -717,9 +736,10 @@ pub(crate) fn collect<'t>(
         removed,
         cfg: input.cfg,
         expanding,
-        textual: Vec::new(),
+        textual: None,
         owners: Vec::new(),
         model: Model {
+            textual: Vec::new(),
             links: None,
             unavailable: BTreeMap::new(),
             sites: Vec::new(),
@@ -834,8 +854,7 @@ impl<'t> Collector<'t, '_> {
             scope,
             form,
             range: node.range(),
-            local: None,
-            previous: None,
+            textual: self.textual,
             parts,
             global,
             owners: self.owners.clone(),
@@ -845,13 +864,6 @@ impl<'t> Collector<'t, '_> {
         // Resolve the enclosing call first. Only an eager built-in can request an operand.
         // The next round sees the changed argument and can request its next operand.
         for _ in 0..DEPTH {
-            let mut textual = self
-                .textual
-                .iter()
-                .rev()
-                .filter_map(|&(n, d)| (!current.global && current.parts.as_slice() == [n]).then_some(d));
-            current.local = textual.next();
-            current.previous = textual.next();
             if !current.eager() {
                 break;
             }
@@ -982,7 +994,7 @@ impl<'t> Collector<'t, '_> {
 
     /// Walk a body for blocks that hold items. Such a block is a scope.
     fn body(&mut self, file: usize, node: SyntaxNode<'t>, scope: usize) {
-        let mark = self.textual.len();
+        let mark = self.textual;
         for c in node.child_nodes() {
             if self.expanding && c.kind() != N::Item && c.child_nodes().any(|n| n.kind() == N::Attribute) {
                 match Attrs::read(c, self.cfg, false).active {
@@ -1019,7 +1031,7 @@ impl<'t> Collector<'t, '_> {
             }
         }
         if node.kind() == N::Block {
-            self.textual.truncate(mark);
+            self.textual = mark;
         }
     }
 
@@ -1120,7 +1132,8 @@ impl<'t> Collector<'t, '_> {
                         attrs.export.then_some((name, Ns::Macro)),
                     );
                     if self.expanding {
-                        self.textual.push((name, d));
+                        let previous = self.textual.replace(self.model.textual.len());
+                        self.model.textual.push(Textual { name, def: d, previous });
                     }
                 }
                 return;
@@ -1129,7 +1142,7 @@ impl<'t> Collector<'t, '_> {
         };
         let d = self.add(Def { kind, ..def }, binding);
         self.model.scopes[scope].items.push(d);
-        let mark = self.textual.len();
+        let mark = self.textual;
         if self.expanding {
             self.owners.extend([keyword, name]);
         }
@@ -1153,7 +1166,7 @@ impl<'t> Collector<'t, '_> {
         if self.expanding {
             self.owners.truncate(self.owners.len() - 2);
             if !attrs.macro_use {
-                self.textual.truncate(mark);
+                self.textual = mark;
             }
         }
     }
@@ -1440,11 +1453,8 @@ impl<'t> Collector<'t, '_> {
         binding: (&'t str, usize),
     ) {
         let textual = if !global && path.is_empty() && self.model.modern {
-            self.textual
-                .iter()
-                .rev()
-                .find(|(n, _)| Some((*n, false)) == name)
-                .map(|(_, d)| *d)
+            name.filter(|&(_, types)| !types)
+                .and_then(|(name, _)| self.model.textual(self.textual, name).next())
         } else {
             None
         };

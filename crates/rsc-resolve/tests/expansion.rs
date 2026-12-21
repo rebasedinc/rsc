@@ -289,6 +289,8 @@ fn generated_shadow() {
     for ambiguous in [
         "macro_rules! m {()=>{fn old(){}}} macro_rules! install {()=>{macro_rules! m {()=>{fn new(){}}}}} install!(); m!();",
         "macro_rules! m {()=>{fn old(){}}} macro_rules! install {()=>{emit!();}} macro_rules! emit {()=>{macro_rules! m {()=>{fn new(){}}}}} install!(); m!();",
+        "macro_rules! m {()=>{fn old(){}}} macro_rules! emit {($($t:tt)*)=>{$($t)*}} macro_rules! install {()=>{emit!{macro_rules! m {()=>{fn new(){}}}}}} install!(); m!();",
+        "macro_rules! m {()=>{fn old(){}}} macro_rules! emit {()=>{macro_rules! m {()=>{fn new(){}}}}} macro_rules! route {()=>{emit!();}} macro_rules! install {()=>{route!();}} install!(); m!();",
     ] {
         let view = expand(ambiguous, Edition::E2024);
         assert_eq!(view.gaps()[0].reason, Error::Ambiguous);
@@ -570,5 +572,234 @@ fn documentation_tokens() {
         assert_eq!(view.calls()[copy.step.call].arm, Some(arm));
         let combined = uses.next().expect("stringified spelling");
         assert_eq!(&tree.source()[combined.range], format!("{want:?}").as_bytes());
+    }
+}
+
+/// A large unused arm must not consume the matching budget again for every use of a small arm.
+#[test]
+fn shared_definition() {
+    use std::fmt::Write as _;
+    let mut src = String::from("macro_rules! pick { (large) => { [");
+    src.push_str(&"0,".repeat(8192));
+    src.push_str("] }; ($x:literal) => { $x } } const VALUES: &[usize] = &[");
+    for n in 0..1024 {
+        write!(src, "pick!({n}),").expect("element");
+    }
+    src.push_str("];");
+    let view = expand(&src, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let last = src.rfind("1023").expect("last literal");
+    let leaf = view.uses("lib.rs", 0, last).next().expect("last capture");
+    assert_eq!(leaf.span.range, last..last + 4);
+    assert_eq!(view.calls()[leaf.step.call].arm, Some(1));
+}
+
+/// A failed substitution remains a gap. Repeating its partial output during unrelated work exhausted the token budget.
+#[test]
+fn rejected_output() {
+    let mut src = String::from("macro_rules! reject { ($($x:ident),*) => {");
+    src.push_str(&"const _: u8 = 0;".repeat(512));
+    src.push_str(" $(fn $x(){})+ } } reject!(); mod other;");
+    let other = format!(
+        "macro_rules! step {{ () => {{fn done(){{}}}}; (x $($t:tt)*) => {{step!($($t)*);}} }} step!({});",
+        "x ".repeat(115)
+    );
+    let view = Expanded::read(
+        "test",
+        "lib.rs",
+        input(Edition::E2024),
+        |p| match p {
+            "lib.rs" => Some(src.as_bytes()),
+            "other.rs" => Some(other.as_bytes()),
+            _ => None,
+        },
+        || false,
+    )
+    .expect("bounded crate");
+    let [gap] = view.gaps() else {
+        panic!("one failed repetition")
+    };
+    assert_eq!(gap.reason, Error::Repetition);
+    assert_eq!(gap.name, "reject");
+    assert_eq!(view.calls().last().expect("base case").arm, Some(0));
+}
+
+/// Generated sibling calls that cannot add macro bindings must not use one round per sibling.
+#[test]
+fn nested_siblings() {
+    use std::fmt::Write as _;
+    let mut src = String::from(
+        r#"
+        macro_rules! item {
+            (@impl $n:ident) => {fn $n(){}};
+            ($n:ident) => {item!(@impl $n);}
+        }
+        macro_rules! route { ($n:ident) => {item!($n);} }
+        macro_rules! wrap { ($n:ident) => {route!($n);} }
+    "#,
+    );
+    for n in 0..260 {
+        write!(src, "wrap!(f{n});").expect("call");
+    }
+    src.push_str("fn caller(){ f259(); }");
+    let view = expand(&src, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let facts = view.facts();
+    let call = facts
+        .files()
+        .next()
+        .expect("root")
+        .1
+        .root()
+        .child_nodes()
+        .last()
+        .expect("caller");
+    assert!(matches!(
+        facts.named(0, call.range().start, &["f259"], true),
+        Some(Named::Local(0, _))
+    ));
+}
+
+/// A nullable repetition exposes its suffix. Checking only `$` rejects valid calls and can hide an invalid suffix.
+#[test]
+fn fragment_followers() {
+    let source = r#"
+        macro_rules! check {
+            (($($name:ident: $ty:ty = $arg:expr),* $(,)?) => $v:expr $(,)?) => {
+                $(const $name:$ty = $arg;)*
+                const RESULT: bool = $v;
+            }
+        }
+        check!((N: usize = 2,) => N == 2,);
+        macro_rules! list { ($v:expr $(,)+ end) => { const LAST: usize = $v; } }
+        list!(7,,end);
+        fn read() { let _ = (N, RESULT, LAST); }
+    "#;
+    let view = expand(source, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let facts = view.facts();
+    let caller = facts
+        .files()
+        .next()
+        .expect("root")
+        .1
+        .root()
+        .child_nodes()
+        .last()
+        .expect("reader");
+    for name in ["N", "RESULT", "LAST"] {
+        assert!(
+            matches!(
+                facts.named(0, caller.range().start, &[name], true),
+                Some(Named::Local(0, _))
+            ),
+            "{name}"
+        );
+    }
+    for pattern in [
+        "$e:expr $(,)? bad",
+        "$($e:expr),* bad",
+        "$e:expr $(=> $t:ty)? +",
+        "$($v:vis)?",
+    ] {
+        let src = format!("macro_rules! m {{ ({pattern}) => {{}} }} m!();");
+        let view = expand(&src, Edition::E2024);
+        assert_eq!(
+            view.gaps().first().map(|g| &g.reason),
+            Some(&Error::Definition),
+            "{pattern}"
+        );
+    }
+}
+
+/// A generated matcher owns its unbound names. Dropping its dollar sign loses the inner capture and its source map.
+#[test]
+fn generated_matcher() {
+    let source = r#"
+        macro_rules! generate {
+            ($offset:literal, $($name:ident),+) => {$(
+                fn $name() -> u32 {
+                    macro_rules! add { ($value:expr) => { $value + $offset } }
+                    let value = 37;
+                    add!(value)
+                }
+            )+}
+        }
+        generate!(5, first, second);
+        fn use_both() -> u32 { first() + second() }
+    "#;
+    let view = expand(source, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let [outer, first, second] = view.calls() else {
+        panic!("two generated calls")
+    };
+    assert_eq!(outer.name, "generate");
+    let at = source.find("value)").expect("inner argument");
+    for call in [first, second] {
+        assert_eq!(call.name, "add");
+        assert_eq!(call.parent, Some(0));
+        let [capture] = call.captures.as_slice() else {
+            panic!("one argument")
+        };
+        assert_eq!(capture.name, "value");
+        assert_eq!(capture.inputs[0].range, at..at + 5);
+    }
+    let offset = source.find("5, first").expect("outer argument");
+    let copies: Vec<_> = view
+        .uses("lib.rs", 0, offset)
+        .filter(|leaf| leaf.step.call != 0)
+        .map(|leaf| leaf.step.call)
+        .collect();
+    assert_eq!(copies, [1, 2]);
+}
+
+/// Repeated attributes, generated items and `cfg!` share the unit's fixed options. A later read can change each answer.
+#[test]
+fn configured_rounds() {
+    let source = br#"macro_rules! emit { () => { #[cfg(mode)] fn generated() {} } }
+        #[cfg(mode)] emit!(); const ON: bool = cfg!(mode); const FAST: bool = cfg!(mode="fast");"#;
+    for enabled in [true, false] {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let cfg = |name: &str, value: Option<&str>| {
+            seen.borrow_mut().push((name.to_owned(), value.map(str::to_owned)));
+            Some(if value.is_some() { !enabled } else { enabled })
+        };
+        let view = Expanded::read(
+            "cfg",
+            "lib.rs",
+            Input {
+                cfg: &cfg,
+                ..input(Edition::E2024)
+            },
+            |_| Some(source),
+            || false,
+        )
+        .expect("configured");
+        assert_eq!(view.gaps(), &[]);
+        assert_eq!(
+            *seen.borrow(),
+            [("mode".into(), None), ("mode".into(), Some("fast".into()))]
+        );
+        let facts = view.facts();
+        let tree = facts.files().next().expect("root").1;
+        let item = tree.root().child_nodes().last().expect("last constant");
+        let binding = facts.named(0, item.range().start, &["generated"], true);
+        if enabled {
+            assert!(matches!(binding, Some(Named::Local(0, _))));
+        } else {
+            assert_eq!(binding, Some(Named::Free));
+        }
+        let values: Vec<_> = tree
+            .root()
+            .descendants()
+            .filter(|n| n.kind() == N::Literal)
+            .map(|n| n.text())
+            .collect();
+        let expected: &[&[u8]] = if enabled {
+            &[b"true", b"false"]
+        } else {
+            &[b"false", b"true"]
+        };
+        assert_eq!(values, expected);
     }
 }
