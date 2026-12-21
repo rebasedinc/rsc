@@ -29,6 +29,8 @@ const DERIVES: &[&str] = &[
 /// The built-in attributes that add no item. Each other single-segment attribute can be a macro.
 const INERT: &[&str] = &[
     "allow",
+    "allow_internal_unsafe",
+    "allow_internal_unstable",
     "automatically_derived",
     "cold",
     "collapse_debuginfo",
@@ -52,7 +54,6 @@ const INERT: &[&str] = &[
     "macro_use",
     "must_use",
     "naked",
-    "no_implicit_prelude",
     "no_main",
     "no_mangle",
     "no_std",
@@ -68,6 +69,8 @@ const INERT: &[&str] = &[
     "unstable",
     "rustc_const_stable",
     "rustc_const_unstable",
+    "rustc_diagnostic_item",
+    "rustc_diagnostic_opaque",
     "target_feature",
     "track_caller",
     "type_length_limit",
@@ -122,6 +125,8 @@ pub(crate) struct Scope<'t> {
     pub(crate) space: Space,
     /// Textual macros escape this module through `#[macro_use]`.
     pub(crate) macro_use: bool,
+    /// This module or an enclosing module disables implicit names.
+    pub(crate) no_prelude: bool,
     /// The definition of a module, an enum or a trait. A block has the definition of the root.
     pub(crate) def: usize,
     pub(crate) names: BTreeMap<Key<'t>, Decl<'t>>,
@@ -232,6 +237,10 @@ pub(crate) struct Model<'t> {
     pub(crate) scopes: Vec<Scope<'t>>,
     pub(crate) defs: Vec<Def<'t>>,
     pub(crate) imports: Vec<Import<'t>>,
+    /// Only the last prelude glob supplies implicit names. None adds names to its module.
+    pub(crate) preludes: BTreeSet<usize>,
+    /// Definition index to compiler operation. A re-export can change the path to the definition.
+    pub(crate) builtins: BTreeMap<usize, &'t str>,
     /// The names that the output of an unexpanded macro can write.
     pub(crate) seeds: BTreeSet<&'t str>,
     /// Each definition whose binding a later definition of its name replaced. Only a macro rewrite allows the pair.
@@ -242,12 +251,20 @@ pub(crate) struct Model<'t> {
     pub(crate) partial: Option<&'static str>,
 }
 
+enum Registration<'t> {
+    ByName,
+    Named(&'t str),
+}
+
 /// The facts of the attributes of one item.
 struct Attrs<'t> {
     active: Option<bool>,
     path: Option<&'t str>,
     export: bool,
     macro_use: bool,
+    prelude: bool,
+    no_prelude: bool,
+    builtin: Option<Registration<'t>>,
     /// An attribute macro or a derive outside the standard library can add items.
     unknown: Option<&'t str>,
 }
@@ -307,6 +324,7 @@ pub(crate) fn header<'t>(words: &[Token<'t>]) -> (&'t str, &'t str) {
                         | "static"
                         | "extern"
                         | "macro_rules"
+                        | "macro"
                 )
             })
             .unwrap_or_default()
@@ -454,6 +472,9 @@ impl<'t> Attrs<'t> {
             path: None,
             export: false,
             macro_use: false,
+            prelude: false,
+            no_prelude: false,
+            builtin: None,
             unknown: None,
         };
         for attribute in node.child_nodes().filter(|c| c.kind() == N::Attribute) {
@@ -517,6 +538,13 @@ impl<'t> Attrs<'t> {
             }
             ["macro_use"] => self.macro_use = true,
             ["macro_export"] => self.export = true,
+            ["prelude_import"] => self.prelude = true,
+            ["no_implicit_prelude"] => self.no_prelude = true,
+            ["rustc_builtin_macro"] => match rest {
+                [] => self.builtin = Some(Registration::ByName),
+                [("(", _), (name, k), (")", _)] if word(*k) => self.builtin = Some(Registration::Named(name)),
+                _ => self.unknown = Some("rustc_builtin_macro"),
+            },
             [tool, _, ..] if TOOLS.contains(tool) => {}
             [one] if INERT.contains(one) => {}
             _ => self.unknown = Some(path.last().copied().unwrap_or("attribute")),
@@ -646,7 +674,7 @@ fn select<'t>(item: SyntaxNode<'t>, cfg: Cfg<'_>) -> Option<Option<SyntaxNode<'t
 
 impl<'t> Site<'t> {
     /// One macro argument of an eager built-in. Leave each child token tree opaque until its call resolves.
-    fn operand(&self) -> Option<Self> {
+    pub(crate) fn operand(&self) -> Option<Self> {
         let mut parts = Vec::new();
         let mut start = None;
         let mut global = false;
@@ -681,7 +709,6 @@ impl<'t> Site<'t> {
                         parts,
                         global,
                         owners: self.owners.clone(),
-                        operand: None,
                     });
                 }
                 _ => {}
@@ -732,6 +759,8 @@ pub(crate) fn collect<'t>(
             scopes: Vec::new(),
             defs: Vec::new(),
             imports: Vec::new(),
+            preludes: BTreeSet::new(),
+            builtins: BTreeMap::new(),
             seeds: BTreeSet::new(),
             lost: Vec::new(),
             externs: input.crates.iter().map(|c| (*c).to_owned()).collect(),
@@ -772,6 +801,7 @@ impl<'t> Collector<'t, '_> {
             parent,
             space,
             macro_use: false,
+            no_prelude: parent.is_some_and(|s| self.model.scopes[s].no_prelude),
             def,
             names: BTreeMap::new(),
             shadowed: BTreeMap::new(),
@@ -832,7 +862,7 @@ impl<'t> Collector<'t, '_> {
             .map(|t| t.0)
             .collect();
         let global = path.text().starts_with(b"::");
-        let mut site = Site {
+        self.model.sites.push(Site {
             file,
             node,
             group,
@@ -843,19 +873,7 @@ impl<'t> Collector<'t, '_> {
             parts,
             global,
             owners: self.owners.clone(),
-            operand: None,
-        };
-        let mut current = &mut site;
-        // Resolve the enclosing call first. Only an eager built-in can request an operand.
-        // The next round sees the changed argument and can request its next operand.
-        for _ in 0..DEPTH {
-            if !current.eager() {
-                break;
-            }
-            let Some(operand) = current.operand() else { break };
-            current = current.operand.insert(Box::new(operand));
-        }
-        self.model.sites.push(site);
+        });
     }
 
     /// Read an item-level macro call: a path, `!` and a token tree. A selected `cfg_if!` or `cfg_select!` branch adds
@@ -967,7 +985,9 @@ impl<'t> Collector<'t, '_> {
     }
 
     fn module(&mut self, file: usize, body: SyntaxNode<'t>, scope: usize) {
-        match Attrs::read(body, self.cfg, true).active {
+        let attrs = Attrs::read(body, self.cfg, true);
+        self.model.scopes[scope].no_prelude |= attrs.no_prelude;
+        match attrs.active {
             Some(true) => {}
             Some(false) => return,
             None => return self.partial("cfg"),
@@ -1081,6 +1101,7 @@ impl<'t> Collector<'t, '_> {
             "mod" => {
                 let inner = self.scope(Some(scope), Space::Module, self.model.defs.len());
                 self.model.scopes[inner].macro_use = attrs.macro_use;
+                self.model.scopes[inner].no_prelude |= attrs.no_prelude;
                 (DefKind::Mod(inner), Some((name, Ns::Type)))
             }
             "enum" => {
@@ -1098,8 +1119,10 @@ impl<'t> Collector<'t, '_> {
                 (DefKind::ExternCrate, Some((named, Ns::Type)))
             }
             "extern" => return self.foreign(file, node, scope, module),
-            "macro_rules" => {
-                if let Some(tokens) = child(node, N::TokenTree) {
+            "macro_rules" | "macro" if kind == "macro_rules" || attrs.builtin.is_some() => {
+                if attrs.builtin.is_none()
+                    && let Some(tokens) = child(node, N::TokenTree)
+                {
                     self.bodies.entry(name).or_default().push(tokens);
                 }
                 if attrs.export || self.expanding {
@@ -1109,14 +1132,23 @@ impl<'t> Collector<'t, '_> {
                             scope: if attrs.export { 0 } else { scope },
                             nominal: if attrs.export {
                                 Visibility::Public
+                            } else if kind == "macro" {
+                                nominal
                             } else {
                                 Visibility::Restricted(0)
                             },
                             ..def
                         },
-                        attrs.export.then_some((name, Ns::Macro)),
+                        (attrs.export || kind == "macro").then_some((name, Ns::Macro)),
                     );
-                    if self.expanding {
+                    if let Some(registration) = attrs.builtin {
+                        let operation = match registration {
+                            Registration::ByName => name,
+                            Registration::Named(op) => op,
+                        };
+                        self.model.builtins.insert(d, operation);
+                    }
+                    if self.expanding && kind == "macro_rules" {
                         let previous = self.textual.replace(self.model.textual.len());
                         self.model.textual.push(Textual { name, def: d, previous });
                     }
@@ -1144,7 +1176,13 @@ impl<'t> Collector<'t, '_> {
             DefKind::Enum(inner) => self.variants(file, node, d, inner),
             DefKind::Trait(inner) => self.members(file, node, d, Some(inner)),
             DefKind::Impl(_) => self.members(file, node, d, None),
-            DefKind::Use => self.imports(node, scope, d, nominal),
+            DefKind::Use => {
+                let first = self.model.imports.len();
+                self.imports(node, scope, d, nominal);
+                if attrs.prelude && matches!(&self.model.imports[first..], [Import { name: None, .. }]) {
+                    self.model.preludes.insert(first);
+                }
+            }
             DefKind::Alias if self.expanding => self.body(file, node, scope),
             DefKind::Fn | DefKind::Const | DefKind::Static => self.body(file, node, scope),
             _ => {}

@@ -257,6 +257,22 @@ impl TokenBuffer {
         )
     }
 
+    /// Check the condition and separator of `assert!` without the outer delimiters.
+    /// The panic macro owns the remaining tokens. The condition uses the full expression grammar in every edition.
+    ///
+    /// # Errors
+    /// Return the first error in the condition or a missing comma before the message.
+    pub fn assertion_condition(&self) -> Result<(), ParseDiagnostic> {
+        let mut p = self.parser();
+        p.tree.leaves = self.leaves();
+        p.skip_trivia();
+        p.expr();
+        if !p.eof() && !p.at(b",") {
+            p.missing_after("assertion comma");
+        }
+        p.tree.errors.into_iter().next().map_or(Ok(()), Err)
+    }
+
     /// Parse the arguments of `cfg_select!` without the outer delimiters.
     /// Check each arm as an item list, statement list, expression, type or pattern before selection.
     ///

@@ -371,21 +371,43 @@ fn reexport_coverage() {
 }
 
 /// String and byte observations must trace back to the file and to the argument of each eager call.
+/// An alias named `include` must not turn a string observation into an inclusion of Rust source.
 #[test]
 fn combined_sources() {
     let root = r#"
         const TEXT:&str=include_str!(concat!("sub/", "value"));
         const BYTES:&[u8]=include_bytes!("sub/value");
+        use core::include_str as include;
+        const ALIAS:&str=include!("sub/value");
     "#;
-    let files = Files(&[("lib.rs", root), ("sub/value", "a\n\"")]);
-    let project = Project::read(&[unit("reader", "lib.rs", &[])], &files, || false).expect("reader");
+    let files = Files(&[
+        ("lib.rs", root),
+        ("sub/value", "a\n\""),
+        (
+            "core.rs",
+            "#[rustc_builtin_macro] #[macro_export] macro_rules! include_str { ($file:expr) => {{}} }",
+        ),
+    ]);
+    let units = [
+        unit("core", "core.rs", &[]),
+        unit(
+            "reader",
+            "lib.rs",
+            &[Link {
+                name: "core",
+                unit: "core",
+            }],
+        ),
+    ];
+    let project = Project::read(&units, &files, || false).expect("reader");
     let view = project.view("reader").expect("view");
     assert_eq!(view.gaps(), &[]);
     let facts = view.facts();
     let source = facts.files().next().expect("root").1.source();
     let id = view.file("sub/value").expect("input");
     let outputs: Vec<_> = view.uses("lib.rs", id, 1).map(|o| &source[o.range]).collect();
-    assert_eq!(outputs, [br#""a\n\"""#.as_slice(), br#"b"a\n\"""#.as_slice()]);
+    let string = br#""a\n\"""#.as_slice();
+    assert_eq!(outputs, [string, br#"b"a\n\"""#.as_slice(), string]);
     let key = root.find("sub/").expect("concat argument");
     let text = view.uses("lib.rs", 0, key).next().expect("combined input");
     assert_eq!(&source[text.range], outputs[0]);
@@ -601,4 +623,293 @@ fn cfg_select_alias() {
         .find(|n| n.kind() == N::Type)
         .expect("type");
     assert_eq!(ty.text(), b"u16");
+}
+
+/// A prelude glob supplies unqualified names across modules. Treating it as an ordinary glob
+/// leaks a qualified name and misses nested calls. Textual definitions and explicit imports win.
+#[test]
+fn prelude_scope() {
+    let source = r"
+        mod p {
+            macro_rules! probe { () => {17} }
+            pub(crate) use probe;
+            macro_rules! hidden { () => {42} }
+            use hidden;
+        }
+        #[prelude_import] use crate::alt::*;
+        #[prelude_import] use crate::p::*;
+        mod nested { pub const V:u32=probe!(); }
+        mod local { macro_rules! probe { () => {31} } pub const V:u32=probe!(); }
+        mod alt { macro_rules! other { () => {12} } pub(crate) use other; }
+        mod direct { use crate::alt::other as probe; pub const V:u32=probe!(); }
+        #[no_implicit_prelude] mod disabled { mod child { pub const V:u32=probe!(); } }
+        mod excluded { #![no_implicit_prelude] pub const V:u32=probe!(); }
+        pub const ROOT:u32=crate::probe!();
+        pub const OLD:u32=crate::other!();
+        pub const PRIVATE:u32=hidden!();
+    ";
+    let files = Files(&[("lib.rs", source)]);
+    let units = [unit("u", "lib.rs", &[])];
+    let project = Project::read(&units, &files, || false).expect("project");
+    let view = project.view("u").expect("view");
+    let defs = view
+        .calls()
+        .iter()
+        .map(|call| {
+            source
+                .get(call.definition.as_ref().expect("macro").range.clone())
+                .expect("macro source")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        defs,
+        [
+            "macro_rules! probe { () => {17} }",
+            "macro_rules! probe { () => {31} }",
+            "macro_rules! other { () => {12} }"
+        ]
+    );
+    assert_eq!(
+        view.gaps().iter().map(|g| &g.reason).collect::<Vec<_>>(),
+        [
+            &Error::Unresolved("probe".into()),
+            &Error::Unresolved("probe".into()),
+            &Error::Unresolved("crate::probe".into()),
+            &Error::Unresolved("crate::other".into()),
+            &Error::Unresolved("hidden".into()),
+        ]
+    );
+}
+
+/// Diagnostic attributes leave rules intact. A compiler marker replaces the body with an operation.
+/// Compiling its documentation body would erase the assertion or use the wrong configuration.
+#[test]
+fn marked_macros() {
+    let source = r#"
+        #[macro_use] mod macros {
+            #[rustc_diagnostic_item = "probe_macro"]
+            #[allow_internal_unstable(edition_panic)]
+            #[rustc_diagnostic_opaque]
+            macro_rules! probe {
+                ($v:expr) => { if $crate::cfg!(feature="target") { $crate::verify!($v); } }
+            }
+            mod builtins {
+                #[rustc_builtin_macro] #[macro_export]
+                macro_rules! cfg { ($($tt:tt)*) => {false} }
+                #[rustc_builtin_macro(assert)] #[macro_export]
+                macro_rules! verify { ($($tt:tt)*) => {()} }
+            }
+        }
+        mod nested {
+            macro_rules! verify { ($v:expr) => {9} }
+            pub fn f(ok:bool) { probe!(ok); }
+            const V:u8=verify!(false);
+        }
+    "#;
+    let files = Files(&[("lib.rs", source)]);
+    let units = [unit("u", "lib.rs", &[])];
+    let project = Project::read(&units, &files, || false).expect("project");
+    let view = project.view("u").expect("view");
+    let calls = view
+        .calls()
+        .iter()
+        .map(|c| (c.name.as_str(), c.parent, c.arm))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        calls,
+        [
+            ("probe", None, Some(0)),
+            ("verify", None, Some(0)),
+            ("crate::cfg", Some(0), None)
+        ]
+    );
+    let [gap] = view.gaps() else {
+        panic!("one compiler operation")
+    };
+    assert_eq!(gap.name, "crate::verify");
+    assert_eq!(gap.reason, Error::Unsupported("assert".into()));
+    let facts = view.facts();
+    let bytes = facts.files().next().expect("root").1.root().text();
+    let produced = |call, value: &[u8]| {
+        view.occurrences("lib.rs")
+            .any(|o| o.step.call == call && &bytes[o.range] == value)
+    };
+    assert!(produced(2, b"true"));
+    assert!(produced(1, b"9"));
+    let input = source.find("ok);").expect("argument");
+    let usage = view.uses("lib.rs", 0, input).next().expect("forwarded argument");
+    assert_eq!(usage.step.call, 0);
+    assert_eq!(&bytes[usage.range], b"ok");
+}
+
+/// A re-export changes the path but keeps the compiler operation and its defining unit.
+/// Dispatch by spelling expands the placeholder body or loses an eager operand.
+#[test]
+fn linked_builtins() {
+    let origin = r#"
+        #[allow_internal_unsafe]
+        #[cfg_attr(all(), rustc_builtin_macro(cfg))] #[macro_export]
+        macro_rules! enabled { ($($tt:tt)*) => {false} }
+        #[rustc_builtin_macro(concat)] #[macro_export]
+        macro_rules! append { ($($tt:tt)*) => {"placeholder"} }
+        #[rustc_builtin_macro(assert)] #[macro_export]
+        macro_rules! verify { ($($tt:tt)*) => {()} }
+    "#;
+    let files = Files(&[
+        ("origin.rs", origin),
+        (
+            "facade.rs",
+            "pub use renamed::{enabled as active, verify as require, append as join};",
+        ),
+        (
+            "lib.rs",
+            r#"
+            macro_rules! enabled { () => {false} }
+            pub const ACTIVE:bool=api::active!(all());
+            pub const WORD:&str=api::join!("a",stringify!(b));
+            pub fn f(ok:bool){ api::require!(ok); }
+        "#,
+        ),
+    ]);
+    let units = [
+        unit("origin", "origin.rs", &[]),
+        unit("facade", "facade.rs", RENAMED),
+        unit("user", "lib.rs", API),
+    ];
+    let project = Project::read(&units, &files, || false).expect("project");
+    let view = project.view("user").expect("user");
+    let [gap] = view.gaps() else {
+        panic!("one compiler operation")
+    };
+    assert_eq!(
+        (&*gap.name, &gap.reason),
+        ("api::require", &Error::Unsupported("assert".into()))
+    );
+    let def = binding(&project, "user", "require", Namespace::Macro).expect("binding");
+    assert_eq!(def.unit, "origin");
+    assert!(
+        origin
+            .get(def.source.range)
+            .expect("definition")
+            .contains("macro_rules! verify")
+    );
+    let [cfg, word, join] = view.calls() else {
+        panic!("three successful calls")
+    };
+    assert_eq!(
+        (cfg.name.as_str(), word.name.as_str(), join.name.as_str()),
+        ("api::active", "stringify", "api::join")
+    );
+    assert!(view.calls().iter().all(|c| c.arm.is_none()));
+    assert_eq!(join.operands, [1]);
+    let facts = view.facts();
+    let text = std::str::from_utf8(facts.files().next().expect("root").1.root().text())
+        .expect("text")
+        .split_whitespace()
+        .collect::<String>();
+    assert!(text.contains("ACTIVE:bool=(true);"), "{text}");
+    assert!(text.contains("WORD:&str=(\"ab\");"), "{text}");
+}
+
+/// A query for a macro that expansion declined must preserve the textual binding or its ambiguity.
+/// A generated definition that conflicts with an authored one gives E0659.
+#[test]
+fn declined_binding() {
+    let source = r"
+        #[rustc_builtin_macro(assert)] macro_rules! verify { ($e:expr) => {()} }
+        fn check() { verify!(false); }
+        macro_rules! m { () => {0} }
+        macro_rules! install { () => { macro_rules! m { () => {1} } } }
+        install!();
+        fn f() { m!(); }
+    ";
+    let files = Files(&[("lib.rs", source)]);
+    let units = [unit("u", "lib.rs", &[])];
+    let project = Project::read(&units, &files, || false).expect("project");
+    let view = project.view("u").expect("view");
+    let [verify, conflict] = view.gaps() else {
+        panic!("two declined calls")
+    };
+    assert_eq!(verify.reason, Error::Unsupported("assert".into()));
+    assert_eq!(conflict.reason, Error::Ambiguous);
+    let check = binding(&project, "u", "verify", Namespace::Macro).expect("textual definition");
+    assert!(
+        source
+            .get(check.source.range)
+            .expect("source")
+            .contains("macro_rules! verify")
+    );
+    assert_eq!(binding(&project, "u", "m", Namespace::Macro), Err(Error::Ambiguous));
+}
+
+/// Disabling implicit imports hides ordinary prelude macros. Compiler built-ins still exist in
+/// the default environment. An explicit replacement prelude controls which of them remain available.
+#[test]
+fn builtin_prelude() {
+    let files = Files(&[
+        ("default.rs", "#![no_implicit_prelude] pub const OK:bool=cfg!(all());"),
+        (
+            "custom.rs",
+            r"
+            mod p {
+                #[rustc_builtin_macro(cfg)] pub macro enabled($($t:tt)*) {false}
+            }
+            #[prelude_import] use crate::p::*;
+            mod inner { pub const OK:bool=enabled!(all()); pub const MISSING:bool=cfg!(all()); }
+        ",
+        ),
+    ]);
+    let units = [unit("default", "default.rs", &[]), unit("custom", "custom.rs", &[])];
+    let project = Project::read(&units, &files, || false).expect("project");
+    let normal = project.view("default").expect("default");
+    assert_eq!(normal.gaps(), &[]);
+    let custom = project.view("custom").expect("custom");
+    let [gap] = custom.gaps() else {
+        panic!("one missing name")
+    };
+    assert_eq!(gap.reason, Error::Unresolved("cfg".into()));
+    for (key, path) in [("default", "default.rs"), ("custom", "custom.rs")] {
+        let view = project.view(key).expect("unit");
+        let [call] = view.calls() else {
+            panic!("one compiler call")
+        };
+        assert_eq!(call.arm, None);
+        let facts = view.facts();
+        let bytes = facts.files().next().expect("root").1.root().text();
+        assert!(view.occurrences(path).any(|o| &bytes[o.range] == b"true"));
+    }
+}
+
+/// The compiler parses the assertion condition before it handles the panic message.
+/// A blanket refusal hides malformed input. The first comma can belong to a generic argument list.
+#[test]
+fn assertion_condition() {
+    use rsc_syntax::ParseError;
+    let source = r#"
+        #[rustc_builtin_macro(assert)] macro_rules! verify { ($($t:tt)*) => {()} }
+        fn test(v:bool) {
+            verify!();
+            verify!(v == , "bad");
+            verify!(v "bad");
+            verify!(f::<u8,u16>(1,2), "bad");
+            verify!(const {true});
+        }
+    "#;
+    let files = Files(&[("lib.rs", source)]);
+    let mut unit = unit("u", "lib.rs", &[]);
+    unit.input.edition = Edition::E2018;
+    let units = [unit];
+    let project = Project::read(&units, &files, || false).expect("project");
+    let view = project.view("u").expect("unit");
+    assert!(view.calls().is_empty());
+    assert_eq!(
+        view.gaps().iter().map(|g| &g.reason).collect::<Vec<_>>(),
+        [
+            &Error::Syntax(ParseError::Expected("expression")),
+            &Error::Syntax(ParseError::Expected("expression")),
+            &Error::Syntax(ParseError::Expected("assertion comma")),
+            &Error::Unsupported("assert".into()),
+            &Error::Unsupported("assert".into()),
+        ]
+    );
 }

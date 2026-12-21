@@ -1,6 +1,6 @@
 //! Eager built-ins consume classified arguments after their nested calls resolve.
 //! Only the request host can supply files and environment variables.
-use super::{Budget, Contribution, Error, Expanded, Form, Piece, Round, Site, matcher, origins};
+use super::{Budget, Contribution, Error, Expanded, Form, Piece, Round, matcher, origins};
 use crate::{directory, join};
 use rsc_syntax::stream::Spacing;
 use rsc_syntax::{Kind, Literal, parse, parse_expression};
@@ -34,13 +34,13 @@ fn strings(args: &[Piece], name: &str, budget: &mut Budget) -> Result<Vec<String
 impl Expanded<'_> {
     pub(super) fn observe(
         &self,
-        site: &Site<'_>,
+        name: &str,
+        form: Form,
         head: &Piece,
         args: &[Piece],
         budget: &mut Budget,
         round: &mut Round,
     ) -> Result<matcher::Match, Error> {
-        let name = site.parts[0];
         let values = strings(args, name, budget)?;
         let call = (self.slot(), self.calls.len() + round.pending.len());
         let mut output = Vec::new();
@@ -110,7 +110,7 @@ impl Expanded<'_> {
                 let file = self.file(&path).ok_or(Error::Definition)?;
                 observation = Some(super::Observation::File(file));
                 if name == "include" {
-                    let tree = match site.form {
+                    let tree = match form {
                         Form::Item => parse(bytes, self.input.edition),
                         Form::Expression | Form::Statement => parse_expression(bytes, self.input.edition),
                         _ => return Err(Error::Unsupported(name.into())),

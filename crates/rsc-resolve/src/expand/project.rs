@@ -112,6 +112,7 @@ type Exports = BTreeMap<(Ns, String), Result<Address, Error>>;
 #[derive(Debug)]
 struct Interface {
     symbols: Vec<Symbol>,
+    builtins: BTreeMap<usize, String>,
     paths: BTreeMap<usize, String>,
     // A private name must not turn into a missing external name or a prelude fallback.
     names: BTreeMap<usize, Exports>,
@@ -164,6 +165,14 @@ impl Links {
 
     pub(super) fn path(&self, unit: usize, file: usize) -> Option<&str> {
         Some(self.dependencies.get(&unit)?.paths.get(&file)?)
+    }
+
+    pub(super) fn builtin(&self, address: Address) -> Option<&str> {
+        self.dependencies
+            .get(&address.unit)?
+            .builtins
+            .get(&address.def)
+            .map(String::as_str)
     }
 
     pub(super) fn rules(&self, address: Address) -> Result<(&Span, &[Piece]), Error> {
@@ -313,7 +322,16 @@ impl<'s> Project<'s> {
             .map(|t| t.0)
             .collect();
         let root = view.crate_root(name, path.range());
-        let address = model.bound(scope, &parts, path.text().starts_with(b"::"), ns, root)?;
+        let address = if ns == Ns::Macro
+            && let Some(site) = model
+                .sites
+                .iter()
+                .find(|s| s.file == file && s.range.start == path.range().start)
+        {
+            view.macro_binding(&loaded, &model, site)?
+        } else {
+            model.bound(scope, &parts, path.text().starts_with(b"::"), ns, root)?
+        };
         let (unit, _, interface) = self.units.get(address.unit).ok_or(Error::Definition)?;
         let symbol = interface.symbols.get(address.def).ok_or(Error::Definition)?;
         Ok(Binding {
@@ -373,9 +391,12 @@ impl Expanded<'_> {
         let loaded = self.loaded();
         let model = loaded.model(&self.input, true, Some(self));
         let mut symbols = Vec::with_capacity(model.defs.len());
-        for def in &model.defs {
+        for (index, def) in model.defs.iter().enumerate() {
             let file = self.files[&loaded.files[def.file].0].id;
-            let rules = if def.kind == DefKind::Macro && def.nominal == Visibility::Public {
+            let rules = if def.kind == DefKind::Macro
+                && def.nominal == Visibility::Public
+                && !model.builtins.contains_key(&index)
+            {
                 let body = def
                     .node
                     .child_nodes()
@@ -434,6 +455,11 @@ impl Expanded<'_> {
         let paths = self.files.iter().map(|(path, file)| (file.id, path.clone())).collect();
         Ok(Interface {
             symbols,
+            builtins: model
+                .builtins
+                .into_iter()
+                .map(|(index, name)| (index, name.to_owned()))
+                .collect(),
             paths,
             names,
             missing,

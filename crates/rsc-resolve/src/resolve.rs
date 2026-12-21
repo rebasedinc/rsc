@@ -399,7 +399,16 @@ impl<'t> Model<'t> {
     ) -> Result<Option<Decl<'t>>, Error> {
         let (&name, prefix) = path.split_last().ok_or(Error::Definition)?;
         if prefix.is_empty() && !global {
-            return Ok(self.first(scope, name, ns, None));
+            let local = self.first(scope, name, ns, None);
+            if local.is_none()
+                && !self.scopes[scope].no_prelude
+                && let Some(&i) = self.preludes.last()
+            {
+                return Ok(self
+                    .lookup(i, name, ns)
+                    .filter(|d| self.accessible(self.decl_vis(*d), self.imports[i].scope)));
+            }
+            return Ok(local);
         }
         match self.module_from(scope, prefix, global, false, root)? {
             Target::Scope(target) => {
@@ -598,6 +607,10 @@ impl<'t> Model<'t> {
         };
         let mut changed = self.imports[i].target != target;
         self.imports[i].target = target;
+        // The prelude is a fallback for unqualified paths. A normal glob would also bind `crate::name`.
+        if self.preludes.contains(&i) {
+            return changed;
+        }
         let mut add = Vec::new();
         match name {
             Some(name) => {

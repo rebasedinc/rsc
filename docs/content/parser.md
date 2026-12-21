@@ -61,6 +61,11 @@ For file and environment reads, `Ok(None)` means absent. Report a denied, unsupp
 4. Use `uses` or `uses_in` to find copies of an input in each output file. Keep their bindings separate.
 
 Check `gaps()` before relying on coverage. Cancellation or a request limit discards the view.
+For a macro call, `Error::Unresolved` means the reader could not bind the path.
+`Error::Unsupported` can identify a compiler operation even when `Project::resolve` finds its declaration.
+For example, the library declares `assert!`, but the compiler supplies the panic path and message.
+Use `Gap::name` for the path at the call site. An alias can differ from the operation name.
+
 A binding alone cannot justify a [macro argument edit](clippy.md#check-a-macro-argument).
 
 ## Work with incomplete input

@@ -37,7 +37,6 @@ pub(crate) struct Site<'t> {
     pub node: SyntaxNode<'t>,
     pub group: SyntaxNode<'t>,
     pub range: Range<usize>,
-    pub operand: Option<Box<Site<'t>>>,
     pub scope: usize,
     pub form: Form,
     pub textual: Option<usize>,
@@ -46,14 +45,32 @@ pub(crate) struct Site<'t> {
     pub owners: Vec<&'t str>,
 }
 
-impl Site<'_> {
-    pub(crate) fn eager(&self) -> bool {
-        !self.global
-            && matches!(
-                self.parts.as_slice(),
-                ["include" | "include_bytes" | "include_str" | "env" | "option_env" | "concat"]
-            )
+impl<'t> Site<'t> {
+    // A source-only request may have no library interface for the default prelude.
+    fn fallback(&self, prelude: bool) -> Option<&'t str> {
+        match self.parts.as_slice() {
+            ["crate" | "core" | "std", "cfg_select"] => Some("cfg_select"),
+            [name]
+                if !self.global
+                    && prelude
+                    && (eager(name)
+                        || matches!(
+                            *name,
+                            "stringify" | "cfg" | "cfg_select" | "line" | "column" | "file" | "module_path"
+                        )) =>
+            {
+                Some(name)
+            }
+            _ => None,
+        }
     }
+}
+
+fn eager(name: &str) -> bool {
+    matches!(
+        name,
+        "include" | "include_bytes" | "include_str" | "env" | "option_env" | "concat"
+    )
 }
 
 /// Why the resolver cannot supply an answer. Only the compiler issues a verdict.
@@ -188,6 +205,11 @@ struct Compiled {
     // Reuse only a declarative refusal, with this exact definition, call stream,
     // grammar and recursion limit. Host reads and unresolved names never enter here.
     refused: BTreeMap<(usize, usize, usize, Form, usize), Error>,
+}
+
+enum Callee<'a> {
+    Rules(&'a mut Compiled),
+    Builtin(&'a str),
 }
 
 #[derive(Default)]
@@ -411,6 +433,45 @@ impl<'s> Expanded<'s> {
         Err(Error::RoundLimit)
     }
 
+    // Use the same textual and path lookup for expansion and for calls left in the syntax tree.
+    fn macro_binding<'t>(
+        &self,
+        loaded: &Loaded<'_>,
+        model: &collect::Model<'t>,
+        site: &Site<'t>,
+    ) -> Result<Address, Error> {
+        let path = &loaded.files[site.file].0;
+        if !site.global
+            && let [name] = site.parts.as_slice()
+        {
+            let mut names = model.textual(site.textual, name);
+            if let Some(def) = names.next() {
+                // A generated definition cannot displace a name from another expansion at an authored call.
+                // An authored declaration can shadow either one.
+                let context = |d: usize| {
+                    let item = &model.defs[d];
+                    self.span(self.files[&loaded.files[item.file].0].id, item.node).context
+                };
+                if let Some(previous) = names.next()
+                    && let current = context(def)
+                    && current != 0
+                    && current != self.site_span(self.files[path].id, site).context
+                    && current != context(previous)
+                {
+                    return Err(Error::Ambiguous);
+                }
+                return Ok(Address { unit: self.slot(), def });
+            }
+        }
+        model.bound(
+            site.scope,
+            &site.parts,
+            site.global,
+            crate::Namespace::Macro,
+            self.crate_root(path, site.range.clone()),
+        )
+    }
+
     fn round(
         &self,
         loaded: &Loaded<'_>,
@@ -471,30 +532,27 @@ impl<'s> Expanded<'s> {
                 let def = &model.defs[d];
                 (self.files[&loaded.files[def.file].0].id, def.node)
             };
-            let (definition, previous) = loop {
-                if !site.global
-                    && let [name] = site.parts.as_slice()
-                {
-                    let mut names = model.textual(site.textual, name);
-                    if let Some(def) = names.next() {
-                        break (Ok(Address { unit: self.slot(), def }), names.next());
-                    }
-                }
-                let resolved = model.bound(
-                    site.scope,
-                    &site.parts,
-                    site.global,
-                    crate::Namespace::Macro,
-                    self.crate_root(path, site.range.clone()),
-                );
+            let mut operand;
+            let mut remaining = collect::DEPTH;
+            let (definition, operation) = loop {
+                let resolved = self.macro_binding(loaded, &model, site);
+                let operation = match &resolved {
+                    Ok(address) if address.unit == self.slot() => model.builtins.get(&address.def).copied(),
+                    Ok(address) => self.links.builtin(*address),
+                    Err(Error::Unresolved(_)) => site.fallback(model.preludes.is_empty()),
+                    _ => None,
+                };
+                // Only the selected operation can request an eager operand. An alias can hide its name.
                 if self.observed
-                    && matches!(resolved, Err(Error::Unresolved(_)))
-                    && let Some(child) = site.operand.as_deref()
+                    && operation.is_some_and(eager)
+                    && let Some(child) = site.operand()
                 {
-                    site = child;
+                    remaining = remaining.checked_sub(1).ok_or(Error::Limit)?;
+                    operand = child;
+                    site = &operand;
                     continue;
                 }
-                break (resolved, None);
+                break (resolved, operation);
             };
             let location = self.site_span(id, site);
             budget.site = Some(location.clone());
@@ -504,22 +562,12 @@ impl<'s> Expanded<'s> {
                 name: site.parts.join("::"),
                 reason,
             };
-            // A generated definition cannot displace a name from a different expansion
-            // at an authored call. An authored declaration can shadow either one.
-            if let (Ok(local), Some(previous)) = (&definition, previous) {
-                let (file, node) = item(local.def);
-                let context = self.span(file, node).context;
-                let (other, old) = item(previous);
-                if context != 0 && context != location.context && context != self.span(other, old).context {
-                    round.gaps.push(gap(Error::Ambiguous));
-                    continue;
-                }
-            }
-            let rules = match definition {
+            let callee = match definition {
+                _ if let Some(op) = operation => Callee::Builtin(op),
                 Ok(addr) if addr.unit == self.slot() => {
                     let (file, node) = item(addr.def);
                     let Range { start, end } = node.range();
-                    Some(matches.get(RuleKey::Local { file, start, end }, budget, || {
+                    Callee::Rules(matches.get(RuleKey::Local { file, start, end }, budget, || {
                         let body = node
                             .child_nodes()
                             .find(|n| n.kind() == N::TokenTree)
@@ -527,25 +575,30 @@ impl<'s> Expanded<'s> {
                         Ok((self.span(file, node), self.pieces(file, body)?))
                     })?)
                 }
-                Ok(addr) => Some(matches.get(RuleKey::Imported(addr), budget, || {
+                Ok(addr) => Callee::Rules(matches.get(RuleKey::Imported(addr), budget, || {
                     let (span, tokens) = self.links.rules(addr)?;
                     Ok((span.clone(), tokens.to_vec()))
                 })?),
-                Err(Error::Unresolved(_)) => None,
+                Err(Error::Unresolved(_)) => {
+                    round.gaps.push(gap(Error::Unresolved(site.parts.join("::"))));
+                    continue;
+                }
                 Err(reason) => {
                     round.gaps.push(gap(reason));
                     continue;
                 }
             };
             let call = (id, site.range.start, site.range.end, site.form, round.recursion_limit);
-            if let Some(reason) = rules.as_ref().and_then(|d| d.refused.get(&call)) {
+            if let Callee::Rules(def) = &callee
+                && let Some(reason) = def.refused.get(&call)
+            {
                 round.gaps.push(gap(reason.clone()));
                 continue;
             }
             let gaps = round.gaps.len();
-            self.invoke(id, site, rules.as_deref(), input, budget, &mut round)?;
+            self.invoke(id, site, &callee, input, budget, &mut round)?;
             if let Some(gap) = round.gaps.get(gaps) {
-                if let Some(def) = rules {
+                if let Callee::Rules(def) = callee {
                     def.refused.insert(call, gap.reason.clone());
                 }
                 continue;
@@ -617,7 +670,7 @@ impl<'s> Expanded<'s> {
         &self,
         id: usize,
         site: &Site<'_>,
-        definition: Option<&Compiled>,
+        callee: &Callee<'_>,
         input: &Input<'_>,
         budget: &mut Budget,
         round: &mut Round,
@@ -633,24 +686,15 @@ impl<'s> Expanded<'s> {
         let location = budget.site.clone().ok_or(Error::Definition)?;
         let args = interior(&group)?;
         let index = budget.calls;
-        let result = if depth > round.recursion_limit {
-            Err(Error::Recursion(round.recursion_limit))
-        } else if let Some(def) = definition {
-            def.rules.as_ref().map_err(Clone::clone).and_then(|rules| {
+        let result = match callee {
+            _ if depth > round.recursion_limit => Err(Error::Recursion(round.recursion_limit)),
+            Callee::Rules(def) => def.rules.as_ref().map_err(Clone::clone).and_then(|rules| {
                 budget.charge(args.len())?;
                 rules.expand(args, (self.slot(), index), budget)
-            })
-        } else if self.observed
-            && matches!(
-                name.as_str(),
-                "cfg_select" | "crate::cfg_select" | "core::cfg_select" | "std::cfg_select"
-            )
-        {
-            self.select(args, site.form, index, input, budget)
-        } else if self.observed && site.eager() {
-            self.observe(site, head, args, budget, round)
-        } else {
-            builtin(&name, args, head, (self.slot(), index), input, budget)
+            }),
+            Callee::Builtin("cfg_select") if self.observed => self.select(args, site.form, index, input, budget),
+            Callee::Builtin(op) if self.observed && eager(op) => self.observe(op, site.form, head, args, budget, round),
+            Callee::Builtin(op) => builtin(op, args, head, (self.slot(), index), input, budget),
         };
         let mut matched = match result {
             Ok(m) => m,
@@ -688,9 +732,12 @@ impl<'s> Expanded<'s> {
                 }
             }
         }
-        let def_span = definition.map(|def| def.span.clone());
+        let (def_span, arm) = match callee {
+            Callee::Rules(def) => (Some(def.span.clone()), Some(matched.arm)),
+            Callee::Builtin(_) => (None, None),
+        };
         let anchor = self.anchor(site, head);
-        let operands = if definition.is_none() && site.eager() {
+        let operands = if matches!(callee, Callee::Builtin(op) if eager(op)) {
             args.iter()
                 .filter_map(|p| p.step.as_ref())
                 .filter(|s| s.unit == self.slot() && Some(s.call) != parent)
@@ -704,6 +751,7 @@ impl<'s> Expanded<'s> {
         let call = Call {
             operands,
             observation: matched.observation,
+            includes_source: matches!(callee, Callee::Builtin("include")),
             anchor: Some(anchor),
             site: location,
             definition: def_span,
@@ -711,7 +759,7 @@ impl<'s> Expanded<'s> {
             parent,
             name,
             form: site.form,
-            arm: definition.map(|_| matched.arm),
+            arm,
             captures: matched.captures,
             inputs: args.iter().map(|p| p.span.clone()).collect(),
         };
@@ -853,7 +901,7 @@ fn scope_token(text: &str) -> bool {
 fn unique_macro(model: &collect::Model<'_>, scope: Option<usize>, name: &str) -> Option<usize> {
     let mut names = model.textual(scope, name);
     let def = names.next()?;
-    names.next().is_none().then_some(def)
+    (names.next().is_none() && !model.builtins.contains_key(&def)).then_some(def)
 }
 
 // Check all arms, including recursive helpers, in the invocation's textual scope.
@@ -1021,6 +1069,14 @@ fn builtin(
 ) -> Result<matcher::Match, Error> {
     let mut out = head.clone();
     match name {
+        "assert" => {
+            budget.charge(args.len())?;
+            origins::buffer(args, input.edition)?
+                .assertion_condition()
+                .map_err(|e| Error::Syntax(e.reason))?;
+            // The compiler supplies the panic path and message. The documented rules cannot supply either.
+            return Err(Error::Unsupported(name.to_owned()));
+        }
         "stringify" => {
             // Keep spelling observations even when the input came through an invisible group.
             let words: Vec<_> = args.iter().filter(|p| p.invisible.is_none()).collect();
@@ -1048,9 +1104,7 @@ fn builtin(
             out.kind = Kind::Keyword;
             out.spelling = Arc::from(if on { "true" } else { "false" });
         }
-        "include" | "include_bytes" | "include_str" | "env" | "option_env" | "line" | "column" | "file"
-        | "module_path" => return Err(Error::Unsupported(name.to_owned())),
-        _ => return Err(Error::Unresolved(name.to_owned())),
+        _ => return Err(Error::Unsupported(name.to_owned())),
     }
     out.derive(call, 0, &[], None);
     if let Some(step) = out.step.as_mut() {

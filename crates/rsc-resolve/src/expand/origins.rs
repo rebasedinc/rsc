@@ -63,6 +63,8 @@ pub struct Call {
     pub operands: Vec<usize>,
     /// Host input of this call.
     pub observation: Option<Observation>,
+    // Source inclusion preserves each token. A string or byte literal observes the whole file.
+    pub(super) includes_source: bool,
     pub(super) depth: usize,
 }
 
@@ -431,7 +433,7 @@ impl Expanded<'_> {
             if call.arm.is_some() {
                 continue;
             }
-            let contents = call.name != "include"
+            let contents = !call.includes_source
                 && unit == self.slot()
                 && call.observation == Some(Observation::File(file))
                 && self
@@ -583,6 +585,7 @@ impl Expanded<'_> {
                 || a.form != b.form
                 || a.operands != b.operands
                 || a.observation != b.observation
+                || a.includes_source != b.includes_source
                 || a.parent != b.parent
                 || moved(&a.site) != b.site
                 || a.definition.as_ref().map(moved) != b.definition
