@@ -8,18 +8,14 @@
 | Built-in `sr::` lints | `Rules::check` | The table below |
 | Native Clippy rules | `verified::check_crate` | [Native Clippy rules](clippy.md) |
 
-A host such as Subrosa owns the project: its files, `cfg`, levels, reuse and writes. `rsc-lint` reads only the inputs that the host supplies.
-A finding has a rule name, a level, a byte range in the original file and an optional edit. The host applies an edit only after it checks the source revision.
+The host supplies files, `cfg` and lint levels. It controls reuse and writes.
+A finding gives the rule, level, original byte range and an optional edit. The host checks the revision before a write.
+Clippy still decides project checks. Native Clippy comparisons authorize no writes.
 
 ## Workspace rules
 
 A workspace rule is a versioned structural pattern. It runs as data, so it cannot read files or start a process.
-A rule has a stable name, a message and examples with exact findings. A maintainer or an agent can try a rule on one file and then use the same definition in CI.
-
-```text
-v1 workspace::handwritten_allow attribute allow including(cfg_attr) => Use an expectation for a scoped exception.
-v1 workspace::expect_reason attribute expect including(cfg_attr) without(reason) => Give the expectation a reason.
-```
+[Try a rule on one file](workspace-lints.md#write-the-rule) with positive and negative examples. Use the same definition in CI.
 
 A rule that needs a fact the syntax does not give, such as the resolved callee of a call, gets a definition error.
 
@@ -53,7 +49,7 @@ A registered tool name such as `#[allow(sr::empty_else)]` fails with `E0710`, an
 | Input or result | Owner |
 | --- | --- |
 | Syntax tree and byte ranges | `rsc-syntax`, shared with the formatter and the editor |
-| Module tree, names and visibility | `rsc-resolve` |
+| Modules, imports, visibility and [macro origins](parser.md#resolve-names-and-trace-macro-expansions) | `rsc-resolve` |
 | Types of expressions and local names | `rsc-analysis`, on the names of `rsc-resolve` |
 | Rule evaluation, catalog and suppressions | `rsc-lint` |
 | Project scope, levels, reuse, display and `sr fix` | The host |

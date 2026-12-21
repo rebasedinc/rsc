@@ -1,21 +1,17 @@
 # rsc
 
-rsc is the Rust toolchain core of Subrosa. It reads, formats and checks Rust source of editions 2015, 2018, 2021 and 2024 without a compiler process.
+rsc is the Rust frontend for Subrosa. It parses Rust 2015, 2018, 2021 and 2024.
+Formatting and structural linting run offline without compilation or procedural macro execution.
+Stock rustc and Clippy decide project checks.
 
-| Crate | Purpose |
+| Crate | Guide |
 | --- | --- |
-| `rsc-syntax` | Lossless lexer and parser |
-| `rsc-fmt` | Formatter with the rustfmt layout |
-| `rsc-lint` | Native Clippy rules and workspace lints |
-| `rsc-resolve`, `rsc-analysis` | Module, import, visibility, type and method facts for the lints |
+| `rsc-syntax` | [Read tokens](docs/content/lexer.md) and [inspect a syntax tree](docs/content/parser.md) |
+| `rsc-resolve` | [Resolve names and trace macro expansions](docs/content/parser.md#resolve-names-and-trace-macro-expansions) |
+| `rsc-analysis` | [Check local bindings and expression types](docs/content/clippy.md#semantic-inputs) |
+| `rsc-fmt` | [Format Rust code](docs/content/formatter.md) |
+| `rsc-lint` | [Check native rules](docs/content/linter.md) and [write workspace lints](docs/content/workspace-lints.md) |
 
-- [Read Rust source without losing bytes](docs/content/lexer.md)
-- [Inspect a Rust syntax tree](docs/content/parser.md)
-- [Format Rust code](docs/content/formatter.md)
-- [Native lint rules](docs/content/linter.md)
-- [Write and evaluate a workspace lint](docs/content/workspace-lints.md)
-- [Build and check rsc](CONTRIBUTING.md)
+[Build and check rsc](CONTRIBUTING.md) · [Apache-2.0](LICENSE)
 
-## License
-
-We license rsc under [Apache-2.0](LICENSE). Third-party files keep their original licenses.
+Third-party files keep their original licenses.

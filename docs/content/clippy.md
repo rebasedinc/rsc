@@ -3,12 +3,14 @@
 `rsc-lint` ports Clippy rules to the syntax tree and to the facts of `rsc-resolve` and `rsc-analysis`. It starts no process.
 Until the [release condition](#release-condition) holds, Clippy decides each project result. A native finding cannot fail a project check, claim an expectation or authorize an edit.
 
+[Crate check](#check-a-crate) · [Rule catalog](#discover-rules) · [Policy](#inputs-and-scope) · [Examples](#comparison-cases) · [Macro arguments](#check-a-macro-argument) · [Types](#semantic-inputs) · [Differences](#differences-from-clippy)
+
 ## Compatibility rule
 
-Match Clippy where its result is correct and gives the best form of the Rust code (owner, 2026-12-16).
+Match Clippy where its result is correct and gives the best form of the Rust code.
 Differ only where the native result is correct and the Clippy result is not, or where the native result is provably better.
 Each [difference](#differences-from-clippy) names the pinned driver result, a counterexample and a control.
-A missing fact, such as a type or the minimum Rust version, makes a comparison incomplete. It makes no difference.
+A missing required fact leaves the comparison incomplete. Count these cases separately from differences.
 
 ## Check a crate
 
@@ -16,13 +18,13 @@ A missing fact, such as a type or the minimum Rust version, makes a comparison i
 driver does in one build without tests. A host calls it once for each crate.
 
 1. Read the module facts with `rsc_resolve::Crate::read`. Supply the edition, the external crates and the host `cfg`.
-2. Supply a `Package`: the minimum Rust minor version, the `clippy.toml` settings, the external crates and the format macros.
+2. Supply a `Package` with the minimum Rust minor version, `clippy.toml` settings, external crates and format macros.
 3. Supply the level of each rule before source attributes. Read it from the Cargo `[lints]` table and the command line.
 
 The check runs each group, `SourceChecks`, `AttributeChecks` and `types::Limits` on each module file.
 The attributes of the crate root, of each `mod` item above a file and of the file then decide each level.
-Code that a false `cfg` removes and a `#[test]` function give no finding.
-The rules of the passes before expansion, such as `non_minimal_cfg`, also report removed code, as in the driver.
+After expansion, the check skips inactive code and `#[test]` functions.
+Rules that run before expansion, such as `non_minimal_cfg`, can report removed code.
 A rule that reads the level of another rule, such as `question_mark` with `question_mark_used`, reads the file level.
 A file with a syntax error gives its error and no finding.
 
@@ -115,7 +117,7 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 | `single_char_lifetime_names` | `fn f<'x>() {}` declares a short lifetime name. | A reference to `'x` declares no lifetime. |
 | `disallowed_names` | The local binding in `let foo = 1;` uses a default name. | `let r#foo = 1;` preserves its raw spelling. |
 | `identity_op` | `u8_value & 255` keeps every bit. | `u16_value & 255` removes the high byte. |
-| `double_comparisons` | For integers, `a < b || a > b` gives `a != b`. | A NaN makes both comparisons false and the replacement true. |
+| `double_comparisons` | For integers, `a < b \|\| a > b` gives `a != b`. | A NaN makes both comparisons false and the replacement true. |
 | `manual_dangling_ptr` | `4 as *const u32` matches a target alignment of four. | `1 as *const u32` has a different address on that target. |
 | `eq_op` | `x == x` reads the same binding twice. | Two calls to `next()` can give different values. |
 | `erasing_op` | `0 / x` always gives zero when it succeeds. | `x / 0` cannot give zero. |
@@ -241,7 +243,21 @@ Single-component imports still need the complete file. A forwarded doc comment h
    Resolve competing policies even for one selected rule. Verify the macro identity at each `option_env!` call.
    Keep expectation decisions with the host. Discard the comparison if any required fact is missing.
 5. Keep differing module paths and the first copy of each identical warning. Review generated parentheses suggestions.
-   A comparison authorizes no edit. The private project command still selects only the two feature rules.
+   A comparison authorizes no edit.
+
+## Check a macro argument
+
+[`expanded_identity`](../../crates/rsc-lint/src/clippy/source/expressions.rs) checks an integer local plus zero in a compiler-validated view.
+One argument such as `i + 0` can produce several expressions. Each can bind a different `i`.
+
+1. Supply [expanded crate facts](parser.md#resolve-names-and-trace-macro-expansions), the path, current source bytes and the original argument range.
+2. Supply the effective Clippy level at each expanded operation and a cancellation check.
+3. Check the result before using the finding. Stale input, missing evidence or conflicting levels stop the comparison.
+   An allowed rule gives `Ok(None)`. A verified finding can still lack a safe edit.
+
+For example, `($e, stringify!($e))` observes the spelling. Deleting `+ 0` changes the string, so `Refusal::Spelling` blocks the edit.
+Before proposing an edit, the check expands the revised input and compares the uses, bindings and types again.
+The comparison writes nothing and leaves the project verdict with Clippy.
 
 ## First element access
 

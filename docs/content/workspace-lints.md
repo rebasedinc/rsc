@@ -22,7 +22,7 @@ A message contains printable text. The reader rejects a lone carriage return, in
 The reader rejects duplicate identities across all supplied files.
 
 The `attribute` pattern reads inner and outer attributes before expansion. It matches a bare attribute path, including its raw identifier spelling.
-The evaluator skips comments, string contents and macro inputs. Each option can occur once, in the order above.
+The `attribute` pattern skips comments, string contents and macro inputs. Each option can occur once, in the order above.
 A reason can use an ordinary or raw Rust string literal. Nested groups and comments cannot supply the assignment.
 A rule that requests a resolved symbol or type gets a definition error at that input.
 
@@ -34,7 +34,7 @@ With `#[expect(dead_code, reason = "Private fixture.")]`, the second rule report
 
 A rule can also select a use of a name in the written source.
 Write the input `macro`, `method`, `call` or `path` after the rule name, then its name or path.
-Together they replace the Clippy settings `disallowed-macros`, `disallowed-methods` and `disallowed-types`, with no compile.
+Use these patterns for source checks similar to `disallowed-macros`, `disallowed-methods` and `disallowed-types`. They need no build.
 
 ```text
 v1 workspace::no_dbg macro dbg => Remove the debug macro before you commit.
@@ -58,10 +58,12 @@ So `call std::process::exit` matches `exit(1)` after `use std::process::exit`, a
 A rename, `self` in a group and `use super::*` in an inline module count.
 A `use` in a function body, a glob other than `use super::*`, and the imports of another file are not followed. Such a path stays as written.
 A shorter path, such as `call exit`, matches each call of a function named `exit`.
-A local binding with the name of an import is not told apart from the import.
-The input of a macro call is checked when it holds one Rust expression, as the arguments of `println!`, `assert!`,
-`vec!` or `bail!` do. So `println!("{}", x.unwrap())` gives a `method unwrap` finding, as Clippy's `disallowed-methods` does.
-An input that holds no expression, such as the body of `macro_rules!`, is not checked. A rule reads 32 nested calls.
+A local binding can look like an import of the same name.
+
+A rule can inspect a [macro group](parser.md#inspect-a-macro-argument) that parses as one expression.
+For example, `method unwrap` finds `x.unwrap()` in `println!("{}", x.unwrap())`.
+The evaluator checks up to 32 nested calls. It skips groups such as a `macro_rules!` body that do not parse as expressions.
+This check runs no macro and makes no claim about generated bindings.
 
 To exempt a module, such as the tests, put an expectation on its declaration or at the top of its file.
 The expectation covers each match in the module, also in an out-of-line module file.

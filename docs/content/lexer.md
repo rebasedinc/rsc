@@ -1,7 +1,7 @@
 # Read Rust source without losing bytes
 
 Use `rsc_syntax::lex` when a tool needs Rust tokens and their original source ranges. Select the edition from the project.
-The lexer accepts a borrowed byte slice, including an incomplete editor buffer. It allocates no token buffer.
+The lexer accepts a borrowed byte slice, including an incomplete editor buffer.
 
 ```rust
 use rsc_syntax::{Edition, Kind, lex};
