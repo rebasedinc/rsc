@@ -618,7 +618,7 @@ impl<'s> Shape<'s> {
             }
             let prefix = flat_width(lim, method, open, open, None)?.0 + tries;
             shape.width = prefix;
-            shape.final_call = None;
+            shape.final_call = Some(node);
             if crate::macro_args::call_group(arg).is_some_and(|g| g.text().starts_with(b"{"))
                 && let Some((first, _)) = arg.text().split_once(|&b| b == b'\n')
             {
@@ -2058,9 +2058,17 @@ impl<'s> Shape<'s> {
         let Some((method, tries)) = before_tries(call) else {
             return false;
         };
-        // The chain already fits through the opening parenthesis. The returned function lays out its own arguments.
-        if returned_function(method).is_some() {
-            return false;
+        // Rustfmt lays out the callee of a returned function in the width of the whole call (`rewrite_call`). The
+        // callee takes one row when it fits with its tries reserved three times. Otherwise its method takes a row
+        // below the receiver when it fits there with its tries reserved twice (`format_last_child`).
+        if let Some(callee) = returned_function(method) {
+            let reserve = suffix + tries;
+            return before_tries(callee)
+                .and_then(|(inner, tries)| Some((link_width(lim, inner)?, tries)))
+                .is_some_and(|(link, tries)| {
+                    column + self.receiver + link + 3 * tries + reserve > lim.max
+                        && indent + link + 2 * tries + reserve <= lim.max
+                });
         }
         let argument = sole_argument(method);
         if let Some(placement) = self.nested_receiver(lim, column, indent, suffix) {

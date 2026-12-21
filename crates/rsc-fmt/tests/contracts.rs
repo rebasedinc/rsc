@@ -11807,3 +11807,103 @@ fn f() {
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// Rustfmt fits the callee of a returned function in the width of the whole call. Then it adds the parentheses.
+/// A callee that needs two rows puts its method below the receiver when the method fits there. Rustfmt measures that
+/// row from the left margin, so the empty parentheses split unless the receiver starts near the margin.
+/// The formatter kept a row of 101 columns or wrapped the argument of the method. It never split the parentheses.
+/// The cases stand on both sides of each width. The target is the pinned rustfmt output in both styles.
+#[test]
+fn a_returned_function_fits_its_callee_before_its_empty_parentheses() {
+    let source = br#"fn savepoints() -> Result<()> {
+    connection.with_savepoint("first", || {
+        connection.with_savepoint("second", || -> anyhow::Result<Option<()>> {
+            assert_eq!(connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, tex")?()?, vec![save1_text, save2_text],);
+            assert_eq!(connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text")?()?, vec![save1_text, save2_text],);
+            assert_eq!(connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len D")?()?, vec![save1_text, save2_text]);
+            check(connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text")?()?, vec![save1_text, save2_text]);
+            check(connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len D")?()?, vec![save1_text, save2_text]);
+            check(connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len DE")?()?, vec![save1_text, save2_text]);
+            connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.le")?()?;
+            connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len")?()?;
+            connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len DESCx")?()?;
+            connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len DESC,x")?()?;
+            connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.lenx")();
+            connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len D")();
+            Ok(None)
+        })?;
+        Ok(())
+    })?;
+    connection_for_the_second_savepoint.select::<String>("SELECT text FROM text ORDER BY text.idx ASC")?()?;
+    connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len DESC, te")?()?;
+    connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len DESC, tex")?()?;
+    Ok(())
+}
+"#;
+    let target = br#"fn savepoints() -> Result<()> {
+    connection.with_savepoint("first", || {
+        connection.with_savepoint("second", || -> anyhow::Result<Option<()>> {
+            assert_eq!(
+                connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, tex")?()?,
+                vec![save1_text, save2_text],
+            );
+            assert_eq!(
+                connection
+                    .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text")?(
+                )?,
+                vec![save1_text, save2_text],
+            );
+            assert_eq!(
+                connection
+                    .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len D")?(
+                )?,
+                vec![save1_text, save2_text]
+            );
+            check(
+                connection
+                    .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text")?(
+                )?,
+                vec![save1_text, save2_text],
+            );
+            check(
+                connection
+                    .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len D")?(
+                )?,
+                vec![save1_text, save2_text],
+            );
+            check(
+                connection.select::<String>(
+                    "SELECT text FROM text ORDER BY text.idx ASC, text.len DE",
+                )?()?,
+                vec![save1_text, save2_text],
+            );
+            connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.le")?()?;
+            connection
+                .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len")?(
+            )?;
+            connection
+                .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len DESCx")?(
+            )?;
+            connection.select::<String>(
+                "SELECT text FROM text ORDER BY text.idx ASC, text.len DESC,x",
+            )?()?;
+            connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.lenx")();
+            connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len D")(
+            );
+            Ok(None)
+        })?;
+        Ok(())
+    })?;
+    connection_for_the_second_savepoint
+        .select::<String>("SELECT text FROM text ORDER BY text.idx ASC")?()?;
+    connection
+        .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len DESC, te")?()?;
+    connection
+        .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len DESC, tex")?(
+    )?;
+    Ok(())
+}
+"#;
+    check_launch_pairs(source, target);
+    check_launch_pairs(target, target);
+}
