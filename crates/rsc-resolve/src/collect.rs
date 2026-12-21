@@ -879,6 +879,13 @@ struct Collector<'t, 'c> {
     owners: Vec<&'t str>,
 }
 
+impl Model<'_> {
+    /// The edition that a macro without `edition_panic` gives to each panic call of its expansion.
+    pub(crate) fn panic_edition(&self, def: usize, own: Edition) -> Option<Edition> {
+        matches!(self.defs[def].kind, DefKind::Macro(kind) if !kind.edition_panic).then_some(own)
+    }
+}
+
 /// Collect the scopes, definitions and imports of the crate. Index 0 is the root file, its scope and its definition.
 pub(crate) fn collect<'t>(
     files: &'t [(String, SyntaxTree<'_>)],

@@ -221,7 +221,8 @@ struct Compiled {
 enum Callee<'a> {
     Rules(&'a mut Compiled),
     // The operation and the unit of its declaration. `$crate` in the result names that unit.
-    Builtin(&'a str, usize),
+    // A declaration without `edition_panic` gives its edition to each panic call of its expansion.
+    Builtin(&'a str, usize, Option<rsc_syntax::Edition>),
 }
 
 #[derive(Default)]
@@ -629,9 +630,12 @@ impl<'s> Expanded<'s> {
             let (definition, operation) = loop {
                 let resolved = self.macro_binding(loaded, &model, site);
                 let operation = match &resolved {
-                    Ok(address) if address.unit == self.slot() => model.builtins.get(&address.def).copied(),
+                    Ok(address) if address.unit == self.slot() => model.builtins.get(&address.def).map(|&op| {
+                        let (file, node) = item(address.def);
+                        (op, model.panic_edition(address.def, self.span(file, node).edition))
+                    }),
                     Ok(address) => self.links.builtin(*address),
-                    Err(Error::Unresolved(_)) => site.fallback(model.preludes.is_empty()),
+                    Err(Error::Unresolved(_)) => site.fallback(model.preludes.is_empty()).map(|op| (op, None)),
                     _ => None,
                 };
                 // Only the selected operation can request an eager operand. An alias can hide its name.
@@ -644,7 +648,7 @@ impl<'s> Expanded<'s> {
                     })
                 };
                 if self.observed
-                    && operation.is_some_and(eager)
+                    && operation.is_some_and(|(op, _)| eager(op))
                     && let Some(child) = site.operand(site.group, &invisible)
                 {
                     remaining = remaining.checked_sub(1).ok_or(Error::Limit)?;
@@ -663,9 +667,10 @@ impl<'s> Expanded<'s> {
                 reason,
             };
             let callee = match definition {
-                _ if let Some(op) = operation => Callee::Builtin(
+                _ if let Some((op, edition)) = operation => Callee::Builtin(
                     op,
                     definition.as_ref().map_or_else(|_| self.slot(), |address| address.unit),
+                    edition,
                 ),
                 Ok(addr) if addr.unit == self.slot() => {
                     let (file, node) = item(addr.def);
@@ -825,12 +830,16 @@ impl<'s> Expanded<'s> {
                 budget.charge(args.len())?;
                 rules.expand(args, (self.slot(), index), features, budget)
             }),
-            Callee::Builtin("cfg_select", _) if self.observed => self.select(args, site.form, index, input, budget),
-            Callee::Builtin("assert", unit) => self.assert(args, head, (self.slot(), index), *unit, input, budget),
-            Callee::Builtin(op, _) if self.observed && eager(op) => {
+            Callee::Builtin("cfg_select", ..) if self.observed => self.select(args, site.form, index, input, budget),
+            Callee::Builtin("assert", unit, _) => self.assert(args, head, (self.slot(), index), *unit, input, budget),
+            Callee::Builtin(op @ ("core_panic" | "std_panic" | "unreachable"), unit, _) => {
+                let name = self.panic_name(*op == "unreachable", head, input.edition);
+                assertion::panic(name, args, head, (self.slot(), index), *unit, budget)
+            }
+            Callee::Builtin(op, ..) if self.observed && eager(op) => {
                 self.observe(op, site.form, head, args, budget, round)
             }
-            Callee::Builtin(op, _) => builtin(op, args, head, (self.slot(), index), input, budget),
+            Callee::Builtin(op, ..) => builtin(op, args, head, (self.slot(), index), input, budget),
         };
         let mut matched = match result {
             Ok(m) => m,
@@ -876,10 +885,10 @@ impl<'s> Expanded<'s> {
                 def.imported,
                 def.edition,
             ),
-            Callee::Builtin(..) => (None, None, collect::Transparency::SemiOpaque, None, None),
+            Callee::Builtin(_, _, edition) => (None, None, collect::Transparency::SemiOpaque, None, *edition),
         };
         let anchor = self.anchor(site, head);
-        let operands = if matches!(callee, Callee::Builtin(op, _) if eager(op)) {
+        let operands = if matches!(callee, Callee::Builtin(op, ..) if eager(op)) {
             args.iter()
                 .filter_map(|p| p.step.as_ref())
                 .filter(|s| s.unit == self.slot() && Some(s.call) != parent)
@@ -907,7 +916,7 @@ impl<'s> Expanded<'s> {
             imported,
             operands,
             observation: matched.observation,
-            includes_source: matches!(callee, Callee::Builtin("include", _)),
+            includes_source: matches!(callee, Callee::Builtin("include", ..)),
             anchor: Some(anchor),
             site: location,
             definition: def_span,

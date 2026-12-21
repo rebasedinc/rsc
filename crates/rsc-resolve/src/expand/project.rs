@@ -4,7 +4,7 @@
 use super::{Error, Expanded, RuleSource, Span};
 use crate::collect::{self, Decl, DefKind, Model, Ns};
 use crate::{Input, Loaded, Visibility};
-use rsc_syntax::{Kind, NodeKind as N, SyntaxNode};
+use rsc_syntax::{Edition, Kind, NodeKind as N, SyntaxNode};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -120,7 +120,7 @@ type Exports = BTreeMap<(Ns, String), Result<Entry, Error>>;
 #[derive(Debug)]
 struct Interface {
     symbols: Vec<Symbol>,
-    builtins: BTreeMap<usize, String>,
+    builtins: BTreeMap<usize, (String, Option<Edition>)>,
     paths: BTreeMap<usize, String>,
     // A private name must not turn into a missing external name or a prelude fallback.
     names: BTreeMap<usize, Exports>,
@@ -209,12 +209,10 @@ impl Links {
         Some(self.dependencies.get(&unit)?.paths.get(&file)?)
     }
 
-    pub(super) fn builtin(&self, address: Address) -> Option<&str> {
-        self.dependencies
-            .get(&address.unit)?
-            .builtins
-            .get(&address.def)
-            .map(String::as_str)
+    // The operation of a declaration and the edition that it gives to the panic calls of its expansion.
+    pub(super) fn builtin(&self, address: Address) -> Option<(&str, Option<Edition>)> {
+        let (operation, edition) = self.dependencies.get(&address.unit)?.builtins.get(&address.def)?;
+        Some((operation, *edition))
     }
 
     pub(super) fn rules(&self, address: Address) -> Result<(&Span, &RuleSource), Error> {
@@ -497,15 +495,16 @@ impl Expanded<'_> {
                 }
             }
         }
+        let builtins = model.builtins.iter().map(|(&index, &name)| {
+            let edition = model.panic_edition(index, symbols[index].source.edition);
+            (index, (name.to_owned(), edition))
+        });
+        let builtins = builtins.collect();
         let missing = model.unavailable;
         let paths = self.files.iter().map(|(path, file)| (file.id, path.clone())).collect();
         Ok(Interface {
             symbols,
-            builtins: model
-                .builtins
-                .into_iter()
-                .map(|(index, name)| (index, name.to_owned()))
-                .collect(),
+            builtins,
             paths,
             names,
             missing,

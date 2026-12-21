@@ -1212,6 +1212,86 @@ fn assertion_paths() {
     }
 }
 
+/// `panic!` and `unreachable!` call `$crate::panic::NAME!` of the declaring crate. The first expansion without
+/// `edition_panic` selects the name. A built-in declaration without it gives its edition to the `panic!` of its
+/// expansion: `plain_verify!` from a 2024 crate panics as 2021 in a 2018 caller. Deferring to the call site of
+/// each compiler operation selects 2015 there.
+#[test]
+fn panic_paths() {
+    let origin = r#"
+        #![feature(rustc_attrs, allow_internal_unstable, decl_macro)]
+        #[rustc_builtin_macro(core_panic)] #[macro_export] #[allow_internal_unstable(edition_panic)]
+        macro_rules! fail { ($($t:tt)*) => {()} }
+        #[rustc_builtin_macro(unreachable)] #[macro_export] #[allow_internal_unstable(edition_panic)]
+        macro_rules! never { ($($t:tt)*) => {()} }
+        #[rustc_builtin_macro(core_panic)] #[macro_export]
+        macro_rules! plain_fail { ($($t:tt)*) => {()} }
+        #[macro_export] #[allow_internal_unstable(edition_panic)]
+        macro_rules! debug_fail { ($($arg:tt)*) => { $crate::fail!($($arg)*) } }
+        #[macro_export]
+        macro_rules! old_fail { ($($arg:tt)*) => { $crate::fail!($($arg)*) } }
+        #[rustc_builtin_macro(assert)] #[macro_export] #[allow_internal_unstable(edition_panic)]
+        macro_rules! verify { ($($t:tt)*) => {()} }
+        #[rustc_builtin_macro(assert)] #[macro_export]
+        macro_rules! plain_verify { ($($t:tt)*) => {()} }
+        pub mod panic {
+            pub macro panic_2015($($t:tt)*) { 2015 }
+            pub macro panic_2021($($t:tt)*) { 2021 }
+            pub macro unreachable_2015($($t:tt)*) { 12015 }
+            pub macro unreachable_2021($($t:tt)*) { 12021 }
+        }
+    "#;
+    let user = r#"
+        use renamed::fail as panic;
+        pub fn f(v: bool) {
+            let direct = renamed::fail!("direct {}", 1);
+            let never = renamed::never!();
+            let plain = renamed::plain_fail!();
+            let debug = renamed::debug_fail!("debug");
+            let old = renamed::old_fail!("old");
+            renamed::verify!(v, "marked");
+            renamed::plain_verify!(v, "plain");
+        }
+    "#;
+    for (declared, caller, [direct, never, plain, debug, old, marked, strict]) in [
+        (
+            Edition::E2018,
+            Edition::E2018,
+            [2015, 12015, 2015, 2015, 2015, 2015, 2015],
+        ),
+        (
+            Edition::E2018,
+            Edition::E2021,
+            [2021, 12021, 2021, 2021, 2015, 2021, 2021],
+        ),
+        (
+            Edition::E2024,
+            Edition::E2018,
+            [2015, 12015, 2015, 2015, 2021, 2015, 2021],
+        ),
+        (
+            Edition::E2024,
+            Edition::E2024,
+            [2021, 12021, 2021, 2021, 2021, 2021, 2021],
+        ),
+    ] {
+        let files = Files(&[("origin.rs", origin), ("lib.rs", user)]);
+        let mut units = [unit("origin", "origin.rs", &[]), unit("user", "lib.rs", RENAMED)];
+        units[0].input.edition = declared;
+        units[1].input.edition = caller;
+        let project = Project::read(&units, &files, || false).expect("project");
+        assert_eq!(project.view("user").expect("user").gaps(), &[]);
+        // The reader writes each invisible group as parentheses.
+        let mut body = tokens(&project, "user");
+        body.retain(|token| token != "(" && token != ")");
+        let want = format!(
+            "let direct = {direct} ; let never = {never} ; let plain = {plain} ; let debug = {debug} ; \
+             let old = {old} ; if ! v {{ {marked} }} ; if ! v {{ {strict} }} ; }}"
+        );
+        assert!(body.join(" ").ends_with(&want), "{declared:?} {caller:?}\n{body:?}");
+    }
+}
+
 /// The value of the default message in one statement of `f`.
 fn failure(statement: &str) -> Result<String, Vec<Error>> {
     let source = format!(
