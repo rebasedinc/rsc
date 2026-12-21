@@ -1,5 +1,6 @@
 //! Expansion in immutable project views. Each round uses the module loader and import resolver.
 
+mod assertion;
 mod matcher;
 mod observations;
 mod origins;
@@ -209,6 +210,7 @@ struct RuleSource {
 struct Compiled {
     span: Span,
     transparency: collect::Transparency,
+    edition: Option<rsc_syntax::Edition>,
     imported: Option<Address>,
     rules: Result<matcher::Rules, Error>,
     // Reuse only a declarative refusal, with this exact definition, call stream,
@@ -218,7 +220,8 @@ struct Compiled {
 
 enum Callee<'a> {
     Rules(&'a mut Compiled),
-    Builtin(&'a str),
+    // The operation and the unit of its declaration. `$crate` in the result names that unit.
+    Builtin(&'a str, usize),
 }
 
 #[derive(Default)]
@@ -240,10 +243,12 @@ impl Matches {
                 let (span, source) = load()?;
                 budget.charge(interior(&source.tokens)?.len())?;
                 let transparency = source.kind.transparency;
+                let edition = (!source.kind.edition_panic).then_some(span.edition);
                 let rules = matcher::Rules::compile(source, span.edition);
                 Ok(entry.insert(Compiled {
                     span,
                     transparency,
+                    edition,
                     imported: match key {
                         RuleKey::Local { .. } => None,
                         RuleKey::Imported(address) => Some(address),
@@ -401,7 +406,7 @@ impl<'s> Expanded<'s> {
             if let Some(path) = duplicate {
                 return Err(Error::Unsupported(format!("multiple inclusions of {path}")));
             }
-            budget.ceiling = source_tokens.saturating_mul(64).min(2_097_152);
+            budget.ceiling = source_tokens.saturating_mul(64).min(4_194_304);
             let round = self.round(&loaded, &input, &mut budget, &mut matches)?;
             if round.complete() {
                 drop(loaded);
@@ -646,7 +651,10 @@ impl<'s> Expanded<'s> {
                 reason,
             };
             let callee = match definition {
-                _ if let Some(op) = operation => Callee::Builtin(op),
+                _ if let Some(op) = operation => Callee::Builtin(
+                    op,
+                    definition.as_ref().map_or_else(|_| self.slot(), |address| address.unit),
+                ),
                 Ok(addr) if addr.unit == self.slot() => {
                     let (file, node) = item(addr.def);
                     let Range { start, end } = node.range();
@@ -805,9 +813,12 @@ impl<'s> Expanded<'s> {
                 budget.charge(args.len())?;
                 rules.expand(args, (self.slot(), index), features, budget)
             }),
-            Callee::Builtin("cfg_select") if self.observed => self.select(args, site.form, index, input, budget),
-            Callee::Builtin(op) if self.observed && eager(op) => self.observe(op, site.form, head, args, budget, round),
-            Callee::Builtin(op) => builtin(op, args, head, (self.slot(), index), input, budget),
+            Callee::Builtin("cfg_select", _) if self.observed => self.select(args, site.form, index, input, budget),
+            Callee::Builtin("assert", unit) => self.assert(args, head, (self.slot(), index), *unit, input, budget),
+            Callee::Builtin(op, _) if self.observed && eager(op) => {
+                self.observe(op, site.form, head, args, budget, round)
+            }
+            Callee::Builtin(op, _) => builtin(op, args, head, (self.slot(), index), input, budget),
         };
         let mut matched = match result {
             Ok(m) => m,
@@ -845,17 +856,18 @@ impl<'s> Expanded<'s> {
                 }
             }
         }
-        let (def_span, arm, transparency, imported) = match callee {
+        let (def_span, arm, transparency, imported, edition) = match callee {
             Callee::Rules(def) => (
                 Some(def.span.clone()),
                 Some(matched.arm),
                 def.transparency,
                 def.imported,
+                def.edition,
             ),
-            Callee::Builtin(_) => (None, None, collect::Transparency::SemiOpaque, None),
+            Callee::Builtin(..) => (None, None, collect::Transparency::SemiOpaque, None, None),
         };
         let anchor = self.anchor(site, head);
-        let operands = if matches!(callee, Callee::Builtin(op) if eager(op)) {
+        let operands = if matches!(callee, Callee::Builtin(op, _) if eager(op)) {
             args.iter()
                 .filter_map(|p| p.step.as_ref())
                 .filter(|s| s.unit == self.slot() && Some(s.call) != parent)
@@ -883,11 +895,12 @@ impl<'s> Expanded<'s> {
             imported,
             operands,
             observation: matched.observation,
-            includes_source: matches!(callee, Callee::Builtin("include")),
+            includes_source: matches!(callee, Callee::Builtin("include", _)),
             anchor: Some(anchor),
             site: location,
             definition: def_span,
             depth,
+            edition,
             parent,
             name,
             form: site.form,
@@ -1234,14 +1247,6 @@ fn builtin(
 ) -> Result<matcher::Match, Error> {
     let mut out = head.clone();
     match name {
-        "assert" => {
-            budget.charge(args.len())?;
-            origins::buffer(args, input.edition)?
-                .assertion_condition()
-                .map_err(|e| Error::Syntax(e.reason))?;
-            // The compiler supplies the panic path and message. The documented rules cannot supply either.
-            return Err(Error::Unsupported(name.to_owned()));
-        }
         "stringify" => {
             // Keep spelling observations even when the input came through an invisible group.
             let words: Vec<_> = args.iter().filter(|p| p.invisible.is_none()).collect();
@@ -1263,7 +1268,7 @@ fn builtin(
                 _ => return Err(Error::Unsupported(name.to_owned())),
             };
             out.kind = Kind::Literal(Literal::Str);
-            out.spelling = Arc::from(format!("{text:?}"));
+            out.spelling = Arc::from(observations::quoted(&text)?);
         }
         "cfg" => {
             let words: Vec<_> = args.iter().map(|p| (p.text(), p.kind)).collect();

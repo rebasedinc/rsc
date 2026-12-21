@@ -160,10 +160,10 @@ impl Expanded<'_> {
     }
 }
 
-// Rust's debug representation quotes a string literal. Bound the allocation before escaping.
-fn quoted(value: &str) -> Result<String, Error> {
+// The pin writes each generated string with the default escapes. Bound the allocation before escaping.
+pub(super) fn quoted(value: &str) -> Result<String, Error> {
     if value.len() > ((64 << 20) - 2) / 10 {
         return Err(Error::Limit);
     }
-    Ok(format!("{value:?}"))
+    Ok(format!("\"{}\"", value.escape_default()))
 }

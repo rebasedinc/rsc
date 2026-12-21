@@ -1321,3 +1321,83 @@ fn type_start_tokens() {
     assert_eq!(new.gaps(), &[]);
     assert_eq!(new.calls()[0].arm, Some(1));
 }
+
+/// A forwarded condition keeps the context and the range of the caller. Only the default message
+/// reads its spelling. The context of the operation would bind the `ok` of the template.
+/// A missing text use would let an edit change the panic message. A nested call expands after its assertion.
+#[test]
+fn assertion_tokens() {
+    let source = r#"
+        #[rustc_builtin_macro(assert)] #[macro_export] macro_rules! verify { ($($t:tt)*) => {()} }
+        macro_rules! panic { ($($t:tt)*) => { loop {} } }
+        macro_rules! check { ($v:expr) => {{ let ok = false; verify!($v); ok }} }
+        macro_rules! same { ($v:expr) => { $v } }
+        const LIMIT: u32 = 7;
+        macro_rules! limit { ($e:expr) => { $crate::verify!($e < $crate::LIMIT) } }
+        const OK: () = verify!(true);
+        fn f(ok: bool, n: u32) -> bool {
+            limit!(n);
+            verify!(same!(ok), "explicit");
+            check!(ok)
+        }
+    "#;
+    let view = expand(source, Edition::E2018);
+    assert_eq!(view.gaps(), &[]);
+    let facts = view.facts();
+    let text = str::from_utf8(facts.files().next().expect("file").1.source()).expect("text");
+    let dense = text.split_whitespace().collect::<String>();
+    assert!(
+        dense.contains(r#"constOK:()=(if!(true){crate::panicking::panic("assertionfailed:true")});"#),
+        "{text}"
+    );
+    assert!(text.contains(r#""assertion failed: n < crate::LIMIT""#), "{text}");
+    let names = view
+        .calls()
+        .iter()
+        .map(|c| (c.name.as_str(), c.parent, c.arm))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            ("verify", None, None),
+            ("limit", None, Some(0)),
+            ("verify", None, None),
+            ("check", None, Some(0)),
+            ("crate::verify", Some(1), None),
+            ("same", Some(2), Some(0)),
+            ("panic", Some(2), Some(0)),
+            ("verify", Some(3), None),
+        ]
+    );
+    let call = &view.calls()[2];
+    let written = r#"verify!(same!(ok), "explicit")"#;
+    let start = source.find(written).expect("call");
+    assert_eq!(call.site.range, start..start + written.len());
+    assert_eq!(call.inputs.len(), 7);
+    let uses = |at: usize| {
+        view.uses("lib.rs", 0, at)
+            .map(|u| (text.get(u.range.clone()).expect("token"), u.step.contribution.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        uses(source.find("n);").expect("limit operand")),
+        [
+            ("n", Contribution::Capture("cond".into())),
+            (r#""assertion failed: n < crate::LIMIT""#, Contribution::Combined),
+        ]
+    );
+    assert_eq!(
+        uses(source.find("ok), ").expect("explicit operand")),
+        [("ok", Contribution::Capture("v".into()))]
+    );
+    let forwarded = view
+        .uses("lib.rs", 0, source.find("ok)\n").expect("checked operand"))
+        .next()
+        .expect("forwarded condition");
+    assert_eq!(forwarded.span.context, 0);
+    let usage = forwarded.range.start;
+    assert!(facts.local_visible(0, text.find("ok: bool").expect("parameter"), usage));
+    let generated = text.rfind("let ok").expect("generated binding") + 4;
+    assert_eq!(view.origin("lib.rs", generated).expect("template").step.call, 3);
+    assert!(!facts.local_visible(0, generated, usage));
+}

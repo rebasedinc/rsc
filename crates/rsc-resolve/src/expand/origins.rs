@@ -66,6 +66,8 @@ pub struct Call {
     // Source inclusion preserves each token. A string or byte literal observes the whole file.
     pub(super) includes_source: bool,
     pub(super) depth: usize,
+    // The edition that selects the panic macro. A definition with `edition_panic` defers to its call site.
+    pub(super) edition: Option<Edition>,
     pub(super) transparency: crate::collect::Transparency,
     pub(super) imported: Option<super::Address>,
     pub(super) combinations: Box<[Combination]>,

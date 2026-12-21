@@ -2,6 +2,7 @@
 
 use super::{Grammar, Leaf, Parser, Records, Visibility, parse_tree};
 use crate::{Edition, Kind, ParseDiagnostic, ParseError, SyntaxTree};
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -104,6 +105,16 @@ pub struct CfgArm {
     pub predicate: Range<usize>,
     /// Tokens to insert at the invocation.
     pub body: Range<usize>,
+}
+
+/// The parts of an `assert!` input. A comma and the custom message can follow the condition.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Assertion {
+    /// Number of input tokens in the condition.
+    pub condition: usize,
+    /// The pinned compiler's text of the condition for the default message.
+    /// Absent with a custom message, above one line of 78 bytes and outside the checked rules.
+    pub spelling: Option<String>,
 }
 
 /// A parser input with a separate mapping from byte positions to input tokens.
@@ -257,12 +268,12 @@ impl TokenBuffer {
         )
     }
 
-    /// Check the condition and separator of `assert!` without the outer delimiters.
-    /// The panic macro owns the remaining tokens. The condition uses the full expression grammar in every edition.
+    /// Split the input of `assert!` without the outer delimiters. The panic macro owns the message.
+    /// The condition uses the full expression grammar in every edition.
     ///
     /// # Errors
     /// Return the first error in the condition or a missing comma before the message.
-    pub fn assertion_condition(&self) -> Result<(), ParseDiagnostic> {
+    pub fn assertion(&self) -> Result<Assertion, ParseDiagnostic> {
         let mut p = self.parser();
         p.tree.leaves = self.leaves();
         p.skip_trivia();
@@ -270,7 +281,22 @@ impl TokenBuffer {
         if !p.eof() && !p.at(b",") {
             p.missing_after("assertion comma");
         }
-        p.tree.errors.into_iter().next().map_or(Ok(()), Err)
+        let comma = p.tree.offset(p.pos);
+        if let Some(error) = p.tree.errors.into_iter().next() {
+            return Err(error);
+        }
+        let condition = self.starts.partition_point(|&start| start < comma);
+        // Only the default message contains the condition text.
+        let spelling = if condition + 1 < self.starts.len() {
+            None
+        } else {
+            let tree = self.expression();
+            tree.root()
+                .child_nodes()
+                .next()
+                .and_then(|node| super::spelling::condition(self, node, condition))
+        };
+        Ok(Assertion { condition, spelling })
     }
 
     /// Parse the arguments of `cfg_select!` without the outer delimiters.

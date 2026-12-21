@@ -56,7 +56,15 @@ Cancellation or a request limit discards the view.
 Check `gaps()` before relying on a result. `Gap::name` records the path as called, including any alias.
 `Error::Unresolved` means the reader could not bind that path.
 `Error::Unsupported` can occur even when `Project::resolve` finds the declaration.
-For example, the library declares `assert!`, but the compiler supplies its panic path and message.
+For example, the library declares `format_args!`, but the compiler supplies its operation.
+
+The reader expands `assert!` to the compiler's `if !condition { panic }` form. `$crate` in the panic path names the declaring crate.
+The condition and the message stay captures named `cond` and `arg`. The condition appears once, before the panic branch.
+A message goes to `panic_2021!` or, before Rust 2021, to the `panic!` in scope at the call.
+The first enclosing macro without `allow_internal_unstable(edition_panic)` selects that edition.
+Without a message, the panic string contains the condition in the compiler's spelling. Treat that string as a spelling dependency.
+The reader spells one line of at most 78 bytes. `Error::Unsupported("assert")` remains for a longer condition.
+It also remains for a closure, a block, a struct literal, a nested macro call and `$crate` from another crate.
 
 1. Give `Project::resolve` the unit key, file index, item start, expanded path and namespace.
 2. Read `Binding::range` in the expanded file. Use `Binding::source` for the source span of the declaration.

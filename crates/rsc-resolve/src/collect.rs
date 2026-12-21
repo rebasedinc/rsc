@@ -148,6 +148,8 @@ pub(crate) struct Macro {
     pub(crate) legacy: bool,
     pub(crate) features: Features,
     pub(crate) transparency: Transparency,
+    /// `allow_internal_unstable(edition_panic)`. The caller of this macro selects the panic edition.
+    pub(crate) edition_panic: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -297,6 +299,7 @@ struct Attrs<'t> {
     active: Option<bool>,
     features: BTreeSet<&'t str>,
     transparency: Option<Transparency>,
+    edition_panic: bool,
     path: Option<&'t str>,
     export: bool,
     macro_use: bool,
@@ -516,6 +519,7 @@ impl<'t> Attrs<'t> {
             active: Some(true),
             features: BTreeSet::new(),
             transparency: None,
+            edition_panic: false,
             path: None,
             export: false,
             macro_use: false,
@@ -610,6 +614,13 @@ impl<'t> Attrs<'t> {
                         None
                     }
                 };
+            }
+            "allow_internal_unstable" => {
+                self.edition_panic |= group(rest)
+                    .map(commas)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|feature| matches!(feature, [("edition_panic", _)]));
             }
             "prelude_import" => self.prelude = true,
             "no_implicit_prelude" => self.no_prelude = true,
@@ -1237,6 +1248,7 @@ impl<'t> Collector<'t, '_> {
                         } else {
                             Transparency::Opaque
                         }),
+                        edition_panic: attrs.edition_panic,
                     };
                     let d = self.add(
                         Def {

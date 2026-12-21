@@ -3,6 +3,7 @@
 pub(crate) mod edit;
 mod expr;
 mod item;
+mod spelling;
 pub mod stream;
 mod types;
 

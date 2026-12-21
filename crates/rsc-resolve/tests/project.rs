@@ -1,7 +1,7 @@
 //! Cross-unit controls for expansion, resolution and observed inputs.
 use rsc_resolve::{
     Input, Namespace,
-    expand::{Binding, Error, Failure, Host, Link, Project, Read, Role, Unit},
+    expand::{Binding, Contribution, Error, Failure, Host, Link, Project, Read, Role, Unit},
 };
 use rsc_syntax::{Edition, NodeKind as N};
 
@@ -129,7 +129,7 @@ fn expression_gates() {
         let name = view.uses("lib.rs", 0, at).next().expect("combined name");
         assert_eq!(name.span.unit, provider);
         assert_eq!(origin.get(name.span.range.clone()), Some("${concat(KEY_,$n)}"));
-        assert_eq!(name.step.contribution, rsc_resolve::expand::Contribution::Combined);
+        assert_eq!(name.step.contribution, Contribution::Combined);
     }
 }
 
@@ -871,6 +871,7 @@ fn prelude_scope() {
 
 /// Diagnostic attributes leave rules intact. A compiler marker replaces the body with an operation.
 /// Compiling its documentation body would erase the assertion or use the wrong configuration.
+/// The generated call takes its text from the forwarded condition.
 #[test]
 fn marked_macros() {
     let source = r#"
@@ -908,14 +909,11 @@ fn marked_macros() {
         [
             ("probe", None, Some(0)),
             ("verify", None, Some(0)),
-            ("crate::cfg", Some(0), None)
+            ("crate::cfg", Some(0), None),
+            ("crate::verify", Some(0), None)
         ]
     );
-    let [gap] = view.gaps() else {
-        panic!("one compiler operation")
-    };
-    assert_eq!(gap.name, "crate::verify");
-    assert_eq!(gap.reason, Error::Unsupported("assert".into()));
+    assert_eq!(view.gaps(), &[]);
     let facts = view.facts();
     let bytes = facts.files().next().expect("root").1.root().text();
     let produced = |call, value: &[u8]| {
@@ -924,9 +922,10 @@ fn marked_macros() {
     };
     assert!(produced(2, b"true"));
     assert!(produced(1, b"9"));
+    assert!(produced(3, b"\"assertion failed: ok\""));
     let input = source.find("ok);").expect("argument");
     let usage = view.uses("lib.rs", 0, input).next().expect("forwarded argument");
-    assert_eq!(usage.step.call, 0);
+    assert_eq!(usage.step.call, 3);
     assert_eq!(&bytes[usage.range], b"ok");
 }
 
@@ -966,30 +965,18 @@ fn linked_builtins() {
     ];
     let project = Project::read(&units, &files, || false).expect("project");
     let view = project.view("user").expect("user");
-    let [gap] = view.gaps() else {
-        panic!("one compiler operation")
-    };
-    assert_eq!(
-        (&*gap.name, &gap.reason),
-        ("api::require", &Error::Unsupported("assert".into()))
-    );
-    let def = binding(&project, "user", "require", Namespace::Macro).expect("binding");
-    assert_eq!(def.unit, "origin");
-    assert!(
-        origin
-            .get(def.source.range)
-            .expect("definition")
-            .contains("macro_rules! verify")
-    );
-    let [cfg, word, join] = view.calls() else {
-        panic!("three successful calls")
-    };
-    assert_eq!(
-        (cfg.name.as_str(), word.name.as_str(), join.name.as_str()),
-        ("api::active", "stringify", "api::join")
-    );
+    assert_eq!(view.gaps(), &[]);
+    let names = view.calls().iter().map(|c| c.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(names, ["api::active", "stringify", "api::require", "api::join"]);
     assert!(view.calls().iter().all(|c| c.arm.is_none()));
-    assert_eq!(join.operands, [1]);
+    assert_eq!(view.calls()[3].operands, [1]);
+    // The declaring unit owns the panic path, even through the facade and the alias.
+    let provider = project.view("origin").expect("provider").slot();
+    let root = view
+        .occurrences("lib.rs")
+        .find(|o| o.step.call == 2 && matches!(o.step.contribution, Contribution::CrateRoot(_)))
+        .expect("panic path root");
+    assert_eq!(root.step.contribution, Contribution::CrateRoot(provider));
     let facts = view.facts();
     let text = std::str::from_utf8(facts.files().next().expect("root").1.root().text())
         .expect("text")
@@ -997,6 +984,10 @@ fn linked_builtins() {
         .collect::<String>();
     assert!(text.contains("ACTIVE:bool=(true);"), "{text}");
     assert!(text.contains("WORD:&str=(\"ab\");"), "{text}");
+    assert!(
+        text.contains("if!(ok){crate::panicking::panic(\"assertionfailed:ok\")};"),
+        "{text}"
+    );
 }
 
 /// A query for a macro that expansion declined must preserve the textual binding or its ambiguity.
@@ -1004,7 +995,7 @@ fn linked_builtins() {
 #[test]
 fn declined_binding() {
     let source = r"
-        #[rustc_builtin_macro(assert)] macro_rules! verify { ($e:expr) => {()} }
+        #[rustc_builtin_macro(format_args)] macro_rules! verify { ($e:expr) => {()} }
         fn check() { verify!(false); }
         macro_rules! m { () => {0} }
         macro_rules! install { () => { macro_rules! m { () => {1} } } }
@@ -1018,7 +1009,7 @@ fn declined_binding() {
     let [verify, conflict] = view.gaps() else {
         panic!("two declined calls")
     };
-    assert_eq!(verify.reason, Error::Unsupported("assert".into()));
+    assert_eq!(verify.reason, Error::Unsupported("format_args".into()));
     assert_eq!(conflict.reason, Error::Ambiguous);
     let check = binding(&project, "u", "verify", Namespace::Macro).expect("textual definition");
     assert!(
@@ -1070,6 +1061,7 @@ fn builtin_prelude() {
 
 /// The compiler parses the assertion condition before it handles the panic message.
 /// A blanket refusal hides malformed input. The first comma can belong to a generic argument list.
+/// Only the tokens after the separator belong to the panic macro. A const block has no checked text.
 #[test]
 fn assertion_condition() {
     use rsc_syntax::ParseError;
@@ -1089,15 +1081,272 @@ fn assertion_condition() {
     let units = [unit];
     let project = Project::read(&units, &files, || false).expect("project");
     let view = project.view("u").expect("unit");
-    assert!(view.calls().is_empty());
     assert_eq!(
-        view.gaps().iter().map(|g| &g.reason).collect::<Vec<_>>(),
+        view.gaps().iter().map(|g| (&*g.name, &g.reason)).collect::<Vec<_>>(),
         [
-            &Error::Syntax(ParseError::Expected("expression")),
-            &Error::Syntax(ParseError::Expected("expression")),
-            &Error::Syntax(ParseError::Expected("assertion comma")),
-            &Error::Unsupported("assert".into()),
-            &Error::Unsupported("assert".into()),
+            ("verify", &Error::Syntax(ParseError::Expected("expression"))),
+            ("verify", &Error::Syntax(ParseError::Expected("expression"))),
+            ("verify", &Error::Syntax(ParseError::Expected("assertion comma"))),
+            ("panic", &Error::Unresolved("panic".into())),
+            ("verify", &Error::Unsupported("assert".into())),
         ]
     );
+    let [call] = view.calls() else {
+        panic!("one assertion with a message")
+    };
+    let facts = view.facts();
+    let bytes = facts.files().next().expect("root").1.root().text();
+    let captured = |name: &str| {
+        view.occurrences("lib.rs")
+            .filter(|o| o.step.contribution == Contribution::Capture(name.into()))
+            .map(|o| str::from_utf8(&bytes[o.range]).expect("text"))
+            .collect::<String>()
+    };
+    assert_eq!(call.name, "verify");
+    assert_eq!(captured("cond"), "f::<u8,u16>(1,2)");
+    assert_eq!(captured("arg"), "\"bad\"");
+}
+
+/// Token texts of the expanded root file. Invisible group delimiters appear as parentheses.
+fn tokens(project: &Project<'_>, key: &str) -> Vec<String> {
+    let facts = project.view(key).expect("unit").facts();
+    let root = facts.files().next().expect("root").1.root();
+    root.tokens()
+        .filter(|(kind, _)| *kind != rsc_syntax::Kind::Whitespace)
+        .map(|(_, range)| str::from_utf8(&root.source()[range]).expect("text").to_owned())
+        .collect()
+}
+
+const VERIFY: &str = r#"
+#![feature(rustc_attrs, allow_internal_unstable, decl_macro)]
+#[rustc_builtin_macro(assert)] #[macro_export]
+#[allow_internal_unstable(edition_panic)]
+macro_rules! verify { ($($t:tt)*) => {()} }
+#[macro_export] #[allow_internal_unstable(edition_panic)]
+macro_rules! debug_verify { ($($arg:tt)*) => { if true { $crate::verify!($($arg)*); } } }
+#[macro_export]
+macro_rules! old_verify { ($($arg:tt)*) => { $crate::verify!($($arg)*) } }
+pub const LIMIT: u32 = 7;
+#[macro_export]
+macro_rules! limit_verify { ($e:expr) => { $crate::verify!($e < $crate::LIMIT) } }
+pub mod panicking { pub const fn panic(_: &'static str) -> ! { loop {} } }
+pub mod panic { pub macro panic_2021($($t:tt)*) { $crate::panicking::panic("modern") } }
+"#;
+
+/// The pin writes `if !cond { panic }` with the panic names of the declaring crate.
+/// The first expansion without `edition_panic` selects the panic macro, and an earlier edition
+/// calls the `panic!` in scope at the invocation. The edition of the caller alone gives the wrong
+/// macro for `old_verify!`. The edition of the definition alone gives the wrong one for `debug_verify!`.
+/// The pin prints a foreign `$crate` with a crate name that the plan lacks.
+#[test]
+fn assertion_paths() {
+    let user = r#"
+        macro_rules! panic { ($($t:tt)*) => { loop { break 2015; } } }
+        pub fn f(v: bool, n: u32) {
+            renamed::verify!(v);
+            renamed::verify!(v, "direct {}", 1);
+            renamed::debug_verify!(v, "debug");
+            renamed::old_verify!(v, "old");
+            renamed::limit_verify!(n);
+        }
+    "#;
+    let old = "if ! ( v ) { loop { break 2015 ; } } ;";
+    let modern = r#"if ! ( v ) { crate : : panicking : : panic ( "modern" ) } ;"#;
+    for (origin, caller, direct, forwarded) in [
+        (Edition::E2018, Edition::E2018, old, old),
+        (Edition::E2018, Edition::E2021, modern, old),
+        (Edition::E2024, Edition::E2018, old, modern),
+        (Edition::E2024, Edition::E2024, modern, modern),
+    ] {
+        let files = Files(&[("origin.rs", VERIFY), ("lib.rs", user)]);
+        let mut units = [unit("origin", "origin.rs", &[]), unit("user", "lib.rs", RENAMED)];
+        units[0].input.edition = origin;
+        units[1].input.edition = caller;
+        let project = Project::read(&units, &files, || false).expect("project");
+        let view = project.view("user").expect("user");
+        let body = tokens(&project, "user").join(" ");
+        let want = format!(
+            r#"pub fn f ( v : bool , n : u32 ) {{ if ! ( v ) {{ crate : : panicking : : panic ( "assertion failed: v" ) }} ; {direct} if true {{ {direct} }} ; {forwarded} crate : : verify ! ( ( n ) < crate : : LIMIT ) ; }}"#
+        );
+        assert!(body.ends_with(&want), "{origin:?} {caller:?}\n{body}");
+        let [gap] = view.gaps() else {
+            panic!("one foreign crate name")
+        };
+        assert_eq!(
+            (&*gap.name, &gap.reason),
+            ("crate::verify", &Error::Unsupported("assert".into()))
+        );
+        let panic = binding(&project, "user", "panicking::panic", Namespace::Value).expect("panic function");
+        assert_eq!(panic.unit, "origin");
+        assert!(
+            VERIFY
+                .get(panic.source.range)
+                .expect("declaration")
+                .starts_with("pub const fn panic")
+        );
+    }
+}
+
+/// The value of the default message in one statement of `f`.
+fn failure(statement: &str) -> Result<String, Vec<Error>> {
+    let source = format!(
+        r"
+        #[rustc_builtin_macro(assert)] macro_rules! verify {{ ($($t:tt)*) => {{()}} }}
+        macro_rules! fwd {{ ($e:expr) => {{ verify!($e) }} }}
+        macro_rules! fwd2 {{ ($e:expr) => {{ fwd!($e) }} }}
+        macro_rules! mul {{ ($e:expr) => {{ verify!($e * 2 == 4) }} }}
+        macro_rules! rmul {{ ($e:expr) => {{ verify!(2 * $e == 4) }} }}
+        macro_rules! sub {{ ($e:expr) => {{ verify!(9 - $e == 4) }} }}
+        macro_rules! lsub {{ ($e:expr) => {{ verify!($e - 9 == 4) }} }}
+        macro_rules! not {{ ($e:expr) => {{ verify!(!$e) }} }}
+        macro_rules! neg {{ ($e:expr) => {{ verify!(-$e == 1) }} }}
+        macro_rules! meth {{ ($e:expr) => {{ verify!($e.is_positive()) }} }}
+        macro_rules! call {{ ($e:expr) => {{ verify!($e(1)) }} }}
+        macro_rules! arg {{ ($e:expr) => {{ verify!(f($e, [$e], ($e,), ($e))) }} }}
+        macro_rules! cast {{ ($e:expr) => {{ verify!($e as u8 == 1) }} }}
+        macro_rules! cmp {{ ($a:expr, $b:expr) => {{ verify!($a == $b) }} }}
+        macro_rules! and {{ ($a:expr, $b:expr) => {{ verify!($a && $b) }} }}
+        macro_rules! rng {{ ($a:expr, $b:expr) => {{ verify!(($a..$b).is_empty()) }} }}
+        macro_rules! ty {{ ($t:ty) => {{ verify!(<$t>::BITS == 8 && size_of::<$t>() == 1 && 1 as $t == 1) }} }}
+        macro_rules! lit {{ ($l:literal) => {{ verify!($l == 1) }} }}
+        macro_rules! path {{ ($p:path) => {{ verify!($p == 1) }} }}
+        macro_rules! id {{ ($i:ident, $t:tt) => {{ verify!($i::MAX.ilog10() < $t) }} }}
+        macro_rules! fld {{ ($e:expr) => {{ verify!($e.f == 1 && $e.0 == 1 && $e? && $e[0] == 1) }} }}
+        macro_rules! shl {{ ($e:expr) => {{ verify!($e << 1 == 2 && $e < 3) }} }}
+        fn f() {{ {statement} }}
+    "
+    );
+    let files = Files(&[("lib.rs", &source)]);
+    let units = [unit("u", "lib.rs", &[])];
+    let project = Project::read(&units, &files, || false).expect("project");
+    let view = project.view("u").expect("view");
+    if !view.gaps().is_empty() {
+        return Err(view.gaps().iter().map(|g| g.reason.clone()).collect());
+    }
+    let literal = tokens(&project, "u")
+        .into_iter()
+        .rfind(|t| t.starts_with('"'))
+        .expect("message");
+    Ok(rsc_syntax::Literal::Str.string_value(&literal).expect("string"))
+}
+
+/// The default message holds the condition in the text of the pin: fixed spaces, no last comma and
+/// type paths without `::`. A captured expression gets parentheses only by precedence.
+/// The written spelling gives a different panic text. A longer line or a form without a checked
+/// rule must stay a named gap.
+#[test]
+fn assertion_text() {
+    let fit = format!("{} == {}", "a".repeat(36), "b".repeat(38));
+    for (statement, text) in [
+        ("verify!(v==true);", "v == true"),
+        ("verify!(x.0>char::MAX as u32,);", "x.0 > char::MAX as u32"),
+        (
+            "verify!(size_of::<T>()==f(&mut *p,-1,(a,b),[1;2],(a,),()));",
+            "size_of::<T>() == f(&mut *p, -1, (a, b), [1; 2], (a,), ())",
+        ),
+        (
+            "verify!(<T as U>::X==<Vec<u8>>::new().len());",
+            "<T as U>::X == <Vec<u8>>::new().len()",
+        ),
+        ("verify!(&raw const x==&raw mut y);", "&raw const x == &raw mut y"),
+        ("verify!(- -x== --y);", "--x == --y"),
+        ("verify!(a  .  b  (  c  ));", "a.b(c)"),
+        (
+            "verify!(::std::mem::size_of::<Vec::<u8>>()==0);",
+            "::std::mem::size_of::<Vec<u8>>() == 0",
+        ),
+        ("verify!(x as *const u8 as usize==0);", "x as *const u8 as usize == 0"),
+        (
+            "verify!(f::<'static,&'a mut [u8;4],(A,),!,_,3,>());",
+            "f::<'static, &'a mut [u8; 4], (A,), !, _, 3>()",
+        ),
+        (r##"verify!(r#type==r#"x"#.len());"##, r##"r#type == r#"x"#.len()"##),
+        ("verify!(b'0'<1_000u32&&0xFF>1e3);", "b'0' < 1_000u32 && 0xFF > 1e3"),
+        ("verify!((a..b).contains(&x));", "(a..b).contains(&x)"),
+        ("verify!(a<<b>>c&d|e^f);", "a << b >> c & d | e ^ f"),
+        ("verify!(x.y::<T>(z)[..=1]);", "x.y::<T>(z)[..=1]"),
+        ("verify!([a,b,][0]==((a,b).0.1));", "[a, b][0] == ((a, b).0.1)"),
+        ("verify!(-1.abs()>0&&&mut&v==w);", "-1.abs() > 0 && &mut &v == w"),
+        ("verify!((a.f)(b)&&a?.b.await);", "(a.f)(b) && a?.b.await"),
+        (&format!("verify!({fit});"), &fit),
+        // The limit counts bytes. These 42 columns hold 78 bytes.
+        (
+            "verify!(éééééééééééééééééééééééééééééééééééé == bb);",
+            "éééééééééééééééééééééééééééééééééééé == bb",
+        ),
+        ("fwd2!(a == b || c);", "a == b || c"),
+        ("fwd!((a == b));", "(a == b)"),
+        ("mul!(1 + 1);", "(1 + 1) * 2 == 4"),
+        ("mul!(1 * 1);", "1 * 1 * 2 == 4"),
+        ("mul!(-a);", "-a * 2 == 4"),
+        ("mul!(a as u8);", "a as u8 * 2 == 4"),
+        ("mul!(a..b);", "(a..b) * 2 == 4"),
+        ("rmul!(1 * 1);", "2 * (1 * 1) == 4"),
+        ("sub!(1 - 1);", "9 - (1 - 1) == 4"),
+        ("lsub!(1 - 1);", "1 - 1 - 9 == 4"),
+        ("not!(a == b);", "!(a == b)"),
+        ("not!(a.b());", "!a.b()"),
+        ("not!(a as bool);", "!(a as bool)"),
+        ("neg!(1 + 1);", "-(1 + 1) == 1"),
+        ("meth!(-1);", "(-1).is_positive()"),
+        ("meth!(a.b);", "a.b.is_positive()"),
+        ("meth!(a as i8);", "(a as i8).is_positive()"),
+        ("call!(a.b);", "(a.b)(1)"),
+        ("call!(a.0);", "a.0(1)"),
+        ("call!(a.b());", "a.b()(1)"),
+        ("arg!(1 + 1);", "f(1 + 1, [1 + 1], (1 + 1,), (1 + 1))"),
+        ("cast!(1 + 1);", "(1 + 1) as u8 == 1"),
+        ("cast!(-1);", "-1 as u8 == 1"),
+        ("cast!(a as u16);", "a as u16 as u8 == 1"),
+        ("cmp!(a == b, c);", "(a == b) == c"),
+        ("cmp!(a, b == c);", "a == (b == c)"),
+        ("cmp!(a + b, c & d);", "a + b == c & d"),
+        ("and!(a || b, c || d);", "(a || b) && (c || d)"),
+        ("and!(a && b, c && d);", "a && b && (c && d)"),
+        ("rng!(a + 1, b || c);", "(a + 1..b || c).is_empty()"),
+        ("rng!(a..b, c);", "((a..b)..c).is_empty()"),
+        (
+            "ty!((u8));",
+            "<(u8)>::BITS == 8 && size_of::<(u8)>() == 1 && 1 as (u8) == 1",
+        ),
+        (
+            "ty!(Vec::<u8>);",
+            "<Vec<u8>>::BITS == 8 && size_of::<Vec<u8>>() == 1 && 1 as Vec<u8> == 1",
+        ),
+        ("id!(u64, 100);", "u64::MAX.ilog10() < 100"),
+        (
+            "fld!(a + b);",
+            "(a + b).f == 1 && (a + b).0 == 1 && (a + b)? && (a + b)[0] == 1",
+        ),
+        ("shl!(a as u8);", "(a as u8) << 1 == 2 && (a as u8) < 3"),
+        ("shl!(a + b);", "a + b << 1 == 2 && a + b < 3"),
+    ] {
+        assert_eq!(
+            failure(statement),
+            Ok(format!("assertion failed: {text}")),
+            "{statement}"
+        );
+    }
+    for statement in [
+        &format!("verify!({fit}b);"),
+        "verify!(ééééééééééééééééééééééééééééééééééééé == b);",
+        "verify!(x.iter().all(|&v|v==0));",
+        "verify!(mem::offset_of!(T, 0)==0);",
+        "verify!({let n=1;n==1});",
+        "verify!(0. .abs()>1.);",
+        "verify!(S{a:1,..b}==s);",
+        "verify!(a=b);",
+        "verify!(f::<{N}>());",
+        "verify!(x as fn(u8)->u8==y);",
+        "fwd!(fwd!(a));",
+        "rng!(a, ..b);",
+        "lit!(-1);",
+        "path!(a::b);",
+    ] {
+        assert_eq!(
+            failure(statement),
+            Err(vec![Error::Unsupported("assert".into())]),
+            "{statement}"
+        );
+    }
 }
