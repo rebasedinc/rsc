@@ -1665,6 +1665,11 @@ impl<'s> Shape<'s> {
         operand_width(lim, arg).is_some_and(|width| width > lim.call) && prefix + head + tries <= lim.call
     }
 
+    /// A sole array element can keep its receiver beside the bracket when at least two links need new rows.
+    pub(super) fn split_in_array(&self, room: usize) -> bool {
+        self.links > 1 && self.receiver < room && self.width >= room
+    }
+
     /// A short outer call can keep the receiver when the inner links take the following rows.
     pub(super) fn split_in_argument(&self, lim: crate::Limits, indent: usize) -> bool {
         self.links >= 4 && self.width <= lim.call
@@ -2043,6 +2048,10 @@ impl<'s> Shape<'s> {
         let Some((method, tries)) = before_tries(call) else {
             return false;
         };
+        // The chain already fits through the opening parenthesis. The returned function lays out its own arguments.
+        if returned_function(method).is_some() {
+            return false;
+        }
         let argument = sole_argument(method);
         if let Some(placement) = self.nested_receiver(lim, column, indent, suffix) {
             return placement == Placement::Method;
@@ -3787,6 +3796,16 @@ fn link_width(lim: crate::Limits, call: SyntaxNode<'_>) -> Option<usize> {
     })?;
     let (width, prefix) = flat_width(lim, call, dot, call.range().end, None)?;
     Some(width - prefix)
+}
+
+/// The receiver and the last method each reserve the trailing tries on a continuation line.
+/// A final closure can split its body before the method needs another line.
+pub(super) fn method_continuation(lim: crate::Limits, arg: SyntaxNode<'_>) -> Option<usize> {
+    let (call, tries) = before_tries(chain_operand(arg))?;
+    if !method_call(call) || is_closure(argument_value(last_argument(call)?)) {
+        return None;
+    }
+    Some(link_width(lim, call)? + 2 * tries)
 }
 
 /// The flat width of the last link of a method argument, from its dot through its tries, when the link ends in a
@@ -5959,6 +5978,10 @@ pub(super) fn method_argument_width(lim: crate::Limits, call: SyntaxNode<'_>) ->
 /// Check the printed argument when a try and semicolon must share the method line.
 pub(super) fn single_argument_overflows(lim: crate::Limits, call: SyntaxNode<'_>, room: usize) -> bool {
     sole_argument(call).is_some_and(|arg| {
+        // Only the comma of a singleton tuple can make the whole argument move after its element fits.
+        if arg.kind() == NodeKind::Aggregate && sole_argument(arg).is_some() {
+            return operand_width(lim, arg) == Some(room + 1);
+        }
         (arg.kind() == NodeKind::Path || !short_callee(call) && flat_method_argument(lim, arg))
             && operand_width(lim, arg).is_some_and(|w| w > room)
     })
@@ -5974,10 +5997,14 @@ fn empty_literal_method(arg: SyntaxNode<'_>) -> bool {
                 && matches!(callee.children().next(), Some(Element::Node(receiver)) if receiver.kind() == NodeKind::Literal))
 }
 
-/// A literal, path, or flat closure can fit after the method moves to its continuation line.
+/// A method can take a flat argument on its continuation line. A prefix uses line width outside the chain.
 fn flat_method_argument(lim: crate::Limits, arg: SyntaxNode<'_>) -> bool {
+    let prefixed = arg.kind() == NodeKind::Prefix;
     let arg = chain_operand(arg);
-    if matches!(arg.kind(), NodeKind::Path | NodeKind::Literal) || range_argument(arg) {
+    if matches!(arg.kind(), NodeKind::Path | NodeKind::Literal)
+        || range_argument(arg)
+        || prefixed && short_chain(lim, arg).is_some()
+    {
         return true;
     }
     if arg.kind() == NodeKind::Postfix
@@ -6071,9 +6098,12 @@ pub(super) fn move_argument(
         {
             return true;
         }
+        // The prefix stays on the receiver row. A final method that fits by itself would break the chain
+        // before the dot, so the caller must give the argument its own row (`force_one_line_chain`).
         if flat_call(lim, method)
-            && (width <= lim.call && indent + width < lim.max
-                || function_open(receiver).is_some() && operand_width(lim, receiver).is_some_and(|n| n >= lim.call))
+            && ((width <= lim.call || nested.is_some()) && indent + width < lim.max
+                || function_open(receiver).is_some() && operand_width(lim, receiver).is_some_and(|n| n >= lim.call)
+                || !tall_arguments(lim, method) && link_width(lim, method).is_some_and(|link| link <= room))
         {
             return true;
         }

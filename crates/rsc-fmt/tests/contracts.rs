@@ -6511,6 +6511,37 @@ fn a_borrowed_method_can_move_its_receiver() {
     check_launch!("chain-width/method-borrow");
 }
 
+/// A borrow stays with the receiver. Pinned rustfmt measures the last method from its dot.
+/// The formatter split the outer chain or the inner call when it could move the borrowed argument.
+#[test]
+fn a_borrowed_chain_can_move_below_the_last_method() {
+    let target = br#"fn configure() {
+    {
+        fixture.factory.initialize_connectors_for_partition(
+            &registry.partition(first).expect("first partition exists"),
+        );
+        fixture.factory.initialize_connectors_for_partition(
+            &registry.partition(second).expect("second partition exists"),
+        );
+        fixture
+            .factory
+            .initialize_connectors_for_partition(&registry.partition(first).expect("one"));
+        let returns = self
+            .parse_data_value_list(&sig.returns.iter().map(|a| a.value_type).collect::<Vec<_>>())?;
+    }
+    provider.configure(
+        &ProviderConfig::no_configuration().with_behavior_version(Some(BehaviorVersion::latest())),
+    );
+    provider.configure(
+        &ProviderConfig::no_configuration()
+            .with_behavior_version(Some(BehaviorVersion::v2026_01_12())),
+    );
+    provider.configure(&ProviderConfig::no_configuration().with_behavior_version(version));
+}
+"#;
+    check_launch_pairs(target, target);
+}
+
 /// A copied macro group has a measurable width. Rejecting its width moved only the await or the last argument.
 #[test]
 fn a_short_opaque_group_moves_with_the_enclosing_call() {
@@ -6599,6 +6630,44 @@ fn a_method_can_keep_the_callback_block_below_the_caller() {
 #[test]
 fn a_nested_method_can_move_below_the_last_opening() {
     check_launch!("chain-width/method-opening");
+}
+
+/// The last method must fit on a continuation inside the outer call.
+/// The formatter moved the receiver even when a trailing try made the method too wide.
+#[test]
+fn a_nested_method_uses_the_outer_limit_on_its_continuation() {
+    let source = br#"fn cast() {
+    Ok(Arc::new(array.with_precision_and_scale(output_precision, output_scale)?));
+    Ok(Arc::new(array.with_precision_and_scale(output_precision, output_scale)));
+    Ok(Arc::new(array.with_precision_and_scale(precision, scale)?));
+    Ok(Arc::new(array.with_precision_and_scale(requested_decimal_precision_scale)?));
+    Arc::new(array.with_precision_and_scale(output_precision, output_scale)?);
+    Box::new(OptionsWithDefaults(self.0.with_options(&source.preferences(color_theme, &values[..self.0.visible_rows()]))));
+    Box::new(OptionsWithDefaults(self.0.with_options(&source.preferences(theme, subset))));
+}
+"#;
+    let target = br#"fn cast() {
+    Ok(Arc::new(array.with_precision_and_scale(
+        output_precision,
+        output_scale,
+    )?));
+    Ok(Arc::new(
+        array.with_precision_and_scale(output_precision, output_scale),
+    ));
+    Ok(Arc::new(array.with_precision_and_scale(precision, scale)?));
+    Ok(Arc::new(array.with_precision_and_scale(
+        requested_decimal_precision_scale,
+    )?));
+    Arc::new(array.with_precision_and_scale(output_precision, output_scale)?);
+    Box::new(OptionsWithDefaults(self.0.with_options(
+        &source.preferences(color_theme, &values[..self.0.visible_rows()]),
+    )));
+    Box::new(OptionsWithDefaults(
+        self.0.with_options(&source.preferences(theme, subset)),
+    ));
+}
+"#;
+    check_launch_pairs(source, target);
 }
 
 /// A record inside a method needs room for the inner method name. The formatter split the outer chain first.
@@ -6721,6 +6790,37 @@ fn a_call_on_a_method_result_resets_indentation() {
     check_launch!("chain-width/result-invocation");
 }
 
+/// A returned function has its own argument list. At column 101 its tuple can split in place.
+/// The formatter split the method chain even when the call fit exactly.
+#[test]
+fn a_returned_function_can_split_its_tuple_argument() {
+    let source = br#"fn insert() {
+    connection.exec_bound("INSERT INTO stored_user_text(text, idx) VALUES (?, ?)")?((row_text, 2))?;
+    connection.with_savepoint("first", || {
+        connection.exec_bound("INSERT INTO message_text(text, idx) VALUES (?, ?)")?((save_text, 2))?;
+    });
+    connection.exec_bound("INSERT INTO stored_user_text(text, idx) VALUES (?, ?)")?((information,))?;
+    connection.exec_bound("INSERT INTO stored_user_text(text, idx) VALUES (?, ?)")?(prepared_input)?;
+}
+"#;
+    let target = br#"fn insert() {
+    connection.exec_bound("INSERT INTO stored_user_text(text, idx) VALUES (?, ?)")?((row_text, 2))?;
+    connection.with_savepoint("first", || {
+        connection.exec_bound("INSERT INTO message_text(text, idx) VALUES (?, ?)")?((
+            save_text, 2,
+        ))?;
+    });
+    connection.exec_bound("INSERT INTO stored_user_text(text, idx) VALUES (?, ?)")?(
+        (information,),
+    )?;
+    connection.exec_bound("INSERT INTO stored_user_text(text, idx) VALUES (?, ?)")?(
+        prepared_input,
+    )?;
+}
+"#;
+    check_launch_pairs(source, target);
+}
+
 /// A literal must fit after the return keyword. Rustfmt returns the statement unchanged.
 /// The formatter moves the method below the literal, because that layout has fewer columns past the limit.
 #[test]
@@ -6811,6 +6911,23 @@ fn an_awaited_argument_can_fit_on_the_next_line() {
 #[test]
 fn a_nested_array_can_break_before_its_first_call() {
     check_launch!("chain-width/argument-array");
+}
+
+/// Pinned rustfmt splits a wide array before it lays out the types in qualified paths.
+/// The formatter split the function parameters first and left the other elements past the line limit.
+#[test]
+fn an_array_measures_qualified_paths_before_their_type_lists() {
+    let target = br#"fn formats() {
+    let numeric = [<i32>::ENCODING, <Option<fn(u32, u32) -> u32>>::ENCODING];
+    let types = [
+        <CFIndex>::ENCODING,
+        <*mut c_void>::ENCODING,
+        <Option<unsafe extern "C-unwind" fn(*mut c_void) -> *mut c_void>>::ENCODING,
+        <Option<unsafe extern "C-unwind" fn(*mut c_void)>>::ENCODING,
+    ];
+}
+"#;
+    check_launch_pairs(target, target);
 }
 
 /// A borrow counts toward the argument limit. The formatter moved the binding even when the inner call still had to split.
@@ -6915,6 +7032,32 @@ fn a_chain_in_an_array_can_move_the_outer_argument() {
     check_launch!("chain-width/array-links");
 }
 
+/// Pinned rustfmt moves one link with its receiver. Two links can break after the receiver.
+/// The formatter moved the entire chain and added a comma to the sole array element.
+#[test]
+fn a_sole_array_element_can_move_its_chain_without_a_comma() {
+    let target = br#"fn configure() {
+    let state = runtime_state(Allowlist::from_patterns([
+        HostPattern::parse("github.com").unwrap()
+    ]));
+    let state = runtime_state(Allowlist::from_patterns([
+        DEVELOPMENT_HOST_PATTERN_FOR_LOCAL_TESTING,
+    ]));
+    let state = runtime_state(Allowlist::from_patterns([
+        host.primary_pattern(),
+        host.secondary_pattern(),
+    ]));
+    let state = runtime_state(Allowlist::from_patterns([HostPattern::parse("github.com")
+        .unwrap()
+        .value()]));
+    client.exists(elasticsearch::indices::IndicesExistsParts::Index(&[&self
+        .config
+        .index]));
+}
+"#;
+    check_launch_pairs(target, target);
+}
+
 /// A vertical call ends the row with a comma. The formatter also counted the closing parenthesis and split a short conditional.
 #[test]
 fn a_short_conditional_counts_only_closers_on_its_row() {
@@ -6937,6 +7080,37 @@ fn a_conditional_callback_checks_the_tail_before_the_header() {
 #[test]
 fn one_array_element_can_require_a_vertical_row() {
     check_launch!("chain-width/array-element");
+}
+
+/// A tuple alone in an array shares the width of the enclosing call.
+/// The formatter broke the array when the inner call grew from 60 to 61 columns.
+/// Pinned rustfmt breaks the tuple instead. A separate array argument has the full row.
+#[test]
+fn a_sole_tuple_in_an_array_uses_the_call_width() {
+    let source = br#"fn configure() {
+    config.with_env(Env::from_slice(&[(env::ACCOUNT_ID_ENDPOINT_MODE, "local")]));
+    config.with_env(Env::from_slice(&[(env::ACCOUNT_ID_ENDPOINT_MODE, "remote")]));
+    config.with_env(Env::from_slice(&[("first", "production"), ("second", "development")]));
+    reply(StatusCode::ACCEPTED, [(DURABILITY_HEADER, HeaderValue::from_static(DURABILITY_NONE))]);
+}
+"#;
+    let target = br#"fn configure() {
+    config.with_env(Env::from_slice(&[(env::ACCOUNT_ID_ENDPOINT_MODE, "local")]));
+    config.with_env(Env::from_slice(&[(
+        env::ACCOUNT_ID_ENDPOINT_MODE,
+        "remote",
+    )]));
+    config.with_env(Env::from_slice(&[
+        ("first", "production"),
+        ("second", "development"),
+    ]));
+    reply(
+        StatusCode::ACCEPTED,
+        [(DURABILITY_HEADER, HeaderValue::from_static(DURABILITY_NONE))],
+    );
+}
+"#;
+    check_launch_pairs(source, target);
 }
 
 /// A callback can put an empty call at the margin. The formatter kept the closing parenthesis beyond column 100.

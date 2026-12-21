@@ -4861,7 +4861,10 @@ fn list_open<'s>(
                     | NodeKind::Block
                     | NodeKind::Range
                     | NodeKind::Binary
-            );
+            ) || value.kind() == NodeKind::Path
+                && value
+                    .child_nodes()
+                    .any(|n| matches!(n.kind(), NodeKind::Type | NodeKind::Generics));
             nested_call |=
                 (kind.call() || matches!(kind, ListKind::Tuple { .. })) && binary::has_wide_record(lim, value);
             let operand = chains::chain_operand(value);
@@ -5600,6 +5603,20 @@ impl ListStart {
                 .and_then(|outer| outer.nested_room(lim, lines.bytes.len() + 1, lines.start))
                 .map(|w| w.saturating_sub(1))
         };
+        // If the last method cannot fit even below its receiver, split its arguments within the outer call.
+        if !method
+            && matches!(fit, CallFit::Default | CallFit::PlainMethod(_))
+            && let Some(room) = nested_room()
+            && let Some(arg) = single
+            && chains::method_continuation(lim, arg).is_some_and(|width| indent + width > lines.column() + 1 + room)
+            && chains::method_head(lim, arg).is_some_and(|head| head <= room)
+        {
+            self.vertical = false;
+            *call_tries = Some(0);
+            self.argument_width = chains::line_width(room);
+            *split_method = Some(false);
+            return;
+        }
         if !method
             && call_tries.is_none()
             && call.text().contains(&b'|')
@@ -6187,19 +6204,22 @@ impl List {
         let parent = parents.last();
         // A nested singleton shares its row with all the flat closers. The outer list decides
         // where to put the tuple comma after its element has chosen a layout.
-        let nested = self.kind.singleton()
-            && parent.is_some_and(|outer| {
-                (outer.kind.singleton() || matches!(outer.kind, ListKind::SingleArgument { .. })) && !outer.vertical()
-            });
-        // A tuple inside one argument shares the closing punctuation of every horizontal parent.
-        let tuple_argument = matches!(
-            self.kind,
-            ListKind::Tuple {
-                packed: false,
-                elements: Elements::Multiple | Elements::Calls(_)
-            }
-        ) && parent
-            .is_some_and(|l| !l.vertical() && matches!(l.kind, ListKind::SingleArgument { .. }));
+        let sole = parent.is_some_and(|outer| {
+            !outer.vertical() && (outer.kind.singleton() || matches!(outer.kind, ListKind::SingleArgument { .. }))
+        });
+        let nested = self.kind.singleton() && sole;
+        // A tuple alone in an array or a call shares the closing punctuation and the enclosing argument width.
+        // Only a list that starts on this row can still move a packed tuple intact.
+        let tuple_argument = sole
+            && matches!(
+                self.kind,
+                ListKind::Tuple {
+                    packed,
+                    elements: Elements::Multiple | Elements::Calls(_)
+                } if !packed || !parents.iter().rev().nth(1).is_some_and(|outer| {
+                    matches!(outer.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
+                })
+            );
         let suffix = match self.kind {
             ListKind::Record if following.starts_with(b"=>") => 5,
             ListKind::Record if self.omit_comma && following.starts_with(b"=") => {
@@ -6247,10 +6267,14 @@ impl List {
             })),
         };
         let jump = lines.bytes[lines.start..].trim_ascii_start().starts_with(b"return ");
+        // An array has an empty callee. Like a short call, it can move a sole chain without adding a comma.
         let chain = matches!(
             self.kind,
             ListKind::SingleArgument {
                 combine_chain: true,
+                ..
+            } | ListKind::Array {
+                elements: Elements::Single,
                 ..
             }
         ) && first_dot
@@ -6325,7 +6349,8 @@ impl List {
             || tuple_argument
                 && parents.iter().rev().nth(1).is_some_and(|outer| {
                     if let ListLayout::Vertical { parent_depth, .. } = outer.layout {
-                        parent_depth + 1 == lines.depth && size + 2 > lim.call
+                        // A separate array uses the full row. Only a call still limits its argument.
+                        parent_depth + 1 == lines.depth && parent.is_some_and(|p| p.kind.call()) && size + 2 > lim.call
                     } else {
                         outer
                             .nested_room(lim, start, lines.start)
@@ -7008,6 +7033,22 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             let split_links = lists
                 .last()
                 .and_then(|list| {
+                    if matches!(
+                        list.kind,
+                        ListKind::Array {
+                            elements: Elements::Single,
+                            ..
+                        }
+                    ) && !list.vertical()
+                        && lists
+                            .iter()
+                            .rev()
+                            .nth(1)
+                            .and_then(|outer| outer.nested_room(lim, lines.bytes.len(), lines.start))
+                            .is_some_and(|room| chain.split_in_array(room))
+                    {
+                        return Some(true);
+                    }
                     if !(matches!(list.layout, ListLayout::Horizontal { start, .. } if start == lines.bytes.len())
                         || matches!(list.layout, ListLayout::Vertical { parent_depth, .. }
                             if parent_depth + 1 == lines.depth && lines.at_start()))
