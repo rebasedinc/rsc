@@ -295,7 +295,22 @@ enum Event<'a> {
 #[derive(Default)]
 struct Bindings<'a> {
     values: BTreeMap<(&'a str, Vec<usize>), Range<usize>>,
-    counts: BTreeMap<(usize, Vec<usize>), usize>,
+    counts: BTreeMap<usize, BTreeMap<Vec<usize>, usize>>,
+}
+
+impl Bindings<'_> {
+    fn rows(&self, level: usize, path: &[usize]) -> usize {
+        self.counts
+            .get(&level)
+            .and_then(|rows| rows.get(path))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn capture(&self, name: &str, depth: usize, path: &[usize]) -> Result<Range<usize>, Error> {
+        let key = path.get(..depth).ok_or(Error::Repetition)?.to_vec();
+        self.values.get(&(name, key)).cloned().ok_or(Error::Repetition)
+    }
 }
 
 impl Program {
@@ -401,7 +416,11 @@ impl Program {
                             bindings.values.insert((name, entry.path.clone()), input.clone());
                         }
                         Event::Count(level, count) => {
-                            bindings.counts.insert((*level, entry.path.clone()), *count);
+                            bindings
+                                .counts
+                                .entry(*level)
+                                .or_default()
+                                .insert(entry.path.clone(), *count);
                         }
                     }
                     tail = entry.prev;
@@ -551,7 +570,7 @@ impl Template<'_, '_, '_> {
                     if let Some((_, levels)) = self.program.variables.get(pair[1].text())
                         && let Some(&level) = levels.get(path.len())
                     {
-                        let n = *self.bindings.counts.get(&(level, path.clone())).unwrap_or(&0);
+                        let n = self.bindings.rows(level, path);
                         if count.replace(n).is_some_and(|prev| prev != n) {
                             return Err(Error::Repetition);
                         }
@@ -598,8 +617,7 @@ impl Template<'_, '_, '_> {
                     i += 2;
                     continue;
                 };
-                let key = path.get(..levels.len()).ok_or(Error::Repetition)?.to_vec();
-                let range = self.bindings.values.get(&(name, key)).ok_or(Error::Repetition)?.clone();
+                let range = self.bindings.capture(name, levels.len(), path)?;
                 let marker = |open| match spec {
                     Spec::Opaque(f) => Some(Piece::marker(&tokens[i], Invisible::MetaVar(*f), open)),
                     _ => None,
