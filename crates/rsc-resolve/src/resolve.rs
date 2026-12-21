@@ -240,7 +240,10 @@ impl<'t> Model<'t> {
                 }
                 Decl::Foreign | Decl::Linked(_) => break,
                 Decl::Single(i, _) | Decl::Glob(i, _) => {
-                    chain.push(i);
+                    // A public re-export cannot narrow the visibility of its source.
+                    if let Visibility::Restricted(module) = self.imports[i].nominal {
+                        chain.push(module);
+                    }
                     match self.source(at) {
                         Some(next) => at = next,
                         None => break,
@@ -248,8 +251,8 @@ impl<'t> Model<'t> {
                 }
             }
         }
-        for i in chain.into_iter().rev() {
-            let import = self.imports[i].nominal;
+        for module in chain.into_iter().rev() {
+            let import = Visibility::Restricted(module);
             if self.at_least(vis, import) {
                 vis = import;
             }
@@ -641,14 +644,10 @@ impl<'t> Model<'t> {
             self.partial.get_or_insert("import fixed point");
         }
         // An import is resolved when a table holds one of its bindings.
-        let mut bound = std::collections::BTreeSet::new();
         for decl in self.scopes.iter().flat_map(|s| s.names.values()) {
             if let Decl::Single(i, _) | Decl::Glob(i, _) = decl {
-                bound.insert(*i);
+                self.imports[*i].resolved = true;
             }
-        }
-        for (i, import) in self.imports.iter_mut().enumerate() {
-            import.resolved = bound.contains(&i);
         }
     }
 
@@ -712,7 +711,14 @@ impl<'t> Model<'t> {
             }
             None => match target {
                 Target::Scope(t) if t != scope => {
+                    let into = &self.scopes[scope];
                     for (key, decl) in &self.scopes[t].names {
+                        // Only a single import can still need a glob behind an existing binding.
+                        if let Some(old) = into.names.get(key)
+                            && (!matches!(old, Decl::Single(..)) || into.shadowed.contains_key(key))
+                        {
+                            continue;
+                        }
                         if self.accessible(self.decl_vis(*decl), scope) {
                             add.push((*key, Decl::Glob(i, *key), false));
                         }
@@ -738,7 +744,8 @@ impl<'t> Model<'t> {
             },
         }
         for (key, decl, foreign) in add {
-            let free = match self.scopes[scope].names.get(&key).copied() {
+            let current = self.scopes[scope].names.get(&key).copied();
+            let free = match current {
                 None => true,
                 Some(Decl::Glob(..)) => matches!(decl, Decl::Single(..)),
                 // An item of another crate can live in another namespace. A local import of the name wins.
@@ -749,7 +756,7 @@ impl<'t> Model<'t> {
             };
             let s = &mut self.scopes[scope];
             if !free {
-                if matches!(decl, Decl::Glob(..)) && matches!(s.names.get(&key), Some(Decl::Single(..))) {
+                if matches!(decl, Decl::Glob(..)) && matches!(current, Some(Decl::Single(..))) {
                     s.shadowed.entry(key).or_insert(decl);
                 }
                 continue;
