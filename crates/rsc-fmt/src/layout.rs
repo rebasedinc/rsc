@@ -10346,10 +10346,12 @@ fn write_part(
     let prior = previous.map_or(&[][..], |p| p.text);
     match part.role {
         Role::ArrayValues(array) => {
+            let last = array.child_nodes().last().map(|n| n.range());
             for child in array.children() {
                 if let Element::Node(value) = child {
                     let text = value.text();
-                    lines.packed_separator(chains::row_width(text));
+                    // The last value and its comma can reach the limit. Earlier values leave one column free.
+                    lines.packed_separator(chains::row_width(text) - usize::from(last == Some(value.range())));
                     lines.write(value.text());
                     lines.write(b",");
                 }

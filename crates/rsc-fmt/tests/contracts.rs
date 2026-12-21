@@ -11476,3 +11476,29 @@ where
         check(source, source, Edition::E2024, style);
     }
 }
+
+/// In a packed array, the last value and its comma can end at the limit. Each earlier value leaves one column free for
+/// the next separator. Before, the last value also left that column free and moved to a row of its own. The `seed`
+/// rows are the control. The source is the pinned rustfmt output in both styles.
+#[test]
+fn the_last_packed_array_value_can_reach_the_limit() {
+    let source = br#"pub static A: [u32; 24] = [
+    2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118,
+];
+fn f() {
+    let seed = [
+        1, 0, 0, 0, 23, 0, 0, 0, 200, 1, 0, 0, 210, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0,
+    ];
+}
+"#;
+    let joined = br#"pub static A: [u32; 24] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118];
+fn f() {
+    let seed = [1, 0, 0, 0, 23, 0, 0, 0, 200, 1, 0, 0, 210, 30, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+        check(joined, source, Edition::E2024, style);
+    }
+}
