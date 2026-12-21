@@ -2,7 +2,7 @@
 
 use super::{Change, Error, Expanded, Form, Site};
 use rsc_syntax::stream::{InputToken, Invisible, Spacing, Span, TokenBuffer};
-use rsc_syntax::{Doc, Edition, Kind, SyntaxNode, SyntaxTree};
+use rsc_syntax::{Doc, Edition, Kind, SyntaxNode};
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::Arc;
@@ -282,38 +282,36 @@ pub(super) struct Stream {
 }
 
 impl Stream {
+    /// Apply the changes of one round. Move each unchanged token from the previous stream or from `source`.
     pub(super) fn replace(
-        old: Option<&Self>,
-        unit: usize,
-        id: usize,
-        tree: &SyntaxTree<'_>,
+        old: Option<Self>,
+        source: Vec<Piece>,
+        edition: Edition,
         mut changes: Vec<Change>,
     ) -> Result<Self, Error> {
-        let original;
-        let tokens = if let Some(stream) = old {
-            &stream.pieces
-        } else {
-            original = physical(unit, id, tree.root())?;
-            &original
-        };
         changes.sort_by_key(|c| c.range.start);
-        let mut pieces = Vec::new();
+        let (previous, tokens) = old.map_or((None, source), |stream| (Some(stream.buffer), stream.pieces));
+        let start = |at| tokens.partition_point(|t| t.span.range.start < at);
+        let replaced: Vec<_> = changes
+            .iter()
+            .map(|c| match &previous {
+                Some(buffer) => buffer.indices(c.range.clone()),
+                None => start(c.range.start)..start(c.range.end),
+            })
+            .collect();
+        let mut pieces = Vec::with_capacity(tokens.len());
+        let mut tokens = tokens.into_iter();
         let mut before = 0;
-        for change in changes {
-            let indices = match old {
-                Some(stream) => stream.buffer.indices(change.range),
-                None => {
-                    tokens.partition_point(|t| t.span.range.start < change.range.start)
-                        ..tokens.partition_point(|t| t.span.range.start < change.range.end)
-                }
-            };
-            pieces.extend_from_slice(tokens.get(before..indices.start).ok_or(Error::Definition)?);
+        for (change, indices) in changes.into_iter().zip(replaced) {
+            let kept = indices.start.checked_sub(before).ok_or(Error::Definition)?;
+            pieces.extend(tokens.by_ref().take(kept));
             pieces.extend(change.output);
+            tokens.by_ref().take(indices.len()).for_each(drop);
             before = indices.end;
         }
-        pieces.extend_from_slice(&tokens[before..]);
+        pieces.extend(tokens);
         Ok(Self {
-            buffer: buffer(&pieces, tree.edition())?.with_items(),
+            buffer: buffer(&pieces, edition)?.with_items(),
             pieces,
         })
     }

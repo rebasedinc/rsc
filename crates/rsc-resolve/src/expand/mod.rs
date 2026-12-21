@@ -418,17 +418,18 @@ impl<'s> Expanded<'s> {
                 return Ok(self);
             }
             matches.invalidate(&round.changes);
+            // Only the first change of a file reads its source tokens. Each later change moves its stream.
             let mut updates = Vec::new();
             for (id, edits) in round.changes {
-                let (_, tree) = loaded
-                    .files
-                    .iter()
-                    .find(|(path, _)| self.files[path].id == id)
-                    .ok_or(Error::Definition)?;
-                updates.push((
-                    id,
-                    Stream::replace(self.streams.get(&id), self.slot(), id, tree, edits)?,
-                ));
+                let mut source = Vec::new();
+                if !self.streams.contains_key(&id) {
+                    let mut trees = loaded.files.iter();
+                    let (_, tree) = trees
+                        .find(|(path, _)| self.files[path].id == id)
+                        .ok_or(Error::Definition)?;
+                    source = origins::physical(self.slot(), id, tree.root())?;
+                }
+                updates.push((id, source, edits));
             }
             drop(loaded);
             for name in round.env {
@@ -454,7 +455,10 @@ impl<'s> Expanded<'s> {
                 self.files.insert(path, file);
             }
             self.calls.extend(round.pending);
-            self.streams.extend(updates);
+            for (id, source, edits) in updates {
+                let stream = Stream::replace(self.streams.remove(&id), source, input.edition, edits)?;
+                self.streams.insert(id, stream);
+            }
         }
         Err(Error::RoundLimit)
     }
