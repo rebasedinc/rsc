@@ -161,6 +161,27 @@ For example, `42` is a valid included expression. A file of Rust items rejects i
 `buffer_bytes` counts the capacity of each distinct live buffer once across the supplied revisions.
 It excludes handles, vector headers, reference counts and allocator overhead.
 
+## Map a place between revisions
+
+Use `Alignment` when the answer for one revision must serve another, such as saved facts for an unsaved buffer.
+It aligns the significant tokens of two trees. Whitespace and plain comments move places but change no region.
+
+```rust
+use rsc_syntax::{Alignment, Change, Edition, parse};
+
+let old = parse(b"fn a() { 1 } fn b() { 2 }", Edition::E2024);
+let new = parse(b"fn a() { 10 } fn b() { 2 + 3 }", Edition::E2024);
+let map = Alignment::new(&old, &new, 4).unwrap();
+let changes = [Change { old: 9..10, new: 9..11 }, Change { old: 23..23, new: 25..28 }];
+assert_eq!(map.changes(), &changes);
+assert_eq!(map.old_byte(17), Some(16));
+assert_eq!(map.new_range(16..17), Some(17..18));
+```
+
+`changes()` gives each changed region in both sources. `old_byte` and `new_range` map only within unchanged tokens.
+The limit bounds the removed and added tokens, and so the work and memory. An edit that only adds or removes one block
+always aligns.
+
 ## Tree storage
 
 The tree borrows one source buffer. It stores token starts and grammatical nodes in two flat arrays.
