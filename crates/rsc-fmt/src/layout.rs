@@ -6105,8 +6105,13 @@ impl List {
             && active.next().is_some_and(|l| l.record_callback)
     }
 
-    fn match_block(&self, lines: &Lines<'_>) -> bool {
+    /// This horizontal list opened on the current row.
+    fn on_row(&self, lines: &Lines<'_>) -> bool {
         matches!(self.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
+    }
+
+    fn match_block(&self, lines: &Lines<'_>) -> bool {
+        self.on_row(lines)
             && match self.kind {
                 ListKind::ClosureArgument(Some(head)) => head.match_block(),
                 ListKind::Arguments { match_block, .. } => match_block,
@@ -6130,8 +6135,7 @@ impl List {
 
     /// An enclosing argument list can move this call intact to a new line.
     fn inline_arguments(&self, lines: &Lines<'_>) -> bool {
-        matches!(self.kind, ListKind::Arguments { .. })
-            && matches!(self.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
+        matches!(self.kind, ListKind::Arguments { .. }) && self.on_row(lines)
     }
 
     fn nested_width(&self, lim: crate::Limits) -> Option<usize> {
@@ -6254,7 +6258,7 @@ impl List {
                     packed,
                     elements: Elements::Multiple | Elements::Calls(_)
                 } if !packed || !parents.iter().rev().nth(1).is_some_and(|outer| {
-                    matches!(outer.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
+                    outer.on_row(lines)
                 })
             );
         let suffix = match self.kind {
@@ -6969,7 +6973,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             // A horizontal argument list can still split at its commas and reset the receiver column.
             let mut column = if !chain.record_closure()
                 && lists.last().is_some_and(|list| {
-                    matches!(list.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
+                    list.on_row(&lines)
                         && !(matches!(
                             list.kind,
                             ListKind::SingleArgument {
@@ -7241,16 +7245,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     && (lists
                         .last()
                         .is_some_and(|l| l.split_closure && matches!(l.kind, ListKind::Arguments { .. }))
-                        || !lists.last().is_some_and(
-                            |l| matches!(l.layout, ListLayout::Horizontal { start, .. } if start >= lines.start),
-                        ) && (split_record_parameter(lim, node)
-                            || lines.column()
-                                + usize::from(flat)
-                                + usize::from(!tail)
-                                + result.map_or(4, |w| {
-                                    7 + usize::from(w) + usize::from(lists.last().is_some_and(List::vertical))
-                                })
-                                > lim.max))
+                        || !lists.last().is_some_and(|l| l.on_row(&lines))
+                            && (split_record_parameter(lim, node)
+                                || lines.column()
+                                    + usize::from(flat)
+                                    + usize::from(!tail)
+                                    + result.map_or(4, |w| {
+                                        7 + usize::from(w) + usize::from(lists.last().is_some_and(List::vertical))
+                                    })
+                                    > lim.max))
                 {
                     closure_headers.push((node.range().start, lines.column(), lines.start));
                 }
@@ -7959,7 +7962,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     || range && lists.iter().rev().take(2).any(|list| list.inline_arguments(&lines)))
                     && next.as_ref().is_none_or(|p| p.text != b"match")
                     && lists.last().is_some_and(|list| {
-                        matches!(list.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
+                        list.on_row(&lines)
                             // A callee of fewer than four characters keeps its sole binary argument beside it, and
                             // the operators break (`combine_arg_with_callee`).
                             && !matches!(list.kind, ListKind::SingleArgument { combine_chain: true, binary: true, .. })
@@ -7986,8 +7989,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     1
                 } else if suffix.starts_with(b")")
                     // An enclosing call that opened on another row does not reserve these parentheses.
-                    && (range || lists.last().is_none_or(|list| !matches!(list.layout,
-                        ListLayout::Horizontal { start, .. } if start >= lines.start)))
+                    && (range || lists.last().is_none_or(|list| !list.on_row(&lines)))
                     && !matches!(inserted_blocks.last(), Some((end, InsertedBlock::Closure)) if *end == span.end)
                 {
                     // Each enclosing binary expression still needs its closing parenthesis.
@@ -8093,7 +8095,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 let room = lim.max.saturating_sub(lines.column() + suffix);
                 if node.range().end - part.range.start > room / 3
                     && !lists.last().is_some_and(
-                        |l| matches!(l.layout, ListLayout::Horizontal { start, .. } if start >= lines.start),
+                        |l| l.on_row(&lines),
                     )
                     && chains::index_width(lim, node)
                         .is_some_and(|width| width > room && indent + width + suffix <= lim.max)
@@ -8208,9 +8210,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     };
                     let reserve = closing_punctuation(lim, &source[part.range.end..], false, lists.iter().rev()).0;
                     // A callee on one row leaves the break to a list that starts on this row.
-                    let listed = lists.last().is_some_and(
-                        |list| matches!(list.layout, ListLayout::Horizontal { start, .. } if start >= lines.start),
-                    );
+                    let listed = lists.last().is_some_and(|list| list.on_row(&lines));
                     (receiver.is_some() || !listed) && after + usize::from(reserve) + receiver.unwrap_or(0) > lim.max
                 };
                 if call || split_path || returned || split && options.style_edition == crate::StyleEdition::E2021 {
@@ -10858,7 +10858,7 @@ fn write_macro_group(
         && shape.as_ref().is_none_or(|s| !s.simple)
         // A horizontal list only limits a macro on its opening row. Spacing alone can still change there.
         && (in_place || lists.last().is_none_or(|list| {
-            !matches!(list.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
+            !list.on_row(lines)
         }) || macro_input::untidy(node))
         && let Some(argument) = lines.macro_call(
             node,
