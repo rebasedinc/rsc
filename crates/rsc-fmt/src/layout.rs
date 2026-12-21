@@ -104,7 +104,8 @@ enum Role<'s> {
     OpenPipe(SyntaxNode<'s>),
     ClosureComma(usize),
     ClosePipe(SyntaxNode<'s>, bool),
-    EmptyCall(Option<SyntaxNode<'s>>),
+    /// The empty parentheses of a call, or of a function signature when the flag is set, with their owner.
+    EmptyCall(SyntaxNode<'s>, bool),
     ListOpen(ListKind, bool),
     CallOpen(ListKind, bool, SyntaxNode<'s>, CallFit),
     ElementComma(Children<'s>),
@@ -1902,7 +1903,7 @@ impl<'s> Parts<'s> {
                             if (frame.body == Body::Function || parent == NodeKind::Postfix)
                                 && self.source[range.end..].trim_ascii_start().starts_with(b")") =>
                         {
-                            Role::EmptyCall((frame.body == Body::Function).then_some(frame.node))
+                            Role::EmptyCall(frame.node, frame.body == Body::Function)
                         }
                         Kind::Punct(b'(') if frame.body == Body::Function => list_open(
                             lim,
@@ -8099,7 +8100,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 }
                 lines.write(b"+ ");
             }
-            Role::EmptyCall(signature) => {
+            Role::EmptyCall(owner, function) => {
+                let signature = function.then_some(owner);
                 part = next
                     .take()
                     .filter(|p| p.text == b")")
@@ -9908,7 +9910,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     .as_ref()
                     .is_some_and(|p| matches!(p.role, Role::Brace(Body::Fields | Body::EmptyFields)) && p.text == b"{");
             let function_name = previous.as_ref().is_some_and(|p| p.text == b"fn")
-                && next.as_ref().is_some_and(|p| p.text == b"<" || matches!(p.role, Role::EmptyCall(Some(_)) | Role::ListOpen(ListKind::Parameters { .. }, _)));
+                && next.as_ref().is_some_and(|p| p.text == b"<" || matches!(p.role, Role::EmptyCall(_, true) | Role::ListOpen(ListKind::Parameters { .. }, _)));
             // A bare closure parameter cannot split before its comma.
             if matches!(part.role, Role::Word)
                 && previous.as_ref().is_some_and(|p| matches!(p.role, Role::OpenPipe(_) | Role::ClosureComma(_)))
@@ -10378,7 +10380,7 @@ fn next_is_item(current: &Part<'_>, next: Option<&Part<'_>>, headers: &Headers, 
                 p.role,
                 Role::Generic
                     | Role::CallOpen(..)
-                    | Role::EmptyCall(None)
+                    | Role::EmptyCall(_, false)
                     | Role::GroupComment(_)
                     | Role::Infix
                     | Role::Binary(_)
@@ -10700,7 +10702,7 @@ fn write_part(
                 lines.write(b" \"C\"");
             }
         }
-        Role::EmptyCall(_)
+        Role::EmptyCall(..)
         | Role::WhereColon(_)
         | Role::WhereStart(_)
         | Role::WhereBound
