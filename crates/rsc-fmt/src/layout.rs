@@ -4249,6 +4249,7 @@ fn fits_before_comments(lim: crate::Limits, text: &[u8], mut column: usize, edit
 enum Elements {
     Multiple,
     Calls(u8),
+    Callback(u8),
     Range(u8),
     Single,
     Call { tries: u8 },
@@ -4321,6 +4322,16 @@ impl ListKind {
         matches!(
             self,
             Self::Arguments { .. } | Self::SingleArgument { .. } | Self::ClosureArgument(_)
+        )
+    }
+
+    fn tuple_callback(self) -> bool {
+        matches!(
+            self,
+            Self::Tuple {
+                elements: Elements::Callback(_),
+                ..
+            }
         )
     }
 
@@ -5050,6 +5061,11 @@ fn list_open<'s>(
                     Elements::Single
                 }
             }
+            _ if matches!(kind, ListKind::Tuple { .. })
+                && let Some(width) = closure_list.and_then(|list| list.tuple_header(lim)) =>
+            {
+                Elements::Callback(width)
+            }
             _ => Elements::Multiple,
         };
         if matches!(kind, ListKind::Array { .. }) {
@@ -5119,7 +5135,8 @@ fn list_open<'s>(
         // A final const block can share the opening line only with a short callee.
         || prior_block == Some(chains::BlockPrefix::Const) && kind.call() && !short_callee
         || arguments > 1 && opaque_group && !kind.call()
-        || matches!(kind, ListKind::Tuple { packed: false, .. }) && chains::multiline_tuple(lim, node)
+        // A tuple can span rows without splitting its elements when the final callback supplies the break.
+        || matches!(kind, ListKind::Tuple { packed: false, .. }) && !kind.tuple_callback() && chains::multiline_tuple(lim, node)
         || arguments > 1 && chains::holds_multi_row_item(lim, node, start)
         || arguments > 1
             && matches!(kind, ListKind::Array { .. })
@@ -6455,7 +6472,7 @@ fn inline_room(lines: &Lines<'_>, lists: &Lists, suffix: u8) -> usize {
             }
             break;
         };
-        if start < lines.start || !list.kind.call() {
+        if start < lines.start || !(list.kind.call() || list.kind.tuple_callback()) {
             break;
         }
         if depth == 0
@@ -6463,7 +6480,7 @@ fn inline_room(lines: &Lines<'_>, lists: &Lists, suffix: u8) -> usize {
         {
             room = room.saturating_sub(usize::from(head.method_tries));
         }
-        let direct = depth == 0 && matches!(list.kind, ListKind::Arguments { .. });
+        let direct = depth == 0 && (matches!(list.kind, ListKind::Arguments { .. }) || list.kind.tuple_callback());
         let nested = matches!(
             list.kind,
             ListKind::SingleArgument {
@@ -7325,8 +7342,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             // The block closes before any punctuation from the enclosing call.
                             let limit = inserted_blocks.last().map_or(source.len(), |&(end, _)| end);
                             let suffix = source[node.range().end..limit].trim_ascii_start();
-                            if list.kind.call()
+                            if (list.kind.call() || list.kind.tuple_callback())
                                 && chains::flat_closure_body(lim, body)
+                                    .or_else(|| list.kind.tuple_callback().then(|| chains::operand_width(lim, body))?)
                                     .or_else(|| record_closure_width(lim, body, suffix))
                                     .or_else(|| {
                                         matches!(list.kind, ListKind::ClosureArgument(Some(h))
@@ -8214,6 +8232,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 match kind {
                     ListKind::Array {
                         elements: Elements::Calls(width),
+                        ..
+                    }
+                    | ListKind::Tuple {
+                        elements: Elements::Callback(width),
                         ..
                     } => {
                         start.vertical |=

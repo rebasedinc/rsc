@@ -5734,6 +5734,61 @@ fn patterns_align_attributed_fields() {
     check_default_styles!("chain-width/attrpat");
 }
 
+/// The final callback in a tuple can put its body below the preceding elements.
+/// The formatter split every element when the body alone exceeded the tuple width.
+#[test]
+fn a_tuple_can_share_its_first_row_with_a_callback_header() {
+    check_launch_pairs(
+        br#"fn callbacks() {
+    let entry = (header::X_FRAME_OPTIONS, |_res: &Response<Body>| Some(HeaderValue::from_static("DENY")));
+    let validate = ("positive lookahead", |state, inner| state.lookahead(true, inner));
+    let diff = (left.subtract(&right), |in_left, in_right| in_left && !in_right);
+    let union = (left.union(&right), |in_left, in_right| in_left || in_right);
+    let long = (header::RESPONSE_HEADER_CONTENT_DISPOSITION, |_res: &Response<Body>| Some(HeaderValue::from_static("DENY")));
+}
+"#,
+        br#"fn callbacks() {
+    let entry = (header::X_FRAME_OPTIONS, |_res: &Response<Body>| {
+        Some(HeaderValue::from_static("DENY"))
+    });
+    let validate = ("positive lookahead", |state, inner| {
+        state.lookahead(true, inner)
+    });
+    let diff = (left.subtract(&right), |in_left, in_right| {
+        in_left && !in_right
+    });
+    let union = (left.union(&right), |in_left, in_right| in_left || in_right);
+    let long = (
+        header::RESPONSE_HEADER_CONTENT_DISPOSITION,
+        |_res: &Response<Body>| Some(HeaderValue::from_static("DENY")),
+    );
+}
+"#,
+    );
+}
+
+/// A tuple receiver breaks before the method. Its callback header determines whether the binding must break.
+/// The formatter split the tuple or kept the method beside the closing parenthesis.
+#[test]
+fn a_tuple_receiver_counts_only_the_callback_header() {
+    let source = br#"fn callbacks() {
+    let policy: HeaderMetadata<Request<Body>> =
+        (header::X_FRAME_OPTIONS, |_req: &Request<Body>| {
+            Some(HeaderValue::from_static("DENY"))
+        })
+            .into();
+    let array = (b'a', move |s: &mut _| {
+        parse_signature(s, check_only, array_depth)
+    })
+        .map(|(_, child)| {
+            check(child);
+            convert(child)
+        });
+}
+"#;
+    check_launch_pairs(source, source);
+}
+
 /// A tuple with a multiline closure needs its own argument line. A short closure must still fit beside its caller.
 #[test]
 fn tuple_argument_with_closure() {
@@ -6493,6 +6548,29 @@ fn the_last_argument_reserves_the_block_delimiter() {
     check_launch!("chain-width/block-binding");
 }
 
+/// An async callback below a binding must leave space for the closing parenthesis and the semicolon.
+/// The formatter moved the call when only the semicolon fit.
+#[test]
+fn an_async_callback_below_a_binding_reserves_the_call_delimiter() {
+    let source = br"fn handle() {
+    {
+        let mut requests = fake_server.set_request_handler::<LspExpandAbbreviation, _, _>(
+            |params, _| async move {
+                check(params);
+                Ok(Some(value))
+            },
+        );
+        let mut requests =
+            mock_server.set_request_handler::<LspExpandAbbreviation, _, _>(|event, _| async move {
+                check(event);
+                Ok(Some(value))
+            });
+    }
+}
+";
+    check_launch_pairs(source, source);
+}
+
 /// The callback header includes the async block prefix. The formatter left its opening brace beyond the margin.
 #[test]
 fn an_async_callback_reserves_both_keywords() {
@@ -6857,6 +6935,34 @@ fn a_long_function_path_can_move_with_its_method() {
 #[test]
 fn a_nested_method_can_share_its_opening_with_the_receiver() {
     check_launch!("chain-width/tall-inner-method");
+}
+
+/// An unsafe block can keep a closure on one row when the body fits.
+/// The formatter split even a short callback and kept the method beside the receiver.
+#[test]
+fn a_block_can_hold_a_short_callback_on_one_row() {
+    let source = br"fn project() {
+    let section = handle
+        .project_current_window(unsafe { |handle| current_window_section(handle.as_ptr()) })?;
+    let section =
+        handle.project_current_window(unsafe { |handle| get_section(handle.as_ptr()) })?;
+    let section = handle.project_current_window(unsafe { |handle| get_section(handle) })?;
+}
+fn control() {
+    let buffer = this
+        .update(cx, {
+            |this, cx| this.wait_for_remote_buffer(buffer_id, cx)
+        })?
+        .await?;
+    let section = handle.project_current_window(unsafe {
+        |handle| {
+            let ptr = handle.as_ptr();
+            get_section(ptr)
+        }
+    })?;
+}
+";
+    check_launch_pairs(source, source);
 }
 
 /// A callback can retain an inline unsafe block on the next line. The formatter ignored the block when it measured the method.
@@ -8812,6 +8918,31 @@ fn callback_receiver() {
 #[test]
 fn nested_callback() {
     check_launch!("chain-width/nested-callback");
+}
+
+/// A binding can move a method call below `=` to keep a multiline callback with its receiver.
+/// The formatter split the method even when the callback body needed several rows.
+#[test]
+fn a_multiline_callback_can_move_the_call_below_its_binding() {
+    let source = br"fn show() {
+    let stack_frame_list =
+        active_debug_session_panel(workspace, cx).update(cx, |debug_panel_item, cx| {
+            debug_panel_item
+                .running_state()
+                .update(cx, |state, _| state.stack_frame_list().clone())
+        });
+    let stack_frame_list = active_debug_session_panel(workspace, cx)
+        .update(cx, |debug_panel_item, cx| {
+            debug_panel_item.list_frames_for_thread(cx, thread, filter)
+        });
+    let call_list = active_debug_session_panel(workspace, cx).update(cx, |debug_panel_item, cx| {
+        debug_panel_item
+            .running_state()
+            .update(cx, |state, _| state.stack_frame_list().clone())
+    });
+}
+";
+    check_launch_pairs(source, source);
 }
 
 /// A binding can move a chain to keep its final callback with the receiver.

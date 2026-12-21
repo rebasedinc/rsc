@@ -735,13 +735,23 @@ impl<'s> Shape<'s> {
         }
         let dot = first_dot?;
         let span = node.range();
+        // A tuple with a multiline callback ends the receiver line. Only its header must fit beside a binding.
+        let tuple = multiline_tuple(lim, head);
+        let callback = if tuple && root.text().contains(&b'|') {
+            closure_arguments(lim, root, root.range().start + 1).and_then(|list| list.tuple_header(lim))
+        } else {
+            None
+        };
         // A comment between links forces a break even before the first dot.
         // Comments in arguments belong to the argument list.
         let broken = || {
             let end = root.range().end;
             Some(Self {
                 span: span.clone(),
-                receiver: flat_width(lim, root, end, end, None).map_or(5, |(width, _)| width),
+                receiver: match callback {
+                    Some(width) => usize::from(width) + 2,
+                    None => flat_width(lim, root, end, end, None).map_or(5, |(width, _)| width),
+                },
                 first_dot: dot,
                 follow_receiver: false,
                 root,
@@ -758,7 +768,7 @@ impl<'s> Shape<'s> {
                 last_method: None,
             })
         };
-        if commented {
+        if commented || callback.is_some() {
             return broken();
         }
         if inspect_argument
@@ -898,7 +908,7 @@ impl<'s> Shape<'s> {
                     || root.kind() == NodeKind::Path && root.range().len() > 4
                     || call.is_some_and(|(method, _)| !tall_arguments(lim, method)))
         });
-        let mut measured = if multiline_tuple(lim, head) {
+        let mut measured = if tuple {
             Some((lim.max + 1, lim.max + 1))
         } else if conditional.is_some() {
             conditional
@@ -2221,7 +2231,7 @@ impl<'s> Shape<'s> {
             && let Some(body) = closure_tail(arg).filter(|b| BlockPrefix::read(*b) == Some(BlockPrefix::AsyncMove))
             && let Some(block) = closure_tail(body)
             && let Some((prefix, _)) = flat_width(lim, value, block.range().start, block.range().start, None)
-            && overflows(prefix + 2 + suffix)
+            && overflows(prefix + b" {)".len() + suffix)
             && block_value_width(lim, body).is_none_or(|width| {
                 flat_width(lim, value, body.range().start, body.range().start, None)
                     .is_some_and(|(head, _)| indent + head.saturating_sub(self.receiver) + width + 1 + suffix > lim.max)
@@ -2531,6 +2541,7 @@ impl<'s> Shape<'s> {
                     && list.first.is_some()
                     && list.call_tail
                     && (suffix == 0
+                        || tall_callback(lim, body)
                         || method.child_nodes().nth(3).is_some()
                             && simple_method_width(lim, block_tail(body).unwrap_or(body)).is_some()))
             && let Some((prefix, _)) = flat_width(lim, method, open, open, None)
@@ -4008,6 +4019,9 @@ pub(super) fn attributed_tail(block: SyntaxNode<'_>) -> bool {
 pub(super) fn inline_block_width(lim: crate::Limits, block: SyntaxNode<'_>) -> Option<u8> {
     single_tail_width(lim, block, false).or_else(|| {
         let tail = block_tail(block)?;
+        if is_closure(tail) {
+            return single_tail_width(lim, block, true);
+        }
         if tail.kind() == NodeKind::Expression
             && let Some(Element::Token(Kind::Keyword, word)) = tail.children().next()
             && matches!(&tail.text()[..word.len()], b"loop" | b"while" | b"for")
@@ -4848,6 +4862,10 @@ pub(super) struct ClosureList {
 }
 
 impl ClosureList {
+    pub(super) fn tuple_header(self, lim: crate::Limits) -> Option<u8> {
+        (self.call_tail && self.first.is_some() && usize::from(self.required) <= lim.call).then_some(self.required)
+    }
+
     /// A required block already sets the first line width. A path can move the brace before it needs a block.
     pub(super) fn match_block_at(self, lim: crate::Limits, column: usize) -> Option<u8> {
         self.match_block
