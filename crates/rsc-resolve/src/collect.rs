@@ -378,21 +378,19 @@ pub(crate) fn header<'t>(words: &[Token<'t>]) -> (&'t str, &'t str) {
 
 /// The direct tokens of a node without trivia.
 pub(crate) fn direct(node: SyntaxNode<'_>) -> Vec<Token<'_>> {
-    node.children()
-        .filter_map(|element| match element {
-            Element::Token(kind, range) if !trivia(kind) => Some((text(node, range), kind)),
-            _ => None,
-        })
-        .collect()
+    direct_tokens(node).collect()
+}
+
+fn direct_tokens(node: SyntaxNode<'_>) -> impl Iterator<Item = Token<'_>> {
+    node.children().filter_map(move |element| match element {
+        Element::Token(kind, range) if !trivia(kind) => Some((text(node, range), kind)),
+        _ => None,
+    })
 }
 
 /// The last name of a path.
 fn last(path: SyntaxNode<'_>) -> &str {
-    direct(path)
-        .into_iter()
-        .rev()
-        .find(|(_, k)| word(*k))
-        .map_or("", |t| t.0)
+    direct_tokens(path).filter(|(_, k)| word(*k)).last().map_or("", |t| t.0)
 }
 
 fn child(node: SyntaxNode<'_>, kind: N) -> Option<SyntaxNode<'_>> {
@@ -537,16 +535,18 @@ impl<'t> Attrs<'t> {
 
     fn meta(&mut self, body: &[Token<'t>], cfg: Cfg<'_>) {
         let length = body.iter().take_while(|(t, kind)| word(*kind) || *t == ":").count();
-        let path: Vec<&str> = body
-            .iter()
-            .take(length)
-            .filter(|(t, _)| *t != ":")
-            .map(|t| t.0)
-            .collect();
-        let rest = body.get(length..).unwrap_or_default();
-        match path.as_slice() {
-            ["cfg"] => self.active = both(self.active, group(rest).and_then(|p| evaluate(p, cfg))),
-            ["cfg_attr"] => {
+        let (head, rest) = body.split_at(length);
+        let mut path = head.iter().filter_map(|&(name, _)| (name != ":").then_some(name));
+        let name = path.next().unwrap_or("attribute");
+        if let Some(second) = path.next() {
+            if !TOOLS.contains(&name) {
+                self.unknown = Some(path.next_back().unwrap_or(second));
+            }
+            return;
+        }
+        match name {
+            "cfg" => self.active = both(self.active, group(rest).and_then(|p| evaluate(p, cfg))),
+            "cfg_attr" => {
                 let parts = group(rest).map(commas).unwrap_or_default();
                 match parts
                     .split_first()
@@ -561,14 +561,14 @@ impl<'t> Attrs<'t> {
                     _ => self.active = both(self.active, None),
                 }
             }
-            ["test" | "bench"] => self.active = Some(false),
-            ["path"] => {
+            "test" | "bench" => self.active = Some(false),
+            "path" => {
                 self.path = rest
                     .get(1)
                     .filter(|_| rest.first().is_some_and(|t| t.0 == "="))
                     .map(|t| unquote(t.0))
             }
-            ["derive"] => {
+            "derive" => {
                 for derive in group(rest).map(commas).unwrap_or_default() {
                     let name = derive.iter().rev().find(|(_, kind)| word(*kind)).map(|t| t.0);
                     if !name.is_some_and(|n| DERIVES.contains(&n)) {
@@ -576,9 +576,9 @@ impl<'t> Attrs<'t> {
                     }
                 }
             }
-            ["macro_use"] => self.macro_use = true,
-            ["macro_export"] => self.export = true,
-            ["feature"] => {
+            "macro_use" => self.macro_use = true,
+            "macro_export" => self.export = true,
+            "feature" => {
                 for feature in group(rest).map(commas).unwrap_or_default() {
                     match feature {
                         [("decl_macro", _)] => self.features.decl_macro = true,
@@ -587,7 +587,7 @@ impl<'t> Attrs<'t> {
                     }
                 }
             }
-            ["rustc_macro_transparency"] => {
+            "rustc_macro_transparency" => {
                 let value = match rest {
                     [("=", _), (s, Kind::Literal(kind))] => kind.string_value(s),
                     _ => None,
@@ -602,16 +602,15 @@ impl<'t> Attrs<'t> {
                     }
                 };
             }
-            ["prelude_import"] => self.prelude = true,
-            ["no_implicit_prelude"] => self.no_prelude = true,
-            ["rustc_builtin_macro"] => match rest {
+            "prelude_import" => self.prelude = true,
+            "no_implicit_prelude" => self.no_prelude = true,
+            "rustc_builtin_macro" => match rest {
                 [] => self.builtin = Some(Registration::ByName),
                 [("(", _), (name, k), (")", _)] if word(*k) => self.builtin = Some(Registration::Named(name)),
                 _ => self.unknown = Some("rustc_builtin_macro"),
             },
-            [tool, _, ..] if TOOLS.contains(tool) => {}
-            [one] if INERT.contains(one) => {}
-            _ => self.unknown = Some(path.last().copied().unwrap_or("attribute")),
+            _ if INERT.contains(&name) => {}
+            _ => self.unknown = Some(name),
         }
     }
 }
@@ -639,11 +638,12 @@ pub(crate) fn declarations<'s>(
 ) {
     let [own, base] = dirs;
     for item in body.child_nodes().filter(|c| c.kind() == N::Item) {
-        let words = direct(item);
-        let call = words.first().is_some_and(|t| t.0 == "!");
-        if !call && words.first().map(|t| t.0) != Some("mod") {
-            continue;
-        }
+        let mut words = direct_tokens(item).peekable();
+        let call = match words.next().map(|t| t.0) {
+            Some("!") => true,
+            Some("mod") => false,
+            _ => continue,
+        };
         let attrs = Attrs::read(item, cfg, false);
         match attrs.active {
             Some(true) => {}
@@ -667,10 +667,10 @@ pub(crate) fn declarations<'s>(
             }
             continue;
         }
-        let Some(name) = words.get(1).map(|t| t.0) else {
+        let Some(&(name, _)) = words.peek() else {
             continue;
         };
-        if words.iter().any(|t| t.0 == "{") {
+        if words.any(|t| t.0 == "{") {
             let dir = join(base, attrs.path.unwrap_or(name));
             declarations(tree, item, cfg, [&dir, &dir], structural, found, partial);
         } else {
@@ -1348,9 +1348,9 @@ impl<'t> Collector<'t, '_> {
                     continue;
                 }
             }
-            let name = direct(variant).into_iter().find(|(_, k)| word(*k)).map_or("_", |t| t.0);
+            let name = direct_tokens(variant).find(|(_, k)| word(*k)).map_or("_", |t| t.0);
             // A unit or tuple variant is also a value: its constructor.
-            if !direct(variant).iter().any(|t| t.0 == "{") && name != "_" {
+            if !direct_tokens(variant).any(|t| t.0 == "{") && name != "_" {
                 let key = Key {
                     name,
                     ns: Ns::Value,
