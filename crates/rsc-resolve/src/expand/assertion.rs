@@ -83,7 +83,7 @@ impl Expanded<'_> {
             let string = Kind::Literal(Literal::Str);
             template.extend([
                 punct("(", JointHidden),
-                Part::Word(string, &text, JointHidden, Contribution::Combined),
+                Part::Word(string, &text, JointHidden, Contribution::Message),
             ]);
         } else {
             template.extend([

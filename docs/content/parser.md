@@ -66,7 +66,8 @@ The reader expands `assert!` to the compiler's `if !condition { panic }` form. `
 The condition and the message stay captures named `cond` and `arg`. The condition appears once, before the panic branch.
 A message goes to `panic_2021!` or, before Rust 2021, to the `panic!` in scope at the call.
 The first enclosing macro without `allow_internal_unstable(edition_panic)` selects that edition.
-Without a message, the panic string contains the condition in the compiler's spelling. Treat that string as a spelling dependency.
+Without a message, the panic string contains the condition in the compiler's spelling. It has `Contribution::Message`.
+That text names the condition for a person. It follows each edit of the condition and blocks none.
 The reader spells one line of at most 78 bytes. `Error::Unsupported("assert")` remains for a longer condition.
 It also remains for a closure, a block, a struct literal, a nested macro call and `$crate` from another crate.
 

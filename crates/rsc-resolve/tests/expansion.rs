@@ -1353,8 +1353,8 @@ fn type_start_tokens() {
 }
 
 /// A forwarded condition keeps the context and the range of the caller. Only the default message
-/// reads its spelling. The context of the operation would bind the `ok` of the template.
-/// A missing text use would let an edit change the panic message. A nested call expands after its assertion.
+/// names its spelling. The context of the operation would bind the `ok` of the template.
+/// A message marked as a combined use would refuse each edit of the condition. A nested call expands after its assertion.
 #[test]
 fn assertion_tokens() {
     let source = r#"
@@ -1411,11 +1411,13 @@ fn assertion_tokens() {
     };
     assert_eq!(
         uses(source.find("n);").expect("limit operand")),
-        [
-            ("n", Contribution::Capture("cond".into())),
-            (r#""assertion failed: n < crate::LIMIT""#, Contribution::Combined),
-        ]
+        [("n", Contribution::Capture("cond".into()))]
     );
+    let message = view
+        .occurrences("lib.rs")
+        .find(|o| text.get(o.range.clone()) == Some(r#""assertion failed: n < crate::LIMIT""#))
+        .expect("default message");
+    assert_eq!(message.step.contribution, Contribution::Message);
     assert_eq!(
         uses(source.find("ok), ").expect("explicit operand")),
         [("ok", Contribution::Capture("v".into()))]

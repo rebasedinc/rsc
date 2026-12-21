@@ -257,9 +257,9 @@ One argument such as `i + 0` can produce several expressions. Each can bind a di
 
 For example, `($e, stringify!($e))` observes the spelling. Deleting `+ 0` changes the string, so `Refusal::Spelling` blocks the edit.
 The same refusal protects an argument that also contributes to a generated identifier.
-The default message of `assert!` prints its condition. `assert!((n + 0) as u64 == 7)` fails with `assertion failed: (n + 0) as u64 == 7`.
-Pinned Clippy suggests `n` there, which changes that text. The check refuses the edit.
-With an explicit message, as in `assert!((n + 0) as u64 == 7, "sum")`, the edit stays available.
+The default message of `assert!` names its condition. `assert!((n + 0) as u64 == 7)` fails with `assertion failed: (n + 0) as u64 == 7`.
+That text follows each edit of the condition, so it blocks no edit. The check offers `n` there, as pinned Clippy does.
+An explicit message, as in `assert!((n + 0) as u64 == 7, "sum")`, has the same edit.
 Before proposing an edit, the check expands the revised input and compares the uses, bindings and types again.
 The comparison writes nothing and leaves the project verdict with Clippy.
 

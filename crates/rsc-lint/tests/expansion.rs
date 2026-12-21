@@ -320,11 +320,11 @@ fn incomplete_coverage() {
     }
 }
 
-/// The default message of an assertion prints its condition. An explicit message does not.
-/// Plain forwarding of both would let the edit change the panic text of the first.
+/// The default message of an assertion names its condition, so it follows each edit of that condition.
+/// Pinned Clippy offers the edit with and without an explicit message. A refusal for the default text loses it.
 #[test]
 fn assertion_message() {
-    for (message, reason) in [("", Some(Refusal::Spelling)), (", \"sum\"", None)] {
+    for message in ["", ", \"sum\""] {
         let source = format!(
             "#[rustc_builtin_macro(assert)] macro_rules! verify {{ ($($t:tt)*) => {{}} }} \
              macro_rules! panic {{ ($($t:tt)*) => {{ loop {{}} }} }} \
@@ -344,18 +344,7 @@ fn assertion_message() {
         )
         .expect("checked")
         .expect("finding");
-        assert_eq!(result.refusal, reason);
-        let tree = facts.files().next().expect("file").1;
-        let text = view
-            .uses("lib.rs", 0, at)
-            .find(|c| c.step.contribution == Contribution::Combined)
-            .map(|c| &tree.source()[c.range]);
-        if reason.is_some() {
-            assert_eq!(text, Some(&b"\"assertion failed: (n + 0) as u64 == 7\""[..]));
-            assert!(result.finding.edits().is_empty());
-        } else {
-            assert_eq!(text, None);
-            assert_eq!(result.finding.edits(), [(at..at + 5, "MachineApplicable", "n".into())]);
-        }
+        assert_eq!(result.refusal, None);
+        assert_eq!(result.finding.edits(), [(at..at + 5, "MachineApplicable", "n".into())]);
     }
 }

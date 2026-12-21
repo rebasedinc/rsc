@@ -96,6 +96,8 @@ pub enum Contribution {
     Boundary,
     /// A built-in result or an identifier formed from several spellings.
     Combined,
+    /// The default message of an assertion. It names the condition for a person and follows each edit of it.
+    Message,
 }
 
 /// A single edge in the chain from an output token to its original source.
@@ -556,6 +558,7 @@ impl Expanded<'_> {
 impl Expanded<'_> {
     /// Compare a fresh candidate after deletion of an argument suffix. The caller must prove the
     /// semantics of each removed operation. A different transcription or observation blocks the edit.
+    /// Only the default message of an assertion can change its text.
     pub fn same_except(&self, candidate: &Expanded<'_>, path: &str, deleted: Range<usize>) -> bool {
         let Some(id) = self.file(path) else { return false };
         let (Some(before), Some(after)) = (self.source(path), candidate.source(path)) else {
@@ -646,7 +649,11 @@ impl Expanded<'_> {
                     continue;
                 }
                 let Some(q) = after.next() else { return false };
-                if p.text() != q.text()
+                let message = p
+                    .step
+                    .as_deref()
+                    .is_some_and(|s| s.contribution == Contribution::Message);
+                if p.text() != q.text() && !message
                     || p.kind != q.kind
                     || p.step != q.step
                     || p.invisible != q.invisible
