@@ -3638,8 +3638,10 @@ impl<'s> Lines<'s> {
         let column = self.printed_width(0).max(self.depth * 4);
         let measured = chains::token_width(text);
         let width = measured.unwrap_or(text.len());
-        // Rustfmt can break a group that fits when its arguments pass the call width of 60 columns.
-        let fits = !text.contains(&b'\n') && column + width + closing <= lim.max;
+        // Rustfmt can break a group that fits when its arguments pass the call width of 60 columns. A group in the
+        // sole argument of a nested call must also fit the width that the call leaves.
+        let fits =
+            !text.contains(&b'\n') && column + width + closing <= lim.max && room.is_none_or(|room| width <= room);
         // A group gets the spacing of a call, even across its source rows, only when one of its gaps differs from that spacing.
         // Style 2021 keeps a single multiline chain beside the opening parenthesis, which the argument writer gives.
         let untidy = macro_input::untidy(group)

@@ -12004,3 +12004,60 @@ fn escaped() -> IResult<&'static [u8], &'static [u8]> {
     check_launch_pairs(source, target);
     check_launch_pairs(target, target);
 }
+
+/// A nested call leaves its sole argument the rest of its 60 columns. A one-row macro group must fit that width too.
+/// The formatter kept `&format!(..)` and `matches!(..)` on one row when the row fitted 100 columns.
+/// A method whose sole argument is such a macro stays beside its receiver, because the macro also wraps below it.
+/// The formatter moved the method first. A second pass then moved rows that kept their old indentation.
+/// A group that holds no expression list, such as `quote!`, keeps one row and moves with its method.
+/// The cases stand on both sides of each width. The target is the pinned rustfmt output in both styles.
+#[test]
+fn a_one_row_macro_group_fits_the_nested_call_width() {
+    let source = br#"fn scene(text: &mut String, scn: u8) {
+    text.push_str(&format!("(Q) {} Basicx\n", if scn == 1 { ">" } else { "" }));
+    text.push_str(&format!("(Q) {} Basicxx\n", if scn == 1 { ">" } else { "" }));
+    assert!(matches!(error, ProxyError::AuthMethodRejected { selected: 0xFF }));
+    match update {
+        Some(error) => {
+            event_stream.update_fields(acp::ToolCallUpdateFields::new().content(vec![acp::Tool::Contentxx(acp::Content::new(error.clone()))]));
+            event_stream.update_fields(acp::ToolCallUpdateFields::new().content(vec![acp::Tool::Contentxxx(acp::Content::new(error.clone())),]));
+            as_ule_conversions.push(quote!(#ident: <#ty as zerovec::ule::AsULE>::to_unaligned(self.#ident)));
+        }
+        None => {}
+    }
+    let (fold_snapshot, fold_edits) = fold_writer.fold(vec![(Point::new(1, 5)..Point::new(3, 5), FoldPlaceholder::test(),)]);
+}
+"#;
+    let target = br#"fn scene(text: &mut String, scn: u8) {
+    text.push_str(&format!("(Q) {} Basicx\n", if scn == 1 { ">" } else { "" }));
+    text.push_str(&format!(
+        "(Q) {} Basicxx\n",
+        if scn == 1 { ">" } else { "" }
+    ));
+    assert!(matches!(
+        error,
+        ProxyError::AuthMethodRejected { selected: 0xFF }
+    ));
+    match update {
+        Some(error) => {
+            event_stream.update_fields(
+                acp::ToolCallUpdateFields::new()
+                    .content(vec![acp::Tool::Contentxx(acp::Content::new(error.clone()))]),
+            );
+            event_stream.update_fields(acp::ToolCallUpdateFields::new().content(vec![
+                acp::Tool::Contentxxx(acp::Content::new(error.clone())),
+            ]));
+            as_ule_conversions
+                .push(quote!(#ident: <#ty as zerovec::ule::AsULE>::to_unaligned(self.#ident)));
+        }
+        None => {}
+    }
+    let (fold_snapshot, fold_edits) = fold_writer.fold(vec![(
+        Point::new(1, 5)..Point::new(3, 5),
+        FoldPlaceholder::test(),
+    )]);
+}
+"#;
+    check_launch_pairs(source, target);
+    check_launch_pairs(target, target);
+}

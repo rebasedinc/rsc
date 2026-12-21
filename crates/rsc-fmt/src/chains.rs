@@ -2129,6 +2129,10 @@ impl<'s> Shape<'s> {
                         !g.text().contains(&b'\n')
                             && crate::macro_args::Shape::read(lim, g)
                                 .is_none_or(|shape| self.receiver_call() && !shape.wraps_arguments)
+                            // Expression arguments past the call width also wrap below the receiver (`last_item_shape`).
+                            && !(operand_width(lim, arg).is_some_and(|w| w > lim.call)
+                                && !g.text().starts_with(b"{")
+                                && g.parse_expression().is_some())
                     })
                         || method_call(arg) && sole_argument(arg).is_some_and(is_closure)
                             && Self::measure(lim, arg, false).is_some_and(|s| s.links == 1 && !s.wraps(lim, 0))
