@@ -452,14 +452,13 @@ impl<'s> Parser<'s> {
             },
         );
     }
+    fn token_origin(&self) -> Option<&stream::Origin> {
+        let stream = self.stream?;
+        let at = self.tree.offset(self.pos);
+        stream.origin(stream.indices(at..at + 1).next()?)
+    }
     fn token_edition(&self) -> Edition {
-        if let Some(stream) = self.stream {
-            let at = self.tree.offset(self.pos);
-            if let Some(origin) = stream.indices(at..at + 1).next().and_then(|i| stream.origin(i)) {
-                return origin.span.edition;
-            }
-        }
-        self.edition
+        self.token_origin().map_or(self.edition, |origin| origin.span.edition)
     }
     fn current(&self) -> Option<Kind> {
         self.kind_at(self.pos)
