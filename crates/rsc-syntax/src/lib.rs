@@ -4,8 +4,10 @@
 
 extern crate alloc;
 
+mod align;
 mod parser;
 mod tree;
+pub use align::{Alignment, Change};
 pub use parser::edit::{OwnedRevision, ParseRevision};
 pub use parser::stream;
 pub use tree::{
