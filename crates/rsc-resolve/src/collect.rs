@@ -1592,115 +1592,122 @@ impl<'t> Collector<'t, '_> {
 
     /// Record each import of a `use` item.
     fn imports(&mut self, node: SyntaxNode<'t>, scope: usize, def: usize, nominal: Visibility) {
-        let mut words: Vec<&'t str> = Vec::new();
-        let all = direct(node);
-        let mut i = all.iter().position(|t| t.0 == "use").map_or(all.len(), |p| p + 1);
-        while let Some((t, _)) = all.get(i) {
-            if *t == ":" && all.get(i + 1).is_some_and(|n| n.0 == ":") {
-                words.push("::");
-                i += 2;
+        for leaf in leaves(node) {
+            let textual = if !leaf.global && leaf.path.is_empty() && self.model.modern {
+                leaf.name
+                    .filter(|&(_, types)| !types)
+                    .and_then(|(name, _)| self.model.textual(self.textual, name).next())
             } else {
-                words.push(*t);
-                i += 1;
-            }
+                None
+            };
+            let anon = if leaf.anonymous {
+                self.model.imports.len() + 1
+            } else {
+                0
+            };
+            self.model.imports.push(Import {
+                root: None,
+                textual,
+                scope,
+                def,
+                path: leaf.path,
+                global: leaf.global,
+                name: leaf.name.map(|(n, _)| n),
+                binding: leaf.binding,
+                anon,
+                types: leaf.name.is_some_and(|(_, types)| types),
+                nominal,
+                target: Target::Unknown,
+                resolved: false,
+            });
         }
-        let mut at = 0;
-        let tree = Tree { scope, def, nominal };
-        self.tree(&words, &mut at, &tree, Vec::new(), false);
-    }
-
-    fn tree(&mut self, words: &[&'t str], at: &mut usize, tree: &Tree, mut prefix: Vec<&'t str>, mut global: bool) {
-        if words.get(*at) == Some(&"::") {
-            global |= prefix.is_empty();
-            *at += 1;
-        }
-        // Each step consumes at least one word.
-        while let Some(&w) = words.get(*at) {
-            *at += 1;
-            match w {
-                "{" => {
-                    while words.get(*at).is_some_and(|w| *w != "}") {
-                        let before = *at;
-                        self.tree(words, at, tree, prefix.clone(), global);
-                        if words.get(*at) == Some(&",") {
-                            *at += 1;
-                        } else if *at == before {
-                            return;
-                        }
-                    }
-                    *at += 1;
-                    return;
-                }
-                "*" => return self.import(tree, prefix, global, None, ("_", 0)),
-                _ if words.get(*at) == Some(&"::") => {
-                    prefix.push(w);
-                    *at += 1;
-                }
-                _ => {
-                    let renamed = if words.get(*at) == Some(&"as") {
-                        words.get(*at + 1).copied()
-                    } else {
-                        None
-                    };
-                    if renamed.is_some() {
-                        *at += 2;
-                    }
-                    let anon = if renamed == Some("_") {
-                        self.model.imports.len() + 1
-                    } else {
-                        0
-                    };
-                    if w == "self" {
-                        let Some(module) = prefix.pop() else { return };
-                        return self.import(
-                            tree,
-                            prefix,
-                            global,
-                            Some((module, true)),
-                            (renamed.unwrap_or(module), anon),
-                        );
-                    }
-                    return self.import(tree, prefix, global, Some((w, false)), (renamed.unwrap_or(w), anon));
-                }
-            }
-        }
-    }
-
-    fn import(
-        &mut self,
-        tree: &Tree,
-        path: Vec<&'t str>,
-        global: bool,
-        name: Option<(&'t str, bool)>,
-        binding: (&'t str, usize),
-    ) {
-        let textual = if !global && path.is_empty() && self.model.modern {
-            name.filter(|&(_, types)| !types)
-                .and_then(|(name, _)| self.model.textual(self.textual, name).next())
-        } else {
-            None
-        };
-        self.model.imports.push(Import {
-            root: None,
-            textual,
-            scope: tree.scope,
-            def: tree.def,
-            path,
-            global,
-            name: name.map(|(n, _)| n),
-            binding: binding.0,
-            anon: binding.1,
-            types: name.is_some_and(|(_, types)| types),
-            nominal: tree.nominal,
-            target: Target::Unknown,
-            resolved: false,
-        });
     }
 }
 
-/// The `use` item that the leaves of a tree share.
-struct Tree {
-    scope: usize,
-    def: usize,
-    nominal: Visibility,
+/// One import of a `use` item, as its tree writes it.
+pub(crate) struct Leaf<'t> {
+    pub(crate) path: Vec<&'t str>,
+    /// The path starts with `::`.
+    pub(crate) global: bool,
+    /// The imported name, and whether `self` names it. A glob has none.
+    pub(crate) name: Option<(&'t str, bool)>,
+    /// The name that the import binds. A glob and `as _` have `_`.
+    pub(crate) binding: &'t str,
+    /// `as _` binds no name.
+    pub(crate) anonymous: bool,
+}
+
+/// Each import of the `use` item `node`, in source order.
+pub(crate) fn leaves(node: SyntaxNode<'_>) -> Vec<Leaf<'_>> {
+    let mut words = Vec::new();
+    let all = direct(node);
+    let mut i = all.iter().position(|t| t.0 == "use").map_or(all.len(), |p| p + 1);
+    while let Some((t, _)) = all.get(i) {
+        if *t == ":" && all.get(i + 1).is_some_and(|n| n.0 == ":") {
+            words.push("::");
+            i += 2;
+        } else {
+            words.push(*t);
+            i += 1;
+        }
+    }
+    let mut found = Vec::new();
+    tree(&words, &mut 0, Vec::new(), false, &mut found);
+    found
+}
+
+fn tree<'t>(words: &[&'t str], at: &mut usize, mut prefix: Vec<&'t str>, mut global: bool, found: &mut Vec<Leaf<'t>>) {
+    if words.get(*at) == Some(&"::") {
+        global |= prefix.is_empty();
+        *at += 1;
+    }
+    let mut leaf = |path, name, binding, anonymous| {
+        found.push(Leaf {
+            path,
+            global,
+            name,
+            binding,
+            anonymous,
+        });
+    };
+    // Each step consumes at least one word.
+    while let Some(&w) = words.get(*at) {
+        *at += 1;
+        match w {
+            "{" => {
+                while words.get(*at).is_some_and(|w| *w != "}") {
+                    let before = *at;
+                    tree(words, at, prefix.clone(), global, found);
+                    if words.get(*at) == Some(&",") {
+                        *at += 1;
+                    } else if *at == before {
+                        return;
+                    }
+                }
+                *at += 1;
+                return;
+            }
+            "*" => return leaf(prefix, None, "_", false),
+            _ if words.get(*at) == Some(&"::") => {
+                prefix.push(w);
+                *at += 1;
+            }
+            _ => {
+                let renamed = if words.get(*at) == Some(&"as") {
+                    words.get(*at + 1).copied()
+                } else {
+                    None
+                };
+                if renamed.is_some() {
+                    *at += 2;
+                }
+                let anonymous = renamed == Some("_");
+                if w == "self" {
+                    let Some(module) = prefix.pop() else { return };
+                    return leaf(prefix, Some((module, true)), renamed.unwrap_or(module), anonymous);
+                }
+                return leaf(prefix, Some((w, false)), renamed.unwrap_or(w), anonymous);
+            }
+        }
+    }
 }
