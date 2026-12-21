@@ -1866,7 +1866,7 @@ impl<'s> Parts<'s> {
                         Kind::Punct(b'[') if frame.body == Body::Array => {
                             if macro_args::repetition(frame.node) {
                                 // An attribute can split a repeated vector. Its count never takes a comma.
-                                let split = matches!(self.input, Input::MacroCall)
+                                let split = matches!(self.input, Input::MacroCall(_))
                                     && frame.node.range().end == self.source.len()
                                     && (frame.node.text()[1..].trim_ascii_start().starts_with(b"#")
                                         || chains::array_chain_breaks(lim, frame.node, 0));
@@ -2783,7 +2783,8 @@ fn holder(mut node: SyntaxNode<'_>, range: &Range<usize>) -> Option<Range<usize>
 #[derive(Clone, Copy)]
 enum Input {
     File,
-    MacroCall,
+    /// A macro group, with the width that a call around the macro leaves from the opening delimiter of the group.
+    MacroCall(Option<usize>),
     Observed,
 }
 
@@ -2855,6 +2856,8 @@ struct Lines<'s> {
     type_depth: usize,
     start: usize,
     depth: usize,
+    // The width that a call around a macro leaves from the opening delimiter of this macro group.
+    group_room: Option<usize>,
 }
 
 impl<'s> Lines<'s> {
@@ -2869,6 +2872,16 @@ impl<'s> Lines<'s> {
             type_depth: 0,
             start: 0,
             depth: 0,
+            group_room: None,
+        }
+    }
+
+    /// The width that a call leaves for a nested argument from `open`, the end of an opening delimiter
+    /// (`last_item_shape` of rustfmt). The call around a macro leaves that width to the group of the macro.
+    fn nested_room(&self, lists: &Lists, open: usize) -> Option<usize> {
+        match lists.last() {
+            Some(outer) => outer.nested_room(self.lim, open, self.start),
+            None => self.group_room.map(|room| room.saturating_sub(1)),
         }
     }
 
@@ -3607,7 +3620,14 @@ impl<'s> Lines<'s> {
     /// The group can also break after each line comment.
     /// A prefix of `!` puts the callee at its column and reserves the closing punctuation. Tokens and joint punctuation stay.
     /// A gap that only `stringify!` shows can change, because Rust documents that output as unstable.
-    fn macro_call(&self, group: SyntaxNode<'_>, source: &[u8], closing: usize, in_place: bool) -> Option<Vec<u8>> {
+    fn macro_call(
+        &self,
+        group: SyntaxNode<'_>,
+        source: &[u8],
+        closing: usize,
+        in_place: bool,
+        room: Option<usize>,
+    ) -> Option<Vec<u8>> {
         let lim = self.lim;
         let text = group.text();
         let path = source[..group.range().start].strip_suffix(b"!")?;
@@ -3710,7 +3730,7 @@ impl<'s> Lines<'s> {
         if tree.diagnostics().iter().any(|d| d.rejects_parse()) {
             return None;
         }
-        let output = layout(&tree, self.options, self.depth, Vec::new(), Input::MacroCall).ok()?;
+        let output = layout(&tree, self.options, self.depth, Vec::new(), Input::MacroCall(room)).ok()?;
         let layout = macro_input::restore_sigils(output.trim_ascii().get(pad + callee..)?, &sigils, self.edition);
         // A vertical argument reserves a comma. A trailing comment can extend beyond the margin.
         // A guarded macro keeps its own spelling but can still move to a separate argument row.
@@ -5615,12 +5635,7 @@ impl ListStart {
             }
             return;
         }
-        let nested_room = || {
-            lists
-                .last()
-                .and_then(|outer| outer.nested_room(lim, lines.bytes.len() + 1, lines.start))
-                .map(|w| w.saturating_sub(1))
-        };
+        let nested_room = || Some(lines.nested_room(lists, lines.bytes.len() + 1)?.saturating_sub(1));
         // If the last method cannot fit even below its receiver, split its arguments within the outer call.
         if !method
             && matches!(fit, CallFit::Default | CallFit::PlainMethod(_))
@@ -6124,12 +6139,12 @@ impl List {
             ListKind::SingleArgument {
                 call_tries: Some(tries),
                 ..
-            } => Some(usize::from(self.argument_width.saturating_sub(tries))),
-            ListKind::Array {
+            }
+            | ListKind::Array {
                 elements: Elements::Call { tries },
                 ..
-            }
-            | ListKind::Tuple {
+            } => Some(usize::from(self.argument_width.saturating_sub(tries))),
+            ListKind::Tuple {
                 elements: Elements::Call { tries },
                 ..
             } => Some(lim.call.saturating_sub(usize::from(tries))),
@@ -6347,26 +6362,24 @@ impl List {
                     && end.saturating_sub(argument) + (lines.depth + 1) * 4 + 2 <= lim.max
         });
         let nested_call = (self.kind.call() || matches!(self.kind, ListKind::Array { .. }))
-            && parent
-                .and_then(|outer| outer.nested_room(lim, start, lines.start))
-                .is_some_and(|room| {
-                    // Splitting an empty call would put only its closing parenthesis on the next line.
-                    // Keep both delimiters together and let the parent choose its break.
-                    size > room
-                        || size == room
-                            && !(self.omit_comma
-                                && matches!(
-                                    self.kind,
-                                    ListKind::SingleArgument {
-                                        combine_chain: true,
-                                        split_method: Some(false),
-                                        ..
-                                    }
-                                ))
-                            && !(self.nested_width(lim).is_some()
-                                && lines.bytes.ends_with(b"()")
-                                && !lines.bytes.ends_with(b"!()"))
-                });
+            && lines.nested_room(parents, start).is_some_and(|room| {
+                // Splitting an empty call would put only its closing parenthesis on the next line.
+                // Keep both delimiters together and let the parent choose its break.
+                size > room
+                    || size == room
+                        && !(self.omit_comma
+                            && matches!(
+                                self.kind,
+                                ListKind::SingleArgument {
+                                    combine_chain: true,
+                                    split_method: Some(false),
+                                    ..
+                                }
+                            ))
+                        && !(self.nested_width(lim).is_some()
+                            && lines.bytes.ends_with(b"()")
+                            && !lines.bytes.ends_with(b"!()"))
+            });
         let full = nested_call
             || tuple_argument
                 && parents.iter().rev().nth(1).is_some_and(|outer| {
@@ -6533,6 +6546,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
     );
     let mut lines = Lines::new(source, parts.edition, options);
     lines.depth = depth;
+    if let Input::MacroCall(room) = parts.input {
+        lines.group_room = room;
+    }
     let lim = lines.lim;
     let mut bodies = Bodies::new();
     let mut lists = Lists::new();
@@ -6740,7 +6756,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             let end = parts.stack.last().expect("an active closure block").node.range().end;
             let (suffix, chained) = closing_punctuation(lim, &source[end..], true, lists.iter().rev());
             // A macro can observe the braces. Keep the block when the closure fits on one row.
-            if matches!(parts.input, Input::MacroCall) {
+            if matches!(parts.input, Input::MacroCall(_)) {
                 part.role = Role::Brace(Body::InlineTail { width, suffix, chained });
             }
             (suffix, chained)
@@ -7321,7 +7337,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         // A body without braces takes one row outside a macro (`rewrite_closure_expr` of rustfmt).
                         // An assignment takes one row when it fits.
                         || lists.is_empty()
-                            && !matches!(parts.input, Input::MacroCall)
+                            && !matches!(parts.input, Input::MacroCall(_))
                             && body.kind() == NodeKind::Binary
                             && !binary::flat_value(lim, body)
                             && !assigned.is_some_and(|width| {
@@ -7329,7 +7345,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                 lines.column() + width + usize::from(end.0) <= lim.max
                             })
                         || lists.is_empty()
-                            && !(matches!(parts.input, Input::MacroCall) && body.descendants().any(chains::is_closure))
+                            && !(matches!(parts.input, Input::MacroCall(_)) && body.descendants().any(chains::is_closure))
                             && chains::binary_body_width(lim, body).or(assigned).is_some_and(|width| {
                                 lines.column()
                                     + width
@@ -8250,6 +8266,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     argument_width: chains::line_width(lim.call),
                     omit_comma: matches!(kind, ListKind::Parameters { variadic: true, .. } | ListKind::Repeat),
                 };
+                // A sole call in an array inherits the width that a call around the array leaves.
+                if matches!(
+                    kind,
+                    ListKind::Array {
+                        elements: Elements::Call { .. },
+                        ..
+                    }
+                ) && let Some(room) = lines.nested_room(&lists, lines.bytes.len() + 1)
+                {
+                    start.argument_width = start.argument_width.min(chains::line_width(room.saturating_sub(1)));
+                }
                 // Decide a row of calls before the first element spends the remaining space on its own arguments.
                 match kind {
                     ListKind::Array {
@@ -8326,7 +8353,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         arm_end.is_some(),
                     );
                     // Style 2021 can start a record receiver on the opening line of a macro.
-                    if matches!(parts.input, Input::MacroCall)
+                    if matches!(parts.input, Input::MacroCall(_))
                         && options.style_edition == crate::StyleEdition::E2021
                         && call.range().end == source.len()
                         && matches!(kind, ListKind::SingleArgument { .. })
@@ -10833,7 +10860,15 @@ fn write_macro_group(
         && (in_place || lists.last().is_none_or(|list| {
             !matches!(list.layout, ListLayout::Horizontal { start, .. } if start >= lines.start)
         }) || macro_input::untidy(node))
-        && let Some(argument) = lines.macro_call(node, source, usize::from(closing) - usize::from(semicolon), in_place)
+        && let Some(argument) = lines.macro_call(
+            node,
+            source,
+            usize::from(closing) - usize::from(semicolon),
+            in_place,
+            lists
+                .last()
+                .and_then(|list| list.nested_room(lim, lines.bytes.len(), lines.start)),
+        )
     {
         lines.write(&argument);
         return Ok(false);

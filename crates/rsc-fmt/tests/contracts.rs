@@ -11907,3 +11907,100 @@ fn a_returned_function_fits_its_callee_before_its_empty_parentheses() {
     check_launch_pairs(source, target);
     check_launch_pairs(target, target);
 }
+
+/// A nested call leaves its sole argument the rest of its 60 columns. A macro group and an array pass that width on.
+/// The formatter gave the call inside `vec!` or `[..]` a new 60 columns, so a record started on a row that rustfmt
+/// ends at the opening parenthesis. A macro with several arguments moved below its caller as one row.
+/// Each pair stands on both sides of the width. The target is the pinned rustfmt output in both styles.
+#[test]
+fn a_macro_group_and_an_array_inherit_the_nested_call_width() {
+    let source = br#"fn actions() -> Result<Option<Vec<lsp::CodeActionOrCommand>>> {
+    if overflow { return Ok(Some(vec![lsp::CodeActionId::CodeAction(lsp::CodeAction { title: "Remove unused variable".to_string(), kind: Some(CodeActionKind::QUICKFIX), ..Default::default() })])); }
+    if separate { return Ok(Some(vec![lsp::CodeActionSet::CodeAction(lsp::CodeAction { title: "Remove unused variable".to_string(), kind: Some(CodeActionKind::QUICKFIX), ..Default::default() },)])); }
+    if array { return Ok(Some([lsp::CodeActionOrNone::CodeAction(lsp::CodeAction { title: "Remove unused variable".to_string(), kind: Some(CodeActionKind::QUICKFIX), ..Default::default() })])); }
+    if wide_array { return Ok(Some([lsp::CodeActionOrMacro::CodeAction(lsp::CodeAction { title: "Remove unused variable".to_string(), kind: Some(CodeActionKind::QUICKFIX), ..Default::default() })])); }
+    Ok(Some(vec![lsp::CodeActionOrCommand::CodeAction(lsp::CodeAction { title: "Remove unused variable".to_string(), kind: Some(CodeActionKind::QUICKFIX), edit: Some(lsp::WorkspaceEdit { changes: Some([(lsp::Uri::from_file_path(path!("/file.rs")).unwrap(), vec![lsp::TextEdit { range: lsp::Range::new(lsp::Position::new(5, 4), lsp::Position::new(5, 27),), new_text: "".to_string(), }],)].into_iter().collect(),), ..Default::default() }), ..Default::default() },)]))
+}
+fn escaped() -> IResult<&'static [u8], &'static [u8]> {
+    if fits { return Err(Err::Error(error_position!(&b"A\\"[..], ErrorKind::Escaped))); }
+    if wraps { return Err(Err::Error(error_position!(&b"AB\\"[..], ErrorKind::Escaped))); }
+    Err(Err::Error(error_position!(&b"\\"[..], ErrorKind::EscapedTransform)))
+}
+"#;
+    let target = br#"fn actions() -> Result<Option<Vec<lsp::CodeActionOrCommand>>> {
+    if overflow {
+        return Ok(Some(vec![lsp::CodeActionId::CodeAction(lsp::CodeAction {
+            title: "Remove unused variable".to_string(),
+            kind: Some(CodeActionKind::QUICKFIX),
+            ..Default::default()
+        })]));
+    }
+    if separate {
+        return Ok(Some(vec![lsp::CodeActionSet::CodeAction(
+            lsp::CodeAction {
+                title: "Remove unused variable".to_string(),
+                kind: Some(CodeActionKind::QUICKFIX),
+                ..Default::default()
+            },
+        )]));
+    }
+    if array {
+        return Ok(Some([lsp::CodeActionOrNone::CodeAction(lsp::CodeAction {
+            title: "Remove unused variable".to_string(),
+            kind: Some(CodeActionKind::QUICKFIX),
+            ..Default::default()
+        })]));
+    }
+    if wide_array {
+        return Ok(Some([lsp::CodeActionOrMacro::CodeAction(
+            lsp::CodeAction {
+                title: "Remove unused variable".to_string(),
+                kind: Some(CodeActionKind::QUICKFIX),
+                ..Default::default()
+            },
+        )]));
+    }
+    Ok(Some(vec![lsp::CodeActionOrCommand::CodeAction(
+        lsp::CodeAction {
+            title: "Remove unused variable".to_string(),
+            kind: Some(CodeActionKind::QUICKFIX),
+            edit: Some(lsp::WorkspaceEdit {
+                changes: Some(
+                    [(
+                        lsp::Uri::from_file_path(path!("/file.rs")).unwrap(),
+                        vec![lsp::TextEdit {
+                            range: lsp::Range::new(
+                                lsp::Position::new(5, 4),
+                                lsp::Position::new(5, 27),
+                            ),
+                            new_text: "".to_string(),
+                        }],
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )]))
+}
+fn escaped() -> IResult<&'static [u8], &'static [u8]> {
+    if fits {
+        return Err(Err::Error(error_position!(&b"A\\"[..], ErrorKind::Escaped)));
+    }
+    if wraps {
+        return Err(Err::Error(error_position!(
+            &b"AB\\"[..],
+            ErrorKind::Escaped
+        )));
+    }
+    Err(Err::Error(error_position!(
+        &b"\\"[..],
+        ErrorKind::EscapedTransform
+    )))
+}
+"#;
+    check_launch_pairs(source, target);
+    check_launch_pairs(target, target);
+}

@@ -105,7 +105,7 @@ A gap that only `stringify!` shows counts as layout.
 - A group that holds no expression keeps its source, as in `arg!(-c --config <FILE> "...")` or a `quote!` interpolation.
 - A tracing argument such as `?kind` is formatted as a borrow of the same width. `%kind` and `?self.kind` keep their source, as in rustfmt.
 - A chain in a macro starts no row inside a joint `?.`. Pinned rustfmt splits it, which changes what `stringify!` returns ([compiler test](../../crates/rsc-fmt/tests/fixtures/attribute-input/source.rs)).
-- A local `vec!` can reject the comma that rustfmt adds when a tuple wraps ([compiler test](../../crates/rsc-fmt/tests/fixtures/attribute-input/source.rs)).
+- A local `vec!` can reject the comma that rustfmt adds when a tuple or an argument list wraps ([compiler test](../../crates/rsc-fmt/tests/fixtures/attribute-input/source.rs)).
 - A multiline string keeps its indentation. In [issue 2973](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2973.rs), `stringify!` returns 30 bytes before rustfmt and 37 after.
 - In `macro_rules!`, the formatter wraps calls and lays out a one-row expansion block. It replaces each `$name` with an identifier of the same width and restores it. A definition keeps its source when a rewritten expansion row would pass the limit.
 
