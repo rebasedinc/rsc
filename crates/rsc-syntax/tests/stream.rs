@@ -150,3 +150,35 @@ fn invisible_fragment_extent() {
     assert_eq!(stream.fragment_at(Fragment::Ty, 1), Ok(3));
     assert_eq!(stream.fragment_at(Fragment::Path, 2), Ok(1));
 }
+
+/// Only invocation grammars can select code. A bare expression once bypassed the position check.
+#[test]
+fn cfg_select_position() {
+    let span = Span {
+        unit: 0,
+        file: 0,
+        range: 0..1,
+        edition: Edition::E2024,
+        context: 0,
+    };
+    let token = |kind, text| InputToken {
+        kind,
+        text,
+        spacing: Spacing::Joint,
+        span: &span,
+        invisible: None,
+    };
+    let input = TokenBuffer::new(
+        span.edition,
+        [
+            token(Kind::Punct(b'_'), "_"),
+            token(Kind::Punct(b'='), "="),
+            token(Kind::Punct(b'>'), ">"),
+            token(Kind::Ident, "v"),
+        ],
+    )
+    .expect("tokens");
+    let err = input.cfg_select(Fragment::Literal).expect_err("invalid position");
+    assert_eq!(err.reason, ParseError::Expected("cfg_select position"));
+    assert_eq!(err.range, 0..0);
+}

@@ -97,6 +97,15 @@ pub struct Origin {
     pub invisible: Option<(Invisible, bool)>,
 }
 
+/// Input token ranges of one `cfg_select!` arm. The body excludes its optional branch braces.
+#[derive(Debug, Eq, PartialEq)]
+pub struct CfgArm {
+    /// Configuration predicate or wildcard before the arrow.
+    pub predicate: Range<usize>,
+    /// Tokens to insert at the invocation.
+    pub body: Range<usize>,
+}
+
 /// A parser input with a separate mapping from byte positions to input tokens.
 #[derive(Debug)]
 pub struct TokenBuffer {
@@ -246,6 +255,83 @@ impl TokenBuffer {
             Grammar::Expression,
             None,
         )
+    }
+
+    /// Parse the arguments of `cfg_select!` without the outer delimiters.
+    /// Check each arm as an item list, statement list, expression, type or pattern before selection.
+    ///
+    /// # Errors
+    /// Return the first grammar error or reject an unsupported invocation position.
+    pub fn cfg_select(&self, context: Fragment) -> Result<Vec<CfgArm>, ParseDiagnostic> {
+        if !matches!(
+            context,
+            Fragment::Item | Fragment::Stmt | Fragment::Expr | Fragment::Ty | Fragment::Pat
+        ) {
+            return Err(ParseDiagnostic {
+                range: 0..0,
+                reason: ParseError::Expected("cfg_select position"),
+            });
+        }
+        let mut p = self.parser();
+        p.tree.leaves = self.leaves();
+        p.skip_trivia();
+        let mut arms = Vec::new();
+        let offset = |i| super::offset(self.leaves(), self.bytes.len(), i);
+        while !p.eof() {
+            let start = p.end;
+            if p.at(b"_") || matches!(p.current(), Some(Kind::Ident | Kind::RawIdent | Kind::Keyword)) {
+                p.bump();
+                if p.at(b"(") {
+                    p.token_tree();
+                } else if !p.at(b"=>") && p.eat(b"=") {
+                    if matches!(
+                        p.current(),
+                        Some(Kind::Literal(crate::Literal::Str | crate::Literal::RawStr))
+                    ) {
+                        p.bump();
+                    } else {
+                        p.missing("configuration string");
+                    }
+                }
+            } else {
+                p.missing("configuration predicate");
+            }
+            let predicate = self.indices(offset(start)..offset(p.pos));
+            p.expect("=>");
+            let body = if p.at(b"{") {
+                let first = p.pos + 1;
+                if context == Fragment::Stmt {
+                    p.block();
+                } else {
+                    p.bump();
+                    match context {
+                        Fragment::Item => p.items(true),
+                        Fragment::Ty => p.ty(),
+                        Fragment::Pat => p.pattern(true),
+                        _ => p.expr(),
+                    }
+                    p.expect("}");
+                }
+                self.indices(offset(first)..offset(p.end.saturating_sub(1)))
+            } else {
+                let first = p.end;
+                p.cfg_select_expr();
+                let body = self.indices(offset(first)..offset(p.pos));
+                if matches!(context, Fragment::Item | Fragment::Ty | Fragment::Pat)
+                    && p.tree.errors.is_empty()
+                    && self.fragment_at(context, body.start)? != body.len()
+                {
+                    p.missing("end of cfg_select arm");
+                }
+                body
+            };
+            if let Some(error) = p.tree.errors.first() {
+                return Err(error.clone());
+            }
+            arms.push(CfgArm { predicate, body });
+            p.eat(b",");
+        }
+        Ok(arms)
     }
 
     /// Parse one strict capture and return the number of input tokens it consumed.

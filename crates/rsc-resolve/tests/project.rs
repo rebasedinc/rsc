@@ -443,3 +443,162 @@ fn alternate_module() {
         }
     }
 }
+
+/// A bare branch is one expression. Splitting at a generic comma or dropping parentheses changes its value.
+/// Preserve the selected argument's source and leave the other branch unexpanded.
+#[test]
+fn cfg_select_expressions() {
+    let source = r#"
+        const fn first<T: Copy, U: Copy>(a: T, _: U) -> T { a }
+        macro_rules! pick {
+            ($n:expr) => {
+                cfg_select! {
+                    any() => compile_error!("inactive"),
+                    feature = "target" => first::<u8, u16>($n, 9),
+                    _ => (4 + 5) * 2,
+                }
+            }
+        }
+        pub const ANSWER: u8 = pick!(7);
+    "#;
+    let files = Files(&[("lib.rs", source)]);
+    let mut host = unit("host", "lib.rs", &[]);
+    host.input.cfg = &|_, _| Some(false);
+    let units = [host, unit("target", "lib.rs", &[])];
+    let project = Project::read(&units, &files, || false).expect("project");
+    for (key, expected, selected, inactive) in [
+        ("target", "first::<u8,u16>((7),9)", "7);", "4 +"),
+        ("host", "(4+5)*2", "4 +", "7);"),
+    ] {
+        let view = project.view(key).expect("view");
+        assert_eq!(view.gaps(), &[]);
+        let [_, call] = view.calls() else { panic!("two calls") };
+        assert_eq!((call.name.as_str(), call.parent), ("cfg_select", Some(0)));
+        let facts = view.facts();
+        let tree = facts.files().next().expect("root").1;
+        let item = tree.root().child_nodes().last().expect("constant");
+        let text = std::str::from_utf8(item.text())
+            .expect("source")
+            .split_whitespace()
+            .collect::<String>();
+        assert!(text.ends_with(&format!("=(({expected}));")), "{text}");
+        let at = source.find(selected).expect("selected input");
+        let copies = view.uses("lib.rs", 0, at).collect::<Vec<_>>();
+        let [copy] = &copies[..] else { panic!("selected token") };
+        assert_eq!(copy.step.call, 1);
+        assert_eq!(view.origin("lib.rs", copy.range.start).as_ref(), Some(copy));
+        assert!(
+            view.uses("lib.rs", 0, source.find(inactive).expect("inactive input"))
+                .next()
+                .is_none()
+        );
+    }
+}
+
+/// Braces delimit the output tokens. Keeping them hides the selected declaration in a nested block.
+/// An earlier false condition can have an unbraced body.
+/// A separate slot per token breaks the proof that an edit only removes the selected suffix.
+#[test]
+fn cfg_select_statements() {
+    let source = r"
+        fn answer(n: u8) -> u8 {
+            cfg_select! { any() => unknown(), _ => { let local = n + 0; } }
+            local
+        }
+    ";
+    let files = Files(&[("lib.rs", source)]);
+    let units = [unit("u", "lib.rs", &[])];
+    let project = Project::read(&units, &files, || false).expect("project");
+    let view = project.view("u").expect("view");
+    assert_eq!(view.gaps(), &[]);
+    let facts = view.facts();
+    let tree = facts.files().next().expect("root").1;
+    let block = tree
+        .root()
+        .descendants()
+        .find(|n| n.kind() == N::Block)
+        .expect("function body");
+    let statement = block.child_nodes().next().expect("declaration");
+    assert_eq!(statement.kind(), N::Statement);
+    assert_eq!(
+        std::str::from_utf8(statement.text())
+            .expect("text")
+            .split_whitespace()
+            .collect::<String>(),
+        "letlocal=n+0;"
+    );
+    let at = source.find("n + 0").expect("selected input");
+    let step = |offset| view.uses("lib.rs", 0, offset).next().expect("copy").step;
+    assert_eq!(step(at), step(at + 2));
+    assert_eq!(step(at), step(at + 4));
+    let edited = source.replace("n + 0", "n");
+    let candidate = view.revised("lib.rs", edited.as_bytes(), || false).expect("revision");
+    assert!(view.same_except(&candidate, "lib.rs", at + 1..at + 5));
+}
+
+/// A missing option must not select the wildcard. An exhausted list must not erase an item.
+/// The compiler also checks the syntax of an inactive branch.
+#[test]
+fn cfg_select_failures() {
+    use rsc_syntax::ParseError;
+    for (src, reason) in [
+        (
+            "cfg_select!{any()=>1, _=>{fn f(){}}}",
+            Error::Syntax(ParseError::Expected("item")),
+        ),
+        (
+            "const V:u8=cfg_select!{all()=>1, invalid(a)=>2};",
+            Error::Syntax(ParseError::Expected("configuration predicate")),
+        ),
+        ("const V:u8=cfg_select!{unknown=>1, _=>2};", Error::Configuration),
+        ("cfg_select! { any() => { pub const V:u8=3; } }", Error::NoMatch),
+        (
+            "const V:u8=cfg_select!{all()=>1, _=>x + ,};",
+            Error::Syntax(ParseError::Expected("expression")),
+        ),
+        (
+            "const V:u8=cfg_select!{any()=>1 _=>2};",
+            Error::Syntax(ParseError::Expected("cfg_select arm comma")),
+        ),
+    ] {
+        let mut u = unit("u", "lib.rs", &[]);
+        u.input.cfg = &|k, _| (k != "unknown").then_some(false);
+        let files = Files(&[("lib.rs", src)]);
+        let units = [u];
+        let project = Project::read(&units, &files, || false).expect("project");
+        let view = project.view("u").expect("view");
+        assert_eq!(
+            view.gaps().iter().map(|g| &g.reason).collect::<Vec<_>>(),
+            [&reason],
+            "{src}"
+        );
+        assert!(view.calls().is_empty());
+    }
+}
+
+/// A macro on the right of a type alias must reach the type grammar.
+/// Skipping aliases leaves the invocation intact. Comparing literal spellings selects the fallback.
+#[test]
+fn cfg_select_alias() {
+    let source = r#"pub type Width = cfg_select! { false => u8, all(true, feature="\x74arget") => u16, _ => u32 };"#;
+    let files = Files(&[("lib.rs", source)]);
+    let units = [unit("u", "lib.rs", &[])];
+    let project = Project::read(&units, &files, || false).expect("project");
+    let view = project.view("u").expect("view");
+    assert_eq!(view.gaps(), &[]);
+    let [call] = view.calls() else {
+        panic!("one alias invocation")
+    };
+    assert_eq!(call.form, rsc_resolve::expand::Form::Type);
+    let facts = view.facts();
+    let ty = facts
+        .files()
+        .next()
+        .expect("root")
+        .1
+        .root()
+        .descendants()
+        .find(|n| n.kind() == N::Type)
+        .expect("type");
+    assert_eq!(ty.text(), b"u16");
+}

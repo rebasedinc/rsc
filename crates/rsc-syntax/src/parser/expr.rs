@@ -1442,6 +1442,14 @@ impl Parser<'_> {
         self.finish(m, N::Condition);
     }
 
+    // A bare cfg_select branch has the same expression and comma boundary as a match arm.
+    pub(super) fn cfg_select_expr(&mut self) {
+        let block = self.binary(1, true, Boundary::MatchArm);
+        if !block && !self.eof() && !self.at(b",") {
+            self.missing_after("cfg_select arm comma");
+        }
+    }
+
     fn match_arms(&mut self) {
         if !self.expect("{") {
             return;

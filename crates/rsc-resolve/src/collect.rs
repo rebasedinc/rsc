@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rsc_syntax::{Edition, Element, Kind, NodeKind as N, SyntaxNode, SyntaxTree};
+use rsc_syntax::{Edition, Element, Kind, NodeKind as N, ParseError, SyntaxNode, SyntaxTree};
 
 use crate::{
     Input, Visibility,
@@ -252,7 +252,7 @@ struct Attrs<'t> {
     unknown: Option<&'t str>,
 }
 
-type Cfg<'c> = &'c dyn Fn(&str, Option<&str>) -> Option<bool>;
+pub(crate) type Cfg<'c> = &'c dyn Fn(&str, Option<&str>) -> Option<bool>;
 type Token<'t> = (&'t str, Kind);
 
 fn trivia(kind: Kind) -> bool {
@@ -379,39 +379,43 @@ fn unquote(literal: &str) -> &str {
     raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(raw)
 }
 
-/// Evaluate a `cfg` predicate with the decisions of the host.
-pub(crate) fn evaluate(tokens: &[Token<'_>], cfg: Cfg<'_>, depth: usize) -> Option<bool> {
-    let ((name, _), rest) = tokens.split_first()?;
+/// Structural collection cannot select an item on either invalid syntax or an unknown option.
+fn evaluate(tokens: &[Token<'_>], cfg: Cfg<'_>) -> Option<bool> {
+    predicate(tokens, cfg, 0).ok().flatten()
+}
+
+/// Check the entire predicate. Only a valid predicate can depend on an unknown host option.
+pub(crate) fn predicate(tokens: &[Token<'_>], cfg: Cfg<'_>, depth: usize) -> Result<Option<bool>, ParseError> {
+    let invalid = ParseError::Expected("configuration predicate");
+    let ((name, kind), rest) = tokens.split_first().ok_or(invalid)?;
     if depth > DEPTH {
-        return None;
+        return Err(ParseError::DepthLimit);
     }
-    match rest.first().map(|t| t.0) {
-        None => cfg(name, None),
-        Some("=") if rest.len() == 2 => cfg(name, Some(unquote(rest.get(1)?.0))),
-        Some("(") => {
-            let parts = commas(group(rest)?);
-            let mut values = parts.iter().map(|p| evaluate(p, cfg, depth + 1));
-            // A decided operand ends `all` when false and `any` when true. An undecided one leaves the result open.
-            match *name {
-                "all" => values
-                    .try_fold(Some(true), |all, v| match v {
-                        Some(false) => None,
-                        Some(true) => Some(all),
-                        None => Some(None),
+    if !word(*kind) {
+        return Err(invalid);
+    }
+    let name = name.strip_prefix("r#").unwrap_or(name);
+    match rest {
+        [] if *kind != Kind::RawIdent && matches!(name, "true" | "false") => Ok(Some(name == "true")),
+        [] => Ok(cfg(name, None)),
+        [("=", _), (s, Kind::Literal(kind))] => Ok(cfg(name, Some(&kind.string_value(s).ok_or(invalid)?))),
+        _ => {
+            let parts = commas(group(rest).ok_or(invalid)?);
+            let mut values = parts.iter().map(|p| predicate(p, cfg, depth + 1));
+            match name {
+                "all" => values.try_fold(Some(true), |a, b| Ok(both(a, b?))),
+                "any" => values.try_fold(Some(false), |a, b| {
+                    Ok(match (a, b?) {
+                        (Some(true), _) | (_, Some(true)) => Some(true),
+                        (Some(false), Some(false)) => Some(false),
+                        _ => None,
                     })
-                    .unwrap_or(Some(false)),
-                "any" => values
-                    .try_fold(Some(false), |any, v| match v {
-                        Some(true) => None,
-                        Some(false) => Some(any),
-                        None => Some(None),
-                    })
-                    .unwrap_or(Some(true)),
-                "not" if parts.len() == 1 => values.next().flatten().map(|b| !b),
-                _ => None,
+                }),
+                "not" if parts.len() == 1 => Ok(predicate(parts[0], cfg, depth + 1)?.map(|v| !v)),
+                "version" | "target" => Ok(None),
+                _ => Err(invalid),
             }
         }
-        _ => None,
     }
 }
 
@@ -480,12 +484,12 @@ impl<'t> Attrs<'t> {
             .collect();
         let rest = body.get(length..).unwrap_or_default();
         match path.as_slice() {
-            ["cfg"] => self.active = both(self.active, group(rest).and_then(|p| evaluate(p, cfg, 0))),
+            ["cfg"] => self.active = both(self.active, group(rest).and_then(|p| evaluate(p, cfg))),
             ["cfg_attr"] => {
                 let parts = group(rest).map(commas).unwrap_or_default();
                 match parts
                     .split_first()
-                    .map(|(predicate, attrs)| (evaluate(predicate, cfg, 0), attrs))
+                    .map(|(predicate, attrs)| (evaluate(predicate, cfg), attrs))
                 {
                     Some((Some(true), attrs)) => {
                         for attr in attrs {
@@ -587,14 +591,17 @@ pub(crate) fn declarations<'s>(
     }
 }
 
-/// The branch that an item-level `cfg_if!` or `cfg_select!` call selects, or `Some(None)` when no branch applies.
+/// The selected item group. Only `cfg_if!` can omit the fallback without a matching branch.
 /// Another macro, another form, or a predicate that the host cannot decide before the selection gives `None`.
-pub(crate) fn select<'t>(item: SyntaxNode<'t>, cfg: Cfg<'_>) -> Option<Option<SyntaxNode<'t>>> {
+fn select<'t>(item: SyntaxNode<'t>, cfg: Cfg<'_>) -> Option<Option<SyntaxNode<'t>>> {
     let name = last(child(item, N::Path)?);
     if !matches!(name, "cfg_if" | "cfg_select") {
         return None;
     }
     let body = child(item, N::TokenTree)?;
+    if name == "cfg_select" {
+        return crate::expand::selected_item(body, cfg).map(Some);
+    }
     // Each token or group between the delimiters. A group has the token of its opening delimiter.
     let parts: Vec<(Token<'t>, Option<SyntaxNode<'t>>)> = body
         .children()
@@ -608,26 +615,6 @@ pub(crate) fn select<'t>(item: SyntaxNode<'t>, cfg: Cfg<'_>) -> Option<Option<Sy
     loop {
         let (active, branch, tail) = match rest {
             [] => return Some(None),
-            // `cfg_select! { predicate => { items } _ => { items } }`, with an optional comma after a branch.
-            _ if name == "cfg_select" => {
-                let arrow = rest.windows(2).position(|w| w[0].0.0 == "=" && w[1].0.0 == ">")?;
-                let (predicate, [_, _, (_, Some(branch)), tail @ ..]) = rest.split_at(arrow) else {
-                    return None;
-                };
-                let flat: Vec<Token<'t>> = predicate
-                    .iter()
-                    .flat_map(|&(t, n)| n.map_or_else(|| vec![t], tokens))
-                    .collect();
-                let active = if let [("_", _)] = flat[..] {
-                    Some(true)
-                } else {
-                    evaluate(&flat, cfg, 0)
-                };
-                match tail {
-                    [((",", _), None), more @ ..] => (active, *branch, more),
-                    _ => (active, *branch, tail),
-                }
-            }
             // `cfg_if! { if #[cfg(predicate)] { items } else if #[cfg(predicate)] { items } else { items } }`.
             [
                 (("if", _), None),
@@ -637,9 +624,7 @@ pub(crate) fn select<'t>(item: SyntaxNode<'t>, cfg: Cfg<'_>) -> Option<Option<Sy
                 tail @ ..,
             ] => {
                 let active = match tokens(*attribute).as_slice() {
-                    [("[", _), ("cfg", _), predicate @ .., ("]", _)] => {
-                        group(predicate).and_then(|p| evaluate(p, cfg, 0))
-                    }
+                    [("[", _), ("cfg", _), predicate @ .., ("]", _)] => group(predicate).and_then(|p| evaluate(p, cfg)),
                     _ => return None,
                 };
                 match tail {
@@ -1160,6 +1145,7 @@ impl<'t> Collector<'t, '_> {
             DefKind::Trait(inner) => self.members(file, node, d, Some(inner)),
             DefKind::Impl(_) => self.members(file, node, d, None),
             DefKind::Use => self.imports(node, scope, d, nominal),
+            DefKind::Alias if self.expanding => self.body(file, node, scope),
             DefKind::Fn | DefKind::Const | DefKind::Static => self.body(file, node, scope),
             _ => {}
         }

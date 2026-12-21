@@ -646,7 +646,7 @@ impl<'s> Expanded<'s> {
                 "cfg_select" | "crate::cfg_select" | "core::cfg_select" | "std::cfg_select"
             )
         {
-            self.select(id, site, index, input, budget)
+            self.select(args, site.form, index, input, budget)
         } else if self.observed && site.eager() {
             self.observe(site, head, args, budget, round)
         } else {
@@ -725,21 +725,20 @@ impl<'s> Expanded<'s> {
 
     fn select(
         &self,
-        file: usize,
-        site: &Site<'_>,
+        args: &[Piece],
+        form: Form,
         call: usize,
         input: &Input<'_>,
         budget: &mut Budget,
     ) -> Result<matcher::Match, Error> {
-        let mut output = Vec::new();
-        if let Some(group) = collect::select(site.node, input.cfg).ok_or(Error::Configuration)? {
-            let pieces = self.pieces(file, group)?;
-            for (slot, p) in interior(&pieces)?.iter().enumerate() {
-                let mut token = p.clone();
-                token.derive((self.slot(), call), slot, &[], Some("branch"));
-                budget.emit(&token)?;
-                output.push(token);
-            }
+        budget.charge(args.len())?;
+        let selected = select_branch(args, form, input.edition, input.cfg)?;
+        // The branch is one capture. Each token keeps its span and earlier substitutions.
+        let slot = selected.start;
+        let mut output = args[selected].to_vec();
+        for token in &mut output {
+            token.derive((self.slot(), call), slot, &[], Some("branch"));
+            budget.emit(token)?;
         }
         Ok(matcher::Match {
             arm: 0,
@@ -943,6 +942,50 @@ fn rescan(
     Ok((binding || child && uncertain).then_some(site.scope))
 }
 
+/// The structural loader can add only a written item group. Keep its original file coordinates.
+pub(crate) fn selected_item<'t>(group: SyntaxNode<'t>, cfg: collect::Cfg<'_>) -> Option<SyntaxNode<'t>> {
+    let mut pieces = origins::physical(0, 0, group).ok()?;
+    pieces.retain(|p| !p.trivia());
+    let args = interior(&pieces).ok()?;
+    let selected = select_branch(args, Form::Item, group.edition(), cfg).ok()?;
+    let open = args.get(selected.start.checked_sub(1)?)?;
+    group.child_nodes().find(|n| n.range().start == open.span.range.start)
+}
+
+fn select_branch(
+    args: &[Piece],
+    form: Form,
+    edition: rsc_syntax::Edition,
+    cfg: collect::Cfg<'_>,
+) -> Result<Range<usize>, Error> {
+    let context = match form {
+        Form::Item => Fragment::Item,
+        Form::Statement => Fragment::Stmt,
+        Form::Expression => Fragment::Expr,
+        Form::Type => Fragment::Ty,
+        Form::Pattern => Fragment::Pat,
+    };
+    let buffer = origins::buffer(args, edition)?;
+    let mut selected = None;
+    for arm in buffer.cfg_select(context).map_err(|e| Error::Syntax(e.reason))? {
+        let words: Vec<_> = args[arm.predicate]
+            .iter()
+            .filter(|p| p.invisible.is_none())
+            .map(|p| (p.text(), p.kind))
+            .collect();
+        let active = if matches!(words.as_slice(), [("_", _)]) {
+            Some(true)
+        } else {
+            let cfg: collect::Cfg<'_> = if selected.is_none() { cfg } else { &|_, _| None };
+            collect::predicate(&words, cfg, 0).map_err(Error::Syntax)?
+        };
+        if selected.is_none() && active.ok_or(Error::Configuration)? {
+            selected = Some(arm.body);
+        }
+    }
+    selected.ok_or(Error::NoMatch)
+}
+
 fn interior(group: &[Piece]) -> Result<&[Piece], Error> {
     match group {
         [open, body @ .., close] if open.open() && close.close() => Ok(body),
@@ -999,7 +1042,9 @@ fn builtin(
         }
         "cfg" => {
             let words: Vec<_> = args.iter().map(|p| (p.text(), p.kind)).collect();
-            let on = collect::evaluate(&words, input.cfg, 0).ok_or(Error::Configuration)?;
+            let on = collect::predicate(&words, input.cfg, 0)
+                .map_err(Error::Syntax)?
+                .ok_or(Error::Configuration)?;
             out.kind = Kind::Keyword;
             out.spelling = Arc::from(if on { "true" } else { "false" });
         }

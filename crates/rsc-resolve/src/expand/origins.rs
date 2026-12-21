@@ -209,7 +209,7 @@ impl Piece {
         }));
     }
 
-    fn trivia(&self) -> bool {
+    pub(super) fn trivia(&self) -> bool {
         self.invisible.is_none()
             && matches!(
                 self.kind,
