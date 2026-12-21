@@ -11451,3 +11451,28 @@ fn e() {}
         check(joined, source, Edition::E2024, style);
     }
 }
+
+/// Comments after the last predicate of a where clause keep the indentation of the predicates. Before, the clause had
+/// already closed, and they started at column 0. The source is the pinned rustfmt output in both styles.
+#[test]
+fn comments_after_the_last_where_predicate_keep_its_indentation() {
+    let source = br#"impl<T> Foo for Bar<T>
+where
+    T: Scalar,
+    DefaultAllocator: Allocator<D> + Allocator<DimNameSum<D, U1>>,
+    // + Allocator<T1, D>
+    // + Allocator<D>,
+{
+    fn f() {}
+}
+fn g<T>()
+where
+    T: Scalar,
+    // trailing note
+{
+}
+"#;
+    for style in STYLES {
+        check(source, source, Edition::E2024, style);
+    }
+}

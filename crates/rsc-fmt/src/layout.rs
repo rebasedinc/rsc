@@ -6523,6 +6523,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
     let mut return_bounds: Option<type_width::ReturnBounds> = None;
     let mut empty_impl_where = None;
     let mut where_wrap = None;
+    // Comments after the last predicate keep the indentation of the where clause.
+    let mut where_comments = false;
     let mut previous: Option<Part<'_>> = None;
     let mut scope: Option<SourceScope<'_>> = None;
     // The closing parenthesis of the free derive list of the observed scope.
@@ -6536,6 +6538,10 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
     let mut after_index = false;
     let mut kept_macro = false;
     while let Some(mut part) = current {
+        if where_comments && !matches!(part.role, Role::Comment(_)) {
+            where_comments = false;
+            lines.depth = lines.depth.checked_sub(1).ok_or_else(|| part.range.clone())?;
+        }
         // Calls and chains must see a new match arm's semicolon on the first pass.
         let arm_end = match inserted_blocks.last() {
             Some((end, InsertedBlock::Arm { semicolon: true })) => Some(*end),
@@ -9711,7 +9717,22 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             lines.space();
                         }
                     }
-                    _ => write_part(&mut lines, &part, previous.as_ref(), next.as_ref(), &bodies, source)?,
+                    _ => {
+                        write_part(&mut lines, &part, previous.as_ref(), next.as_ref(), &bodies, source)?;
+                        // Before a body brace the comments keep the clause indentation. Before `=` of a type alias
+                        // they start the row.
+                        if matches!(part.role, Role::WhereEnd)
+                            && next.as_ref().is_some_and(|p| matches!(p.role, Role::Comment(_)))
+                            && rsc_syntax::lex(&source[part.range.end..], lines.edition)
+                                .find(|t| {
+                                    !matches!(t.kind, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_))
+                                })
+                                .is_some_and(|t| t.kind == Kind::Punct(b'{'))
+                        {
+                            lines.depth += 1;
+                            where_comments = true;
+                        }
+                    }
                 }
             }
         }
