@@ -757,6 +757,36 @@ fn unavailable_input() {
     assert_eq!(span.range, end..end);
 }
 
+/// A registry attribute, a reserved `rustc` name, a registered tool and a standard `derive_const` add no item.
+/// `macro_escape` equals `macro_use`. A helper list keeps a built-in derive. A gap there hides the item and its calls.
+/// A lint tool, a module and `rustdoc` register no attribute tool.
+#[test]
+fn inert_attributes() {
+    let src = r#"
+        #![register_tool(mine)]
+        #![cfg_attr(all(), register_attribute_tool(other(reflect)))]
+        #![register_lint_tool(checks)]
+        #[macro_escape] mod m { macro_rules! inner { () => {} } }
+        #[lang = "kept"] #[rustc_reserved] #[mine::a] #[other::a::b] #[miri::a] fn kept() { inner!(); }
+        #[derive_const(Clone, PartialEq)] struct S;
+        #[rustc_builtin_macro(Default, attributes(default))] macro_rules! Default { () => {} }
+        mod sub { #![register_tool(late)] }
+        #[checks::lint_tool] fn a() {}
+        #[rustdoc::no_tool] fn b() {}
+        #[late::module_tool] fn c() {}
+        #[mine::a] #[foreign] #[other::a] fn d() {}
+    "#;
+    let view = expand(src, Edition::E2024);
+    assert_eq!(
+        view.calls().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["inner"]
+    );
+    assert_eq!(
+        view.gaps().iter().map(|g| g.reason.clone()).collect::<Vec<_>>(),
+        ["lint_tool", "no_tool", "module_tool", "foreign"].map(|name| Error::Unsupported(name.into()))
+    );
+}
+
 /// An outer repetition still runs for empty inner rows. Counting only captured names loses the last two rows.
 #[test]
 fn empty_rows() {

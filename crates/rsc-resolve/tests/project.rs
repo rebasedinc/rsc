@@ -990,6 +990,31 @@ fn linked_builtins() {
     );
 }
 
+/// `concat!` expands a captured operand first, through each forwarding macro. The pin rejects a written group.
+/// Reading the capture as plain tokens declines each generated message of the library preconditions.
+#[test]
+fn captured_operands() {
+    let source = r#"
+        macro_rules! inner { ($e:expr) => { concat!("a", $e, "c") } }
+        macro_rules! outer { ($e:expr) => { inner!($e) } }
+        pub const CALL:&str=outer!(concat!(stringify!(x), "b"));
+        pub const GROUP:&str=inner!(("b"));
+    "#;
+    let files = Files(&[("lib.rs", source)]);
+    let units = [unit("u", "lib.rs", &[])];
+    let project = Project::read(&units, &files, || false).expect("project");
+    let view = project.view("u").expect("view");
+    let gaps = view
+        .gaps()
+        .iter()
+        .map(|g| (g.name.as_str(), &g.reason))
+        .collect::<Vec<_>>();
+    assert_eq!(gaps, [("concat", &Error::Unsupported("concat".into()))]);
+    let facts = view.facts();
+    let text = std::str::from_utf8(facts.files().next().expect("root").1.root().text()).expect("text");
+    assert!(text.contains("\"axbc\""), "{text}");
+}
+
 /// A query for a macro that expansion declined must preserve the textual binding or its ambiguity.
 /// A generated definition that conflicts with an authored one gives E0659.
 #[test]

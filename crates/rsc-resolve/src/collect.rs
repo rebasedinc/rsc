@@ -26,61 +26,94 @@ const DERIVES: &[&str] = &[
     "PartialOrd",
 ];
 
-/// The built-in attributes that add no item. Each other single-segment attribute can be a macro.
+/// The attributes that add no item: the registry of the pin and the `global_allocator` macro.
+/// [`Attrs::meta`] reads the others. It accepts each name that starts with `rustc`, because the pin reserves them.
 const INERT: &[&str] = &[
     "allow",
     "allow_internal_unsafe",
-    "allow_internal_unstable",
     "automatically_derived",
+    "cfi_encoding",
     "cold",
     "collapse_debuginfo",
+    "compiler_builtins",
+    "const_continue",
+    "coroutine",
+    "coverage",
     "crate_name",
     "crate_type",
+    "custom_mir",
     "debugger_visualizer",
+    "default_lib_allocator",
     "deny",
     "deprecated",
     "doc",
     "expect",
     "export_name",
+    "export_stable",
+    "ffi_const",
+    "ffi_pure",
     "forbid",
+    "force_target_feature",
+    "fundamental",
     "global_allocator",
     "ignore",
     "inline",
     "instruction_set",
+    "instrument_fn",
+    "lang",
     "link",
     "link_name",
     "link_ordinal",
     "link_section",
-    "macro_use",
+    "linkage",
+    "loop_match",
+    "marker",
+    "may_dangle",
+    "move_size_limit",
+    "must_not_suspend",
     "must_use",
     "naked",
+    "needs_allocator",
+    "needs_panic_runtime",
+    "no_builtins",
+    "no_core",
+    "no_link",
     "no_main",
     "no_mangle",
     "no_std",
     "non_exhaustive",
-    "path",
+    "optimize",
+    "panic_handler",
+    "panic_runtime",
+    "patchable_function_entry",
+    "pattern_complexity_limit",
+    "pin_v2",
     "proc_macro",
     "proc_macro_attribute",
     "proc_macro_derive",
+    "profiler_runtime",
     "recursion_limit",
+    "reexport_test_harness_main",
+    "register_lint_tool",
     "repr",
+    "sanitize",
     "should_panic",
     "stable",
-    "unstable",
-    "rustc_const_stable",
-    "rustc_const_unstable",
-    "rustc_diagnostic_item",
-    "rustc_diagnostic_opaque",
     "target_feature",
+    "test_runner",
+    "thread_local",
     "track_caller",
     "type_length_limit",
+    "unstable",
+    "unstable_feature_bound",
+    "unstable_removed",
     "used",
     "warn",
     "windows_subsystem",
 ];
 
-/// The tools whose attributes add no item.
-const TOOLS: &[&str] = &["clippy", "diagnostic", "rust_analyzer", "rustdoc", "rustfmt"];
+/// The predefined tools of the pin. Their attributes add no item.
+const TOOLS: &[&str] = &["clippy", "diagnostic", "miri", "rust_analyzer", "rustfmt"];
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 /// The namespace of an item or import.
@@ -306,8 +339,12 @@ struct Attrs<'t> {
     prelude: bool,
     no_prelude: bool,
     builtin: Option<Registration<'t>>,
+    /// The tools that the attributes of a crate root register.
+    tools: Vec<&'t str>,
     /// An attribute macro or a derive outside the standard library can add items.
     unknown: Option<&'t str>,
+    /// The first and last names of each path attribute outside the predefined tools.
+    paths: Vec<[&'t str; 2]>,
 }
 
 pub(crate) type Cfg<'c> = &'c dyn Fn(&str, Option<&str>) -> Option<bool>;
@@ -526,7 +563,9 @@ impl<'t> Attrs<'t> {
             prelude: false,
             no_prelude: false,
             builtin: None,
+            tools: Vec::new(),
             unknown: None,
+            paths: Vec::new(),
         };
         for attribute in node.child_nodes().filter(|c| c.kind() == N::Attribute) {
             let all = tokens(attribute);
@@ -553,7 +592,7 @@ impl<'t> Attrs<'t> {
         let name = path.next().unwrap_or("attribute");
         if let Some(second) = path.next() {
             if !TOOLS.contains(&name) {
-                self.unknown = Some(path.next_back().unwrap_or(second));
+                self.paths.push([name, path.next_back().unwrap_or(second)]);
             }
             return;
         }
@@ -581,7 +620,7 @@ impl<'t> Attrs<'t> {
                     .filter(|_| rest.first().is_some_and(|t| t.0 == "="))
                     .map(|t| unquote(t.0))
             }
-            "derive" => {
+            "derive" | "derive_const" => {
                 for derive in group(rest).map(commas).unwrap_or_default() {
                     let name = derive.iter().rev().find(|(_, kind)| word(*kind)).map(|t| t.0);
                     if !name.is_some_and(|n| DERIVES.contains(&n)) {
@@ -589,7 +628,7 @@ impl<'t> Attrs<'t> {
                     }
                 }
             }
-            "macro_use" => self.macro_use = true,
+            "macro_use" | "macro_escape" => self.macro_use = true,
             "macro_export" => self.export = true,
             "feature" => {
                 for feature in group(rest).map(commas).unwrap_or_default() {
@@ -622,16 +661,28 @@ impl<'t> Attrs<'t> {
                     .iter()
                     .any(|feature| matches!(feature, [("edition_panic", _)]));
             }
+            "register_tool" | "register_attribute_tool" => {
+                let tools = group(rest).map(commas).unwrap_or_default();
+                self.tools
+                    .extend(tools.iter().filter_map(|tool| tool.first()).map(|t| t.0));
+            }
             "prelude_import" => self.prelude = true,
             "no_implicit_prelude" => self.no_prelude = true,
             "rustc_builtin_macro" => match rest {
                 [] => self.builtin = Some(Registration::ByName),
-                [("(", _), (name, k), (")", _)] if word(*k) => self.builtin = Some(Registration::Named(name)),
+                // A derive can also declare its helper attributes: `(Default, attributes(default))`.
+                [("(", _), (name, k), (")" | ",", _), ..] if word(*k) => self.builtin = Some(Registration::Named(name)),
                 _ => self.unknown = Some("rustc_builtin_macro"),
             },
-            _ if INERT.contains(&name) => {}
+            _ if name.starts_with("rustc") || INERT.contains(&name) => {}
             _ => self.unknown = Some(name),
         }
+    }
+
+    /// The attribute that can add items. The path attribute of a registered tool adds none.
+    fn adds(&self, tools: &[&str]) -> Option<&'t str> {
+        let path = || self.paths.iter().find(|path| !tools.contains(&path[0]));
+        self.unknown.or_else(|| path().map(|path| path[1]))
     }
 }
 
@@ -757,13 +808,14 @@ fn select<'t>(item: SyntaxNode<'t>, cfg: Cfg<'_>) -> Option<Option<SyntaxNode<'t
 }
 
 impl<'t> Site<'t> {
-    /// One macro argument of an eager built-in. Leave each child token tree opaque until its call resolves.
-    pub(crate) fn operand(&self) -> Option<Self> {
+    /// One macro argument of an eager built-in in `within`. Leave each child token tree opaque until its call resolves.
+    /// A captured operand has an invisible group. The pin rejects a written group.
+    pub(crate) fn operand(&self, within: SyntaxNode<'t>, invisible: &dyn Fn(usize) -> bool) -> Option<Self> {
         let mut parts = Vec::new();
         let mut start = None;
         let mut global = false;
         let mut bang = None;
-        for element in self.group.children() {
+        for element in within.children() {
             match element {
                 Element::Token(k, _) if trivia(k) => {}
                 Element::Token(Kind::Punct(b','), _) => {
@@ -774,7 +826,7 @@ impl<'t> Site<'t> {
                 }
                 Element::Token(k, r) if word(k) => {
                     start.get_or_insert(r.start);
-                    parts.push(text(self.group, r));
+                    parts.push(text(within, r));
                 }
                 Element::Token(Kind::Punct(b':'), r) if start.is_none() => {
                     start = Some(r.start);
@@ -784,7 +836,7 @@ impl<'t> Site<'t> {
                 Element::Node(group) if bang.is_some() && !parts.is_empty() => {
                     return Some(Self {
                         file: self.file,
-                        node: self.group,
+                        node: within,
                         group,
                         scope: self.scope,
                         form: Form::Expression,
@@ -795,6 +847,11 @@ impl<'t> Site<'t> {
                         global,
                         owners: self.owners.clone(),
                     });
+                }
+                Element::Node(group) if invisible(group.range().start) => {
+                    if let Some(site) = self.operand(group, invisible) {
+                        return Some(site);
+                    }
                 }
                 _ => {}
             }
@@ -810,6 +867,8 @@ struct Collector<'t, 'c> {
     /// The `mod` items whose file an inner `cfg` removes.
     removed: &'c BTreeSet<(usize, usize)>,
     cfg: Cfg<'c>,
+    /// The tools that the crate root registers.
+    tools: Vec<&'t str>,
     model: Model<'t>,
     /// Each item-level macro call: the macro name and its tokens.
     calls: Vec<(&'t str, SyntaxNode<'t>)>,
@@ -835,6 +894,7 @@ pub(crate) fn collect<'t>(
         links,
         removed,
         cfg: input.cfg,
+        tools: Vec::new(),
         expanding,
         textual: None,
         owners: Vec::new(),
@@ -1093,6 +1153,7 @@ impl<'t> Collector<'t, '_> {
         let attrs = Attrs::read(body, self.cfg, true);
         if scope == 0 && file == 0 {
             self.model.features = attrs.features;
+            self.tools = attrs.tools;
         }
         self.model.scopes[scope].no_prelude |= attrs.no_prelude;
         match attrs.active {
@@ -1159,7 +1220,7 @@ impl<'t> Collector<'t, '_> {
         if self.call(file, node, &words, scope) {
             return;
         }
-        if let Some(name) = attrs.unknown {
+        if let Some(name) = attrs.adds(&self.tools) {
             if self.expanding {
                 self.model.attributes.push((file, node, name));
                 return;
@@ -1423,7 +1484,7 @@ impl<'t> Collector<'t, '_> {
             if self.call(file, member, &words, at) {
                 continue;
             }
-            if let Some(name) = attrs.unknown {
+            if let Some(name) = attrs.adds(&self.tools) {
                 if self.expanding {
                     self.model.attributes.push((file, member, name));
                     continue;

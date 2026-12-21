@@ -58,6 +58,10 @@ Check `gaps()` before relying on a result. `Gap::name` records the path as calle
 `Error::Unsupported` can occur even when `Project::resolve` finds the declaration.
 For example, the library declares `format_args!`, but the compiler supplies its operation.
 
+An attribute macro or a derive outside the standard derives can replace or add items. The reader omits that item and reports the attribute name.
+A compiler attribute adds no item. The reader accepts the attribute registry of the pin and each name that starts with `rustc`.
+It also accepts the predefined tools and each tool that the crate root registers with `register_tool` or `register_attribute_tool`.
+
 The reader expands `assert!` to the compiler's `if !condition { panic }` form. `$crate` in the panic path names the declaring crate.
 The condition and the message stay captures named `cond` and `arg`. The condition appears once, before the panic branch.
 A message goes to `panic_2021!` or, before Rust 2021, to the `panic!` in scope at the call.

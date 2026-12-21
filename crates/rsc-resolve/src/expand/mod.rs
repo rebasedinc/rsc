@@ -635,9 +635,17 @@ impl<'s> Expanded<'s> {
                     _ => None,
                 };
                 // Only the selected operation can request an eager operand. An alias can hide its name.
+                let invisible = |at: usize| {
+                    let stream = self.streams.get(&id);
+                    stream.is_some_and(|s| {
+                        s.pieces[s.buffer.indices(at..at + 1)]
+                            .iter()
+                            .any(|p| p.invisible.is_some())
+                    })
+                };
                 if self.observed
                     && operation.is_some_and(eager)
-                    && let Some(child) = site.operand()
+                    && let Some(child) = site.operand(site.group, &invisible)
                 {
                     remaining = remaining.checked_sub(1).ok_or(Error::Limit)?;
                     operand = child;
