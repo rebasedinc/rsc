@@ -12061,3 +12061,52 @@ fn a_one_row_macro_group_fits_the_nested_call_width() {
     check_launch_pairs(source, target);
     check_launch_pairs(target, target);
 }
+
+/// Rustfmt rejects a chain with a code row past the limit and returns the statement unchanged (`wrap_str`).
+/// The rows of the receiver count. The formatter checked the rows from the first method call only. In style 2024 it
+/// moved `.await`, a method or a field below a call whose string passes the limit.
+/// The second statement holds a row of exactly 100 columns. The target is the pinned rustfmt output in both styles.
+#[test]
+fn a_chain_keeps_its_source_when_a_row_of_its_receiver_passes_the_limit() {
+    let source = br#"async fn f() {
+    assert_format(
+        cx,
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    ).await;
+    assert_format(
+        cx,
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    ).await;
+    assert_format(
+        cx,
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    ).len();
+    assert_format(
+        cx,
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    ).edits;
+}
+"#;
+    let target = br#"async fn f() {
+    assert_format(
+        cx,
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    ).await;
+    assert_format(
+        cx,
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    )
+    .await;
+    assert_format(
+        cx,
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    ).len();
+    assert_format(
+        cx,
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    ).edits;
+}
+"#;
+    check_launch_pairs(source, target);
+    check_launch_pairs(target, target);
+}

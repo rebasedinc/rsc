@@ -4019,6 +4019,8 @@ struct Statement<'s> {
     // The pinned rustfmt suite returns this item unchanged. The source always returns.
     keep: bool,
     wrapped_pattern: bool,
+    // The source end of the chain that is the statement or its bound value, and the start of its first output row.
+    chain: Option<(usize, usize)>,
 }
 
 #[derive(Default)]
@@ -4057,6 +4059,7 @@ impl<'s> Statements<'s> {
                 keep: matches!(body, Body::Impl | Body::TypeAlias)
                     || node.kind() == NodeKind::Item && type_width::default_overflows(lim, node, indent),
                 wrapped_pattern: false,
+                chain: None,
             };
             if let Some(previous) = self.current.replace(statement) {
                 self.enclosing.push(previous);
@@ -4167,12 +4170,16 @@ impl<'s> Statements<'s> {
         free_derive: Option<usize>,
     ) -> Option<Range<usize>> {
         let lim = lines.lim;
-        if self.method.is_some_and(|(end, _)| end <= next)
-            && let Some((_, start)) = self.method.take()
-            && let Some(statement) = self.current.as_mut()
-            && let Some(output) = lines.bytes.get(start..).filter(|out| out.len() > lim.max)
-        {
-            statement.retain |= code_row_past(lim, output, edition);
+        // Rustfmt rejects a chain with a code row past the limit (`wrap_str`). The rows of its receiver count.
+        let method = self.method.take_if(|(end, _)| *end <= next);
+        if let Some(statement) = self.current.as_mut() {
+            let chain = statement.chain.take_if(|(end, _)| *end <= next);
+            for (_, start) in method.into_iter().chain(chain) {
+                statement.retain |= lines
+                    .bytes
+                    .get(start..)
+                    .is_some_and(|rows| code_row_past(lim, rows, edition));
+            }
         }
         let mut restored = None;
         while self.current.as_ref().is_some_and(|s| s.scope.end <= next)
@@ -4218,6 +4225,9 @@ impl<'s> Statements<'s> {
 /// (`wrap_str`). It skips a row that ends in a comment (`filter_normal_code`).
 fn code_row_past(lim: crate::Limits, output: &[u8], edition: Edition) -> bool {
     let past = |row: &[u8]| row.len() > lim.max && chains::token_width(row).is_some_and(|w| w > lim.max);
+    if !output.split(|&b| b == b'\n').any(past) {
+        return false;
+    }
     let (mut row, mut comment) = (0, false);
     for token in rsc_syntax::lex(output, edition) {
         let ends_comment = match token.kind {
@@ -7044,6 +7054,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 lines.line();
                 lines.depth += 1;
                 column = indent;
+            }
+            if let Some(statement) = statements.current.as_mut()
+                && (binding || statement.scope.node.range().start == chain.span.start)
+            {
+                statement.chain = Some((chain.span.end, lines.start));
             }
             let callback = chain.closure_call().is_some();
             let reserve = if column == 0
