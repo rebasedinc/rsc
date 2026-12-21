@@ -256,6 +256,7 @@ One argument such as `i + 0` can produce several expressions. Each can bind a di
    An allowed rule gives `Ok(None)`. A verified finding can still lack a safe edit.
 
 For example, `($e, stringify!($e))` observes the spelling. Deleting `+ 0` changes the string, so `Refusal::Spelling` blocks the edit.
+The same refusal protects an argument that also contributes to a generated identifier.
 Before proposing an edit, the check expands the revised input and compares the uses, bindings and types again.
 The comparison writes nothing and leaves the project verdict with Clippy.
 

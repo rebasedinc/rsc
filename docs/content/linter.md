@@ -1,23 +1,22 @@
 # Native lint rules
 
-`rsc-lint` checks Rust source without a compiler process. It holds three kinds of rules.
+Use `rsc-lint` to check a parsed file offline. Structural checks need no build or procedural macro execution.
 
 | Kind | Entry point | Reference |
 | --- | --- | --- |
-| Workspace rules that a team writes as data | `Rules::compile` and `Rules::check` | [Workspace lints](workspace-lints.md) |
-| Built-in `sr::` lints | `Rules::check` | The table below |
-| Native Clippy rules | `verified::check_crate` | [Native Clippy rules](clippy.md) |
+| `workspace::` rules | `Rules::compile` and `Rules::check` | [Write a rule](workspace-lints.md#write-the-rule) |
+| Built-in `sr::` lints | `Rules::check` | [Review expectations](#built-in-lints) |
+| Native Clippy comparisons | `verified::check_crate` | [Check a crate](clippy.md#check-a-crate) |
 
-The host supplies files, `cfg` and lint levels. It controls reuse and writes.
-A finding gives the rule, level, original byte range and an optional edit. The host checks the revision before a write.
-Clippy still decides project checks. Native Clippy comparisons authorize no writes.
+The host supplies files, `cfg` and lint levels. Each finding gives the rule, level, original byte range and an optional edit.
+The host controls reuse and checks the revision before a write.
+Clippy decides project checks. Native Clippy comparisons authorize no writes.
 
 ## Workspace rules
 
-A workspace rule is a versioned structural pattern. It runs as data, so it cannot read files or start a process.
-[Try a rule on one file](workspace-lints.md#write-the-rule) with positive and negative examples. Use the same definition in CI.
-
-A rule that needs a fact the syntax does not give, such as the resolved callee of a call, gets a definition error.
+Workspace rules are versioned patterns. They cannot read files or start processes.
+`Rules::compile` rejects requests for semantic facts such as the resolved callee.
+Check [positive and negative examples](workspace-lints.md#verify-a-rules-examples) before you enable a rule.
 
 ## Built-in lints
 
@@ -30,26 +29,14 @@ Both default to `Warn` and need manual review.
 
 ## Source suppressions
 
-A native expectation uses an inert attribute. Rust attaches it to the item and skips the payload. `rsc-lint` reads the original syntax.
+Enable the [`workspace::handwritten_allow` rule](workspace-lints.md#write-the-rule).
+This expectation suppresses its finding on `#[allow(dead_code)]`. Rust skips the payload because `any()` is false.
 
 ```rust
-#[cfg_attr(any(), expect(sr::empty_else, reason = "Keep both branches visible."))]
-pub fn built_in() {}
-
-#[cfg_attr(any(), expect(workspace::handwritten_allow, reason = "Exercise the old policy."))]
-pub fn workspace() {}
+#[cfg_attr(any(), expect(workspace::handwritten_allow, reason = "Keep this migration fixture."))]
+#[allow(dead_code)]
+fn example() {}
 ```
 
-Stock rustc from 1.78.0 and each matching Clippy driver accept this form under `-Dwarnings`.
-A registered tool name such as `#[allow(sr::empty_else)]` fails with `E0710`, and `cfg_attr(sr, ...)` gives `unexpected_cfgs`.
-`cargo xtask compare-lint` checks the form on four compiler and Clippy pairs.
-
-## Owners
-
-| Input or result | Owner |
-| --- | --- |
-| Syntax tree and byte ranges | `rsc-syntax`, shared with the formatter and the editor |
-| Modules, imports, visibility and [macro origins](parser.md#resolve-names-and-trace-macro-expansions) | `rsc-resolve` |
-| Types of expressions and local names | `rsc-analysis`, on the names of `rsc-resolve` |
-| Rule evaluation, catalog and suppressions | `rsc-lint` |
-| Project scope, levels, reuse, display and `sr fix` | The host |
+Removing `#[allow(dead_code)]` leaves an unfulfilled expectation. Removing the rule definition gives a policy error.
+[`cargo xtask compare-lint`](../../CONTRIBUTING.md#native-lint-expectations) checks the wrapper under `-Dwarnings` on four rustc and Clippy pairs, starting with Rust 1.78.0.
