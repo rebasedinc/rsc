@@ -472,6 +472,14 @@ impl<'s> Expanded<'s> {
         )
     }
 
+    fn rule_tokens(&self, file: usize, node: SyntaxNode<'_>) -> Result<Vec<Piece>, Error> {
+        let body = node
+            .child_nodes()
+            .find(|n| n.kind() == N::TokenTree)
+            .ok_or(Error::Definition)?;
+        self.pieces(file, body)
+    }
+
     fn round(
         &self,
         loaded: &Loaded<'_>,
@@ -568,11 +576,7 @@ impl<'s> Expanded<'s> {
                     let (file, node) = item(addr.def);
                     let Range { start, end } = node.range();
                     Callee::Rules(matches.get(RuleKey::Local { file, start, end }, budget, || {
-                        let body = node
-                            .child_nodes()
-                            .find(|n| n.kind() == N::TokenTree)
-                            .ok_or(Error::Definition)?;
-                        Ok((self.span(file, node), self.pieces(file, body)?))
+                        Ok((self.span(file, node), self.rule_tokens(file, node)?))
                     })?)
                 }
                 Ok(addr) => Callee::Rules(matches.get(RuleKey::Imported(addr), budget, || {

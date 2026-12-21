@@ -397,12 +397,7 @@ impl Expanded<'_> {
                 && def.nominal == Visibility::Public
                 && !model.builtins.contains_key(&index)
             {
-                let body = def
-                    .node
-                    .child_nodes()
-                    .find(|n| n.kind() == N::TokenTree)
-                    .ok_or(Error::Definition)?;
-                Some(self.pieces(file, body)?)
+                Some(self.rule_tokens(file, def.node)?)
             } else {
                 None
             };
