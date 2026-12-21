@@ -1,7 +1,7 @@
 //! Whole-crate controls for the local expansion and import fixed point.
 use rsc_resolve::{
     Input, Named, Visibility,
-    expand::{Error, Expanded},
+    expand::{Contribution, Error, Expanded},
 };
 use rsc_syntax::{Edition, NodeKind as N};
 
@@ -217,6 +217,194 @@ fn ignored_captures() {
     let disabled = source.replace(",macro_metavar_expr", "");
     let view = expand(&disabled, Edition::E2024);
     assert_eq!(view.gaps()[0].reason, Error::Feature("macro_metavar_expr"));
+}
+
+/// Each count uses the remaining capture tree. The current row determines the inner index and length.
+#[test]
+fn repetition_values() {
+    let source = r"
+        #![feature(macro_metavar_expr)]
+        macro_rules! rows {
+            ($($($x:ident),*;)*) => {
+                (${count($x)}, ${count($x,1)}, $((${count($x)}, $(
+                    ${ignore($x)} (${index()}, ${index(1)}, ${len()}, ${len(0x1)}),
+                )*),)*)
+            }
+        }
+        macro_rules! groups {
+            ($($($($x:ident),*;)* @)*) => { (${count($x)}, ${count($x,1)}) }
+        }
+        fn f() {
+            let _ = rows!(a,b;;c,d,e;);
+            let _ = groups!(@a,b;c;d;e;@);
+            let _ = groups!(;@a,b;c;d;e;@);
+        }
+    ";
+    let view = expand(source, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let facts = view.facts();
+    let text = facts.files().next().expect("file").1.source();
+    let values = view
+        .occurrences("lib.rs")
+        .filter(|o| source.get(o.span.range.clone()).is_some_and(|s| s.starts_with("${")))
+        .map(|o| {
+            assert_eq!(o.span.context, o.step.call + 1);
+            assert_eq!(o.step.contribution, Contribution::Definition);
+            str::from_utf8(&text[o.range]).expect("number")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        values,
+        [
+            "5", "3", "2", "0", "0", "2", "3", "1", "0", "2", "3", "0", "3", "0", "2", "3", "3", "1", "2", "3", "3",
+            "2", "2", "3", "3", "4", "2", "5", "5",
+        ]
+    );
+}
+
+/// A generated number is a literal token. A skipped row cannot fail a runtime depth check.
+#[test]
+fn repetition_tokens() {
+    let source = r"
+        #![feature(macro_metavar_expr)]
+        macro_rules! pick { (2)=>{9}; ($x:expr)=>{13} }
+        macro_rules! len { ($($x:ident),*)=>{pick!(${count($x)})} }
+        macro_rules! empty { ($($x:ident),*)=>{[$(${ignore($x)} ${index(1)}),*]} }
+        const N:u8=len!(x,y);
+        const V:[u8;0]=empty!();
+    ";
+    let view = expand(source, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    assert_eq!(
+        view.calls().iter().find(|c| c.name == "pick").expect("literal").arm,
+        Some(0)
+    );
+}
+
+/// The gates are independent. A bad expression must not select a later arm or emit partial output.
+#[test]
+fn metavar_errors() {
+    for (body, reason) in [
+        ("${index()}", Error::Repetition),
+        ("${count($x,1)}", Error::Repetition),
+        ("$(${count($x)})*", Error::Repetition),
+        ("$(${len()})*", Error::Repetition),
+        ("$(${ignore($x)} ${len(1)})*", Error::Repetition),
+        ("${count($x,)}", Error::Definition),
+        ("${index(0usize)}", Error::Definition),
+        ("${count($y)}", Error::Definition),
+        ("${concat(a,b)}", Error::Feature("macro_metavar_expr_concat")),
+    ] {
+        let src = format!(
+            "#![feature(macro_metavar_expr)] macro_rules! m {{ ($($x:ident),*)=>{{{body}}};(a)=>{{7}} }} const V:u8=m!(a);"
+        );
+        let view = expand(&src, Edition::E2024);
+        assert_eq!(view.gaps().first().map(|g| &g.reason), Some(&reason), "{body}");
+        assert!(view.calls().is_empty());
+    }
+    for (spec, value, parts) in [
+        ("ident", "a", "$x"),
+        ("ident", "a", "$x,_x,"),
+        ("ident", "a", "$x,0"),
+        ("ident", "a", "r#fn,$x"),
+        ("ident", "r#type", "get_,$x"),
+        ("expr", "a", "get_,$x"),
+        ("literal", "3u8", "x,$x"),
+        ("tt", "3", "x,$x"),
+        ("literal", "3", "$x,_x"),
+        ("literal", "true", "x,$x"),
+    ] {
+        let src = format!(
+            "#![feature(macro_metavar_expr_concat)] macro_rules! m {{ ($x:{spec})=>{{${{concat({parts})}}}} }} fn f(){{m!({value});}}"
+        );
+        let view = expand(&src, Edition::E2024);
+        assert_eq!(
+            view.gaps().first().map(|g| &g.reason),
+            Some(&Error::Definition),
+            "{src}"
+        );
+        assert!(view.calls().is_empty());
+    }
+}
+
+/// A combined name observes only its own operands, including through a second macro and a spelling read.
+#[test]
+fn concatenated_names() {
+    let source = r#"
+        #![feature(macro_metavar_expr_concat)]
+        macro_rules! label { ($n:ident)=>{stringify!(${concat($n, "_tail")})} }
+        macro_rules! names { ($($x:ident),*)=>{[$(label!(${concat(get_, $x)})),*]} }
+        macro_rules! keyword { ($n:literal)=>{(stringify!(${concat(s,truct)}), stringify!(${concat(b,$n)}), stringify!(${concat("",_)}))} }
+        fn f() { let _=names!(red,blue); let _=keyword!(0xfe); }
+    "#;
+    let view = expand(source, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let facts = view.facts();
+    let text = facts.files().next().expect("file").1.source();
+    for (input, expected) in [
+        ("red", "get_red_tail"),
+        ("blue", "get_blue_tail"),
+        ("0xfe", "b0xfe"),
+        ("s,truct", "r#struct"),
+        ("\"\",_", "_"),
+    ] {
+        let mut uses = view.uses("lib.rs", 0, source.find(input).expect("argument"));
+        let o = uses.next().expect("spelling");
+        assert_eq!(o.step.contribution, Contribution::Combined);
+        assert_eq!(&text[o.range], format!("{expected:?}").as_bytes());
+        assert!(uses.next().is_none());
+    }
+}
+
+/// A leading `const` qualifies both declarations. Treating it as the item kind leaks methods into the module.
+#[test]
+fn const_members() {
+    let source = r"
+        #![feature(const_trait_impl)]
+        struct A;
+        const trait F { fn value(&self) -> u8; }
+        macro_rules! pass { ($item:item) => {$item} }
+        pass!{const impl F for A { fn value(&self) -> u8 {7} }}
+    ";
+    let view = expand(source, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let facts = view.facts();
+    let tree = facts.files().next().expect("file").1;
+    let owners = tree
+        .root()
+        .descendants()
+        .filter(|item| item.kind() == N::Item && item.text().starts_with(b"fn value"))
+        .map(|item| facts.item(0, item).expect("method").owner)
+        .collect::<Vec<_>>();
+    assert_eq!(owners, [rsc_resolve::Owner::Trait; 2]);
+}
+
+/// A negative impl needs its gate only if expansion and configuration keep it. Invalid syntax always fails.
+#[test]
+fn captured_negative_impl() {
+    for body in ["", "#[cfg(any())] $i", "skip!{$i}", "$i", "fn nested(){$i}"] {
+        let src = format!(
+            "trait F {{}} struct A; macro_rules! skip {{ ($x:item)=>{{}} }} macro_rules! m {{ ($i:item)=>{{{body}}} }} m!{{impl !F for A {{}}}}"
+        );
+        let view = expand(&src, Edition::E2024);
+        assert_eq!(view.calls().first().expect("capture").arm, Some(0));
+        if matches!(body, "$i" | "fn nested(){$i}") {
+            let gap = view.gaps().first().expect("active impl");
+            assert_eq!(gap.reason, Error::Feature("negative_impls"));
+            assert_eq!(
+                gap.site.as_ref().expect("origin").range.start,
+                src.find("!F").expect("negation")
+            );
+        } else {
+            assert_eq!(view.gaps(), &[]);
+        }
+    }
+    let invalid = "macro_rules! m { ($i:item)=>{} } m!{impl !F for {}}";
+    let view = expand(invalid, Edition::E2024);
+    assert!(matches!(
+        view.gaps()[0].reason,
+        Error::Fragment(_, _, rsc_syntax::ParseError::Expected(_))
+    ));
 }
 
 /// A forwarded expression is opaque. Old fragment rules must not accept newer syntax.

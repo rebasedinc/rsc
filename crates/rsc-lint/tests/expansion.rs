@@ -177,23 +177,36 @@ fn observed_spelling() {
     }
 }
 
-/// A block with only declarative macros still has typed locals. Only the second call observes the spelling.
+/// A generated local reads its definition site. Only the spelling read of the edited argument blocks the edit.
 #[test]
 fn local_declarations() {
     let source = r"
-        #![feature(decl_macro)]
+        #![feature(decl_macro,macro_metavar_expr_concat)]
         fn values() {
             let n=9u32;
+            let key_red=11u32;
             macro report($x:expr) { ($x, n, stringify!($x)) }
-            macro pass($x:expr) { $x }
+            macro pass($x:expr, $k:ident) {{ let value=$x; (value, ${concat(key_,$k)}) }}
             let n=7u32;
-            let a=pass!(n + 0);
+            let key_red=13u32;
+            let a=pass!(n + 0, red);
             let b=report!(n + 0);
         }
     ";
     let view = read(source, true);
     assert_eq!(view.gaps(), &[]);
     let facts = view.facts();
+    let name = view
+        .uses("lib.rs", 0, source.find(", red").expect("operand") + 2)
+        .next()
+        .expect("generated name");
+    assert_eq!(name.step.contribution, Contribution::Combined);
+    let binding = Types::new(&facts)
+        .local_use(0, &name.range)
+        .expect("definition site")
+        .binding;
+    let text = facts.files().next().expect("file").1.source();
+    assert!(text[binding.end..].starts_with(b"=11u32"));
     for (at, refusal) in [
         (source.find("n + 0").expect("pass"), None),
         (source.rfind("n + 0").expect("report"), Some(Refusal::Spelling)),

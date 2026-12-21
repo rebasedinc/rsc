@@ -99,6 +99,14 @@ pub struct ParseDiagnostic {
 }
 
 impl ParseDiagnostic {
+    /// A gate on the expanded item. A discarded capture or an inactive item does not require this feature.
+    pub fn post_expansion_feature(&self) -> Option<&'static str> {
+        match self.reason {
+            ParseError::RequiresFeature(name @ "negative_impls") => Some(name),
+            _ => None,
+        }
+    }
+
     /// Rust holds numeric lifetime errors and missing item types until ordinary errors have been emitted.
     /// Missing item types are insertion points. A malformed type keeps its immediate error.
     pub fn is_deferred(&self) -> bool {

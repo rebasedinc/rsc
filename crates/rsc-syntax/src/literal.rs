@@ -5,6 +5,22 @@ use crate::{
     scan::{Cursor, emoji, starts_name, unit},
 };
 
+impl Literal {
+    /// Return the digits and radix of an unsuffixed integer token. Keep separators in the original spelling.
+    pub fn integer_digits(self, text: &str) -> Option<(&str, u32)> {
+        let Self::Integer(base) = self else { return None };
+        let (digits, radix) = match base {
+            Base::Binary => (text.strip_prefix("0b")?, 2),
+            Base::Octal => (text.strip_prefix("0o")?, 8),
+            Base::Decimal if text.as_bytes().first()?.is_ascii_digit() => (text, 10),
+            Base::Decimal => return None,
+            Base::Hexadecimal => (text.strip_prefix("0x")?, 16),
+        };
+        let mut cursor = Cursor::new(digits.as_bytes());
+        (cursor.digits(base) && cursor.error.is_none() && cursor.rest().is_empty()).then_some((digits, radix))
+    }
+}
+
 impl Cursor<'_> {
     pub(super) fn number(&mut self) -> Kind {
         let base = match self.bytes {

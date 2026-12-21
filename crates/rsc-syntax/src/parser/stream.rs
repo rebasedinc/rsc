@@ -341,8 +341,8 @@ impl TokenBuffer {
                 }
                 body
             };
-            if let Some(error) = p.tree.errors.first() {
-                return Err(error.clone());
+            if let Some(error) = p.tree.errors.drain(..).find(|d| d.post_expansion_feature().is_none()) {
+                return Err(error);
             }
             arms.push(CfgArm { predicate, body });
             p.eat(b",");
@@ -364,6 +364,20 @@ impl TokenBuffer {
     /// # Errors
     /// Return a grammar error or a diagnostic at the end for an invalid cursor.
     pub fn fragment_at(&self, kind: Fragment, at: usize) -> Result<usize, ParseDiagnostic> {
+        self.fragment_with_features(kind, at, |_| false)
+    }
+
+    /// Parse a strict fragment with the features of the invoking crate.
+    /// A permitted feature cannot hide a later grammar error in the same capture.
+    ///
+    /// # Errors
+    /// Return the first unpermitted diagnostic or reject an invalid cursor.
+    pub fn fragment_with_features(
+        &self,
+        kind: Fragment,
+        at: usize,
+        enabled: impl Fn(&str) -> bool,
+    ) -> Result<usize, ParseDiagnostic> {
         if at > self.starts.len() {
             return Err(ParseDiagnostic {
                 reason: ParseError::Expected("input token"),
@@ -411,7 +425,10 @@ impl TokenBuffer {
         if p.end == first && kind != Fragment::Vis {
             p.diagnostic(ParseError::Expected("fragment"));
         }
-        if let Some(error) = p.tree.errors.into_iter().next() {
+        if let Some(error) = p.tree.errors.into_iter().find(|e| {
+            e.post_expansion_feature().is_none()
+                && !matches!(e.reason, ParseError::RequiresFeature(name) if enabled(name))
+        }) {
             return Err(error);
         }
         // The semicolon of an expression statement remains available to the matcher.

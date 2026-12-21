@@ -64,6 +64,75 @@ const RENAMED: &[Link<'_>] = &[Link {
     unit: "origin",
 }];
 
+/// Both crates must enable concatenation. The caller controls item syntax even for a discarded capture.
+#[test]
+fn expression_gates() {
+    let defs = r#"
+        #![cfg_attr(feature="target", feature(macro_metavar_expr_concat))]
+        pub const KEY_RED:u8=7;
+        #[macro_export] macro_rules! read { ($n:ident)=>{$crate::${concat(KEY_,$n)}} }
+        #[macro_export] macro_rules! take { ($i:item)=>{} }
+    "#;
+    let source = r"
+        #![feature(const_trait_impl,macro_metavar_expr_concat)]
+        const KEY_RED:u8=13;
+        const V:u8=api::get!(RED);
+        api::take!{const impl<T: [const] F> F for (T,) {}}
+    ";
+    let units = [
+        unit("origin", "origin.rs", &[]),
+        unit("facade", "facade.rs", RENAMED),
+        unit("user", "lib.rs", API),
+    ];
+    for (origin, caller, error) in [
+        (defs.to_owned(), source.to_owned(), None),
+        (defs.replace("target", "host"), source.to_owned(), Some("read")),
+        (
+            defs.to_owned(),
+            source.replace(",macro_metavar_expr_concat", ""),
+            Some("read"),
+        ),
+        (defs.to_owned(), source.replace("const_trait_impl,", ""), Some("gate")),
+        (defs.to_owned(), source.replace("for (T,)", "for"), Some("syntax")),
+    ] {
+        let files = Files(&[
+            ("origin.rs", &origin),
+            ("facade.rs", "pub use renamed::{read as get,take};"),
+            ("lib.rs", &caller),
+        ]);
+        let project = Project::read(&units, &files, || false).expect("project");
+        let view = project.view("user").expect("user");
+        let gaps = view.gaps().iter().map(|g| &g.reason).collect::<Vec<_>>();
+        match error {
+            None => assert_eq!(view.gaps(), &[]),
+            Some("read") => {
+                assert_eq!(gaps, [&Error::Feature("macro_metavar_expr_concat")]);
+                continue;
+            }
+            Some("gate") => assert!(matches!(
+                gaps.as_slice(),
+                [Error::Fragment(
+                    _,
+                    _,
+                    rsc_syntax::ParseError::RequiresFeature("const_trait_impl")
+                )]
+            )),
+            _ => assert!(matches!(
+                gaps.as_slice(),
+                [Error::Fragment(_, _, rsc_syntax::ParseError::Expected(_))]
+            )),
+        }
+        let provider = project.view("origin").expect("provider").slot();
+        let key = binding(&project, "user", "KEY_RED", Namespace::Value).expect("constant");
+        assert_eq!(key.source.unit, provider);
+        let at = caller.find("!(RED)").expect("argument") + 2;
+        let name = view.uses("lib.rs", 0, at).next().expect("combined name");
+        assert_eq!(name.span.unit, provider);
+        assert_eq!(origin.get(name.span.range.clone()), Some("${concat(KEY_,$n)}"));
+        assert_eq!(name.step.contribution, rsc_resolve::expand::Contribution::Combined);
+    }
+}
+
 /// Only opaque templates search their defining module. Captures still search the caller.
 /// A re-export must preserve both scopes without exposing a private helper to direct calls.
 #[test]

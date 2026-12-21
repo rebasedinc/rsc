@@ -1,9 +1,11 @@
 //! Match one arm at a time. Only one unopposed fragment transition may enter the Rust parser.
 
+mod metavar;
+
 use super::{Budget, Capture, Error, Piece, word};
 use rsc_syntax::stream::{Fragment, Invisible, TokenBuffer};
 use rsc_syntax::{Edition, Kind};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -180,6 +182,7 @@ enum Step {
 struct Program {
     code: Vec<Step>,
     variables: BTreeMap<Arc<str>, (Spec, Vec<usize>)>,
+    expressions: BTreeMap<usize, metavar::Expression>,
 }
 
 impl Program {
@@ -319,6 +322,7 @@ impl Program {
         body: &'a [Piece],
         args: &[Piece],
         edition: Edition,
+        features: &BTreeSet<&str>,
         buffer: &mut Option<TokenBuffer>,
         budget: &mut Budget,
     ) -> Result<Option<Bindings<'a>>, Error> {
@@ -450,14 +454,16 @@ impl Program {
                                 TokenBuffer::new(edition, args.iter().map(Piece::input)).map_err(Error::Syntax)?,
                             ),
                         };
-                        let consumed = input.fragment_at(f, at).map_err(|e| {
-                            let index = input.indices(e.range.start..usize::MAX).start;
-                            let mut span = args[index.min(args.len() - 1)].span.clone();
-                            if index == args.len() {
-                                span.range.start = span.range.end
-                            }
-                            Error::Fragment(f, span, e.reason)
-                        })?;
+                        let consumed = input
+                            .fragment_with_features(f, at, |name| features.contains(name))
+                            .map_err(|e| {
+                                let index = input.indices(e.range.start..usize::MAX).start;
+                                let mut span = args[index.min(args.len() - 1)].span.clone();
+                                if index == args.len() {
+                                    span.range.start = span.range.end
+                                }
+                                Error::Fragment(f, span, e.reason)
+                            })?;
                         budget.charge(consumed)?;
                         consumed
                     }
@@ -524,6 +530,7 @@ pub(super) struct Match {
     pub observation: Option<super::Observation>,
     pub arm: usize,
     pub captures: Vec<Capture>,
+    pub combinations: Vec<super::origins::Combination>,
     pub output: Vec<Piece>,
 }
 
@@ -533,6 +540,8 @@ struct Template<'a, 'b, 'c> {
     args: &'b [Piece],
     call: (usize, usize),
     output: Vec<Piece>,
+    lengths: Vec<usize>,
+    combinations: Vec<super::origins::Combination>,
     budget: &'b mut Budget<'c>,
 }
 
@@ -566,8 +575,12 @@ impl Template<'_, '_, '_> {
                 let mut count = None;
                 let body = &tokens[r.body.clone()];
                 self.budget.charge(body.len())?;
-                for pair in body.windows(2).filter(|w| w[0].text() == "$") {
-                    if let Some((_, levels)) = self.program.variables.get(pair[1].text())
+                // An escaped dollar belongs to a later expansion. Its neighbour cannot drive this one.
+                let mut scan = body.iter();
+                while let Some(token) = scan.next() {
+                    if token.text() == "$"
+                        && let Some(variable) = scan.next()
+                        && let Some((_, levels)) = self.program.variables.get(variable.text())
                         && let Some(&level) = levels.get(path.len())
                     {
                         let n = self.bindings.rows(level, path);
@@ -580,6 +593,7 @@ impl Template<'_, '_, '_> {
                 if n == 0 && word(tokens, r.op) == "+" || n > 1 && word(tokens, r.op) == "?" {
                     return Err(Error::Repetition);
                 }
+                self.lengths.push(n);
                 for index in 0..n {
                     if index != 0
                         && let Some(sep) = r.separator
@@ -592,6 +606,7 @@ impl Template<'_, '_, '_> {
                     self.write(body, offset + r.body.start, path)?;
                     path.pop();
                 }
+                self.lengths.pop();
                 i = r.op + 1;
             } else if name == "crate" {
                 self.emit(tokens[i + 1].clone(), slot, path, None)?;
@@ -599,11 +614,10 @@ impl Template<'_, '_, '_> {
                 let step = last.step.as_mut().ok_or(Error::Definition)?;
                 Arc::make_mut(step).contribution = super::Contribution::CrateRoot(tokens[i].span.unit);
                 i += 2;
-            } else if name == "{" && word(tokens, i + 2) == "ignore" {
-                // The repetition scan used the variable. The expression emits no tokens.
-                i += 8;
             } else if matches!(name, "{" | "$") {
-                return Err(Error::Feature("macro_metavar_expr"));
+                let expression = self.program.expressions.get(&slot).ok_or(Error::Definition)?;
+                self.expression(expression, &tokens[i..], slot, path)?;
+                i += expression.width;
             } else {
                 // An unbound metavariable can belong to a generated matcher.
                 // Pass both tokens through with their own definition sites.
@@ -647,7 +661,7 @@ pub(super) struct Rules {
 impl Rules {
     pub(super) fn compile(source: super::RuleSource, edition: Edition) -> Result<Self, Error> {
         let super::RuleSource { kind, tokens } = source;
-        if !kind.enabled {
+        if !kind.legacy && !kind.features.decl_macro {
             return Err(Error::Feature("decl_macro"));
         }
         // The short form has two adjacent groups. Keep the original token offsets in both forms.
@@ -682,24 +696,7 @@ impl Rules {
             let mut program = Program::default();
             program.compile(&body[i + 1..end], i + 1, &mut Vec::new(), edition, &mut Vec::new())?;
             let close = group_end(body, template)?;
-            // Check even a repetition with zero rows. Its template never reaches transcription.
-            let output = &body[template + 1..close];
-            for (at, token) in output.iter().enumerate() {
-                if token.text() != "$" || word(output, at + 1) != "{" || word(output, at + 2) != "ignore" {
-                    continue;
-                }
-                if !kind.metavars {
-                    return Err(Error::Feature("macro_metavar_expr"));
-                }
-                if word(output, at + 3) != "("
-                    || word(output, at + 4) != "$"
-                    || !program.variables.contains_key(word(output, at + 5))
-                    || word(output, at + 6) != ")"
-                    || word(output, at + 7) != "}"
-                {
-                    return Err(Error::Definition);
-                }
-            }
+            program.expressions = metavar::compile(&body[template + 1..close], kind.features)?;
             arms.push((program, template + 1..close));
             i = close + 1;
             if i < body.len() {
@@ -715,11 +712,17 @@ impl Rules {
         Ok(Self { tokens, edition, arms })
     }
 
-    pub(super) fn expand(&self, args: &[Piece], call: (usize, usize), budget: &mut Budget) -> Result<Match, Error> {
+    pub(super) fn expand(
+        &self,
+        args: &[Piece],
+        call: (usize, usize),
+        features: &BTreeSet<&str>,
+        budget: &mut Budget,
+    ) -> Result<Match, Error> {
         let body = &self.tokens;
         let mut buffer = None;
         for (arm, (program, tokens)) in self.arms.iter().enumerate() {
-            if let Some(bindings) = program.run(body, args, self.edition, &mut buffer, budget)? {
+            if let Some(bindings) = program.run(body, args, self.edition, features, &mut buffer, budget)? {
                 let captures = bindings
                     .values
                     .iter()
@@ -735,6 +738,8 @@ impl Rules {
                     args,
                     call,
                     output: Vec::new(),
+                    lengths: Vec::new(),
+                    combinations: Vec::new(),
                     budget,
                 };
                 template.write(&body[tokens.clone()], 0, &mut Vec::new())?;
@@ -742,6 +747,7 @@ impl Rules {
                     observation: None,
                     arm,
                     captures,
+                    combinations: template.combinations,
                     output: template.output,
                 });
             }

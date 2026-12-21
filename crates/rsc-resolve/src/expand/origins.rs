@@ -68,6 +68,15 @@ pub struct Call {
     pub(super) depth: usize,
     pub(super) transparency: crate::collect::Transparency,
     pub(super) imported: Option<super::Address>,
+    pub(super) combinations: Box<[Combination]>,
+}
+
+/// One spelling dependency. A built-in observes all inputs together. Each template row forms its own name.
+#[derive(Debug)]
+pub(super) struct Combination {
+    pub input: usize,
+    pub previous: Option<Arc<Step>>,
+    pub result: Option<Arc<Step>>,
 }
 
 /// How an expansion produced one token.
@@ -83,7 +92,7 @@ pub enum Contribution {
     Capture(String),
     /// Group boundary with no physical spelling.
     Boundary,
-    /// Built-in result. Its call records all inputs.
+    /// A built-in result or an identifier formed from several spellings.
     Combined,
 }
 
@@ -147,6 +156,12 @@ pub(super) struct Piece {
 }
 
 impl Piece {
+    pub(super) fn combined(&self, unit: usize) -> Option<Arc<Step>> {
+        std::iter::successors(self.step.as_ref(), |step| step.previous.as_ref())
+            .find(|step| step.unit == unit && step.contribution == Contribution::Combined)
+            .cloned()
+    }
+
     pub(super) fn text(&self) -> &str {
         &self.spelling
     }
@@ -351,7 +366,7 @@ impl Expanded<'_> {
         self.span_at(id, site.node, site.range.clone())
     }
 
-    fn span_at(&self, id: usize, node: SyntaxNode<'_>, range: Range<usize>) -> Span {
+    pub(super) fn span_at(&self, id: usize, node: SyntaxNode<'_>, range: Range<usize>) -> Span {
         if let Some(stream) = self.streams.get(&id) {
             let tokens = &stream.pieces[stream.buffer.indices(range.clone())];
             if let (Some(first), Some(last)) = (tokens.first(), tokens.last()) {
@@ -429,9 +444,25 @@ impl Expanded<'_> {
     /// Trace one input from a particular unit of the project. File numbers can coincide across units.
     pub fn uses_in(&self, output: &str, unit: usize, file: usize, at: usize) -> impl Iterator<Item = Occurrence<'_>> {
         let includes = move |span: &Span| span.unit == unit && span.file == file && span.range.contains(&at);
-        // A producer precedes every eager consumer. One forward pass follows their combined inputs.
+        // A producer precedes every consumer. Keep template slots and rows distinct through forwarding.
         let mut reads = BTreeSet::new();
+        let mut names = BTreeSet::new();
         for (index, call) in self.calls.iter().enumerate() {
+            for edge in &call.combinations {
+                if includes(&call.inputs[edge.input])
+                    || edge.previous.as_ref().is_some_and(|step| {
+                        reads.contains(&step.call)
+                            || names.contains(&(step.call, step.slot, step.repetition.as_slice()))
+                    })
+                {
+                    if let Some(step) = &edge.result {
+                        names.insert((index, step.slot, step.repetition.as_slice()));
+                    } else {
+                        reads.insert(index);
+                        break;
+                    }
+                }
+            }
             if call.arm.is_some() {
                 continue;
             }
@@ -452,7 +483,9 @@ impl Expanded<'_> {
             }
             for step in std::iter::successors(Some(o.step), |s| s.previous.as_deref()) {
                 if step.unit == self.slot() && step.contribution == Contribution::Combined {
-                    return reads.contains(&step.call);
+                    return reads.contains(&step.call)
+                        || names.contains(&(step.call, step.slot, step.repetition.as_slice()))
+                        || self.calls[step.call].arm.is_some() && includes(o.span);
                 }
             }
             includes(o.span)

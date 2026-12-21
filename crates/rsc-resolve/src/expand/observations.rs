@@ -146,6 +146,7 @@ impl Expanded<'_> {
         Ok(matcher::Match {
             arm: 0,
             captures: Vec::new(),
+            combinations: Vec::new(),
             output,
             observation,
         })

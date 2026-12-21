@@ -146,15 +146,15 @@ pub(crate) enum Transparency {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Macro {
     pub(crate) legacy: bool,
-    pub(crate) enabled: bool,
-    pub(crate) metavars: bool,
+    pub(crate) features: Features,
     pub(crate) transparency: Transparency,
 }
 
-#[derive(Clone, Copy, Default)]
-struct Features {
-    decl_macro: bool,
-    macro_metavar_expr: bool,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Features {
+    pub(crate) decl_macro: bool,
+    pub(crate) macro_metavar_expr: bool,
+    pub(crate) macro_metavar_expr_concat: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -261,7 +261,7 @@ impl Model<'_> {
 
 pub(crate) struct Model<'t> {
     textual: Vec<Textual<'t>>,
-    features: Features,
+    pub(crate) features: BTreeSet<&'t str>,
     /// Source unit, file, byte and context of an opaque macro in this round.
     pub(crate) definitions: BTreeMap<(usize, usize, usize, usize), usize>,
     /// Names introduced by opaque templates cannot replace names in the enclosing scope.
@@ -295,7 +295,7 @@ enum Registration<'t> {
 /// The facts of the attributes of one item.
 struct Attrs<'t> {
     active: Option<bool>,
-    features: Features,
+    features: BTreeSet<&'t str>,
     transparency: Option<Transparency>,
     path: Option<&'t str>,
     export: bool,
@@ -366,6 +366,15 @@ pub(crate) fn header<'t>(words: &[Token<'t>]) -> (&'t str, &'t str) {
                 )
             })
             .unwrap_or_default()
+    };
+    // `const` qualifies a trait or implementation. Only direct keywords can change the item kind.
+    let kind = if kind == "const" {
+        words
+            .iter()
+            .find_map(|&(word, token)| (token == Kind::Keyword && matches!(word, "impl" | "trait")).then_some(word))
+            .unwrap_or(kind)
+    } else {
+        kind
     };
     let name = words
         .iter()
@@ -505,7 +514,7 @@ impl<'t> Attrs<'t> {
     fn read(node: SyntaxNode<'t>, cfg: Cfg<'_>, inner: bool) -> Self {
         let mut attrs = Self {
             active: Some(true),
-            features: Features::default(),
+            features: BTreeSet::new(),
             transparency: None,
             path: None,
             export: false,
@@ -580,10 +589,10 @@ impl<'t> Attrs<'t> {
             "macro_export" => self.export = true,
             "feature" => {
                 for feature in group(rest).map(commas).unwrap_or_default() {
-                    match feature {
-                        [("decl_macro", _)] => self.features.decl_macro = true,
-                        [("macro_metavar_expr", _)] => self.features.macro_metavar_expr = true,
-                        _ => {}
+                    if let [(name, kind)] = feature
+                        && word(*kind)
+                    {
+                        self.features.insert(name);
                     }
                 }
             }
@@ -820,7 +829,7 @@ pub(crate) fn collect<'t>(
         owners: Vec::new(),
         model: Model {
             textual: Vec::new(),
-            features: Features::default(),
+            features: BTreeSet::new(),
             definitions: BTreeMap::new(),
             marked: BTreeMap::new(),
             links: None,
@@ -1218,8 +1227,11 @@ impl<'t> Collector<'t, '_> {
                 if export || self.expanding {
                     let rules = Macro {
                         legacy,
-                        enabled: legacy || self.model.features.decl_macro,
-                        metavars: self.model.features.macro_metavar_expr,
+                        features: Features {
+                            decl_macro: self.model.features.contains("decl_macro"),
+                            macro_metavar_expr: self.model.features.contains("macro_metavar_expr"),
+                            macro_metavar_expr_concat: self.model.features.contains("macro_metavar_expr_concat"),
+                        },
                         transparency: attrs.transparency.unwrap_or(if legacy {
                             Transparency::SemiOpaque
                         } else {

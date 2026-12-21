@@ -284,6 +284,12 @@ struct Round {
     recursion_limit: usize,
 }
 
+impl Round {
+    fn complete(&self) -> bool {
+        self.changes.is_empty() && self.files.is_empty() && self.env.is_empty()
+    }
+}
+
 impl<'s> Expanded<'s> {
     /// Expand active local invocations. Use a distinct unit for each package, target, role and configuration slot.
     /// Keep the configuration and source revisions fixed for the request.
@@ -397,7 +403,7 @@ impl<'s> Expanded<'s> {
             }
             budget.ceiling = source_tokens.saturating_mul(64).min(2_097_152);
             let round = self.round(&loaded, &input, &mut budget, &mut matches)?;
-            if round.changes.is_empty() && round.files.is_empty() && round.env.is_empty() {
+            if round.complete() {
                 drop(loaded);
                 self.gaps = round.gaps;
                 self.invalidate_duplicates();
@@ -650,7 +656,12 @@ impl<'s> Expanded<'s> {
                 }
                 Ok(addr) => Callee::Rules(matches.get(RuleKey::Imported(addr), budget, || {
                     let (span, source) = self.links.rules(addr)?;
-                    Ok((span.clone(), source.clone()))
+                    let mut source = source.clone();
+                    // rustc checks metavariable syntax again when it loads an exported rule.
+                    let gates = &mut source.kind.features;
+                    gates.macro_metavar_expr &= model.features.contains("macro_metavar_expr");
+                    gates.macro_metavar_expr_concat &= model.features.contains("macro_metavar_expr_concat");
+                    Ok((span.clone(), source))
                 })?),
                 Err(Error::Unresolved(_)) => {
                     round.gaps.push(gap(Error::Unresolved(site.parts.join("::"))));
@@ -669,7 +680,7 @@ impl<'s> Expanded<'s> {
                 continue;
             }
             let gaps = round.gaps.len();
-            self.invoke(id, site, &callee, input, budget, &mut round)?;
+            self.invoke((id, site), &callee, input, &model.features, budget, &mut round)?;
             if let Some(gap) = round.gaps.get(gaps) {
                 if let Callee::Rules(def) = callee {
                     def.refused.insert(call, gap.reason.clone());
@@ -704,6 +715,31 @@ impl<'s> Expanded<'s> {
             }
             if round.rescan.contains(&0) {
                 break;
+            }
+        }
+        // A later expansion can discard a captured item. Only the final configured tree owns its gate.
+        if round.complete() {
+            for (file, (path, tree)) in loaded.files.iter().enumerate() {
+                let mut conditions = None;
+                for d in tree.diagnostics() {
+                    let Some(feature) = d.post_expansion_feature() else {
+                        continue;
+                    };
+                    if model.features.contains(feature) {
+                        continue;
+                    }
+                    let inactive = conditions.get_or_insert_with(|| collect::conditions(tree, input.cfg));
+                    budget.charge(inactive.len() + 1)?;
+                    if inactive.iter().any(|(r, _)| r.contains(&d.range.start)) {
+                        continue;
+                    }
+                    round.gaps.push(Gap {
+                        site: Some(self.span_at(self.files[path].id, tree.root(), d.range.clone())),
+                        output: Some((file, d.range.clone())),
+                        name: feature.to_owned(),
+                        reason: Error::Feature(feature),
+                    });
+                }
             }
         }
         if let Some(reason) = loaded.partial.or(model.partial) {
@@ -745,10 +781,10 @@ impl<'s> Expanded<'s> {
 
     fn invoke(
         &self,
-        id: usize,
-        site: &Site<'_>,
+        (id, site): (usize, &Site<'_>),
         callee: &Callee<'_>,
         input: &Input<'_>,
+        features: &BTreeSet<&str>,
         budget: &mut Budget,
         round: &mut Round,
     ) -> Result<(), Error> {
@@ -767,7 +803,7 @@ impl<'s> Expanded<'s> {
             _ if depth > round.recursion_limit => Err(Error::Recursion(round.recursion_limit)),
             Callee::Rules(def) => def.rules.as_ref().map_err(Clone::clone).and_then(|rules| {
                 budget.charge(args.len())?;
-                rules.expand(args, (self.slot(), index), budget)
+                rules.expand(args, (self.slot(), index), features, budget)
             }),
             Callee::Builtin("cfg_select") if self.observed => self.select(args, site.form, index, input, budget),
             Callee::Builtin(op) if self.observed && eager(op) => self.observe(op, site.form, head, args, budget, round),
@@ -830,7 +866,19 @@ impl<'s> Expanded<'s> {
         } else {
             Vec::new()
         };
+        if arm.is_none() {
+            matched
+                .combinations
+                .extend(args.iter().enumerate().filter_map(|(input, p)| {
+                    Some(origins::Combination {
+                        input,
+                        previous: Some(p.combined(self.slot())?),
+                        result: None,
+                    })
+                }));
+        }
         let call = Call {
+            combinations: matched.combinations.into_boxed_slice(),
             transparency,
             imported,
             operands,
@@ -875,6 +923,7 @@ impl<'s> Expanded<'s> {
         Ok(matcher::Match {
             arm: 0,
             captures: Vec::new(),
+            combinations: Vec::new(),
             output,
             observation: None,
         })
@@ -1197,7 +1246,11 @@ fn builtin(
             // Keep spelling observations even when the input came through an invisible group.
             let words: Vec<_> = args.iter().filter(|p| p.invisible.is_none()).collect();
             let text = match words.as_slice() {
-                [p] if matches!(p.kind, Kind::Keyword | Kind::Ident | Kind::RawIdent | Kind::Literal(_)) => {
+                [p] if matches!(
+                    p.kind,
+                    Kind::Keyword | Kind::Ident | Kind::RawIdent | Kind::Punct(b'_') | Kind::Literal(_)
+                ) =>
+                {
                     p.text().to_owned()
                 }
                 [a, op, b]
@@ -1231,6 +1284,7 @@ fn builtin(
         observation: None,
         arm: 0,
         captures: Vec::new(),
+        combinations: Vec::new(),
         output: vec![out],
     })
 }

@@ -38,6 +38,7 @@ Use `rsc_syntax::stream::TokenBuffer` for classified tokens. Rendering and lexin
    Keep the spacing, invisible group origin and source span. Each span carries the unit, file, range, edition and syntax context.
 2. Use `items()` for a module or `expression()` for one expression.
    Use `fragment_at` for a macro capture. It returns the number of consumed tokens or a diagnostic.
+   Use `fragment_with_features` when you know which features the invoking crate enables.
 3. Use `indices` and `origin` to map token starts to source spans. Buffer offsets can include invisible delimiters and separators.
 
 For example, `$e:expr` captures `1 + 1` as one operand. In `$e * 2` the result is four.
@@ -65,6 +66,11 @@ The second form separates arms with commas. `macro_rules!` separates arms with s
 An ordinary `macro` resolves template names at its definition. A captured name keeps its own context.
 For example, a public macro can call its private helper. A caller cannot use that access to supply a private helper by name.
 
+Both crates must enable `macro_metavar_expr` for `${count($name)}`, `${ignore($name)}`, `${index()}`, `${len()}` and `$$`.
+The separate `macro_metavar_expr_concat` feature permits `${concat(get_, $name)}`.
+The generated identifier keeps the template context. Use `uses_in` to trace each operand to the names that use it.
+Keep the generated name separate from editable copies of the argument.
+
 Check `gaps()` before relying on coverage. Cancellation or a request limit discards the view.
 For a macro call, `Error::Unresolved` means the reader could not bind the path.
 `Error::Unsupported` can identify a compiler operation even when `Project::resolve` finds its declaration.
@@ -89,6 +95,8 @@ The tree keeps comments, whitespace, invalid UTF-8 and unfinished input. Use tok
 Diagnostics follow source order. `ParseDiagnostic::is_deferred()` identifies errors that Rust holds until after immediate errors.
 A missing token can produce an empty error node. `ParseError::DepthLimit` retains the remaining bytes.
 `ParseError::RequiresFeature(name)` identifies syntax that needs a nightly feature.
+`ParseDiagnostic::post_expansion_feature()` identifies gates that apply only to retained items.
+For example, a macro can discard `impl !Trait for T {}` without enabling `negative_impls`.
 
 Use `ParseDiagnostic::rejects_parse()` to compare crate-root syntax acceptance with the pinned compiler.
 A build also checks feature permissions, expansion, names and types. See the [parser cases](../../crates/rsc-syntax/tests/parser.rs) for recovery examples.
