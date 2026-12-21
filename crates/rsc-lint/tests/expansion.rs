@@ -177,6 +177,46 @@ fn observed_spelling() {
     }
 }
 
+/// A block with only declarative macros still has typed locals. Only the second call observes the spelling.
+#[test]
+fn local_declarations() {
+    let source = r"
+        #![feature(decl_macro)]
+        fn values() {
+            let n=9u32;
+            macro report($x:expr) { ($x, n, stringify!($x)) }
+            macro pass($x:expr) { $x }
+            let n=7u32;
+            let a=pass!(n + 0);
+            let b=report!(n + 0);
+        }
+    ";
+    let view = read(source, true);
+    assert_eq!(view.gaps(), &[]);
+    let facts = view.facts();
+    for (at, refusal) in [
+        (source.find("n + 0").expect("pass"), None),
+        (source.rfind("n + 0").expect("report"), Some(Refusal::Spelling)),
+    ] {
+        let result = expanded_identity(
+            &facts,
+            "lib.rs",
+            source.as_bytes(),
+            at..at + 5,
+            |_| Some(Level::Warn),
+            || false,
+        )
+        .expect("typed argument")
+        .expect("finding");
+        assert_eq!(result.refusal, refusal);
+        if refusal.is_none() {
+            assert_eq!(result.finding.edits(), [(at..at + 5, "MachineApplicable", "n".into())]);
+        } else {
+            assert!(result.finding.edits().is_empty());
+        }
+    }
+}
+
 /// A template sees the definition-site local. A capture must ignore the template's same-named binding.
 #[test]
 fn mixed_site() {

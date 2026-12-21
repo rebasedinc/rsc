@@ -166,6 +166,22 @@ fn required_nightly_feature() {
     assert_eq!(tree.root().text(), b"macro example() {}");
 }
 
+/// A declaration needs braces around its body. An arm or a legacy definition can use other delimiters.
+#[test]
+fn declaration_delimiters() {
+    for (source, error) in [
+        ("macro m [ () => {} ]", Some(8..9)),
+        ("macro m() (7)", Some(10..11)),
+        ("macro m { [] => (7) }", None),
+        ("macro_rules! m [ () => (7) ];", None),
+    ] {
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        let first = tree.diagnostics().iter().find(|d| d.rejects_parse());
+        assert_eq!(first.map(|d| d.range.clone()), error, "{source}");
+        assert_eq!(tree.root().text(), source.as_bytes());
+    }
+}
+
 /// A macro argument has local offsets. A later argument can contain tokens that form no Rust expression.
 #[test]
 fn macro_expression_offsets_and_recovery() {

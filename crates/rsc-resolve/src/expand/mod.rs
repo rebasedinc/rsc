@@ -36,6 +36,7 @@ pub(crate) struct Site<'t> {
     pub file: usize,
     pub node: SyntaxNode<'t>,
     pub group: SyntaxNode<'t>,
+    pub path: Range<usize>,
     pub range: Range<usize>,
     pub scope: usize,
     pub form: Form,
@@ -199,8 +200,16 @@ enum RuleKey {
     Imported(Address),
 }
 
+#[derive(Clone, Debug)]
+struct RuleSource {
+    kind: collect::Macro,
+    tokens: Vec<Piece>,
+}
+
 struct Compiled {
     span: Span,
+    transparency: collect::Transparency,
+    imported: Option<Address>,
     rules: Result<matcher::Rules, Error>,
     // Reuse only a declarative refusal, with this exact definition, call stream,
     // grammar and recursion limit. Host reads and unresolved names never enter here.
@@ -222,17 +231,23 @@ impl Matches {
         &mut self,
         key: RuleKey,
         budget: &mut Budget,
-        load: impl FnOnce() -> Result<(Span, Vec<Piece>), Error>,
+        load: impl FnOnce() -> Result<(Span, RuleSource), Error>,
     ) -> Result<&mut Compiled, Error> {
         use std::collections::btree_map::Entry;
         match self.rules.entry(key) {
             Entry::Occupied(entry) => Ok(entry.into_mut()),
             Entry::Vacant(entry) => {
-                let (span, tokens) = load()?;
-                budget.charge(interior(&tokens)?.len())?;
-                let rules = matcher::Rules::compile(tokens, span.edition);
+                let (span, source) = load()?;
+                budget.charge(interior(&source.tokens)?.len())?;
+                let transparency = source.kind.transparency;
+                let rules = matcher::Rules::compile(source, span.edition);
                 Ok(entry.insert(Compiled {
                     span,
+                    transparency,
+                    imported: match key {
+                        RuleKey::Local { .. } => None,
+                        RuleKey::Imported(address) => Some(address),
+                    },
                     rules,
                     refused: BTreeMap::new(),
                 }))
@@ -433,6 +448,61 @@ impl<'s> Expanded<'s> {
         Err(Error::RoundLimit)
     }
 
+    pub(crate) fn opaque(&self, mut context: usize) -> Option<usize> {
+        let limit = context;
+        for _ in 0..limit {
+            let call = self.calls.get(context.checked_sub(1)?)?;
+            if call.transparency == collect::Transparency::Opaque {
+                return Some(context);
+            }
+            context = call.site.context;
+        }
+        None
+    }
+
+    // Captures keep their context through forwarding. Only template names can use the
+    // definition's scope. Local definition indices can change when a round adds items.
+    fn lookup(
+        &self,
+        model: &collect::Model<'_>,
+        path: &str,
+        range: Range<usize>,
+        caller: usize,
+    ) -> Result<(usize, crate::resolve::Origin), Error> {
+        let mut origin = crate::resolve::Origin::default();
+        let Some(stream) = self.streams.get(&self.files[path].id) else {
+            return Ok((caller, origin));
+        };
+        let mut words = stream.pieces[stream.buffer.indices(range)]
+            .iter()
+            .filter(|p| matches!(p.kind, Kind::Ident | Kind::RawIdent | Kind::Keyword));
+        let Some(first) = words.next() else {
+            return Ok((caller, origin));
+        };
+        origin.root = first.crate_root().filter(|&s| s != self.slot());
+        let Some(mark) = self.opaque(first.span.context) else {
+            return Ok((caller, origin));
+        };
+        origin.marked = Some((caller, mark));
+        let same = words
+            .next_back()
+            .is_none_or(|p| self.opaque(p.span.context) == Some(mark));
+        let call = &self.calls[mark - 1];
+        if let Some(address) = call.imported {
+            let module = self.links.parent(address).ok_or(Error::Definition)?;
+            origin.module = Some(module);
+            origin.access = same.then_some(module);
+            return Ok((caller, origin));
+        }
+        let def = call.definition.as_ref().ok_or(Error::Definition)?;
+        let scope = *model
+            .definitions
+            .get(&(def.unit, def.file, def.range.start, def.context))
+            .ok_or(Error::Definition)?;
+        origin.local_access = (!same).then_some(caller);
+        Ok((scope, origin))
+    }
+
     // Use the same textual and path lookup for expansion and for calls left in the syntax tree.
     fn macro_binding<'t>(
         &self,
@@ -441,10 +511,11 @@ impl<'s> Expanded<'s> {
         site: &Site<'t>,
     ) -> Result<Address, Error> {
         let path = &loaded.files[site.file].0;
+        let (scope, origin) = self.lookup(model, path, site.path.clone(), site.scope)?;
         if !site.global
             && let [name] = site.parts.as_slice()
         {
-            let mut names = model.textual(site.textual, name);
+            let mut names = model.textual_in(site.textual, name, origin.marked.map(|(_, mark)| mark));
             if let Some(def) = names.next() {
                 // A generated definition cannot displace a name from another expansion at an authored call.
                 // An authored declaration can shadow either one.
@@ -463,21 +534,19 @@ impl<'s> Expanded<'s> {
                 return Ok(Address { unit: self.slot(), def });
             }
         }
-        model.bound(
-            site.scope,
-            &site.parts,
-            site.global,
-            crate::Namespace::Macro,
-            self.crate_root(path, site.range.clone()),
-        )
+        model.bound(scope, &site.parts, site.global, crate::Namespace::Macro, origin)
     }
 
-    fn rule_tokens(&self, file: usize, node: SyntaxNode<'_>) -> Result<Vec<Piece>, Error> {
-        let body = node
-            .child_nodes()
-            .find(|n| n.kind() == N::TokenTree)
-            .ok_or(Error::Definition)?;
-        self.pieces(file, body)
+    fn rule_tokens(&self, file: usize, def: &collect::Def<'_>) -> Result<RuleSource, Error> {
+        let collect::DefKind::Macro(kind) = def.kind else {
+            return Err(Error::Definition);
+        };
+        let mut groups = def.node.child_nodes().filter(|n| n.kind() == N::TokenTree);
+        let mut tokens = self.pieces(file, groups.next().ok_or(Error::Definition)?)?;
+        if let Some(body) = groups.next() {
+            tokens.extend(self.pieces(file, body)?);
+        }
+        Ok(RuleSource { kind, tokens })
     }
 
     fn round(
@@ -576,12 +645,12 @@ impl<'s> Expanded<'s> {
                     let (file, node) = item(addr.def);
                     let Range { start, end } = node.range();
                     Callee::Rules(matches.get(RuleKey::Local { file, start, end }, budget, || {
-                        Ok((self.span(file, node), self.rule_tokens(file, node)?))
+                        Ok((self.span(file, node), self.rule_tokens(file, &model.defs[addr.def])?))
                     })?)
                 }
                 Ok(addr) => Callee::Rules(matches.get(RuleKey::Imported(addr), budget, || {
-                    let (span, tokens) = self.links.rules(addr)?;
-                    Ok((span.clone(), tokens.to_vec()))
+                    let (span, source) = self.links.rules(addr)?;
+                    Ok((span.clone(), source.clone()))
                 })?),
                 Err(Error::Unresolved(_)) => {
                     round.gaps.push(gap(Error::Unresolved(site.parts.join("::"))));
@@ -616,7 +685,11 @@ impl<'s> Expanded<'s> {
             let sibling = model.sites.get(position + 1).is_some_and(|next| {
                 next.form == Form::Item && site.scope == next.scope && site.textual == next.textual
             });
-            if let Some(scope) = rescan(&model, site, &change.output, sibling, &mut closed)? {
+            let local = definition
+                .ok()
+                .filter(|addr| addr.unit == self.slot())
+                .map(|addr| addr.def);
+            if let Some(scope) = rescan(&model, site, local, &change.output, sibling, &mut closed)? {
                 round.rescan.insert(scope);
             }
             // Only a macro-use module can introduce a textual binding to its parent.
@@ -679,7 +752,7 @@ impl<'s> Expanded<'s> {
         budget: &mut Budget,
         round: &mut Round,
     ) -> Result<(), Error> {
-        let at = self.pieces_at(id, site.node, site.range.clone())?;
+        let at = self.pieces_at(id, site.node, site.path.clone())?;
         let group = self.pieces(id, site.group)?;
         let Some(head) = at.first() else {
             return Err(Error::Definition);
@@ -736,9 +809,14 @@ impl<'s> Expanded<'s> {
                 }
             }
         }
-        let (def_span, arm) = match callee {
-            Callee::Rules(def) => (Some(def.span.clone()), Some(matched.arm)),
-            Callee::Builtin(_) => (None, None),
+        let (def_span, arm, transparency, imported) = match callee {
+            Callee::Rules(def) => (
+                Some(def.span.clone()),
+                Some(matched.arm),
+                def.transparency,
+                def.imported,
+            ),
+            Callee::Builtin(_) => (None, None, collect::Transparency::SemiOpaque, None),
         };
         let anchor = self.anchor(site, head);
         let operands = if matches!(callee, Callee::Builtin(op) if eager(op)) {
@@ -753,6 +831,8 @@ impl<'s> Expanded<'s> {
             Vec::new()
         };
         let call = Call {
+            transparency,
+            imported,
             operands,
             observation: matched.observation,
             includes_source: matches!(callee, Callee::Builtin("include")),
@@ -902,13 +982,30 @@ fn scope_token(text: &str) -> bool {
     )
 }
 
-fn unique_macro(model: &collect::Model<'_>, scope: Option<usize>, name: &str) -> Option<usize> {
-    let mut names = model.textual(scope, name);
-    let def = names.next()?;
-    (names.next().is_none() && !model.builtins.contains_key(&def)).then_some(def)
+fn unique_macro<'t>(model: &collect::Model<'t>, scope: Option<usize>, owner: usize, name: &'t str) -> Option<usize> {
+    let item = &model.defs[owner];
+    let collect::DefKind::Macro(kind) = item.kind else {
+        return None;
+    };
+    let def = if kind.transparency == collect::Transparency::Opaque {
+        // A literal helper in an opaque template must name an item at the definition.
+        // Imports and implicit names need the next round's namespace tables.
+        let collect::Decl::Def(d) = model.first(item.at, name, crate::Namespace::Macro, None)? else {
+            return None;
+        };
+        d
+    } else {
+        let mut names = model.textual(scope, name);
+        let d = names.next()?;
+        if names.next().is_some() {
+            return None;
+        }
+        d
+    };
+    (!model.builtins.contains_key(&def)).then_some(def)
 }
 
-// Check all arms, including recursive helpers, in the invocation's textual scope.
+// Check all arms, including recursive helpers, in each template's scope.
 // Only a literal, unqualified call with no call inside its arguments can continue
 // the proof. A dynamic name, path, unknown binding or other use of `!` stops it.
 fn closed_rules(model: &collect::Model<'_>, scope: Option<usize>, root: usize) -> bool {
@@ -916,7 +1013,12 @@ fn closed_rules(model: &collect::Model<'_>, scope: Option<usize>, root: usize) -
     let mut seen = BTreeSet::from([root]);
     // Each definition enters the work list at most once.
     while let Some(def) = pending.pop() {
-        let Some(body) = model.defs[def].node.child_nodes().find(|n| n.kind() == N::TokenTree) else {
+        let Some(body) = model.defs[def]
+            .node
+            .child_nodes()
+            .filter(|n| n.kind() == N::TokenTree)
+            .last()
+        else {
             return false;
         };
         let words = collect::tokens(body);
@@ -938,7 +1040,7 @@ fn closed_rules(model: &collect::Model<'_>, scope: Option<usize>, root: usize) -
                 {
                     return false;
                 }
-                let Some(child) = unique_macro(model, scope, words[i - 1].0) else {
+                let Some(child) = unique_macro(model, scope, def, words[i - 1].0) else {
                     return false;
                 };
                 if seen.insert(child) {
@@ -956,6 +1058,7 @@ fn closed_rules(model: &collect::Model<'_>, scope: Option<usize>, root: usize) -
 fn rescan(
     model: &collect::Model<'_>,
     site: &Site<'_>,
+    local: Option<usize>,
     output: &[Piece],
     sibling: bool,
     closed: &mut BTreeMap<(Option<usize>, usize), bool>,
@@ -974,14 +1077,23 @@ fn rescan(
         match token.text() {
             "macro_export" => return Ok(Some(0)),
             "macro_use" => binding = true,
-            "use" | "macro_rules" if nesting == 0 => binding = true,
+            "use" | "macro_rules" | "macro" if nesting == 0 => binding = true,
             "!" if nesting == 0 && site.form == Form::Item => {
                 child = true;
                 if uncertain || i == 0 || i > 1 && output[i - 2].text() == ":" {
                     uncertain = true;
                     continue;
                 }
-                uncertain = unique_macro(model, site.textual, output[i - 1].text()).is_none_or(|d| {
+                let helper = &output[i - 1];
+                let target = local
+                    .filter(|_| {
+                        helper
+                            .step
+                            .as_ref()
+                            .is_some_and(|s| s.contribution == Contribution::Definition)
+                    })
+                    .and_then(|owner| unique_macro(model, site.textual, owner, helper.text()));
+                uncertain = target.is_none_or(|d| {
                     !*closed
                         .entry((site.textual, d))
                         .or_insert_with(|| closed_rules(model, site.textual, d))

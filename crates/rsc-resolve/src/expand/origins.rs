@@ -66,6 +66,8 @@ pub struct Call {
     // Source inclusion preserves each token. A string or byte literal observes the whole file.
     pub(super) includes_source: bool,
     pub(super) depth: usize,
+    pub(super) transparency: crate::collect::Transparency,
+    pub(super) imported: Option<super::Address>,
 }
 
 /// How an expansion produced one token.
@@ -476,11 +478,14 @@ impl Expanded<'_> {
             if context == declared.span.context {
                 return true;
             }
-            let Some(def) = context
-                .checked_sub(1)
-                .and_then(|i| self.calls.get(i))
-                .and_then(|c| c.definition.as_ref())
-            else {
+            let Some(call) = context.checked_sub(1).and_then(|i| self.calls.get(i)) else {
+                return false;
+            };
+            if call.transparency == crate::collect::Transparency::Transparent {
+                context = call.site.context;
+                continue;
+            }
+            let Some(def) = call.definition.as_ref() else {
                 return false;
             };
             if declared.span.unit != def.unit
@@ -586,6 +591,8 @@ impl Expanded<'_> {
                 || a.operands != b.operands
                 || a.observation != b.observation
                 || a.includes_source != b.includes_source
+                || a.imported != b.imported
+                || a.transparency != b.transparency
                 || a.parent != b.parent
                 || moved(&a.site) != b.site
                 || a.definition.as_ref().map(moved) != b.definition

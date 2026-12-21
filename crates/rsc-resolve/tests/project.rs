@@ -64,6 +64,125 @@ const RENAMED: &[Link<'_>] = &[Link {
     unit: "origin",
 }];
 
+/// Only opaque templates search their defining module. Captures still search the caller.
+/// A re-export must preserve both scopes without exposing a private helper to direct calls.
+#[test]
+fn declaration_bindings() {
+    for (mode, opaque) in [
+        ("", true),
+        ("opaque", true),
+        ("semiopaque", false),
+        ("transparent", false),
+    ] {
+        let attr = if mode.is_empty() {
+            String::new()
+        } else {
+            format!(r#"#[rustc_macro_transparency="{mode}"]"#)
+        };
+        let defs = format!(
+            r"
+            #![feature(decl_macro,rustc_attrs)]
+            pub mod defs {{
+                const N:u8=7;
+                macro h(){{7}}
+                {attr} pub macro m($name:ident){{(h!(), $name!(), N)}}
+            }}
+        "
+        );
+        let files = Files(&[
+            ("origin.rs", &defs),
+            ("facade.rs", "pub use renamed::defs::m as get;"),
+            (
+                "lib.rs",
+                "#![feature(decl_macro)] macro h(){13} const N:u8=13; const V:(u8,u8,u8)=api::get!(h); const BAD:u8=renamed::defs::h!();",
+            ),
+        ]);
+        let links = [API[0], RENAMED[0]];
+        let units = [
+            unit("origin", "origin.rs", &[]),
+            unit("facade", "facade.rs", RENAMED),
+            unit("user", "lib.rs", &links),
+        ];
+        let project = Project::read(&units, &files, || false).expect("project");
+        let view = project.view("user").expect("user");
+        assert_eq!(view.gaps().len(), 1, "{mode} {:?}", view.gaps());
+        assert_eq!(view.gaps()[0].reason, Error::Private("h".into()));
+        let calls = view.calls();
+        assert_eq!(calls.len(), 3);
+        let origin = project.view("origin").expect("origin").slot();
+        let expected = if opaque { origin } else { view.slot() };
+        for (call, unit) in calls[1..].iter().zip([expected, view.slot()]) {
+            assert_eq!(call.parent, Some(0));
+            assert_eq!(call.definition.as_ref().expect("helper").unit, unit);
+        }
+        let value = binding(&project, "user", "N", Namespace::Value).expect("constant");
+        assert_eq!(value.source.unit, expected, "{mode}");
+    }
+}
+
+/// A template can call a private macro through an alias. A captured name cannot borrow that access.
+#[test]
+fn declaration_access() {
+    let files = Files(&[
+        (
+            "origin.rs",
+            r"
+            #![feature(decl_macro)]
+            pub mod defs {
+                macro h(){7}
+                macro_rules! old {()=>{11}}
+                use old;
+                pub macro ok(){($crate::defs::h!(), old!())}
+                pub macro read($name:ident){$crate::defs::$name!()}
+            }
+        ",
+        ),
+        (
+            "lib.rs",
+            r"
+            const V:(u8,u8)=renamed::defs::ok!();
+            const BAD:u8=renamed::defs::read!(h);
+            const OTHER:u8=renamed::defs::old!();
+        ",
+        ),
+    ]);
+    let units = [unit("origin", "origin.rs", &[]), unit("user", "lib.rs", RENAMED)];
+    let project = Project::read(&units, &files, || false).expect("project");
+    let view = project.view("user").expect("user");
+    let reasons = view.gaps().iter().map(|g| &g.reason).collect::<Vec<_>>();
+    assert_eq!(reasons, [&Error::Private("h".into()), &Error::Private("old".into())]);
+    let helpers = view
+        .calls()
+        .iter()
+        .filter(|c| c.parent == Some(0))
+        .map(|c| c.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(helpers, ["crate::defs::h", "old"]);
+}
+
+/// An attribute on a generated call precedes its path. Its tokens cannot choose the root of `$crate`.
+#[test]
+fn attributed_path() {
+    let files = Files(&[
+        (
+            "origin.rs",
+            r"
+            #[macro_export] macro_rules! route { () => { #[cfg(all())] $crate::make!(); } }
+            #[macro_export] macro_rules! make { () => { pub fn chosen(){} } }
+        ",
+        ),
+        ("lib.rs", "renamed::route!();"),
+    ]);
+    let units = [unit("origin", "origin.rs", &[]), unit("user", "lib.rs", RENAMED)];
+    let project = Project::read(&units, &files, || false).expect("project");
+    let view = project.view("user").expect("user");
+    assert_eq!(view.gaps(), &[]);
+    assert_eq!(
+        view.calls()[1].definition.as_ref().expect("helper").unit,
+        project.view("origin").expect("origin").slot()
+    );
+}
+
 /// An alias and a re-export cannot redirect `$crate` or change the definition edition.
 /// The two units share bytes and file numbers. Each must select its own configured binding.
 #[test]

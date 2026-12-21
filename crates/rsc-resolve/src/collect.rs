@@ -137,6 +137,27 @@ pub(crate) struct Scope<'t> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Transparency {
+    Opaque,
+    SemiOpaque,
+    Transparent,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Macro {
+    pub(crate) legacy: bool,
+    pub(crate) enabled: bool,
+    pub(crate) metavars: bool,
+    pub(crate) transparency: Transparency,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Features {
+    decl_macro: bool,
+    macro_metavar_expr: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DefKind {
     Mod(usize),
     Struct,
@@ -156,7 +177,7 @@ pub(crate) enum DefKind {
     AssocConst,
     AssocTy,
     ForeignTy,
-    Macro,
+    Macro(Macro),
 }
 
 pub(crate) struct Def<'t> {
@@ -212,6 +233,7 @@ pub(crate) struct Import<'t> {
 struct Textual<'t> {
     name: &'t str,
     def: usize,
+    mark: Option<usize>,
     previous: Option<usize>,
 }
 
@@ -219,17 +241,31 @@ impl Model<'_> {
     // Save the textual scope at each invocation. A child can name a different
     // macro from its parent, including one brought in through `#[macro_use]`.
     pub(crate) fn textual<'a>(&'a self, start: Option<usize>, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+        self.textual_in(start, name, None)
+    }
+
+    pub(crate) fn textual_in<'a>(
+        &'a self,
+        start: Option<usize>,
+        name: &'a str,
+        mark: Option<usize>,
+    ) -> impl Iterator<Item = usize> + 'a {
         std::iter::successors(start, |&index| self.textual[index].previous)
             .take(self.textual.len())
             .filter_map(move |index| {
                 let binding = &self.textual[index];
-                (binding.name == name).then_some(binding.def)
+                (binding.name == name && binding.mark == mark).then_some(binding.def)
             })
     }
 }
 
 pub(crate) struct Model<'t> {
     textual: Vec<Textual<'t>>,
+    features: Features,
+    /// Source unit, file, byte and context of an opaque macro in this round.
+    pub(crate) definitions: BTreeMap<(usize, usize, usize, usize), usize>,
+    /// Names introduced by opaque templates cannot replace names in the enclosing scope.
+    pub(crate) marked: BTreeMap<(usize, usize, Ns, &'t str), usize>,
     pub(crate) links: Option<&'t crate::expand::Links>,
     pub(crate) unavailable: BTreeMap<usize, crate::expand::Error>,
     pub(crate) sites: Vec<Site<'t>>,
@@ -259,6 +295,8 @@ enum Registration<'t> {
 /// The facts of the attributes of one item.
 struct Attrs<'t> {
     active: Option<bool>,
+    features: Features,
+    transparency: Option<Transparency>,
     path: Option<&'t str>,
     export: bool,
     macro_use: bool,
@@ -469,6 +507,8 @@ impl<'t> Attrs<'t> {
     fn read(node: SyntaxNode<'t>, cfg: Cfg<'_>, inner: bool) -> Self {
         let mut attrs = Self {
             active: Some(true),
+            features: Features::default(),
+            transparency: None,
             path: None,
             export: false,
             macro_use: false,
@@ -538,6 +578,30 @@ impl<'t> Attrs<'t> {
             }
             ["macro_use"] => self.macro_use = true,
             ["macro_export"] => self.export = true,
+            ["feature"] => {
+                for feature in group(rest).map(commas).unwrap_or_default() {
+                    match feature {
+                        [("decl_macro", _)] => self.features.decl_macro = true,
+                        [("macro_metavar_expr", _)] => self.features.macro_metavar_expr = true,
+                        _ => {}
+                    }
+                }
+            }
+            ["rustc_macro_transparency"] => {
+                let value = match rest {
+                    [("=", _), (s, Kind::Literal(kind))] => kind.string_value(s),
+                    _ => None,
+                };
+                self.transparency = match value.as_deref() {
+                    Some("opaque") => Some(Transparency::Opaque),
+                    Some("semiopaque") => Some(Transparency::SemiOpaque),
+                    Some("transparent") => Some(Transparency::Transparent),
+                    _ => {
+                        self.unknown = Some("rustc_macro_transparency");
+                        None
+                    }
+                };
+            }
             ["prelude_import"] => self.prelude = true,
             ["no_implicit_prelude"] => self.no_prelude = true,
             ["rustc_builtin_macro"] => match rest {
@@ -678,14 +742,14 @@ impl<'t> Site<'t> {
         let mut parts = Vec::new();
         let mut start = None;
         let mut global = false;
-        let mut bang = false;
+        let mut bang = None;
         for element in self.group.children() {
             match element {
                 Element::Token(k, _) if trivia(k) => {}
                 Element::Token(Kind::Punct(b','), _) => {
                     parts.clear();
                     start = None;
-                    bang = false;
+                    bang = None;
                     global = false;
                 }
                 Element::Token(k, r) if word(k) => {
@@ -696,14 +760,15 @@ impl<'t> Site<'t> {
                     start = Some(r.start);
                     global = true;
                 }
-                Element::Token(Kind::Punct(b'!'), _) => bang = true,
-                Element::Node(group) if bang && !parts.is_empty() => {
+                Element::Token(Kind::Punct(b'!'), r) => bang = Some(r.start),
+                Element::Node(group) if bang.is_some() && !parts.is_empty() => {
                     return Some(Self {
                         file: self.file,
                         node: self.group,
                         group,
                         scope: self.scope,
                         form: Form::Expression,
+                        path: start?..bang?,
                         range: start?..group.range().end,
                         textual: self.textual,
                         parts,
@@ -720,6 +785,7 @@ impl<'t> Site<'t> {
 
 struct Collector<'t, 'c> {
     files: &'t [(String, SyntaxTree<'t>)],
+    view: Option<&'c crate::expand::Expanded<'c>>,
     links: &'c BTreeMap<(usize, usize), usize>,
     /// The `mod` items whose file an inner `cfg` removes.
     removed: &'c BTreeSet<(usize, usize)>,
@@ -727,7 +793,7 @@ struct Collector<'t, 'c> {
     model: Model<'t>,
     /// Each item-level macro call: the macro name and its tokens.
     calls: Vec<(&'t str, SyntaxNode<'t>)>,
-    /// The body of each local `macro_rules!` by name.
+    /// The template or rule list of each local macro by name.
     bodies: BTreeMap<&'t str, Vec<SyntaxNode<'t>>>,
     expanding: bool,
     textual: Option<usize>,
@@ -741,9 +807,11 @@ pub(crate) fn collect<'t>(
     removed: &BTreeSet<(usize, usize)>,
     input: &Input<'_>,
     expanding: bool,
+    view: Option<&crate::expand::Expanded<'_>>,
 ) -> Model<'t> {
     let mut collector = Collector {
         files,
+        view,
         links,
         removed,
         cfg: input.cfg,
@@ -752,6 +820,9 @@ pub(crate) fn collect<'t>(
         owners: Vec::new(),
         model: Model {
             textual: Vec::new(),
+            features: Features::default(),
+            definitions: BTreeMap::new(),
+            marked: BTreeMap::new(),
             links: None,
             unavailable: BTreeMap::new(),
             sites: Vec::new(),
@@ -810,16 +881,29 @@ impl<'t> Collector<'t, '_> {
         self.model.scopes.len() - 1
     }
 
+    // A template can emit the item keyword and capture the name. Only the name determines the mark.
+    fn name_mark(&self, file: usize, node: SyntaxNode<'_>, name: &str) -> Option<usize> {
+        let view = self.view?;
+        let at = node.children().find_map(|element| match element {
+            Element::Token(kind, range) if word(kind) && text(node, range.clone()) == name => Some(range.start),
+            _ => None,
+        })?;
+        view.opaque(view.origin(&self.files[file].0, at)?.span.context)
+    }
+
     /// Add a definition and bind its name in its scope. Two items of one name in one namespace and one scope exist
     /// only when a macro rewrites one of them, such as `#[wasm_bindgen]` or `#[rustversion::since]`.
     fn add(&mut self, def: Def<'t>, binding: Option<(&'t str, Ns)>) -> usize {
         let d = self.model.defs.len();
-        if let Some((name, ns)) = binding.filter(|(name, _)| *name != "_")
-            && let Some(Decl::Def(lost)) = self.model.scopes[def.scope]
+        if let Some((name, ns)) = binding.filter(|(name, _)| *name != "_") {
+            if let Some(mark) = self.name_mark(def.file, def.node, name) {
+                self.model.marked.insert((def.scope, mark, ns, name), d);
+            } else if let Some(Decl::Def(lost)) = self.model.scopes[def.scope]
                 .names
                 .insert(Key { name, ns, anon: 0 }, Decl::Def(d))
-        {
-            self.model.lost.push(lost);
+            {
+                self.model.lost.push(lost);
+            }
         }
         if let Some(owner) = def.owner {
             self.model.defs[owner].children.push(d);
@@ -868,6 +952,7 @@ impl<'t> Collector<'t, '_> {
             group,
             scope,
             form,
+            path: path.range(),
             range: node.range(),
             textual: self.textual,
             parts,
@@ -986,6 +1071,9 @@ impl<'t> Collector<'t, '_> {
 
     fn module(&mut self, file: usize, body: SyntaxNode<'t>, scope: usize) {
         let attrs = Attrs::read(body, self.cfg, true);
+        if scope == 0 && file == 0 {
+            self.model.features = attrs.features;
+        }
         self.model.scopes[scope].no_prelude |= attrs.no_prelude;
         match attrs.active {
             Some(true) => {}
@@ -1119,27 +1207,39 @@ impl<'t> Collector<'t, '_> {
                 (DefKind::ExternCrate, Some((named, Ns::Type)))
             }
             "extern" => return self.foreign(file, node, scope, module),
-            "macro_rules" | "macro" if kind == "macro_rules" || attrs.builtin.is_some() => {
+            "macro_rules" | "macro" => {
+                let legacy = kind == "macro_rules";
+                let export = legacy && attrs.export;
                 if attrs.builtin.is_none()
-                    && let Some(tokens) = child(node, N::TokenTree)
+                    && let Some(tokens) = node.child_nodes().filter(|n| n.kind() == N::TokenTree).last()
                 {
                     self.bodies.entry(name).or_default().push(tokens);
                 }
-                if attrs.export || self.expanding {
+                if export || self.expanding {
+                    let rules = Macro {
+                        legacy,
+                        enabled: legacy || self.model.features.decl_macro,
+                        metavars: self.model.features.macro_metavar_expr,
+                        transparency: attrs.transparency.unwrap_or(if legacy {
+                            Transparency::SemiOpaque
+                        } else {
+                            Transparency::Opaque
+                        }),
+                    };
                     let d = self.add(
                         Def {
-                            kind: DefKind::Macro,
-                            scope: if attrs.export { 0 } else { scope },
-                            nominal: if attrs.export {
+                            kind: DefKind::Macro(rules),
+                            scope: if export { 0 } else { scope },
+                            nominal: if export {
                                 Visibility::Public
-                            } else if kind == "macro" {
+                            } else if !legacy {
                                 nominal
                             } else {
                                 Visibility::Restricted(0)
                             },
                             ..def
                         },
-                        (attrs.export || kind == "macro").then_some((name, Ns::Macro)),
+                        (export || !legacy).then_some((name, Ns::Macro)),
                     );
                     if let Some(registration) = attrs.builtin {
                         let operation = match registration {
@@ -1148,9 +1248,15 @@ impl<'t> Collector<'t, '_> {
                         };
                         self.model.builtins.insert(d, operation);
                     }
-                    if self.expanding && kind == "macro_rules" {
+                    if self.expanding && legacy {
                         let previous = self.textual.replace(self.model.textual.len());
-                        self.model.textual.push(Textual { name, def: d, previous });
+                        let mark = self.name_mark(file, node, name);
+                        self.model.textual.push(Textual {
+                            name,
+                            def: d,
+                            mark,
+                            previous,
+                        });
                     }
                 }
                 return;

@@ -215,6 +215,14 @@ fn named(node: SyntaxNode<'_>) -> Option<&str> {
     words(node).find_map(|(kind, w)| matches!(kind, Kind::Ident | Kind::RawIdent).then_some(w))
 }
 
+fn macro_name(item: SyntaxNode<'_>) -> Option<&str> {
+    let mut tokens = words(item);
+    let (_, "macro" | "macro_rules") = tokens.next()? else {
+        return None;
+    };
+    tokens.find_map(|(kind, name)| matches!(kind, Kind::Ident | Kind::RawIdent).then_some(name))
+}
+
 // The names of the type parameters that an item declares.
 fn generics(item: SyntaxNode<'_>) -> Vec<&str> {
     child(item, N::Generics)
@@ -303,14 +311,8 @@ impl<'a> Types<'a> {
         for key in several {
             types.derefs.remove(&key);
         }
-        types.format = types
-            .items
-            .values()
-            .any(|i| named(*i) == Some("macro_rules") && has(*i, "format"));
-        types.vec = types
-            .items
-            .values()
-            .any(|i| named(*i) == Some("macro_rules") && has(*i, "vec"));
+        types.format = types.items.values().any(|i| macro_name(*i) == Some("format"));
+        types.vec = types.items.values().any(|i| macro_name(*i) == Some("vec"));
         types.clone = types.items.values().any(|i| {
             has(*i, "trait")
                 && i.child_nodes()
@@ -1218,7 +1220,7 @@ impl<'t, 'a> Typed<'t, 'a> {
         for block in body.descendants().filter(|n| n.kind() == N::Block) {
             let mut held = block
                 .child_nodes()
-                .filter(|c| c.kind() == N::Item && (types.facts.expansion().is_none() || !has(*c, "macro_rules")))
+                .filter(|c| c.kind() == N::Item && (types.facts.expansion().is_none() || macro_name(*c).is_none()))
                 .peekable();
             let nested = |i: &Range<usize>| i.start < block.range().start && block.range().end <= i.end;
             if held.peek().is_some() && !inner.iter().any(nested) {

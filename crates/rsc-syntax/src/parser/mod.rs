@@ -717,11 +717,13 @@ impl<'s> Parser<'s> {
                 self.ty();
                 self.expect(",");
                 loop {
+                    self.field_boundaries();
                     if matches!(self.current(), Some(Kind::Literal(_))) {
                         self.tuple_index();
                     } else {
                         self.take_name();
                     }
+                    self.field_boundaries();
                     if !self.eat(b".") {
                         break;
                     }
@@ -753,6 +755,20 @@ impl<'s> Parser<'s> {
             }
         }
         self.expect(")");
+    }
+
+    // Expression captures preserve precedence elsewhere. A field path reads the original names
+    // and dots through those boundaries. A written parenthesis still ends the path.
+    fn field_boundaries(&mut self) {
+        use stream::{Fragment, Invisible};
+        while !self.eof()
+            && matches!(
+                self.token_origin().and_then(|o| o.invisible),
+                Some((Invisible::MetaVar(Fragment::Expr | Fragment::Expr2021), _))
+            )
+        {
+            self.bump();
+        }
     }
 
     fn abi_literal(&mut self) {

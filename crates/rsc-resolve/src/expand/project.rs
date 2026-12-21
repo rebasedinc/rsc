@@ -1,7 +1,7 @@
 //! Source interfaces of the units in one project revision. A link names the exact configured unit.
 //! Import resolution uses the same namespace tables for authored and expanded definitions.
 
-use super::{Error, Expanded, Piece, Span};
+use super::{Error, Expanded, RuleSource, Span};
 use crate::collect::{self, Decl, DefKind, Model, Ns};
 use crate::{Input, Loaded, Visibility};
 use rsc_syntax::{Kind, NodeKind as N, SyntaxNode};
@@ -101,13 +101,21 @@ impl Address {
 
 #[derive(Debug)]
 struct Symbol {
+    module: usize,
     file: usize,
     range: Range<usize>,
     source: Span,
-    rules: Option<Vec<Piece>>,
+    rules: Option<RuleSource>,
 }
 
-type Exports = BTreeMap<(Ns, String), Result<Address, Error>>;
+#[derive(Debug)]
+struct Entry {
+    target: Address,
+    // The module definition that restricts access. Only public entries can enter an external glob.
+    restricted_to: Option<usize>,
+}
+
+type Exports = BTreeMap<(Ns, String), Result<Entry, Error>>;
 
 #[derive(Debug)]
 struct Interface {
@@ -142,10 +150,34 @@ impl Links {
         self.aliases.get(name).copied().map(Address::root)
     }
 
-    pub(crate) fn get(&self, module: Address, name: &str, ns: Ns) -> Result<Address, Error> {
+    pub(crate) fn parent(&self, item: Address) -> Option<Address> {
+        let symbol = self.dependencies.get(&item.unit)?.symbols.get(item.def)?;
+        (item.def != 0).then_some(Address {
+            def: symbol.module,
+            ..item
+        })
+    }
+
+    pub(crate) fn get_from(
+        &self,
+        module: Address,
+        name: &str,
+        ns: Ns,
+        from: Option<Address>,
+    ) -> Result<Address, Error> {
         let dep = self.dependencies.get(&module.unit).ok_or(Error::Definition)?;
         match dep.names.get(&module.def).and_then(|m| m.get(&(ns, name.to_owned()))) {
-            Some(entry) => entry.clone(),
+            Some(Ok(entry)) => {
+                if let Some(restriction) = entry.restricted_to
+                    && !std::iter::successors(from.filter(|s| s.unit == module.unit), |&s| self.parent(s))
+                        .take(collect::DEPTH)
+                        .any(|s| s.def == restriction)
+                {
+                    return Err(Error::Private(name.into()));
+                }
+                Ok(entry.target)
+            }
+            Some(Err(issue)) => Err(issue.clone()),
             None => Err(dep
                 .missing
                 .get(&module.def)
@@ -154,13 +186,23 @@ impl Links {
         }
     }
 
+    pub(crate) fn get(&self, module: Address, name: &str, ns: Ns) -> Result<Address, Error> {
+        self.get_from(module, name, ns, None)
+    }
+
     pub(crate) fn glob(&self, module: Address) -> impl Iterator<Item = (&str, Ns, Address)> {
         self.dependencies
             .get(&module.unit)
             .and_then(|dep| dep.names.get(&module.def))
             .into_iter()
             .flatten()
-            .filter_map(|((ns, name), a)| Some((name.as_str(), *ns, *a.as_ref().ok()?)))
+            .filter_map(|((ns, name), a)| {
+                let entry = a.as_ref().ok()?;
+                entry
+                    .restricted_to
+                    .is_none()
+                    .then_some((name.as_str(), *ns, entry.target))
+            })
     }
 
     pub(super) fn path(&self, unit: usize, file: usize) -> Option<&str> {
@@ -175,13 +217,13 @@ impl Links {
             .map(String::as_str)
     }
 
-    pub(super) fn rules(&self, address: Address) -> Result<(&Span, &[Piece]), Error> {
+    pub(super) fn rules(&self, address: Address) -> Result<(&Span, &RuleSource), Error> {
         let symbol = self
             .dependencies
             .get(&address.unit)
             .and_then(|d| d.symbols.get(address.def))
             .ok_or(Error::Definition)?;
-        Ok((&symbol.source, symbol.rules.as_deref().ok_or(Error::Definition)?))
+        Ok((&symbol.source, symbol.rules.as_ref().ok_or(Error::Definition)?))
     }
 }
 
@@ -321,16 +363,13 @@ impl<'s> Project<'s> {
             .filter(|(_, k)| matches!(k, Kind::Ident | Kind::RawIdent | Kind::Keyword))
             .map(|t| t.0)
             .collect();
-        let root = view.crate_root(name, path.range());
         let address = if ns == Ns::Macro
-            && let Some(site) = model
-                .sites
-                .iter()
-                .find(|s| s.file == file && s.range.start == path.range().start)
+            && let Some(site) = model.sites.iter().find(|s| s.file == file && s.path == path.range())
         {
             view.macro_binding(&loaded, &model, site)?
         } else {
-            model.bound(scope, &parts, path.text().starts_with(b"::"), ns, root)?
+            let (scope, origin) = view.lookup(&model, name, path.range(), scope)?;
+            model.bound(scope, &parts, path.text().starts_with(b"::"), ns, origin)?
         };
         let (unit, _, interface) = self.units.get(address.unit).ok_or(Error::Definition)?;
         let symbol = interface.symbols.get(address.def).ok_or(Error::Definition)?;
@@ -359,6 +398,14 @@ impl Expanded<'_> {
     pub(crate) fn link<'t>(&'t self, loaded: &Loaded<'_>, model: &mut Model<'t>) {
         model.links = Some(&self.links);
         for (index, def) in model.defs.iter().enumerate().skip(1) {
+            if let DefKind::Macro(kind) = def.kind
+                && kind.transparency == collect::Transparency::Opaque
+            {
+                let span = self.span(self.files[&loaded.files[def.file].0].id, def.node);
+                model
+                    .definitions
+                    .insert((span.unit, span.file, span.range.start, span.context), def.at);
+            }
             if matches!(def.kind, DefKind::Mod(_))
                 && let Some(paths) = loaded.missing.get(&(def.file, def.node.range().start))
                 && let Some(path) = paths.first()
@@ -391,21 +438,14 @@ impl Expanded<'_> {
         let loaded = self.loaded();
         let model = loaded.model(&self.input, true, Some(self));
         let mut symbols = Vec::with_capacity(model.defs.len());
-        for (index, def) in model.defs.iter().enumerate() {
+        for def in &model.defs {
             let file = self.files[&loaded.files[def.file].0].id;
-            let rules = if def.kind == DefKind::Macro
-                && def.nominal == Visibility::Public
-                && !model.builtins.contains_key(&index)
-            {
-                Some(self.rule_tokens(file, def.node)?)
-            } else {
-                None
-            };
             symbols.push(Symbol {
+                module: model.scopes[def.module].def,
                 file: def.file,
                 range: def.node.range(),
                 source: self.span(file, def.node),
-                rules,
+                rules: None,
             });
         }
         let mut names = BTreeMap::new();
@@ -418,19 +458,30 @@ impl Expanded<'_> {
                 if key.anon != 0 {
                     continue;
                 }
-                let target = if model.decl_vis(decl) == Visibility::Public {
-                    match model.end(decl) {
-                        Some(Decl::Def(def)) => Ok(Address {
-                            unit: self.links.slot,
-                            def,
-                        }),
-                        Some(Decl::Linked(target)) => Ok(target),
-                        _ => continue,
-                    }
-                } else {
-                    Err(Error::Private(key.name.into()))
+                let restricted_to = match model.decl_vis(decl) {
+                    Visibility::Public => None,
+                    Visibility::Restricted(module) => Some(model.scopes[module].def),
                 };
-                entries.insert((key.ns, key.name.into()), target);
+                let target = match model.end(decl) {
+                    Some(Decl::Def(def)) => {
+                        let item = &model.defs[def];
+                        if matches!(item.kind, DefKind::Macro(_))
+                            && !model.builtins.contains_key(&def)
+                            && symbols[def].rules.is_none()
+                        {
+                            let file = self.files[&loaded.files[item.file].0].id;
+                            symbols[def].rules = Some(self.rule_tokens(file, item)?);
+                        }
+                        Ok(Address { unit: self.slot(), def })
+                    }
+                    Some(Decl::Linked(target)) => Ok(target),
+                    _ if restricted_to.is_some() => Err(Error::Private(key.name.into())),
+                    _ => continue,
+                };
+                entries.insert(
+                    (key.ns, key.name.into()),
+                    target.map(|target| Entry { target, restricted_to }),
+                );
             }
             names.insert(scope.def, entries);
         }

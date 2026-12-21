@@ -277,7 +277,7 @@ impl<'s> Loaded<'s> {
         expanding: bool,
         view: Option<&'a expand::Expanded<'_>>,
     ) -> collect::Model<'a> {
-        let mut model = collect::collect(&self.files, &self.links, &self.removed, input, expanding);
+        let mut model = collect::collect(&self.files, &self.links, &self.removed, input, expanding, view);
         if let Some(view) = view {
             view.link(self, &mut model);
         }
@@ -322,7 +322,7 @@ impl<'s> Crate<'s> {
                 .defs
                 .iter()
                 .enumerate()
-                .filter(|(d, def)| *d != 0 && def.kind != collect::DefKind::Macro)
+                .filter(|(d, def)| *d != 0 && !matches!(def.kind, collect::DefKind::Macro(_)))
                 .map(|(d, def)| {
                     let owner = match def.owner.map(|o| model.defs[o].kind) {
                         None => Owner::Module,

@@ -46,6 +46,179 @@ fn strict_errors() {
     }
 }
 
+/// Item macros have path scope. The short form has one arm. Only the long form takes commas.
+#[test]
+fn declaration_forms() {
+    let source = r"
+        #![feature(decl_macro)]
+        extern crate self as lib;
+        mod sub {
+            use super::take as read;
+            const V:u8=read!(b);
+            const W:u8=lib::wrap!(3);
+        }
+        macro take { [a] => (1), [b] => [7], }
+        pub macro wrap($v:expr) { $v }
+        macro_rules! take { (b)=>{13} }
+        const X:u8=take!(b);
+    ";
+    let view = expand(source, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let calls = view.calls();
+    assert_eq!(calls.len(), 3);
+    for (call, (name, arm, definition)) in calls.iter().zip([
+        ("read", 1, "macro take"),
+        ("lib::wrap", 0, "pub macro wrap"),
+        ("take", 0, "macro_rules! take"),
+    ]) {
+        assert_eq!((call.name.as_str(), call.arm), (name, Some(arm)));
+        assert_eq!(
+            call.definition.as_ref().expect("definition").range.start,
+            source.find(definition).expect("source")
+        );
+    }
+    assert_eq!(source.get(calls[1].captures[0].inputs[0].range.clone()), Some("3"));
+}
+
+/// A missing gate, an invalid definition and a rejected argument have different causes.
+#[test]
+fn declaration_errors() {
+    for (source, reason) in [
+        ("macro m(){} m!();", Error::Feature("decl_macro")),
+        ("#![feature(decl_macro)] macro m{} m!();", Error::Definition),
+        ("#![feature(decl_macro)] macro m{()=>{};} m!();", Error::Definition),
+        ("macro_rules! m{()=>{},} m!();", Error::Definition),
+        ("#![feature(decl_macro)] macro m(a){} m!(b);", Error::NoMatch),
+        (
+            "#![feature(decl_macro)] macro m(){} mod sub{m!();}",
+            Error::Unresolved("m".into()),
+        ),
+        (
+            "#![feature(decl_macro)] mod sub{macro m(){}} sub::m!();",
+            Error::Private("sub::m".into()),
+        ),
+    ] {
+        let view = expand(source, Edition::E2024);
+        assert_eq!(view.gaps().first().map(|g| &g.reason), Some(&reason), "{source}");
+        assert!(view.calls().is_empty());
+    }
+}
+
+/// Only a transparent template sees the local that shadows the one at the declaration.
+#[test]
+fn declaration_locals() {
+    for mode in ["opaque", "semiopaque", "transparent"] {
+        let source = format!(
+            r#"
+            #![feature(decl_macro,rustc_attrs)]
+            fn f()->u8 {{
+                let n=7;
+                #[rustc_macro_transparency="{mode}"] macro m(){{n}}
+                let n=13;
+                m!()
+            }}
+        "#
+        );
+        let view = expand(&source, Edition::E2024);
+        assert_eq!(view.gaps(), &[]);
+        let facts = view.facts();
+        let text = str::from_utf8(facts.files().next().expect("file").1.source()).expect("text");
+        let usage = text.rfind('n').expect("use");
+        assert!(facts.local_visible(0, text.find("n=7").expect("first"), usage));
+        assert_eq!(
+            facts.local_visible(0, text.find("n=13").expect("second"), usage),
+            mode == "transparent"
+        );
+        assert_eq!(view.origin("lib.rs", usage).expect("template").step.call, 0);
+    }
+}
+
+/// Only the declaring expansion can see a generated name. A captured name belongs to the caller.
+#[test]
+fn declaration_names() {
+    let source = r"
+        #![feature(decl_macro)]
+        macro h(){13}
+        macro build($name:ident) {
+            macro h(){7}
+            macro hidden(){}
+            macro_rules! also_hidden {()=>{}}
+            macro $name(){}
+            const V:u8=h!();
+        }
+        build!(shown);
+        const W:u8=h!();
+        shown!();
+        hidden!();
+        also_hidden!();
+    ";
+    let view = expand(source, Edition::E2024);
+    let gaps = view.gaps().iter().map(|g| g.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(gaps, ["hidden", "also_hidden"]);
+    let helpers = view
+        .calls()
+        .iter()
+        .filter(|c| c.name == "h")
+        .map(|c| {
+            let def = c.definition.as_ref().expect("helper");
+            (c.parent, source.get(def.range.clone()).expect("declaration"))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(helpers, [(Some(0), "macro h(){7}"), (None, "macro h(){13}")]);
+}
+
+/// A field path can cross forwarded expression boundaries. Written parentheses remain invalid.
+#[test]
+fn captured_fields() {
+    for (fields, valid) in [
+        ("inner.0", true),
+        ("inner.0.0", true),
+        ("(inner.0)", false),
+        ("inner+1", false),
+    ] {
+        let source = format!(
+            r"
+            #![feature(decl_macro,internal_syntax,forced_keywords,core_intrinsics)]
+            macro off($t:ty,$f:expr) {{const {{k#offset_of($t,$f)}}}}
+            macro relay($f:expr) {{off!(Outer,$f)}}
+            const V:usize=relay!({fields});
+        "
+        );
+        let view = expand(&source, Edition::E2024);
+        assert_eq!(view.gaps().is_empty(), valid, "{fields} {:?}", view.gaps());
+        if valid {
+            assert_eq!(view.calls().len(), 2);
+            assert_eq!(view.uses("lib.rs", 0, source.rfind("inner").expect("field")).count(), 1);
+        } else {
+            assert!(matches!(view.gaps()[0].reason, Error::Syntax(_)));
+        }
+    }
+}
+
+/// An ignored capture drives repetition without emitting its spelling or an editable copy.
+#[test]
+fn ignored_captures() {
+    let source = r"
+        #![feature(decl_macro,macro_metavar_expr)]
+        macro m($($a:ident),*) { [$(${ignore($a)} 7,)*] }
+        const V:[u8;2]=m!(red,blue);
+        const EMPTY:[u8;0]=m!();
+    ";
+    let view = expand(source, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    assert_eq!(view.calls()[0].captures.len(), 2);
+    assert_eq!(view.uses("lib.rs", 0, source.find("red").expect("argument")).count(), 0);
+    let copies = view
+        .occurrences("lib.rs")
+        .filter(|o| source.get(o.span.range.clone()) == Some("7"))
+        .map(|o| o.step.repetition.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(copies, [vec![0], vec![1]]);
+    let disabled = source.replace(",macro_metavar_expr", "");
+    let view = expand(&disabled, Edition::E2024);
+    assert_eq!(view.gaps()[0].reason, Error::Feature("macro_metavar_expr"));
+}
+
 /// A forwarded expression is opaque. Old fragment rules must not accept newer syntax.
 #[test]
 fn forwarding_and_editions() {
@@ -658,6 +831,27 @@ fn nested_siblings() {
         facts.named(0, call.range().start, &["f259"], true),
         Some(Named::Local(0, _))
     ));
+}
+
+/// Independent recursive calls to an item macro share rounds. The caller's textual helper must not intercept them.
+#[test]
+fn declaration_siblings() {
+    let mut src = String::from(
+        r"
+        #![feature(decl_macro)]
+        mod defs {
+            pub macro walk {
+                () => {},
+                ($head:ident $($tail:ident)*) => { walk! { $($tail)* } },
+            }
+        }
+        macro_rules! walk { ($($t:tt)*)=>{missing!();} }
+    ",
+    );
+    src.push_str(&"defs::walk!(a b c d e f g h i j k l m n o p);".repeat(17));
+    let view = expand(&src, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    assert_eq!(view.calls().len(), 17 * 17);
 }
 
 /// A nullable repetition exposes its suffix. Checking only `$` rejects valid calls and can hide an invalid suffix.

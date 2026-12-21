@@ -436,10 +436,16 @@ impl Parser<'_> {
                 self.unstable("decl_macro");
                 self.bump();
                 self.take_name();
-                if self.at(b"(") {
+                let short = self.at(b"(");
+                if short {
                     self.token_tree();
                 }
-                self.token_tree();
+                if !self.at(b"{") {
+                    self.missing(if short { "{" } else { "( or {" });
+                }
+                if self.group_end().is_some() {
+                    self.token_tree();
+                }
             }
             _ if self
                 .tree

@@ -580,6 +580,9 @@ impl Template<'_, '_, '_> {
                 let step = last.step.as_mut().ok_or(Error::Definition)?;
                 Arc::make_mut(step).contribution = super::Contribution::CrateRoot(tokens[i].span.unit);
                 i += 2;
+            } else if name == "{" && word(tokens, i + 2) == "ignore" {
+                // The repetition scan used the variable. The expression emits no tokens.
+                i += 8;
             } else if matches!(name, "{" | "$") {
                 return Err(Error::Feature("macro_metavar_expr"));
             } else {
@@ -624,39 +627,78 @@ pub(super) struct Rules {
 }
 
 impl Rules {
-    pub(super) fn compile(tokens: Vec<Piece>, edition: Edition) -> Result<Self, Error> {
-        let body = super::interior(&tokens)?;
+    pub(super) fn compile(source: super::RuleSource, edition: Edition) -> Result<Self, Error> {
+        let super::RuleSource { kind, tokens } = source;
+        if !kind.enabled {
+            return Err(Error::Feature("decl_macro"));
+        }
+        // The short form has two adjacent groups. Keep the original token offsets in both forms.
+        let short = !kind.legacy && word(&tokens, 0) == "(";
+        if !kind.legacy && !short && word(&tokens, 0) != "{" {
+            return Err(Error::Definition);
+        }
+        let end = tokens.len().checked_sub(usize::from(!short)).ok_or(Error::Definition)?;
+        let body = &tokens[..end];
         let mut arms = Vec::new();
-        let mut i = 0;
+        let mut i = usize::from(!short);
         while i < body.len() {
             if !body[i].open() {
                 return Err(Error::Definition);
             }
             let end = group_end(body, i)?;
-            if word(body, end + 1) != "="
-                || word(body, end + 2) != ">"
-                || compound(&body[end + 1..]) != 2
-                || !body.get(end + 3).is_some_and(Piece::open)
-            {
-                return Err(Error::Definition);
-            }
+            let template = if short {
+                if word(body, end + 1) != "{" {
+                    return Err(Error::Definition);
+                }
+                end + 1
+            } else {
+                if word(body, end + 1) != "="
+                    || word(body, end + 2) != ">"
+                    || compound(&body[end + 1..]) != 2
+                    || !body.get(end + 3).is_some_and(Piece::open)
+                {
+                    return Err(Error::Definition);
+                }
+                end + 3
+            };
             let mut program = Program::default();
             program.compile(&body[i + 1..end], i + 1, &mut Vec::new(), edition, &mut Vec::new())?;
-            let close = group_end(body, end + 3)?;
-            arms.push((program, end + 4..close));
+            let close = group_end(body, template)?;
+            // Check even a repetition with zero rows. Its template never reaches transcription.
+            let output = &body[template + 1..close];
+            for (at, token) in output.iter().enumerate() {
+                if token.text() != "$" || word(output, at + 1) != "{" || word(output, at + 2) != "ignore" {
+                    continue;
+                }
+                if !kind.metavars {
+                    return Err(Error::Feature("macro_metavar_expr"));
+                }
+                if word(output, at + 3) != "("
+                    || word(output, at + 4) != "$"
+                    || !program.variables.contains_key(word(output, at + 5))
+                    || word(output, at + 6) != ")"
+                    || word(output, at + 7) != "}"
+                {
+                    return Err(Error::Definition);
+                }
+            }
+            arms.push((program, template + 1..close));
             i = close + 1;
             if i < body.len() {
-                if word(body, i) != ";" {
+                if short || word(body, i) != if kind.legacy { ";" } else { "," } {
                     return Err(Error::Definition);
                 }
                 i += 1;
             }
         }
+        if arms.is_empty() {
+            return Err(Error::Definition);
+        }
         Ok(Self { tokens, edition, arms })
     }
 
     pub(super) fn expand(&self, args: &[Piece], call: (usize, usize), budget: &mut Budget) -> Result<Match, Error> {
-        let body = super::interior(&self.tokens)?;
+        let body = &self.tokens;
         let mut buffer = None;
         for (arm, (program, tokens)) in self.arms.iter().enumerate() {
             if let Some(bindings) = program.run(body, args, self.edition, &mut buffer, budget)? {
