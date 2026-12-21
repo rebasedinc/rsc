@@ -1,11 +1,7 @@
 # Format Rust code with rsc-fmt
 
-`rsc-fmt` formats a syntax tree in style edition 2021 or 2024. Subrosa uses it for `sr fmt`.
-It writes the rustfmt layout where that layout is correct. Each deliberate difference has a section below. Some layouts still differ by defect.
-
-1. Parse the complete file with `rsc_syntax::parse` and the edition of its crate.
-2. Call `rsc_fmt::format` with the tree and the [`Options`](#settings).
-3. Keep the original file if the formatter returns an error.
+`rsc-fmt` returns formatted bytes for one Rust file. The caller controls all writes.
+Parse the file with its crate edition. Choose style 2021 or 2024 independently.
 
 ```rust
 use rsc_fmt::{Options, StyleEdition, format};
@@ -14,28 +10,36 @@ use rsc_syntax::{Edition, parse};
 let tree = parse(b"fn answer()->i32{42}", Edition::E2021);
 let options = Options::new(StyleEdition::E2024);
 let bytes = format(&tree, options).expect("supported layout");
-assert_eq!(&*bytes, b"fn answer() -> i32 {\n    42\n}\n");
+assert_eq!(bytes.as_ref(), b"fn answer() -> i32 {\n    42\n}\n");
 ```
+
+For `sr fmt`, check the [supported settings](#settings) and [differences from rustfmt](#differences-from-rustfmt) before switching a project.
+Some layouts still differ from rustfmt by defect.
 
 ## Guarantees
 
-- The result keeps the syntax tree, each comment and each macro token. The [tree comparison](#tree-comparison) gives the rules.
-- A second pass returns the same bytes. A changed result is formatted again inside the request, up to three more times.
-- An unchanged result borrows the source. The formatter does no file I/O and keeps the frontmatter of a Rust script.
-- A statement or an item without a layout keeps its source. The formatter never declines a file for one item.
-- `FormatError::Syntax` names the first rejecting diagnostic. `FormatError::Unqualified` names a range without a layout. Either error discards the result.
+| Result | Action |
+| --- | --- |
+| `Ok(Cow::Borrowed(_))` | Skip the write. The file already has the requested layout. |
+| `Ok(Cow::Owned(bytes))` | Use the complete replacement. Formatting it again gives the same bytes. |
+| `Err(FormatError::Syntax(error))` | Keep the file. Report the first diagnostic that rejects the parse. |
+| `Err(FormatError::Unqualified(range))` | Keep the file. Report the original byte range without a qualified layout. |
+
+The formatter preserves [syntax](#tree-comparison), comments, macro tokens and script frontmatter.
+An item or statement without a layout keeps its source. Other items can still change.
 
 `#[rustfmt::skip]` protects the item, statement or field that carries it. `#[rustfmt::skip::macros(html)]` keeps the input to `html!`, and `#[rustfmt::skip::attributes(flags)]` keeps `#[flags(..)]`.
 Both scoped directives apply to nested items. An inner directive such as `#![rustfmt::skip::macros(html)]` applies to its whole scope.
 
 ## Settings
 
-`Options::new` gives the rustfmt defaults for one style edition.
+`Options::new` selects 100 columns, default width heuristics and automatic line ends.
+`Width::new` returns `None` outside the supported range.
 
 | rustfmt setting | `Options` field | Values |
 | --- | --- | --- |
 | `style_edition` | `style_edition` | `2021`, `2024` |
-| `max_width` | `width` | 10 through 250. Default 100. |
+| `max_width` | `width` | 10 through 250 |
 | `use_small_heuristics` | `width` | `"Default"`, `"Max"`, `"Off"` |
 | `newline_style` | `newline_style` | `"Auto"`, `"Unix"`, `"Windows"`. The caller resolves `"Native"`. |
 
@@ -46,14 +50,16 @@ let width = Width::new(120, Heuristics::Default).expect("supported width");
 let options = Options { width, ..Options::new(StyleEdition::E2024) };
 ```
 
-`"Default"` gives a call, an array and a chain 60 columns, an attribute 70, a record 18, a variant 35 and a one-line `if` or `let`-`else` 50. Above 100 columns each width grows with `max_width / 100`, as in rustfmt's [`WidthHeuristics`](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/config/options.rs#L329).
-`"Max"` gives each row the whole line. `"Off"` keeps only the line limit. Indentation is four spaces.
-A project that sets one row width alone, such as `fn_call_width`, needs the reference formatter.
+Default widths are 60 columns for calls, arrays and chains, 70 for attributes, 18 for records and 35 for variants.
+A one-line `if` or `let`-`else` gets 50 columns. Above 100 columns, [rustfmt's scaling rule](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/config/options.rs#L329) increases these widths.
+`"Max"` gives each row the full line. `"Off"` disables the width heuristics. Indentation is four spaces.
+
+To keep an unsupported setting such as `fn_call_width`, set `engine = "rustfmt"` under `[format]` in the root `subrosa.toml`.
 
 ## Line ends
 
-The first line end of a file selects its style, as rustfmt documents for `newline_style = "Auto"`. Each line end between tokens gets that style. A line end inside a string or comment keeps its bytes. A file without a line end gets `\n`.
-Pinned rustfmt does not follow its documentation. It writes `\n` at each line end of a file that it edits, also inside strings.
+With `"Auto"`, the first line end sets the style between tokens. A file without a line end gets `\n`.
+Line ends inside strings and comments keep their bytes.
 
 | Source | Native | Pinned rustfmt |
 | --- | --- | --- |
@@ -61,49 +67,50 @@ Pinned rustfmt does not follow its documentation. It writes `\n` at each line en
 | Needs an edit, first line end `\r\n` | `\r\n` between tokens | `\n` everywhere |
 | Formatted, mixed line ends between tokens | The first style | Unchanged |
 
-Pinned rustfmt accepts each native result. The package comparison found the formatted `\r\n` case in 136 files of seven packages.
+Pinned rustfmt accepts each native result.
 
 ## Differences from rustfmt
 
-The reference is pinned rustfmt `nightly-2026-12-05` with default settings. A difference below is deliberate. The comparisons report it as `correction` or `rustfmt accepts`, never as a match.
+The examples use rustfmt from the [pinned toolchain](../../rust-toolchain.toml) with default settings.
+The [comparison](#qualification) distinguishes approved corrections from differences that still need review.
 
 ### When rustfmt leaves a statement unformatted
 
-Rustfmt returns a statement unchanged when it finds no layout inside the line limit ([issue 3863](https://github.com/rust-lang/rustfmt/issues/3863)). Such a statement can hold rows of any width.
-The formatter writes its own layout only when it has fewer columns past the limit than the source. An equal count keeps the source.
-Two reviewed kinds take the layout on a tie: a match with a comment before an arrow ([example](../../crates/rsc-fmt/tests/fixtures/control-layout/commented-arrows-default.rs)), and a method after a macro whose literal reaches the limit ([example](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-receiver-ties-default.rs)).
+Rustfmt can leave an overlong statement unchanged ([issue 3863](https://github.com/rust-lang/rustfmt/issues/3863)).
+The formatter prefers the layout with fewer columns past the limit. A tie usually keeps the source.
+Two cases permit a tie. A [comment precedes a match arrow](../../crates/rsc-fmt/tests/fixtures/control-layout/commented-arrows-default.rs), or a [method follows a macro](../../crates/rsc-fmt/tests/fixtures/chain-width/macro-receiver-ties-default.rs) whose literal reaches the limit.
 
-- A [method with a long literal](../../crates/rsc-fmt/tests/fixtures/method-literal/2024.rs): rustfmt keeps a row of 234 columns; the native layout leaves only a string of 113.
+- A [method with a long literal](../../crates/rsc-fmt/tests/fixtures/method-literal/2024.rs) occupies 234 columns in rustfmt. Only the 113-column string exceeds the native limit.
 - A [raw string argument](../../crates/rsc-fmt/tests/fixtures/macro-wrap/raw-retained-default.rs) gets its own row of 121 columns instead of a row of 138.
 - A [block receiver](../../crates/rsc-fmt/tests/fixtures/chain-width/wide-block-receiver-default.rs) such as `async { .. }.fuse()` is formatted even when one long line inside it stops rustfmt.
 - A [comment before the semicolon](../../crates/rsc-fmt/tests/fixtures/statement-layout/semicolon-comments-default.rs) gets the same count. Rustfmt deletes that comment from a type alias, a module declaration and a tuple struct. The formatter keeps it.
 - An item or implementation whose type cannot fit keeps its source, as in rustfmt.
-
-A `const` block argument can print 101 columns in both tools: rustfmt measures it without `const `. A method call with that argument stays at 114 columns in rustfmt. The formatter moves the argument below the method.
+- Both tools can give a `const` block argument 101 columns. Rustfmt omits `const ` from its measurement and leaves a 114-column call. The formatter moves the argument below the method.
 
 ### Stable output when the reference changes twice
 
-The formatter reaches the stable layout in one pass. Where rustfmt needs two passes, the second pass is the approved target:
-the `image` 0.25.10 [PNM decoder return](../../crates/rsc-fmt/tests/fixtures/return-width), a [nested `return Err(..)`](../../crates/rsc-fmt/tests/fixtures/return-receiver), a [callback in 13 nested blocks](../../crates/rsc-fmt/tests/fixtures/callback-width/stable.rs) and three [async calls](../../crates/rsc-fmt/tests/fixtures/async-assignment).
-`cargo xtask compare-fmt` checks the exact source and both reference outputs for each approved input. A change to the source cancels the approval.
+One call returns the stable layout. The approved second-pass targets cover the `image` 0.25.10 [PNM decoder](../../crates/rsc-fmt/tests/fixtures/return-width), a [nested `return Err(..)`](../../crates/rsc-fmt/tests/fixtures/return-receiver), a [nested callback](../../crates/rsc-fmt/tests/fixtures/callback-width/stable.rs) and three [async calls](../../crates/rsc-fmt/tests/fixtures/async-assignment).
+`compare-fmt` checks the source and both reference outputs. The third reference pass must match the second.
 
 After the last match arm, rustfmt removes the comma of `0 => {},` in one pass and moves a separate comment onto that arm in the next. The formatter removes the comma and keeps the comment on its own row, because such a comment often holds a disabled arm.
 
 ### Macro input
 
-A macro can read its tokens before expansion, so the formatter keeps each token and each pair of joint punctuation in a macro call, as in `p!(((x)))` or `vec![1,-2]`. A gap that only `stringify!` shows is layout, as in rustfmt.
+Macro calls keep their tokens and joint punctuation, as in `p!(((x)))` and `vec![1,-2]`.
+A gap that only `stringify!` shows counts as layout.
 
 - A macro group whose elements parse as expressions gets the layout of a call, or of an array for brackets, at the column of the macro. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/expression-groups.rs)
 - A group whose source rows start at multiples of four columns keeps those rows. Other source rows, such as two-space indentation, get the layout of a call.
-- Numeric tokens such as `1 . 0` stay separate: the literal `1.0` can select another arm.
+- Numeric tokens such as `1 . 0` stay separate. The literal `1.0` can select another arm.
 - A group that holds no expression keeps its source, as in `arg!(-c --config <FILE> "...")` or a `quote!` interpolation.
 - A tracing argument such as `?kind` is formatted as a borrow of the same width. `%kind` and `?self.kind` keep their source, as in rustfmt.
 - A chain in a macro starts no row inside a joint `?.`. Pinned rustfmt splits it, which changes what `stringify!` returns ([compiler test](../../crates/rsc-fmt/tests/fixtures/attribute-input/source.rs)).
-- Rustfmt can add a comma inside `vec!` when a tuple wraps. The formatter keeps the input: a local `vec!` can reject that comma ([compiler test](../../crates/rsc-fmt/tests/fixtures/attribute-input/source.rs)).
-- A multiline string in a macro argument keeps its indentation ([issue 2973](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2973.rs)): `stringify!` returns 30 bytes before and 37 after rustfmt.
+- A local `vec!` can reject the comma that rustfmt adds when a tuple wraps ([compiler test](../../crates/rsc-fmt/tests/fixtures/attribute-input/source.rs)).
+- A multiline string keeps its indentation. In [issue 2973](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue-2973.rs), `stringify!` returns 30 bytes before rustfmt and 37 after.
 - In `macro_rules!`, the formatter wraps calls and lays out a one-row expansion block. It replaces each `$name` with an identifier of the same width and restores it. A definition keeps its source when a rewritten expansion row would pass the limit.
 
-An attribute macro can read its whole item, and a derive can read its fields. The formatter works from syntax and cannot resolve the macro behind a name, so it checks a changed item against its original tokens:
+An attribute macro can inspect its whole item. A derive can inspect its fields.
+The formatter checks changed items against their original tokens without resolving macro names.
 
 - Punctuation spacing returns to the source. A statement whose rewrite changes a token or a delimiter keeps its spelling.
 - The rest of the item keeps the layout only if the item then has fewer columns past the limit. Formatted code therefore keeps such an item.
@@ -115,7 +122,8 @@ An attribute macro can read its whole item, and a derive can read its fields. Th
 
 ### When rustfmt changes program behavior
 
-Where the same compiler gives another result after rustfmt, the formatter keeps the meaning. Each correction has a reproducer, the pinned reference and an independent target. The [fixture record](../../crates/rsc-fmt/tests/fixtures/rustfmt/README.md#compiler-evidence-for-preserved-targets) lists them. `cargo xtask test -p rsc-fmt --test attribute_macros` runs the compiler examples.
+The [compiler examples](../../crates/rsc-fmt/tests/fixtures/rustfmt/README.md#compiler-evidence-for-preserved-targets) show why each correction matters.
+Run them with `cargo xtask test -p rsc-fmt --test attribute_macros`.
 
 #### A comma selects a different macro arm
 
@@ -131,15 +139,18 @@ pub fn branch() -> u8 {
 }
 ```
 
-The source returns `1`. Rustfmt wraps the tuple and adds a comma, so the program returns `2`. The formatter keeps `1`. The macro matches the tuple of [fixture 1468](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-1468.rs).
+The macro returns `1` for the tuple in [fixture 1468](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue-1468.rs).
+Rustfmt wraps the tuple and adds a comma, selecting the arm that returns `2`.
 
 #### An import changes which function runs
 
-Rustfmt removes `::self` from `use parser::token::self;`. The import then also brings in the function `parser::token`, which takes precedence over a glob import: the program returns `2` instead of `1` ([rustfmt #7138](https://github.com/rust-lang/rustfmt/issues/7138)).
+Removing `::self` from `use parser::token::self;` also imports the function `parser::token`.
+It takes precedence over a glob import and changes the result from `1` to `2` ([rustfmt #7138](https://github.com/rust-lang/rustfmt/issues/7138)).
 
 #### Formatting must preserve visibility and invalid imports
 
-Rustfmt removes `pub` from an associated type in [issue 5027](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue_5027.rs), which an attribute can read. It deletes the first of three invalid imports in [issue 6558](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue_6558.rs), which can turn a failed build into a passing one. The formatter keeps both.
+An attribute can read the `pub` that rustfmt removes from an [associated type](../../crates/rsc-fmt/tests/fixtures/rustfmt/preserved/issue_5027.rs).
+Deleting an [invalid import](../../crates/rsc-fmt/tests/fixtures/rustfmt/source/issue_6558.rs) can hide a build error. The formatter keeps both.
 
 #### Other compiler examples
 
@@ -193,9 +204,9 @@ Both tools join `} else\n    if b {`. Under `#[expect(clippy::suspicious_else_fo
 ### Comment preservation
 
 - A comment after the last match arm stays on its own row ([issues 3532 and 4037](../../crates/rsc-fmt/tests/fixtures/rustfmt/README.md#comment-preservation)). A comment between `macro_rules` and `!` stays (issue 6985).
-- A `//~^` diagnostic marker stays on its own row: it refers to the previous line ([Bevy derive tests](../../crates/rsc-fmt/tests/fixtures/bevy-derive/README.md)).
+- A `//~^` marker stays on its own row because it refers to the previous line ([Bevy derive tests](../../crates/rsc-fmt/tests/fixtures/bevy-derive/README.md)).
 - A comment between a module name and its brace, inside an import name, or after a final import stays. Rustfmt deletes it.
-- Two spaces at the end of a `///` line stay: they can mark a Markdown line break.
+- Two trailing spaces in a `///` comment can mark a Markdown line break. The formatter keeps them.
 - After an item with an attribute row, a trailing comment group starts again ([example](../../crates/rsc-fmt/tests/fixtures/statement-layout/comment-groups-default.rs)).
 - A comment in a sorted import group reaches its stable position in one pass. Rustfmt needs two.
 - `unsafe // before\n{ /* after */ \n}` keeps both comments. Pinned rustfmt fails with `left behind trailing whitespace`.
@@ -205,14 +216,18 @@ Both tools join `} else\n    if b {`. Under `#[expect(clippy::suspicious_else_fo
 
 #### Empty type arguments before a comparison or shift
 
-Rustfmt turns `x as i32<> < 0` into `x as i32 < 0`, which the compiler rejects ([rustfmt #4621](https://github.com/rust-lang/rustfmt/issues/4621)); the same holds for `<<`. The formatter keeps `<>` before `<` and `<<`.
+The formatter keeps `<>` before `<` and `<<`. Without it, the compiler rejects `x as i32 < 0` ([rustfmt #4621](https://github.com/rust-lang/rustfmt/issues/4621)).
+
+#### Comments before punctuation
 
 - Rustfmt can write a second comma after a match arm comment, as in `0 => x,\n/* default */,` ([#6373](https://github.com/rust-lang/rustfmt/issues/6373), [#6759](https://github.com/rust-lang/rustfmt/issues/6759), [#5784](https://github.com/rust-lang/rustfmt/issues/5784), [#7133](https://github.com/rust-lang/rustfmt/issues/7133)). The formatter keeps one comma ([examples](../../crates/rsc-fmt/tests/fixtures/arm-comment-comma/default.rs)).
 - Rustfmt puts `};` after a line comment in `use library::{a /*a*/, // note\n};`. The formatter puts the brace on its own row.
 
 ### Tree comparison
 
-The qualification compares grammatical roles, token spellings and documentation comments. It ignores ordinary trivia and checks macro delimiters, spacing and literals separately. These spelling changes outside macros are equal:
+The comparison checks grammatical roles, token spellings and documentation comments.
+It ignores ordinary trivia and checks macro delimiters, spacing and literals separately.
+The following rules apply outside macros.
 
 | Change | Rule |
 | --- | --- |
@@ -224,32 +239,23 @@ The qualification compares grammatical roles, token spellings and documentation 
 | Match arms | A single tail expression with or without its block and arm comma. |
 | Commas | Optional trailing commas. The comma of a one-element tuple stays. |
 | Closures | The optional comma before the closing pipe. Braces around one tail expression of an untyped closure. |
-| Tuple fields | Style 2021 separates adjacent numeric fields with a space; style 2024 joins them. |
+| Tuple fields | Style 2021 separates adjacent numeric fields with a space. Style 2024 joins them. |
 | Empty generics, binders and `where` | Empty parameter lists, `for<>` before a trait path in a `where` clause, a `where` without predicates. |
-| Empty statements | A lone semicolon; a final semicolon after a jump. |
-| ABI and shebang | An implicit C ABI and explicit `extern "C"`; trailing spaces of a shebang line. |
-
-## Fix a layout difference
-
-1. Reduce the file to the smallest example that still differs.
-2. Record both passes of pinned rustfmt in each style. A new disagreement needs the owner.
-3. Add the example to a [contract test](../../crates/rsc-fmt/tests/contracts.rs). Its source must be a pinned rustfmt fixed point.
-4. Change the function that decides. Check both sides of the width limit, and the one-row and wrapped spellings.
-5. Run `cargo xtask test -p rsc-fmt`. Check the corpus and crates.io comparisons for lost matches.
+| Empty statements | A lone semicolon or a final semicolon after a jump. |
+| ABI | An implicit C ABI and explicit `extern "C"` compare equal. |
+| Shebang | Ignore trailing spaces. |
 
 ## Qualification
 
-1. `cargo xtask test -p rsc-fmt --test conformance` compares both default styles with every pinned fixture ([provenance](../../crates/rsc-fmt/tests/fixtures/rustfmt/README.md)).
-2. `cargo xtask test -p rsc-fmt --test contracts` runs the regressions and replays the fuzz corpus. `cargo xtask fuzz formatter --build` builds the fuzz target.
-3. `cargo xtask compare-fmt --manifest FILE --capture DIR` runs pinned rustfmt twice on isolated copies and saves sources, references, tool identities and checksums. A manifest row is an edition, a tab and a path. `--replay` repeats the comparison offline without rustfmt.
-4. `cargo xtask compare-fmt --manifest FILE --review CHANNEL DIR` saves an installed toolchain's behavior. `--against` compares two reviews offline. Only the owner changes the pin.
-5. The **Formatter comparison** workflow (`.github/workflows/formatter.yml`) runs the comparison on `all`, `top:N` or named crates.io packages. Locally: `python3 -B .github/formatter.py local semver,itoa`.
+The [project comparison](../../CONTRIBUTING.md#formatter-comparison) checks each file in both styles. Only `exact` and `correction` pass.
 
 | Outcome | Meaning |
 | --- | --- |
 | `exact` | The native output equals the reference. |
 | `correction` | The native output equals an approved target. |
-| `rustfmt accepts` | Rustfmt returns the native output unchanged. It needs a reason in this guide. |
+| `rustfmt accepts` | Rustfmt leaves a different layout unchanged. Review and explain the difference. |
 | `rustfmt edits` | Rustfmt changes the native output. This is a defect. |
+| `reference conflict` | Rustfmt changes its own output without an approved target. |
+| `declined`, `unstable`, `structure` | The formatter refused the file, changed its output again or changed syntax or macro tokens. |
 
-A declined, unstable or `structure` row (changed tree or macro token) fails a report.
+The [crates.io report](../../.github/workflows/formatter.yml) lists layout differences separately. A safety failure or a missing crate result fails the report.
