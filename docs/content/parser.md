@@ -48,6 +48,7 @@ Keep the source and configuration fixed for one request. Choose the reader by th
 | `Crate::read` | Supply the root, edition, external names, configuration and file loader. Read modules, imports and visibility. |
 | `expand::Expanded::read` | Add a unit key and cancellation check. Expand local declarative macros and read the resulting crate with `facts()`. |
 | `expand::Project::read` | Supply configured units, dependency aliases, a host and a cancellation check. Use `view` to select a unit. |
+| `written` | Supply the root node of one file and a byte. Read the names that its items and imports bind there, as written. |
 
 Give host and target builds distinct unit keys. Supply the matching library sources as units.
 For file and environment reads, `Ok(None)` means absent. Report a denied, unsupported or failed read separately.

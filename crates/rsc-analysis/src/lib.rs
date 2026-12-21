@@ -1,5 +1,6 @@
 //! Shared method selection for a compiler-validated Rust crate root, the local names of one function ([`Locals`]),
 //! the types that its syntax states ([`Declared`]) and the types of its expressions from the crate ([`Typed`]).
+//! [`written`] gives a host the names that the items and the imports bind at a byte, beside the locals.
 //!
 //! The host supplies one complete, active crate with the standard prelude.
 //! This comparison covers direct shared calls and range indexing on reference parameters. Other inputs stay incomplete.
@@ -23,6 +24,7 @@ use rsc_syntax::{Edition, Element, Kind, SyntaxNode, SyntaxTree};
 pub use declared::{Declared, INTEGERS, Type};
 pub use infer::{Expected, LocalUse, SelfKind, Size, Ty, Typed, Types};
 pub use locals::{Local, LocalKind, Locals};
+pub use rsc_resolve::{Written, written};
 use scope::Scope;
 pub use sequence::{Iteration, Sequence};
 pub use types::{Base, Receiver};

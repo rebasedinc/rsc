@@ -1624,6 +1624,74 @@ impl<'t> Collector<'t, '_> {
     }
 }
 
+/// A name that an item or a `use` item of one file binds in a scope, as the file writes it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Written<'t> {
+    /// The name in the scope. A glob import has `*`.
+    pub name: &'t str,
+    /// The keyword of the item, such as `fn` or `use`.
+    pub keyword: &'t str,
+    /// The path that an import names, with its last name. A glob import has the path of its module. An item has none.
+    pub path: Vec<&'t str>,
+    /// The path of an import starts with `::`.
+    pub global: bool,
+    /// A block binds the name, and not the module.
+    pub block: bool,
+}
+
+/// Each name that the items and the `use` items bind where byte `at` of the file `root` stands: those of each block
+/// around `at`, the innermost block first, then those of the module that holds it. No `cfg` attribute removes a name,
+/// and no macro adds one. An `extern crate` item and an import with `as _` give no name.
+#[must_use]
+pub fn written(root: SyntaxNode<'_>, at: usize) -> Vec<Written<'_>> {
+    let mut scopes = vec![root];
+    for node in root
+        .descendants()
+        .filter(|n| n.range().start < at && at < n.range().end)
+    {
+        match node.kind() {
+            // The names around a module do not reach its body.
+            N::Item if header(&direct(node)).0 == "mod" => scopes = vec![node],
+            N::Block => scopes.push(node),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for scope in scopes.iter().rev() {
+        let block = scope.kind() == N::Block;
+        for item in scope.child_nodes().filter(|c| c.kind() == N::Item) {
+            let (keyword, name) = header(&direct(item));
+            match keyword {
+                "use" => found.extend(leaves(item).into_iter().filter(|leaf| !leaf.anonymous).map(|leaf| {
+                    let mut path = leaf.path;
+                    path.extend(leaf.name.map(|(name, _)| name));
+                    Written {
+                        name: leaf.name.map_or("*", |_| leaf.binding),
+                        keyword,
+                        path,
+                        global: leaf.global,
+                        block,
+                    }
+                })),
+                "fn" | "struct" | "enum" | "union" | "trait" | "type" | "const" | "static" | "mod" | "macro_rules"
+                | "macro"
+                    if name != "_" =>
+                {
+                    found.push(Written {
+                        name,
+                        keyword,
+                        path: Vec::new(),
+                        global: false,
+                        block,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
 /// One import of a `use` item, as its tree writes it.
 pub(crate) struct Leaf<'t> {
     pub(crate) path: Vec<&'t str>,

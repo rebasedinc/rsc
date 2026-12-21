@@ -8,7 +8,7 @@
 
 mod collect;
 pub mod expand;
-pub use collect::Ns as Namespace;
+pub use collect::{Ns as Namespace, Written, written};
 mod levels;
 mod resolve;
 
