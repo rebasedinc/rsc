@@ -803,3 +803,139 @@ fn configured_rounds() {
         assert_eq!(values, expected);
     }
 }
+
+/// A forwarded literal or path must include its closing marker. A stray marker selects the fallback arm.
+#[test]
+fn forwarded_fragment_ends() {
+    let source = r#"
+        mod data { pub const N: usize = 7; }
+        macro_rules! make {
+            ($ok:expr, $size:expr, $path:path) => {
+                const GOOD: bool = $ok;
+                const TABLE: [usize; $size] = [$path; $size];
+            };
+            ($($other:tt)*) => { const WRONG: bool = false; };
+        }
+        macro_rules! pass {
+            ($lo:literal, $hi:literal, $len:literal, $p:path) => {
+                make!($lo <= 5 && 5 <= $hi, $len, $p);
+            }
+        }
+        pass!(1, 8, 4, data::N);
+        fn read() -> (bool, usize) { (GOOD, TABLE[3]) }
+    "#;
+    let view = expand(source, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let [_, inner] = view.calls() else {
+        panic!("one forwarded call")
+    };
+    assert_eq!(
+        (inner.name.as_str(), inner.parent, inner.arm),
+        ("make", Some(0), Some(0))
+    );
+    let facts = view.facts();
+    let root = facts.files().next().expect("root").1.root();
+    let mut items = root.child_nodes().skip(3);
+    let good = items.next().expect("condition");
+    let table = items.next().expect("array");
+    let read = items.next().expect("reader");
+    for (name, item) in [("GOOD", good), ("TABLE", table)] {
+        assert_eq!(
+            facts.named(0, read.range().start, &[name], true),
+            Some(Named::Local(0, item.range().start))
+        );
+    }
+    let at = source.find("4, data").expect("size");
+    let uses = view.uses("lib.rs", 0, at).collect::<Vec<_>>();
+    assert_eq!(uses.len(), 2);
+    for copy in uses {
+        assert_eq!(copy.span.range, at..at + 1);
+        assert_eq!(copy.step.call, 1);
+        assert_eq!(view.origin("lib.rs", copy.range.start).as_ref(), Some(&copy));
+    }
+}
+
+/// An opaque argument keeps its physical nesting budget.
+/// Counting each capture as a source group loses the last arm and the next item.
+#[test]
+fn recursive_expression_groups() {
+    let source = r#"
+        macro_rules! descend {
+            ($n:expr, $head:ident $($tail:ident)*) => { descend!(($n - 1), $($tail)*); };
+            ($n:expr,) => { const LAST: usize = $n; };
+        }
+        descend!(32, T T T T T T T T T T T T T T T T T T T T T T T T T T T T T T T T);
+        const AFTER: [u8; LAST] = [];
+    "#;
+    let view = expand(source, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let base = view.calls().last().expect("base case");
+    assert_eq!((base.arm, base.parent), (Some(1), Some(31)));
+    let facts = view.facts();
+    let root = facts.files().next().expect("root").1.root();
+    let mut items = root.child_nodes().skip(1);
+    let last = items.next().expect("base declaration");
+    let after = items.next().expect("array");
+    assert_eq!(
+        facts.named(0, after.range().start, &["LAST"], true),
+        Some(Named::Local(0, last.range().start))
+    );
+    let mut literals = last.literals();
+    assert_eq!(literals.next().expect("initial size").text(), b"32");
+    assert_eq!(literals.map(|l| l.text()).collect::<Vec<_>>(), [b"1"; 32]);
+    assert_eq!(last.operators().map(|op| op.text()).collect::<Vec<_>>(), [b"-"; 32]);
+}
+
+/// An attribute can precede a type and a literal tag can select another arm.
+/// Starting the type parser on either token invents an ambiguity or a type error.
+#[test]
+fn type_arm_dispatch() {
+    let source = r#"
+        macro_rules! emit {
+            ($(#[$a:meta])* $t:ty) => { emit!(@item $t); };
+            (@item $t:ty) => { pub type Word = $t; };
+        }
+        emit!(#[doc = "width"] u16);
+        pub const VALUE: Word = 65535u16;
+    "#;
+    let view = expand(source, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let [outer, inner] = view.calls() else {
+        panic!("two arms")
+    };
+    assert_eq!((outer.arm, inner.arm, inner.parent), (Some(0), Some(1), Some(0)));
+    let facts = view.facts();
+    let root = facts.files().next().expect("root").1.root();
+    let mut items = root.child_nodes().skip(1);
+    let alias = items.next().expect("alias");
+    let value = items.next().expect("constant");
+    assert_eq!(
+        facts.named(0, value.range().start, &["Word"], false),
+        Some(Named::Local(0, alias.range().start))
+    );
+}
+
+/// The matcher considers a whole punctuation token. Splitting a joint operator commits to an invalid type.
+/// A real type start still competes with a token tree, even across edition changes.
+#[test]
+fn type_start_tokens() {
+    for (arg, arm) in [
+        ("<-", 1),
+        ("!=", 1),
+        ("::core::primitive::u8", 0),
+        ("&&u8", 0),
+        ("<<=", 1),
+        ("_", 0),
+    ] {
+        let src = format!("macro_rules! m {{ ($t:ty)=>{{}}; ($t:tt)=>{{}} }} m!({arg});");
+        let view = expand(&src, Edition::E2024);
+        assert_eq!(view.gaps(), &[], "{arg}");
+        assert_eq!(view.calls()[0].arm, Some(arm), "{arg}");
+    }
+    let src = "macro_rules! m { ($($x:tt)* $t:ty)=>{}; ($($y:tt)*)=>{} } m!(gen);";
+    let old = expand(src, Edition::E2021);
+    assert_eq!(old.gaps()[0].reason, Error::Ambiguous);
+    let new = expand(src, Edition::E2024);
+    assert_eq!(new.gaps(), &[]);
+    assert_eq!(new.calls()[0].arm, Some(1));
+}

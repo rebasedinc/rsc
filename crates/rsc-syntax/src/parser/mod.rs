@@ -875,12 +875,37 @@ impl<'s> Parser<'s> {
         self.bump();
         let mut balanced = true;
         self.nested(|p| {
-            while !p.eof() && !p.closing() {
-                if p.group_end().is_some() {
+            // Keep each forwarded operand's node without charging it to the source depth.
+            let mut invisible = Vec::new();
+            while !p.eof() {
+                if matches!(p.current(), Some(Kind::Punct(b'(' | b')')))
+                    && let Some((_, open)) = p.token_origin().and_then(|o| o.invisible)
+                {
+                    if open {
+                        // Recovery can cross a written delimiter and leave a marker on this stack.
+                        if invisible.len() == GROUP_LIMIT {
+                            p.stop_depth();
+                            break;
+                        }
+                        invisible.push(p.mark());
+                        p.bump();
+                    } else if let Some(mark) = invisible.pop() {
+                        p.bump();
+                        p.finish(mark, N::TokenTree);
+                    } else {
+                        break;
+                    }
+                } else if p.closing() {
+                    break;
+                } else if p.group_end().is_some() {
                     balanced &= p.token_tree();
                 } else {
                     p.bump();
                 }
+            }
+            if let Some(mark) = invisible.first() {
+                p.diagnostic_at(mark.token, E::Delimiter);
+                balanced = false;
             }
         });
         if !self.eat(end.as_bytes()) {

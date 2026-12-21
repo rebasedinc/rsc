@@ -322,7 +322,21 @@ impl TokenBuffer {
             p.end
         };
         let end = super::offset(self.leaves(), self.bytes.len(), end);
-        Ok(self.starts.partition_point(|&s| s < end) - at)
+        let mut end = self.starts.partition_point(|&s| s < end);
+        // The grammar skips some invisible delimiters as trivia. Return the
+        // closing markers of this capture, even when it ends in a forwarded path or literal.
+        let closes = |i| matches!(self.origin(i).and_then(|o| o.invisible), Some((_, false)));
+        if closes(end) {
+            let mut depth = 0usize;
+            for (_, open) in self.origins[at..end].iter().filter_map(|o| o.invisible) {
+                depth = if open { depth + 1 } else { depth.saturating_sub(1) };
+            }
+            while depth > 0 && closes(end) {
+                end += 1;
+                depth -= 1;
+            }
+        }
+        Ok(end - at)
     }
 }
 

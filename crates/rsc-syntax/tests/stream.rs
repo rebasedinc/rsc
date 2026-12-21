@@ -109,3 +109,44 @@ fn string_tokens() {
         assert_eq!(kind.string_value(text).as_deref(), want);
     }
 }
+
+/// A strict capture must consume its own closing delimiters. A following empty visibility belongs to the next capture.
+#[test]
+fn invisible_fragment_extent() {
+    let span = Span {
+        unit: 0,
+        file: 0,
+        range: 8..9,
+        edition: Edition::E2024,
+        context: 1,
+    };
+    let marker = |kind, open| InputToken {
+        kind: Kind::Whitespace,
+        text: "",
+        spacing: Spacing::Alone,
+        invisible: Some((Invisible::MetaVar(kind), open)),
+        span: &span,
+    };
+    let stream = TokenBuffer::new(
+        Edition::E2024,
+        [
+            marker(Fragment::Path, true),
+            marker(Fragment::Path, true),
+            InputToken {
+                kind: Kind::Ident,
+                text: "T",
+                spacing: Spacing::Alone,
+                invisible: None,
+                span: &span,
+            },
+            marker(Fragment::Path, false),
+            marker(Fragment::Path, false),
+            marker(Fragment::Vis, true),
+            marker(Fragment::Vis, false),
+        ],
+    )
+    .expect("balanced");
+    assert_eq!(stream.fragment(Fragment::Path), Ok(5));
+    assert_eq!(stream.fragment_at(Fragment::Ty, 1), Ok(3));
+    assert_eq!(stream.fragment_at(Fragment::Path, 2), Ok(1));
+}

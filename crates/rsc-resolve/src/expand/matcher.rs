@@ -41,8 +41,9 @@ impl Spec {
         })
     }
 
-    fn starts(self, p: &Piece, edition: Edition) -> bool {
+    fn starts(self, input: &[Piece], edition: Edition) -> bool {
         use Fragment as F;
+        let Some(p) = input.first() else { return false };
         if let Some((Invisible::MetaVar(kind), true)) = p.invisible {
             return match self {
                 Self::Tree => true,
@@ -69,6 +70,33 @@ impl Spec {
             Self::Opaque(F::Literal) => literal,
             Self::Opaque(F::Meta) => name || p.text() == ":",
             Self::Opaque(F::Block) => p.text() == "{",
+            // Decide competition with a literal or another capture before committing to the type grammar.
+            Self::Opaque(F::Ty) => match p.kind {
+                Kind::Ident | Kind::RawIdent | Kind::Lifetime | Kind::RawLifetime => true,
+                Kind::Keyword | Kind::ForcedKeyword => {
+                    let text = p.text();
+                    matches!(
+                        text.strip_prefix("k#").unwrap_or(text),
+                        "crate"
+                            | "self"
+                            | "Self"
+                            | "super"
+                            | "extern"
+                            | "fn"
+                            | "for"
+                            | "impl"
+                            | "unsafe"
+                            | "typeof"
+                            | "dyn"
+                    )
+                }
+                Kind::Punct(_) => match compound(input) {
+                    1 => matches!(p.text(), "(" | "[" | "?" | "!" | "<" | "&" | "*" | "_"),
+                    2 => matches!((p.text(), word(input, 1)), (":", ":") | ("&", "&") | ("<", "<")),
+                    _ => false,
+                },
+                _ => false,
+            },
             Self::Opaque(F::Expr | F::Expr2021) => {
                 let modern = self == Self::Opaque(F::Expr) && edition >= Edition::E2024;
                 match p.text() {
@@ -326,9 +354,7 @@ impl Program {
                             });
                             t.log = Some(log.len() - 1);
                         } else {
-                            if token.is_some_and(|a| spec.starts(a, edition))
-                                && capture.replace((t, name, spec)).is_some()
-                            {
+                            if spec.starts(&args[at..], edition) && capture.replace((t, name, spec)).is_some() {
                                 return Err(Error::Ambiguous);
                             }
                             continue;
@@ -458,6 +484,7 @@ fn compound(tokens: &[Piece]) -> usize {
         (":", ":")
             | ("=", ">")
             | ("-", ">")
+            | ("<", "-")
             | (".", ".")
             | ("<", "<")
             | (">", ">")
@@ -560,7 +587,7 @@ impl Template<'_, '_, '_> {
                 // Pass both tokens through with their own definition sites.
                 let Some((spec, levels)) = self.program.variables.get(name) else {
                     let variable = tokens.get(i + 1).ok_or(Error::Definition)?;
-                    if !Spec::Ident.starts(variable, tokens[i].span.edition) {
+                    if !Spec::Ident.starts(&tokens[i + 1..], tokens[i].span.edition) {
                         return Err(Error::Definition);
                     }
                     self.emit(tokens[i].clone(), slot, path, None)?;
