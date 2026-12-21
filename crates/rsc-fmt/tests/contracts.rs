@@ -11809,10 +11809,11 @@ fn f() {
 }
 
 /// Rustfmt fits the callee of a returned function in the width of the whole call. Then it adds the parentheses.
-/// A callee that needs two rows puts its method below the receiver when the method fits there. Rustfmt measures that
-/// row from the left margin, so the empty parentheses split unless the receiver starts near the margin.
+/// A callee that needs two rows puts its method below the receiver when the method fits there.
 /// The formatter kept a row of 101 columns or wrapped the argument of the method. It never split the parentheses.
-/// The cases stand on both sides of each width. The target is the pinned rustfmt output in both styles.
+/// Rustfmt adds the column of the receiver to that row, so it also splits parentheses that fit. The formatter then
+/// copied that split. The cases stand on both sides of each width. The target is the pinned rustfmt output in both
+/// styles, except for the four method rows that hold `()` within 100 columns.
 #[test]
 fn a_returned_function_fits_its_callee_before_its_empty_parentheses() {
     let source = br#"fn savepoints() -> Result<()> {
@@ -11849,8 +11850,7 @@ fn a_returned_function_fits_its_callee_before_its_empty_parentheses() {
             );
             assert_eq!(
                 connection
-                    .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text")?(
-                )?,
+                    .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text")?()?,
                 vec![save1_text, save2_text],
             );
             assert_eq!(
@@ -11861,8 +11861,7 @@ fn a_returned_function_fits_its_callee_before_its_empty_parentheses() {
             );
             check(
                 connection
-                    .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text")?(
-                )?,
+                    .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text")?()?,
                 vec![save1_text, save2_text],
             );
             check(
@@ -11879,8 +11878,7 @@ fn a_returned_function_fits_its_callee_before_its_empty_parentheses() {
             );
             connection.select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.le")?()?;
             connection
-                .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len")?(
-            )?;
+                .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len")?()?;
             connection
                 .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len DESCx")?(
             )?;
@@ -11899,13 +11897,15 @@ fn a_returned_function_fits_its_callee_before_its_empty_parentheses() {
     connection
         .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len DESC, te")?()?;
     connection
-        .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len DESC, tex")?(
-    )?;
+        .select::<String>("SELECT text FROM text ORDER BY text.idx ASC, text.len DESC, tex")?()?;
     Ok(())
 }
 "#;
     check_launch_pairs(source, target);
     check_launch_pairs(target, target);
+    // Formatted code holds the split of rustfmt.
+    let split = String::from_utf8_lossy(target).replace("?()?;", "?(\n)?;");
+    check_launch_pairs(split.as_bytes(), target);
 }
 
 /// A nested call leaves its sole argument the rest of its 60 columns. A macro group and an array pass that width on.

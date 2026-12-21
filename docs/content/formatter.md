@@ -87,6 +87,13 @@ Two cases permit a tie. A [comment precedes a match arrow](../../crates/rsc-fmt/
 - An item or implementation whose type cannot fit keeps its source, as in rustfmt.
 - Both tools can give a `const` block argument 101 columns. Rustfmt omits `const ` from its measurement and leaves a 114-column call. The formatter moves the argument below the method.
 
+### When rustfmt measures a row from the wrong column
+
+`connection.select(..)?()` calls the function that a method returns. Its method can move below the receiver.
+Rustfmt then adds the column of the receiver to the method row. It writes `?(` and `)?;` on two rows, although `()?;` fits.
+The formatter keeps `()` on the method row up to the width limit. Past the limit, it splits them as rustfmt does.
+Rustfmt edits the native row, so the [comparison](#qualification) reports `rustfmt edits` for such a file. [Contract test](../../crates/rsc-fmt/tests/contracts.rs)
+
 ### Stable output when the reference changes twice
 
 One call returns the stable layout. The approved second-pass targets cover the `image` 0.25.10 [PNM decoder](../../crates/rsc-fmt/tests/fixtures/return-width), a [nested `return Err(..)`](../../crates/rsc-fmt/tests/fixtures/return-receiver), a [nested callback](../../crates/rsc-fmt/tests/fixtures/callback-width/stable.rs) and three [async calls](../../crates/rsc-fmt/tests/fixtures/async-assignment).
@@ -254,7 +261,7 @@ The [project comparison](../../CONTRIBUTING.md#formatter-comparison) checks each
 | `exact` | The native output equals the reference. |
 | `correction` | The native output equals an approved target. |
 | `rustfmt accepts` | Rustfmt leaves a different layout unchanged. Review and explain the difference. |
-| `rustfmt edits` | Rustfmt changes the native output. This is a defect. |
+| `rustfmt edits` | Rustfmt changes the native output. This is a defect, unless a [correct width](#when-rustfmt-measures-a-row-from-the-wrong-column) causes it. |
 | `reference conflict` | Rustfmt changes its own output without an approved target. |
 | `declined`, `unstable`, `structure` | The formatter refused the file, changed its output again or changed syntax or macro tokens. |
 

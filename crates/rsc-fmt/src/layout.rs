@@ -6042,23 +6042,19 @@ struct BrokenChain {
     indent: ChainIndent,
     assignment: bool,
     root_line: Option<usize>,
-    /// The column of the receiver. A receiver in parentheses that span rows gives the indentation of its last row.
-    column: usize,
 }
 
 impl BrokenChain {
     /// Calling a method result ends the continuation, even when the new argument list is empty.
-    /// Return the column of the receiver when the callee ends below it.
-    fn align_returned_call(&mut self, call: SyntaxNode<'_>, lines: &mut Lines<'_>) -> LayoutResult<Option<usize>> {
+    fn align_returned_call(&mut self, call: SyntaxNode<'_>, lines: &mut Lines<'_>) -> LayoutResult<()> {
         if self.indent == ChainIndent::Continuation
             && self.span.start == call.range().start
             && chains::returned_function(call).is_some()
         {
             lines.depth = lines.depth.checked_sub(1).ok_or_else(|| call.range())?;
             self.indent = ChainIndent::Aligned;
-            return Ok(Some(self.column));
         }
-        Ok(None)
+        Ok(())
     }
 }
 
@@ -7133,7 +7129,6 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 chains.push(BrokenChain {
                     split_last,
                     root_line: chain.block_root().then_some(lines.start),
-                    column: lines.column(),
                     span: chain.span,
                     first_dot: chain.first_dot,
                     indent,
@@ -8200,18 +8195,15 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                 closing_punctuation(lim, &source[part.range.end..], false, lists.iter().rev()).0,
                             ),
                         );
-                // Rustfmt splits the empty parentheses of a returned function when they do not fit after the callee
-                // (`wrap_items`). It measures the last row of a callee with several rows from the left margin, within
-                // the width that remains after the column of the receiver.
+                // The empty parentheses of a returned function split only when they do not fit after the callee.
+                // Rustfmt also splits them below a receiver, because it adds the column of the receiver to the row of
+                // the method (`wrap_items`). A list that starts on this row breaks first.
                 let returned = signature.is_none() && chains::returned_function(owner).is_some() && {
-                    let receiver = match chains.last_mut() {
-                        Some(chain) => chain.align_returned_call(owner, &mut lines)?,
-                        None => None,
-                    };
+                    if let Some(chain) = chains.last_mut() {
+                        chain.align_returned_call(owner, &mut lines)?;
+                    }
                     let reserve = closing_punctuation(lim, &source[part.range.end..], false, lists.iter().rev()).0;
-                    // A callee on one row leaves the break to a list that starts on this row.
-                    let listed = lists.last().is_some_and(|list| list.on_row(&lines));
-                    (receiver.is_some() || !listed) && after + usize::from(reserve) + receiver.unwrap_or(0) > lim.max
+                    after + usize::from(reserve) > lim.max && !lists.last().is_some_and(|list| list.on_row(&lines))
                 };
                 if call || split_path || returned || split && options.style_edition == crate::StyleEdition::E2021 {
                     lines.write(b"(");
@@ -9696,7 +9688,6 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             },
                             assignment: false,
                             root_line: None,
-                            column: lines.depth * 4,
                         });
                     }
                     if let Some(List {
