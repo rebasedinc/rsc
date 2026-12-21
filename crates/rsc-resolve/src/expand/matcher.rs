@@ -5,6 +5,7 @@ use rsc_syntax::stream::{Fragment, Invisible, TokenBuffer};
 use rsc_syntax::{Edition, Kind};
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 const DEPTH: usize = 32;
 const THREADS: usize = 4096;
@@ -138,27 +139,29 @@ fn repeat(tokens: &[Piece], at: usize) -> Result<Repeat, Error> {
     })
 }
 
-enum Step<'a> {
-    Token(&'a [Piece]),
-    Bind(&'a str, Spec),
+// Literal tokens and variable names refer to the original definition.
+enum Step {
+    Token(Range<usize>),
+    Bind(usize, Spec),
     Enter(Option<usize>),
     Exit(usize, Option<usize>),
     Again(usize),
 }
 
 #[derive(Default)]
-struct Program<'a> {
-    code: Vec<Step<'a>>,
-    variables: BTreeMap<&'a str, (Spec, Vec<usize>)>,
+struct Program {
+    code: Vec<Step>,
+    variables: BTreeMap<Arc<str>, (Spec, Vec<usize>)>,
 }
 
-impl<'a> Program<'a> {
+impl Program {
     fn compile(
         &mut self,
-        tokens: &'a [Piece],
+        tokens: &[Piece],
+        offset: usize,
         path: &mut Vec<usize>,
         edition: Edition,
-        after: &'a [Piece],
+        after: &[Piece],
     ) -> Result<bool, Error> {
         let mut empty = true;
         if path.len() > DEPTH {
@@ -169,7 +172,7 @@ impl<'a> Program<'a> {
             if word(tokens, i) != "$" {
                 empty = false;
                 let next = i + compound(&tokens[i..]);
-                self.code.push(Step::Token(&tokens[i..next]));
+                self.code.push(Step::Token(offset + i..offset + next));
                 i = next;
             } else if word(tokens, i + 1) == "(" {
                 let r = repeat(tokens, i)?;
@@ -179,7 +182,8 @@ impl<'a> Program<'a> {
                 path.push(enter);
                 let tail = &tokens[r.separator.unwrap_or(r.op + 1)..];
                 let nullable = self.compile(
-                    &tokens[r.body],
+                    &tokens[r.body.clone()],
+                    offset + r.body.start,
                     path,
                     edition,
                     if tail.is_empty() { after } else { tail },
@@ -192,7 +196,7 @@ impl<'a> Program<'a> {
                 let again = self.code.len() + 1;
                 self.code.push(Step::Exit(enter, (op != "?").then_some(again)));
                 if let Some(separator) = r.separator {
-                    self.code.push(Step::Token(&tokens[separator..r.op]));
+                    self.code.push(Step::Token(offset + separator..offset + r.op));
                 }
                 self.code.push(Step::Again(enter + 1));
                 if op != "+" {
@@ -203,19 +207,22 @@ impl<'a> Program<'a> {
                 if word(tokens, i + 1) == "{" || word(tokens, i + 1) == "$" {
                     return Err(Error::Feature("macro_metavar_expr"));
                 }
-                let name = word(tokens, i + 1);
-                if word(tokens, i + 2) != ":" || name.is_empty() {
+                let name = i + 1;
+                if word(tokens, i + 2) != ":" || word(tokens, name).is_empty() {
                     return Err(Error::Definition);
                 }
                 let spec = Spec::read(word(tokens, i + 3))?;
                 i += 4;
                 if !spec.follow(if i == tokens.len() { after } else { &tokens[i..] }, edition)
-                    || self.variables.insert(name, (spec, path.clone())).is_some()
+                    || self
+                        .variables
+                        .insert(tokens[name].spelling.clone(), (spec, path.clone()))
+                        .is_some()
                 {
                     return Err(Error::Definition);
                 }
                 empty &= spec == Spec::Opaque(Fragment::Vis);
-                self.code.push(Step::Bind(name, spec));
+                self.code.push(Step::Bind(offset + name, spec));
             }
         }
         Ok(empty)
@@ -247,9 +254,10 @@ struct Bindings<'a> {
     counts: BTreeMap<(usize, Vec<usize>), usize>,
 }
 
-impl<'a> Program<'a> {
-    fn run(
+impl Program {
+    fn run<'a>(
         &self,
+        body: &'a [Piece],
         args: &[Piece],
         edition: Edition,
         buffer: &mut Option<TokenBuffer>,
@@ -278,7 +286,8 @@ impl<'a> Program<'a> {
                 };
                 t.pc += 1;
                 match *step {
-                    Step::Token(p) => {
+                    Step::Token(ref range) => {
+                        let p = &body[range.clone()];
                         if token.is_some()
                             && p.len() == width
                             && p.iter()
@@ -289,7 +298,8 @@ impl<'a> Program<'a> {
                         }
                         continue;
                     }
-                    Step::Bind(name, spec) => {
+                    Step::Bind(index, spec) => {
+                        let name = body[index].text();
                         if spec == Spec::Opaque(Fragment::Vis)
                             && token.is_none_or(|a| a.text() != "pub" && a.invisible.is_none())
                         {
@@ -456,7 +466,7 @@ pub(super) struct Match {
 }
 
 struct Template<'a, 'b, 'c> {
-    program: &'b Program<'a>,
+    program: &'b Program,
     bindings: Bindings<'a>,
     args: &'b [Piece],
     call: (usize, usize),
@@ -525,7 +535,7 @@ impl Template<'_, '_, '_> {
                 self.emit(tokens[i + 1].clone(), slot, path, None)?;
                 let last = self.output.last_mut().ok_or(Error::Definition)?;
                 let step = last.step.as_mut().ok_or(Error::Definition)?;
-                std::sync::Arc::make_mut(step).contribution = super::Contribution::CrateRoot(tokens[i].span.unit);
+                Arc::make_mut(step).contribution = super::Contribution::CrateRoot(tokens[i].span.unit);
                 i += 2;
             } else if matches!(name, "{" | "$") {
                 return Err(Error::Feature("macro_metavar_expr"));
@@ -553,68 +563,75 @@ impl Template<'_, '_, '_> {
     }
 }
 
-pub(super) fn expand(
-    body: &[Piece],
-    args: &[Piece],
-    call: (usize, usize),
+pub(super) struct Rules {
+    tokens: Vec<Piece>,
     edition: Edition,
-    budget: &mut Budget,
-) -> Result<Match, Error> {
-    budget.charge(body.len() + args.len())?;
-    let mut arms = Vec::new();
-    let mut i = 0;
-    while i < body.len() {
-        if !body[i].open() {
-            return Err(Error::Definition);
-        }
-        let end = group_end(body, i)?;
-        if word(body, end + 1) != "="
-            || word(body, end + 2) != ">"
-            || compound(&body[end + 1..]) != 2
-            || !body.get(end + 3).is_some_and(Piece::open)
-        {
-            return Err(Error::Definition);
-        }
-        let mut program = Program::default();
-        program.compile(&body[i + 1..end], &mut Vec::new(), edition, &[])?;
-        let close = group_end(body, end + 3)?;
-        arms.push((program, &body[end + 4..close]));
-        i = close + 1;
-        if i < body.len() {
-            if word(body, i) != ";" {
+    arms: Vec<(Program, Range<usize>)>,
+}
+
+impl Rules {
+    pub(super) fn compile(tokens: Vec<Piece>, edition: Edition) -> Result<Self, Error> {
+        let body = super::interior(&tokens)?;
+        let mut arms = Vec::new();
+        let mut i = 0;
+        while i < body.len() {
+            if !body[i].open() {
                 return Err(Error::Definition);
             }
-            i += 1;
+            let end = group_end(body, i)?;
+            if word(body, end + 1) != "="
+                || word(body, end + 2) != ">"
+                || compound(&body[end + 1..]) != 2
+                || !body.get(end + 3).is_some_and(Piece::open)
+            {
+                return Err(Error::Definition);
+            }
+            let mut program = Program::default();
+            program.compile(&body[i + 1..end], i + 1, &mut Vec::new(), edition, &[])?;
+            let close = group_end(body, end + 3)?;
+            arms.push((program, end + 4..close));
+            i = close + 1;
+            if i < body.len() {
+                if word(body, i) != ";" {
+                    return Err(Error::Definition);
+                }
+                i += 1;
+            }
         }
+        Ok(Self { tokens, edition, arms })
     }
-    let mut buffer = None;
-    for (arm, (program, tokens)) in arms.into_iter().enumerate() {
-        if let Some(bindings) = program.run(args, edition, &mut buffer, budget)? {
-            let captures = bindings
-                .values
-                .iter()
-                .map(|((name, path), range)| Capture {
-                    name: (*name).to_owned(),
-                    repetition: path.clone(),
-                    inputs: args[range.clone()].iter().map(|p| p.span.clone()).collect(),
-                })
-                .collect();
-            let mut template = Template {
-                program: &program,
-                bindings,
-                args,
-                call,
-                output: Vec::new(),
-                budget,
-            };
-            template.write(tokens, 0, &mut Vec::new())?;
-            return Ok(Match {
-                observation: None,
-                arm,
-                captures,
-                output: template.output,
-            });
+
+    pub(super) fn expand(&self, args: &[Piece], call: (usize, usize), budget: &mut Budget) -> Result<Match, Error> {
+        let body = super::interior(&self.tokens)?;
+        let mut buffer = None;
+        for (arm, (program, tokens)) in self.arms.iter().enumerate() {
+            if let Some(bindings) = program.run(body, args, self.edition, &mut buffer, budget)? {
+                let captures = bindings
+                    .values
+                    .iter()
+                    .map(|((name, path), range)| Capture {
+                        name: (*name).to_owned(),
+                        repetition: path.clone(),
+                        inputs: args[range.clone()].iter().map(|p| p.span.clone()).collect(),
+                    })
+                    .collect();
+                let mut template = Template {
+                    program,
+                    bindings,
+                    args,
+                    call,
+                    output: Vec::new(),
+                    budget,
+                };
+                template.write(&body[tokens.clone()], 0, &mut Vec::new())?;
+                return Ok(Match {
+                    observation: None,
+                    arm,
+                    captures,
+                    output: template.output,
+                });
+            }
         }
+        Err(Error::NoMatch)
     }
-    Err(Error::NoMatch)
 }

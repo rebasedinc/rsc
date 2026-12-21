@@ -503,7 +503,7 @@ impl<'s> Expanded<'s> {
         &self,
         path: &str,
         site: &Site<'_>,
-        definition: Option<(Span, Vec<Piece>)>,
+        mut definition: Option<(Span, Vec<Piece>)>,
         limit: usize,
         budget: &mut Budget,
         round: &mut Round,
@@ -523,8 +523,11 @@ impl<'s> Expanded<'s> {
         budget.calls = index;
         let result = if depth > limit {
             Err(Error::Recursion(limit))
-        } else if let Some((span, rules)) = &definition {
-            matcher::expand(interior(rules)?, args, (self.slot(), index), span.edition, budget)
+        } else if let Some((span, rules)) = definition.as_mut() {
+            budget
+                .charge(interior(rules)?.len() + args.len())
+                .and_then(|()| matcher::Rules::compile(std::mem::take(rules), span.edition))
+                .and_then(|program| program.expand(args, (self.slot(), index), budget))
         } else if self.observed
             && matches!(
                 name.as_str(),
