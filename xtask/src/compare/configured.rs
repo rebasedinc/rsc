@@ -1,6 +1,6 @@
 //! Compare configured targets, module paths and nested expansion records on the pinned compiler.
 use super::{compare_findings, spelling::Finding};
-use std::ops::Range;
+use std::{ops::Range, path::PathBuf};
 
 // An automatic host check only invokes drivers for installed targets.
 // An explicit selection, including --pinned, always requires every requested driver result.
@@ -9,9 +9,16 @@ pub(super) fn available(name: &str) -> Result<bool, String> {
         eprintln!("standard: no driver comparison on this host. The permissions case requires Unix.");
         return Ok(false);
     }
-    if name != "platform" {
+    if name != "platform" || libraries()?.try_exists().map_err(|e| e.to_string())? {
         return Ok(true);
     }
+    eprintln!("platform: no driver comparison on this host. The assembly case requires {TARGET}.");
+    Ok(false)
+}
+const TARGET: &str = "--target=x86_64-unknown-linux-gnu";
+
+// Locate the library directory of the x86 Linux target. It exists only for an installed target.
+fn libraries() -> Result<PathBuf, String> {
     let mut query = crate::command("rustc")?
         .args(["--print=target-libdir", TARGET])
         .stdout(std::process::Stdio::piped())
@@ -22,16 +29,21 @@ pub(super) fn available(name: &str) -> Result<bool, String> {
     if !status.success() || path.trim().is_empty() {
         return Err(format!("target query failed ({status})"));
     }
-    if std::path::Path::new(path.trim())
-        .try_exists()
-        .map_err(|e| e.to_string())?
-    {
-        return Ok(true);
-    }
-    eprintln!("platform: no driver comparison on this host. The assembly case requires {TARGET}.");
-    Ok(false)
+    Ok(path.trim().into())
 }
-const TARGET: &str = "--target=x86_64-unknown-linux-gnu";
+
+// Name the `libc` of std. On an x86 Linux host, `rustc-dev` installs a second one, and rustc selects neither (E0464).
+fn libc() -> Result<PathBuf, String> {
+    let root = libraries()?;
+    let manifest = root.join("../../manifest-rust-std-x86_64-unknown-linux-gnu");
+    let files = std::fs::read_to_string(&manifest).map_err(|e| format!("reading {}: {e}", manifest.display()))?;
+    let file = files
+        .lines()
+        .filter_map(|line| line.rsplit_once('/'))
+        .map(|(_, file)| file)
+        .find(|file| file.starts_with("liblibc-") && file.ends_with(".rmeta"));
+    Ok(root.join(file.ok_or("std for x86 Linux lacks libc")?))
+}
 
 pub(super) fn compare(channel: &str, name: &str, expected: &[Finding]) -> Result<(), String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -51,7 +63,7 @@ pub(super) fn compare(channel: &str, name: &str, expected: &[Finding]) -> Result
         .args(["--crate-name=case_group", "-Aclippy::all"]);
     match name {
         "platform" => {
-            driver.arg(TARGET);
+            driver.arg(TARGET).arg(format!("--extern=libc={}", libc()?.display()));
         }
         "modules" => {
             driver.arg("--test");
@@ -64,9 +76,14 @@ pub(super) fn compare(channel: &str, name: &str, expected: &[Finding]) -> Result
 // The driver prints one span per file, range and role, in diagnostic order.
 type Site = (Range<usize>, bool, &'static str, Option<usize>);
 fn matches(line: &str, hit: &Finding) -> bool {
+    let mut message = hit.message.clone();
+    if hit.rule == "clippy::mod_module_files" {
+        // The driver prints the path of the module file with the separator of the host.
+        message = message.replace('/', std::path::MAIN_SEPARATOR_STR);
+    }
     let header = format!(
-        r#""message":{:?},"code":{{"code":"{}","explanation":null}},"level":"warning","spans":["#,
-        hit.message, hit.rule
+        r#""message":{message:?},"code":{{"code":"{}","explanation":null}},"level":"warning","spans":["#,
+        hit.rule
     );
     let mut fields = line.split(r#""file_name":""#);
     if !fields.next().is_some_and(|s| s.contains(&header)) {

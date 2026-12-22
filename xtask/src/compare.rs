@@ -1219,7 +1219,8 @@ fn resolved(line: &str, path: &str, hit: &spelling::Finding) -> bool {
         let Some((file, fields)) = span.split_once(r#"","byte_start":"#) else {
             return false;
         };
-        if r != &(0..0) && file != source {
+        // The driver joins an included file to its directory with the separator of the host.
+        if r != &(0..0) && file.replace(r"\\", "/") != source {
             return false;
         }
         if !fields.starts_with(&format!(r#"{},"byte_end":{},"#, r.start, r.end))
