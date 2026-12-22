@@ -641,6 +641,7 @@ impl<'s> Shape<'s> {
         let mut generic_break = None;
         let mut leading_comment = false;
         let mut empty_call = false;
+        let mut returned = None;
         let mut commented = false;
         let mut before_dot = false;
         while head.kind() == NodeKind::Postfix {
@@ -709,6 +710,11 @@ impl<'s> Shape<'s> {
                 Some(Element::Token(Kind::Punct(b'('), r)) if first_dot.is_none() && call.is_none() => {
                     if receiver.kind() != NodeKind::Postfix {
                         return None;
+                    }
+                    // The tries before the call of a returned function belong to its callee.
+                    if method_suffix(receiver).is_none() {
+                        let width = flat_width(lim, head, r.start, head.range().end, None);
+                        returned = Some((tries, width.map_or(1, |(full, callee)| full - callee)));
                     }
                     let first = children.find(|e| !matches!(e, Element::Token(Kind::Whitespace, _)));
                     leading_comment = matches!(first, Some(Element::Token(Kind::LineComment(_), _)));
@@ -1241,11 +1247,14 @@ impl<'s> Shape<'s> {
             && head
                 .children()
                 .any(|c| matches!(c, Element::Token(Kind::Punct(b','), _)));
+        // Rustfmt fits the callee of a returned function before it adds the returned call (`rewrite_call`). Only the
+        // tries of the callee count again, and the columns of the returned call hold them.
+        let method_tries = returned.map_or(2 * tries, |(outer, call)| (2 * (tries - outer)).saturating_sub(call));
         // A field or await reserves each try once. A single method also reserves it when fitting the call.
         let try_width = if links > 1 || call.is_none() && !empty_call {
             tries
         } else if end == span.end {
-            2 * tries
+            method_tries
         } else {
             // A vertical argument list reserves the try at its opening. A callback has its own reserve.
             usize::from(argument.is_none()) * tries
@@ -1317,10 +1326,10 @@ impl<'s> Shape<'s> {
             Some(width + try_width)
         } else if links == 1
             && closure_body.is_none()
-            && argument.is_some_and(|arg| {
+            && (argument.is_some_and(|arg| {
                 is_closure(arg)
                     || flat_method_argument(lim, arg) && !multiline_tuple(lim, root) && !multiline_call(lim, root)
-            })
+            }) || argument.is_none() && call.is_some_and(|(method, _)| returned_function(method).is_some()))
         {
             // Rustfmt reserves each try when it fits the receiver and again when it fits the method.
             if tries != 0
@@ -1336,7 +1345,7 @@ impl<'s> Shape<'s> {
                     .and_then(block_tail)
                     .and_then(|a0| closure_call_width(lim, a0));
                 flat_width(lim, node, dot, span.end, last_dot)
-                    .map(|(width, _)| width + tail.map_or(0, |body| body + tries) + 2 * tries)
+                    .map(|(width, _)| width + tail.map_or(0, |body| body + tries) + method_tries)
             }
         } else {
             None
@@ -2046,7 +2055,7 @@ impl<'s> Shape<'s> {
         {
             return true;
         }
-        if self.wraps(lim, column + suffix) {
+        if self.wraps(lim, column + suffix) && self.returned_callee().is_none() {
             return true;
         }
         let Some(call) = self.final_call.filter(|call| {
@@ -2168,6 +2177,12 @@ impl<'s> Shape<'s> {
                     (lim.max + self.receiver + if argument.is_none() { tries } else { 0 }).saturating_sub(indent + suffix),
                     column != 0,
                 ))
+    }
+
+    /// The callee of a returned function when this chain is that callee with one method.
+    fn returned_callee(&self) -> Option<SyntaxNode<'s>> {
+        let (method, _) = before_tries(self.final_call.filter(|_| self.links == 1)?)?;
+        returned_function(method)
     }
 
     /// A constructor can stay after `in` if its method can start below it.

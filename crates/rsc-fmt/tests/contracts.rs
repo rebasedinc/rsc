@@ -12175,3 +12175,64 @@ fn a_chain_that_ends_in_a_field_breaks_on_its_own_argument_row() {
     check_launch_pairs(source, target);
     check_launch_pairs(target, target);
 }
+
+/// Rustfmt lays out the callee of a returned function before it adds the returned call (`rewrite_call`). Only the
+/// tries of the callee count again when the callee takes one row (`format_last_child`).
+/// The formatter read the arguments of the returned call as the arguments of the last method. It also counted the
+/// tries after the returned call again. A binding then moved a row of 100 columns, and a method moved below its
+/// receiver where rustfmt wraps the arguments of that method.
+/// The four binding rows and the first method row hold exactly 100 columns. The target is the pinned rustfmt output
+/// in both styles, except for that method row. Rustfmt adds the column of the receiver to it and moves `a, b` to a
+/// row without a final comma. The formatter keeps arguments that fit, as it keeps empty parentheses.
+#[test]
+fn the_arguments_of_a_returned_function_follow_its_callee() {
+    let source = br#"fn f() {
+    let value = connection.select::<String>("ssssssssssssssssssssssssssssssssssssssssssssssss")?()?;
+    let value = connection.select::<String>("ssssssssssssssssssssssssssssssssssssssssssss")?(a, b)?;
+    let value = connection.select::<String>("ssssssssssssssssssssssssssssssssssssssssssssssssssssssss")?()?;
+    let value = connection.select::<String>("ssssssssssssssssssssssssssssssssssssssssssssssssssss")?(a, b)?;
+    {
+        {
+            {
+                connection.select::<String>("ssssssssssssssssssssssssssssssssssssssssssssssssssssssss")?(1)?;
+                check(connection.select::<String>("ssssssssssssssssssssssssssssssssssssssssssssssssssssssss")?(a, b)?, vec![save1_text, save2_text]);
+            }
+        }
+    }
+    connection.select::<String>("ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss")?(a, b)?;
+    connection.select::<String>("sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss")?(a, b)?;
+}
+"#;
+    let target = br#"fn f() {
+    let value = connection.select::<String>("ssssssssssssssssssssssssssssssssssssssssssssssss")?()?;
+    let value = connection.select::<String>("ssssssssssssssssssssssssssssssssssssssssssss")?(a, b)?;
+    let value =
+        connection.select::<String>("ssssssssssssssssssssssssssssssssssssssssssssssssssssssss")?()?;
+    let value =
+        connection.select::<String>("ssssssssssssssssssssssssssssssssssssssssssssssssssss")?(a, b)?;
+    {
+        {
+            {
+                connection.select::<String>(
+                    "ssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+                )?(1)?;
+                check(
+                    connection.select::<String>(
+                        "ssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+                    )?(a, b)?,
+                    vec![save1_text, save2_text],
+                );
+            }
+        }
+    }
+    connection
+        .select::<String>("ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss")?(a, b)?;
+    connection
+        .select::<String>("sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss")?(
+        a, b,
+    )?;
+}
+"#;
+    check_launch_pairs(source, target);
+    check_launch_pairs(target, target);
+}

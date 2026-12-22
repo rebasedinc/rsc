@@ -91,7 +91,8 @@ Two cases permit a tie. A [comment precedes a match arrow](../../crates/rsc-fmt/
 
 `connection.select(..)?()` calls the function that a method returns. Its method can move below the receiver.
 Rustfmt then adds the column of the receiver to the method row. It writes `?(` and `)?;` on two rows, although `()?;` fits.
-The formatter keeps `()` on the method row up to the width limit. Past the limit, it splits them as rustfmt does.
+It also moves arguments that fit, such as `(a, b)`, to a row of their own without a final comma.
+The formatter keeps `()` and such arguments on the method row up to the width limit. Past the limit, it splits them as rustfmt does.
 Rustfmt edits the native row, so the [comparison](#qualification) reports `rustfmt edits` for such a file. [Contract test](../../crates/rsc-fmt/tests/contracts.rs)
 
 ### Stable output when the reference changes twice
