@@ -5376,6 +5376,18 @@ impl ListStart {
             self.vertical = true;
             return;
         }
+        // A chain that ends in a field or `.await` does not overflow either. It takes the row of its call or a row of
+        // its own, where it can break. A joint `?.` in a macro group starts no row, so that argument keeps its overflow.
+        if let Some(arg) = single
+            && !chains::short_callee(call)
+            && chains::ends_in_field(arg)
+            && !(source.first() == Some(&b'!') && arg.text().windows(2).any(|pair| pair == b"?."))
+            && chains::operand_width(lim, arg)
+                .is_some_and(|width| lines.column() + 2 + width + reserve(&source[end..]) > lim.max)
+        {
+            self.vertical = true;
+            return;
+        }
         // A range does not overflow (`can_be_overflowed_expr`) unless the callee has fewer than four characters
         // (`combine_arg_with_callee`). A chain of an operand can take more rows.
         if let Some(arg) = single

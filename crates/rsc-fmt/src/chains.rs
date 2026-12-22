@@ -3865,6 +3865,11 @@ pub(super) fn method_head(lim: crate::Limits, arg: SyntaxNode<'_>) -> Option<usi
     flat_width(lim, call, open, open, None).map(|(width, _)| width + arg.range().len() - call.range().len())
 }
 
+/// Whether a field or `.await` ends the argument, also behind a prefix, a cast or a try.
+pub(super) fn ends_in_field(arg: SyntaxNode<'_>) -> bool {
+    method_suffix(argument_value(arg)).is_some()
+}
+
 pub(super) fn short_callee(call: SyntaxNode<'_>) -> bool {
     matches!(call.children().next(), Some(Element::Node(callee))
         if callee.kind() == NodeKind::Path && callee.range().len() < 4

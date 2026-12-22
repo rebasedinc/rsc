@@ -12110,3 +12110,68 @@ fn a_chain_keeps_its_source_when_a_row_of_its_receiver_passes_the_limit() {
     check_launch_pairs(source, target);
     check_launch_pairs(target, target);
 }
+
+/// A chain that ends in a field or `.await` cannot overflow as a last argument (`can_be_overflowed_expr` of rustfmt).
+/// It takes the row of its call, or a row of its own where the chain can break. The formatter moved the argument to
+/// its own row without that break, and the row passed the limit.
+/// The last statement holds a row of exactly 100 columns. The target is the pinned rustfmt output in both styles.
+#[test]
+fn a_chain_that_ends_in_a_field_breaks_on_its_own_argument_row() {
+    let source = br#"async fn f() {
+    {
+        {
+            {
+                {
+                    {
+                        {
+                            {
+                                {
+                                    Some(this.get_the_state_of_the_selected_server(&key)?.trace_level);
+                                    wrap(this.get_the_state_of_the_selected_language_server(&key).await);
+                                    wrap(this.get_the_state_of_the_selected_server(&key)?.level as u8);
+                                    wrap(&this.get_the_state_of_the_selected_server(&key)?.trace.0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    let target = br#"async fn f() {
+    {
+        {
+            {
+                {
+                    {
+                        {
+                            {
+                                {
+                                    Some(
+                                        this.get_the_state_of_the_selected_server(&key)?
+                                            .trace_level,
+                                    );
+                                    wrap(
+                                        this.get_the_state_of_the_selected_language_server(&key)
+                                            .await,
+                                    );
+                                    wrap(
+                                        this.get_the_state_of_the_selected_server(&key)?.level
+                                            as u8,
+                                    );
+                                    wrap(&this.get_the_state_of_the_selected_server(&key)?.trace.0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+    check_launch_pairs(source, target);
+    check_launch_pairs(target, target);
+}
