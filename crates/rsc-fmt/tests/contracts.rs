@@ -12310,3 +12310,46 @@ fn the_rows_of_a_kept_macro_group_move_with_its_opening_delimiter() {
     check_launch_pairs(source, target);
     check_launch_pairs(target, target);
 }
+
+/// `#[rustfmt::skip::macros(vec)]` keeps the input of `vec!` in its scope, also inside another macro. The formatter lays
+/// out the other macro from a buffer of its own. That layout did not know the directive and changed the protected input.
+#[test]
+fn a_scoped_skip_protects_a_macro_inside_another_macro() {
+    let source = br#"#[rustfmt::skip::macros(vec)]
+fn f() {
+    assert_eq!(first_value_with_a_name(argument), vec![1,2,  3], "a message that makes this group longer {}", message);
+    let values = check!(second_value_with_a_name(argument), |value| vec![value,  1], "a message for the check {}", message);
+}
+
+fn g() {
+    assert_eq!(first_value_with_a_name(argument), vec![1,2,  3], "a message that makes this group longer {}", message);
+}
+"#;
+    let target = br#"#[rustfmt::skip::macros(vec)]
+fn f() {
+    assert_eq!(
+        first_value_with_a_name(argument),
+        vec![1,2,  3],
+        "a message that makes this group longer {}",
+        message
+    );
+    let values = check!(
+        second_value_with_a_name(argument),
+        |value| vec![value,  1],
+        "a message for the check {}",
+        message
+    );
+}
+
+fn g() {
+    assert_eq!(
+        first_value_with_a_name(argument),
+        vec![1, 2, 3],
+        "a message that makes this group longer {}",
+        message
+    );
+}
+"#;
+    check_launch_pairs(source, target);
+    check_launch_pairs(target, target);
+}

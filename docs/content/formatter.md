@@ -29,7 +29,7 @@ The formatter preserves [syntax](#tree-comparison), comments, macro tokens and s
 An item or statement without a layout keeps its source. Other items can still change.
 
 `#[rustfmt::skip]` protects the item, statement or field that carries it. `#[rustfmt::skip::macros(html)]` keeps the input to `html!`, and `#[rustfmt::skip::attributes(flags)]` keeps `#[flags(..)]`.
-Both scoped directives apply to nested items. An inner directive such as `#![rustfmt::skip::macros(html)]` applies to its whole scope.
+Both scoped directives apply to nested items. `skip::macros` also protects a call inside another macro. An inner directive such as `#![rustfmt::skip::macros(html)]` applies to its whole scope.
 
 ## Settings
 

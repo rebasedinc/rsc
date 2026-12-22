@@ -91,6 +91,15 @@ impl<'s> Directives<'s> {
         }
     }
 
+    /// The directives around a macro group, for the separate layout of the group. Each one covers the whole group.
+    pub(super) fn around(&self) -> Self {
+        let covers = |d: &Directive<'s>| Directive {
+            end: usize::MAX,
+            ..d.clone()
+        };
+        Self(self.0.iter().map(covers).collect())
+    }
+
     pub(super) fn protects(&mut self, target: Target, node: SyntaxNode<'_>) -> bool {
         if self.0.is_empty() {
             return false;

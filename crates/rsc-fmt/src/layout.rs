@@ -2477,7 +2477,7 @@ fn guard_rows(condition: SyntaxNode<'_>, options: Options, edition: Edition) -> 
     code.extend_from_slice(b";\n}\n");
     let tree = rsc_syntax::parse(&code, edition);
     !tree.diagnostics().iter().any(|d| d.rejects_parse())
-        && layout(&tree, options, 0, Vec::new(), Input::File)
+        && layout(&tree, options, 0, Vec::new(), Input::File, Directives::default())
             .is_ok_and(|out| out.iter().filter(|&&b| b == b'\n').count() > 3)
 }
 
@@ -2748,7 +2748,7 @@ pub(super) fn file<'s>(tree: &'s SyntaxTree<'_>, options: Options) -> LayoutResu
     // A range without a layout keeps the source of its innermost statement or item. The other code gets its layout.
     let mut kept = Vec::new();
     loop {
-        match layout(tree, options, 0, kept.clone(), Input::File) {
+        match layout(tree, options, 0, kept.clone(), Input::File, Directives::default()) {
             Ok(out) => {
                 return Ok(crate::output::line_ends(
                     out,
@@ -2794,6 +2794,7 @@ fn layout<'s>(
     depth: usize,
     kept: Vec<Range<usize>>,
     input: Input,
+    directives: Directives<'s>,
 ) -> LayoutResult<Cow<'s, [u8]>> {
     let source = tree.source();
     let root = tree.root();
@@ -2835,7 +2836,7 @@ fn layout<'s>(
         chain_comments: 0..0,
         first_argument: None,
         binary_groups: Stack::new(),
-        directives: Directives::default(),
+        directives,
         stack,
         next_child: None,
         kept,
@@ -2858,6 +2859,8 @@ struct Lines<'s> {
     depth: usize,
     // The width that a call around a macro leaves from the opening delimiter of this macro group.
     group_room: Option<usize>,
+    // The skip directives around the current macro group.
+    directives: Directives<'s>,
 }
 
 impl<'s> Lines<'s> {
@@ -2873,6 +2876,7 @@ impl<'s> Lines<'s> {
             start: 0,
             depth: 0,
             group_room: None,
+            directives: Directives::default(),
         }
     }
 
@@ -3286,7 +3290,15 @@ impl<'s> Lines<'s> {
                 return None;
             }
             let options = self.options;
-            let output = layout(&tree, options, self.depth, Vec::new(), Input::Observed).ok()?;
+            let output = layout(
+                &tree,
+                options,
+                self.depth,
+                Vec::new(),
+                Input::Observed,
+                Directives::default(),
+            )
+            .ok()?;
             let text = output.trim_ascii();
             if !text.contains(&b'\n') || overflow(lim, &output, 0) != 0 {
                 return None;
@@ -3604,7 +3616,8 @@ impl<'s> Lines<'s> {
         if !chains::grouped_operand(tree.root()).is_some_and(chains::is_closure) {
             return false;
         }
-        let Ok(output) = layout(&tree, options, self.depth, Vec::new(), Input::Observed) else {
+        let directives = self.directives.clone();
+        let Ok(output) = layout(&tree, options, self.depth, Vec::new(), Input::Observed, directives) else {
             return false;
         };
         let argument = output.trim_ascii();
@@ -3732,7 +3745,8 @@ impl<'s> Lines<'s> {
         if tree.diagnostics().iter().any(|d| d.rejects_parse()) {
             return None;
         }
-        let output = layout(&tree, self.options, self.depth, Vec::new(), Input::MacroCall(room)).ok()?;
+        let (input, directives) = (Input::MacroCall(room), self.directives.clone());
+        let output = layout(&tree, self.options, self.depth, Vec::new(), input, directives).ok()?;
         let layout = macro_input::restore_sigils(output.trim_ascii().get(pad + callee..)?, &sigils, self.edition);
         // A vertical argument reserves a comma. A trailing comment can extend beyond the margin.
         // A guarded macro keeps its own spelling but can still move to a separate argument row.
@@ -8994,6 +9008,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 }
             }
             Role::Macro(node, item, layout) => {
+                lines.directives = parts.directives.around();
                 let macro_row = lines.start;
                 if matches!(layout, macro_args::Layout::Skipped) {
                     let before = &source[..part.range.start];
