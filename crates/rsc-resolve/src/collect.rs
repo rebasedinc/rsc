@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rsc_syntax::{Edition, Element, Kind, NodeKind as N, ParseError, SyntaxNode, SyntaxTree};
+use rsc_syntax::{Edition, Element, Kind, NodeKind as N, ParseError, SyntaxNode, SyntaxTree, list_member};
 
 use crate::{
     Input, Visibility,
@@ -544,22 +544,55 @@ pub(crate) fn removed(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> bool {
     Attrs::read(tree.root(), cfg, true).active == Some(false)
 }
 
-/// The nodes of `tree` whose outer `cfg` or `cfg_attr` attributes are not active: `Some(false)` when false, `None`
-/// when the host cannot decide them. Each range spans the node with its attributes, in source order.
-pub(crate) fn conditions(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> Vec<(std::ops::Range<usize>, Option<bool>)> {
-    tree.root()
-        .descendants()
-        .filter(|n| n.child_nodes().any(|c| c.kind() == N::Attribute))
-        .filter_map(|n| {
-            let active = Attrs::read(n, cfg, false).active;
-            (active != Some(true)).then(|| (n.range(), active))
-        })
-        .collect()
+/// Code whose outer `cfg` or `cfg_attr` attributes are not active, with these attributes: `Some(false)` when false,
+/// `None` when the host cannot decide them.
+type Inactive = (std::ops::Range<usize>, Option<bool>);
+
+/// The inactive parts of each node of `tree`.
+pub(crate) fn conditions(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> Vec<Inactive> {
+    let nodes = tree.root().descendants().filter(|n| attributed(*n));
+    nodes.flat_map(|n| inactive(n, cfg)).collect()
+}
+
+fn attributed(node: SyntaxNode<'_>) -> bool {
+    node.child_nodes().any(|c| c.kind() == N::Attribute)
+}
+
+/// The inactive parts of a node. Attributes at its start decide the whole node. Each other one decides the argument, the
+/// field value or the match arm that it precedes.
+fn inactive(node: SyntaxNode<'_>, cfg: Cfg<'_>) -> Vec<Inactive> {
+    let mut parts = vec![(node.range(), Vec::new())];
+    let mut children = node.children().peekable();
+    let mut leading = true;
+    for element in node.children() {
+        match element {
+            Element::Token(kind, _) if trivia(kind) => {}
+            Element::Node(n) if n.kind() == N::Attribute => {
+                let at = n.range().start;
+                if !leading && !parts[1..].last().is_some_and(|(part, _)| part.contains(&at)) {
+                    let Ok(part) = list_member(&mut children, at, false, |_| Ok::<_, std::convert::Infallible>(()));
+                    parts.push((part, Vec::new()));
+                }
+                if let Some((_, attributes)) = parts.last_mut() {
+                    attributes.push(n);
+                }
+            }
+            _ => leading = false,
+        }
+    }
+    let decided = parts
+        .into_iter()
+        .map(|(part, attributes)| (part, Attrs::of(attributes, cfg, false).active));
+    decided.filter(|(_, active)| *active != Some(true)).collect()
 }
 
 impl<'t> Attrs<'t> {
     /// Read the outer attributes of an item, or the inner attributes of a module body.
     fn read(node: SyntaxNode<'t>, cfg: Cfg<'_>, inner: bool) -> Self {
+        Self::of(node.child_nodes().filter(|c| c.kind() == N::Attribute), cfg, inner)
+    }
+
+    fn of(attributes: impl IntoIterator<Item = SyntaxNode<'t>>, cfg: Cfg<'_>, inner: bool) -> Self {
         let mut attrs = Self {
             active: Some(true),
             features: BTreeSet::new(),
@@ -575,7 +608,7 @@ impl<'t> Attrs<'t> {
             unknown: None,
             paths: Vec::new(),
         };
-        for attribute in node.child_nodes().filter(|c| c.kind() == N::Attribute) {
+        for attribute in attributes {
             let mut head = words(attribute).skip(1).peekable();
             let is_inner = head.next_if(|t| t.0 == "!").is_some();
             if is_inner != inner {
@@ -867,6 +900,8 @@ impl<'t> Site<'t> {
                         form: Form::Expression,
                         path: start?..bang?,
                         range: start?..group.range().end,
+                        replaced: start?..group.range().end,
+                        ended: false,
                         textual: self.textual,
                         parts,
                         global,
@@ -1049,6 +1084,19 @@ impl<'t> Collector<'t, '_> {
     // A textual binding lives from the declaration to the end of its block or module.
     // Resolve path bindings only after the import tables settle.
     fn site(&mut self, file: usize, node: SyntaxNode<'t>, scope: usize, form: Form) {
+        self.statement(file, node, node, scope, form, false);
+    }
+
+    /// A call with the statement that its output replaces. With `ended`, another statement follows without a semicolon.
+    fn statement(
+        &mut self,
+        file: usize,
+        whole: SyntaxNode<'t>,
+        node: SyntaxNode<'t>,
+        scope: usize,
+        form: Form,
+        ended: bool,
+    ) {
         let (Some(path), Some(group)) = (child(node, N::Path), child(node, N::TokenTree)) else {
             return;
         };
@@ -1066,6 +1114,8 @@ impl<'t> Collector<'t, '_> {
             form,
             path: path.range(),
             range: node.range(),
+            replaced: whole.range().start..node.range().end,
+            ended,
             textual: self.textual,
             parts,
             global,
@@ -1198,31 +1248,48 @@ impl<'t> Collector<'t, '_> {
         }
     }
 
-    /// Walk a body for blocks that hold items. Such a block is a scope.
-    fn body(&mut self, file: usize, node: SyntaxNode<'t>, scope: usize) {
+    /// Walk a body for blocks that hold items. Such a block is a scope. The walk skips the inactive parts of the body.
+    fn body(&mut self, file: usize, node: SyntaxNode<'t>, scope: usize, skipped: &[Inactive]) {
         let mark = self.textual;
-        for c in node.child_nodes() {
-            if self.expanding && c.kind() != N::Item && c.child_nodes().any(|n| n.kind() == N::Attribute) {
-                match Attrs::read(c, self.cfg, false).active {
-                    Some(true) => {}
-                    Some(false) => continue,
-                    None => {
-                        self.partial("cfg");
-                        continue;
-                    }
+        let mut children = node.child_nodes().peekable();
+        while let Some(c) = children.next() {
+            // Most nodes are of these kinds. None of them holds a call for this walk or an item.
+            if matches!(
+                c.kind(),
+                N::Attribute | N::TokenTree | N::Operator | N::Literal | N::Visibility
+            ) {
+                continue;
+            }
+            if skipped.iter().any(|(part, _)| part.contains(&c.range().start)) {
+                continue;
+            }
+            let mut parts = Vec::new();
+            if self.expanding && c.kind() != N::Item && attributed(c) {
+                parts = inactive(c, self.cfg);
+                if parts.iter().any(|(_, active)| active.is_none()) {
+                    self.partial("cfg");
+                }
+                if parts.first().is_some_and(|(part, _)| *part == c.range()) {
+                    continue;
                 }
             }
             match c.kind() {
+                // A trait or an implementation walks its own members.
+                N::Item if node.kind() == N::Item => {}
                 N::Item => self.item(file, c, scope),
+                N::Statement
+                    if self.expanding
+                        && let Some(call) = c.child_nodes().find(|n| n.kind() != N::Attribute)
+                        && call.kind() == N::Expression
+                        && child(call, N::TokenTree).is_some() =>
+                {
+                    let ended = c.range().end == call.range().end && children.peek().is_some();
+                    self.statement(file, c, call, scope, Form::Statement, ended);
+                }
                 N::Expression | N::Type | N::Pattern if self.expanding && child(c, N::TokenTree).is_some() => {
                     let form = match c.kind() {
                         N::Type => Form::Type,
                         N::Pattern => Form::Pattern,
-                        _ if node.kind() == N::Statement
-                            && node.child_nodes().next().is_some_and(|n| n.range() == c.range()) =>
-                        {
-                            Form::Statement
-                        }
                         _ => Form::Expression,
                     };
                     self.site(file, c, scope, form);
@@ -1230,14 +1297,22 @@ impl<'t> Collector<'t, '_> {
                 N::Block if c.child_nodes().any(|i| i.kind() == N::Item) => {
                     let def = self.model.scopes[scope].def;
                     let inner = self.scope(Some(scope), Space::Block, def);
-                    self.body(file, c, inner);
+                    self.body(file, c, inner, &parts);
                 }
-                N::TokenTree | N::Attribute => {}
-                _ => self.body(file, c, scope),
+                _ => self.body(file, c, scope, &parts),
             }
         }
         if node.kind() == N::Block {
             self.textual = mark;
+        }
+    }
+
+    /// Walk the calls in the types and constants of an item, without its members. Most items have no `!` there.
+    fn header(&mut self, file: usize, node: SyntaxNode<'t>, scope: usize) {
+        let members = node.child_nodes().find(|c| c.kind() == N::Item);
+        let end = members.map_or_else(|| node.range().end, |c| c.range().start);
+        if self.expanding && node.source()[node.range().start..end].contains(&b'!') {
+            self.body(file, node, scope, &[]);
         }
     }
 
@@ -1387,6 +1462,11 @@ impl<'t> Collector<'t, '_> {
             self.owners.extend([keyword, name]);
         }
         match kind {
+            DefKind::Mod(_) | DefKind::Use | DefKind::ExternCrate => {}
+            DefKind::Fn | DefKind::Const | DefKind::Static => self.body(file, node, scope, &[]),
+            _ => self.header(file, node, scope),
+        }
+        match kind {
             DefKind::Mod(inner) if words.iter().any(|t| t.0 == "{") => self.module(file, node, inner),
             DefKind::Mod(inner) => match self.links.get(&(file, node.range().start)) {
                 Some(&linked) => {
@@ -1406,8 +1486,6 @@ impl<'t> Collector<'t, '_> {
                     self.model.preludes.insert(first);
                 }
             }
-            DefKind::Alias if self.expanding => self.body(file, node, scope),
-            DefKind::Fn | DefKind::Const | DefKind::Static => self.body(file, node, scope),
             _ => {}
         }
         if self.expanding {
@@ -1560,7 +1638,7 @@ impl<'t> Collector<'t, '_> {
             if self.expanding {
                 self.owners.push(name);
             }
-            self.body(file, member, at);
+            self.body(file, member, at, &[]);
             if self.expanding {
                 self.owners.pop();
             }
@@ -1612,6 +1690,7 @@ impl<'t> Collector<'t, '_> {
                 Some((name, ns)),
             );
             self.model.scopes[scope].items.push(d);
+            self.header(file, member, scope);
         }
     }
 

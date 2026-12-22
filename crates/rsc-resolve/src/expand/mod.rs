@@ -13,7 +13,7 @@ pub use project::{Binding, Failure, Host, Link, Project, Read, Role, Unit};
 use crate::{Crate, Input, Loaded, collect};
 pub use origins::{Anchor, Call, Capture, Contribution, Definition, Observation, Occurrence, Step};
 use origins::{File, Piece, Stream, word};
-use rsc_syntax::stream::{Fragment, Invisible, Span};
+use rsc_syntax::stream::{Fragment, Invisible, Spacing, Span};
 use rsc_syntax::{Kind, Literal, NodeKind as N, ParseError, SyntaxNode};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -40,6 +40,10 @@ pub(crate) struct Site<'t> {
     pub group: SyntaxNode<'t>,
     pub path: Range<usize>,
     pub range: Range<usize>,
+    /// The call with the attributes of its statement or item.
+    pub replaced: Range<usize>,
+    /// The output ends its last expression, because another statement follows without a semicolon.
+    pub ended: bool,
     pub scope: usize,
     pub form: Form,
     pub textual: Option<usize>,
@@ -608,7 +612,7 @@ impl<'s> Expanded<'s> {
             });
         }
         let mut closed = BTreeMap::new();
-        for (position, outer) in model.sites.iter().enumerate() {
+        for outer in &model.sites {
             let mut site = outer;
             if !round.rescan.is_empty()
                 && std::iter::successors(Some(site.scope), |&s| model.scopes[s].parent)
@@ -724,15 +728,11 @@ impl<'s> Expanded<'s> {
                 .get(&id)
                 .and_then(|edits| edits.last())
                 .ok_or(Error::Definition)?;
-            // Only adjacent item calls in one textual scope can advance together.
-            let sibling = model.sites.get(position + 1).is_some_and(|next| {
-                next.form == Form::Item && site.scope == next.scope && site.textual == next.textual
-            });
             let local = definition
                 .ok()
                 .filter(|addr| addr.unit == self.slot())
                 .map(|addr| addr.def);
-            if let Some(scope) = rescan(&model, site, local, &change.output, sibling, &mut closed)? {
+            if let Some(scope) = rescan(&model, site, local, &change.output, &mut closed)? {
                 round.rescan.insert(scope);
             }
             // Only a macro-use module can introduce a textual binding to its parent.
@@ -888,6 +888,12 @@ impl<'s> Expanded<'s> {
                 }
             }
         }
+        if site.ended && matched.output.last().is_some_and(|p| p.text() != ";") {
+            let (kind, spacing) = (Kind::Punct(b';'), Spacing::Alone);
+            let end = assertion::Part::Word(kind, ";", spacing, Contribution::Boundary);
+            let end = assertion::write(vec![end], head, (self.slot(), index), budget)?;
+            matched.output.extend(end.output);
+        }
         let (def_span, arm, transparency, imported, edition) = match callee {
             Callee::Rules(def) => (
                 Some(def.span.clone()),
@@ -941,7 +947,7 @@ impl<'s> Expanded<'s> {
             inputs: args.iter().map(|p| p.span.clone()).collect(),
         };
         round.changes.entry(id).or_default().push(Change {
-            range: site.range.clone(),
+            range: site.replaced.clone(),
             output: matched.output,
         });
         round.pending.push(call);
@@ -1069,11 +1075,15 @@ impl<'s> Expanded<'s> {
 
 // A declarative macro can only forward tokens or take them from its template.
 // An argument with a call or a binding can change the effect of a template.
-fn scope_token(text: &str) -> bool {
-    matches!(
-        text,
-        "!" | "use" | "macro" | "macro_rules" | "macro_use" | "macro_export" | "mod" | "extern"
-    )
+// `extern` binds a name only before `crate`. A template can take that word from a capture.
+fn scope_token(text: &str, next: &str) -> bool {
+    match text {
+        "extern" => matches!(next, "crate" | "$"),
+        _ => matches!(
+            text,
+            "!" | "use" | "macro" | "macro_rules" | "macro_use" | "macro_export" | "mod"
+        ),
+    }
 }
 
 fn unique_macro<'t>(model: &collect::Model<'t>, scope: Option<usize>, owner: usize, name: &'t str) -> Option<usize> {
@@ -1141,7 +1151,7 @@ fn closed_rules(model: &collect::Model<'_>, scope: Option<usize>, root: usize) -
                     pending.push(child);
                 }
                 argument = 1;
-            } else if scope_token(text) {
+            } else if scope_token(text, words.get(i + 1).map_or("", |t| t.0)) {
                 return false;
             }
         }
@@ -1154,18 +1164,27 @@ fn rescan(
     site: &Site<'_>,
     local: Option<usize>,
     output: &[Piece],
-    sibling: bool,
     closed: &mut BTreeMap<(Option<usize>, usize), bool>,
 ) -> Result<Option<usize>, Error> {
     let mut nesting = 0usize;
+    // The input of a call can reach the scope of its siblings. The body of an item cannot.
+    let mut input = false;
     let mut child = false;
-    let mut uncertain = !sibling;
+    let mut uncertain = false;
     let mut binding = false;
     for (i, token) in output.iter().enumerate() {
-        if token.open() {
+        // A captured item stays a sibling.
+        let item = matches!(
+            token.invisible,
+            Some((Invisible::MetaVar(Fragment::Item | Fragment::Stmt), _))
+        );
+        if token.open() && !item {
+            if nesting == 0 {
+                input = i > 0 && output[i - 1].text() == "!";
+            }
             nesting += 1;
         }
-        if token.close() {
+        if token.close() && !item {
             nesting = nesting.checked_sub(1).ok_or(Error::Definition)?;
         }
         match token.text() {
@@ -1193,7 +1212,7 @@ fn rescan(
                         .or_insert_with(|| closed_rules(model, site.textual, d))
                 });
             }
-            text if nesting > 0 && scope_token(text) => uncertain = true,
+            text if nesting > 0 && input && scope_token(text, word(output, i + 1)) => uncertain = true,
             _ => {}
         }
     }

@@ -155,7 +155,7 @@ pub struct Crate<'s> {
     modules: BTreeMap<usize, (usize, usize)>,
     /// The file and the item start of the `mod` item or macro call that adds each tree. The root has none.
     declared: Vec<Option<(usize, usize)>>,
-    /// The nodes of each file whose `cfg` is false or undecided, in source order.
+    /// The code of each file whose `cfg` is false or undecided.
     conditions: Vec<Vec<(core::ops::Range<usize>, Option<bool>)>>,
     /// The names of each scope.
     names: Vec<Names>,
@@ -504,8 +504,9 @@ impl<'s> Crate<'s> {
         self.partial
     }
 
-    /// Whether the code at `range` of file `file` is active in the configuration of the host: `Some(false)` inside a
-    /// node whose `cfg` attribute is false, `None` inside one that the host cannot decide, else `Some(true)`.
+    /// Whether the code at `range` of file `file` is active in the configuration of the host: `Some(false)` inside code
+    /// whose `cfg` attribute is false, `None` inside code that the host cannot decide, else `Some(true)`. An attribute on
+    /// an argument, a field value or a `match` arm decides that part only.
     #[must_use]
     pub fn active(&self, file: usize, range: &core::ops::Range<usize>) -> Option<bool> {
         let inside = self

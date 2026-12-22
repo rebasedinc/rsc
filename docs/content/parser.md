@@ -96,6 +96,9 @@ The reader expands `panic!` and `unreachable!` to `$crate::panic::NAME!(..)` in 
 The same edition rule selects `panic_2021` or `panic_2015`, and `unreachable_2021` or `unreachable_2015`.
 The arguments stay captures named `arg`. A compiler macro declared without that attribute gives its own edition to a `panic!` that it writes.
 
+A brace call in a block is a statement call. Its output replaces the call and the attributes before it.
+If another statement follows, the reader ends the last expression with a `;` that has `Contribution::Boundary`.
+
 The reader expands `format_args!` and `const_format_args!` to `k#format_args(..)`. The compiler reserves `k#` for its internal syntax.
 Each argument stays an expression, so nested macro calls expand and names bind. A named argument is one `Field` node.
 A name that the format string takes from its scope becomes a last named argument, such as `x = x` for `"{x}"`.

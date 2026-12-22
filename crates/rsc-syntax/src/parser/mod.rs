@@ -750,7 +750,11 @@ impl<'s> Parser<'s> {
             b"pattern_type" => {
                 self.ty();
                 self.expect("is");
-                self.pattern(true);
+                if self.eat(b"!") {
+                    self.expect("null");
+                } else {
+                    self.pattern(true);
+                }
             }
             b"view_type" => {
                 self.ty();
@@ -1069,7 +1073,8 @@ impl<'s> Parser<'s> {
         } else {
             self.missing("attribute path");
         }
-        if self.eat(b"=") {
+        // A macro can match a longer operator after the attribute item, such as an arrow.
+        if !self.at(b"==") && !self.at(b"=>") && self.eat(b"=") {
             self.expr();
         } else if self.group_end().is_some() {
             self.token_tree();

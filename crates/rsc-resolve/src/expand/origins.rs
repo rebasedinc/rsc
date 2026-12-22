@@ -92,7 +92,7 @@ pub enum Contribution {
     Included,
     /// A copy of an argument under this metavariable.
     Capture(String),
-    /// Group boundary with no physical spelling.
+    /// The boundary of a group or the end of a statement, with no physical spelling.
     Boundary,
     /// A built-in result or an identifier formed from several spellings.
     Combined,
@@ -317,7 +317,8 @@ impl Stream {
         let replaced: Vec<_> = changes
             .iter()
             .map(|c| match &previous {
-                Some(buffer) => buffer.indices(c.range.clone()),
+                // An attribute before a captured call joins its node but not its group.
+                Some(buffer) => buffer.closed(buffer.indices(c.range.clone())),
                 None => start(c.range.start)..start(c.range.end),
             })
             .collect();

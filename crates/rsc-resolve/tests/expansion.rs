@@ -1,6 +1,6 @@
 //! Whole-crate controls for the local expansion and import fixed point.
 use rsc_resolve::{
-    Input, Named, Visibility,
+    Crate, Input, Named, Visibility,
     expand::{Contribution, Error, Expanded},
 };
 use rsc_syntax::{Edition, NodeKind as N};
@@ -192,6 +192,27 @@ fn captured_fields() {
         } else {
             assert!(matches!(view.gaps()[0].reason, Error::Syntax(_)));
         }
+    }
+}
+
+/// A pattern type takes a pattern or `!null`, as in `NonZero` and `NonNull` of the pinned `core`.
+/// Only the output of the library macro holds this syntax, so an error there blames valid source.
+#[test]
+fn pattern_types() {
+    for (pattern, valid) in [
+        ("1..", true),
+        ("..0 | 1..", true),
+        ("!null", true),
+        ("!zero", false),
+        ("!", false),
+    ] {
+        let source = format!(
+            "#![feature(decl_macro,internal_syntax,forced_keywords,pattern_types)]
+            macro ranged($($t:tt)*) {{ k#pattern_type($($t)*) }}
+            pub struct S(ranged!(u32 is {pattern}));"
+        );
+        let view = expand(&source, Edition::E2024);
+        assert_eq!(view.gaps().is_empty(), valid, "{pattern} {:?}", view.gaps());
     }
 }
 
@@ -729,17 +750,16 @@ fn transparent_tokens() {
     "#;
     let view = expand(src, Edition::E2024);
     assert_eq!(view.gaps(), &[]);
+    let calls = view.calls().iter().map(|c| (c.name.as_str(), c.arm));
     assert_eq!(
-        view.calls()
-            .iter()
-            .map(|c| (c.name.as_str(), c.arm))
-            .collect::<Vec<_>>(),
+        calls.collect::<std::collections::BTreeSet<_>>(),
         [
             ("outer", Some(0)),
             ("inner", Some(1)),
             ("operator", Some(1)),
             ("operator", Some(0))
         ]
+        .into()
     );
 }
 
@@ -1049,6 +1069,190 @@ fn nested_siblings() {
         facts.named(0, call.range().start, &["f259"], true),
         Some(Named::Local(0, _))
     ));
+}
+
+/// Recursive item calls also share rounds when a type has `extern "C"` or an item body has a call.
+/// Neither can bind a macro for the next item. A stop at each one takes one round for each step, as in the pinned `libc`.
+#[test]
+fn body_siblings() {
+    let mut src = String::from(
+        r#"
+        macro_rules! body { () => { 7 } }
+        macro_rules! walk {
+            ($n:ident $t:ty;) => { pub fn $n(_: $t) -> u8 { body! {} } };
+            ($n:ident $t:ty; $head:ident $($tail:ident)*) => { walk! { $n $t; $($tail)* } };
+        }
+    "#,
+    );
+    for n in 0..17 {
+        let call = "walk! { fN extern \"C\" fn(); a b c d e f g h i j k l m n o p }";
+        src.push_str(&call.replace('N', &n.to_string()));
+    }
+    let view = expand(&src, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    assert_eq!(view.calls().len(), 17 * 18);
+}
+
+/// A call in a captured item can define a macro for the next item. The pin gives E0659 against the earlier `m`.
+/// Without a stop, the next item uses the earlier definition.
+#[test]
+fn captured_definition() {
+    let src = "
+        macro_rules! m { () => { 0 } }
+        macro_rules! wrap { ($i:item) => { $i } }
+        macro_rules! install { () => { macro_rules! m { () => { 1 } } } }
+        wrap! { install! {} }
+        pub const V: u8 = m!();
+    ";
+    let view = expand(src, Edition::E2021);
+    let gaps = view.gaps().iter().map(|g| (&*g.name, &g.reason)).collect::<Vec<_>>();
+    assert_eq!(gaps, [("m", &Error::Ambiguous)]);
+}
+
+/// An attribute joins the call of a captured item, and the output replaces the whole group.
+/// Without its closing delimiter, the group stops the request, as in the `cfg_if!` items of the pinned `libc`.
+#[test]
+fn captured_call() {
+    let src = "
+        macro_rules! gate { ($($i:item)*) => { $( #[allow(unused)] $i )* } }
+        macro_rules! make { ($n:ident) => { pub fn $n() {} } }
+        gate! { gate! { make!(first); } make! { second } pub fn third() {} }
+    ";
+    let view = expand(src, Edition::E2021);
+    assert_eq!(view.gaps(), &[]);
+    let facts = view.facts();
+    let root = facts.files().next().expect("root").1.root();
+    let text = str::from_utf8(root.text()).expect("text");
+    let names = text.split("pub fn ").skip(2).map(|item| item.split([' ', '(']).next());
+    assert_eq!(
+        names.collect::<Vec<_>>(),
+        [Some("first"), Some("second"), Some("third")],
+        "{text}"
+    );
+}
+
+/// A brace call in a block is a statement call, also after an attribute and at the end of the block. The output replaces
+/// the attribute. It ends its last expression when another statement follows. The pin prints these statements.
+/// As an expression, the output cannot hold `let`. Without the end, `drop(x)` and `-1` become one subtraction.
+#[test]
+fn statement_calls() {
+    let macros = "
+        macro_rules! all { ($($t:tt)*) => { $($t)* } }
+        macro_rules! each { ($($e:expr),*) => { $($e);* } }
+        macro_rules! only { ($c:meta; $e:expr) => { #[$c] $e } }
+    ";
+    for (body, want) in [
+        ("all! { let y = x; y }", "let y = x ; y"),
+        ("#[allow(unused)] all! { let y = x; y }", "let y = x ; y"),
+        ("all![let y = x;]; y", "let y = x ; ; y"),
+        ("each! { x + 1, x + 2 } x", "( x + 1 ) ; ( x + 2 ) ; x"),
+        ("each! { drop(x) } -1", "( drop ( x ) ) ; - 1"),
+        (
+            "only! { allow(unused); if x { return } } x",
+            "# [ allow ( unused ) ] ( if x { return } ) ; x",
+        ),
+        ("#[allow(unused)] all! {} x", "x"),
+    ] {
+        let src = format!("{macros} fn f(x: T) -> T {{ {body} }}");
+        let view = expand(&src, Edition::E2024);
+        assert_eq!(view.gaps(), &[], "{body}");
+        let facts = view.facts();
+        let root = facts.files().next().expect("root").1.root();
+        let words = root.tokens().filter(|(kind, _)| *kind != rsc_syntax::Kind::Whitespace);
+        let text = words
+            .map(|(_, range)| str::from_utf8(&root.source()[range]).expect("text"))
+            .collect::<Vec<_>>();
+        assert!(text.join(" ").ends_with(&format!("{{ {want} }}")), "{body}\n{text:?}");
+    }
+}
+
+/// An attribute before an arm, an argument, a field or an element decides that part only. The pin keeps these literals.
+/// The tree has no node for such a part. An attribute that decides the whole `match` hides each other arm without a gap.
+#[test]
+fn attributed_parts() {
+    let src = "
+        macro_rules! m { ($n:literal) => { $n } }
+        fn f(x: u8, s: S) -> [u8; 2] {
+            match x {
+                #[cfg(off)] 0 => m!(10),
+                1 => m!(11),
+                #[cfg(off)] 2 => { m!(12) }
+                3 if m!(13) == x => { m!(14) }
+                #[cfg(not(off))] _ => m!(15),
+            };
+            g(#[cfg(off)] m!(16), m!(17));
+            S { #[cfg(off)] a: m!(18), b: m!(19) };
+            let S { #[cfg(off)] c: m!(24), a: m!(25), .. } = s else { return };
+            [m!(22), #[cfg(off)] m!(23)]
+        }
+    ";
+    let view = expand(src, Edition::E2021);
+    assert_eq!(view.gaps(), &[]);
+    let kept = ["11", "13", "14", "15", "17", "19", "22", "25"];
+    let mut inputs: Vec<_> = view
+        .calls()
+        .iter()
+        .map(|c| src.get(c.inputs[0].range.clone()))
+        .collect();
+    inputs.sort_unstable();
+    assert_eq!(inputs, kept.map(Some));
+    let facts = Crate::read("lib.rs", &input(Edition::E2021), &mut |_| Some(src.as_bytes()));
+    for number in 10..26 {
+        let text = number.to_string();
+        let Some(at) = src.find(&format!("({text})")) else {
+            continue;
+        };
+        let active = facts.active(0, &(at..at + 4));
+        assert_eq!(active, Some(kept.contains(&text.as_str())), "{text}");
+    }
+}
+
+/// The pin expands a call in each type and constant of an item: a field, a variant, a header, a signature and a default.
+/// A walk of function bodies alone loses the other calls without a gap, as `pattern_type!` in the pinned `core`.
+#[test]
+fn item_calls() {
+    let src = "
+        macro_rules! t { ($t:ty) => { $t } }
+        macro_rules! n { ($n:literal) => { $n } }
+        pub struct A { pub x: t!(u8), pub y: Vec<t!(u16)> }
+        pub struct B(t!(u32), [u8; n!(2)]);
+        pub union C { a: t!(u64) }
+        pub enum D { X(t!(i8)), Y { z: t!(i16) }, #[cfg(off)] W(t!(off)) }
+        #[repr(u8)] pub enum E { P = n!(3), #[cfg(off)] Q = n!(4) }
+        pub trait F: Into<t!(i32)> { type T: Into<t!(i64)>; fn f(x: t!(i128)) -> t!(u128); const N: t!(usize); }
+        impl From<t!(A)> for t!(B) where t!(u8): Copy { fn from(a: t!(A)) -> Self { B(1, [0; 2]) } }
+        impl t!(A) { pub const M: t!(isize) = n!(5); }
+        extern \"C\" { pub fn g(x: t!(f32)) -> t!(f64); pub static H: t!(char); #[cfg(off)] fn i(x: t!(off)); }
+        pub struct G<T: Into<t!(bool)> = t!(bool)>(T);
+        pub fn h<T>(x: T) where T: Into<t!(str)> {}
+    ";
+    let view = expand(src, Edition::E2021);
+    assert_eq!(view.gaps(), &[]);
+    let mut inputs: Vec<_> = view
+        .calls()
+        .iter()
+        .map(|c| src.get(c.inputs[0].range.clone()).expect("input"))
+        .collect();
+    inputs.sort_unstable();
+    let kept = "2 3 5 A A A B bool bool char f32 f64 i128 i16 i32 i64 i8 isize str u128 u16 u32 u64 u8 u8 usize";
+    assert_eq!(inputs.join(" "), kept);
+}
+
+/// An attribute item ends before an arrow or a comparison. Its `=` as the start of a value rejects a list of
+/// configuration arms, as in the pinned `compiler_builtins`.
+#[test]
+fn attribute_arrow() {
+    let src = r#"
+        macro_rules! pick { ($c:meta => $v:literal) => { #[$c] pub const A: u8 = $v; } }
+        macro_rules! same { ($c:meta == $v:literal) => { #[$c] pub const B: u8 = $v; } }
+        pick!(inline => 1);
+        pick!(doc = "text" => 2);
+        pick!(cfg(all()) => 3);
+        same!(inline == 4);
+    "#;
+    let view = expand(src, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    assert_eq!(view.calls().len(), 4);
 }
 
 /// Independent recursive calls to an item macro share rounds. The caller's textual helper must not intercept them.
