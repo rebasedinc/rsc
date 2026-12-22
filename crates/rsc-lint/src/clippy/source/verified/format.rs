@@ -1,4 +1,5 @@
 use super::*;
+use rsc_syntax::{Literal, format::Position};
 
 /// The formatting trait of one placeholder.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -9,7 +10,7 @@ enum Trait {
 }
 
 /// One placeholder of a format string: the index of its argument, its trait, whether a number names the argument,
-/// and the range of that name or number in the literal. An implicit `{}` has the empty range after `{`.
+/// and the range of that name or number in the literal. An implicit `{}` has only the white space after `{`.
 struct Placeholder {
     index: Option<usize>,
     format: Trait,
@@ -18,52 +19,32 @@ struct Placeholder {
 }
 
 // The placeholders of a format string literal. `named[k]` is the name of argument `k`, or empty. An inline name such
-// as `{x}` that no argument gives has no index. A width or a precision from an argument (`$`, `*`) and a `\u{..}`
-// escape give no result.
+// as `{x}` that no argument gives has no index. An invalid string and a width or a precision from an argument (`$`,
+// `*`) give no result.
 fn placeholders(literal: &str, named: &[&str]) -> Option<Vec<Placeholder>> {
-    let raw = literal.starts_with('r');
-    let open = literal.find('"')? + 1;
-    let body = literal.get(open..)?.trim_end_matches('#').strip_suffix('"')?;
-    if !raw && body.contains("\\u{") {
-        return None;
-    }
-    let mut out = Vec::new();
-    let (mut next, mut at) = (0, 0);
-    while let Some(i) = body.get(at..)?.find(['{', '}']).map(|i| at + i) {
-        let tail = body.get(i..)?;
-        if tail.starts_with("{{") || tail.starts_with("}}") {
-            at = i + 2;
-            continue;
-        }
-        let end = tail.find('}').filter(|_| tail.starts_with('{'))?;
-        let inner = tail.get(1..end)?;
-        at = i + end + 1;
-        let (argument, spec) = inner.split_once(':').unwrap_or((inner, ""));
-        if spec.contains(['$', '*']) {
-            return None;
-        }
-        let start = open + i + 1 + argument.len() - argument.trim_start().len();
-        let argument = argument.trim();
-        let number = argument.parse::<usize>().ok();
-        let index = if argument.is_empty() {
-            next += 1;
-            Some(next - 1)
-        } else {
-            number.or_else(|| named.iter().position(|n| *n == argument))
-        };
-        let format = match spec.chars().last() {
-            Some('?') => Trait::Debug,
-            Some('x' | 'X' | 'o' | 'b' | 'e' | 'E' | 'p') => Trait::Other,
-            _ => Trait::Display,
-        };
-        out.push(Placeholder {
-            index,
-            format,
-            number: number.is_some(),
-            name: start..start + argument.len(),
-        });
-    }
-    Some(out)
+    let form = if literal.starts_with('r') {
+        Literal::RawStr
+    } else {
+        Literal::Str
+    };
+    form.placeholders(literal)?
+        .map(|read| {
+            let p = read.ok().filter(|p| p.precision.is_none() && p.width.is_none())?;
+            Some(Placeholder {
+                number: matches!(p.value.position, Position::Index(_)),
+                index: match p.value.position {
+                    Position::Next(k) | Position::Index(k) => Some(k),
+                    Position::Name(name) => named.iter().position(|n| *n == name),
+                },
+                format: match &*p.format {
+                    "" => Trait::Display,
+                    "?" => Trait::Debug,
+                    _ => Trait::Other,
+                },
+                name: p.value.range,
+            })
+        })
+        .collect()
 }
 
 /// A direct call of a formatting macro: its name, its format string, the arguments after the string, the placeholders

@@ -5,6 +5,7 @@
 extern crate alloc;
 
 mod align;
+pub mod format;
 mod parser;
 mod tree;
 pub use align::{Alignment, Change};

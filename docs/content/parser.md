@@ -39,6 +39,24 @@ Use `rsc_syntax::stream::TokenBuffer` for classified tokens. Rendering and lexin
 
 For example, `$e:expr` captures `1 + 1` as one operand. In `$e * 2` the result is four.
 
+## Read a format string
+
+Call `Literal::placeholders` on the text of a string token. It returns the placeholders in order, with byte ranges in that token.
+Each `Argument` selects the next argument, an index or a name. `width$`, `.precision$` and `.*` select arguments too.
+
+```rust
+use rsc_syntax::{Literal, format::Position};
+
+let text = r#""{name:>width$} {}""#;
+let read: Result<Vec<_>, _> = Literal::Str.placeholders(text).unwrap().collect();
+let [first, second] = read.unwrap().try_into().unwrap();
+assert_eq!(first.value.position, Position::Name("name".into()));
+assert_eq!(&text[first.width.unwrap().range], "width");
+assert_eq!(second.value.position, Position::Next(0));
+```
+
+The compiler rejects a string that gives an error. The reader continues after the error, so an editor can keep the other names.
+
 ## Resolve names and trace macro expansions
 
 Keep the source and configuration fixed for one request. Choose the reader by the facts you need.

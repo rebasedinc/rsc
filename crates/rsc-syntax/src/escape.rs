@@ -151,6 +151,13 @@ pub(crate) struct StringChars<'a> {
     at: usize,
 }
 
+impl StringChars<'_> {
+    /// The end of the last character.
+    pub(crate) fn offset(&self) -> usize {
+        self.at
+    }
+}
+
 impl Iterator for StringChars<'_> {
     type Item = Option<(Range<usize>, char)>;
 

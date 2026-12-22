@@ -32,6 +32,7 @@ Before setup, CI rejects tracked agent instructions, private design and task fil
 3. Reduce each difference to a source example. Record the consumer and the expected behavior before changing the comparison.
 
 The tool reads source bytes. It compares all four editions and prints the first difference in each failing file and edition.
+It also compares the placeholders of each string with the compiler's format string parser.
 It returns failure for an empty corpus or any disagreement. The [lexer guide](docs/content/lexer.md) describes source ranges and edition behavior.
 
 Compare crate-root parsing with `cargo xtask compare-parse EDITION DIRECTORY`.

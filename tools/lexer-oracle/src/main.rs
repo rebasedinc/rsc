@@ -7,11 +7,13 @@ extern crate rustc_errors;
 extern crate rustc_lexer;
 extern crate rustc_literal_escaper;
 extern crate rustc_parse;
+extern crate rustc_parse_format;
 extern crate rustc_session;
 extern crate rustc_span;
 
 mod literal;
 mod parse;
+mod placeholders;
 mod project;
 mod source;
 
@@ -175,6 +177,9 @@ fn compare(bytes: &[u8], source: &Source<'_>, edition: Edition) -> Result<u64, S
                 "at {start} expected {:?} {range:?} {expected_error:?}, got {token:?}, source {sample:?}",
                 expected.kind
             ));
+        }
+        if let (Kind::Literal(form), None) = (token.kind, token.error) {
+            placeholders::compare(form, &rest[..expected.len]).map_err(|e| format!("at {start} {e}"))?;
         }
         preamble &= expected.kind == Kind::Whitespace;
         count += 1;

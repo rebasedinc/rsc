@@ -102,6 +102,12 @@ fn closures_macros_and_fields() {
             "fn m(a@0: u8, w@1: usize) { let f@4 = |b@2: u8, (c@3, _)| a@0 + b@2 + c@3; let g@6 = move || { let a@5 = 2; a@5 }; println!(\"«a@0» «w@1:>w@1$» «»\", f@4(1, (2, 3))); vec![a@0, g@6()]; s.a; S { a@0, b: w@1 }; }"
         )
     );
+    // The compiler accepts each identifier character and white space after a name. While a person edits one
+    // placeholder, the others keep their names.
+    assert_eq!(
+        marked("fn u(é: u8, x: u8) { println!(\"«é» «x » «x:.é$» «x.y» «x»\"); }"),
+        expected("fn u(é@0: u8, x@1: u8) { println!(\"«é@0» «x@1 » «x@1:.é@0$» «x.y» «x@1»\"); }")
+    );
 }
 
 /// An item of a block hides an outer local of its name, and a nested function sees no local of the outer one. A raw

@@ -1311,6 +1311,54 @@ fn uninlined_arguments() {
     assert_eq!(fixed(57).0, Vec::<usize>::new());
 }
 
+/// A `\u{..}` escape has braces that belong to no placeholder. The pinned driver reports each of these calls, and its
+/// edit replaces the white space of an implicit placeholder. A reader of the raw bytes skips every such string.
+#[test]
+fn escaped_format_strings() {
+    let source = r#"fn f(x: u8) {
+    let _ = format!("\u{e9} {}", x);
+    let _ = format!("\u{e9} { }", x);
+    let _ = format!("\u{e9}");
+    let _ = format!("\u{e9} {}", &x);
+}
+"#;
+    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2024);
+    let group = Group::Format {
+        minor: u32::MAX,
+        mixed: true,
+        macros: &[],
+    };
+    let found: Vec<_> = check(tree.root(), group, |_| true)
+        .expect("valid source")
+        .into_iter()
+        .map(|hit| {
+            let (rule, mut text) = (hit.finding.rule, source.to_owned());
+            let line = source
+                .get(..hit.finding.range.start)
+                .expect("site")
+                .matches('\n')
+                .count();
+            for (range, _, edit) in hit.finding.edits().into_iter().rev() {
+                text.replace_range(range, &edit);
+            }
+            (rule, text.lines().nth(line).expect("line").trim().to_owned())
+        })
+        .collect();
+    let row = |rule, text: &str| (rule, text.to_owned());
+    assert_eq!(
+        found,
+        [
+            row("clippy::uninlined_format_args", r#"let _ = format!("\u{e9} {x}");"#),
+            row("clippy::uninlined_format_args", r#"let _ = format!("\u{e9} {x}");"#),
+            row("clippy::useless_format", r#"let _ = "\u{e9}".to_string();"#),
+            row(
+                "clippy::useless_borrows_in_formatting",
+                r#"let _ = format!("\u{e9} {}", x);"#
+            ),
+        ]
+    );
+}
+
 /// The pinned driver treats a call of a macro that `#[clippy::format_args]` marks as a call of `format_args!`: a local
 /// macro, and a macro of a dependency, written with its path, bound by a `use` item (also renamed or by a glob) or by a
 /// `#[macro_use] extern crate`. The host supplies the dependency macros that `format_macros` reads. The message names

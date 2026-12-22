@@ -8,7 +8,7 @@
 
 use core::ops::Range;
 
-use rsc_syntax::{Element, Kind, Literal, NodeKind as N, SyntaxNode};
+use rsc_syntax::{Element, Kind, Literal, NodeKind as N, SyntaxNode, format::Position};
 
 /// The deepest node that the walk visits. A deeper node makes the result partial.
 const DEPTH: usize = 256;
@@ -835,8 +835,8 @@ impl Walk<'_> {
     fn macro_call(&mut self, group: SyntaxNode<'_>, at: usize) {
         let source = group.source();
         for element in group.children() {
-            if let Element::Token(Kind::Literal(Literal::Str | Literal::RawStr), range) = element {
-                self.format(source, &range, at);
+            if let Element::Token(Kind::Literal(form), range) = element {
+                self.format(form, source, &range, at);
             }
         }
         if let Some(tree) = group.parse_expression() {
@@ -859,48 +859,22 @@ impl Walk<'_> {
         }
     }
 
-    /// The inline arguments of a format string: `{name}`, `{name:spec}`, and `name$` in a spec.
-    fn format(&mut self, source: &[u8], range: &Range<usize>, at: usize) {
-        let Some(text) = source.get(range.clone()) else {
+    /// The inline arguments of a format string. An invalid placeholder hides no other one.
+    fn format(&mut self, form: Literal, source: &[u8], range: &Range<usize>, at: usize) {
+        let text = source
+            .get(range.clone())
+            .and_then(|text| core::str::from_utf8(text).ok());
+        let Some(placeholders) = text.and_then(|text| form.placeholders(text)) else {
             return;
         };
-        let ident = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
-        let mut index = 0;
-        while let Some(&byte) = text.get(index) {
-            if byte != b'{' {
-                index += 1;
-                continue;
+        for argument in placeholders
+            .flatten()
+            .flat_map(|p| [Some(p.value), p.precision, p.width])
+            .flatten()
+        {
+            if matches!(argument.position, Position::Name(_)) {
+                self.used(Space::Value, source, &shifted(&argument.range, range.start), at);
             }
-            if text.get(index + 1) == Some(&b'{') {
-                index += 2;
-                continue;
-            }
-            let Some(close) = (text.iter().skip(index))
-                .position(|byte| *byte == b'}')
-                .map(|close| close + index)
-            else {
-                return;
-            };
-            let mut start = index + 1;
-            while start < close {
-                let end = (start..close)
-                    .find(|at| text.get(*at).is_none_or(|byte| !ident(byte)))
-                    .unwrap_or(close);
-                let word = text.get(start..end).unwrap_or_default();
-                let argument = start == index + 1 && matches!(text.get(end), Some(b':' | b'}'));
-                let named = text.get(end) == Some(&b'$');
-                if (argument || named)
-                    && word
-                        .first()
-                        .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
-                    && word != b"_"
-                {
-                    let bytes = range.start + start..range.start + end;
-                    self.used(Space::Value, source, &bytes, at);
-                }
-                start = end + 1;
-            }
-            index = close + 1;
         }
     }
 }
