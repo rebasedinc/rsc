@@ -12236,3 +12236,50 @@ fn the_arguments_of_a_returned_function_follow_its_callee() {
     check_launch_pairs(source, target);
     check_launch_pairs(target, target);
 }
+
+/// A nested call leaves its sole argument the rest of its 60 columns (`last_item_shape` of rustfmt). An array in that
+/// argument passes the width to its sole element. A record whose opening row passes it takes rows of its own.
+/// The formatter kept such a record beside the bracket, because the array rule covered only a sole call.
+/// `List` is one character shorter than `Array`, so its record stays beside the bracket. The `vec!` group holds a
+/// final comma in its source. The target is the pinned rustfmt output in both styles.
+#[test]
+fn a_sole_record_in_an_array_fits_the_width_that_a_nested_call_leaves() {
+    let source = br#"fn f() {
+    respond(Some(lsp::CompletionResponse::Array([lsp::CompletionItem { label: "value2=".to_string(), insert_text: Some("value2=".to_string()), ..Default::default() }])));
+    respond(Some(lsp::CompletionResponse::Array(vec![lsp::CompletionItem { label: "value2=".to_string(), insert_text: Some("value2=".to_string()), ..Default::default() },])));
+    respond(Some(lsp::CompletionResponse::List([lsp::CompletionItem { label: "value2=".to_string(), insert_text: Some("value2=".to_string()), ..Default::default() }])));
+    respond(Some(Response::Array(&[lsp::types::completion::CompletionItemWithLongName { label: "value2=".to_string(), insert_text: Some("value2=".to_string()), ..Default::default() }])));
+}
+"#;
+    let target = br#"fn f() {
+    respond(Some(lsp::CompletionResponse::Array([
+        lsp::CompletionItem {
+            label: "value2=".to_string(),
+            insert_text: Some("value2=".to_string()),
+            ..Default::default()
+        },
+    ])));
+    respond(Some(lsp::CompletionResponse::Array(vec![
+        lsp::CompletionItem {
+            label: "value2=".to_string(),
+            insert_text: Some("value2=".to_string()),
+            ..Default::default()
+        },
+    ])));
+    respond(Some(lsp::CompletionResponse::List([lsp::CompletionItem {
+        label: "value2=".to_string(),
+        insert_text: Some("value2=".to_string()),
+        ..Default::default()
+    }])));
+    respond(Some(Response::Array(&[
+        lsp::types::completion::CompletionItemWithLongName {
+            label: "value2=".to_string(),
+            insert_text: Some("value2=".to_string()),
+            ..Default::default()
+        },
+    ])));
+}
+"#;
+    check_launch_pairs(source, target);
+    check_launch_pairs(target, target);
+}

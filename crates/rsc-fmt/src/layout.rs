@@ -8298,6 +8298,22 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 {
                     start.argument_width = start.argument_width.min(chains::line_width(room.saturating_sub(1)));
                 }
+                // A sole record in an array takes rows of its own when its opening row passes the width that a call
+                // around the array leaves (`last_item_shape` of rustfmt).
+                if matches!(
+                    kind,
+                    ListKind::Array {
+                        elements: Elements::Single,
+                        ..
+                    }
+                ) && let Some(room) = lines.nested_room(&lists, lines.bytes.len() + 1)
+                    && let Some((head, _)) = (parts.stack.iter().rev())
+                        .take_while(|frame| frame.node.range().start >= part.range.end)
+                        .last()
+                        .and_then(|element| chains::record_argument(lim, element.node))
+                {
+                    start.vertical |= usize::from(head) + 1 > room;
+                }
                 // Decide a row of calls before the first element spends the remaining space on its own arguments.
                 match kind {
                     ListKind::Array {
