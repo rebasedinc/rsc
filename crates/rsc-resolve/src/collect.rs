@@ -373,10 +373,18 @@ fn text(node: SyntaxNode<'_>, range: std::ops::Range<usize>) -> &str {
 
 /// The tokens of a node and its descendants without trivia.
 pub(crate) fn tokens(node: SyntaxNode<'_>) -> Vec<Token<'_>> {
-    node.tokens()
-        .filter(|(kind, _)| !trivia(*kind))
-        .map(|(kind, range)| (text(node, range), kind))
-        .collect()
+    words(node).collect()
+}
+
+fn words(node: SyntaxNode<'_>) -> impl Iterator<Item = Token<'_>> {
+    let tokens = node.tokens().filter(|(kind, _)| !trivia(*kind));
+    tokens.map(move |(kind, range)| (text(node, range), kind))
+}
+
+/// An attribute that adds no item and that no rule of [`Attrs::meta`] reads.
+fn inert(name: &str) -> bool {
+    let reserved = name.starts_with("rustc") && !matches!(name, "rustc_macro_transparency" | "rustc_builtin_macro");
+    reserved || INERT.contains(&name)
 }
 
 /// The kind and name that identify a named item within its parent.
@@ -568,11 +576,21 @@ impl<'t> Attrs<'t> {
             paths: Vec::new(),
         };
         for attribute in node.child_nodes().filter(|c| c.kind() == N::Attribute) {
-            let all = tokens(attribute);
-            let is_inner = all.get(1).is_some_and(|t| t.0 == "!");
+            let mut head = words(attribute).skip(1).peekable();
+            let is_inner = head.next_if(|t| t.0 == "!").is_some();
             if is_inner != inner {
                 continue;
             }
+            // Most attributes have one inert name. The token after the name shows that no path continues it.
+            if let (Some(_), Some((name, kind)), Some((next, after))) = (head.next(), head.next(), head.next())
+                && word(kind)
+                && !word(after)
+                && next != ":"
+                && inert(name)
+            {
+                continue;
+            }
+            let all = tokens(attribute);
             let Some(body) = all.get(if is_inner { 3 } else { 2 }..all.len().saturating_sub(1)) else {
                 continue;
             };
@@ -674,7 +692,7 @@ impl<'t> Attrs<'t> {
                 [("(", _), (name, k), (")" | ",", _), ..] if word(*k) => self.builtin = Some(Registration::Named(name)),
                 _ => self.unknown = Some("rustc_builtin_macro"),
             },
-            _ if name.starts_with("rustc") || INERT.contains(&name) => {}
+            _ if inert(name) => {}
             _ => self.unknown = Some(name),
         }
     }
