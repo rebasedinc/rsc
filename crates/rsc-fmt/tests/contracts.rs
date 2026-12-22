@@ -12353,3 +12353,92 @@ fn g() {
     check_launch_pairs(source, target);
     check_launch_pairs(target, target);
 }
+
+/// A macro group keeps the rows of its source when rustfmt can have written them. Rustfmt breaks a list, a chain or an
+/// operation only when it must (`definitive_tactic`, `rewrite_pairs_one_line`). The formatter kept each group whose
+/// rows start at multiples of four columns, such as a broken list that fits on one row.
+/// A comment has no flat width, and rustfmt measures a repeated value from the first row, so such a group stays.
+#[test]
+fn a_macro_group_keeps_only_rows_that_rustfmt_can_write() {
+    let source = br#"fn f() {
+    assert_eq!(
+        unload(r),
+        [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]
+    );
+    assert!(
+        span.end <= self.haystack.len()
+            && span.start <= span.end.wrapping_add(1),
+        "{span:?} is not in the haystack",
+    );
+    debug_assert!(
+        features.c_unwind_abi_with_a_long_name &&
+            features.efi_api_abi_with_a_long_name &&
+            !features.thiscall_abi_with_a_long_name
+    );
+    check!(
+        input,
+        DecodeError { position: length, kind: DecodeKind::Length },
+        "the record passes its width"
+    );
+    assert_eq!(
+        format!("{}", NaiveTime::from_hms_milli_opt(23, 59, 59, 999).unwrap()),
+        "23:59:59.999 with the name of the time zone"
+    );
+    assert_eq!(unsafe {
+        attach_dictionary(state, 0, dictionary.len(), dictionary.as_ptr())
+    }, 1);
+}
+"#;
+    let target = br#"fn f() {
+    assert_eq!(unload(r), [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]);
+    assert!(
+        span.end <= self.haystack.len() && span.start <= span.end.wrapping_add(1),
+        "{span:?} is not in the haystack",
+    );
+    debug_assert!(
+        features.c_unwind_abi_with_a_long_name
+            && features.efi_api_abi_with_a_long_name
+            && !features.thiscall_abi_with_a_long_name
+    );
+    check!(
+        input,
+        DecodeError {
+            position: length,
+            kind: DecodeKind::Length
+        },
+        "the record passes its width"
+    );
+    assert_eq!(
+        format!(
+            "{}",
+            NaiveTime::from_hms_milli_opt(23, 59, 59, 999).unwrap()
+        ),
+        "23:59:59.999 with the name of the time zone"
+    );
+    assert_eq!(
+        unsafe { attach_dictionary(state, 0, dictionary.len(), dictionary.as_ptr()) },
+        1
+    );
+}
+"#;
+    let kept = br#"fn f() {
+    assert!(
+        world
+            .get_entity(&[first, second] /* this is an array and not a slice */)
+            .is_ok(),
+        "{world:?}"
+    );
+    let image = vec![
+        255;
+        texture
+            .descriptor
+            .format_of_the_texture
+            .pixel_size()
+            .unwrap_or(0)
+    ];
+}
+"#;
+    check_launch_pairs(source, target);
+    check_launch_pairs(target, target);
+    check_launch_pairs(kept, kept);
+}

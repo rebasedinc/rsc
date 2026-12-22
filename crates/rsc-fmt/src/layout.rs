@@ -3674,8 +3674,9 @@ impl<'s> Lines<'s> {
         {
             return None;
         }
-        // A group whose source rows follow the block indentation keeps them. Other rows get the layout of a call.
-        if !untidy && macro_args::source_rows(group) && macro_args::indented_rows(group) {
+        // A group keeps source rows that rustfmt can have written. Other rows get the layout of a call.
+        let aligned = !untidy && macro_args::source_rows(group) && macro_args::indented_rows(group);
+        if aligned && self.style == crate::StyleEdition::E2021 && macro_args::MethodChain::plain(group) {
             return None;
         }
         // Rustfmt can move a value to the next row if only the indentation prevents a fit.
@@ -3742,7 +3743,10 @@ impl<'s> Lines<'s> {
             call.extend_from_slice(&arguments);
         }
         let tree = rsc_syntax::parse_expression(&call, self.edition);
-        if tree.diagnostics().iter().any(|d| d.rejects_parse()) {
+        let start = room.is_none().then_some(self.depth * 4);
+        if tree.diagnostics().iter().any(|d| d.rejects_parse())
+            || aligned && chains::possible_rows(lim, tree.root(), self.style, start)
+        {
             return None;
         }
         let (input, directives) = (Input::MacroCall(room), self.directives.clone());

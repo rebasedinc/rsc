@@ -8461,3 +8461,151 @@ fn measure(
     }
     Some((width, prefix))
 }
+
+/// Whether rustfmt can have written the source rows of a parsed macro call that starts at the column. Rustfmt breaks a
+/// list, a chain or an operation only when it must. One that breaks although it fits proves another layout, and so
+/// does one that passes its width on one row.
+pub(super) fn possible_rows(
+    lim: crate::Limits,
+    call: SyntaxNode<'_>,
+    style: crate::StyleEdition,
+    column: Option<usize>,
+) -> bool {
+    // The first list is the macro call. Style 2021 lets a chain in it break beside the parenthesis.
+    let mut in_place = style == crate::StyleEdition::E2021;
+    // The flat measure has no width for a comment. A macro group that holds no expression keeps its rows when it moves.
+    commented(call)
+        || call.descendants().any(|node| {
+            node.kind() == NodeKind::TokenTree && node.text().contains(&b'\n') && node.parse_expression().is_none()
+        })
+        || !column.is_some_and(|column| fits_row(lim, call, column, style))
+            && call.descendants().all(|node| {
+                if !node.text().contains(&b'\n') {
+                    possible_row(lim, node, style)
+                } else if let Some(open) = list_open(node) {
+                    possible_list(lim, node, open, style, core::mem::take(&mut in_place))
+                } else {
+                    // Each operator starts a row.
+                    !node.child_nodes().any(|op| {
+                        op.kind() == NodeKind::Operator
+                            && crate::binary::breakable(op.text())
+                            && ends_row(node, op.range().end)
+                    })
+                }
+            })
+}
+
+/// Whether the token that ends at the offset ends its source row.
+fn ends_row(node: SyntaxNode<'_>, at: usize) -> bool {
+    let rest = &node.source()[at..];
+    rest[..rest.len() - rest.trim_ascii_start().len()].contains(&b'\n')
+}
+
+/// Whether the item takes one row that starts at the column. A sole array element must also fit one level deeper.
+/// Rustfmt counts the bytes of some operands, so only an ASCII item has one width.
+fn fits_row(lim: crate::Limits, item: SyntaxNode<'_>, column: usize, style: crate::StyleEdition) -> bool {
+    item.text().is_ascii()
+        && operand_width(lim, item).is_some_and(|width| column + width + 4 <= lim.max)
+        && item.descendants().all(|n| possible_row(lim, n, style))
+}
+
+/// Whether a list, a chain, a record or a macro call can stay on one row at its own width limit.
+fn possible_row(lim: crate::Limits, node: SyntaxNode<'_>, style: crate::StyleEdition) -> bool {
+    // Style 2021 keeps a packed list on one row inside a macro (`wrap_items`).
+    let packs = style == crate::StyleEdition::E2021;
+    let wide = |open| {
+        let items = || node.child_nodes().filter(|n| n.range().start >= open);
+        items().nth(1).is_some()
+            && arguments_width(lim, node, open).is_some_and(|width| width > lim.call)
+            && !(packs && items().all(|n| short_argument(lim, n)))
+    };
+    !(list_open(node).is_some_and(wide)
+        || node.kind() == NodeKind::Postfix
+            && (wide_arguments(lim, node) || Shape::read(lim, node).is_some_and(|s| s.wraps(lim, 0)))
+        || crate::layout::record_open(lim, node).is_some()
+        || crate::macro_args::Shape::call(lim, node)
+            .is_some_and(|(_, s)| s.wraps_arguments && !(packs && s.short_values)))
+}
+
+/// The end of the opening delimiter of a call, a tuple or an array.
+fn list_open(node: SyntaxNode<'_>) -> Option<usize> {
+    match node.kind() {
+        NodeKind::Postfix if node.text().ends_with(b")") => {}
+        NodeKind::Aggregate if !node.text().ends_with(b"}") && grouped_operand(node).is_none() => {}
+        _ => return None,
+    }
+    node.children().find_map(|c| match c {
+        Element::Token(Kind::Punct(b'(' | b'['), r) => Some(r.end),
+        _ => None,
+    })
+}
+
+/// Whether rustfmt can have broken the list where the source breaks it.
+fn possible_list(
+    lim: crate::Limits,
+    list: SyntaxNode<'_>,
+    open: usize,
+    style: crate::StyleEdition,
+    in_place: bool,
+) -> bool {
+    // Rustfmt measures the count of a repeated value from the first row.
+    if list
+        .children()
+        .any(|c| matches!(c, Element::Token(Kind::Punct(b';'), _)))
+    {
+        return true;
+    }
+    let source = list.source();
+    let breaks = |from: usize, to: usize| source[from..to].contains(&b'\n');
+    // The first item decides whether the list is vertical. Its closing delimiter then starts a row too.
+    let vertical = ends_row(list, open);
+    let mut items = list.child_nodes().filter(|n| n.range().start >= open).peekable();
+    let mut end = open;
+    while let Some(item) = items.next() {
+        let (first, range) = (end == open, item.range());
+        let own = breaks(end, range.start);
+        end = range.end;
+        if own && !vertical {
+            return false;
+        }
+        if !breaks(range.start, range.end) {
+            continue;
+        }
+        if vertical {
+            let row = source[..range.start]
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(0, |n| n + 1);
+            if own && fits_row(lim, item, range.start - row, style) {
+                return false;
+            }
+            continue;
+        }
+        // Only the last item of a horizontal list takes more rows, and only a closure, a block or a sole item can
+        // (`can_be_overflowed_expr`).
+        let value = argument_value(item);
+        let last = items.peek().is_none();
+        if last && (is_closure(value) || block_like(value) || value.kind() == NodeKind::Literal) {
+            continue;
+        }
+        if !last || !first {
+            return false;
+        }
+        if short_callee(list) {
+            continue;
+        }
+        // An operation cannot, and neither can a chain with a method on its own row (`force_one_line_chain`).
+        if matches!(value.kind(), NodeKind::Binary | NodeKind::Range) {
+            return false;
+        }
+        let mut link = value;
+        while !in_place && let Some(receiver) = link.method_receiver() {
+            let range = receiver.range();
+            if ends_row(receiver, range.end) && !breaks(range.start, range.end) {
+                return false;
+            }
+            link = receiver;
+        }
+    }
+    end == open || vertical == breaks(end, list.range().end - 1)
+}
