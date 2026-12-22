@@ -54,7 +54,8 @@ Default widths are 60 columns for calls, arrays and chains, 70 for attributes, 1
 A one-line `if` or `let`-`else` gets 50 columns. Above 100 columns, [rustfmt's scaling rule](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/config/options.rs#L329) increases these widths.
 `"Max"` gives each row the full line. `"Off"` disables the width heuristics. Indentation is four spaces.
 
-To keep an unsupported setting such as `fn_call_width`, set `engine = "rustfmt"` under `[format]` in the root `subrosa.toml`.
+In Subrosa, `engine = "native"` under `[format]` in the root `subrosa.toml` selects this formatter.
+Without that key, Subrosa runs rustfmt, which reads each setting. Keep rustfmt for a project that needs an unsupported setting such as `fn_call_width`.
 
 ## Line ends
 
