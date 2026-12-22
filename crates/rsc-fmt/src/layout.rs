@@ -506,6 +506,46 @@ struct Trial {
 }
 
 impl<'s> Parts<'s> {
+    /// Read the frame of one node. `start` is the first byte that a token can have.
+    fn new(
+        frame: Frame<'s>,
+        start: usize,
+        edition: Edition,
+        style: crate::StyleEdition,
+        rebound: observable::Rebound,
+        directives: Directives<'s>,
+    ) -> Self {
+        let source = frame.node.source();
+        let mut stack = Stack::new();
+        stack.push(frame);
+        Self {
+            source,
+            edition,
+            style,
+            observed: None,
+            rebound,
+            input: Input::File,
+            statement: None,
+            control_brace: None,
+            impl_type: None,
+            next_hash: source[start..]
+                .iter()
+                .position(|&b| b == b'#')
+                .map_or(source.len(), |at| start + at),
+            chain: None,
+            attributed_chain: None,
+            chain_comments: 0..0,
+            first_argument: None,
+            binary_groups: Stack::new(),
+            directives,
+            stack,
+            next_child: None,
+            kept: Vec::new(),
+            trial: None,
+            decided: None,
+        }
+    }
+
     /// Render the current statement with its assignment value beside or below `=`. Return the output and the offset
     /// where the value starts. Only a statement directly in a block has a trial.
     fn assignment_trial(
@@ -528,30 +568,10 @@ impl<'s> Parts<'s> {
             .by_ref()
             .find(|e| matches!(e, Element::Node(n) if n.range() == span));
         next_child.as_ref()?;
-        let mut stack = Stack::new();
-        stack.push(frame);
+        let directives = self.directives.clone();
+        // The scope check of an attributed item runs after the real render. A trial compares only layouts.
         let mut parts = Parts {
-            source: self.source,
-            edition: self.edition,
-            style: self.style,
-            // The scope check of an attributed item runs after the real render. A trial compares only layouts.
-            observed: None,
-            rebound: self.rebound,
             input: self.input,
-            statement: None,
-            control_brace: None,
-            impl_type: None,
-            next_hash: self.source[span.start..]
-                .iter()
-                .position(|&b| b == b'#')
-                .map_or(self.source.len(), |at| span.start + at),
-            chain: None,
-            attributed_chain: None,
-            chain_comments: 0..0,
-            first_argument: None,
-            binary_groups: Stack::new(),
-            directives: self.directives.clone(),
-            stack,
             next_child,
             kept: self.kept.clone(),
             trial: Some(Trial {
@@ -561,7 +581,7 @@ impl<'s> Parts<'s> {
                 file,
                 mark: None,
             }),
-            decided: None,
+            ..Parts::new(frame, span.start, self.edition, self.style, self.rebound, directives)
         };
         let output = render(self.source, &mut parts, options, depth).ok()?.into_owned();
         Some((output, parts.trial?.mark?))
@@ -2818,30 +2838,12 @@ fn layout<'s>(
         }
     }
     let lim = crate::Limits::new(options.width);
-    let mut stack = Stack::new();
-    stack.push(Frame::new(lim, root, Body::Block, false));
+    let frame = Frame::new(lim, root, Body::Block, false);
     let mut parts = Parts {
-        source,
-        edition: tree.edition(),
-        style: options.style_edition,
         observed,
-        rebound,
         input,
-        statement: None,
-        control_brace: None,
-        impl_type: None,
-        next_hash,
-        chain: None,
-        attributed_chain: None,
-        chain_comments: 0..0,
-        first_argument: None,
-        binary_groups: Stack::new(),
-        directives,
-        stack,
-        next_child: None,
         kept,
-        trial: None,
-        decided: None,
+        ..Parts::new(frame, 0, tree.edition(), options.style_edition, rebound, directives)
     };
     render(source, &mut parts, options, depth)
 }
