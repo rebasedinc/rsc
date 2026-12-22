@@ -190,6 +190,15 @@ impl Literal {
         self.string_chars(text)?.map(|c| Some(c?.1)).collect()
     }
 
+    pub(crate) fn char_value(self, text: &str) -> Option<char> {
+        let mut chars = text.strip_prefix('\'')?.strip_suffix('\'')?.chars();
+        let value = match chars.next()? {
+            '\\' => escape(&mut chars, false, false).ok()?,
+            c => c,
+        };
+        (self == Self::Char && chars.next().is_none()).then_some(value)
+    }
+
     pub(crate) fn string_chars(self, text: &str) -> Option<StringChars<'_>> {
         let raw = match self {
             Self::Str => false,

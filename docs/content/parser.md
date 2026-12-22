@@ -71,6 +71,10 @@ Keep the source and configuration fixed for one request. Choose the reader by th
 | `written` | Supply the root node of one file and a byte. Read the names that its items and imports bind there, as written. |
 
 Give host and target builds distinct unit keys. Supply the matching library sources as units.
+Link them as `std`, `core` and `alloc`. The reader then adds the prelude of the edition, as the compiler does.
+User code needs that prelude for `vec!`, `format!` and `println!`. After `no_std` it is the prelude of `core`.
+The `rust-src` component holds each crate that `std` links. The packages from crates.io are in `library/vendor`.
+Without a library source, `gaps()` names the missing file.
 For file and environment reads, `Ok(None)` means absent. Report a denied, unsupported or failed read separately.
 Cancellation or a request limit discards the view.
 

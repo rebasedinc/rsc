@@ -1,5 +1,7 @@
 //! Literal boundaries and lexical recovery.
 
+use alloc::string::{String, ToString};
+
 use crate::{
     Base, Edition, Error, Kind, Literal,
     scan::{Cursor, emoji, starts_name, unit},
@@ -18,6 +20,34 @@ impl Literal {
         };
         let mut cursor = Cursor::new(digits.as_bytes());
         (cursor.digits(base) && cursor.error.is_none() && cursor.rest().is_empty()).then_some((digits, radix))
+    }
+
+    /// The text of a literal token in the result of `concat!`. An integer is decimal. A float keeps its digits.
+    /// The compiler rejects bytes, C strings, an unknown suffix and an integer above the range of `u128`.
+    pub fn concat_value(self, text: &str) -> Option<String> {
+        if !matches!(self, Self::Integer(_) | Self::Float) {
+            return self
+                .char_value(text)
+                .map(String::from)
+                .or_else(|| self.string_value(text));
+        }
+        let mut cursor = Cursor::new(text.as_bytes());
+        cursor.numeric();
+        let (number, suffix) = text.split_at_checked(cursor.at).filter(|_| cursor.error.is_none())?;
+        let digits = number.replace('_', "");
+        match (self, suffix) {
+            (Self::Float, "") | (Self::Float | Self::Integer(Base::Decimal), "f16" | "f32" | "f64" | "f128") => {
+                Some(digits)
+            }
+            (
+                Self::Integer(_),
+                "" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize",
+            ) => {
+                let (digits, radix) = self.integer_digits(&digits)?;
+                Some(u128::from_str_radix(digits, radix).ok()?.to_string())
+            }
+            _ => None,
+        }
     }
 }
 

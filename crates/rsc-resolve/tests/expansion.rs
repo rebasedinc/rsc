@@ -779,6 +779,7 @@ fn unavailable_input() {
 
 /// A registry attribute, a reserved `rustc` name, a registered tool and a standard `derive_const` add no item.
 /// `macro_escape` equals `macro_use`. A helper list keeps a built-in derive. A gap there hides the item and its calls.
+/// A path of the library names the same attribute macro. The struct macros of `libc` write their derives in this form.
 /// A lint tool, a module and `rustdoc` register no attribute tool.
 #[test]
 fn inert_attributes() {
@@ -795,6 +796,12 @@ fn inert_attributes() {
         #[rustdoc::no_tool] fn b() {}
         #[late::module_tool] fn c() {}
         #[mine::a] #[foreign] #[other::a] fn d() {}
+        #[::core::prelude::v1::derive(::core::clone::Clone)] struct T;
+        #[alloc_error_handler] fn e() {}
+        #[define_opaque(T)] fn f() {}
+        #[rustdoc_skip_body] fn g() {}
+        #[std::prelude::v1::test] fn h() { missing!(); }
+        #[core::foreign_library] fn i() {}
     "#;
     let view = expand(src, Edition::E2024);
     assert_eq!(
@@ -803,7 +810,8 @@ fn inert_attributes() {
     );
     assert_eq!(
         view.gaps().iter().map(|g| g.reason.clone()).collect::<Vec<_>>(),
-        ["lint_tool", "no_tool", "module_tool", "foreign"].map(|name| Error::Unsupported(name.into()))
+        ["lint_tool", "no_tool", "module_tool", "foreign", "foreign_library"]
+            .map(|name| Error::Unsupported(name.into()))
     );
 }
 

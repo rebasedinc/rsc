@@ -646,7 +646,10 @@ impl<'s> Expanded<'s> {
                         (op, model.panic_edition(address.def, self.span(file, node).edition))
                     }),
                     Ok(address) => self.links.builtin(*address),
-                    Err(Error::Unresolved(_)) => site.fallback(model.preludes.is_empty()).map(|op| (op, None)),
+                    Err(Error::Unresolved(_)) => {
+                        let prelude = model.library.is_some() && model.preludes.is_empty();
+                        site.fallback(prelude).map(|op| (op, None))
+                    }
                     _ => None,
                 };
                 // Only the selected operation can request an eager operand. An alias can hide its name.
@@ -791,9 +794,11 @@ impl<'s> Expanded<'s> {
                 if let Some(reason) = model.import_issue(import) {
                     let def = &model.defs[import.def];
                     let id = self.files[&loaded.files[def.file].0].id;
+                    // The source of the crate does not contain the import of its prelude.
+                    let written = import.def != 0;
                     round.gaps.push(Gap {
-                        site: Some(self.span(id, def.node)),
-                        output: Some((def.file, def.node.range())),
+                        site: written.then(|| self.span(id, def.node)),
+                        output: written.then(|| (def.file, def.node.range())),
                         name: import.binding.into(),
                         reason,
                     });

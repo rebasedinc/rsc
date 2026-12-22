@@ -110,6 +110,41 @@ fn string_tokens() {
     }
 }
 
+/// The text of one `concat!` operand. An integer becomes decimal and a float keeps its digits.
+/// A copy of the spelling would keep the base, a separator or the suffix. The pin gives each expected text or rejects it.
+#[test]
+fn concat_values() {
+    use rsc_syntax::Base::{Binary, Decimal, Hexadecimal, Octal};
+    for (kind, text, want) in [
+        (Literal::Str, r#""a\n""#, Some("a\n")),
+        (Literal::RawStr, r#"r"a\n""#, Some(r"a\n")),
+        (Literal::Char, r"'\0'", Some("\0")),
+        (Literal::Char, r"'\''", Some("'")),
+        (Literal::Char, r"'\u{e9}'", Some("é")),
+        (Literal::Integer(Decimal), "1_000", Some("1000")),
+        (Literal::Integer(Binary), "0b11", Some("3")),
+        (Literal::Integer(Octal), "0o17", Some("15")),
+        (Literal::Integer(Hexadecimal), "0xffu8", Some("255")),
+        (Literal::Integer(Hexadecimal), "0x1f32", Some("7986")),
+        (Literal::Integer(Decimal), "1f32", Some("1")),
+        (
+            Literal::Integer(Decimal),
+            "340282366920938463463374607431768211456",
+            None,
+        ),
+        (Literal::Integer(Decimal), "1foo", None),
+        (Literal::Float, "1_0.2_5", Some("10.25")),
+        (Literal::Float, "1.5f32", Some("1.5")),
+        (Literal::Float, "1E-3", Some("1E-3")),
+        (Literal::Float, "1.", Some("1.")),
+        (Literal::Byte, "b'a'", None),
+        (Literal::ByteStr, r#"b"a""#, None),
+        (Literal::CStr, r#"c"a""#, None),
+    ] {
+        assert_eq!(kind.concat_value(text).as_deref(), want, "{text}");
+    }
+}
+
 /// A strict capture must consume its own closing delimiters. A following empty visibility belongs to the next capture.
 #[test]
 fn invisible_fragment_extent() {

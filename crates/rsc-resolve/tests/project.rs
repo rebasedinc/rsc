@@ -624,6 +624,179 @@ fn extern_glob() {
     );
 }
 
+/// A re-exported `extern crate` item names the root of its crate, as `addr2line::gimli` does in the pinned `std`.
+/// The item has no members of its own, so a path through it would fail.
+#[test]
+fn crate_reexport() {
+    let files = Files(&[
+        ("origin.rs", ORIGIN),
+        (
+            "facade.rs",
+            "pub extern crate renamed; pub extern crate renamed as other;",
+        ),
+        (
+            "lib.rs",
+            "use api::renamed::PICK as LOCAL; const A:u32=LOCAL; const B:u32=api::other::read!();",
+        ),
+    ]);
+    let units = [
+        unit("origin", "origin.rs", &[]),
+        unit("facade", "facade.rs", RENAMED),
+        unit("user", "lib.rs", API),
+    ];
+    let project = Project::read(&units, &files, || false).expect("project");
+    assert_eq!(project.view("user").expect("user").gaps(), &[]);
+    for name in ["LOCAL", "PICK"] {
+        let item = binding(&project, "user", name, Namespace::Value).expect("constant");
+        assert_eq!(item.unit, "origin");
+    }
+}
+
+/// The compiler adds the prelude of `std` in the edition of the crate, or the prelude of `core` after `no_std`.
+/// `#[macro_use]` on an `extern crate` item comes before that prelude. Each expected answer is the pin's.
+/// Without these names, `vec!`, `format!` and `println!` have no definition in user code, and the pinned `alloc` has no
+/// `assert!`. A missing library gives its file as the cause, and a restored one gives each definition again.
+#[test]
+fn implicit_names() {
+    let core = r#"
+        #![feature(no_core, rustc_attrs)] #![no_core]
+        #[macro_export] macro_rules! check { () => { 1 } }
+        #[macro_export] macro_rules! modern { () => { 2 } }
+        #[rustc_builtin_macro(cfg)] #[macro_export] macro_rules! flag { ($($t:tt)*) => { () } }
+        pub mod prelude {
+            pub mod v1 { pub use crate::{check, flag}; }
+            pub mod rust_2015 { pub use super::v1::*; }
+            pub mod rust_2018 { pub use super::v1::*; }
+            pub mod rust_2021 { pub use super::v1::*; pub use crate::modern; }
+            pub mod rust_2024 { pub use super::rust_2021::*; }
+        }
+    "#;
+    let alloc = "
+        #![no_std]
+        pub mod list { pub const NEW: u8 = check!(); }
+        #[macro_export] macro_rules! list { () => { $crate::list::NEW } }
+        #[macro_export] macro_rules! text { () => { 3 } }
+    ";
+    let library = "
+        #![no_std]
+        extern crate alloc as alloc_crate;
+        pub use alloc_crate::list;
+        pub mod prelude {
+            pub mod v1 {
+                pub use core::prelude::v1::*;
+                mod macros { mod list {} pub use crate::*; }
+                pub use self::macros::list;
+            }
+            pub mod rust_2015 { pub use super::v1::*; }
+            pub mod rust_2018 { pub use super::v1::*; }
+            pub mod rust_2021 { pub use super::v1::*; pub use core::prelude::rust_2021::*; }
+            pub mod rust_2024 { pub use super::rust_2021::*; }
+        }
+    ";
+    let links = ["core", "alloc", "std"].map(|name| Link { name, unit: name });
+    let ok = |unit: &str| Ok(unit.to_owned());
+    let unresolved = |name: &str| Err(Error::Unresolved(name.into()));
+    let missing = |file: &str| Err(Error::Missing(file.into()));
+    let answers = |root: &str, edition, absent: &str, calls: &str| {
+        let source = format!("{root}\npub fn f() {{ {calls} }}");
+        let files = [
+            ("core.rs", core),
+            ("alloc.rs", alloc),
+            ("std.rs", library),
+            ("lib.rs", &source),
+        ];
+        let files: Vec<_> = files.into_iter().filter(|(path, _)| *path != absent).collect();
+        let mut units = [
+            unit("core", "core.rs", &[]),
+            unit("alloc", "alloc.rs", &links[..1]),
+            unit("std", "std.rs", &links[..2]),
+            unit("user", "lib.rs", &links),
+        ];
+        units[3].input.edition = edition;
+        let project = Project::read(&units, &Files(&files), || false).expect("project");
+        let view = project.view("user").expect("user");
+        let mut found: Vec<_> = view
+            .calls()
+            .iter()
+            .map(|c| {
+                let defined = c.definition.as_ref().map(|d| project.unit(d.unit).expect("unit").key);
+                (c.name.clone(), Ok(defined.unwrap_or("compiler").to_owned()))
+            })
+            .collect();
+        found.extend(view.gaps().iter().map(|g| (g.name.clone(), Err(g.reason.clone()))));
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found.into_iter().map(|(_, answer)| answer).collect::<Vec<_>>()
+    };
+    let all = "check!(); flag!(all()); list!();";
+    let bare = "#![no_std]";
+    let heap = "#![no_std] #[macro_use] extern crate alloc;";
+    for (root, edition, calls, want) in [
+        ("", Edition::E2015, all, vec![ok("core"), ok("compiler"), ok("alloc")]),
+        (
+            "mod std {}",
+            Edition::E2018,
+            all,
+            vec![ok("core"), ok("compiler"), ok("alloc")],
+        ),
+        ("", Edition::E2018, "modern!();", vec![unresolved("modern")]),
+        ("", Edition::E2021, "modern!();", vec![ok("core")]),
+        ("", Edition::E2024, "modern!();", vec![ok("core")]),
+        (
+            bare,
+            Edition::E2024,
+            all,
+            vec![ok("core"), ok("compiler"), unresolved("list")],
+        ),
+        ("#![no_core]", Edition::E2024, "cfg!(all());", vec![unresolved("cfg")]),
+        (
+            "#![no_implicit_prelude]",
+            Edition::E2024,
+            all,
+            vec![unresolved("check"), ok("compiler"), unresolved("list")],
+        ),
+        (
+            heap,
+            Edition::E2024,
+            "list!(); text!();",
+            vec![ok("alloc"), ok("alloc")],
+        ),
+        (heap, Edition::E2024, "crate::text!();", vec![unresolved("crate::text")]),
+        (
+            "#![no_std] #[macro_use(text)] extern crate alloc as heap;",
+            Edition::E2024,
+            "list!(); text!();",
+            vec![unresolved("list"), ok("alloc")],
+        ),
+        (
+            "#![no_std] #![no_implicit_prelude] #[macro_use] extern crate alloc;",
+            Edition::E2018,
+            "text!();",
+            vec![unresolved("text")],
+        ),
+        (
+            "#![no_std] #![no_implicit_prelude] #[macro_use] extern crate alloc;",
+            Edition::E2015,
+            "text!();",
+            vec![ok("alloc")],
+        ),
+        (
+            "#![no_std] #[macro_use] extern crate alloc; macro_rules! text { () => { 4 } }",
+            Edition::E2024,
+            "text!();",
+            vec![ok("user")],
+        ),
+    ] {
+        assert_eq!(answers(root, edition, "", calls), want, "{root} {edition:?} {calls}");
+    }
+    // One gap names the library itself.
+    let lost = missing("std.rs");
+    assert_eq!(answers("", Edition::E2024, "std.rs", "list!();"), [lost.clone(), lost]);
+    assert_eq!(
+        answers(heap, Edition::E2024, "alloc.rs", "check!(); text!();"),
+        [ok("core"), missing("alloc.rs")]
+    );
+}
+
 /// Only confirmed absence permits the alternate module path. A denial must not create a binding.
 #[test]
 fn alternate_module() {
@@ -991,6 +1164,7 @@ fn linked_builtins() {
 }
 
 /// `concat!` expands a captured operand first, through each forwarding macro. The pin rejects a written group.
+/// It takes one minus sign before a number.
 /// Reading the capture as plain tokens declines each generated message of the library preconditions.
 #[test]
 fn captured_operands() {
@@ -999,6 +1173,10 @@ fn captured_operands() {
         macro_rules! outer { ($e:expr) => { inner!($e) } }
         pub const CALL:&str=outer!(concat!(stringify!(x), "b"));
         pub const GROUP:&str=inner!(("b"));
+        macro_rules! signed { ($e:expr) => { concat!($e, -$e, '-', true, - 0x10, -1.5f32,) } }
+        pub const KINDS:&str=signed!(1);
+        pub const TEXT:&str=concat!(-"a");
+        pub const TWICE:&str=concat!(--1);
     "#;
     let files = Files(&[("lib.rs", source)]);
     let units = [unit("u", "lib.rs", &[])];
@@ -1009,10 +1187,11 @@ fn captured_operands() {
         .iter()
         .map(|g| (g.name.as_str(), &g.reason))
         .collect::<Vec<_>>();
-    assert_eq!(gaps, [("concat", &Error::Unsupported("concat".into()))]);
+    assert_eq!(gaps, [("concat", &Error::Unsupported("concat".into())); 3]);
     let facts = view.facts();
     let text = std::str::from_utf8(facts.files().next().expect("root").1.root().text()).expect("text");
     assert!(text.contains("\"axbc\""), "{text}");
+    assert!(text.contains("\"1-1-true-16-1.5\""), "{text}");
 }
 
 /// The format string expands before its call, also inside a capture. The other operands expand after it.

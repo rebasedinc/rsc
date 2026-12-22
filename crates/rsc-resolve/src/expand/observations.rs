@@ -6,29 +6,40 @@ use rsc_syntax::stream::Spacing;
 use rsc_syntax::{Kind, Literal, parse, parse_expression};
 use std::sync::Arc;
 
-fn strings(args: &[Piece], name: &str, budget: &mut Budget) -> Result<Vec<String>, Error> {
+/// The values of the operands. Each one is a string. `concat!` also takes a character, a Boolean value and a number
+/// with an optional minus sign.
+fn literals(args: &[Piece], name: &str, budget: &mut Budget) -> Result<Vec<String>, Error> {
+    let invalid = || Error::Unsupported(name.into());
+    let any = name == "concat";
     let mut result = Vec::new();
     let mut comma = false;
+    let mut sign = "";
     let mut left = budget.bytes;
     for p in args.iter().filter(|p| p.invisible.is_none()) {
         budget.charge(1)?;
         if comma {
             if p.text() != "," {
-                return Err(Error::Unsupported(name.into()));
+                return Err(invalid());
             }
+        } else if any && sign.is_empty() && p.text() == "-" {
+            sign = "-";
+            continue;
         } else {
-            let Kind::Literal(form) = p.kind else {
-                return Err(Error::Unsupported(name.into()));
-            };
             left = left.checked_sub(p.text().len()).ok_or(Error::Limit)?;
-            result.push(
-                form.string_value(p.text())
-                    .ok_or_else(|| Error::Unsupported(name.into()))?,
-            );
+            let value = match p.kind {
+                Kind::Literal(form) if !any => form.string_value(p.text()),
+                Kind::Literal(form @ (Literal::Integer(_) | Literal::Float)) => form.concat_value(p.text()),
+                Kind::Literal(form) if sign.is_empty() => form.concat_value(p.text()),
+                Kind::Keyword if any && sign.is_empty() && matches!(p.text(), "true" | "false") => {
+                    Some(p.text().into())
+                }
+                _ => None,
+            };
+            result.push(format!("{}{}", std::mem::take(&mut sign), value.ok_or_else(invalid)?));
         }
         comma = !comma;
     }
-    Ok(result)
+    if sign.is_empty() { Ok(result) } else { Err(invalid()) }
 }
 
 impl Expanded<'_> {
@@ -41,7 +52,7 @@ impl Expanded<'_> {
         budget: &mut Budget,
         round: &mut Round,
     ) -> Result<matcher::Match, Error> {
-        let values = strings(args, name, budget)?;
+        let values = literals(args, name, budget)?;
         let call = (self.slot(), self.calls.len() + round.pending.len());
         let mut output = Vec::new();
         let mut observation = None;

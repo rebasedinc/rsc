@@ -270,7 +270,7 @@ impl<'t> Model<'t> {
     }
 
     /// The scope that a binding opens for the next path segment.
-    fn follow(&self, decl: Decl<'t>) -> Target {
+    pub(crate) fn follow(&self, decl: Decl<'t>) -> Target {
         match self.end(decl) {
             Some(Decl::Def(d)) => match self.defs[d].kind {
                 DefKind::Mod(s) | DefKind::Enum(s) | DefKind::Trait(s) => Target::Scope(s),
@@ -415,12 +415,18 @@ impl<'t> Model<'t> {
     ) -> Result<Address, Error> {
         let unresolved = || Error::Unresolved(path.join("::"));
         let Some(decl) = self.binding(scope, path, global, ns, origin)? else {
+            let unavailable = |error: &Error| !matches!(error, Error::Unresolved(_));
             if let [name] = path
                 && let Some(issue) = self
                     .imports
                     .iter()
                     .filter(|i| i.scope == scope && i.binding == *name)
                     .find_map(|i| self.import_issue(i))
+                    .or_else(|| self.crate_macros(name).filter_map(Result::err).find(unavailable))
+                    .or_else(|| {
+                        self.import_issue(&self.imports[*self.preludes.last()?])
+                            .filter(unavailable)
+                    })
             {
                 return Err(issue);
             }
@@ -437,6 +443,38 @@ impl<'t> Model<'t> {
             Some(Decl::Linked(address)) => Ok(address),
             _ => Err(unresolved()),
         }
+    }
+
+    /// A name from outside the modules: a macro of a `#[macro_use]` crate, else an item of the prelude.
+    /// `#[no_implicit_prelude]` hides both, except the compiler operations and the crates of a Rust 2015 unit.
+    fn implicit(&self, scope: usize, name: &'t str, ns: Ns) -> Option<Decl<'t>> {
+        let hidden = self.scopes[scope].no_prelude;
+        if ns == Ns::Macro
+            && !(hidden && self.modern)
+            && let Some(Ok(address)) = self.crate_macros(name).find(Result::is_ok)
+        {
+            return Some(Decl::Linked(address));
+        }
+        let &i = self.preludes.last()?;
+        let decl = self.lookup(i, name, ns)?;
+        let visible = match self.end(decl) {
+            _ if !hidden => true,
+            Some(Decl::Def(d)) => self.builtins.contains_key(&d),
+            Some(Decl::Linked(address)) => self.links?.builtin(address).is_some(),
+            _ => false,
+        };
+        (visible && self.accessible(self.decl_vis(decl), self.imports[i].scope)).then_some(decl)
+    }
+
+    /// Look a macro up in each `#[macro_use]` crate that can supply it, the last one first.
+    fn crate_macros(&self, name: &'t str) -> impl Iterator<Item = Result<Address, Error>> {
+        let crates = self.macro_crates.iter().rev();
+        crates
+            .filter(move |(_, names)| names.is_empty() || names.contains(&name))
+            .filter_map(move |&(def, _)| match self.follow(Decl::Def(def)) {
+                Target::Linked(root) => Some(self.links?.get(root, name, Ns::Macro)),
+                _ => None,
+            })
     }
 
     /// Look up a path before following its final imports or checking the caller's access.
@@ -469,16 +507,9 @@ impl<'t> Model<'t> {
                     .get_from(module, name, ns, origin.access)
                     .map(|d| Some(Decl::Linked(d)));
             }
-            let local = self.first(scope, name, ns, None);
-            if local.is_none()
-                && !self.scopes[scope].no_prelude
-                && let Some(&i) = self.preludes.last()
-            {
-                return Ok(self
-                    .lookup(i, name, ns)
-                    .filter(|d| self.accessible(self.decl_vis(*d), self.imports[i].scope)));
-            }
-            return Ok(local);
+            return Ok(self
+                .first(scope, name, ns, None)
+                .or_else(|| self.implicit(scope, name, ns)));
         }
         match self.module_from(scope, prefix, global, false, origin)? {
             Target::Scope(target) => {

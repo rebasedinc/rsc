@@ -2,7 +2,7 @@
 //! Import resolution uses the same namespace tables for authored and expanded definitions.
 
 use super::{Error, Expanded, RuleSource, Span};
-use crate::collect::{self, Decl, DefKind, Model, Ns};
+use crate::collect::{self, Decl, DefKind, Import, Model, Ns};
 use crate::{Input, Loaded, Visibility};
 use rsc_syntax::{Edition, Kind, NodeKind as N, SyntaxNode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -210,7 +210,7 @@ impl Links {
     }
 
     // The operation of a declaration and the edition that it gives to the panic calls of its expansion.
-    pub(super) fn builtin(&self, address: Address) -> Option<(&str, Option<Edition>)> {
+    pub(crate) fn builtin(&self, address: Address) -> Option<(&str, Option<Edition>)> {
         let (operation, edition) = self.dependencies.get(&address.unit)?.builtins.get(&address.def)?;
         Some((operation, *edition))
     }
@@ -420,6 +420,34 @@ impl Expanded<'_> {
                 import.root = self.crate_root(&loaded.files[d.file].0, d.node.range())
             }
         }
+        // The compiler adds this import to each crate. A written `#[prelude_import]` replaces it.
+        if model.preludes.is_empty()
+            && let Some(name) = model.library
+            && let Some(library) = self.links.root(name)
+        {
+            let edition = match self.input.edition {
+                Edition::E2015 => "rust_2015",
+                Edition::E2018 => "rust_2018",
+                Edition::E2021 => "rust_2021",
+                Edition::E2024 => "rust_2024",
+            };
+            model.preludes.insert(model.imports.len());
+            model.imports.push(Import {
+                textual: None,
+                root: Some(library.unit),
+                scope: 0,
+                def: 0,
+                path: vec!["crate", "prelude", edition],
+                global: false,
+                name: None,
+                binding: name,
+                anon: 0,
+                types: false,
+                nominal: Visibility::Restricted(0),
+                target: collect::Target::Unknown,
+                resolved: false,
+            });
+        }
     }
 
     pub(super) fn crate_root(&self, path: &str, range: Range<usize>) -> Option<usize> {
@@ -461,6 +489,13 @@ impl Expanded<'_> {
                     Visibility::Restricted(module) => Some(model.scopes[module].def),
                 };
                 let target = match model.end(decl) {
+                    // A re-exported `extern crate` item names the root of that crate.
+                    Some(Decl::Def(def))
+                        if model.defs[def].kind == DefKind::ExternCrate
+                            && let collect::Target::Linked(root) = model.follow(decl) =>
+                    {
+                        Ok(root)
+                    }
                     Some(Decl::Def(def)) => {
                         let item = &model.defs[def];
                         if matches!(item.kind, DefKind::Macro(_))

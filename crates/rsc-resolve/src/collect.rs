@@ -26,9 +26,11 @@ const DERIVES: &[&str] = &[
     "PartialOrd",
 ];
 
-/// The attributes that add no item: the registry of the pin and the `global_allocator` macro.
-/// [`Attrs::meta`] reads the others. It accepts each name that starts with `rustc`, because the pin reserves them.
+/// The attributes that add no named item: the registry of the pin and the macros `alloc_error_handler`, `define_opaque`
+/// and `global_allocator`. [`Attrs::meta`] reads the others.
+/// It accepts each name that starts with `rustc`, because the pin reserves them.
 const INERT: &[&str] = &[
+    "alloc_error_handler",
     "allow",
     "allow_internal_unsafe",
     "automatically_derived",
@@ -44,6 +46,7 @@ const INERT: &[&str] = &[
     "custom_mir",
     "debugger_visualizer",
     "default_lib_allocator",
+    "define_opaque",
     "deny",
     "deprecated",
     "doc",
@@ -76,11 +79,9 @@ const INERT: &[&str] = &[
     "needs_allocator",
     "needs_panic_runtime",
     "no_builtins",
-    "no_core",
     "no_link",
     "no_main",
     "no_mangle",
-    "no_std",
     "non_exhaustive",
     "optimize",
     "panic_handler",
@@ -310,6 +311,10 @@ pub(crate) struct Model<'t> {
     pub(crate) imports: Vec<Import<'t>>,
     /// Only the last prelude glob supplies implicit names. None adds names to its module.
     pub(crate) preludes: BTreeSet<usize>,
+    /// The crate whose prelude the compiler adds. A `no_core` crate has none.
+    pub(crate) library: Option<&'static str>,
+    /// Each `#[macro_use]` crate in source order, with the names that its attribute lists. No list means all macros.
+    pub(crate) macro_crates: Vec<(usize, Vec<&'t str>)>,
     /// Definition index to compiler operation. A re-export can change the path to the definition.
     pub(crate) builtins: BTreeMap<usize, &'t str>,
     /// The names that the output of an unexpanded macro can write.
@@ -335,9 +340,12 @@ struct Attrs<'t> {
     edition_panic: bool,
     path: Option<&'t str>,
     export: bool,
-    macro_use: bool,
+    /// The names in the list of the attribute.
+    macro_use: Option<Vec<&'t str>>,
     prelude: bool,
     no_prelude: bool,
+    no_std: bool,
+    no_core: bool,
     builtin: Option<Registration<'t>>,
     /// The tools that the attributes of a crate root register.
     tools: Vec<&'t str>,
@@ -600,9 +608,11 @@ impl<'t> Attrs<'t> {
             edition_panic: false,
             path: None,
             export: false,
-            macro_use: false,
+            macro_use: None,
             prelude: false,
             no_prelude: false,
+            no_std: false,
+            no_core: false,
             builtin: None,
             tools: Vec::new(),
             unknown: None,
@@ -640,12 +650,16 @@ impl<'t> Attrs<'t> {
         let length = body.iter().take_while(|(t, kind)| word(*kind) || *t == ":").count();
         let (head, rest) = body.split_at(length);
         let mut path = head.iter().filter_map(|&(name, _)| (name != ":").then_some(name));
-        let name = path.next().unwrap_or("attribute");
-        if let Some(second) = path.next() {
-            if !TOOLS.contains(&name) {
-                self.paths.push([name, path.next_back().unwrap_or(second)]);
+        let mut name = path.next().unwrap_or("attribute");
+        if let Some(last) = path.next_back() {
+            if !matches!(name, "core" | "std") {
+                if !TOOLS.contains(&name) {
+                    self.paths.push([name, last]);
+                }
+                return;
             }
-            return;
+            // The library exports each attribute macro of the compiler under its own name.
+            name = last;
         }
         match name {
             "cfg" => self.active = both(self.active, group(rest).and_then(|p| evaluate(p, cfg))),
@@ -679,7 +693,10 @@ impl<'t> Attrs<'t> {
                     }
                 }
             }
-            "macro_use" | "macro_escape" => self.macro_use = true,
+            "macro_use" | "macro_escape" => {
+                let names = group(rest).map(commas).unwrap_or_default();
+                self.macro_use = Some(names.iter().filter_map(|n| n.first()).map(|t| t.0).collect());
+            }
             "macro_export" => self.export = true,
             "feature" => {
                 for feature in group(rest).map(commas).unwrap_or_default() {
@@ -719,6 +736,10 @@ impl<'t> Attrs<'t> {
             }
             "prelude_import" => self.prelude = true,
             "no_implicit_prelude" => self.no_prelude = true,
+            // Without `cfg(doc)` this macro of the library keeps the body of its function.
+            "rustdoc_skip_body" if cfg("doc", None) == Some(false) => {}
+            "no_std" => self.no_std = true,
+            "no_core" => self.no_core = true,
             "rustc_builtin_macro" => match rest {
                 [] => self.builtin = Some(Registration::ByName),
                 // A derive can also declare its helper attributes: `(Default, attributes(default))`.
@@ -978,6 +999,8 @@ pub(crate) fn collect<'t>(
             defs: Vec::new(),
             imports: Vec::new(),
             preludes: BTreeSet::new(),
+            library: None,
+            macro_crates: Vec::new(),
             builtins: BTreeMap::new(),
             seeds: BTreeSet::new(),
             lost: Vec::new(),
@@ -1235,6 +1258,7 @@ impl<'t> Collector<'t, '_> {
         let attrs = Attrs::read(body, self.cfg, true);
         if scope == 0 && file == 0 {
             self.model.features = attrs.features;
+            self.model.library = (!attrs.no_core).then_some(if attrs.no_std { "core" } else { "std" });
             self.tools = attrs.tools;
         }
         self.model.scopes[scope].no_prelude |= attrs.no_prelude;
@@ -1376,7 +1400,7 @@ impl<'t> Collector<'t, '_> {
             "static" => (DefKind::Static, Some((name, Ns::Value))),
             "mod" => {
                 let inner = self.scope(Some(scope), Space::Module, self.model.defs.len());
-                self.model.scopes[inner].macro_use = attrs.macro_use;
+                self.model.scopes[inner].macro_use = attrs.macro_use.is_some();
                 self.model.scopes[inner].no_prelude |= attrs.no_prelude;
                 (DefKind::Mod(inner), Some((name, Ns::Type)))
             }
@@ -1486,11 +1510,15 @@ impl<'t> Collector<'t, '_> {
                     self.model.preludes.insert(first);
                 }
             }
+            DefKind::ExternCrate => self
+                .model
+                .macro_crates
+                .extend(attrs.macro_use.clone().map(|names| (d, names))),
             _ => {}
         }
         if self.expanding {
             self.owners.truncate(self.owners.len() - 2);
-            if !attrs.macro_use {
+            if attrs.macro_use.is_none() {
                 self.textual = mark;
             }
         }
