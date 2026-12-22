@@ -271,17 +271,19 @@ impl<'s> Loaded<'s> {
         }
     }
 
+    /// The model of the crate. Without `values`, an import binds a value only when a report needs it.
     fn model<'a>(
         &'a self,
         input: &Input<'_>,
         expanding: bool,
         view: Option<&'a expand::Expanded<'_>>,
+        values: bool,
     ) -> collect::Model<'a> {
         let mut model = collect::collect(&self.files, &self.links, &self.removed, input, expanding, view);
         if let Some(view) = view {
             view.link(self, &mut model);
         }
-        model.resolve_imports();
+        model.resolve_imports(values);
         model
     }
 }
@@ -298,7 +300,7 @@ impl<'s> Crate<'s> {
 
     fn from_loaded(loaded: Loaded<'s>, input: &Input<'_>, view: Option<&'s expand::Expanded<'s>>) -> Self {
         let (parents, items, modules, incomplete, (names, resolving, opened)) = {
-            let mut model = loaded.model(input, false, view);
+            let mut model = loaded.model(input, false, view, true);
             let (lower, done) = levels::compute(&model, false);
             let (upper, bounded) = levels::compute(&model, true);
             if !done || !bounded {

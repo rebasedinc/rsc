@@ -348,7 +348,7 @@ impl<'s> Project<'s> {
         if path.kind() != N::Path || !std::ptr::eq(path.source(), tree.source()) {
             return Err(Error::Definition);
         }
-        let model = loaded.model(&view.input, true, Some(view));
+        let model = loaded.model(&view.input, true, Some(view), true);
         let scope = model
             .defs
             .iter()
@@ -434,7 +434,7 @@ impl Expanded<'_> {
 
     fn interface(&self) -> Result<Interface, Error> {
         let loaded = self.loaded();
-        let model = loaded.model(&self.input, true, Some(self));
+        let model = loaded.model(&self.input, true, Some(self), true);
         let mut symbols = Vec::with_capacity(model.defs.len());
         for def in &model.defs {
             let file = self.files[&loaded.files[def.file].0].id;

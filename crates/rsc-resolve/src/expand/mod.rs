@@ -590,7 +590,8 @@ impl<'s> Expanded<'s> {
                 });
             }
         }
-        let model = loaded.model(input, true, Some(self));
+        // A round reads only the macros and the modules of the model.
+        let model = loaded.model(input, true, Some(self), false);
         for &(file, node, name) in &model.attributes {
             let id = self.files[&loaded.files[file].0].id;
             round.gaps.push(Gap {

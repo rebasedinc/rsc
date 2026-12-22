@@ -628,12 +628,14 @@ impl<'t> Model<'t> {
     }
 
     /// Resolve the imports to a fixed point. A round that changes no table ends the work.
-    pub(crate) fn resolve_imports(&mut self) {
+    /// Without `values`, no import binds a value. The names of one namespace never decide a name of another, so
+    /// the types and the macros get the same bindings. Only the report of an unresolved import needs its values.
+    pub(crate) fn resolve_imports(&mut self, values: bool) {
         let mut done = false;
         for _ in 0..self.imports.len() + 2 {
             let mut changed = false;
             for i in 0..self.imports.len() {
-                changed |= self.import(i);
+                changed |= self.import(i, values);
             }
             if !changed {
                 done = true;
@@ -649,6 +651,17 @@ impl<'t> Model<'t> {
                 self.imports[*i].resolved = true;
             }
         }
+        if !values && self.imports.iter().any(|i| self.import_issue(i).is_some()) {
+            // The order of the full resolution can select another glob, so start again from the definitions.
+            for scope in &mut self.scopes {
+                scope.names.retain(|_, decl| matches!(decl, Decl::Def(_)));
+                scope.shadowed.clear();
+            }
+            for import in &mut self.imports {
+                (import.target, import.resolved) = (Target::Unknown, false);
+            }
+            self.resolve_imports(true);
+        }
     }
 
     /// The chain of a binding ends at an item of another crate.
@@ -657,7 +670,7 @@ impl<'t> Model<'t> {
     }
 
     /// Resolve one import with the current tables. Return whether a table or a target changed.
-    fn import(&mut self, i: usize) -> bool {
+    fn import(&mut self, i: usize, values: bool) -> bool {
         let import = &self.imports[i];
         let (scope, name, binding, anon, types) =
             (import.scope, import.name, import.binding, import.anon, import.types);
@@ -690,7 +703,7 @@ impl<'t> Model<'t> {
         match name {
             Some(name) => {
                 for ns in [Ns::Type, Ns::Value, Ns::Macro] {
-                    if types && ns != Ns::Type {
+                    if types && ns != Ns::Type || !values && ns == Ns::Value {
                         continue;
                     }
                     if let Some(source) = self.lookup(i, name, ns)
@@ -712,7 +725,7 @@ impl<'t> Model<'t> {
             None => match target {
                 Target::Scope(t) if t != scope => {
                     let into = &self.scopes[scope];
-                    for (key, decl) in &self.scopes[t].names {
+                    for (key, decl) in self.scopes[t].names.iter().filter(|n| values || n.0.ns != Ns::Value) {
                         // Only a single import can still need a glob behind an existing binding.
                         if let Some(old) = into.names.get(key)
                             && (!matches!(old, Decl::Single(..)) || into.shadowed.contains_key(key))
@@ -726,7 +739,7 @@ impl<'t> Model<'t> {
                 }
                 Target::Linked(module) => {
                     if let Some(links) = self.links {
-                        for (name, ns, _) in links.glob(module) {
+                        for (name, ns, _) in links.glob(module).filter(|n| values || n.1 != Ns::Value) {
                             let key = Key { name, ns, anon: 0 };
                             add.push((key, Decl::Glob(i, key), false));
                         }

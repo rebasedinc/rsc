@@ -1455,3 +1455,38 @@ fn assertion_text() {
         );
     }
 }
+
+/// Contract: an import that binds only a function has no gap, also when its unit has a private module of that name.
+/// An import of a private module alone keeps its cause.
+/// Catches an expansion round that reports an import before it resolves the values.
+/// Oracle: the pinned rustc accepts the first import and gives E0603 for the second.
+#[test]
+fn value_import() {
+    let files = Files(&[
+        (
+            "dep.rs",
+            "mod parse {} mod hide {} pub fn parse() -> u8 { 7 }
+            #[macro_export] macro_rules! make { ($($t:tt)*) => { $($t)* } }",
+        ),
+        ("user.rs", "use dep::parse; dep::make!(pub fn f() -> u8 { parse() });"),
+        ("denied.rs", "use dep::hide; dep::make!(pub fn f() -> u8 { 1 });"),
+    ]);
+    let links = &[Link {
+        name: "dep",
+        unit: "dep",
+    }];
+    let units = [
+        unit("dep", "dep.rs", &[]),
+        unit("user", "user.rs", links),
+        unit("denied", "denied.rs", links),
+    ];
+    let project = Project::read(&units, &files, || false).unwrap();
+    for (key, expected) in [("user", vec![]), ("denied", vec![Error::Private("hide".into())])] {
+        let view = project.view(key).unwrap();
+        assert_eq!(view.calls().len(), 1);
+        assert_eq!(
+            view.gaps().iter().map(|g| g.reason.clone()).collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
