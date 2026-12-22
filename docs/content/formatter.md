@@ -108,7 +108,7 @@ Macro calls keep their tokens and joint punctuation, as in `p!(((x)))` and `vec!
 A gap that only `stringify!` shows counts as layout.
 
 - A macro group whose elements parse as expressions gets the layout of a call, or of an array for brackets, at the column of the macro. [Examples](../../crates/rsc-fmt/tests/fixtures/macro-wrap/expression-groups.rs)
-- A group whose source rows start at multiples of four columns keeps those rows. Other source rows, such as two-space indentation, get the layout of a call.
+- A group whose source rows start at multiples of four columns keeps those rows. When a sole argument that holds expressions moves to a new row, its rows move with it. Other source rows, such as two-space indentation, get the layout of a call.
 - Numeric tokens such as `1 . 0` stay separate. The literal `1.0` can select another arm.
 - A group that holds no expression keeps its source, as in `arg!(-c --config <FILE> "...")` or a `quote!` interpolation.
 - A tracing argument such as `?kind` is formatted as a borrow of the same width. `%kind` and `?self.kind` keep their source, as in rustfmt.

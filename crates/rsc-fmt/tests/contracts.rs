@@ -12283,3 +12283,30 @@ fn a_sole_record_in_an_array_fits_the_width_that_a_nested_call_leaves() {
     check_launch_pairs(source, target);
     check_launch_pairs(target, target);
 }
+
+/// The formatter keeps the rows of a macro group that follow the block indentation. The opening delimiter of a sole
+/// argument can still move to a new row. The other rows kept their old indentation, left of the argument.
+/// Rustfmt wraps the inner call instead. The target follows from the guide: kept rows move with the group.
+#[test]
+fn the_rows_of_a_kept_macro_group_move_with_its_opening_delimiter() {
+    let source = br#"fn f() {
+    Ok(Some(vec![lsp::CodeActionOrCommand::CodeAction(lsp::CodeAction {
+        title: "Remove unused variable".to_string(),
+        kind: Some(CodeActionKind::QUICKFIX),
+        ..Default::default()
+    })]))
+}
+"#;
+    let target = br#"fn f() {
+    Ok(Some(
+        vec![lsp::CodeActionOrCommand::CodeAction(lsp::CodeAction {
+            title: "Remove unused variable".to_string(),
+            kind: Some(CodeActionKind::QUICKFIX),
+            ..Default::default()
+        })],
+    ))
+}
+"#;
+    check_launch_pairs(source, target);
+    check_launch_pairs(target, target);
+}

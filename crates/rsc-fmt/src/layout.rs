@@ -3757,6 +3757,23 @@ impl<'s> Lines<'s> {
     }
 
     /// Return whether the continuation rows fit at the new indentation.
+    /// Whether this row starts at another column than the source row that holds the byte `at`.
+    fn moved(&self, source: &[u8], at: usize) -> bool {
+        let indent = |row: &[u8]| row.len() - row.trim_ascii_start().len();
+        let row = source[..at].iter().rposition(|&b| b == b'\n').map_or(0, |end| end + 1);
+        indent(&source[row..at]) != indent(&self.bytes[self.start..])
+    }
+
+    /// Write a macro group with its rows at the current indentation. Keep the source when a row then passes the limit.
+    fn indented_or_kept(&mut self, node: SyntaxNode<'_>) {
+        let (start, line) = (self.bytes.len(), self.start);
+        if !self.indented_macro(node) {
+            self.bytes.truncate(start);
+            self.start = line;
+            self.write(node.text());
+        }
+    }
+
     fn indented_macro(&mut self, node: SyntaxNode<'_>) -> bool {
         let lim = self.lim;
         let text = node.text();
@@ -11069,13 +11086,16 @@ fn write_macro_group(
             if path.ends_with(b"!") && !before[path.len()..].contains(&b'\n') {
                 lines.raw(&before[path.len()..]);
             }
-            let start = lines.bytes.len();
-            let line = lines.start;
-            if !lines.indented_macro(node) {
-                lines.bytes.truncate(start);
-                lines.start = line;
-                lines.write(text);
-            }
+            lines.indented_or_kept(node);
+        } else if lists
+            .last()
+            .is_some_and(|list| list.vertical() && matches!(list.kind, ListKind::SingleArgument { .. }))
+            && node.parse_expression().is_some()
+            && lines.moved(source, node.range().start)
+        {
+            // The rows of a kept group follow its opening delimiter to a new row. Rustfmt keeps the rows of a group
+            // that holds no expressions.
+            lines.indented_or_kept(node);
         } else {
             lines.write(text);
         }
