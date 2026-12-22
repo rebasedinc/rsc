@@ -15,6 +15,7 @@ mod macro_args;
 mod macro_input;
 mod observable;
 mod output;
+mod rows;
 mod type_width;
 
 use alloc::borrow::Cow;

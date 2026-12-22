@@ -3389,16 +3389,6 @@ fn match_header_width(lim: crate::Limits, subject: SyntaxNode<'_>) -> Option<usi
     Some(b"match  {".len() + operand_width(lim, subject)?)
 }
 
-/// A call or a tuple gives the subject a parenthesis where it can break.
-fn grouped_subject(subject: SyntaxNode<'_>) -> bool {
-    subject.text().contains(&b'(')
-}
-
-/// Rustfmt moves a flat match below the arrow when its subject would break at a parenthesis beside the arrow.
-pub(super) fn grouped_match(tail: SyntaxNode<'_>) -> bool {
-    is_match(tail) && match_subject(tail).is_some_and(grouped_subject)
-}
-
 fn match_subject(body: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     let tail = if body.kind() == NodeKind::Block {
         block_tail(body)?
@@ -4028,6 +4018,97 @@ pub(super) fn block_tail(block: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     items.next().is_none().then_some(expression)
 }
 
+/// The body of an arm without the braces that rustfmt removes around one expression (`flatten_arm_body`). A block
+/// that holds a comment or only a macro call stays.
+pub(super) fn arm_body(body: SyntaxNode<'_>) -> SyntaxNode<'_> {
+    if body.kind() != NodeKind::Block || commented(body) {
+        return body;
+    }
+    block_tail(body)
+        .filter(|&tail| crate::macro_args::call_group(tail).is_none())
+        .unwrap_or(body)
+}
+
+/// Whether a body of several rows can start beside the arrow (`can_flatten_block_around_this`).
+pub(super) fn extends_arm(mut body: SyntaxNode<'_>) -> bool {
+    loop {
+        body = match (body.kind(), body.children().next(), body.children().last()) {
+            (NodeKind::Aggregate, ..) => {
+                return grouped_operand(body).is_none() && !crate::macro_args::repetition(body);
+            }
+            (NodeKind::Expression, ..) => {
+                return is_closure(body) || is_match(body) || crate::macro_args::call_group(body).is_some();
+            }
+            (NodeKind::Postfix, _, Some(Element::Token(Kind::Punct(b')'), _))) => return true,
+            (NodeKind::Prefix, _, Some(Element::Node(inner)))
+            | (NodeKind::Postfix, Some(Element::Node(inner)), Some(Element::Token(Kind::Punct(b']'), _))) => inner,
+            (NodeKind::Postfix, Some(Element::Node(inner)), Some(Element::Node(op))) if op.text() == b"?" => inner,
+            (NodeKind::Binary, ..) if let Some(inner) = crate::binary::cast_operand(body) => inner,
+            _ => return false,
+        };
+    }
+}
+
+/// Whether the body is a block that starts beside the arrow in each layout.
+pub(super) fn arm_block(body: SyntaxNode<'_>) -> bool {
+    body.kind() == NodeKind::Block
+        || body.kind() == NodeKind::Expression
+            && matches!(body.children().next(), Some(Element::Token(Kind::Keyword, r))
+                if matches!(&body.text()[..r.len()], b"unsafe" | b"loop"))
+}
+
+/// Whether the body fits beside the arrow, even when each source byte prints as three columns.
+pub(super) fn arm_fits(lim: crate::Limits, body: SyntaxNode<'_>, used: usize) -> bool {
+    let length = body.range().len();
+    let room = lim.max.saturating_sub(used + b" ,".len());
+    3 * length <= room && extends_arm(body)
+        || length <= room && body.single_token().is_some() && !body.text().contains(&b'\n')
+}
+
+/// Whether the body is a chain of methods or fields.
+pub(super) fn is_chain(body: SyntaxNode<'_>) -> bool {
+    before_tries(chain_operand(body)).is_some_and(|(call, _)| method_call(call) || method_suffix(call).is_some())
+}
+
+/// Whether an argument that opens on the first row is a chain after a callee of fewer than four characters, or a
+/// record with type arguments. Rustfmt breaks them in place (`combine_arg_with_callee`), which the layout does not do.
+pub(super) fn combines(mut value: SyntaxNode<'_>) -> bool {
+    if value.kind() == NodeKind::Expression
+        && !is_closure(value)
+        && let Some(operand) = value.child_nodes().next().filter(|n| n.kind() == NodeKind::Postfix)
+    {
+        value = operand;
+    }
+    while let Some((call, _)) = before_tries(chain_operand(value))
+        && !method_call(call)
+        && let Some(arg) = sole_argument(call)
+    {
+        if short_callee(call) && arg.kind() == NodeKind::Postfix && is_chain(arg)
+            || arg.kind() == NodeKind::Aggregate
+                && matches!(arg.children().next(), Some(Element::Node(path))
+                    if path.kind() == NodeKind::Path && path.text().ends_with(b">"))
+        {
+            return true;
+        }
+        value = arg;
+    }
+    false
+}
+
+/// The columns that the tries at the end of a call take on its first row. A method counts each of them three times.
+pub(super) fn tries_width(body: SyntaxNode<'_>) -> usize {
+    before_tries(body).map_or(0, |(call, tries)| if method_call(call) { 3 * tries } else { tries })
+}
+
+/// A match with its header and one empty arm.
+pub(super) fn match_header(body: SyntaxNode<'_>) -> Option<alloc::vec::Vec<u8>> {
+    let open = body.children().find_map(|c| match c {
+        Element::Token(Kind::Punct(b'{'), r) => Some(r.end - body.range().start),
+        _ => None,
+    })?;
+    is_match(body).then(|| [&body.text()[..open], b"_ => {}}"].concat())
+}
+
 /// Only a lone attributed expression can move the opening brace below the arrow.
 pub(super) fn attributed_tail(block: SyntaxNode<'_>) -> bool {
     if block.kind() != NodeKind::Block
@@ -4280,115 +4361,6 @@ fn before_tries(mut call: SyntaxNode<'_>) -> Option<(SyntaxNode<'_>, usize)> {
         tries += 1;
     }
     Some((call, tries))
-}
-
-pub(super) struct ArmWidth {
-    pub(super) inline: u8,
-    pub(super) block: usize,
-}
-
-/// A block argument shares its opening brace with the arm. Its callee must fit below the arrow.
-pub(super) fn block_arm_width(lim: crate::Limits, call: SyntaxNode<'_>) -> Option<ArmWidth> {
-    let open = function_open(call)?;
-    sole_argument(call).filter(|arg| arg.kind() == NodeKind::Block)?;
-    let head = flat_width(lim, call, call.range().start, open, None)?.0;
-    Some(ArmWidth {
-        inline: line_width(head + 1),
-        block: head.saturating_sub(1),
-    })
-}
-
-/// A nested match or a call with a multiline record shares only its header with the pattern.
-pub(super) fn arm_tail_width(lim: crate::Limits, tail: SyntaxNode<'_>) -> Option<ArmWidth> {
-    if let Some(group) = crate::macro_args::call_group(tail) {
-        let (prefix, shape) = macro_receiver(lim, tail)?;
-        let mut input = group
-            .children()
-            .filter(|c| !matches!(c, Element::Token(Kind::Whitespace, _)));
-        if !matches!(
-            (input.next(), input.next(), input.next(), input.next()),
-            (
-                Some(Element::Token(Kind::Punct(b'('), _)),
-                Some(Element::Token(Kind::Ident | Kind::Literal(_), _)),
-                Some(Element::Token(Kind::Punct(b')'), _)),
-                None
-            )
-        ) {
-            return None;
-        }
-        let block = prefix + shape.width;
-        return Some(ArmWidth {
-            inline: line_width(block),
-            block,
-        });
-    }
-    if is_match(tail) {
-        let subject = match_subject(tail)?;
-        let block = match_header_width(lim, subject)?;
-        // A call, a tuple or a record in the subject can break at its own width limit before the line limit.
-        if grouped_subject(subject) && (block > b"match  {".len() + lim.call || subject.text().contains(&b'{')) {
-            return None;
-        }
-        return Some(ArmWidth {
-            inline: line_width(block),
-            block,
-        });
-    }
-    // A jump cannot share the arrow line when its operand needs several lines.
-    if tail.kind() == NodeKind::Expression
-        && let Some(value) = tail.child_nodes().next()
-        && let Some(open) = function_open(value)
-        && (multiline_call(lim, value)
-            || sole_argument(value).is_some_and(|arg| argument_break(lim, arg, true).is_some()))
-    {
-        return Some(ArmWidth {
-            inline: lim.over,
-            block: flat_width(lim, tail, open, open, None)?.0,
-        });
-    }
-    let (call, tries) = before_tries(tail)?;
-    if tries == 0
-        && let Some(arg) = sole_argument(call)
-        && let Some(header) = record_start(lim, arg).filter(|&width| width <= lim.call)
-    {
-        // The arm already reserves its comma. Both layouts reserve the call's closing parenthesis.
-        let prefix = flat_width(lim, call, call.range().start, arg.range().start, None)?.0;
-        let block = prefix + header + 1;
-        return Some(ArmWidth {
-            inline: line_width(block),
-            block,
-        });
-    }
-    if multiline_tuple(lim, tail)
-        || multiline_array(lim, tail)
-        || !flat_call(lim, call)
-        || sole_argument(call).is_some_and(|arg| multiline_array(lim, arg) || argument_break(lim, arg, true).is_some())
-    {
-        return None;
-    }
-    let shape = Shape::read(lim, tail);
-    if shape.as_ref().is_some_and(|s| s.wraps(lim, 0)) {
-        return None;
-    }
-    let width = operand_width(lim, tail)?;
-    // A short calculation can fit in full. A longer one can break before the operator.
-    if tail.kind() == NodeKind::Binary && width > lim.call {
-        return None;
-    }
-    // A jump with an operand reserves a statement terminator. A bare jump needs only the arm comma.
-    let extra = if tail.kind() == NodeKind::Expression && tail.child_nodes().next().is_some() {
-        1
-    } else if tries != 0 && method_call(call) {
-        2 * tries
-    } else {
-        0
-    };
-    // At the left margin a short receiver keeps its first method. Only the printed tries take space.
-    let keep_first = shape.is_some_and(|s| s.receiver <= 4 && s.links == 1);
-    Some(ArmWidth {
-        inline: u8::try_from(width + extra).ok()?,
-        block: if keep_first { width } else { width + extra },
-    })
 }
 
 /// Count the preceding arguments, separator and closure header through its opening brace.

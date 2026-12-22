@@ -9,7 +9,7 @@ use crate::attributes::{Directives, Skip, Target, skip};
 use crate::chains;
 use crate::imports::{Import, ImportKind};
 use crate::output::Output;
-use crate::{binary, macro_args, macro_input, observable, type_width};
+use crate::{binary, macro_args, macro_input, observable, rows, type_width};
 
 type LayoutResult<T> = Result<T, Range<usize>>;
 
@@ -23,7 +23,8 @@ enum Body {
     Match,
     MatchArm,
     ArmComments,
-    ArmTail(u8),
+    // An arm body without the braces of its source.
+    ArmTail,
     ArmPattern,
     MacroDefinition,
     AttributedExpression,
@@ -64,6 +65,18 @@ enum GenericOwner {
     TraitAlias,
     Impl2021,
     Item,
+}
+
+/// The place of an arm body.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Beside,
+    /// In a block with rows of its own.
+    Below,
+    /// The two layouts do not decide. The arm keeps the form of its source.
+    Unsure,
+    /// Rustfmt has no layout in either place and returns the statement unchanged.
+    Failed,
 }
 
 enum InsertedBlock {
@@ -495,9 +508,20 @@ struct Parts<'s> {
     decided: Option<usize>,
 }
 
-/// A trial renders the statement that ends at `end` and puts the value at `value` beside or below its `=`.
-/// It records the output offset where the value starts. A trial starts no other trial.
+/// Each trial inside another one multiplies the work, so this many can nest.
+const TRIALS: u8 = 3;
+
+/// A trial renders the statement that ends at `end` and puts the value at `value` beside or below its operator.
+/// It records the output offset where the value starts.
 struct Trial {
+    // The number of trials around the values inside this one.
+    level: u8,
+    // The start of the statement.
+    statement: usize,
+    // Rustfmt has no layout for the statement with the value in this position.
+    failed: bool,
+    // The code rows past the limit in the statements inside this one.
+    nested: usize,
     value: usize,
     moved: bool,
     end: usize,
@@ -575,6 +599,11 @@ impl<'s> Parts<'s> {
             next_child,
             kept: self.kept.clone(),
             trial: Some(Trial {
+                // A trial of an assignment starts no other trial.
+                level: TRIALS + 1,
+                statement: span.start,
+                failed: false,
+                nested: 0,
                 value: value.range().start,
                 moved,
                 end: span.end,
@@ -617,6 +646,185 @@ impl<'s> Parts<'s> {
                 || self
                     .assignment_trial(lim, options, at, value, false)
                     .is_some_and(|beside| several(&beside)))
+    }
+
+    fn level(&self) -> u8 {
+        self.trial.as_ref().map_or(0, |trial| trial.level)
+    }
+
+    /// Lay out a value as rustfmt rewrites it for one shape: beside an operator, from `column` to a terminator, or on
+    /// rows of its own. Return its rows, or `None` when rustfmt has no layout there. The value starts at the source
+    /// offset `at`. The statement `__ = value;` stands for the operator and its left side.
+    fn value_rows(
+        &self,
+        options: Options,
+        (text, at): (&[u8], usize),
+        column: Option<usize>,
+        depth: usize,
+    ) -> Option<Vec<u8>> {
+        // The rows of a macro group move with the source row that opens the group.
+        let row = self.source[..at]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |end| end + 1);
+        let indent = self.source[row..].iter().take_while(|&&b| b == b' ').count();
+        let mut code = b"{\n".to_vec();
+        let statement = code.len() + indent;
+        code.resize(statement, b' ');
+        if let Some(column) = column {
+            code.resize(statement + column.checked_sub(depth * 4 + b" = ".len())?.max(1), b'_');
+            code.extend_from_slice(b" = ");
+        }
+        let value = code.len();
+        code.extend_from_slice(text);
+        let close: &[u8] = if column.is_some() { b";\n}" } else { b"\n}" };
+        code.extend_from_slice(close);
+        let tree = rsc_syntax::parse_expression(&code, self.edition);
+        if tree.diagnostics().iter().any(|d| d.rejects_parse()) {
+            return None;
+        }
+        let frame = Frame::new(crate::Limits::new(options.width), tree.root(), Body::Block, false);
+        let directives = self.directives.clone();
+        let mut parts = Parts {
+            trial: Some(Trial {
+                level: self.level() + 1,
+                statement,
+                failed: false,
+                nested: 0,
+                value,
+                moved: column.is_none(),
+                end: usize::MAX,
+                file: true,
+                mark: None,
+            }),
+            ..Parts::new(frame, 0, self.edition, self.style, self.rebound, directives)
+        };
+        let output = render(&code, &mut parts, options, depth - 1).ok()?;
+        let trial = parts.trial.filter(|trial| !trial.failed)?;
+        let rows = output.trim_ascii_end().strip_suffix(b"}")?.trim_ascii_end();
+        let rows = if column.is_some() {
+            rows.strip_suffix(b";")?.get(trial.mark?..)?
+        } else {
+            rows.trim_ascii_start().strip_prefix(b"{")?
+        };
+        Some(rows.trim_ascii().to_vec())
+    }
+
+    /// Choose the side of an arm body as rustfmt does (`rewrite_match_body`): render it beside the arrow and in a
+    /// block, then compare the rows. The row of the arm takes `used` columns up to its arrow. `separate` excludes that
+    /// row, and `braced` tells that the source has a block.
+    fn arm_side(
+        &self,
+        options: Options,
+        body: SyntaxNode<'_>,
+        (used, depth): (usize, usize),
+        separate: bool,
+        braced: bool,
+    ) -> Side {
+        // A condition or a loop header always starts its own row.
+        if chains::is_if(body) || matches!(chains::multiline_loop(body), Some(b"for" | b"while")) {
+            return Side::Below;
+        }
+        if self.level() >= TRIALS {
+            return Side::Unsure;
+        }
+        let lim = crate::Limits::new(options.width);
+        // The arm reserves its comma. A jump also reserves its semicolon.
+        let jump = is_jump(body, self.source);
+        let column = used + 1 + usize::from(jump);
+        let fits = |text: &[u8]| {
+            // The first row also holds the tries of a call that opens there.
+            let link = |row: &[u8]| {
+                let text = row.trim_ascii_start();
+                text.starts_with(b".") && row.len() - text.len() <= (depth + 1) * 4
+            };
+            let mut others = text.split(|&b| b == b'\n').skip(1).peekable();
+            let tries = if others.peek().is_none() || others.any(link) {
+                0
+            } else {
+                chains::tries_width(body)
+            };
+            rows::first_fits(lim, column + tries, text, self.edition)
+        };
+        let at = body.range().start;
+        let header = chains::match_header(body);
+        let mut text = Cow::Borrowed(header.as_deref().unwrap_or_else(|| body.text()));
+        let beside = if separate {
+            None
+        } else {
+            self.value_rows(options, (&text, at), Some(column), depth)
+        };
+        if beside.as_ref().is_some_and(|rows| !rows.contains(&b'\n') && fits(rows)) {
+            return Side::Beside;
+        }
+        // The arms of a match move with its header. A block in the source stays around a header of several rows. Without
+        // one, the brace of a subject that ends at the limit takes a row of its own.
+        if header.is_some() {
+            let whole = |text: &[u8]| match rows::second(text) {
+                Some(b"_ => {}") => true,
+                Some(b"{") => !braced,
+                _ => false,
+            };
+            return if beside.is_some_and(|rows| fits(&rows) && whole(&rows))
+                || !braced
+                    && !self
+                        .value_rows(options, (&text, at), None, depth + 1)
+                        .is_some_and(|rows| whole(&rows))
+            {
+                Side::Beside
+            } else {
+                Side::Below
+            };
+        }
+        // Style 2021 prints no semicolon after a jump. Style 2024 accepts a string past the limit.
+        let style_2024 = self.style == crate::StyleEdition::E2024;
+        if jump && style_2024 {
+            text.to_mut().push(b';');
+        }
+        let string = style_2024 && matches!(body.single_token(), Some(Kind::Literal(_)));
+        let below = self
+            .value_rows(options, (&text, at), None, depth + 1)
+            .filter(|rows| string || (depth + 1) * 4 + chains::row_width(rows::first(rows)) <= lim.max);
+        let (beside, below) = match (beside, below) {
+            // A callee that fits only below the arrow goes there, because that layout has the shorter rows.
+            (None, None)
+                if chains::binding_call_head(lim, body, lim.max.saturating_sub(column))
+                    .is_some_and(|head| column + head > lim.max && (depth + 1) * 4 + head <= lim.max) =>
+            {
+                return Side::Below;
+            }
+            (None, None) => return Side::Failed,
+            (Some(_), Some(below)) if !below.contains(&b'\n') => return Side::Below,
+            _ if chains::combines(body) => return Side::Unsure,
+            (None, Some(_)) => return Side::Below,
+            // Rustfmt does not break a range inside an index here.
+            (Some(beside), _) if rows::second(&beside).is_some_and(|row| row.starts_with(b"..")) => {
+                return Side::Unsure;
+            }
+            // A first row past the limit is no better place. The arm keeps the form of its source.
+            (Some(beside), None) => return if fits(&beside) { Side::Beside } else { Side::Unsure },
+            (Some(beside), Some(below)) => (beside, below),
+        };
+        if !chains::extends_arm(body) {
+            return Side::Below;
+        }
+        let row = rows::first(&beside);
+        if !fits(&beside) {
+            // Rustfmt can break a chain at each link instead.
+            let links = chains::is_chain(body) || !rows::opens(row) && !row.ends_with(b"<");
+            return if links && row.contains(&b'.') {
+                Side::Unsure
+            } else {
+                Side::Below
+            };
+        }
+        if rows::prefer_below(lim, column, &beside, &below)
+            || rows::breaks_last_call(lim, column, &beside) && !rows::breaks_last_call(lim, (depth + 1) * 4, &below)
+        {
+            Side::Below
+        } else {
+            Side::Beside
+        }
     }
 
     /// An argument list can belong to a trait directly or to the result of a callable trait.
@@ -1110,16 +1318,6 @@ impl<'s> Parts<'s> {
                         }
                         NodeKind::Block if frame.body == Body::Match => {
                             body = Body::MatchArm;
-                            if self.observed.is_none_or(|n| range.start >= n.range().end)
-                                && let Some(tail) = chains::block_tail(node)
-                                && (matches!(
-                                    tail.kind(),
-                                    NodeKind::Literal | NodeKind::Path | NodeKind::Postfix | NodeKind::Aggregate | NodeKind::Binary
-                                ) || is_jump(tail, self.source) || chains::is_match(tail))
-                                && let Some(width) = chains::arm_tail_width(lim, tail)
-                            {
-                                body = Body::ArmTail(width.inline);
-                            }
                             None
                         }
                         NodeKind::Block if parent == NodeKind::Statement
@@ -2079,10 +2277,8 @@ impl<'s> Parts<'s> {
                     if terminator
                         && !(self.style == crate::StyleEdition::E2021
                             && self.stack.last_mut().is_some_and(|parent| {
-                                matches!(parent.body, Body::ArmTail(_))
-                                    || parent.body == Body::MatchArm
-                                        && chains::block_tail(parent.node)
-                                            .is_some_and(|tail| is_jump(tail, self.source))
+                                parent.body == Body::MatchArm
+                                    && chains::block_tail(parent.node).is_some_and(|tail| is_jump(tail, self.source))
                             }))
                     {
                         return Ok(Some(Part {
@@ -2863,6 +3059,8 @@ struct Lines<'s> {
     group_room: Option<usize>,
     // The skip directives around the current macro group.
     directives: Directives<'s>,
+    // A trial keeps the value beside its operator.
+    beside: bool,
 }
 
 impl<'s> Lines<'s> {
@@ -2879,6 +3077,7 @@ impl<'s> Lines<'s> {
             depth: 0,
             group_room: None,
             directives: Directives::default(),
+            beside: false,
         }
     }
 
@@ -3689,7 +3888,8 @@ impl<'s> Lines<'s> {
         // A prefix operator such as `&` can stand between `=` and the macro.
         let operand = &before[..before.iter().rposition(|b| !b"&*!-".contains(b)).map_or(0, |at| at + 1)];
         let prefix = before.len() - operand.len();
-        let value = operand.ends_with(b" =") && !operand.ends_with(b"= =") || operand.ends_with(b"return");
+        let value =
+            !self.beside && operand.ends_with(b" =") && !operand.ends_with(b"= =") || operand.ends_with(b"return");
         let sole = in_place && before.strip_suffix(b"&").unwrap_or(before).ends_with(b"(");
         // A method on its own row can rejoin the receiver. Let the array choose its rows at the final column.
         if fits && sole && before.starts_with(b".") && text.starts_with(b"[") {
@@ -4114,43 +4314,6 @@ impl<'s> Statements<'s> {
         )
     }
 
-    /// A flat arm needs a comma. A separate block gives the value a full continuation line.
-    fn split_arm(&mut self, tail: SyntaxNode<'_>, lines: &Lines<'_>, split_guard: bool, jump: bool) -> bool {
-        let lim = lines.lim;
-        if chains::is_if(tail) {
-            return short_if_width(lim, tail).is_some();
-        }
-        let used = lines.column() + 2;
-        // A callee that cannot fit below the arrow keeps the enclosing statement, even in an existing block.
-        if let Some(width) = chains::block_arm_width(lim, chains::block_tail(tail).unwrap_or(tail)) {
-            if (lines.depth + 1) * 4 + width.block <= lim.max {
-                return tail.kind() != NodeKind::Block && (split_guard || used + usize::from(width.inline) > lim.max);
-            }
-            if let Some(statement) = self.current.as_mut() {
-                statement.retain |= true;
-            }
-            return false;
-        }
-        if !jump
-            && !matches!(
-                tail.kind(),
-                NodeKind::Postfix | NodeKind::Path | NodeKind::Literal | NodeKind::Binary | NodeKind::Aggregate
-            )
-            && macro_args::call_group(tail).is_none()
-            && !chains::grouped_match(tail)
-            || !split_guard && tail.range().len() <= lim.max.saturating_sub(used) / 3
-        {
-            return false;
-        }
-        let Some(width) = chains::arm_tail_width(lim, tail) else {
-            return false;
-        };
-        if (lines.depth + 1) * 4 + width.block <= lim.max {
-            return split_guard || used + usize::from(width.inline) > lim.max;
-        }
-        false
-    }
-
     fn method(&mut self, end: usize, lines: &Lines<'_>) {
         if self.current.is_some() {
             self.method.get_or_insert((end, lines.start));
@@ -4203,10 +4366,10 @@ impl<'s> Statements<'s> {
         lines: &mut Lines<'_>,
         source: &[u8],
         observed: Option<Range<usize>>,
-        edition: Edition,
         free_derive: Option<usize>,
+        mut trial: Option<&mut Trial>,
     ) -> Option<Range<usize>> {
-        let lim = lines.lim;
+        let (lim, edition) = (lines.lim, lines.edition);
         // Rustfmt rejects a chain with a code row past the limit (`wrap_str`). The rows of its receiver count.
         let method = self.method.take_if(|(end, _)| *end <= next);
         if let Some(statement) = self.current.as_mut() {
@@ -4232,6 +4395,21 @@ impl<'s> Statements<'s> {
                     macro_input::compare_with(scope.node, source, &lines.bytes[scope.output..], edition, free_derive),
                     macro_input::Edit::Original
                 );
+            if let Some(trial) = trial.as_deref_mut().filter(|trial| trial.level <= TRIALS) {
+                let rows = lines.bytes[scope.line_start..].trim_ascii_end();
+                let past = code_rows_past(lim, rows, edition);
+                if scope.node.range().start == trial.statement {
+                    // Style 2021 rejects a string past the limit. A statement inside this one keeps its own rows.
+                    trial.failed = retain.set && (past != 0 || rows.contains(&b'\n'))
+                        || lines.style == crate::StyleEdition::E2021 && past > trial.nested;
+                    continue;
+                }
+                if let Some(outer) = &self.current
+                    && outer.scope.node.range().start == trial.statement
+                {
+                    trial.nested += past;
+                }
+            }
             if !(retain.set || keep || tokens) {
                 continue;
             }
@@ -4261,11 +4439,15 @@ impl<'s> Statements<'s> {
 /// Whether a row past the line limit ends in code or in a string. Rustfmt rejects a chain with such a row
 /// (`wrap_str`). It skips a row that ends in a comment (`filter_normal_code`).
 fn code_row_past(lim: crate::Limits, output: &[u8], edition: Edition) -> bool {
+    code_rows_past(lim, output, edition) != 0
+}
+
+fn code_rows_past(lim: crate::Limits, output: &[u8], edition: Edition) -> usize {
     let past = |row: &[u8]| row.len() > lim.max && chains::token_width(row).is_some_and(|w| w > lim.max);
     if !output.split(|&b| b == b'\n').any(past) {
-        return false;
+        return 0;
     }
-    let (mut row, mut comment) = (0, false);
+    let (mut row, mut comment, mut count) = (0, false, 0);
     for token in rsc_syntax::lex(output, edition) {
         let ends_comment = match token.kind {
             Kind::Whitespace => comment,
@@ -4273,9 +4455,7 @@ fn code_row_past(lim: crate::Limits, output: &[u8], edition: Edition) -> bool {
             _ => false,
         };
         for at in token.range.clone().filter(|&at| output[at] == b'\n') {
-            if !ends_comment && past(&output[row..at]) {
-                return true;
-            }
+            count += usize::from(!ends_comment && past(&output[row..at]));
             row = at + 1;
             comment = false;
         }
@@ -4283,7 +4463,7 @@ fn code_row_past(lim: crate::Limits, output: &[u8], edition: Edition) -> bool {
             comment = matches!(token.kind, Kind::LineComment(_) | Kind::BlockComment(_));
         }
     }
-    !comment && past(&output[row..])
+    count + usize::from(!comment && past(&output[row..]))
 }
 
 /// Count the columns past the line limit in all rows. The first row starts at the given column.
@@ -4708,8 +4888,8 @@ pub(super) fn arm_breaks_below(lim: crate::Limits, value: SyntaxNode<'_>, indent
         if let Element::Node(pattern) = element
             && pattern.kind() == NodeKind::Pattern
             && let Some((prefix, tail)) = arm_value(lim, pattern, &mut rest)
-            && let Some(width) = chains::arm_tail_width(lim, chains::block_tail(tail).unwrap_or(tail))
-            && (lim.max - 3..=lim.max).contains(&(indent + prefix + usize::from(width.inline) + 1))
+            && let Some(width) = chains::operand_width(lim, chains::block_tail(tail).unwrap_or(tail))
+            && (lim.max - 3..=lim.max).contains(&(indent + prefix + width + 1))
         {
             return true;
         }
@@ -6610,6 +6790,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
     if let Input::MacroCall(room) = parts.input {
         lines.group_room = room;
     }
+    lines.beside = parts.trial.as_ref().is_some_and(|trial| !trial.moved);
     let lim = lines.lim;
     let mut bodies = Bodies::new();
     let mut lists = Lists::new();
@@ -6628,6 +6809,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
     let mut operand_columns = Stack::<(usize, usize), 2>::new();
     let mut guard_end = None;
     let mut commented_arm: Option<SyntaxNode<'_>> = None;
+    // The end of the last arm body with a known side.
+    let mut placed_arm = None;
     let mut closure_headers = Stack::<(usize, usize, usize), 2>::new();
     let mut keep_closure_block = None;
     let mut inserted_blocks = Stack::<(usize, InsertedBlock), 2>::new();
@@ -7836,7 +8019,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     let moved = if let Some(moved) = forced {
                         parts.decided = Some(start);
                         moved
-                    } else if parts.trial.is_none()
+                    } else if parts.level() <= TRIALS
                         && part.text == b"="
                         && semicolon
                         && lists.is_empty()
@@ -9016,6 +9199,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             Role::Macro(node, item, layout) => {
                 lines.directives = parts.directives.around();
                 let macro_row = lines.start;
+                let moved = part.text.contains(&b'\n') && lines.moved(source, part.range.start);
                 if matches!(layout, macro_args::Layout::Skipped) {
                     let before = &source[..part.range.start];
                     let path = before.trim_ascii_end();
@@ -9218,8 +9402,11 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                 {
                     statement.retain |= true;
                 }
+                // The rows of a group that is the whole body of a placed arm move with the arm when they fit.
+                let follows = placed_arm == Some(part.range.end) && !(moved && lines.bytes.ends_with(part.text));
                 if kept_macro
                     && bodies.last() == Some(&Body::Match)
+                    && !follows
                     && let Some(statement) = statements.current.as_mut()
                 {
                     // The legacy arm layout must also fit the retained macro on a continuation line.
@@ -9339,12 +9526,7 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     lines.end_line(part.has_trailing_comment(next.as_ref(), source));
                 }
             }
-            Role::Brace(body @ Body::ArmTail(width))
-                if part.text == b"{" && !lines.at_start() && lines.column() + usize::from(width) < lim.max =>
-            {
-                bodies.push(body);
-            }
-            Role::Brace(Body::ArmTail(_)) if part.text == b"}" && matches!(bodies.last(), Some(Body::ArmTail(_))) => {
+            Role::Brace(Body::MatchArm) if part.text == b"}" && bodies.last() == Some(&Body::ArmTail) => {
                 bodies.pop();
                 lines.write(b",");
                 if !next.as_ref().is_some_and(|p| matches!(p.role, Role::ArmComma { .. })) {
@@ -9531,16 +9713,16 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                     });
                     lines.space();
                 } else {
-                    bodies.push(if matches!(body, Body::ArmTail(_)) {
-                        Body::MatchArm
-                    } else if matches!(
-                        body,
-                        Body::InlineTail { .. } | Body::ClosureTail { .. } | Body::LetElse(_)
-                    ) {
-                        Body::Block
-                    } else {
-                        body
-                    });
+                    bodies.push(
+                        if matches!(
+                            body,
+                            Body::InlineTail { .. } | Body::ClosureTail { .. } | Body::LetElse(_)
+                        ) {
+                            Body::Block
+                        } else {
+                            body
+                        },
+                    );
                     lines.depth += 1;
                     lines.end_line(
                         lone_comment.is_some()
@@ -9856,6 +10038,17 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                         }
                         lines.write(&source[part.range.start..second.range.end]);
                         part = second;
+                        // The body, unless a comment follows the arrow or a macro reads the arm.
+                        let arm = match part.role {
+                            Role::ArmArrow(Some(tail))
+                                if scope.is_none()
+                                    && !matches!(parts.input, Input::MacroCall(_))
+                                    && matches!(parts.next_child, Some(Element::Node(n)) if n.range() == tail.range()) =>
+                            {
+                                Some((tail, chains::arm_body(tail)))
+                            }
+                            _ => None,
+                        };
                         next = parts.read(lim)?;
                         if matches!(split_guard, Some((_, true))) {
                             lines.depth -= 1;
@@ -9866,7 +10059,30 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             || matches!(part.role, Role::ArmArrow(_))
                                 && lines.column() + 1 + usize::from(slice_line != Some(lines.start)) > lim.max
                             || matches!(part.role, Role::ArmArrow(Some(tail)) if chains::attributed_tail(tail));
-                        let jump = matches!(part.role, Role::ArmArrow(Some(tail)) if is_jump(tail, source));
+                        let side = arm.map_or(Side::Unsure, |(tail, body)| {
+                            let used = lines.printed_width(0);
+                            let braced = tail.kind() == NodeKind::Block;
+                            if chains::arm_block(body) {
+                                if split_guard { Side::Unsure } else { Side::Beside }
+                            } else if !split_guard && chains::arm_fits(lim, body, used) {
+                                Side::Beside
+                            } else {
+                                parts.arm_side(options, body, (used, lines.depth), split_guard, braced)
+                            }
+                        });
+                        if let Some((tail, body)) = arm {
+                            placed_arm = matches!(side, Side::Beside | Side::Below).then_some(tail.range().end);
+                            if side == Side::Failed
+                                && let Some(statement) = statements.current.as_mut()
+                            {
+                                statement.retain |= true;
+                            }
+                            // The body prints without its block. Its first token follows the arrow.
+                            if side == Side::Beside && body.range() != tail.range() {
+                                bodies.push(Body::ArmTail);
+                                next = parts.read(lim)?;
+                            }
+                        }
                         if let Role::ArmArrow(Some(tail)) = part.role
                             && scope.is_none()
                             && next.as_ref().is_some_and(|p| matches!(p.role, Role::Comment(_)))
@@ -9877,9 +10093,9 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                                 lines.depth += 1;
                                 continuations.push((tail.range(), false));
                             }
-                        } else if let Role::ArmArrow(Some(tail)) = part.role
-                            && scope.is_none()
-                            && statements.split_arm(tail, &lines, split_guard, jump)
+                        } else if side == Side::Below
+                            && let Some((tail, body)) = arm
+                            && tail.kind() != NodeKind::Block
                         {
                             if split_guard {
                                 lines.line();
@@ -9889,7 +10105,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
                             lines.write(b"{");
                             lines.line();
                             lines.depth += 1;
-                            let semicolon = jump && options.style_edition == crate::StyleEdition::E2024;
+                            let semicolon =
+                                options.style_edition == crate::StyleEdition::E2024 && is_jump(body, source);
                             inserted_blocks.push((tail.range().end, InsertedBlock::Arm { semicolon }));
                         } else if split_guard
                             && next.as_ref().is_some_and(|n| {
@@ -9980,8 +10197,8 @@ fn render<'s>(source: &'s [u8], parts: &mut Parts<'s>, options: Options, depth: 
             &mut lines,
             source,
             scope.as_ref().map(|s| s.node.range()),
-            parts.edition,
             free_derive,
+            parts.trial.as_mut(),
         );
         if scope
             .as_ref()
@@ -10489,7 +10706,7 @@ fn next_is_item(current: &Part<'_>, next: Option<&Part<'_>>, headers: &Headers, 
     // A folded block and the final field or arm still need their closing punctuation.
     if matches!(
         parent,
-        Some(Body::InlineTail { .. } | Body::ClosureTail { .. } | Body::ArmTail(_))
+        Some(Body::InlineTail { .. } | Body::ClosureTail { .. } | Body::ArmTail)
     ) {
         return false;
     }
@@ -10726,7 +10943,7 @@ fn write_part(
             if part.range.is_empty()
                 && matches!(
                     bodies.last(),
-                    Some(Body::LetElse(_) | Body::ArmTail(_) | Body::InlineTail { .. })
+                    Some(Body::LetElse(_) | Body::ArmTail | Body::InlineTail { .. })
                 ) => {}
         Role::Punct(b';') => {
             lines.write(b";");

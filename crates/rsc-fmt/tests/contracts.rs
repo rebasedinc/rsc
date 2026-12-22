@@ -1175,6 +1175,21 @@ fn a_lone_match_shares_the_arm_line_when_its_header_fits() {
     check_default_styles!("control-layout/arm-match");
 }
 
+/// An arm body takes the side that pinned rustfmt chooses after it renders both (`rewrite_match_body`). A width
+/// prediction kept the block around a chain, a call and a record. It also left a macro that fits one row, a jump, a
+/// condition and a comparison beside the arrow.
+#[test]
+fn an_arm_body_takes_the_better_of_two_layouts() {
+    check_launch!("control-layout/arm-sides", by_style);
+}
+
+/// A block stays around a match with a comment inside, and around a call whose first row misses the row of the arrow
+/// by one column. Dropping either block gives a layout that rustfmt edits.
+#[test]
+fn an_arm_keeps_the_block_that_rustfmt_keeps() {
+    check_launch!("control-layout/arm-blocks");
+}
+
 /// A short receiver can keep its method at the start of a line.
 /// Ignoring its column breaks the argument after `return` or a match arrow.
 #[test]
