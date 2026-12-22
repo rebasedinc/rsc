@@ -13,7 +13,7 @@ pub use parser::edit::{OwnedRevision, ParseRevision};
 pub use parser::stream;
 pub use tree::{
     Children, Condition, Element, LiteralExpr, NodeKind, ParseDiagnostic, ParseError, SyntaxNode, SyntaxOperator,
-    SyntaxTree, parse, parse_expression,
+    SyntaxTree, list_member, parse, parse_expression,
 };
 
 mod escape;

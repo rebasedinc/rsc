@@ -227,6 +227,18 @@ impl TokenBuffer {
         self.starts.partition_point(|&s| s < bytes.start)..self.starts.partition_point(|&s| s < bytes.end)
     }
 
+    /// Extend a range of tokens over the closing markers that follow it, for each invisible group that opens inside.
+    /// The grammar skips some of these markers as trivia, so a node can end before the group of its last token.
+    pub fn closed(&self, tokens: Range<usize>) -> Range<usize> {
+        let mut open = 0usize;
+        for (_, opens) in self.origins[tokens.clone()].iter().filter_map(|o| o.invisible) {
+            open = if opens { open + 1 } else { open.saturating_sub(1) };
+        }
+        let after = self.origins[tokens.end..].iter().take(open);
+        let markers = after.take_while(|o| matches!(o.invisible, Some((_, false)))).count();
+        tokens.start..tokens.end + markers
+    }
+
     /// The byte range occupied by an input token, without an inserted separator.
     pub fn range(&self, index: usize) -> Option<Range<usize>> {
         let start = *self.starts.get(index)?;
@@ -575,20 +587,7 @@ impl TokenBuffer {
             p.end
         };
         let end = super::offset(self.leaves(), self.bytes.len(), end);
-        let mut end = self.starts.partition_point(|&s| s < end);
-        // The grammar skips some invisible delimiters as trivia. Return the
-        // closing markers of this capture, even when it ends in a forwarded path or literal.
-        let closes = |i| matches!(self.origin(i).and_then(|o| o.invisible), Some((_, false)));
-        if closes(end) {
-            let mut depth = 0usize;
-            for (_, open) in self.origins[at..end].iter().filter_map(|o| o.invisible) {
-                depth = if open { depth + 1 } else { depth.saturating_sub(1) };
-            }
-            while depth > 0 && closes(end) {
-                end += 1;
-                depth -= 1;
-            }
-        }
+        let end = self.closed(at..self.starts.partition_point(|&s| s < end)).end;
         Ok(end - at)
     }
 }

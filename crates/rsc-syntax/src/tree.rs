@@ -442,6 +442,43 @@ impl<'a> SyntaxNode<'a> {
     }
 }
 
+/// The argument, field value or match arm at `at`, up to its comma or the next arm.
+///
+/// The tree keeps these parts as direct siblings and has no node for them. Use the `children` of one node for all of its
+/// parts in source order. `operand` also ends a part at a binary operator. `visit` sees the range of each child once.
+///
+/// # Errors
+/// Returns the first error of `visit`.
+pub fn list_member<E>(
+    children: &mut core::iter::Peekable<Children<'_>>,
+    at: usize,
+    operand: bool,
+    mut visit: impl FnMut(&Range<usize>) -> Result<(), E>,
+) -> Result<Range<usize>, E> {
+    let mut pattern = false;
+    let mut end = at;
+    while let Some(child) = children.peek() {
+        let range = match child {
+            Element::Node(n) => n.range(),
+            Element::Token(_, r) => r.clone(),
+        };
+        visit(&range)?;
+        if range.start >= at {
+            match child {
+                Element::Token(Kind::Punct(b',' | b')' | b']' | b'}'), _) => break,
+                Element::Node(n) if operand && n.kind() == NodeKind::Operator => break,
+                // A block arm can omit its comma.
+                Element::Node(n) if pattern && matches!(n.kind(), NodeKind::Pattern | NodeKind::Attribute) => break,
+                Element::Node(n) if n.kind() == NodeKind::Pattern => pattern = true,
+                _ => {}
+            }
+            end = range.end;
+        }
+        children.next();
+    }
+    Ok(at..end)
+}
+
 macro_rules! view {
     ($name:ident, $kind:ident, $doc:literal) => {
         #[doc = $doc]

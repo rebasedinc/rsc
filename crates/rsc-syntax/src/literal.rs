@@ -23,6 +23,13 @@ impl Literal {
 
 impl Cursor<'_> {
     pub(super) fn number(&mut self) -> Kind {
+        let form = self.numeric();
+        self.suffix();
+        Kind::Literal(form)
+    }
+
+    // The base, the digits and the exponent. The suffix follows.
+    fn numeric(&mut self) -> Literal {
         let base = match self.bytes {
             [b'0', b'b', ..] => Base::Binary,
             [b'0', b'o', ..] => Base::Octal,
@@ -65,8 +72,7 @@ impl Cursor<'_> {
                 }
             }
         }
-        self.suffix();
-        Kind::Literal(form)
+        form
     }
 
     fn digits(&mut self, base: Base) -> bool {

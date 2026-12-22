@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, ops::Range};
 
-use rsc_syntax::{Children, Element, Kind, NodeKind, SyntaxNode, SyntaxTree};
+use rsc_syntax::{Kind, NodeKind, SyntaxNode, SyntaxTree, list_member};
 
 use crate::{
     CheckError, Finding, Level,
@@ -514,39 +514,6 @@ pub struct SourcePolicy<'a> {
     len: usize,
 }
 
-// The parser keeps arguments, field values and match arms as direct siblings.
-// Consume their separators once per owner. A block arm can omit its comma.
-fn member(
-    children: &mut std::iter::Peekable<Children<'_>>,
-    at: usize,
-    operand: bool,
-    remaining: &mut usize,
-) -> Result<Range<usize>, CheckError<'static>> {
-    let mut pattern = false;
-    let mut end = at;
-    while let Some(child) = children.peek() {
-        let range = match child {
-            Element::Node(n) => n.range(),
-            Element::Token(_, r) => r.clone(),
-        };
-        *remaining = remaining
-            .checked_sub(1)
-            .ok_or_else(|| CheckError::Work(range.clone()))?;
-        if range.start >= at {
-            match child {
-                Element::Token(Kind::Punct(b',' | b')' | b']' | b'}'), _) => break,
-                Element::Node(n) if operand && n.kind() == NodeKind::Operator => break,
-                Element::Node(n) if pattern && matches!(n.kind(), NodeKind::Pattern | NodeKind::Attribute) => break,
-                Element::Node(n) if n.kind() == NodeKind::Pattern => pattern = true,
-                _ => {}
-            }
-            end = range.end;
-        }
-        children.next();
-    }
-    Ok(at..end)
-}
-
 // Owners occur in preorder. Binary search skips earlier siblings. Follow only enclosing scopes after that.
 fn enclosing(entries: &[Scope], at: usize) -> Option<usize> {
     let mut index = entries.partition_point(|s| s.owner.start <= at).checked_sub(1)?;
@@ -634,7 +601,12 @@ impl<'a> SourcePolicy<'a> {
                     let operand = owner.kind() == NodeKind::Binary && at < end;
                     if operand || at >= end {
                         if !region.contains(&at) {
-                            region = member(&mut children, at, operand, &mut remaining)?;
+                            region = list_member(&mut children, at, operand, |range| {
+                                remaining = remaining
+                                    .checked_sub(1)
+                                    .ok_or_else(|| CheckError::Work(range.clone()))?;
+                                Ok::<_, CheckError<'static>>(())
+                            })?;
                         }
                         span = region.clone();
                     }

@@ -19,6 +19,7 @@ It reads one expression and reports trailing tokens. Choose the grammar from the
 
 Use `children()` for direct nodes and tokens or `child_nodes()` for direct nodes alone.
 `descendants()` walks nodes in source order. Use `descendants_pruned()` to skip a node kind and its subtree.
+An argument, a field value and a `match` arm have no node of their own. Use `list_member` to get the range of one.
 
 ## Inspect a macro argument
 
