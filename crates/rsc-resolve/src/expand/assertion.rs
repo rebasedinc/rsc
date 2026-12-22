@@ -8,12 +8,12 @@ use rsc_syntax::stream::{Fragment, Invisible, Spacing};
 use rsc_syntax::{Edition, Kind, Literal};
 use std::sync::Arc;
 
-enum Part<'a> {
+pub(super) enum Part<'a> {
     Word(Kind, &'a str, Spacing, Contribution),
     Capture(&'a [Piece], &'static str, bool),
 }
 
-fn punct<'a>(c: &'static str, spacing: Spacing) -> Part<'a> {
+pub(super) fn punct<'a>(c: &'static str, spacing: Spacing) -> Part<'a> {
     Part::Word(Kind::Punct(c.as_bytes()[0]), c, spacing, Contribution::Definition)
 }
 
@@ -32,7 +32,7 @@ fn path<'a>(declared: usize, names: [&'static str; 2]) -> impl Iterator<Item = P
 }
 
 // Slots follow the template. All tokens of one capture share its slot.
-fn write(
+pub(super) fn write(
     template: Vec<Part<'_>>,
     head: &Piece,
     call: (usize, usize),

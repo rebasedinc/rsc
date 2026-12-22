@@ -1131,10 +1131,12 @@ impl Parser<'_> {
             }
             N::Error
         } else if self.current() == Some(Kind::ForcedKeyword)
-            && matches!(
-                self.word(),
-                b"offset_of" | b"type_ascribe" | b"gca" | b"raw_handle" | b"wrap_binder" | b"unwrap_binder"
-            )
+            && match self.word() {
+                b"offset_of" | b"type_ascribe" | b"gca" | b"raw_handle" | b"wrap_binder" | b"unwrap_binder" => true,
+                // The pin rejects this form in source.
+                b"format_args" | b"format_args_nl" => self.stream.is_some(),
+                _ => false,
+            }
         {
             self.internal_syntax();
             N::Expression

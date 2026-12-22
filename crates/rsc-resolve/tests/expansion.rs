@@ -1433,3 +1433,79 @@ fn assertion_tokens() {
     assert_eq!(view.origin("lib.rs", generated).expect("template").step.call, 3);
     assert!(!facts.local_visible(0, generated, usage));
 }
+
+/// `format_args!` keeps each operand as an expression. Each name that the format string takes from its scope becomes
+/// a named argument with the context and the bytes of the literal. An opaque call would hide the nested call and the
+/// use of each local. The context of the operation would bind the `x` of the template in `pass!`.
+#[test]
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "each literal is the format string of a macro in the source"
+)]
+fn format_operands() {
+    let source = r#"
+        #[rustc_builtin_macro(format_args)] macro_rules! text { ($($t:tt)*) => {()} }
+        #[rustc_builtin_macro(format_args_nl)] macro_rules! line { ($($t:tt)*) => {()} }
+        macro_rules! next { ($v:expr) => { $v + 1 } }
+        macro_rules! own { ($v:expr) => {{ let x = 2; text!("{x} {}", $v); }} }
+        macro_rules! pass { ($f:expr) => {{ let x = 3; text!($f); }} }
+        fn f(x: u8, w: usize, p: usize, r#type: u8) {
+            text!("{x:w$.p$} {y} {}", next!(x), y = next!(1),);
+            line!("{type}");
+            own!(x);
+            pass!("<{x}>");
+        }
+    "#;
+    let view = expand(source, Edition::E2024);
+    assert_eq!(view.gaps(), &[]);
+    let calls = view.calls().iter().map(|c| (c.name.as_str(), c.parent));
+    assert_eq!(
+        calls.collect::<Vec<_>>(),
+        [
+            ("text", None),
+            ("line", None),
+            ("own", None),
+            ("pass", None),
+            ("next", Some(0)),
+            ("next", Some(0)),
+            ("text", Some(2)),
+            ("text", Some(3)),
+        ]
+    );
+    let facts = view.facts();
+    let text = str::from_utf8(facts.files().next().expect("file").1.source()).expect("text");
+    let dense = text.split_whitespace().collect::<String>();
+    // Parentheses show the groups of the macro results and captures.
+    let body = r#"{k#format_args("{x:w$.p$}{y}{}",((x)+1),y=((1)+1),x=x,p=p,w=w);
+        k#format_args_nl("{type}",r#type=r#type);
+        {letx=2;k#format_args("{x}{}",(x),x=x);};
+        {letx=3;k#format_args(("<{x}>"),x=x);};}"#;
+    assert!(dense.ends_with(&body.split_whitespace().collect::<String>()), "{text}");
+
+    // Each macro definition also holds its `let x`.
+    let bindings = [
+        text.find("x: u8").expect("parameter"),
+        text.rfind("let x = 2").expect("own") + 4,
+        text.rfind("let x = 3").expect("pass") + 4,
+    ];
+    for (literal, name, visible) in [
+        (r#""{x:w$.p$} {y} {}""#, 2, [true, false, false]),
+        (r#""{x} {}""#, 2, [false, true, false]),
+        (r#""<{x}>""#, 3, [true, false, false]),
+    ] {
+        let at = source.find(literal).expect("literal") + name;
+        let copies = view.uses("lib.rs", 0, at).collect::<Vec<_>>();
+        let [string, value] = copies.as_slice() else {
+            panic!("{literal}: the string and one value, found {copies:?}")
+        };
+        assert_eq!(text.get(string.range.clone()), Some(literal));
+        assert_eq!(text.get(value.range.clone()), Some("x"));
+        assert_eq!(value.span.range, at..at + 1);
+        assert_eq!(value.step.contribution, Contribution::Capture("arg".into()));
+        assert_eq!(
+            bindings.map(|binding| facts.local_visible(0, binding, value.range.start)),
+            visible,
+            "{literal}"
+        );
+    }
+}

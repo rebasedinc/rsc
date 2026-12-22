@@ -56,6 +56,7 @@ assert_eq!(second.value.position, Position::Next(0));
 ```
 
 The compiler rejects a string that gives an error. The reader continues after the error, so an editor can keep the other names.
+Use `TokenBuffer::format_args` to check a complete call. It finds the names that the string takes from its scope.
 
 ## Resolve names and trace macro expansions
 
@@ -75,7 +76,7 @@ Cancellation or a request limit discards the view.
 Check `gaps()` before relying on a result. `Gap::name` records the path as called, including any alias.
 `Error::Unresolved` means the reader could not bind that path.
 `Error::Unsupported` can occur even when `Project::resolve` finds the declaration.
-For example, the library declares `format_args!`, but the compiler supplies its operation.
+For example, the library declares `asm!`, but the compiler supplies its operation.
 
 An attribute macro or a derive outside the standard derives can replace or add items. The reader omits that item and reports the attribute name.
 A compiler attribute adds no item. The reader accepts the attribute registry of the pin and each name that starts with `rustc`.
@@ -93,6 +94,15 @@ It also remains for a closure, a block, a struct literal, a nested macro call an
 The reader expands `panic!` and `unreachable!` to `$crate::panic::NAME!(..)` in the declaring crate, as the compiler does.
 The same edition rule selects `panic_2021` or `panic_2015`, and `unreachable_2021` or `unreachable_2015`.
 The arguments stay captures named `arg`. A compiler macro declared without that attribute gives its own edition to a `panic!` that it writes.
+
+The reader expands `format_args!` and `const_format_args!` to `k#format_args(..)`. The compiler reserves `k#` for its internal syntax.
+Each argument stays an expression, so nested macro calls expand and names bind. A named argument is one `Field` node.
+A name that the format string takes from its scope becomes a last named argument, such as `x = x` for `"{x}"`.
+Its value has the hygiene of the string and the range of the name inside it.
+`format_args_nl!` gives `k#format_args_nl(..)`. The compiler adds a line break to that string.
+
+A macro call in the first argument expands before the format call. Its result can take no name from the scope, as in the compiler.
+`Error::Syntax` names the part that a rejected call needs, such as `format argument` or `use of each argument`.
 
 1. Give `Project::resolve` the unit key, file index, item start, expanded path and namespace.
 2. Read `Binding::range` in the expanded file. Use `Binding::source` for the source span of the declaration.

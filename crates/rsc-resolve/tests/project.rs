@@ -1015,12 +1015,59 @@ fn captured_operands() {
     assert!(text.contains("\"axbc\""), "{text}");
 }
 
+/// The format string expands before its call, also inside a capture. The other operands expand after it.
+/// The pin gives the result of a macro no name from its scope. Reading that result as a direct literal would bind one.
+/// Each other rejected input keeps the cause.
+#[test]
+fn format_strings() {
+    let source = r#"
+        #[rustc_builtin_macro(format_args)] macro_rules! text { ($($t:tt)*) => {()} }
+        macro_rules! pattern { () => { "<{}>" } }
+        macro_rules! pass { ($f:expr, $v:expr) => { text!($f, $v) } }
+        fn f(x: u8) {
+            text!(concat!("{} ", stringify!(a)), concat!("b", "c"));
+            pass!(pattern!(), x);
+            text!(concat!("{x}"));
+            text!("{} {}", x);
+        }
+    "#;
+    let files = Files(&[("lib.rs", source)]);
+    let units = [unit("u", "lib.rs", &[])];
+    let project = Project::read(&units, &files, || false).expect("project");
+    let view = project.view("u").expect("view");
+    let missing = |name| Error::Syntax(rsc_syntax::ParseError::Expected(name));
+    assert_eq!(
+        view.gaps().iter().map(|g| (&*g.name, &g.reason)).collect::<Vec<_>>(),
+        [
+            ("text", &missing("named argument")),
+            ("text", &missing("format argument"))
+        ]
+    );
+    let calls = view.calls().iter().map(|c| (&*c.name, c.parent)).collect::<Vec<_>>();
+    assert_eq!(
+        calls,
+        [
+            ("stringify", None),
+            ("pass", None),
+            ("concat", None),
+            ("concat", None),
+            ("pattern", Some(1)),
+            ("text", None),
+            ("text", Some(1)),
+            ("concat", Some(5)),
+        ]
+    );
+    let body = tokens(&project, "u").join(" ");
+    let expanded = r#"{ k#format_args ( ( "{} a" ) , ( "bc" ) ) ; k#format_args ( ( ( "<{}>" ) ) , ( x ) ) ;"#;
+    assert!(body.contains(expanded), "{body}");
+}
+
 /// A query for a macro that expansion declined must preserve the textual binding or its ambiguity.
 /// A generated definition that conflicts with an authored one gives E0659.
 #[test]
 fn declined_binding() {
     let source = r"
-        #[rustc_builtin_macro(format_args)] macro_rules! verify { ($e:expr) => {()} }
+        #[rustc_builtin_macro(compile_error)] macro_rules! verify { ($e:expr) => {()} }
         fn check() { verify!(false); }
         macro_rules! m { () => {0} }
         macro_rules! install { () => { macro_rules! m { () => {1} } } }
@@ -1034,7 +1081,7 @@ fn declined_binding() {
     let [verify, conflict] = view.gaps() else {
         panic!("two declined calls")
     };
-    assert_eq!(verify.reason, Error::Unsupported("format_args".into()));
+    assert_eq!(verify.reason, Error::Unsupported("compile_error".into()));
     assert_eq!(conflict.reason, Error::Ambiguous);
     let check = binding(&project, "u", "verify", Namespace::Macro).expect("textual definition");
     assert!(

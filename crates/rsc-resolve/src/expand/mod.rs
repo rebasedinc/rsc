@@ -1,6 +1,7 @@
 //! Expansion in immutable project views. Each round uses the module loader and import resolver.
 
 mod assertion;
+mod format;
 mod matcher;
 mod observations;
 mod origins;
@@ -73,6 +74,11 @@ fn eager(name: &str) -> bool {
         name,
         "include" | "include_bytes" | "include_str" | "env" | "option_env" | "concat"
     )
+}
+
+// Only the format string of these operations is eager.
+fn formats(name: &str) -> bool {
+    matches!(name, "format_args" | "const_format_args" | "format_args_nl")
 }
 
 /// Why the resolver cannot supply an answer. Only the compiler issues a verdict.
@@ -648,9 +654,9 @@ impl<'s> Expanded<'s> {
                             .any(|p| p.invisible.is_some())
                     })
                 };
-                if self.observed
-                    && operation.is_some_and(|(op, _)| eager(op))
-                    && let Some(child) = site.operand(site.group, &invisible)
+                if let Some((op, _)) = operation
+                    && (self.observed && eager(op) || formats(op))
+                    && let Some(child) = site.operand(site.group, formats(op), &invisible)
                 {
                     remaining = remaining.checked_sub(1).ok_or(Error::Limit)?;
                     operand = child;
@@ -836,6 +842,10 @@ impl<'s> Expanded<'s> {
             Callee::Builtin(op @ ("core_panic" | "std_panic" | "unreachable"), unit, _) => {
                 let name = self.panic_name(*op == "unreachable", head, input.edition);
                 assertion::panic(name, args, head, (self.slot(), index), *unit, budget)
+            }
+            Callee::Builtin(op, ..) if formats(op) => {
+                let newline = *op == "format_args_nl";
+                self.format(newline, args, head, (self.slot(), index), input, budget)
             }
             Callee::Builtin(op, ..) if self.observed && eager(op) => {
                 self.observe(op, site.form, head, args, budget, round)

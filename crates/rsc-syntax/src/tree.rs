@@ -30,7 +30,7 @@ pub enum NodeKind {
     Where,
     /// A function parameter or closure parameter.
     Parameter,
-    /// A field or variant declaration.
+    /// A field or variant declaration, or a named argument of an expanded format call.
     Field,
     /// A block of statements.
     Block,

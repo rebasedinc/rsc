@@ -321,14 +321,20 @@ fn incomplete_coverage() {
 }
 
 /// The default message of an assertion names its condition, so it follows each edit of that condition.
-/// Pinned Clippy offers the edit with and without an explicit message. A refusal for the default text loses it.
+/// An operand of a format call stays an expression beside the string. Pinned Clippy offers the edit in each statement.
+/// A string marked as the combined result of all operands refuses it.
 #[test]
-fn assertion_message() {
-    for message in ["", ", \"sum\""] {
+fn observed_operands() {
+    for statement in [
+        "verify!((n + 0) as u64 == 7)",
+        "verify!((n + 0) as u64 == 7, \"sum\")",
+        "text!(\"{} {n}\", (n + 0) as u64)",
+    ] {
         let source = format!(
             "#[rustc_builtin_macro(assert)] macro_rules! verify {{ ($($t:tt)*) => {{}} }} \
+             #[rustc_builtin_macro(format_args)] macro_rules! text {{ ($($t:tt)*) => {{}} }} \
              macro_rules! panic {{ ($($t:tt)*) => {{ loop {{}} }} }} \
-             fn f() {{ let n = 7u32; verify!((n + 0) as u64 == 7{message}); }}"
+             fn f() {{ let n = 7u32; {statement}; }}"
         );
         let view = read(&source, true);
         assert_eq!(view.gaps(), &[]);

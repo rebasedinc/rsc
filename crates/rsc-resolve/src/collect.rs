@@ -826,9 +826,15 @@ fn select<'t>(item: SyntaxNode<'t>, cfg: Cfg<'_>) -> Option<Option<SyntaxNode<'t
 }
 
 impl<'t> Site<'t> {
-    /// One macro argument of an eager built-in in `within`. Leave each child token tree opaque until its call resolves.
+    /// One macro argument of an eager built-in in `within`, or only the `first` argument.
+    /// Leave each child token tree opaque until its call resolves.
     /// A captured operand has an invisible group. The pin rejects a written group.
-    pub(crate) fn operand(&self, within: SyntaxNode<'t>, invisible: &dyn Fn(usize) -> bool) -> Option<Self> {
+    pub(crate) fn operand(
+        &self,
+        within: SyntaxNode<'t>,
+        first: bool,
+        invisible: &dyn Fn(usize) -> bool,
+    ) -> Option<Self> {
         let mut parts = Vec::new();
         let mut start = None;
         let mut global = false;
@@ -836,6 +842,7 @@ impl<'t> Site<'t> {
         for element in within.children() {
             match element {
                 Element::Token(k, _) if trivia(k) => {}
+                Element::Token(Kind::Punct(b','), _) if first => return None,
                 Element::Token(Kind::Punct(b','), _) => {
                     parts.clear();
                     start = None;
@@ -867,7 +874,7 @@ impl<'t> Site<'t> {
                     });
                 }
                 Element::Node(group) if invisible(group.range().start) => {
-                    if let Some(site) = self.operand(group, invisible) {
+                    if let Some(site) = self.operand(group, first, invisible) {
                         return Some(site);
                     }
                 }

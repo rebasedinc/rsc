@@ -708,6 +708,22 @@ impl<'s> Parser<'s> {
     }
     fn internal_syntax(&mut self) {
         let form = self.word();
+        // The compiler writes the result of a formatting operation, so it has no gate.
+        if matches!(form, b"format_args" | b"format_args_nl") {
+            self.bump();
+            if self.expect("(") {
+                self.list(")", |p| {
+                    let argument = p.mark();
+                    let named = p.format_name().is_some();
+                    p.expr();
+                    // A keyword can be the name. It must not look like a part of the call.
+                    if named {
+                        p.finish(argument, N::Field);
+                    }
+                });
+            }
+            return;
+        }
         self.unstable("internal_syntax");
         self.bump();
         if !self.expect("(") {
@@ -756,6 +772,21 @@ impl<'s> Parser<'s> {
             }
         }
         self.expect(")");
+    }
+
+    // `name =` before a format argument. The compiler accepts each keyword and `_` as a name.
+    fn format_name(&mut self) -> Option<&'s str> {
+        let name = matches!(
+            self.current(),
+            Some(Kind::Ident | Kind::RawIdent | Kind::Keyword | Kind::Punct(b'_'))
+        );
+        if !name || self.following() != b"=" || matches!(self.after_next(), b"=" | b">") {
+            return None;
+        }
+        let name = core::str::from_utf8(self.word()).ok()?;
+        self.bump();
+        self.bump();
+        Some(name.strip_prefix("r#").unwrap_or(name))
     }
 
     // Expression captures preserve precedence elsewhere. A field path reads the original names

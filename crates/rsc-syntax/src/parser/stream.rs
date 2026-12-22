@@ -1,7 +1,9 @@
 //! Direct input for expansion. The grammar consumes leaves. The byte view only supplies their spellings.
 
 use super::{Grammar, Leaf, Parser, Records, Visibility, parse_tree};
+use crate::format::{Placeholders, Position, expected};
 use crate::{Edition, Kind, ParseDiagnostic, ParseError, SyntaxTree};
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -115,6 +117,16 @@ pub struct Assertion {
     /// The pinned compiler's text of the condition for the default message.
     /// Absent with a custom message, above one line of 78 bytes and outside the checked rules.
     pub spelling: Option<String>,
+}
+
+/// The parts of a valid `format_args!` input.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FormatArgs {
+    /// Input index of the format string.
+    pub template: usize,
+    /// Each name that the format string takes from its scope, in the argument order of the compiler.
+    /// The range holds the bytes of its first use in the literal.
+    pub captures: Vec<(String, Range<usize>)>,
 }
 
 /// A parser input with a separate mapping from byte positions to input tokens.
@@ -297,6 +309,102 @@ impl TokenBuffer {
                 .and_then(|node| super::spelling::condition(self, node, condition))
         };
         Ok(Assertion { condition, spelling })
+    }
+
+    // The only written token of an operand, when it is a string.
+    fn string(&self, operand: Range<usize>) -> Option<(usize, Range<usize>, Placeholders<'_>)> {
+        let mut tokens = operand.filter(|&i| self.origins[i].invisible.is_none());
+        let (index, None) = (tokens.next()?, tokens.next()) else {
+            return None;
+        };
+        let bytes = self.range(index)?;
+        let leaf = self.leaves().partition_point(|l| (l.start as usize) < bytes.start);
+        let Kind::Literal(form) = self.leaves()[leaf].kind else {
+            return None;
+        };
+        let text = core::str::from_utf8(&self.bytes[bytes.clone()]).ok()?;
+        Some((index, bytes, form.placeholders(text)?))
+    }
+
+    /// Check the input of `format_args!` without the outer delimiters. Expand a call in the first operand before.
+    /// Only a literal in the call itself can take a name from its scope. The result of a macro cannot.
+    ///
+    /// # Errors
+    /// Return the first error in an operand or in the format string. The compiler requires a use of each argument.
+    pub fn format_args(&self) -> Result<FormatArgs, ParseDiagnostic> {
+        let mut p = self.parser();
+        p.tree.leaves = self.leaves();
+        p.skip_trivia();
+        if p.eof() {
+            p.missing("format string");
+        } else {
+            p.expr();
+        }
+        let end = p.tree.offset(p.pos);
+        // A name without an index belongs to the scope of the literal.
+        let mut names = BTreeMap::new();
+        let mut used = Vec::new();
+        while !p.eof() && !p.rejected_since(0) {
+            if !p.eat(b",") {
+                p.missing_after("format argument comma");
+            } else if !p.eof() {
+                let start = p.pos;
+                if let Some(name) = p.format_name() {
+                    if names.insert(String::from(name), Some(used.len())).is_some() {
+                        p.diagnostic_at(start, ParseError::Expected("unique argument name"));
+                    }
+                } else if !names.is_empty() {
+                    p.diagnostic_at(start, ParseError::Expected("named argument"));
+                }
+                p.expr();
+                used.push(false);
+            }
+        }
+        if let Some(error) = p.tree.errors.into_iter().find(ParseDiagnostic::rejects_parse) {
+            return Err(error);
+        }
+        let operand = self.indices(0..end);
+        let direct = !self.origins[operand.clone()]
+            .iter()
+            .any(|o| matches!(o.invisible, Some((Invisible::Expression, _))));
+        let (template, bytes, placeholders) = self.string(operand).ok_or_else(|| expected(0..end, "format string"))?;
+        let mut captures = Vec::new();
+        for placeholder in placeholders {
+            let located = |range: Range<usize>| bytes.start + range.start..bytes.start + range.end;
+            let placeholder = placeholder.map_err(|e| ParseDiagnostic {
+                range: located(e.range),
+                reason: e.reason,
+            })?;
+            if !matches!(&*placeholder.format, "" | "?" | "b" | "e" | "E" | "o" | "p" | "x" | "X") {
+                return Err(expected(located(placeholder.value.range), "format type"));
+            }
+            // The compiler adds the arguments of new names in this order.
+            let arguments = [Some(placeholder.value), placeholder.precision, placeholder.width];
+            for argument in arguments.into_iter().flatten() {
+                let index = match argument.position {
+                    Position::Next(index) | Position::Index(index) => Some(index),
+                    Position::Name(name) => match names.get(&name) {
+                        Some(&index) => index,
+                        // The compiler has at most 65,535 arguments.
+                        None if direct && used.len() + captures.len() < usize::from(u16::MAX) => {
+                            names.insert(name.clone(), None);
+                            captures.push((name, argument.range.clone()));
+                            None
+                        }
+                        None => return Err(expected(located(argument.range), "named argument")),
+                    },
+                };
+                if let Some(index) = index {
+                    *used
+                        .get_mut(index)
+                        .ok_or_else(|| expected(located(argument.range), "format argument"))? = true;
+                }
+            }
+        }
+        if used.contains(&false) {
+            return Err(expected(bytes, "use of each argument"));
+        }
+        Ok(FormatArgs { template, captures })
     }
 
     /// Parse the arguments of `cfg_select!` without the outer delimiters.

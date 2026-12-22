@@ -260,6 +260,7 @@ The same refusal protects an argument that also contributes to a generated ident
 The default message of `assert!` names its condition. `assert!((n + 0) as u64 == 7)` fails with `assertion failed: (n + 0) as u64 == 7`.
 That text follows each edit of the condition, so it blocks no edit. The check offers `n` there, as pinned Clippy does.
 An explicit message, as in `assert!((n + 0) as u64 == 7, "sum")`, has the same edit.
+An operand of a format call has it too, as in `format_args!("{}", (n + 0) as u64)`. The format string observes no operand.
 Before proposing an edit, the check expands the revised input and compares the uses, bindings and types again.
 The comparison writes nothing and leaves the project verdict with Clippy.
 
