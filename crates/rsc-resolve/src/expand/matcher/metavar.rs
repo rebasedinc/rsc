@@ -3,7 +3,7 @@
 use super::super::{Contribution, origins::Combination};
 use super::{Bindings, Budget, Error, Fragment, Invisible, Kind, Piece, Spec, Template, group_end, word};
 use crate::collect::Features;
-use rsc_syntax::{Base, Literal, lex, stream::Spacing};
+use rsc_syntax::{Base, Literal, stream::Spacing};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -244,19 +244,7 @@ impl Template<'_, '_, '_> {
             }
             text.push_str(value);
         }
-        let token = lex(text.as_bytes(), p.span.edition).next().ok_or(Error::Definition)?;
-        if token.range.end != text.len() || token.error.is_some() {
-            return Err(Error::Definition);
-        }
-        p.kind = match token.kind {
-            Kind::Keyword if !matches!(text.as_str(), "crate" | "self" | "Self" | "super") => {
-                text.insert_str(0, "r#");
-                Kind::RawIdent
-            }
-            Kind::Ident | Kind::Keyword | Kind::Punct(b'_') => token.kind,
-            _ => return Err(Error::Definition),
-        };
-        p.spelling = Arc::from(text);
+        p.name(text)?;
         self.emit(p, slot, path, None)?;
         let step = self
             .output

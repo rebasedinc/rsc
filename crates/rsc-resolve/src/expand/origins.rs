@@ -213,6 +213,26 @@ impl Piece {
         }
     }
 
+    /// Turn this token into a generated name in its own edition. A keyword becomes a raw identifier where Rust has one.
+    pub(super) fn name(&mut self, mut text: String) -> Result<(), Error> {
+        let token = rsc_syntax::lex(text.as_bytes(), self.span.edition)
+            .next()
+            .ok_or(Error::Definition)?;
+        if token.range.end != text.len() || token.error.is_some() {
+            return Err(Error::Definition);
+        }
+        self.kind = match token.kind {
+            Kind::Keyword if !matches!(text.as_str(), "crate" | "self" | "Self" | "super") => {
+                text.insert_str(0, "r#");
+                Kind::RawIdent
+            }
+            Kind::Ident | Kind::Keyword | Kind::Punct(b'_') => token.kind,
+            _ => return Err(Error::Definition),
+        };
+        self.spelling = Arc::from(text);
+        Ok(())
+    }
+
     pub(super) fn derive(&mut self, (unit, call): (usize, usize), slot: usize, path: &[usize], variable: Option<&str>) {
         let contribution = if self.invisible.is_some() {
             Contribution::Boundary

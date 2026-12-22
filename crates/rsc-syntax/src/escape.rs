@@ -142,15 +142,54 @@ fn escape(chars: &mut Chars<'_>, byte: bool, c_string: bool) -> Result<char, Esc
     }
 }
 
+/// The characters of one string token with their byte ranges in the token. A broken escape gives `None`.
+#[derive(Clone, Debug)]
+pub(crate) struct StringChars<'a> {
+    /// The token without its closing quote.
+    text: &'a str,
+    raw: bool,
+    at: usize,
+}
+
+impl Iterator for StringChars<'_> {
+    type Item = Option<(Range<usize>, char)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let start = self.at;
+            let mut chars = self.text.get(start..)?.chars();
+            let mut value = Some(chars.next()?);
+            match value {
+                Some('\r') => value = chars.next().filter(|&c| c == '\n'),
+                Some('"') if !self.raw => value = None,
+                Some('\\') if !self.raw => {
+                    if chars.as_str().starts_with('\n') || chars.as_str().starts_with("\r\n") {
+                        self.at = self.text.len() - chars.as_str().trim_start_matches([' ', '\t', '\r', '\n']).len();
+                        continue;
+                    }
+                    value = escape(&mut chars, false, false).ok();
+                }
+                _ => {}
+            }
+            self.at = self.text.len() - chars.as_str().len();
+            return Some(value.map(|c| (start..self.at, c)));
+        }
+    }
+}
+
 impl Literal {
     /// Decode a complete unsuffixed string token. Keep raw contents and apply Rust line continuations.
     pub fn string_value(self, text: &str) -> Option<String> {
+        self.string_chars(text)?.map(|c| Some(c?.1)).collect()
+    }
+
+    pub(crate) fn string_chars(self, text: &str) -> Option<StringChars<'_>> {
         let raw = match self {
             Self::Str => false,
             Self::RawStr => true,
             _ => return None,
         };
-        let body = if raw {
+        let (at, body) = if raw {
             let rest = text.strip_prefix('r')?;
             let (hashes, content) = rest.split_once('"')?;
             if hashes.len() > 255 || !hashes.bytes().all(|b| b == b'#') {
@@ -160,27 +199,14 @@ impl Literal {
             if body.contains(&format!("\"{hashes}")) {
                 return None;
             }
-            body
+            (hashes.len() + 2, body)
         } else {
-            text.strip_prefix('"')?.strip_suffix('"')?
+            (1, text.strip_prefix('"')?.strip_suffix('"')?)
         };
-        let mut value = String::with_capacity(body.len());
-        let mut chars = body.chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '\r' if chars.next() == Some('\n') => value.push('\n'),
-                '\r' => return None,
-                '"' if !raw => return None,
-                '\\' if !raw => {
-                    if chars.as_str().starts_with('\n') || chars.as_str().starts_with("\r\n") {
-                        chars = chars.as_str().trim_start_matches([' ', '\t', '\r', '\n']).chars();
-                    } else {
-                        value.push(escape(&mut chars, false, false).ok()?);
-                    }
-                }
-                _ => value.push(c),
-            }
-        }
-        Some(value)
+        Some(StringChars {
+            text: text.get(..at + body.len())?,
+            raw,
+            at,
+        })
     }
 }
