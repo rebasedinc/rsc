@@ -4,7 +4,7 @@ use crate::ast::{Ast, Id, K, NONE};
 use crate::attrs::rebound;
 use crate::observable::Rebound;
 use crate::shape::{INFINITE, Indent, Shape};
-use crate::text::{Buf, Text, pos};
+use crate::text::{Buf, Text, any_byte, pos};
 use crate::wide::{Wide, is_mark};
 use crate::{Heuristics, Options, ROWS, Row, StyleEdition};
 use alloc::vec;
@@ -263,10 +263,7 @@ impl<'a> Engine<'a> {
     pub(crate) fn new(ast: &'a Ast<'a>, cfg: Cfg, edition: Edition) -> Self {
         Self {
             ast,
-            buf: Buf {
-                src: ast.src,
-                out: Vec::new(),
-            },
+            buf: Buf::new(ast.src),
             cfg,
             edition,
             tables: Tables::default(),
@@ -298,7 +295,7 @@ impl<'a> Engine<'a> {
             allow: 0,
             need: usize::MAX,
             clips: Vec::new(),
-            has_marks: ast.src.iter().any(|b| is_mark(*b)),
+            has_marks: any_byte(ast.src, is_mark),
         }
     }
 

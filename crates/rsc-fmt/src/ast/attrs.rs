@@ -1,6 +1,6 @@
 //! Attributes: what the rules do with them, and their meta items.
 
-use super::{Ast, El, Id, K, N, NONE, PAREN, REST, lit_class};
+use super::{Ast, El, Id, K, Kids, N, NONE, PAREN, REST, lit_class};
 use crate::observable::inert;
 use crate::text::{LEXED_AS, pos};
 use alloc::vec::Vec;
@@ -113,6 +113,7 @@ impl<'a> Ast<'a> {
 
     /// The parent of a node is lowered after its children. The list stays sorted by id.
     pub(super) fn put_attr(&mut self, a: Attr) {
+        self.nodes[a.id as usize].has_attrs = true;
         let at = self.attrs.partition_point(|x| x.id <= a.id);
         self.attrs.insert(at, a);
     }
@@ -237,7 +238,7 @@ impl<'a> Ast<'a> {
     pub(super) fn meta(&mut self, els: &[El<'_>], i: &mut usize) -> Option<Id> {
         let (lo, end) = meta_path(els, i)?;
         let mut hi = end;
-        let mut kids = Vec::new();
+        let mut kids = Kids::new();
         let mut flags = 0;
         match els.get(*i) {
             Some(El::N(t)) if t.kind() == NodeKind::TokenTree => {

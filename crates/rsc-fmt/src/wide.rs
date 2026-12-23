@@ -8,9 +8,8 @@ use crate::ast::Id;
 use crate::blocks::pad;
 use crate::comments::{has_loose_end, trim_rows};
 use crate::engine::Rule;
-use crate::expr::code_rows;
 use crate::shape::{INFINITE, Indent, Shape};
-use crate::text::{Text, contains, width};
+use crate::text::{Text, contains};
 use crate::{Engine, R};
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
@@ -192,16 +191,16 @@ impl<'a> Engine<'a> {
             return Some(t);
         }
         let s = self.buf.get(t);
-        let count = code_rows(s).len();
+        let count = self.code_rows(s).count();
         let mut wide = Vec::new();
         let mut over = 0;
-        for (i, row) in code_rows(s).into_iter().enumerate() {
+        for (i, row) in self.code_rows(s).enumerate() {
             let limit = match i {
                 0 => shape.width,
                 _ if i + 1 == count => self.cfg.max.min(shape.used_width() + shape.width),
                 _ => self.cfg.max,
             };
-            let w = width(row);
+            let w = self.buf.columns(row);
             if w > limit {
                 over = over.max(w - limit);
                 wide.push((row.as_ptr() as usize - s.as_ptr() as usize, row.len(), limit));
@@ -223,11 +222,10 @@ impl<'a> Engine<'a> {
     pub(crate) fn clip_rows_to(&mut self, t: Text, last: usize) -> Text {
         let s = self.buf.get(t);
         let mut wide = Vec::new();
-        let rows = code_rows(s);
-        let count = rows.len();
-        for (i, row) in rows.into_iter().enumerate().skip(1) {
+        let count = self.code_rows(s).count();
+        for (i, row) in self.code_rows(s).enumerate().skip(1) {
             let limit = if i + 1 == count { last } else { self.cfg.max };
-            if width(row) > limit {
+            if self.buf.columns(row) > limit {
                 wide.push((row.as_ptr() as usize - s.as_ptr() as usize, row.len(), limit));
             }
         }
@@ -323,7 +321,7 @@ impl<'a> Engine<'a> {
                 } else {
                     row.strip_suffix(b",").unwrap_or(row)
                 };
-                (width(row) + if i == 0 { indent } else { 0 }).saturating_sub(self.cfg.max)
+                (self.buf.columns(row) + if i == 0 { indent } else { 0 }).saturating_sub(self.cfg.max)
             })
             .sum()
     }

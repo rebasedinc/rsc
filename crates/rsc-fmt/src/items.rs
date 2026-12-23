@@ -5,7 +5,7 @@ use crate::expr::{Assign, Rhs};
 use crate::lists::{Format, Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::{Indent, Shape};
-use crate::text::{P, Text, first_line, last_line, pos, width};
+use crate::text::{P, Text, first_line, last_line, pos};
 use crate::{Engine, R, Row};
 use alloc::vec::Vec;
 use rsc_syntax::{Edition, Kind, lex};
@@ -1434,6 +1434,6 @@ impl<'a> Engine<'a> {
 
     /// The columns of the last row and two more fit on the row.
     pub(crate) fn brace_fits(&self, t: Text, indent: Indent) -> bool {
-        width(last_line(self.buf.get(t))) + 2 <= self.budget(indent.width())
+        self.buf.last_width(t) + 2 <= self.budget(indent.width())
     }
 }

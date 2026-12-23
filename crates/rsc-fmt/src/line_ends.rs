@@ -1,6 +1,7 @@
 //! Line ends and rare white space. The rules see only spaces, tabs and `\n`.
 
 use crate::NewlineStyle;
+use crate::text::any_byte;
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use rsc_syntax::{Edition, Kind, lex};
@@ -21,7 +22,7 @@ pub(crate) fn plain(source: &[u8], edition: Edition) -> Cow<'_, [u8]> {
         Cow::Borrowed(source)
     };
     // The first bytes of the characters U+0085, U+200E, U+200F, U+2028 and U+2029.
-    if !text.iter().any(|b| matches!(b, 0x0b | 0x0c | b'\r' | 0xc2 | 0xe2)) {
+    if !any_byte(&text, |b| matches!(b, 0x0b | 0x0c | b'\r' | 0xc2 | 0xe2)) {
         return text;
     }
     let mut out = Vec::with_capacity(text.len());

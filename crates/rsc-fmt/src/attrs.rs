@@ -29,7 +29,7 @@ pub(crate) fn rebound(ast: &Ast<'_>, edition: Edition) -> Rebound {
 impl<'a> Engine<'a> {
     /// Does a node have `#[rustfmt::skip]`?
     pub(crate) fn skipped(&self, id: Id) -> bool {
-        !self.ast.attrs.is_empty() && self.ast.attrs(id).iter().any(|a| a.role == Role::Skip)
+        self.ast.attrs(id).iter().any(|a| a.role == Role::Skip)
     }
 
     /// Add the names in `rustfmt::skip::macros(..)` and `rustfmt::skip::attributes(..)` of a node.

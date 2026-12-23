@@ -7,7 +7,9 @@ use crate::wide::blanks;
 use crate::{Cfg, Engine, R};
 use alloc::vec;
 use alloc::vec::Vec;
-use rsc_syntax::{Doc, Kind, lex};
+use core::iter::from_fn;
+use core::ops::Range;
+use rsc_syntax::{Doc, Kind, Token, lex};
 
 /// `rewrite_comment` of rustfmt with its default settings: trim each row and place it at the indentation.
 ///
@@ -361,39 +363,73 @@ impl<'a> Engine<'a> {
         Some(self.buf.cat(&[P::T(prev), sep1, P::T(missing), sep2, P::T(next)]))
     }
 
+    /// The comments of a text that the rules made. When no literal of the file holds the mark of a comment, each mark
+    /// starts a comment, and the text needs no lexer.
+    fn comments_in<'t>(&self, text: &'t [u8]) -> impl Iterator<Item = Range<usize>> + use<'t, 'a> {
+        let is_comment = |t: &Token| matches!(t.kind, Kind::LineComment(_) | Kind::BlockComment(_));
+        // The search for one byte is much faster than the rest.
+        let text = if text.contains(&b'/') { text } else { &[] };
+        let mut tokens = self.ast.quoted_marks.then(|| lex(text, LEXED_AS).filter(is_comment));
+        let mut at = 0;
+        from_fn(move || {
+            if let Some(tokens) = &mut tokens {
+                return tokens.next().map(|t| t.range);
+            }
+            loop {
+                at += text[at..].iter().position(|b| *b == b'/')?;
+                let start = at;
+                let rest = &text[at..];
+                at += match rest.get(1) {
+                    Some(b'/') => first_line(rest).len(),
+                    Some(b'*') => block_end(rest),
+                    _ => {
+                        at += 1;
+                        continue;
+                    }
+                };
+                return Some(start..at);
+            }
+        })
+    }
+
+    /// The rows of a text that do not end in a comment.
+    pub(crate) fn code_rows<'t>(&self, text: &'t [u8]) -> impl Iterator<Item = &'t [u8]> + use<'t, 'a> {
+        let mut comments = self.comments_in(text).peekable();
+        let mut at = 0;
+        text.split(|b| *b == b'\n').filter(move |row| {
+            let end = at + row.len();
+            at = end + 1;
+            while comments.next_if(|c| c.end < end).is_some() {}
+            // A line comment ends at the line end. A block comment ends behind it.
+            !comments.peek().is_some_and(|c| {
+                c.start < end && (c.end > end || text[c.start..].starts_with(b"//") || end == text.len())
+            })
+        })
+    }
+
     /// Does `t` hold all comments of `lo..hi`?
     pub(crate) fn keeps_comments(&mut self, lo: u32, hi: u32, t: Text) -> bool {
-        if !self.ast.has_comment(lo, hi) {
-            return true;
-        }
-        let mut old = Vec::new();
+        let kept = !self.ast.has_comment(lo, hi) || self.has_comments(lo, hi, &self.real(t));
+        self.lost |= !self.flat_mode && !kept;
+        kept
+    }
+
+    fn has_comments(&self, lo: u32, hi: u32, text: &[u8]) -> bool {
         let first = self.ast.comments.partition_point(|c| c.0 < lo);
-        for c in self.ast.comments[first..].iter().take_while(|c| c.0 < hi) {
-            // The mark counts a comment without a letter.
-            old.push(b'/');
-            letters(self.ast.text(c.0, c.1), &mut old);
-        }
-        let mut new = Vec::new();
-        let text = self.real(t);
-        let mut at = 0;
-        for token in lex(&text, LEXED_AS) {
-            let end = token.range.end;
-            if matches!(token.kind, Kind::LineComment(_) | Kind::BlockComment(_)) {
-                new.push(b'/');
-                letters(&text[at..end], &mut new);
-            }
-            at = end;
-        }
-        self.lost |= !self.flat_mode && old != new;
-        old == new
+        let mut source = self.ast.comments[first..].iter().take_while(|c| c.0 < hi);
+        let mut found = self.comments_in(text);
+        source.all(|c| {
+            let old = letters(self.ast.text(c.0, c.1));
+            found.next().is_some_and(|new| old.eq(letters(&text[new])))
+        }) && found.next().is_none()
     }
 }
 
-fn letters(s: &[u8], out: &mut Vec<u8>) {
-    out.extend(
-        s.iter()
-            .filter(|b| !b.is_ascii_whitespace() && !matches!(b, b'/' | b'*')),
-    );
+/// The bytes of a comment that no rule changes.
+fn letters(comment: &[u8]) -> impl Iterator<Item = &u8> {
+    comment
+        .iter()
+        .filter(|b| !b.is_ascii_whitespace() && !matches!(b, b'/' | b'*'))
 }
 
 /// The width of the first row.

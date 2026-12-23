@@ -8,8 +8,8 @@ mod calls;
 mod items;
 
 use crate::comments::is_doc;
-use crate::text::pos;
-use alloc::vec;
+use crate::short::Short;
+use crate::text::{contains, pos};
 use alloc::vec::Vec;
 use attrs::attrs_at;
 pub(crate) use attrs::{Attr, Role};
@@ -291,6 +291,8 @@ pub(crate) struct Span {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Node {
     pub(crate) kind: K,
+    /// `Ast::attrs` can have attributes of this node.
+    has_attrs: bool,
     pub(crate) flags: u16,
     pub(crate) lo: u32,
     pub(crate) hi: u32,
@@ -309,6 +311,8 @@ pub(crate) struct Ast<'a> {
     pub(crate) attrs: Vec<Attr>,
     /// Each comment: start, end, `true` for a line comment.
     pub(crate) comments: Vec<(u32, u32, bool)>,
+    /// A literal holds `//` or `/*`.
+    pub(crate) quoted_marks: bool,
     /// The expressions and types around the current one.
     depth: usize,
     /// More than [`MOST_NESTED`] parts nest, so the tree is not complete.
@@ -426,6 +430,18 @@ enum El<'a> {
     T(Kind, u32, u32),
 }
 
+/// The parts of a syntax node. Most nodes have few.
+type Els<'t> = Short<El<'t>>;
+/// The children of a node.
+type Kids = Short<Id>;
+
+/// The filler of a short list.
+impl Default for El<'_> {
+    fn default() -> Self {
+        Self::T(Kind::Whitespace, 0, 0)
+    }
+}
+
 impl El<'_> {
     fn lo(&self) -> u32 {
         match self {
@@ -455,10 +471,15 @@ impl<'a> Ast<'a> {
     /// An empty tree with the comments of `tree`.
     pub(crate) fn new(tree: &'a SyntaxTree<'a>) -> Self {
         let mut comments = Vec::new();
+        let mut quoted_marks = false;
         for (kind, r) in tree.root().tokens() {
             match kind {
                 Kind::LineComment(_) => comments.push((pos(r.start), pos(r.end), true)),
                 Kind::BlockComment(_) => comments.push((pos(r.start), pos(r.end), false)),
+                Kind::Literal(_) => {
+                    let text = &tree.source()[r];
+                    quoted_marks |= contains(text, b"//") || contains(text, b"/*");
+                }
                 _ => {}
             }
         }
@@ -469,6 +490,7 @@ impl<'a> Ast<'a> {
             ids: Vec::new(),
             attrs: Vec::new(),
             comments,
+            quoted_marks,
             depth: 0,
             too_deep: false,
             has_long_list: false,
@@ -538,25 +560,25 @@ impl<'a> Ast<'a> {
 
     /// The attributes of a node, outer and inner.
     pub(crate) fn attrs(&self, id: Id) -> &[Attr] {
+        if !self.nodes[id as usize].has_attrs {
+            return &[];
+        }
         let start = self.attrs.partition_point(|a| a.id < id);
         let len = self.attrs[start..].partition_point(|a| a.id == id);
         &self.attrs[start..start + len]
     }
 
     pub(crate) fn has_outer_attr(&self, id: Id) -> bool {
-        !self.attrs.is_empty() && self.attrs(id).iter().any(|a| !a.inner)
+        self.attrs(id).iter().any(|a| !a.inner)
     }
 
     pub(crate) fn has_inner_attr(&self, id: Id) -> bool {
-        !self.attrs.is_empty() && self.attrs(id).iter().any(|a| a.inner)
+        self.attrs(id).iter().any(|a| a.inner)
     }
 
     /// The start of a node with its outer attributes.
     pub(crate) fn lo(&self, id: Id) -> u32 {
         let lo = self.nodes[id as usize].lo;
-        if self.attrs.is_empty() {
-            return lo;
-        }
         self.attrs(id).iter().find(|a| !a.inner).map_or(lo, |a| a.lo.min(lo))
     }
 
@@ -566,6 +588,7 @@ impl<'a> Ast<'a> {
         let id = pos(self.nodes.len());
         self.nodes.push(Node {
             kind,
+            has_attrs: false,
             flags,
             lo,
             hi,
@@ -583,10 +606,8 @@ impl<'a> Ast<'a> {
         self.push(K::Raw, n.span(), &[], 0, 0, 0)
     }
 
-    fn els<'t>(&self, n: N<'t>) -> Vec<El<'t>> {
-        let mut v = Vec::with_capacity(8);
-        v.extend(n.parts());
-        v
+    fn els<'t>(&self, n: N<'t>) -> Els<'t> {
+        n.parts().collect()
     }
 
     /// Lower a part that can hold itself.
@@ -754,7 +775,7 @@ impl<'a> Ast<'a> {
     }
 
     /// The parts of a list in delimiters, from `*i` behind the open delimiter to the close delimiter.
-    fn list(&mut self, els: &[El<'_>], i: &mut usize, close: u8, out: &mut Vec<Id>) {
+    fn list(&mut self, els: &[El<'_>], i: &mut usize, close: u8, out: &mut Kids) {
         while let Some(e) = els.get(*i) {
             match e {
                 El::T(Kind::Punct(p), ..) if *p == close => break,
@@ -828,7 +849,7 @@ impl<'a> Ast<'a> {
             }
             let recv = self.numbers(&inner, &mut (at + 1), recv);
             let seg = self.name_with_args(&inner, name);
-            let mut kids = vec![recv, seg];
+            let mut kids = Kids::of(&[recv, seg]);
             i += 2;
             self.list(&els, &mut i, b')', &mut kids);
             return self.push(K::MethodCall, (lo, hi), &kids, *open, hi, 0);
@@ -837,7 +858,7 @@ impl<'a> Ast<'a> {
         let recv = self.unit(&els, &mut i);
         match els.get(i) {
             Some(El::T(Kind::Punct(b'('), open, _)) => {
-                let mut kids = vec![recv];
+                let mut kids = Kids::of(&[recv]);
                 i += 1;
                 self.list(&els, &mut i, b')', &mut kids);
                 self.push(K::Call, (lo, hi), &kids, *open, hi, 0)
@@ -895,7 +916,7 @@ impl<'a> Ast<'a> {
             }
             Some(El::T(Kind::Punct(b'('), ..)) => {
                 j += 1;
-                let mut kids = vec![NONE];
+                let mut kids = Kids::of(&[NONE]);
                 let mut end = b;
                 // `(..)` has no types.
                 if let (
@@ -926,9 +947,9 @@ impl<'a> Ast<'a> {
         }
     }
 
-    fn generic_args(&mut self, g: N<'_>) -> Vec<Id> {
+    fn generic_args(&mut self, g: N<'_>) -> Kids {
         let els = self.els(g);
-        let mut kids = Vec::new();
+        let mut kids = Kids::new();
         let mut i = 1;
         while let Some(e) = els.get(i) {
             match e {
@@ -990,7 +1011,7 @@ impl<'a> Ast<'a> {
                         }
                         Some(El::T(Kind::Punct(b':'), _, end)) => {
                             i += 1;
-                            let mut all = vec![first];
+                            let mut all = Kids::of(&[first]);
                             let hi = self.bounds(&els, &mut i, &mut all).unwrap_or(*end);
                             let id = self.push(K::BindBound, (lo, hi), &all, 0, 0, 0);
                             kids.push(id);
@@ -1016,7 +1037,7 @@ impl<'a> Ast<'a> {
     }
 
     /// Bounds joined by `+`. Returns the end of the last bound.
-    fn bounds(&mut self, els: &[El<'_>], i: &mut usize, out: &mut Vec<Id>) -> Option<u32> {
+    fn bounds(&mut self, els: &[El<'_>], i: &mut usize, out: &mut Kids) -> Option<u32> {
         let mut end = None;
         loop {
             match els.get(*i) {
@@ -1058,7 +1079,7 @@ impl<'a> Ast<'a> {
 
     fn bound(&mut self, els: &[El<'_>], i: &mut usize, lo: u32) -> (Id, u32) {
         let mut flags = 0;
-        let mut kids = vec![NONE];
+        let mut kids = Kids::of(&[NONE]);
         let mut hi = lo;
         let mut modifiers = (0, 0);
         while let Some(e) = els.get(*i) {
@@ -1097,7 +1118,7 @@ impl<'a> Ast<'a> {
                         return (self.push(K::Raw, (lo, *b), &[], 0, 0, 0), *b);
                     }
                 },
-                El::N(g) if g.kind() == NodeKind::Generics => kids.extend(self.binder_params(*g)),
+                El::N(g) if g.kind() == NodeKind::Generics => kids.extend_from_slice(&self.binder_params(*g)),
                 El::N(p) if p.kind() == NodeKind::Path => {
                     kids[0] = self.path(*p);
                     hi = p.hi();
@@ -1123,7 +1144,7 @@ impl<'a> Ast<'a> {
             let seg = self.push(K::Seg, (a, b), &[], a, b, 0);
             return self.push(K::Path, (lo, hi), &[seg], NONE, 0, 0);
         }
-        let mut segs = Vec::new();
+        let mut segs = Kids::new();
         let mut flags = 0;
         let mut qself = NONE;
         let mut inside = 0;
@@ -1168,7 +1189,7 @@ impl<'a> Ast<'a> {
         let els = self.els(n);
         match els.first() {
             Some(El::T(Kind::Punct(b'('), ..)) => {
-                let mut kids = Vec::new();
+                let mut kids = Kids::new();
                 let mut i = 1;
                 self.list(&els, &mut i, b')', &mut kids);
                 let comma = els[..i].iter().any(|e| matches!(e, El::T(Kind::Punct(b','), ..)));
@@ -1176,7 +1197,7 @@ impl<'a> Ast<'a> {
                 self.push(kind, (lo, hi), &kids, 0, 0, 0)
             }
             Some(El::T(Kind::Punct(b'['), ..)) => {
-                let mut kids = Vec::new();
+                let mut kids = Kids::new();
                 let mut i = 1;
                 while let Some(e) = els.get(i) {
                     match e {
@@ -1201,7 +1222,7 @@ impl<'a> Ast<'a> {
                 let Some(El::T(Kind::Punct(b'{'), brace, _)) = els.get(1) else {
                     return self.raw(n);
                 };
-                let mut kids = vec![path];
+                let mut kids = Kids::of(&[path]);
                 let mut i = 2;
                 while let Some(e) = els.get(i) {
                     match e {
@@ -1329,7 +1350,7 @@ impl<'a> Ast<'a> {
     }
 
     /// An `if` and each `else if` behind it.
-    fn if_list<'t>(&mut self, mut n: N<'t>, mut els: Vec<El<'t>>) -> Id {
+    fn if_list<'t>(&mut self, mut n: N<'t>, mut els: Els<'t>) -> Id {
         let mut list = Vec::new();
         let mut other = loop {
             let mut i = 1;
@@ -1357,13 +1378,13 @@ impl<'a> Ast<'a> {
         let (lo, hi) = n.span();
         let mut flags = 0;
         let mut i = 0;
-        let mut binder: Option<Vec<Id>> = None;
+        let mut binder: Option<Kids> = None;
         while let Some(e) = els.get(i) {
             match e {
                 El::T(Kind::Punct(b'|'), open, _) => {
                     let open = *open;
                     i += 1;
-                    let mut params = Vec::new();
+                    let mut params = Kids::new();
                     let mut close = open;
                     while let Some(e) = els.get(i) {
                         match e {
@@ -1389,7 +1410,7 @@ impl<'a> Ast<'a> {
                         i += 3;
                     }
                     let body = self.unit(els, &mut i);
-                    let mut kids = vec![body, ret];
+                    let mut kids = Kids::of(&[body, ret]);
                     kids.extend_from_slice(&params);
                     let Some(binder) = binder else {
                         return self.push(K::Closure, (lo, hi), &kids, open, close, flags);
@@ -1474,7 +1495,7 @@ impl<'a> Ast<'a> {
             inner.push(*a);
             i += 1;
         }
-        let mut kids = vec![subject];
+        let mut kids = Kids::of(&[subject]);
         while i < els.len() {
             if matches!(els.get(i), Some(El::T(Kind::Punct(b'}'), ..))) {
                 break;
@@ -1512,7 +1533,7 @@ impl<'a> Ast<'a> {
     /// Lower a block. `lo` is the start of its first keyword.
     pub(crate) fn block(&mut self, n: N<'_>, lo: u32, label: u32, flags: u16) -> Id {
         let hi = n.hi();
-        let mut kids = Vec::new();
+        let mut kids = Kids::new();
         let mut inner = Vec::new();
         let mut brace = lo;
         for c in n.children() {
@@ -1593,7 +1614,7 @@ impl<'a> Ast<'a> {
 
     /// One pattern, or alternatives that the tree keeps as siblings. `NONE` when there is no pattern.
     fn pats(&mut self, els: &[El<'_>], i: &mut usize) -> Id {
-        let mut all = Vec::new();
+        let mut all = Kids::new();
         let (mut lo, mut hi) = (0, 0);
         while let Some(El::N(p)) = els.get(*i)
             && p.kind() == NodeKind::Pattern
@@ -1631,8 +1652,8 @@ impl<'a> Ast<'a> {
                 && matches!(els.first(), Some(El::N(p)) if p.kind() == NodeKind::Pattern)
                 && matches!(els.get(1), Some(El::N(p)) if p.kind() == NodeKind::Pattern)
         {
-            let mut all = Vec::new();
-            for e in &els {
+            let mut all = Kids::new();
+            for e in els.iter() {
                 if let El::N(p) = e {
                     let p = self.pat(*p);
                     if self.get(p).kind == K::PatOr {
@@ -1675,7 +1696,7 @@ impl<'a> Ast<'a> {
                 }
                 Some(El::T(Kind::Punct(b'('), open, _)) => {
                     let path = self.path(*p);
-                    let mut kids = vec![path];
+                    let mut kids = Kids::of(&[path]);
                     if !self.pat_list(&els[2..], &mut kids) {
                         return self.raw(n);
                     }
@@ -1683,7 +1704,7 @@ impl<'a> Ast<'a> {
                 }
                 Some(El::T(Kind::Punct(b'{'), open, _)) => {
                     let path = self.path(*p);
-                    let mut kids = vec![path];
+                    let mut kids = Kids::of(&[path]);
                     let mut flags = 0;
                     for e in &els[2..] {
                         if let El::N(f) = e {
@@ -1737,7 +1758,7 @@ impl<'a> Ast<'a> {
                 self.pat_range(n, &els)
             }
             Some(El::T(Kind::Punct(b'('), ..)) => {
-                let mut kids = Vec::new();
+                let mut kids = Kids::new();
                 if !self.pat_list(&els[1..], &mut kids) {
                     return self.raw(n);
                 }
@@ -1751,7 +1772,7 @@ impl<'a> Ast<'a> {
                 self.push(kind, (lo, hi), &kids, 0, 0, 0)
             }
             Some(El::T(Kind::Punct(b'['), ..)) => {
-                let mut kids = Vec::new();
+                let mut kids = Kids::new();
                 if !self.pat_list(&els[1..], &mut kids) {
                     return self.raw(n);
                 }
@@ -1815,7 +1836,7 @@ impl<'a> Ast<'a> {
     }
 
     /// The patterns in front of a closing delimiter. An element with a guard, `(a if b)`, has no rule.
-    fn pat_list(&mut self, els: &[El<'_>], out: &mut Vec<Id>) -> bool {
+    fn pat_list(&mut self, els: &[El<'_>], out: &mut Kids) -> bool {
         let mut i = 0;
         while let Some(e) = els.get(i) {
             match e {
@@ -1927,7 +1948,7 @@ impl<'a> Ast<'a> {
                     self.raw(n)
                 }
                 Some(El::T(Kind::Punct(b'+'), ..)) => {
-                    let mut kids = Vec::new();
+                    let mut kids = Kids::new();
                     self.bounds(&els, &mut 0, &mut kids);
                     self.push(K::TyBounds, (lo, hi), &kids, 0, 0, 0)
                 }
@@ -1971,7 +1992,7 @@ impl<'a> Ast<'a> {
                 self.push(K::TySlice, (lo, hi), &[t], 0, 0, 0)
             }
             Some(El::T(Kind::Punct(b'('), ..)) => {
-                let mut kids = Vec::new();
+                let mut kids = Kids::new();
                 let mut comma = false;
                 for e in &els[1..] {
                     match e {
@@ -1993,14 +2014,14 @@ impl<'a> Ast<'a> {
             }
             Some(El::T(Kind::Punct(b'!'), ..)) if els.len() == 1 => self.push(K::TyNever, (lo, hi), &[], 0, 0, 0),
             Some(El::T(Kind::Lifetime | Kind::Punct(b'?' | b'~'), ..)) => {
-                let mut kids = Vec::new();
+                let mut kids = Kids::new();
                 self.bounds(&els, &mut 0, &mut kids);
                 self.push(K::TyBounds, (lo, hi), &kids, 0, 0, 0)
             }
             Some(El::T(_, a, b)) => match self.text(*a, *b) {
                 b"_" => self.push(K::TyInfer, (lo, hi), &[], 0, 0, 0),
                 word @ (b"dyn" | b"impl") => {
-                    let mut kids = Vec::new();
+                    let mut kids = Kids::new();
                     let mut i = 1;
                     self.bounds(&els, &mut i, &mut kids);
                     if i != els.len() || kids.is_empty() {
@@ -2015,7 +2036,7 @@ impl<'a> Ast<'a> {
                     };
                     if t.kind() != NodeKind::Type {
                         // `for<'a> Trait<'a>` without a keyword.
-                        let mut kids = Vec::new();
+                        let mut kids = Kids::new();
                         self.bounds(&els, &mut 0, &mut kids);
                         return self.push(K::TyBounds, (lo, hi), &kids, 0, 0, 0);
                     }
@@ -2025,7 +2046,7 @@ impl<'a> Ast<'a> {
                     if node.kind != K::TyFn {
                         return self.raw(n);
                     }
-                    let mut kids = self.kids(f).to_vec();
+                    let mut kids = Kids::of(self.kids(f));
                     let count = pos(params.len());
                     kids.extend_from_slice(&params);
                     let id = self.push(K::TyFn, (lo, hi), &kids, node.a, node.b, node.flags | GLOBAL);
@@ -2036,8 +2057,8 @@ impl<'a> Ast<'a> {
                     let (Some(El::N(g)), Some(El::N(t))) = (els.get(1), els.get(2)) else {
                         return self.raw(n);
                     };
-                    let mut kids = vec![self.ty(*t)];
-                    kids.extend(self.binder_params(*g));
+                    let mut kids = Kids::of(&[self.ty(*t)]);
+                    kids.extend_from_slice(&self.binder_params(*g));
                     self.push(K::TyUnsafe, (lo, hi), &kids, 0, 0, 0)
                 }
                 _ => self.fn_ptr(n, &els),
@@ -2086,7 +2107,7 @@ impl<'a> Ast<'a> {
             i += 1;
         }
         i += 1;
-        let mut kids = vec![NONE];
+        let mut kids = Kids::of(&[NONE]);
         self.inputs(els, &mut i, &mut kids);
         if matches!(els.get(i), Some(El::T(Kind::Punct(b'-'), ..)))
             && let Some(El::N(t)) = els.get(i + 2)
@@ -2097,7 +2118,7 @@ impl<'a> Ast<'a> {
     }
 
     /// The parameters of a function type and its `)`.
-    fn inputs(&mut self, els: &[El<'_>], i: &mut usize, kids: &mut Vec<Id>) {
+    fn inputs(&mut self, els: &[El<'_>], i: &mut usize, kids: &mut Kids) {
         while let Some(e) = els.get(*i) {
             match e {
                 El::T(Kind::Punct(b')'), ..) => {

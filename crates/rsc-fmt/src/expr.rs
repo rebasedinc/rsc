@@ -5,11 +5,10 @@ use crate::blocks::row;
 use crate::lists::{Format, Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::{INFINITE, Indent, Shape};
-use crate::text::{LEXED_AS, P, Text, first_line, last_line, last_line_extendable, pos, width};
+use crate::text::{P, Text, first_line, last_line, last_line_extendable, pos};
 use crate::{Engine, R, Row};
 use alloc::vec;
 use alloc::vec::Vec;
-use rsc_syntax::{Kind, lex};
 
 /// The right side of `=` or `:`.
 #[derive(Clone, Copy, Debug)]
@@ -49,35 +48,6 @@ struct Flow {
     single: bool,
 }
 
-/// The rows of `s` that do not end in a comment.
-pub(crate) fn code_rows(s: &[u8]) -> Vec<&[u8]> {
-    let marked = s.windows(2).any(|w| w == b"//" || w == b"/*");
-    if !marked {
-        return s.split(|b| *b == b'\n').collect();
-    }
-    let mut comments = Vec::new();
-    for token in lex(s, LEXED_AS) {
-        if matches!(token.kind, Kind::LineComment(_) | Kind::BlockComment(_)) {
-            comments.push((token.range.start, token.range.end));
-        }
-    }
-    let mut rows = Vec::new();
-    let mut at = 0;
-    for row in s.split(|b| *b == b'\n') {
-        let end = at + row.len();
-        let i = comments.partition_point(|c| c.1 < end);
-        // A line comment ends at the line end. A block comment ends behind it.
-        let inside = comments
-            .get(i)
-            .is_some_and(|c| c.0 < end && (c.1 > end || s[c.0..].starts_with(b"//") || end == s.len()));
-        if !inside {
-            rows.push(row);
-        }
-        at = end + 1;
-    }
-    rows
-}
-
 impl<'a> Engine<'a> {
     pub(crate) fn source(&self, id: Id) -> Text {
         let n = self.ast.get(id);
@@ -92,19 +62,21 @@ impl<'a> Engine<'a> {
     /// `filtered_str_fits`.
     pub(crate) fn fits(&self, t: Text, shape: Shape) -> bool {
         let s = self.buf.get(t);
-        if !s.contains(&b'\n') && width(s) <= shape.width {
+        if !s.contains(&b'\n') && self.buf.columns(s) <= shape.width {
             return true;
         }
-        let rows = code_rows(s);
-        let Some(first) = rows.first() else { return true };
-        if width(first) > shape.width {
+        let mut rows = self.code_rows(s).map(|row| self.buf.columns(row));
+        if rows.next().is_some_and(|first| first > shape.width) {
             return false;
         }
-        let [_, rest @ ..] = &rows[..] else { return true };
-        if rest.iter().any(|r| width(r) > self.cfg.max) {
-            return false;
+        let mut last = 0;
+        for columns in rows {
+            if columns > self.cfg.max {
+                return false;
+            }
+            last = columns;
         }
-        rest.last().is_none_or(|l| width(l) <= shape.used_width() + shape.width)
+        last <= shape.used_width() + shape.width
     }
 
     /// `wrap_str`.

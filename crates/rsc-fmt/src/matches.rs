@@ -84,7 +84,9 @@ impl<'a> Engine<'a> {
         f.preserve_newline = true;
         let list = self.write_list(&items, &f)?;
         let start = self.buf.out.len();
-        self.buf.cat(&head);
+        for part in &head {
+            self.buf.push(*part);
+        }
         self.buf.push(sep);
         self.buf.push(P::S("{"));
         if let Some(t) = attrs {

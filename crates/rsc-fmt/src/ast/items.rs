@@ -1,9 +1,8 @@
 //! Items: functions, types, traits, implementations, modules and macros.
 
 use super::attrs::attrs_at;
-use super::{Ast, CONST, El, GLOBAL, Id, K, MUT, N, NONE, PAREN, PIN, REF, REST};
+use super::{Ast, CONST, El, GLOBAL, Id, K, Kids, MUT, N, NONE, PAREN, PIN, REF, REST};
 use crate::text::pos;
-use alloc::vec;
 use alloc::vec::Vec;
 use rsc_syntax::{Kind, NodeKind};
 
@@ -180,7 +179,7 @@ impl<'a> Ast<'a> {
     /// Lower a file: its inner attributes and its items.
     pub(crate) fn file(&mut self, n: N<'_>) -> Id {
         let mut inner = Vec::new();
-        let mut kids = Vec::new();
+        let mut kids = Kids::new();
         for c in n.children() {
             match c {
                 El::N(a) if a.kind() == NodeKind::Attribute => inner.push(a),
@@ -203,7 +202,7 @@ impl<'a> Ast<'a> {
         let mut cur = Cur { els: &els, i: 0 };
         let mut found = Vec::new();
         let mut it = Item::new();
-        let mut kids = Vec::new();
+        let mut kids = Kids::new();
         let mut inner = Vec::new();
         if n.kind() == NodeKind::Item {
             found = cur.attrs();
@@ -236,7 +235,7 @@ impl<'a> Ast<'a> {
         &mut self,
         cur: &mut Cur<'_, 't>,
         it: &mut Item,
-        kids: &mut Vec<Id>,
+        kids: &mut Kids,
         inner: &mut Vec<N<'t>>,
     ) -> Option<()> {
         if let Some(p) = cur.node(NodeKind::Path) {
@@ -485,7 +484,7 @@ impl<'a> Ast<'a> {
 
     /// The branches of a macro definition. `close` becomes zero when one of them has another form. A semicolon stands
     /// between two branches of `macro_rules!`, and a `macro` has none.
-    fn branches(&mut self, tree: N<'_>, it: &mut Item, kids: &mut Vec<Id>, rules: bool) {
+    fn branches(&mut self, tree: N<'_>, it: &mut Item, kids: &mut Kids, rules: bool) {
         // Rustc rejects a documentation comment between two rules.
         if tree.has_doc() {
             it.close = 0;
@@ -533,7 +532,7 @@ impl<'a> Ast<'a> {
             // Rust rejects a path to the root behind another path. No layout can join the two.
             (!joined).then_some(())?;
         }
-        let mut kids = Vec::new();
+        let mut kids = Kids::new();
         loop {
             let names = pos(kids.len());
             if let Some(open) = cur.punct(b'{') {
@@ -570,7 +569,7 @@ impl<'a> Ast<'a> {
         &mut self,
         cur: &mut Cur<'_, 't>,
         it: &mut Item,
-        kids: &mut Vec<Id>,
+        kids: &mut Kids,
         inner: &mut Vec<N<'t>>,
     ) -> Option<()> {
         it.open = cur.punct(b'{')?;
@@ -590,7 +589,7 @@ impl<'a> Ast<'a> {
     }
 
     fn bounds_node(&mut self, cur: &mut Cur<'_, '_>) -> Id {
-        let mut all = Vec::new();
+        let mut all = Kids::new();
         let hi = self.bounds(cur.els, &mut cur.i, &mut all);
         match (all.first(), hi) {
             (Some(first), Some(hi)) => {
@@ -612,17 +611,17 @@ impl<'a> Ast<'a> {
     }
 
     /// The parameters of a binder. A list without a rule is one node with the source between the angle brackets.
-    pub(super) fn binder_params(&mut self, g: N<'_>) -> Vec<Id> {
+    pub(super) fn binder_params(&mut self, g: N<'_>) -> Kids {
         self.gen_params(g).unwrap_or_else(|| {
             let (lo, hi) = g.span();
-            vec![self.push(K::Raw, (lo + 1, hi - 1), &[], 0, 0, 0)]
+            Kids::of(&[self.push(K::Raw, (lo + 1, hi - 1), &[], 0, 0, 0)])
         })
     }
 
-    fn gen_params(&mut self, g: N<'_>) -> Option<Vec<Id>> {
+    fn gen_params(&mut self, g: N<'_>) -> Option<Kids> {
         let els = self.els(g);
         let mut cur = Cur { els: &els, i: 1 };
-        let mut kids = Vec::new();
+        let mut kids = Kids::new();
         while cur.punct(b'>').is_none() {
             if cur.punct(b',').is_some() {
                 continue;
@@ -698,18 +697,18 @@ impl<'a> Ast<'a> {
         };
         let els = self.els(w);
         let mut cur = Cur { els: &els, i: 1 };
-        let mut kids = Vec::new();
+        let mut kids = Kids::new();
         while cur.i < els.len() {
             if cur.punct(b',').is_some() {
                 continue;
             }
             let found = cur.attrs();
             let lo = cur.lo()?;
-            let mut all = vec![NONE];
+            let mut all = Kids::of(&[NONE]);
             if self.word_at(cur.peek_token()) == b"for" {
                 cur.i += 1;
                 let g = cur.node(NodeKind::Generics)?;
-                all.extend(self.binder_params(g));
+                all.extend_from_slice(&self.binder_params(g));
             }
             let count = pos(all.len()) - 1;
             if let Some(t) = cur.node(NodeKind::Type) {
@@ -742,7 +741,7 @@ impl<'a> Ast<'a> {
     }
 
     /// Fields in `{}` or `()`, when there are any.
-    fn fields(&mut self, cur: &mut Cur<'_, '_>, it: &mut Item, kids: &mut Vec<Id>) -> Option<()> {
+    fn fields(&mut self, cur: &mut Cur<'_, '_>, it: &mut Item, kids: &mut Kids) -> Option<()> {
         let close = if let Some(at) = cur.punct(b'{') {
             it.open = at;
             b'}'
@@ -810,7 +809,7 @@ impl<'a> Ast<'a> {
         // A variant with a visibility has no rule.
         it.name = cur.token()?;
         it.keyword = it.name;
-        let mut kids = Vec::new();
+        let mut kids = Kids::new();
         self.fields(&mut cur, &mut it, &mut kids)?;
         if cur.punct(b'=').is_some() {
             it.value = self.unit(cur.els, &mut cur.i);

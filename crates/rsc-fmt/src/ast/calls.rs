@@ -1,7 +1,6 @@
 //! The input of macro calls: expressions, types, patterns, items, and the elements of two known macros.
 
-use super::{Ast, El, ITEMS, Id, K, LAZY, N, NONE, PARSED, REST, SELECT};
-use alloc::vec::Vec;
+use super::{Ast, El, ITEMS, Id, K, Kids, LAZY, N, NONE, PARSED, REST, SELECT};
 use rsc_syntax::stream::Fragment;
 use rsc_syntax::{Element, Fragments, Kind, NodeKind, SyntaxNode};
 
@@ -85,7 +84,7 @@ impl<'a> Ast<'a> {
         let open = group.lo();
         let base = open + 1;
         let name = self.text(lo, path_end);
-        let mut kids = Vec::new();
+        let mut kids = Kids::new();
         let mut flags = 0;
         if name == b"lazy_static"
             && !self.has_comment(lo, hi)
@@ -124,7 +123,7 @@ impl<'a> Ast<'a> {
         self.push(K::Mac, (lo, hi), &kids, open, path_end, flags)
     }
 
-    fn arguments(&mut self, els: &[El<'_>], kids: &mut Vec<Id>) -> u16 {
+    fn arguments(&mut self, els: &[El<'_>], kids: &mut Kids) -> u16 {
         let mut flags = 0;
         let mut i = 0;
         while let Some(e) = els.get(i) {
@@ -162,7 +161,7 @@ impl<'a> Ast<'a> {
         flags
     }
 
-    fn statics(&mut self, els: &[El<'_>], kids: &mut Vec<Id>) {
+    fn statics(&mut self, els: &[El<'_>], kids: &mut Kids) {
         let mut i = 0;
         let mut vis = NONE;
         while let Some(e) = els.get(i) {
@@ -189,7 +188,7 @@ impl<'a> Ast<'a> {
         }
     }
 
-    fn arms(&mut self, els: &[El<'_>], kids: &mut Vec<Id>) -> Option<()> {
+    fn arms(&mut self, els: &[El<'_>], kids: &mut Kids) -> Option<()> {
         let mut i = 0;
         while let Some(e) = els.get(i) {
             let (lo, predicate) = match e {

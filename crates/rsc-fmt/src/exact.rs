@@ -18,7 +18,7 @@ impl<'a> Engine<'a> {
 
     /// Can a macro outside the compiler read this node?
     pub(crate) fn is_read(&self, id: Id) -> bool {
-        !self.ast.attrs.is_empty() && self.ast.attrs(id).iter().any(|a| self.observed(a))
+        self.ast.attrs(id).iter().any(|a| self.observed(a))
     }
 
     /// The same for an item. An inner attribute of the body reads the header too.

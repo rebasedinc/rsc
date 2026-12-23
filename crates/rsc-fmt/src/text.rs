@@ -92,9 +92,30 @@ pub(crate) enum P<'x> {
 pub(crate) struct Buf<'a> {
     pub(crate) src: &'a [u8],
     pub(crate) out: Vec<u8>,
+    /// The source is ASCII. Then each text is ASCII, because the rules add only ASCII.
+    ascii: bool,
 }
 
-impl Buf<'_> {
+/// Has a text a byte of this class? The loop has no exit in a chunk, so the compiler can vectorize it.
+pub(crate) fn any_byte(text: &[u8], class: impl Fn(u8) -> bool) -> bool {
+    text.chunks(256)
+        .any(|chunk| chunk.iter().fold(false, |found, b| found | class(*b)))
+}
+
+impl<'a> Buf<'a> {
+    pub(crate) fn new(src: &'a [u8]) -> Self {
+        Self {
+            src,
+            out: Vec::new(),
+            ascii: src.is_ascii(),
+        }
+    }
+
+    /// The columns of a part of a text.
+    pub(crate) fn columns(&self, s: &[u8]) -> usize {
+        if self.ascii { s.len() } else { width(s) }
+    }
+
     pub(crate) fn get(&self, t: Text) -> &[u8] {
         if t.lo & SOURCE == 0 {
             &self.out[t.lo as usize..t.hi as usize]
@@ -126,12 +147,14 @@ impl Buf<'_> {
         }
     }
 
+    #[must_use]
     pub(crate) fn cat(&mut self, parts: &[P<'_>]) -> Text {
-        // One part that is not empty needs no copy.
-        if let [P::T(t)] = parts {
-            return *t;
-        }
-        let lo = pos(self.out.len());
+        let (lo, parts) = match parts {
+            [P::T(t)] => return *t,
+            // The end of the buffer needs no copy.
+            [P::T(t), rest @ ..] if t.lo & SOURCE == 0 && t.hi as usize == self.out.len() => (t.lo, rest),
+            _ => (pos(self.out.len()), parts),
+        };
         for p in parts {
             self.push(*p);
         }
@@ -171,15 +194,15 @@ impl Buf<'_> {
     pub(crate) fn first_width(&self, t: Text) -> usize {
         let s = self.get(t);
         let end = s.iter().position(|b| *b == b'\n').unwrap_or(s.len());
-        width(&s[..end])
+        self.columns(&s[..end])
     }
 
     pub(crate) fn last_width(&self, t: Text) -> usize {
-        width(last_line(self.get(t)))
+        self.columns(last_line(self.get(t)))
     }
 
     pub(crate) fn width(&self, t: Text) -> usize {
-        width(self.get(t))
+        self.columns(self.get(t))
     }
 
     /// The bytes of a text past its columns. rustfmt counts bytes in some of its limits.
@@ -189,7 +212,7 @@ impl Buf<'_> {
 
     /// The width of the last row without spaces at its ends.
     pub(crate) fn trimmed_last_width(&self, t: Text) -> usize {
-        width(last_line(self.get(t)).trim_ascii())
+        self.columns(last_line(self.get(t)).trim_ascii())
     }
 }
 
