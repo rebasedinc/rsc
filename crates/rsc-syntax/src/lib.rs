@@ -10,7 +10,7 @@ mod parser;
 mod tree;
 pub use align::{Alignment, Change};
 pub use parser::edit::{OwnedRevision, ParseRevision};
-pub use parser::stream;
+pub use parser::{Fragments, stream};
 pub use tree::{
     Children, Condition, Element, LiteralExpr, NodeKind, ParseDiagnostic, ParseError, SyntaxNode, SyntaxOperator,
     SyntaxTree, list_member, parse, parse_expression,

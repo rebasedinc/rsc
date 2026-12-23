@@ -538,35 +538,11 @@ impl TokenBuffer {
         p.pos = first;
         p.end = first;
         p.skip_trivia();
-        match kind {
-            Fragment::Expr | Fragment::Expr2021 => {
-                let old = kind == Fragment::Expr2021 || self.edition < Edition::E2024;
-                if p.at(b"let") || old && matches!(p.word(), b"_" | b"const") {
-                    p.diagnostic(ParseError::Expected("expression"));
-                } else {
-                    p.expr();
-                }
-            }
-            Fragment::Pat | Fragment::PatParam => p.pattern(kind == Fragment::Pat && self.edition >= Edition::E2021),
-            Fragment::Ty => p.ty(),
-            Fragment::Path => p.path(true),
-            Fragment::Meta => p.attribute_item(),
-            Fragment::Vis => p.visibility(Visibility::Item),
-            Fragment::Block => p.block(),
-            Fragment::Item => {
-                if let Some(error) = p.declaration(false) {
-                    p.tree.errors.push(error);
-                }
-            }
-            Fragment::Stmt => p.statement(),
-            Fragment::Literal => {
-                p.eat(b"-");
-                if p.literal() {
-                    p.bump();
-                } else {
-                    p.diagnostic(ParseError::Expected("literal"));
-                }
-            }
+        let old = kind == Fragment::Expr2021 || kind == Fragment::Expr && self.edition < Edition::E2024;
+        if old && matches!(p.word(), b"_" | b"const") {
+            p.diagnostic(ParseError::Expected("expression"));
+        } else {
+            p.fragment(kind);
         }
         if p.end == first && kind != Fragment::Vis {
             p.diagnostic(ParseError::Expected("fragment"));
@@ -589,6 +565,42 @@ impl TokenBuffer {
         let end = super::offset(self.leaves(), self.bytes.len(), end);
         let end = self.closed(at..self.starts.partition_point(|&s| s < end)).end;
         Ok(end - at)
+    }
+}
+
+impl Parser<'_> {
+    pub(super) fn fragment(&mut self, kind: Fragment) {
+        match kind {
+            Fragment::Expr | Fragment::Expr2021 => {
+                if self.at(b"let") {
+                    self.diagnostic(ParseError::Expected("expression"));
+                } else {
+                    self.expr();
+                }
+            }
+            Fragment::Pat | Fragment::PatParam => {
+                self.pattern(kind == Fragment::Pat && self.edition >= Edition::E2021);
+            }
+            Fragment::Ty => self.ty(),
+            Fragment::Path => self.path(true),
+            Fragment::Meta => self.attribute_item(),
+            Fragment::Vis => self.visibility(Visibility::Item),
+            Fragment::Block => self.block(),
+            Fragment::Item => {
+                if let Some(error) = self.declaration(false) {
+                    self.tree.errors.push(error);
+                }
+            }
+            Fragment::Stmt => self.statement(),
+            Fragment::Literal => {
+                self.eat(b"-");
+                if self.literal() {
+                    self.bump();
+                } else {
+                    self.diagnostic(ParseError::Expected("literal"));
+                }
+            }
+        }
     }
 }
 

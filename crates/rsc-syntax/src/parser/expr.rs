@@ -317,7 +317,7 @@ impl Parser<'_> {
         loop {
             let before = self.tree.errors.len();
             let end = self.end;
-            if self.at(b".") && !self.at(b"..") || self.at(b"->") {
+            if self.at(b".") && !self.at(b"..") || self.recover && self.at(b"->") {
                 blocklike = self.member_access(m);
                 if !blocklike && self.eat(b"(") {
                     self.call_arguments(m);
@@ -571,6 +571,7 @@ impl Parser<'_> {
             b'<' => &[(b"<<=", 1), (b"<<", 9), (b"<=", 5), (b"<", 5)],
             b'>' => &[(b">>=", 1), (b">>", 9), (b">=", 5), (b">", 5)],
             b'+' => &[(b"+=", 1), (b"+", 10)],
+            b'-' if !self.recover && self.at(b"->") => &[],
             b'-' => &[(b"-=", 1), (b"-", 10)],
             b'*' => &[(b"*=", 1), (b"*", 11)],
             b'/' => &[(b"/=", 1), (b"/", 11)],

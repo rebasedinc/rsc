@@ -353,6 +353,38 @@ impl<'a> SyntaxNode<'a> {
         (expression.tables.errors.is_empty() && expression.root().range() == (0..span.len())).then_some(expression)
     }
 
+    /// Parse the input of one macro group, without its delimiters, as the fragments that `read` selects.
+    /// The original tree stays opaque. Return no tree when `read` stops or leaves a token.
+    /// Offsets start behind the opening delimiter.
+    pub fn parse_fragments(
+        self,
+        read: impl FnOnce(&mut crate::Fragments<'_, '_>) -> Option<()>,
+    ) -> Option<SyntaxTree<'a>> {
+        if self.kind() != NodeKind::TokenTree {
+            return None;
+        }
+        let span = self.range();
+        let errors = &self.tree.tables.errors;
+        let first = errors.partition_point(|d| d.range.start < span.start);
+        if errors.get(first).is_some_and(|d| d.range.start < span.end) {
+            return None;
+        }
+        let record = self.record();
+        let leaves = self
+            .tree
+            .tables
+            .leaves
+            .get(record.first as usize..record.end as usize)?;
+        let ([open, inner @ .., _], [_, text @ .., _]) = (leaves, self.text()) else {
+            return None;
+        };
+        let mut leaves = inner.to_vec();
+        for leaf in &mut leaves {
+            leaf.start -= open.start + 1;
+        }
+        crate::parser::fragments(text, self.edition(), leaves, read)
+    }
+
     /// Returns the token kind when this node covers exactly one physical token.
     #[inline]
     pub fn single_token(self) -> Option<Kind> {

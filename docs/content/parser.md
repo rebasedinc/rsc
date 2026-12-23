@@ -27,6 +27,10 @@ Call `SyntaxNode::parse_expression` on a macro token tree to check one group, in
 The parser uses the original tokens and language edition. It returns `None` if the group has a diagnostic or contains no complete expression.
 Offsets in the new tree start at the opening delimiter. The file tree stays unchanged.
 
+`SyntaxNode::parse_fragments` parses a group without its delimiters. Your callback selects each fragment or token through `Fragments`, as a macro matcher does.
+A fragment with an error leaves the cursor in front of it, so the callback can select another. The result is `None` if the callback stops or leaves a token.
+Offsets start behind the opening delimiter.
+
 ## Parse macro tokens
 
 Use `rsc_syntax::stream::TokenBuffer` for classified tokens. Rendering and lexing the expansion again can lose grouping and hygiene.

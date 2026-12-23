@@ -60,6 +60,95 @@ pub(crate) fn group(source: &[u8], edition: Edition, leaves: Vec<Leaf>, grammar:
     parse_tree(p, Records::New(leaves), grammar, None)
 }
 
+/// Parse the input of one macro as the fragments that `read` selects. Each token must belong to the result.
+pub(crate) fn fragments<'s>(
+    source: &'s [u8],
+    edition: Edition,
+    leaves: Vec<Leaf>,
+    read: impl FnOnce(&mut Fragments<'_, '_>) -> Option<()>,
+) -> Option<SyntaxTree<'s>> {
+    let leaves = Records::New(leaves);
+    let (mut nodes, errors) = {
+        let mut p = Parser::new(source, edition);
+        p.recover = false;
+        p.tree.leaves = leaves.slice();
+        p.skip_trivia();
+        read(&mut Fragments(&mut p))?;
+        if !p.eof() || p.overflow {
+            return None;
+        }
+        p.end = p.len();
+        p.finish(Mark { token: 0, node: 0 }, N::File);
+        (p.tree.nodes, p.tree.errors)
+    };
+    preorder(&mut nodes);
+    Some(SyntaxTree {
+        source,
+        tables: Tables {
+            edition,
+            grammar: Grammar::Group,
+            nodes: Table::new(nodes, false),
+            errors: Table::new(errors, false),
+            leaves: leaves.finish(false),
+        },
+    })
+}
+
+/// A cursor over the input of one macro. The caller selects the grammar of each part.
+pub struct Fragments<'p, 's>(&'p mut Parser<'s>);
+
+impl core::fmt::Debug for Fragments<'_, '_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Fragments")
+            .field("position", &self.0.pos)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'s> Fragments<'_, 's> {
+    /// Is there no token left?
+    pub fn at_end(&self) -> bool {
+        self.0.eof()
+    }
+
+    /// The next token and its spelling.
+    pub fn peek(&self) -> Option<(Kind, &'s [u8])> {
+        self.0.current().map(|kind| (kind, self.0.word()))
+    }
+
+    /// The spelling behind the next token. It is empty at the end.
+    pub fn following(&self) -> &'s [u8] {
+        self.0.following()
+    }
+
+    /// Read this spelling, or nothing.
+    pub fn eat(&mut self, spelling: &str) -> bool {
+        self.0.eat(spelling.as_bytes())
+    }
+
+    /// Read one token.
+    pub fn bump(&mut self) {
+        self.0.bump();
+    }
+
+    /// Read one fragment. An expression can start with `_` or `const` in each edition.
+    /// The cursor stays in front of a fragment with an error.
+    pub fn read(&mut self, kind: stream::Fragment) -> bool {
+        let p = &mut *self.0;
+        let (pos, end, depth) = (p.pos, p.end, p.depth);
+        let (nodes, errors) = (p.tree.nodes.len(), p.tree.errors.len());
+        p.fragment(kind);
+        if p.end != end && !p.halted && !p.overflow && !p.rejected_since(errors) {
+            return true;
+        }
+        (p.pos, p.end, p.depth) = (pos, end, depth);
+        (p.halted, p.overflow) = (false, false);
+        p.tree.nodes.truncate(nodes);
+        p.tree.errors.truncate(errors);
+        false
+    }
+}
+
 fn parse_tree<'s>(
     parser: Parser<'s>,
     leaves: Records<Leaf>,
@@ -326,6 +415,8 @@ struct Parser<'s> {
     in_condition: bool,
     in_generic_bound: bool,
     chain_allowed: bool,
+    /// Read `expr->field` with a diagnostic.
+    recover: bool,
     tree: Buffers<'s>,
     damaged: Vec<u32>,
     edition: Edition,
@@ -359,6 +450,7 @@ impl<'s> Parser<'s> {
             in_condition: false,
             in_generic_bound: false,
             chain_allowed: edition >= Edition::E2024,
+            recover: true,
             pos: 0,
             end: 0,
             depth: 0,

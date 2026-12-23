@@ -1,6 +1,7 @@
 //! Lossless grammar and typed views through the public parser.
 
-use rsc_syntax::{Edition, Element, NodeKind, ParseDiagnostic, ParseError, parse};
+use rsc_syntax::stream::Fragment;
+use rsc_syntax::{Edition, Element, Kind, NodeKind, ParseDiagnostic, ParseError, SyntaxNode, SyntaxTree, parse};
 
 /// A workspace rule sees casts on a variable named `reuse` and still recognizes a Unicode delegation target.
 #[test]
@@ -199,6 +200,76 @@ fn macro_expression_offsets_and_recovery() {
         [(b"+".as_slice(), 9..10)]
     );
     assert!(groups.next().expect("non-Rust argument").parse_expression().is_none());
+}
+
+/// A formatter reads `m!(a + 1, &'a str; Some(_) | None)` one part at a time and selects the grammar of each part.
+/// A part with an error leaves the cursor in front of it and no node behind. The tree starts behind the parenthesis.
+#[test]
+fn macro_input_reads_as_selected_fragments() {
+    let source = b"m!(a + 1, &'a str; Some(_) | None);";
+    let tree = parse(source, Edition::E2024);
+    let group = first_group(&tree);
+    let parts = group
+        .parse_fragments(|input| {
+            assert!(input.read(Fragment::Expr) && input.eat(","));
+            assert!(!input.read(Fragment::Expr));
+            assert_eq!(input.peek(), Some((Kind::Punct(b'&'), b"&".as_slice())));
+            assert_eq!(input.following(), b"'a");
+            assert!(input.read(Fragment::Ty) && input.eat(";") && input.read(Fragment::Pat));
+            input.at_end().then_some(())
+        })
+        .expect("fragments");
+    assert!(parts.diagnostics().is_empty());
+    assert_eq!(parts.root().text(), b"a + 1, &'a str; Some(_) | None");
+    let found: Vec<_> = parts.root().child_nodes().map(|n| (n.text(), n.range())).collect();
+    assert_eq!(
+        found,
+        [
+            (b"a + 1".as_slice(), 0..5),
+            (b"&'a str", 7..14),
+            (b"Some(_) | None", 16..30)
+        ]
+    );
+}
+
+/// Macro input with a token that no part reads gives no tree. A layout of the rest would lose this token.
+#[test]
+fn macro_input_needs_a_part_for_each_token() {
+    let tree = parse(b"m!(a b);", Edition::E2024);
+    let group = first_group(&tree);
+    assert!(
+        group
+            .parse_fragments(|input| input.read(Fragment::Expr).then_some(()))
+            .is_none()
+    );
+    assert!(group.parse_fragments(|_| None).is_none());
+    let both = group.parse_fragments(|input| (input.read(Fragment::Expr) && input.read(Fragment::Expr)).then_some(()));
+    assert_eq!(both.map(|tree| tree.root().child_nodes().count()), Some(2));
+}
+
+/// A macro can take `a -> b`. In a file, the parser reads the arrow as a wrong field access and reports it.
+/// In macro input, the expression ends at the arrow. An expression can start with `_` or `const` in each edition.
+#[test]
+fn macro_expressions_stop_at_an_arrow() {
+    for edition in [Edition::E2021, Edition::E2024] {
+        let tree = parse(b"m!(a.b -> _, const { 1 });", edition);
+        let parts = first_group(&tree)
+            .parse_fragments(|input| {
+                assert!(input.read(Fragment::Expr) && input.eat("->"));
+                assert!(input.read(Fragment::Expr) && input.eat(",") && input.read(Fragment::Expr));
+                Some(())
+            })
+            .expect("fragments");
+        let found: Vec<_> = parts.root().child_nodes().map(|n| n.text()).collect();
+        assert_eq!(found, [b"a.b".as_slice(), b"_", b"const { 1 }"]);
+    }
+}
+
+fn first_group<'t>(tree: &'t SyntaxTree<'_>) -> SyntaxNode<'t> {
+    tree.root()
+        .descendants()
+        .find(|n| n.kind() == NodeKind::TokenTree)
+        .expect("macro group")
 }
 
 /// The items of a macro group keep their offsets in the file, so a reader can join them to the file.
