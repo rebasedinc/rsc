@@ -645,17 +645,17 @@ impl Parser<'_> {
             self.bump();
         }
         self.finish(op, N::Operator);
-        if matches!(self.current(), Some(Kind::Literal(_))) {
-            let more = self.word().ends_with(b".");
+        // The number in `x.0. f()` holds the dot of the next field or method.
+        let mut dot = true;
+        while dot && matches!(self.current(), Some(Kind::Literal(_))) {
+            dot = self.word().ends_with(b".");
             self.tuple_index();
-            if more {
-                if matches!(self.current(), Some(Kind::Literal(_))) {
-                    self.tuple_index();
-                } else {
-                    self.take_name();
-                }
-            }
-        } else if self.at(b"match") {
+        }
+        if !dot {
+            self.finish(m, N::Postfix);
+            return false;
+        }
+        if self.at(b"match") {
             self.unstable("postfix_match");
             self.bump();
             self.match_arms();
@@ -1378,7 +1378,7 @@ impl Parser<'_> {
             || self.at(b"async") && self.token_edition() >= Edition::E2018
             || self.at(b"gen") && self.token_edition() >= Edition::E2024
         {
-            blocklike = self.closure_or_block(structs);
+            self.closure_or_block(structs);
             N::Expression
         } else if self.eat(b"_") {
             if structs && self.at(b"{") && matches!(self.after_next(), b":" | b",") {
@@ -1507,7 +1507,8 @@ impl Parser<'_> {
         self.expect("}");
     }
 
-    fn closure_or_block(&mut self, structs: bool) -> bool {
+    // An async or gen block is a value. It does not end a statement or a match arm.
+    fn closure_or_block(&mut self, structs: bool) {
         if self.at(b"const") {
             self.unstable("const_closures");
             self.bump();
@@ -1530,10 +1531,8 @@ impl Parser<'_> {
         }
         if (asynchronous || generator) && self.at(b"{") {
             self.block();
-            true
         } else {
             self.closure(structs, Boundary::Expression);
-            false
         }
     }
 

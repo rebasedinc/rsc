@@ -1092,6 +1092,53 @@ fn expression_decimal_and_update() {
     );
 }
 
+/// A tuple index can hold the dot of the next member, as in `x.0. await`. A method with type arguments, a field,
+/// a second index and `await` can follow it, and rustc accepts all of them.
+#[test]
+fn tuple_index_with_the_dot_of_the_next_member() {
+    for edition in [Edition::E2018, Edition::E2021, Edition::E2024] {
+        for (body, member) in [
+            ("x.0. await", "x.0. await"),
+            ("x.0. iter::<u8>()", "x.0. iter::<u8>"),
+            ("x.0. len", "x.0. len"),
+            ("x.0. 1. 2", "x.0. 1. 2"),
+            ("x.0. 1. 2. len()", "x.0. 1. 2. len"),
+        ] {
+            let source = format!("async fn f() {{ {body} }}");
+            let tree = parse(source.as_bytes(), edition);
+            assert_eq!(tree.diagnostics(), [], "{body}");
+            assert!(
+                tree.root()
+                    .descendants()
+                    .any(|n| n.kind() == NodeKind::Postfix && n.text() == member.as_bytes()),
+                "{body}"
+            );
+        }
+    }
+}
+
+/// An `async` or `gen` block is a value. It does not end a statement or a match arm as `{}` and `unsafe {}` do.
+#[test]
+fn async_block_does_not_end_a_statement() {
+    for body in ["async {} * 2;", "match x { 1 => async {} == y, _ => z }"] {
+        let source = format!("fn f() {{ {body} }}");
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert_eq!(tree.diagnostics(), [], "{body}");
+        let binary = tree
+            .root()
+            .descendants()
+            .filter(|n| n.kind() == NodeKind::Binary)
+            .count();
+        assert_eq!(binary, 1, "{body}");
+    }
+    for body in ["async {} g();", "match x { 1 => async {} _ => z }"] {
+        let source = format!("fn f() {{ {body} }}");
+        let tree = parse(source.as_bytes(), Edition::E2024);
+        assert!(tree.diagnostics().iter().any(ParseDiagnostic::rejects_parse), "{body}");
+    }
+    assert_eq!(parse(b"fn f() { unsafe {} g(); }", Edition::E2024).diagnostics(), []);
+}
+
 /// An invalid loop alternative includes the entire branch. A valid if alternative must stay outside it.
 #[test]
 fn expression_loop_alternatives() {
