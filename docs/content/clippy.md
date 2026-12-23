@@ -547,7 +547,7 @@ The host reads the file. No rule reads a file.
 1. Call [`config::locate`](../../crates/rsc-lint/src/clippy/config.rs) with `CLIPPY_CONF_DIR`, else the package directory.
    It searches that directory and each parent. `.clippy.toml` comes before `clippy.toml` in one directory.
    Warn about `Located::ignored`, as the driver does.
-2. Supply the bytes of the file to `ClippyConfig::read`. It checks the 97 keys and the 3 deprecated names of the pinned driver.
+2. Supply the bytes of the file to `ClippyConfig::read`. It checks the 98 keys and the 3 deprecated names of the pinned driver.
    Show each `ConfigProblem` at its byte range. An `Error` fails the check, as in the driver. A `Warning` does not.
 3. Pass the `ClippyConfig` to `verified::check_configured`. A group reads its threshold with the pinned default.
    A threshold that the file sets replaces the value of the group, such as `cognitive-complexity-threshold`,
@@ -960,6 +960,7 @@ A row that names no control has it in the [probe crates](../../crates/rsc-lint/t
 ### Open forms
 
 `check_crate` does not run each rule of the catalog yet, and some rules find only a part of their forms.
+A `clippy.toml` setting that no rule reads yet, such as `doc-valid-idents`, keeps its pinned default.
 A line with `-` in a [probe record](../../crates/rsc-lint/tests/fixtures/probes) shows such a form, unless a row above explains it.
 The check also stays silent or withholds the edit where it needs one of these facts:
 
