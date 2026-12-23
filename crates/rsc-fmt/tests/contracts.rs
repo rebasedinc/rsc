@@ -137,7 +137,7 @@ fn keep_macro_arguments_that_are_no_expressions() {
 }
 
 /// Removing a delimiter selects another macro arm. Splitting joint punctuation changes a procedural macro's input.
-/// A comma before an operator is joint. A comma before any other token gets the space of a call, as in rustfmt.
+/// No operator contains a comma, so a comma gets the space of a call, as in rustfmt.
 #[test]
 fn preserve_macro_input_and_format_its_caller() {
     let rules = b"macro_rules! p { ((($x:ident))) => {1}; (($x:ident)) => {2}; }\n";
@@ -158,13 +158,13 @@ const _: () = assert!(V == 1);
             check(&source, expected, edition, style);
             check(
                 b"const V:bool=joint!(a+-b);",
-                b"const V: bool = joint!(a+-b);\n",
+                b"const V: bool = joint!(a +-b);\n",
                 edition,
                 style,
             );
             check(
                 b"fn observed()->usize{vec![1,-2].len()}",
-                b"fn observed() -> usize {\n    vec![1,-2].len()\n}\n",
+                b"fn observed() -> usize {\n    vec![1, -2].len()\n}\n",
                 edition,
                 style,
             );
@@ -305,7 +305,7 @@ fn macro_closure_gets_closure_spacing() {
 }
 
 /// A macro argument gets the spacing of a call. Only `stringify!` shows those gaps, and Rust documents its spacing as unstable.
-/// A joint pair such as `+-` keeps the source of its group, and `1 . 0` keeps three tokens. The formatter kept `& value`, `* x`, `T :: VALUE` and `a+b`.
+/// A joint pair such as `+-` stays joint, and `1 . 0` keeps three tokens. The formatter kept `& value`, `* x`, `T :: VALUE` and `a+b`.
 /// It also kept the gaps of a group wider than 62 columns, of a macro in a horizontal list and around a record brace.
 #[test]
 fn macro_arguments_get_call_spacing_and_keep_tokens() {
@@ -316,7 +316,7 @@ fn macro_arguments_get_call_spacing_and_keep_tokens() {
     for style in STYLES {
         check(
             b"fn f(){read!( ( * x ) . name, T  ::  VALUE, U::OTHER );joint!(a+-b, c+d);call!(1 . 0, a+b);}",
-            b"fn f() {\n    read!((*x).name, T::VALUE, U::OTHER);\n    joint!(a+-b, c+d);\n    call!(1 .0, a + b);\n}\n",
+            b"fn f() {\n    read!((*x).name, T::VALUE, U::OTHER);\n    joint!(a +-b, c + d);\n    call!(1 .0, a + b);\n}\n",
             Edition::E2021,
             style,
         );
@@ -337,7 +337,7 @@ fn macro_chains_keep_their_tokens() {
             br#"fn f(){call!(first, x() . read("a . b") . field);call!(1 . 0);}"#,
             br#"fn f() {
     call!(first, x().read("a . b").field);
-    call!(1 . 0);
+    call!(1 .0);
 }
 "#,
             Edition::E2021,
@@ -478,6 +478,26 @@ fn empty_impl_keeps_the_fitted_type_arguments() {
     }
 }
 
+/// The comma of the only predicate stands in front of its comments. It went into the last line comment, once in each
+/// pass, and the file was declined. rustfmt still adds it there.
+#[test]
+fn a_comment_behind_the_only_predicate_receives_no_comma() {
+    let source = b"impl<A> Send for B<A> where A: Send // a\n// b\n{}\nimpl<A> Send for B<A> where A: Send // a\n{}\n";
+    let expected = b"impl<A> Send for B<A>
+where
+    A: Send, // a
+             // b
+{
+}
+impl<A> Send for B<A> where A: Send // a
+{
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// An empty impl can share its header with one predicate. A lifetime bound can force the other bounds onto separate lines.
 #[test]
 fn where_clause_ends_at_its_owner() {
@@ -511,6 +531,72 @@ fn syntax_error_retains_the_complete_file() {
         );
         assert_eq!(tree.source(), original);
     }
+}
+
+/// A list nests on its left side. A rule that calls itself for each element ends the process: a thread has 2 MiB of stack.
+/// The program and its tests use threads of that size. Rustfmt ends with a stack overflow at a few thousand elements.
+#[test]
+fn long_lists_need_no_deep_stack() {
+    let stripped = |s: &[u8]| -> Vec<u8> { s.iter().copied().filter(|b| !b.is_ascii_whitespace()).collect() };
+    for element in [
+        " + bb",
+        " + bb - c",
+        " && bb || c",
+        " as u8",
+        "?",
+        ".b",
+        ".b()",
+        "()",
+        "[1]",
+        "::b",
+    ] {
+        let source = format!("fn f() {{ a{} }}\n", element.repeat(1500));
+        let tree = parse(source.as_bytes(), Edition::E2021);
+        for style in STYLES {
+            let output = format(&tree, Options::new(style)).expect(element);
+            assert_eq!(stripped(&output), stripped(source.as_bytes()), "{element}");
+        }
+    }
+    let source = format!(
+        "fn f() {{ if a {{ 1 }}{} else {{ 2 }} }}\n",
+        " else if a { 1 }".repeat(1500)
+    );
+    let branches = " else if a {\n        1\n    }".repeat(1500);
+    let expected = format!("fn f() {{\n    if a {{\n        1\n    }}{branches} else {{\n        2\n    }}\n}}\n");
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
+}
+
+/// Parts that nest deeper than the stack permits return a reason to keep the source. An abort would lose the other files.
+#[test]
+fn deep_nesting_keeps_the_source() {
+    fn is_kept(open: &str, close: &str, levels: usize) -> bool {
+        let [open, close] = [open, close].map(|s| s.repeat(levels));
+        let source = format!("fn f() {{\n    {open}1{close}\n}}\n");
+        let tree = parse(source.as_bytes(), Edition::E2021);
+        assert!(tree.diagnostics().is_empty());
+        let [older, newer] = STYLES.map(|style| match format(&tree, Options::new(style)) {
+            Err(FormatError::Unqualified(range)) => range == (0..source.len()),
+            _ => false,
+        });
+        assert_eq!(older, newer);
+        older
+    }
+    let work = || {
+        assert!(!is_kept("(", ")", 200) && is_kept("(", ")", 4000));
+        assert!(!is_kept("f(", ")", 200) && is_kept("f(", ")", 4000));
+        // Each level holds a list that is too short for a loop.
+        assert!(is_kept(
+            "(",
+            " + a - b + a - b + a - b + a - b + a - b + a - b + a - b)",
+            60
+        ));
+    };
+    // The frames of a build without optimization are four times as large.
+    let stack = if cfg!(debug_assertions) { 8 << 20 } else { 2 << 20 };
+    let thread = std::thread::Builder::new().stack_size(stack).spawn(work);
+    thread.expect("a thread").join().expect("each source gives a result");
 }
 
 /// An item without a layout keeps its source, and the other items get their layout.
@@ -843,7 +929,7 @@ fn attributes_keep_the_macro_visible_item() {
             check(source, expected, edition, style);
             check(
                 b"#[watch]\nfn f(a:u8,){}\n#[cfg(test)]\nfn g(a:u8,){}",
-                b"#[watch]\nfn f(a:u8,){}\n#[cfg(test)]\nfn g(a: u8) {}\n",
+                b"#[watch]\nfn f(a: u8,) {}\n#[cfg(test)]\nfn g(a: u8) {}\n",
                 edition,
                 style,
             );
@@ -926,7 +1012,7 @@ fn a_prefixed_chain_moves_below_its_caller() {
 /// The case comes from `src/login/cache.rs` in `aws-config` 1.13.4.
 #[test]
 fn a_retained_macro_receiver_keeps_its_first_layout() {
-    check_launch!("chain-width/retained-macro-receiver", by_style);
+    check_launch!("chain-width/retained-macro-receiver");
 }
 
 /// A packed argument list ends the first line at its opening parenthesis.
@@ -1417,8 +1503,18 @@ fn assertion_chains_protect_literals_and_trailing_comments() {
     );
 }
 "#;
+    let target = br#"fn check() {
+    assert!(entries.contains(
+        "text
+                .part()"
+    ));
+    assert!(
+        entries.contains(value) // last test
+    );
+}
+"#;
     for style in STYLES {
-        check(source, source, Edition::E2021, style);
+        check(source, target, Edition::E2021, style);
     }
 }
 
@@ -1477,19 +1573,22 @@ fn macro_argument_follows_the_method_indent() {
     }
 }
 
-/// A method keeps its original statement when the macro cannot fit. Moving only the opening row splits the literal layout.
+/// Rustfmt keeps a method statement when a macro in it cannot fit. The macro moves to its own row, because its rows have a fixed place.
+/// Moving only the opening row splits the literal layout.
 #[test]
-fn method_keeps_an_overwide_macro_argument() {
+fn an_overwide_macro_argument_takes_its_own_row() {
     let source = br##"fn test(){build().add(x! {
             r#"head
             123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890"#,
         });}
 "##;
     let expected = br##"fn test() {
-    build().add(x! {
+    build().add(
+        x! {
             r#"head
             123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890"#,
-        });
+        },
+    );
 }
 "##;
     for style in STYLES {
@@ -1539,11 +1638,11 @@ fn boolean_groups_break_at_their_operators() {
     }
 }
 
-/// An overwide literal in a method keeps its statement only if no layout has fewer columns past the limit.
+/// A method statement with an overwide literal gets its layout when the source has no fewer columns past the limit.
 /// Free calls use a different width. A field path can break after the colon.
 /// Treating every literal as a string misplaces byte strings. Rustfmt returns each of these statements unchanged.
 #[test]
-fn a_method_keeps_its_statement_only_without_a_better_layout() {
+fn a_method_with_an_overwide_literal_gets_its_layout() {
     let source = include_bytes!("fixtures/method-literal/source.rs");
     check(
         source,
@@ -2321,7 +2420,7 @@ fn import_comment_continuations() {
 }
 
 /// A trailing comment group skips an item with an attribute row and an item that ends a multiline layout.
-/// Such items set the alignment column of their neighbors. After an attribute row, the next group starts fresh.
+/// Such items set the alignment column of their neighbors. An attribute row does not end a group.
 #[test]
 fn comment_groups_skip_multiline_items() {
     check_launch!("statement-layout/comment-groups");
@@ -3021,9 +3120,10 @@ builder(first_argument,second_argument,third_argument,another_argument,final_arg
     }
 }
 
-/// A method keeps the original expression if an opaque macro exceeds the margin. Partial edits would split the surrounding calls.
+/// A statement keeps its rows when its layout has more columns past the limit. The rows move with the statement.
+/// Rustfmt moves only the first row.
 #[test]
-fn keep_method_when_the_closure_macro_cannot_fit() {
+fn a_kept_statement_moves_all_its_rows() {
     let source = br##"fn check(){
 widget.update(cx, |view, cx| {
     view.pending.iter().any(|item| { item.id == id }) && view.seen.iter().any(|item| {
@@ -3034,10 +3134,10 @@ widget.update(cx, |view, cx| {
 "##;
     let expected = br##"fn check() {
     widget.update(cx, |view, cx| {
-    view.pending.iter().any(|item| { item.id == id }) && view.seen.iter().any(|item| {
-        matches!(item, SomeLongPath::LongEntryName { worktree, .. } if worktree.absolute_path == *expected_path)
+        view.pending.iter().any(|item| { item.id == id }) && view.seen.iter().any(|item| {
+            matches!(item, SomeLongPath::LongEntryName { worktree, .. } if worktree.absolute_path == *expected_path)
+        })
     })
-})
 }
 "##;
     for style in STYLES {
@@ -3064,7 +3164,7 @@ fn assertion_measures_the_final_predicate() {
     formatter_check::input(source);
 }
 
-/// A rule can wrap between calls. A break inside a matcher or between joint punctuation changes the macro input.
+/// A rule can wrap between calls. A break inside a matcher changes the macro input.
 #[test]
 fn rule_calls_keep_matchers_and_punctuation() {
     let source = br##"macro_rules! enabled {
@@ -3091,7 +3191,8 @@ fn rule_calls_keep_matchers_and_punctuation() {
             || $crate::runtime::supports($crate::features::Feature::Alternative)
     };
     ($m:ident) => {
-        setup!();$m!();
+        setup!();
+        $m!();
         finish!();
     };
     ($other:tt) => {
@@ -3104,11 +3205,21 @@ fn rule_calls_keep_matchers_and_punctuation() {
     }
 }
 
-/// An attribute can read the last separator. Omitting it in the source used to disable layout for every rule.
+/// The last rule gets a separator as in rustfmt. An attribute can read it, so an observed definition keeps its tokens.
+/// Omitting the separator in the source used to disable layout for every rule.
 #[test]
 fn rule_layout_keeps_the_final_separator_optional() {
     let source = b"macro_rules! id { () => {}; ($v:expr) => {$v} }";
     let expected = b"macro_rules! id {
+    () => {};
+    ($v:expr) => {
+        $v
+    };
+}
+";
+    let read = b"#[read] macro_rules! id { () => {}; ($v:expr) => {$v} }";
+    let kept = b"#[read]
+macro_rules! id {
     () => {};
     ($v:expr) => {
         $v
@@ -3117,6 +3228,7 @@ fn rule_layout_keeps_the_final_separator_optional() {
 ";
     for style in STYLES {
         check(source, expected, Edition::E2021, style);
+        check(read, kept, Edition::E2021, style);
     }
 }
 
@@ -3243,7 +3355,7 @@ fn long_string_initializers_keep_the_style_margin() {
     let source =
         format!("const URL: &str =\n    \"{url}\";\nfn f(){{let url=\n        \"{url}\"; // keep\nfetch(url);}}");
     let legacy = format!(
-        "const URL: &str =\n    \"{url}\";\nfn f() {{\n    let url=\n        \"{url}\"; // keep\n    fetch(url);\n}}\n"
+        "const URL: &str =\n    \"{url}\";\nfn f() {{\n    let url =\n        \"{url}\"; // keep\n    fetch(url);\n}}\n"
     );
     let modern =
         format!("const URL: &str = \"{url}\";\nfn f() {{\n    let url = \"{url}\"; // keep\n    fetch(url);\n}}\n");
@@ -3658,22 +3770,12 @@ let ok = ready(async {check!(first, second)});
 fn a_wide_macro_keeps_the_block_open() {
     let text = "x".repeat(255);
     let source = format!("fn run(){{let value = async {{ trace!(\"{text}\") }};}}\n");
-    let legacy = format!("fn run() {{\n    let value = async {{\n        trace!(\"{text}\")\n    }};\n}}\n");
-    let current = format!(
+    let expected = format!(
         "fn run() {{\n    let value = async {{\n        trace!(\n            \"{text}\"\n        )\n    }};\n}}\n"
     );
-    check(
-        source.as_bytes(),
-        legacy.as_bytes(),
-        Edition::E2021,
-        StyleEdition::E2021,
-    );
-    check(
-        source.as_bytes(),
-        current.as_bytes(),
-        Edition::E2021,
-        StyleEdition::E2024,
-    );
+    for style in STYLES {
+        check(source.as_bytes(), expected.as_bytes(), Edition::E2021, style);
+    }
 }
 
 /// Style 2024 keeps an empty loop in a callback on a separate line. Applying it to both styles expanded short callbacks.
@@ -4931,11 +5033,14 @@ let value  = {{ ( {v91} ) }};
         r#"fn f() {{
     let value =
         ({v89});
-    let value = ({v90});
+    let value =
+        ({v90});
     let v =
         &mut {v86};
-    let v = &mut {v87};
-    let v = &&{v90};
+    let v =
+        &mut {v87};
+    let v =
+        &&{v90};
     let value =
         get(({v84}));
     let value = get(
@@ -5020,9 +5125,11 @@ return ( ( {v87} ) ) ;
     let value =
         ({v88})
             + after;
-    let value = ({v91})
-        + after;
-    let value = ({v90});
+    let value =
+        ({v91})
+            + after;
+    let value =
+        ({v90});
     return ({v87});
 }}
 "#
@@ -5080,7 +5187,7 @@ let value = get([ ( {v81}, ) ]) ;
 }
 
 /// Each list adds an indentation level. Counting only one list changed the source when its name could not fit.
-/// Rustfmt returns two of these statements unchanged. Each layout removes the extra spaces past the line limit.
+/// Rustfmt returns two of these statements unchanged. Each layout has fewer columns past the line limit.
 #[test]
 fn nested_element_indentation_follows_the_statement() {
     let v83 = "x".repeat(83);
@@ -5100,7 +5207,9 @@ let other = [ ( {v88}, ) ] ;
     let expected = format!(
         r#"fn f() {{
     [({v87},)];
-    [({v88},)];
+    [(
+        {v88},
+    )];
     let item = {{
         (({v83},),)
     }};
@@ -5357,11 +5466,12 @@ let ok=1;}
     }
 }
 
-/// A field attribute can read the joint comma and hash. Separating them changes the token stream.
+/// A field attribute keeps the commas of its record. The space behind a comma is not a token, so each field has a row.
 #[test]
 fn a_record_keeps_joint_field_punctuation() {
     let source = b"fn f(){let b=Record{x:x,#[check] y:y,};let ok=1;}\n";
-    let expected = b"fn f() {\n    let b = Record{x:x,#[check] y:y,};\n    let ok = 1;\n}\n";
+    let expected =
+        b"fn f() {\n    let b = Record {\n        x: x,\n        #[check]\n        y: y,\n    };\n    let ok = 1;\n}\n";
     for style in STYLES {
         check(source, expected, Edition::E2021, style);
     }
@@ -6241,7 +6351,7 @@ fn dereference_after_a_mutable_borrow() {
 #[test]
 fn sorted_paths_own_their_comments() {
     let source = b"use api::{z, a::{x // note\n}, /* one */\n/* two */};";
-    let expected = b"use api::{\n    a::{\n        x, // note\n    } /* one */,\n    /* two */\n    z,\n};\n";
+    let expected = b"use api::{\n    a::{\n        x, // note\n    }, /* one */\n    /* two */\n    z,\n};\n";
     for style in STYLES {
         check(source, expected, Edition::E2021, style);
     }
@@ -6922,10 +7032,10 @@ fn an_overlong_literal_moves_its_method() {
 }
 
 /// A literal inside a macro must fit on its own row. Rustfmt returns the statement unchanged at 137 columns.
-/// Both styles move the method. Style 2024 also moves the literal. Each layout has fewer columns past the limit.
+/// The method and the literal move in both styles. The layout has fewer columns past the limit.
 #[test]
 fn an_opaque_macro_moves_its_method_to_reduce_overflow() {
-    check_launch!("chain-width/opaque-receiver", by_style);
+    check_launch!("chain-width/opaque-receiver");
 }
 
 /// Only the first link can use a short receiver. The formatter kept the next link beside a closing quote.
@@ -7304,9 +7414,9 @@ fn callback_conditions_reserve_their_closing_parentheses() {
     check_launch!("chain-width/guard-rows");
 }
 
-/// A nested literal can prevent an assertion from wrapping. The writer checked only direct macro arguments.
+/// A literal that cannot fit in a method of an assertion takes its own row. The writer checked only direct macro arguments.
 #[test]
-fn a_literal_inside_a_method_must_fit_its_argument_row() {
+fn a_wide_literal_inside_a_method_takes_its_own_row() {
     check_launch!("chain-width/long-assert");
 }
 
@@ -7467,9 +7577,10 @@ fn a_method_in_an_assertion_can_end_with_a_callback_chain() {
     formatter_check::input(source);
 }
 
-/// A local assertion can forward its tokens to `stringify!`. Closing the gaps around a qualified path changes the string.
+/// A gap inside a qualified path is layout, also in the input of a local macro. Only a string shows it, and Rust
+/// documents that spacing as unstable.
 #[test]
-fn a_forwarded_qualified_path_keeps_its_spaces() {
+fn a_qualified_path_loses_its_gaps_in_a_macro() {
     let source = br#"macro_rules! assert {
     ($($part:tt)*) => {
         stringify!($($part)*)
@@ -7480,7 +7591,17 @@ fn main() {
     let compact = assert!(4 == <Thing as lib::Type>::SIZE);
 }
 "#;
-    check_launch_pairs(source, source);
+    let target = br#"macro_rules! assert {
+    ($($part:tt)*) => {
+        stringify!($($part)*)
+    };
+}
+fn main() {
+    let spaced = assert!(4 == <Thing as lib::Type>::SIZE);
+    let compact = assert!(4 == <Thing as lib::Type>::SIZE);
+}
+"#;
+    check_launch_pairs(source, target);
 }
 
 /// The previous method can end with several delimiters. Counting only one moved the entire listener instead of its callback.
@@ -7863,10 +7984,9 @@ fn expansion_blocks() {
 
 /// A long one-row macro group gets the layout of a call or an array when each element is an expression.
 /// The argument reader copied a struct literal, a closure chain or an `if` as text and kept the row past the limit.
-/// Style 2021 reserves the comma after the last argument, so a call with a row of exactly 100 columns keeps its source.
 #[test]
 fn expression_groups() {
-    check_launch!("macro-wrap/expression-groups", by_style);
+    check_launch!("macro-wrap/expression-groups");
 }
 
 /// A macro group that fits its row still breaks when its arguments pass the call width of 60 columns, as in `assert!(matches!(`.
@@ -7877,11 +7997,11 @@ fn call_width() {
     check_launch!("macro-wrap/call-width", by_style);
 }
 
-/// A long raw string can take its own row in both styles. A byte string or C string must fit.
+/// A literal that cannot fit in a macro call takes its own row in both styles.
 /// The formatter kept the raw string on the opening row and split the other calls in style 2024.
 #[test]
 fn macro_literal_width() {
-    check_launch!("macro-wrap/literal-width", by_style);
+    check_launch!("macro-wrap/literal-width");
 }
 
 /// Rustfmt keeps both method statements. Moving the raw string to its own row reduces the excess from 38 columns to 21.
@@ -7980,10 +8100,10 @@ fn in_place_groups() {
     check_launch!("macro-wrap/in-place-groups");
 }
 
-/// A long group splits `;n` and `,"b"` as rustfmt does. Rust documents the spacing that `stringify!` prints as unstable.
-/// A semicolon before an operator stays joint, because a procedural macro reads that spacing. The group kept `;n` and `,"b"` on one row.
+/// A long group splits `;n`, `;-n` and `,"b"` as rustfmt does. Rust documents the spacing that `stringify!` prints as
+/// unstable, and no operator contains a comma or a semicolon. The group kept such contacts on one row.
 #[test]
-fn long_macro_groups_split_contacts_and_keep_joint_punctuation() {
+fn long_macro_groups_split_behind_commas_and_semicolons() {
     let source = br#"fn f() {
     let text = vec![(input.first_channel(), input.second_channel(), input.third_channel(), input.fourth());n];
     if ok {
@@ -8008,12 +8128,15 @@ fn long_macro_groups_split_contacts_and_keep_joint_punctuation() {
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         );
     }
-    let joint = vec![(
-        input.first_channel(),
-        input.second_channel(),
-        input.third_channel(),
-        input.fourth()
-    );-n];
+    let joint = vec![
+        (
+            input.first_channel(),
+            input.second_channel(),
+            input.third_channel(),
+            input.fourth()
+        );
+        -n
+    ];
 }
 "#;
     for edition in EDITIONS {
@@ -8023,11 +8146,10 @@ fn long_macro_groups_split_contacts_and_keep_joint_punctuation() {
     }
 }
 
-/// A statement that changes a comma in an attributed item keeps its source. The rest of the item gets its layout.
+/// An attribute macro can read the final comma of a list, so each list in its item keeps or omits the comma as the source.
 /// The whole item kept its source, which joined input left as one row. Pinned rustfmt also removes the comma.
-/// An item whose source has no row past the limit keeps its source, so formatted input does not change.
 #[test]
-fn attributed_items_keep_only_the_changed_statement() {
+fn attributed_items_keep_the_final_comma_of_a_list() {
     let source = br#"#[gpui::test]
 async fn trust_defaults(cx: &mut TestAppContext) { init_test(cx); let fs = FakeFs::new(cx.background_executor.clone()); fs.insert_tree( path!("/project"), json!({ ".git": {}, "a.txt": "hello", }), ) .await; let project = Project::test(fs, [path!("/project").as_ref()], cx).await; cx.executor().run_until_parked(); }
 #[gpui::test]
@@ -8043,20 +8165,18 @@ async fn formatted(cx: &mut TestAppContext) {
 async fn trust_defaults(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.background_executor.clone());
-    fs.insert_tree( path!("/project"), json!({ ".git": {}, "a.txt": "hello", }), ) .await;
+    fs.insert_tree(path!("/project"), json!({ ".git": {}, "a.txt": "hello", }),)
+        .await;
     let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
     cx.executor().run_until_parked();
 }
 #[gpui::test]
 async fn formatted(cx: &mut TestAppContext) {
-    fs.insert_tree(
-        path!("/project"),
-        json!({ ".git": {}, "a.txt": "hello", }),
-    )
-    .await;
+    fs.insert_tree(path!("/project"), json!({ ".git": {}, "a.txt": "hello", }),)
+        .await;
 }
 "#;
-    // A retain rule keeps the `Err` statement, whose layout also adds a comma. The chain above it still gets its layout.
+    // The string cannot fit. The new rows of its call end without a comma.
     let retained = br#"#[dyn_dispatch_hint]
 impl Intercept for SigV4PresigningInterceptor {
     fn modify_before_signing(&self, cfg: &mut ConfigBag) -> Result<(), BoxError> {
@@ -8079,9 +8199,11 @@ impl Intercept for SigV4PresigningInterceptor {
                 .store_put::<SigV4OperationSigningConfig>(config);
             Ok(())
         } else {
-            Err("SigV4 presigning requires the SigV4OperationSigningConfig to be in the config bag. \
+            Err(
+                "SigV4 presigning requires the SigV4OperationSigningConfig to be in the config bag. \
                 This is a bug. Please file an issue."
-                .into())
+                    .into()
+            )
         }
     }
 }
@@ -8095,10 +8217,10 @@ impl Intercept for SigV4PresigningInterceptor {
 }
 
 /// Style 2024 lets a continued string pass the line limit in a macro argument.
-/// A method on that macro makes rustfmt return the statement unchanged, and the formatter keeps the source.
+/// A method on that macro makes rustfmt return the statement unchanged. The formatter moves the method.
 #[test]
 fn continued_receiver() {
-    check_launch!("macro-wrap/continued-receiver", by_style);
+    check_launch!("macro-wrap/continued-receiver");
 }
 
 /// An index closes its receiver.
@@ -8185,8 +8307,8 @@ fn returned_error() {
     check_launch!("chain-width/returned-error");
 }
 
-/// A return path can exceed a full row.
-/// The formatter split a signature that the reference kept with its body.
+/// A return path can exceed a full row. The parameters then get rows, because that layout has fewer columns past the limit.
+/// Rustfmt keeps the signature without the space in front of the brace. With the space, it edits the result.
 #[test]
 fn long_result_path() {
     check_launch!("value-layout/long-result-path");
@@ -8256,8 +8378,8 @@ fn arm_argument() {
     check_launch!("chain-width/arm-argument");
 }
 
-/// An oversized callee can force the whole match to keep its source.
-/// The formatter rewrote the other arms after the first one failed to fit.
+/// A callee that cannot fit makes rustfmt keep a whole match. The formatter lays out each arm.
+/// The callee gets the place with the fewest columns past the limit.
 #[test]
 fn arm_source() {
     check_launch!("chain-width/arm-source");
@@ -8301,8 +8423,8 @@ fn result_paths() {
     check_launch!("chain-width/result-paths");
 }
 
-/// An implementation needs room for its self type.
-/// The formatter split a declaration even when the path could not fit below the header.
+/// An implementation needs room for its self type. A path that cannot fit gets its own row and the body its layout.
+/// Rustfmt returns the implementation unchanged.
 #[test]
 fn impl_paths() {
     check_launch!("chain-width/impl-paths");
@@ -8345,7 +8467,7 @@ fn cfg_predicate() {
 }
 
 /// A method follows a macro whose input cannot fit below a binding. Rustfmt returns the statement unchanged at 124 columns.
-/// The formatter moves the method. The macro then ends at 113 columns.
+/// The formatter moves the method. The macro then ends at 110 columns.
 #[test]
 fn opaque_span() {
     check_launch!("chain-width/opaque-span");
@@ -8362,7 +8484,7 @@ fn opaque_array() {
 /// The macro reader rejected the angle brackets after a path separator.
 #[test]
 fn format_generics() {
-    check_launch!("chain-width/format-generics", by_style);
+    check_launch!("chain-width/format-generics");
 }
 
 /// An argument on its own line still has a method chain limit.
@@ -8495,7 +8617,7 @@ fn macro_indices() {
 /// The formatter moved the enclosing call even when the literal exceeded that column.
 #[test]
 fn literal_margins() {
-    check_launch!("chain-width/literal-margins", by_style);
+    check_launch!("chain-width/literal-margins");
 }
 
 /// A long argument in a macro can split its methods after a short receiver.
@@ -8745,15 +8867,15 @@ fn method_cast_comma() {
     check_launch!("chain-width/method-cast-comma");
 }
 
-/// An implementation keeps its source layout when a nested path cannot fit.
-/// The formatter measured the innermost path at the first level of indentation.
+/// A path in the header of an implementation cannot fit at any level of indentation. Rustfmt returns the implementation unchanged.
+/// The path gets its own row and the body its layout. The formatter measured the innermost path at the first level of indentation.
 #[test]
 fn nested_impl_path() {
     check_launch!("chain-width/nested-impl-path");
 }
 
-/// A nested return type reserves indentation and a comma at each level.
-/// The formatter split the signature and left an overlong path in the result.
+/// A nested return type reserves indentation and a comma at each level. A path that cannot fit gets its own row.
+/// The formatter split the signature and left the path in the result.
 #[test]
 fn nested_result_path() {
     check_launch!("chain-width/nested-result-path");
@@ -8995,8 +9117,8 @@ fn condition_rows() {
     check_launch!("chain-width/condition-rows");
 }
 
-/// A chain keeps its source when a macro in its receiver has an overlong line.
-/// The formatter moved the trailing method.
+/// A macro in the receiver of a chain has a row past the limit. Rustfmt returns the statement unchanged.
+/// The method takes its own row, as behind each receiver with rows.
 #[test]
 fn macro_margin() {
     check_launch!("chain-width/macro-margin");
@@ -9172,8 +9294,8 @@ fn repeated_vector_count() {
     check_launch!("macro-wrap/repeated-count");
 }
 
-/// A method keeps its source when an opaque macro exceeds the line limit and no layout improves it.
-/// The formatter split another assertion in the closure despite the line that could not fit.
+/// An opaque macro in a closure passes the limit in each place. Rustfmt returns the outer statement unchanged.
+/// The other assertion in the closure gets its layout.
 #[test]
 fn retained_macro_caller() {
     check_launch!("macro-wrap/retained-caller", by_style);
@@ -9251,18 +9373,30 @@ fn newline_style_sets_line_ends_between_tokens() {
     check_options(windows, windows, style(NewlineStyle::Auto));
 }
 
-/// A macro reads `?.` as joint punctuation and `? .` as two separate marks, so a row break keeps each as written.
-/// Pinned rustfmt splits the joint pair. The spaced input has the pinned rustfmt target.
+/// `Auto` takes the first line end between two tokens. It took the first one of the file: the layout removed it, and the
+/// next run found the line end of the string.
 #[test]
-fn macro_chains_keep_the_spacing_of_a_try() {
-    let joint = b"fn f() {\n    let x = matches!(store.concurrent_state_mut_with_a_much_longer_name_for_this_example()?.get_mut(identifier)?.read, ReadState::Dropped);\n}\n";
-    let tree = parse(joint, Edition::E2024);
-    let output = format(&tree, Options::new(StyleEdition::E2024)).expect("supported formatting");
-    let text = String::from_utf8_lossy(&output);
-    assert!(
-        text.contains("()?.get_mut(identifier)?.read,") && !text.contains("?\n"),
-        "{text}"
-    );
+fn automatic_line_ends_ignore_the_line_ends_of_a_token() {
+    let source = b"const A: &str =\n    \"a\r\nb\";\n";
+    let expected = b"const A: &str = \"a\r\nb\";\n";
+    check_options(source, expected, Options::new(StyleEdition::E2024));
+    let comment = b"/* a\r\nb */\nconst A: u8 = 1;\n";
+    check_options(comment, comment, Options::new(StyleEdition::E2024));
+}
+
+/// No operator contains `?`, so a chain in a macro can start a row behind it, as in rustfmt. The chain stayed on one
+/// row when no space stood behind the mark. The targets are the pinned rustfmt output.
+#[test]
+fn macro_chains_break_behind_a_try() {
+    for name in ["matches", "other"] {
+        let joint = format!(
+            "fn f() {{\n    let x = {name}!(store.concurrent_state_mut_with_a_much_longer_name_for_this_example()?.get_mut(identifier)?.read, ReadState::Dropped);\n}}\n"
+        );
+        let target = format!(
+            "fn f() {{\n    let x = {name}!(\n        store\n            .concurrent_state_mut_with_a_much_longer_name_for_this_example()?\n            .get_mut(identifier)?\n            .read,\n        ReadState::Dropped\n    );\n}}\n"
+        );
+        check_options(joint.as_bytes(), target.as_bytes(), Options::new(StyleEdition::E2024));
+    }
     let spaced = b"fn f(&self) -> Result<()> {\n    debug_assert!(self.index(drc_ref(&gc_ref))? .is_in_over_approximated_stack_roots(), \"roots\");\n    Ok(())\n}\n";
     let target = b"fn f(&self) -> Result<()> {\n    debug_assert!(\n        self.index(drc_ref(&gc_ref))?\n            .is_in_over_approximated_stack_roots(),\n        \"roots\"\n    );\n    Ok(())\n}\n";
     check_options(spaced, target, Options::new(StyleEdition::E2024));
@@ -9951,15 +10085,17 @@ fn a_range_with_a_conditional_bound_stays_in_its_list() {
     check_options(target, target, width(120, Heuristics::Default));
 }
 
-/// Rustfmt rejects a chain when a row of its result passes the line limit, and the statement keeps its source.
-/// It skips a row that ends in a comment. Before, the formatter split the tuple of the first chain because only a
-/// row that holds a literal alone kept the statement. The target is the pinned rustfmt output.
+/// Rustfmt returns a chain unchanged when a row of its result passes the limit. It skips a row that ends in a comment.
+/// Both chains get the same layout. The formatter kept the tuple of the first chain on one row.
 #[test]
-fn a_chain_with_a_code_row_past_the_limit_keeps_its_source() {
-    let target = br#"fn kept() {
+fn a_chain_with_a_row_past_the_limit_gets_its_layout() {
+    let target = br#"fn wide() {
     let fixture = FIXTURE.get_or_init(|| {
         let source = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
-        (fs::read(&program).unwrap(), fs::metadata(&program).unwrap().permissions())
+        (
+            fs::read(&program).unwrap(),
+            fs::metadata(&program).unwrap().permissions(),
+        )
     });
 }
 
@@ -9973,7 +10109,7 @@ fn formatted() {
     });
 }
 "#;
-    let joined = br#"fn kept() {
+    let joined = br#"fn wide() {
     let fixture = FIXTURE.get_or_init(|| {
         let source = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
         (fs::read(&program).unwrap(), fs::metadata(&program).unwrap().permissions())
@@ -10123,10 +10259,12 @@ fn g(x: Result<u8, !>) -> u8 {
 /// up to `max_width - 4` columns. The list of a derive whose other attributes are inert has no macro reader: the
 /// derives that it names receive the item without it. Before, the formatter kept each long derive without a final
 /// comma on one row (930 rows of the top 1,000 crates, `aws-sdk-*`). An attribute macro or an earlier derive can read
-/// the list, so those keep their source. The targets are the pinned rustfmt output in both styles.
+/// the list, so those keep their source. An import from `derive_more` once counted as a new meaning of `derive`. The
+/// targets are the pinned rustfmt output in both styles.
 #[test]
 fn a_long_derive_takes_its_own_rows_when_no_macro_reads_it() {
-    let source = br#"#[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug)]
+    let source = br#"use derive_more::Display;
+#[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug)]
 #[non_exhaustive]
 pub struct Builder {
     pub(crate) bucket: Option<String>,
@@ -10138,7 +10276,8 @@ mod nested {
     struct Unit;
 }
 "#;
-    let target = br#"#[derive(
+    let target = br#"use derive_more::Display;
+#[derive(
     ::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug,
 )]
 #[non_exhaustive]
@@ -10942,11 +11081,10 @@ fn a_free_call_stays_beside_its_binding_when_its_argument_takes_one_row() {
     }
 }
 
-/// The standard `test` and `bench` attributes read the signature of their function and no other token, so the
-/// function gets its full layout. Before, each such function kept the source of a statement whose layout changes a
-/// comma, and then its whole source (1,623 items of the top 1,000 crates). An argument, a qualified path, a `use` item
-/// that binds the name and a macro definition with the name keep the token contract. A renamed import and the `test`
-/// crate in a path bind nothing. The first target is the pinned rustfmt output of the two standard functions.
+/// The standard `test` and `bench` attributes read the signature of their function and no other token, so a list in the
+/// function gets its final comma (1,623 items of the top 1,000 crates). An argument, a qualified path, a `use` item that
+/// binds the name and a macro definition with the name keep the token contract. A renamed import and the `test` crate in
+/// a path bind nothing. The first target is the pinned rustfmt output of the two standard functions.
 #[test]
 fn the_standard_test_attribute_reads_no_token() {
     let call = "    let value = compute_a_long_function_name(first_argument_value, second_argument_value, third_argument_value, 4);\n";
@@ -10956,9 +11094,10 @@ fn the_standard_test_attribute_reads_no_token() {
         third_argument_value,
         4,
     );\n";
-    let file = |body: &str| {
+    let read = wrapped.replace("4,", "4");
+    let file = |body: &str, read: &str| {
         format!(
-            "use other::test as renamed;\nuse test::Bencher;\n\n#[test]\nfn standard() {{\n{body}}}\n\n#[bench]\nfn measured(b: &mut Bencher) {{\n{body}}}\n\n#[test(flavor)]\nfn with_arguments() {{\n{call}}}\n\n#[tokio::test]\nasync fn qualified() {{\n{call}}}\n"
+            "use other::test as renamed;\nuse test::Bencher;\n\n#[test]\nfn standard() {{\n{body}}}\n\n#[bench]\nfn measured(b: &mut Bencher) {{\n{body}}}\n\n#[test(flavor)]\nfn with_arguments() {{\n{read}}}\n\n#[tokio::test]\nasync fn qualified() {{\n{read}}}\n"
         )
     };
     let rebound = [
@@ -10968,10 +11107,15 @@ fn the_standard_test_attribute_reads_no_token() {
         "macro_rules! test {\n    () => {};\n}\n",
     ];
     for style in STYLES {
-        check(file(call).as_bytes(), file(wrapped).as_bytes(), Edition::E2024, style);
+        check(
+            file(call, call).as_bytes(),
+            file(wrapped, &read).as_bytes(),
+            Edition::E2024,
+            style,
+        );
         for item in rebound {
-            let kept = format!("{item}\n#[test]\nfn standard() {{\n{call}}}\n");
-            check(kept.as_bytes(), kept.as_bytes(), Edition::E2024, style);
+            let file = |body: &str| format!("{item}\n#[test]\nfn standard() {{\n{body}}}\n");
+            check(file(call).as_bytes(), file(&read).as_bytes(), Edition::E2024, style);
         }
     }
 }
@@ -12077,12 +12221,11 @@ fn a_one_row_macro_group_fits_the_nested_call_width() {
     check_launch_pairs(target, target);
 }
 
-/// Rustfmt rejects a chain with a code row past the limit and returns the statement unchanged (`wrap_str`).
-/// The rows of the receiver count. The formatter checked the rows from the first method call only. In style 2024 it
-/// moved `.await`, a method or a field below a call whose string passes the limit.
-/// The second statement holds a row of exactly 100 columns. The target is the pinned rustfmt output in both styles.
+/// A string that passes the limit does not change the place of the method behind its call.
+/// Rustfmt returns these statements unchanged. The formatter kept `).await` beside a call with rows of its own.
+/// The second statement holds a row of exactly 100 columns.
 #[test]
-fn a_chain_keeps_its_source_when_a_row_of_its_receiver_passes_the_limit() {
+fn a_chain_breaks_behind_a_receiver_with_a_row_past_the_limit() {
     let source = br#"async fn f() {
     assert_format(
         cx,
@@ -12106,7 +12249,8 @@ fn a_chain_keeps_its_source_when_a_row_of_its_receiver_passes_the_limit() {
     assert_format(
         cx,
         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-    ).await;
+    )
+    .await;
     assert_format(
         cx,
         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -12115,11 +12259,13 @@ fn a_chain_keeps_its_source_when_a_row_of_its_receiver_passes_the_limit() {
     assert_format(
         cx,
         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-    ).len();
+    )
+    .len();
     assert_format(
         cx,
         "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-    ).edits;
+    )
+    .edits;
 }
 "#;
     check_launch_pairs(source, target);
@@ -12299,11 +12445,10 @@ fn a_sole_record_in_an_array_fits_the_width_that_a_nested_call_leaves() {
     check_launch_pairs(target, target);
 }
 
-/// The formatter keeps the rows of a macro group that follow the block indentation. The opening delimiter of a sole
-/// argument can still move to a new row. The other rows kept their old indentation, left of the argument.
-/// Rustfmt wraps the inner call instead. The target follows from the guide: kept rows move with the group.
+/// The elements of `vec!` are Rust, so they wrap as in an array. The group kept its rows and moved below `Some(`.
+/// The target is the pinned rustfmt output.
 #[test]
-fn the_rows_of_a_kept_macro_group_move_with_its_opening_delimiter() {
+fn a_vec_in_a_sole_argument_wraps_its_last_element() {
     let source = br#"fn f() {
     Ok(Some(vec![lsp::CodeActionOrCommand::CodeAction(lsp::CodeAction {
         title: "Remove unused variable".to_string(),
@@ -12313,13 +12458,13 @@ fn the_rows_of_a_kept_macro_group_move_with_its_opening_delimiter() {
 }
 "#;
     let target = br#"fn f() {
-    Ok(Some(
-        vec![lsp::CodeActionOrCommand::CodeAction(lsp::CodeAction {
+    Ok(Some(vec![lsp::CodeActionOrCommand::CodeAction(
+        lsp::CodeAction {
             title: "Remove unused variable".to_string(),
             kind: Some(CodeActionKind::QUICKFIX),
             ..Default::default()
-        })],
-    ))
+        },
+    )]))
 }
 "#;
     check_launch_pairs(source, target);
@@ -12369,12 +12514,12 @@ fn g() {
     check_launch_pairs(target, target);
 }
 
-/// A macro group keeps the rows of its source when rustfmt can have written them. Rustfmt breaks a list, a chain or an
-/// operation only when it must (`definitive_tactic`, `rewrite_pairs_one_line`). The formatter kept each group whose
-/// rows start at multiples of four columns, such as a broken list that fits on one row.
-/// A comment has no flat width, and rustfmt measures a repeated value from the first row, so such a group stays.
+/// A macro group gets the rows of rustfmt, which breaks a list, a chain or an operation only when it must
+/// (`definitive_tactic`, `rewrite_pairs_one_line`). The formatter kept each group whose rows start at multiples of four
+/// columns, such as a broken list that fits on one row.
+/// The last source has rows that rustfmt writes: a comment has no flat width, and a repeated value starts in the first row.
 #[test]
-fn a_macro_group_keeps_only_rows_that_rustfmt_can_write() {
+fn a_macro_group_gets_the_rows_of_rustfmt() {
     let source = br#"fn f() {
     assert_eq!(
         unload(r),
@@ -12456,4 +12601,788 @@ fn a_macro_group_keeps_only_rows_that_rustfmt_can_write() {
     check_launch_pairs(source, target);
     check_launch_pairs(target, target);
     check_launch_pairs(kept, kept);
+}
+
+/// A `//~^` marker of a compiler test names the row above it. A list moved the marker behind its last item.
+#[test]
+fn marker_comments_keep_their_rows() {
+    let source = br#"enum E { A
+//~^ ERROR first
+}
+fn f(a: u8
+//~| ERROR second
+) {
+g(a, b
+//~^ ERROR third
+);
+let c = C { a: 1
+//~^ ERROR fourth
+};
+match a { 0 => b
+//~^ ERROR fifth
+}
+m!(a
+//~v ERROR sixth
+);
+}
+"#;
+    let expected = br#"enum E {
+    A,
+    //~^ ERROR first
+}
+fn f(
+    a: u8,
+    //~| ERROR second
+) {
+    g(
+        a, b,
+        //~^ ERROR third
+    );
+    let c = C {
+        a: 1,
+        //~^ ERROR fourth
+    };
+    match a {
+        0 => b,
+        //~^ ERROR fifth
+    }
+    m!(
+        a
+        //~v ERROR sixth
+    );
+}
+"#;
+    check_launch_pairs(source, expected);
+}
+
+/// The semicolon behind a loop has no effect, except behind a `loop` with a value.
+/// Rustfmt also removes that one, and the compiler then rejects the value.
+#[test]
+fn a_loop_with_a_value_keeps_its_semicolon() {
+    let source =
+        b"fn f() {\n    while a {};\n    for b in c {};\n    loop { break };\n    loop { if a { break 5 } };\n}\n";
+    let expected = br#"fn f() {
+    while a {}
+    for b in c {}
+    loop {
+        break;
+    }
+    loop {
+        if a {
+            break 5;
+        }
+    };
+}
+"#;
+    check_launch_pairs(source, expected);
+}
+
+/// A macro receives its documentation as strings. Moving the rows of its input trimmed them, and each pass over a
+/// definition moved the rows of a block again.
+#[test]
+fn macro_rows_keep_the_text_of_documentation() {
+    let source = b"mod a {
+library! {
+    /// first \n    /// second  \n    // third  \n    struct A;
+    /** fourth \n  fifth */
+    struct B;
+}
+macro_rules! define {
+    ($name:ident) => {
+        /** sixth \n  seventh */
+        fn f( ) {}
+    };
+}
+}
+#[derive(Library)]
+/// eighth \nstruct C;
+/// ninth \nstruct D;
+";
+    let expected = b"mod a {
+    library! {
+        /// first \n        /// second  \n        // third
+        struct A;
+        /** fourth \n  fifth */
+        struct B;
+    }
+    macro_rules! define {
+        ($name:ident) => {
+            /** sixth \n  seventh */
+            fn f() {}
+        };
+    }
+}
+#[derive(Library)]
+/// eighth \nstruct C;
+/// ninth
+struct D;
+";
+    check_launch_pairs(source, expected);
+}
+
+/// Sorting moves an import together with the comment behind it. Rustfmt leaves the comment of the last import in
+/// place, so another import gets it, or it disappears.
+#[test]
+fn comments_move_with_their_sorted_imports() {
+    let source = b"mod a {
+use b; // B
+use a; // A
+}
+mod b {
+extern crate b; // B
+extern crate a; // A
+}
+mod c {
+use b; /* B */
+use a /* A */;
+}
+mod d {
+use b;
+use a; /// D
+struct D;
+}
+fn e() { use b; use a; /// E
+fn e() {} }
+";
+    let expected = b"mod a {
+    use a; // A
+    use b; // B
+}
+mod b {
+    extern crate a; // A
+    extern crate b; // B
+}
+mod c {
+    use a; /* A */
+    use b; /* B */
+}
+mod d {
+    use a;
+    use b;
+    /// D
+    struct D;
+}
+fn e() {
+    use a;
+    use b;
+    /// E
+    fn e() {}
+}
+";
+    check_launch_pairs(source, expected);
+}
+
+/// A comment beside a name or a colon stays there. Rustfmt repeats a part of these headers, so its result does not
+/// compile.
+#[test]
+fn comments_in_headers_keep_the_header() {
+    let source = b"mod a {
+const A /* a */: u8 = 1;
+static B: /* b */ u8 = 1;
+static C
+// c
+: u8 = 1;
+trait /* d */ D {}
+pub /* e */ trait E: A {}
+trait F /* f */ <A> {}
+struct G<const A /* g */: u8 = 1, const B: u8 /* h */ = 2>;
+}
+";
+    let expected = b"mod a {
+    const A /* a */: u8 = 1;
+    static B: /* b */ u8 = 1;
+    static C
+    // c
+    : u8 = 1;
+    trait /* d */ D {}
+    pub /* e */ trait E: A {}
+    trait F<A> /* f */ {}
+    struct G<const A /* g */: u8 = 1, const B: u8 /* h */ = 2>;
+}
+";
+    check_launch_pairs(source, expected);
+}
+
+/// Rows that keep their source lose the spaces at their ends. Rustfmt keeps the spaces and reports an internal error.
+#[test]
+fn kept_rows_lose_their_trailing_spaces() {
+    let source = b"mod a {
+fn f() {
+unsafe // a
+{ /* b */ \n}
+    }
+fn g() {
+    unsafe // c
+    { /* d */ \n    }
+}
+}
+";
+    let expected = b"mod a {
+    fn f() {
+        unsafe // a
+        { /* b */
+        }
+    }
+    fn g() {
+        unsafe // c
+        { /* d */
+        }
+    }
+}
+";
+    check_launch_pairs(source, expected);
+}
+
+/// A line comment ends its row. Rustfmt moves the import into the comment when a block comment stands in front.
+#[test]
+fn a_line_comment_behind_a_block_comment_ends_its_row() {
+    let source = b"#[a] /* b */ // c
+use d;
+struct E {
+    #[f] /* g */ // h
+    i: u8,
+}
+";
+    let expected = b"#[a] /* b */ // c
+use d;
+struct E {
+    #[f] /* g */ // h
+    i: u8,
+}
+";
+    check_launch_pairs(source, expected);
+}
+
+/// A where clause below an overlong name follows it directly. Rustfmt writes a row of spaces and reports an internal error.
+#[test]
+fn a_where_clause_below_a_wide_name_has_no_row_of_spaces() {
+    let name = "f".repeat(100);
+    let source = format!("mod a {{ fn {name}() where A: B {{}} }}");
+    let expected = format!("mod a {{\n    fn {name}()\n    where\n        A: B,\n    {{\n    }}\n}}\n");
+    check(
+        source.as_bytes(),
+        expected.as_bytes(),
+        Edition::E2021,
+        StyleEdition::E2024,
+    );
+}
+
+/// The braces of a branch belong to the call, also around one `match` or `loop`.
+#[test]
+fn a_cfg_select_branch_keeps_its_braces_around_one_expression() {
+    let source = b"cfg_select! {
+    unix => { match a { _ => 1 } }
+    windows => { loop { break 1; } }
+    _ => { a( ) }
+}
+";
+    let expected = b"cfg_select! {
+    unix => {
+        match a {
+            _ => 1,
+        }
+    }
+    windows => {
+        loop {
+            break 1;
+        }
+    }
+    _ => { a() }
+}
+";
+    check_launch_pairs(source, expected);
+}
+
+/// Rows that keep their source move with their item. Rustfmt moves them again on each pass over a definition.
+#[test]
+fn kept_rows_in_a_definition_move_once() {
+    let source = b"mod a {
+macro_rules! define {
+    () => {
+        #[repr(C, align(2)
+            // a
+        )]
+        struct A;
+        const B
+            // b
+            : u8 = 1;
+    };
+}
+}
+";
+    let expected = b"mod a {
+    macro_rules! define {
+        () => {
+            #[repr(C, align(2)
+                // a
+            )]
+            struct A;
+            const B
+                // b
+                : u8 = 1;
+        };
+    }
+}
+";
+    check_launch_pairs(source, expected);
+}
+
+/// The compiler reads `doc` itself, also when its value is a macro call. Such a value once made the whole file look like
+/// the input of another macro, so imports kept their order and wrapped lists got no final comma.
+#[test]
+fn a_macro_call_as_a_documentation_value_protects_no_item() {
+    let source = b"#![doc = include_str!(\"../README.md\")]
+#![cfg_attr(docsrs, doc = include_str!(\"../docs.md\"), feature(doc_cfg))]
+use b;
+use a;
+#[doc = concat!(\"a\", \"b\")]
+struct A { first: Vec<u8> }
+";
+    let expected = b"#![doc = include_str!(\"../README.md\")]
+#![cfg_attr(docsrs, doc = include_str!(\"../docs.md\"), feature(doc_cfg))]
+use a;
+use b;
+#[doc = concat!(\"a\", \"b\")]
+struct A {
+    first: Vec<u8>,
+}
+";
+    check_launch_pairs(source, expected);
+    let read = b"#![cfg_attr(docsrs, doc = include_str!(\"../docs.md\"), observe)]\nuse b;\nuse a;\n";
+    check_launch_pairs(read, read);
+}
+
+/// One keyword needs no `in`, as in rustfmt. An attribute or an unknown macro can read the word, so it stays there.
+#[test]
+fn a_scope_of_one_keyword_loses_in() {
+    let source = b"pub(in crate) fn f() {}
+struct A { pub(in super) a: u8, pub(in super::super) b: u8 }
+#[observe]
+pub(in self) use a::b;
+call!(pub(in crate) fn f() {});
+";
+    let expected = b"pub(crate) fn f() {}
+struct A {
+    pub(super) a: u8,
+    pub(in super::super) b: u8,
+}
+#[observe]
+pub(in self) use a::b;
+call!(
+    pub(in crate) fn f() {}
+);
+";
+    check_launch_pairs(source, expected);
+}
+
+/// A block in the input of an unknown macro gets a layout that keeps each brace, comma and semicolon. The rules for
+/// ordinary code remove them, and the formatter then kept the source rows of the whole call.
+#[test]
+fn a_block_in_a_macro_keeps_its_tokens_and_gets_a_layout() {
+    let source = b"fn f() {
+    call!(a, { match x { 1 => { a } 2 => b }; while x {}; ((x)) });
+}
+";
+    let expected = b"fn f() {
+    call!(a, {
+        match x {
+            1 => {
+                a
+            }
+            2 => b
+        };
+        while x {};
+        ((x))
+    });
+}
+";
+    check_launch_pairs(source, expected);
+}
+
+/// An element with an attribute keeps one attribute when another element cannot fit. The element took a text from the
+/// cache that had the attribute already, so each pass added one more.
+#[test]
+fn a_list_that_cannot_fit_repeats_no_attribute() {
+    let source = b"const M: X = [
+    #[cfg(feature = \"unstable\")]
+    Segment::INFO,
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA::INFO,
+];
+";
+    check_launch_pairs(source, source);
+}
+
+/// A row does not end with a space. rustfmt leaves one behind a visibility whose type moves to the next row. It leaves
+/// a row of spaces in front of a brace or a comment behind a name that cannot fit. It reports an internal error for each.
+#[test]
+fn a_break_behind_a_visibility_or_a_name_leaves_no_space() {
+    let field = b"pub struct A(pub(in crate::module) Baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa<Bbbbbbbbbbbbbbbb>);
+";
+    let rows = b"pub struct A(
+    pub(in crate::module)
+        Baaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa<Bbbbbbbbbbbbbbbb>,
+);
+";
+    check_launch_pairs(field, rows);
+    let source = b"mod a {
+    mod b {
+        fn gcd_sizes() { x(); }
+    }
+}
+";
+    let expected = b"mod a {
+    mod b {
+        fn gcd_sizes()
+        {
+            x();
+        }
+    }
+}
+";
+    check_options(source, expected, width(17, Heuristics::Default));
+    let comment = b"fn dst() {
+    struct MyHeader {
+        // Things go here
+    }
+}
+";
+    check_options(comment, comment, width(22, Heuristics::Default));
+}
+
+/// Some forms need more columns than their text: a `?` at the end of a chain, a value behind `return` or `break`, and
+/// the brackets of a slice type. A function type without parameters must also fit. Each row here passes a limit by the
+/// least amount. The one-row form ignored it, and rustfmt broke the row.
+#[test]
+fn one_row_forms_reserve_their_free_columns() {
+    check_launch!("statement-layout/reserved-columns");
+}
+
+/// rustfmt counts bytes in front of a brace, a last argument and a repeat count. The one-row form counted columns, so
+/// rustfmt broke each row with an accent near the limit.
+#[test]
+fn one_row_forms_count_the_bytes_of_literals() {
+    check_launch!("statement-layout/literal-bytes");
+}
+
+/// The source rows of a macro call keep their places when a literal in the call starts left of them. Each pass moved the
+/// rows by one more step, so the formatter declined the function.
+#[test]
+fn source_rows_of_a_macro_call_stay_in_each_pass() {
+    let source = b"fn f() {
+    call(
+        indoc! {
+            \"one
+    \"},
+        b,
+    );
+    let step = bash(indoc! {
+    r#\"
+        echo \"id=${ID}\"
+    \"#})
+    .id(\"id\");
+}
+";
+    check_launch_pairs(source, source);
+}
+
+/// A macro call that is only too deep at its place has a layout at another one. The call kept its source rows at the
+/// deep place, so each pass moved the closure around it to the right.
+#[test]
+fn a_macro_call_that_is_too_deep_moves_its_caller() {
+    let source = b"fn f() -> Result<()> {
+    let file =
+        File::create(path).with_context(|| format!(\"failed to create '{}'\", path.display()))?;
+}
+";
+    let expected = b"fn f() -> Result<()> {
+    let file = File::create(
+        path,
+    )
+    .with_context(|| {
+        format!(
+            \"failed to create '{}'\",
+            path.display()
+        )
+    })?;
+}
+";
+    check_options(source, expected, width(31, Heuristics::Default));
+}
+
+/// An index behind a chain of several rows starts at its real column. rustfmt adds the indentation twice, finds no room
+/// for the cast and breaks the row after `256`.
+#[test]
+fn an_index_behind_a_chain_starts_at_its_real_column() {
+    let source = b"fn f() {
+    impl S {
+        fn g(&mut self) {
+            for block in blocks {
+                if block.ready {
+                    for data in block.data {
+                        for (index, prior) in priors.iter().enumerate() {
+                            self.populations[index].bucket_populations.slice_mut()[256 * (*prior as usize) + *val as usize + stride] += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+";
+    let expected = b"fn f() {
+    impl S {
+        fn g(&mut self) {
+            for block in blocks {
+                if block.ready {
+                    for data in block.data {
+                        for (index, prior) in priors.iter().enumerate() {
+                            self.populations[index]
+                                .bucket_populations
+                                .slice_mut()[256 * (*prior as usize)
+                                + *val as usize
+                                + stride] += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+";
+    check_options(source, expected, width(80, Heuristics::Default));
+}
+
+/// The pattern of `matches!` can start with a bar. It read as a closure, and a new block around its body broke the code.
+/// rustfmt still adds the block.
+#[test]
+fn a_pattern_with_a_bar_in_front_gets_no_block() {
+    let source = b"fn f() {
+    let a = matches!(
+        item.body,
+        | ItemBody::TableHead
+        | ItemBody::TableRow
+        | ItemBody::TableCell
+    );
+    let b = matches!(find(|first, second| the_name_of_a_long_value), None);
+}
+";
+    let expected = b"fn f() {
+    let a = matches!(
+        item.body,
+        | ItemBody::TableHead
+        | ItemBody::TableRow
+        | ItemBody::TableCell
+    );
+    let b = matches!(
+        find(|first, second| {
+            the_name_of_a_long_value
+        }),
+        None
+    );
+}
+";
+    check_options(source, expected, width(47, Heuristics::Default));
+}
+
+/// Random edits of real code gave each of these forms. The formatter added, lost or moved a token, changed its own result
+/// in the next run, or stopped with a panic. rustc rejects most of the forms later, but an editor formats them before.
+#[test]
+fn edited_code_keeps_its_tokens() {
+    for source in [
+        // Macro input and definitions.
+        "fn f() { println!(mod a; ()); }",
+        "macro_rules! a { () => { ; 2 } }",
+        "macro_rules! a { () => {} () => {} }",
+        "macro_rules! a { () => {} /// one\n}",
+        "macro a { () => {}; () => {} }",
+        "fn f() { a::<{ b as c }>::d!(); }",
+        "const A: matches!(b, c) + d;",
+        // Attributes and visibility.
+        "fn f() { if #[a] let b = c {} }",
+        "fn f() { while #[inline] let () = a {} }",
+        "fn f() { || { #![a] x } }",
+        "fn f() { || #[a] { x } }",
+        "fn f() { || #[a] return }",
+        "fn f() { match a { # ![cfg(b)] c => d } }",
+        "#[a()] pub(in crate) mod b;",
+        // Guards in a pattern.
+        "fn f() { match a { (b if c) => d } }",
+        "fn f() { match a { A(b if c, d) => e } }",
+        "fn f() { for a if b in c {} }",
+        "fn f() { for a if {} in b { c() } }",
+        // Modifiers, paths and bounds.
+        "fn f() { async use { a } }",
+        "fn f() { for<> async {} }",
+        "default const {}",
+        "unsafe gen fn f() {}",
+        "use a::{::b};",
+        "use a::{::{b, c}};",
+        "use ::crate::a;",
+        "type A = B<C:>;",
+        "type A = dyn b + const use<>;",
+        "fn f<A: b + const 'static>() {}",
+        "struct A<B = c + [const] d>();",
+    ] {
+        formatter_check::input(source.as_bytes());
+    }
+}
+
+/// Each of these forms stopped the layout of its whole file.
+#[test]
+fn a_rare_form_does_not_stop_its_file() {
+    for (source, expected) in [
+        ("type A=B<const { 1 }>;", "type A = B<const { 1 }>;\n"),
+        ("type A=fn(mut a: u8,&b: u8);", "type A = fn(mut a: u8, &b: u8);\n"),
+        (
+            "impl a where b: c // one\n+, {}",
+            "impl a where\n    b: c // one\n+,\n{\n}\n",
+        ),
+        ("fn f(){a{..  ..b}}", "fn f() {\n    a { .. ..b }\n}\n"),
+        ("fn f(){a{b: c, #[d] ..}}", "fn f() {\n    a{b: c, #[d] ..}\n}\n"),
+    ] {
+        for style in STYLES {
+            check_options(source.as_bytes(), expected.as_bytes(), Options::new(style));
+        }
+        formatter_check::input(source.as_bytes());
+    }
+}
+
+/// A block in front of a call, a range or an operator ends a statement. So a closure or an arm gets no new braces around
+/// such a body. rustfmt adds them: `{}().next(..)` then reads as an empty block and a call of `()`.
+#[test]
+fn a_new_block_does_not_split_its_expression() {
+    let source = b"fn f() {
+    let a = || {}().next(a | { (); });
+    let the_first_long_name = |the_second_long_name| unsafe { the_third_long_name_of_a_value }(the_fourth_long_name, c);
+    match a {
+        1 => call! { a, b } || the_first_long_name_of_a_value(the_second_long_name_of_a_value, the_third_long_name),
+        2 => call! { a }..b,
+        _ => c,
+    }
+}
+";
+    let expected = b"fn f() {
+    let a = || {}().next(a | { (); });
+    let the_first_long_name =
+        |the_second_long_name| unsafe { the_third_long_name_of_a_value }(the_fourth_long_name, c);
+    match a {
+        1 =>
+            call! { a, b }
+                || the_first_long_name_of_a_value(
+                    the_second_long_name_of_a_value,
+                    the_third_long_name,
+                ),
+        2 => call! { a }..b,
+        _ => c,
+    }
+}
+";
+    check_launch_pairs(source, expected);
+}
+
+/// A tuple index can hold the dot of the next member, also at the end of a row. The member was lost. An unknown macro can
+/// see that `0.` is one token, so its input keeps the gap.
+#[test]
+fn a_tuple_index_can_hold_the_dot_of_the_next_member() {
+    let source = b"fn f() {
+    self.0.
+        iter().
+        map(g);
+    let a = x.0. name + x.1. 2 + x.1. 2.3;
+    call!(x.0. name, x.1. 2);
+}
+";
+    let older = b"fn f() {
+    self.0.iter().map(g);
+    let a = x.0.name + x.1 .2 + x.1 .2 .3;
+    call!(x.0. name, x.1. 2);
+}
+";
+    let newer = b"fn f() {
+    self.0.iter().map(g);
+    let a = x.0.name + x.1.2 + x.1.2.3;
+    call!(x.0. name, x.1. 2);
+}
+";
+    check_launch_styles(source, older, newer);
+}
+
+/// rustfmt removes `::` in front of parentheses and each constraint of a method. The first change makes a call of a type.
+/// In a type, the mark is optional.
+#[test]
+fn an_expression_keeps_its_generic_arguments() {
+    let source = b"type A = dyn Fn::(u8) -> u8;
+fn f(x: impl Iterator<Item:>) {
+    let a = (Vec::(u8),Vec::());
+    a.b::<A,B:C>(1);
+    a.b::<B=C>(1);
+    a.await::<B>();
+    match a {
+        Some::(x) => 1,
+        _ => 2,
+    }
+}
+";
+    let expected = b"type A = dyn Fn(u8) -> u8;
+fn f(x: impl Iterator<Item: >) {
+    let a = (Vec::(u8), Vec::());
+    a.b::<A, B: C>(1);
+    a.b::<B = C>(1);
+    a.await::<B>();
+    match a {
+        Some::(x) => 1,
+        _ => 2,
+    }
+}
+";
+    check_launch_pairs(source, expected);
+}
+
+/// An empty statement between two comments keeps its semicolon, and a comment without a text stays a comment. rustfmt
+/// removes the semicolon, so the first comment takes the second one. It deletes the comment without a text.
+#[test]
+fn an_empty_statement_between_two_comments_stays() {
+    let source = b"fn f() {
+    // one
+    ;// two
+    a(); // three
+    ;; /* four */
+    loop {
+        break //
+    }
+}
+";
+    let expected = b"fn f() {
+    // one
+    ; // two
+    a(); // three
+    ; /* four */
+    loop {
+        break; //
+    }
+}
+";
+    check_launch_pairs(source, expected);
+}
+
+/// Before edition 2024, `#\"` is a mark and a string. The formatter read the text with the rules of edition 2024 and gave
+/// the rows of the string a new indentation.
+#[test]
+fn a_string_behind_a_hash_keeps_its_bytes() {
+    let source = b"fn f() {
+  call!{#\"
+\t(module
+  )\"};
+}
+";
+    let expected = b"fn f() {
+    call! {#\"
+\t(module
+  )\"};
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+    formatter_check::input(source);
 }

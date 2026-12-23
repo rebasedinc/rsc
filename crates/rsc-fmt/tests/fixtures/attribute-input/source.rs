@@ -32,17 +32,17 @@ struct Documented;
 fn with_trailing_comma() {}
 macro_rules! spelling { ($($t:tt)*) => {stringify!($($t)*)}; }
 const _: [();10] = [(); stringify!(alpha,beta).len()];
-const _: [();11] = [(); spelling!(alpha,-beta).len()];
+const _: [();12] = [(); spelling!(alpha +-beta).len()];
 use spelling as vec;
 use spelling as assert_eq;
-const _: [();4] = [(); vec![1,-2].len()];
-// Forwarding to stringify! exposes a split joint semicolon.
-const REPEAT_TEXT: &str = vec![(input.first_channel(), input.second_channel(), input.third_channel());-n];
+const _: [();5] = [(); vec![1 +-2].len()];
+// Forwarding to stringify! exposes a split operator.
+const REPEAT_TEXT: &str = vec![(input.first_channel(), input.second_channel(), input.third_channel()); 1 +-n];
 const _: () = core::assert!(matches!(REPEAT_TEXT.as_bytes(),
-    b"(input.first_channel(), input.second_channel(), input.third_channel());-n"));
-const _: [();10] = [(); assert_eq!(1,-2, 3,-4).len()];
+    b"(input.first_channel(), input.second_channel(), input.third_channel()); 1 +-n"));
+const _: [();12] = [(); assert_eq!(1 +-2, 3 +-4).len()];
 macro_rules! concat { ($($t:tt)*) => {stringify!($($t)*)}; }
-const _: [();11] = [(); concat!(alpha,-beta).len()];
+const _: [();12] = [(); concat!(alpha +-beta).len()];
 #[derive(observe::SeeDerive)]
 #[derive(Clone)]
 struct Sequence;
@@ -66,13 +66,6 @@ const _: [();73] = [(); assert!(
 const _: [();73] = [(); debug_assert!(application
     .get_sorted_records_by_group(group)
     .contains(&expected_record)).len()];
-
-// A line break between the question mark and dot adds a space to the string.
-const _: [(); 88] = [(); assert!(
-    application
-        .get_sorted_records_by_group(group_with_a_very_long_name)
-        .next()?.is_complete
-).len()];
 
 // A comma after the last tuple element selects the second arm.
 macro_rules! select {

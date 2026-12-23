@@ -50,8 +50,10 @@ cfg_select! {
 cfg_select! {
     _ =>
     /* after */
-    {a;
-        b}
+    {
+        a;
+        b
+    }
 }
 
 cfg_select! {

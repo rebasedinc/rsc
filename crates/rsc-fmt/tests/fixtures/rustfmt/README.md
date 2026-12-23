@@ -16,8 +16,8 @@ Both profiles of issue 2973 use one target that preserves the original macro inp
 The pinned formatter adds seven spaces inside one literal. Rust exposes those spaces through `stringify!`.
 The target restores that literal and keeps every other reference byte. [Pinned target](expected/issue-2973.rs) · [Preserved target](preserved/issue-2973.rs)
 
-Both profiles of the block array example use a native target. It splits the array as the pinned formatter does.
-The pinned formatter also adds a trailing comma. A caller-defined `vec!` macro can select a different rule when it sees that comma. [Source](source/configs/indent_style/block_array.rs) · [Pinned target](expected/configs/indent_style/block_array.rs) · [Native target](preserved/configs/indent_style/block_array.rs)
+Both profiles of issue 5738 use a native target. The pinned formatter leaves the bound without its layout and keeps the rows of two enums.
+The target gives both enums the ordinary layout. [Pinned target](expected/crash-on-enum-generics/issue_5738.rs) · [Native target](preserved/crash-on-enum-generics/issue_5738.rs)
 
 ## Comment preservation
 
@@ -40,29 +40,21 @@ The [formatter guide](../../../../../docs/content/formatter.md#when-rustfmt-chan
 
 | Input | Observable difference | Exact target |
 | --- | --- | --- |
-| [Issue 1468](source/issue-1468.rs) | A comma inside a tuple selects another macro arm. | [Indent the opaque invocation one level inside its function. Keep the relative positions of its rows.](preserved/issue-1468.rs) |
+| [Issue 1468](source/issue-1468.rs) | A comma inside a tuple selects another macro arm. | [Lay out both calls. Omit the two added commas.](preserved/issue-1468.rs) |
 | [Constant blocks](source/const-block-items.rs) | An attribute on the last block sees private visibility after rustfmt removes `pub`. | [Keep `pub` and match all other bytes.](preserved/const-block-items.rs) |
 | [Module order](source/configs/reorder_modules/true.rs) and [numbered modules](source/reorder_modules/enabled_style_edition_2024.rs) | Sorting declarations changes which definition of a macro reaches each sibling. The compiler reports `[2, 1]` instead of `[1, 2]`. | Use each source. Only the order differs. |
-| [Issue 2164](source/issue-2164.rs) | A local `Debug` derive counts 114 commas instead of 79 in the binding. | [Keep the original commas and punctuation spacing in the wrapped types.](preserved/issue-2164.rs) |
-| [Issue 2256](source/issue-2256.rs) | Removing four empty imports breaks a crate that expects the `unused_imports` lint. | [Restore the four imports and keep the reference comments.](preserved/issue-2256.rs) |
+| [Issue 2164](source/issue-2164.rs) | A local `Debug` derive counts 114 commas instead of 79 in the binding. | [Lay out the wrapped types. Omit the 35 added commas.](preserved/issue-2164.rs) |
+| [Issue 2256](source/issue-2256.rs) | Removing four empty imports breaks a crate that expects the `unused_imports` lint. | [Restore the four imports.](preserved/issue-2256.rs) |
 | [Issue 5027](source/issue_5027.rs) | An attribute on the implementation sees a private associated type after formatting. | [Restore only `pub` and the following space.](preserved/issue_5027.rs) |
 | [Issue 6558](source/issue_6558.rs) | Removing `use self;` removes one compiler error. In isolation, the file then compiles. | Use the source. Only that line differs from the [reference](expected/issue_6558.rs). |
-| [Conditional branches](source/cfg_select/cfg_select_edge_cases.rs) | A local macro reads different braces, commas and gaps in 20 calls per style. | Keep each branch input in [2021](preserved/style-2021/cfg_select/cfg_select_edge_cases.rs) and [2024](preserved/style-2024/cfg_select/cfg_select_edge_cases.rs). |
-| [Branch braces](source/cfg_select/control_brace_style_always_same_line.rs) | Formatting changes the string for five calls, including `_ => { x }`. | [Keep the braces, commas and visible gaps.](preserved/cfg_select/control_brace_style_always_same_line.rs) |
-| [Issue 7045](source/cfg_select/issue_7045.rs) | The macro sees a new import order, different gaps and extra commas. | [Keep both platform branches in source order.](preserved/cfg_select/issue_7045.rs) |
-| [Block expression](source/expr-block.rs) | A local `vec!` receives one more comma. | [Omit only the added comma.](preserved/expr-block.rs) |
-| [Tuple](source/tuple.rs) | The last argument inside `vec!` gains a comma. | Keep the original separators in [2021](preserved/style-2021/tuple.rs) and [2024](preserved/style-2024/tuple.rs). |
-| [Issue 3987](source/issue-3987/format_macro_bodies_true.rs) | An attribute counts zero field commas in the second definition. | [Restore the field comma.](preserved/issue-3987/format_macro_bodies_true.rs) |
-| [Issue 7056](source/issue-7056.rs) | An attribute sees a new separator in `old_macro`. | [Omit only that separator.](preserved/issue-7056.rs) |
-| [Issue 7136](source/issue_7136.rs) | Seven rules gain a separator. The `<` in `Foo< >` becomes joint with `>`. | [Keep the seven endings and the gap.](preserved/issue_7136.rs) |
-| [Issue 7088](source/cfg_select/issue_7088_unstable.rs) | A local `cfg_select!` forwards its input to `stringify!`. Three new spaces change two strings. | [Keep the three pairs of tokens adjacent.](preserved/cfg_select/issue_7088_unstable.rs) |
+| [Conditional branches](source/cfg_select/cfg_select_edge_cases.rs) | A local macro reads different braces and commas. | Keep the braces and commas of each branch in [2021](preserved/style-2021/cfg_select/cfg_select_edge_cases.rs) and [2024](preserved/style-2024/cfg_select/cfg_select_edge_cases.rs). |
+| [Branch braces](source/cfg_select/control_brace_style_always_same_line.rs) | A local macro reads different braces and commas, as in `_ => { x }`. | [Keep the braces and commas.](preserved/cfg_select/control_brace_style_always_same_line.rs) |
+| [Issue 7045](source/cfg_select/issue_7045.rs) | A local macro reads two more commas. | [Omit the two commas behind the last branches.](preserved/cfg_select/issue_7045.rs) |
+| [Issue 7136](source/issue_7136.rs) | The `<` in `Foo< >` becomes joint with `>`. | [Keep the gap.](preserved/issue_7136.rs) |
 | [Issue 2479](source/issue-2479.rs) | A custom `Debug` derive records the spelling of the last variant. | [Keep `TOGGLE` without a trailing comma.](preserved/issue-2479.rs) |
 | [Adjacent derives](source/configs/merge_derives/true.rs) | A custom `Eq` derive loses the later `Debug` attribute on four enums. | [Keep the separate derives on each enum.](preserved/configs/merge_derives/true.rs) |
-| [Empty where clauses](source/where-clause/empty-where-ret-ty-style-edition-2024.rs) | Removing `where` selects another macro arm. An attribute also sees one fewer keyword in the macro definition. | [Keep both keywords in the macro tokens.](preserved/where-clause/empty-where-ret-ty-style-edition-2024.rs) |
+| [Empty where clauses](source/where-clause/empty-where-ret-ty-style-edition-2024.rs) | Removing `where` selects another macro arm. | [Keep `where` in the call.](preserved/where-clause/empty-where-ret-ty-style-edition-2024.rs) |
 | [Duplicate imports](source/imports/imports_granularity_default-with-dups.rs) | Removing `::self` imports a function that can shadow another function. | [Keep the suffix on the second import.](preserved/imports_granularity_default-with-dups.rs) |
 | [Issue 5270](source/issue-5270/merge_derives_true.rs) | A custom derive can inspect a later `#[derive(Clone)]`. Merging them hides that attribute. | Use the source. Only the two merges differ. |
 | [Issue 5730](source/issue_5730.rs) | Removing the empty statement breaks a caller that expects the `redundant_semicolons` lint. | Use the source. Only the semicolon inside the expansion differs. |
-| [Issue 5735](source/issue_5735.rs) | A method attribute sees brackets instead of braces around the input to `vec!`. | [Keep the braces and use the normal space before a braced invocation.](preserved/issue_5735.rs) |
-| [Macro rule separator](source/macro_not_expr.rs) | An attribute on the definition reports a new semicolon after the last arm. | Use the source. Only that semicolon differs. |
 | [Block documentation](source/6639-non-idempotent-block-doc-comments) | A macro receives the spaces before `*/` as part of the documentation string. | Use the source for `inner-block-doc-comment`, `naive-outer-block-comment`, `outer-block-doc-comment` and `rustc-sample-2`. |
-| [Markdown](source/markdown-comment.rs) | Trimming a single space changes the text of two documentation attributes. | [Trim ordinary comments only.](preserved/markdown-comment.rs) |

@@ -3,22 +3,18 @@
 // Original issue
 fn main() {
     let a = cfg_select! {
-        feature = "foo" => {
-            {
-                let bar = "foo";
-                bar.to_owned()
-            }
-        }
+        feature = "foo" => {{
+            let bar = "foo";
+            bar.to_owned()
+        }}
         _ => String::new(),
     };
 
     let with_trailing_double_block_comma = cfg_select! {
-        feature = "foo" => {
-            {
-                let bar = "foo";
-                bar.to_owned()
-            }
-        },
+        feature = "foo" => {{
+            let bar = "foo";
+            bar.to_owned()
+        }},
         _ => String::new(),
     };
 
@@ -68,12 +64,12 @@ fn miri_issues() {
         // Because we immediately make the socket non-blocking after creation, that
         // is always guaranteed.
         unix => {{
-            use std::os::fd::{IntoRawFd, FromRawFd};
+            use std::os::fd::{FromRawFd, IntoRawFd};
             let raw_fd = socket.into_raw_fd();
             unsafe { TcpListener::from_raw_fd(raw_fd) }
         }},
         windows => {{
-            use std::os::windows::io::{IntoRawSocket, FromRawSocket};
+            use std::os::windows::io::{FromRawSocket, IntoRawSocket};
             let raw_socket = socket.into_raw_socket();
             unsafe { TcpListener::from_raw_socket(raw_socket) }
         }},
@@ -89,12 +85,12 @@ fn miri_issues() {
         // Because we immediately make the socket non-blocking after creation, that
         // is always guaranteed.
         unix => {{
-            use std::os::fd::{IntoRawFd, FromRawFd};
+            use std::os::fd::{FromRawFd, IntoRawFd};
             let raw_fd = socket.into_raw_fd();
             unsafe { TcpStream::from_raw_fd(raw_fd) }
         }},
         windows => {{
-            use std::os::windows::io::{IntoRawSocket, FromRawSocket};
+            use std::os::windows::io::{FromRawSocket, IntoRawSocket};
             let raw_socket = socket.into_raw_socket();
             unsafe { TcpStream::from_raw_socket(raw_socket) }
         }},

@@ -1,0 +1,746 @@
+//! Blocks: their statements, the gaps between them, and the comments in the gaps.
+
+use crate::ast::{ASYNC, CONST, GEN, Id, K, NONE, SEMI, TRY};
+use crate::comments::{last_width, rows};
+use crate::expr::{Assign, Rhs};
+use crate::lists::ends_in_line_comment;
+use crate::shape::{Indent, Shape};
+use crate::text::{P, Text, first_line, last_line, pos};
+use crate::{Engine, R};
+use alloc::vec::Vec;
+
+/// The mode of a block in the table of layouts.
+const BLOCK: u8 = 1 << 7;
+
+pub(crate) fn newlines(s: &[u8]) -> usize {
+    s.iter().filter(|b| **b == b'\n').count()
+}
+
+/// `push_vertical_spaces`: at least one line end and at most one blank row.
+fn vertical(out: &mut Vec<u8>, n: usize) {
+    let before = out.iter().rev().take_while(|b| **b == b'\n').count();
+    let n = if n + before > 2 {
+        2usize.saturating_sub(before)
+    } else if n + before < 1 {
+        1
+    } else {
+        n
+    };
+    out.resize(out.len() + n, b'\n');
+}
+
+pub(crate) fn pad(out: &mut Vec<u8>, n: usize) {
+    out.resize(out.len() + n, b' ');
+}
+
+pub(crate) fn row(out: &mut Vec<u8>, n: usize) {
+    out.push(b'\n');
+    pad(out, n);
+}
+
+/// One part of a gap: a comment or the bytes between two comments.
+struct Slice {
+    comment: bool,
+    lo: usize,
+    hi: usize,
+}
+
+impl<'a> Engine<'a> {
+    /// `CommentCodeSlices`: line comments on successive rows are one part with their line ends.
+    fn slices(&self, lo: u32, hi: u32) -> Vec<Slice> {
+        let s = self.ast.text(lo, hi);
+        let comments = &self.ast.comments;
+        let mut i = comments.partition_point(|c| c.0 < lo);
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < s.len() {
+            let next = comments.get(i).filter(|c| c.0 < hi);
+            let Some(c) = next else {
+                out.push(Slice {
+                    comment: false,
+                    lo: at,
+                    hi: s.len(),
+                });
+                break;
+            };
+            let start = (c.0 - lo) as usize;
+            out.push(Slice {
+                comment: false,
+                lo: at,
+                hi: start,
+            });
+            let end_of = |c: &(u32, u32, bool)| {
+                let end = (c.1.min(hi) - lo) as usize;
+                if c.2 && s.get(end) == Some(&b'\n') {
+                    end + 1
+                } else {
+                    end
+                }
+            };
+            let mut end = end_of(c);
+            i += 1;
+            if c.2 {
+                while let Some(c) = comments.get(i).filter(|c| c.0 < hi) {
+                    let start = (c.0 - lo) as usize;
+                    if !s[end..start].iter().all(|b| matches!(b, b' ' | b'\t')) {
+                        break;
+                    }
+                    end = end_of(c);
+                    i += 1;
+                }
+            }
+            out.push(Slice {
+                comment: true,
+                lo: start,
+                hi: end,
+            });
+            at = end;
+        }
+        out
+    }
+
+    /// `format_missing_with_indent`: the gap in front of a statement or an item.
+    pub(crate) fn gap(&self, out: &mut Vec<u8>, lo: u32, hi: u32, indent: usize) {
+        if lo < hi {
+            self.gap_parts(out, lo, hi, indent);
+            pad(out, indent);
+        } else if !out.is_empty() {
+            row(out, indent);
+        }
+    }
+
+    /// `format_missing_no_indent`.
+    pub(crate) fn gap_no_indent(&self, out: &mut Vec<u8>, lo: u32, hi: u32, indent: usize) {
+        if lo < hi {
+            self.gap_parts(out, lo, hi, indent);
+        } else if !out.is_empty() {
+            out.push(b'\n');
+        }
+    }
+
+    /// `format_missing`.
+    pub(crate) fn missing(&self, out: &mut Vec<u8>, lo: u32, hi: u32, indent: usize) {
+        if lo >= hi {
+            return;
+        }
+        if self.ast.text(lo, hi).trim_ascii() == b";" {
+            out.push(b';');
+        } else {
+            self.gap_parts(out, lo, hi, indent);
+        }
+    }
+
+    /// `format_missing_inner` for a gap with bytes.
+    fn gap_parts(&self, out: &mut Vec<u8>, lo: u32, hi: u32, indent: usize) {
+        let s = self.ast.text(lo, hi);
+        if s.trim_ascii().is_empty() {
+            vertical(out, newlines(s));
+            return;
+        }
+        for part in self.slices(lo, hi) {
+            let text = &s[part.lo..part.hi];
+            if part.comment {
+                self.gap_comment(out, lo, s, &part, indent);
+            } else if !text.trim_ascii().is_empty() {
+                gap_code(out, text, indent);
+            } else if newlines(text) > 0 {
+                vertical(out, newlines(text));
+            }
+        }
+    }
+
+    /// `process_comment`.
+    fn gap_comment(&self, out: &mut Vec<u8>, lo: u32, s: &[u8], part: &Slice, indent: usize) {
+        let text = &s[part.lo..part.hi];
+        let front = self.ast.src[..lo as usize + part.lo]
+            .iter()
+            .rev()
+            .find(|b| !matches!(b, b' ' | b'\t'));
+        let mut same_row = false;
+        let at = if front.is_none_or(|b| matches!(b, b'{' | b'\n')) {
+            if front == Some(&b'{') {
+                out.push(b'\n');
+            }
+            pad(out, indent);
+            indent
+        } else if self.cfg.e24 && !s.starts_with(b"\n") {
+            same_row = true;
+            out.push(b' ');
+            indent
+        } else {
+            out.push(b' ');
+            last_width(out)
+        };
+        if same_row {
+            first_row(out, text, at);
+        } else {
+            out.extend_from_slice(&rows(text, at, self.cfg.e24));
+        }
+        let next = s[part.hi..].iter().find(|b| !matches!(b, b' ' | b'\t'));
+        let block = text.trim_ascii_end().ends_with(b"*/");
+        if !(block && matches!(next, Some(b'\n' | b'\r'))) {
+            out.push(b'\n');
+        }
+    }
+
+    /// `close_block`: the comments behind the last statement and the close brace. `indent` is the indentation of the
+    /// statements.
+    pub(crate) fn close(&self, out: &mut Vec<u8>, lo: u32, hi: u32, indent: usize, unindent: bool) {
+        let outer = indent - 4;
+        if lo >= hi || !self.ast.has_comment(lo, hi) {
+            row(out, outer);
+            out.push(b'}');
+            return;
+        }
+        let s = self.ast.text(lo, hi);
+        let first = s.iter().position(|b| *b == b'/').unwrap_or(s.len());
+        let right = last_width(&s[..first]) > last_width(s);
+        let at = if unindent && !right { outer } else { indent };
+        let mut last = 0;
+        let mut prev_newline = false;
+        let mut extra = false;
+        for part in self.slices(lo, hi) {
+            let text = &s[part.lo..part.hi];
+            if part.comment {
+                let between = &s[last..part.lo];
+                let mut same = !between.contains(&b'\n');
+                let column = 1 + last_width(out).max(at);
+                // The comment has 80 columns at most, with the text in front of it.
+                same &= self.cfg.e24 || column <= self.cfg.max.min(80).max(at);
+                if same && self.cfg.e24 {
+                    out.push(b' ');
+                    first_row(out, text, at);
+                } else if same {
+                    out.push(b' ');
+                    out.extend_from_slice(&rows(text, column, self.cfg.e24));
+                } else {
+                    if newlines(between) >= 2 || extra {
+                        out.push(b'\n');
+                    }
+                    row(out, at);
+                    out.extend_from_slice(&rows(text, at, self.cfg.e24));
+                }
+            } else if text.iter().all(|b| b.is_ascii_whitespace() || *b == b';') {
+                extra = prev_newline && text.contains(&b'\n');
+                continue;
+            } else {
+                row(out, at);
+                out.extend_from_slice(text.trim_ascii());
+            }
+            prev_newline = text.ends_with(b"\n");
+            extra = false;
+            last = part.hi;
+        }
+        row(out, outer);
+        out.push(b'}');
+    }
+
+    /// The start of the span that rustc gives to a block.
+    fn block_lo(&self, id: Id) -> u32 {
+        let n = self.ast.get(id);
+        if n.flags & (ASYNC | CONST | GEN | TRY) != 0 {
+            n.a
+        } else {
+            n.lo
+        }
+    }
+
+    /// `is_simple_block`: the only statement of the block, when it is an expression without comments around it.
+    pub(crate) fn simple_block(&self, id: Id) -> Option<Id> {
+        let n = self.ast.get(id);
+        if n.kind != K::Block || n.kids.len != 1 {
+            return None;
+        }
+        let st = self.ast.kid(id, 0);
+        let s = self.ast.get(st);
+        if s.kind != K::StExpr || s.flags & SEMI != 0 {
+            return None;
+        }
+        if self.ast.has_comment(self.block_lo(id), n.hi) || !self.ast.attrs(id).is_empty() {
+            return None;
+        }
+        Some(st)
+    }
+
+    /// `is_empty_block`.
+    pub(crate) fn is_empty_block(&self, id: Id) -> bool {
+        let n = self.ast.get(id);
+        (n.kids.len == 0 || !self.in_definition)
+            && self.ast.kids(id).iter().all(|s| self.kind(*s) == K::StEmpty)
+            && !self.ast.has_comment(self.block_lo(id), n.hi)
+            && !self.ast.has_inner_attr(id)
+    }
+
+    /// `rewrite_empty_block` from the brace.
+    fn empty_block(&mut self, id: Id, shape: Shape) -> R {
+        let n = self.ast.get(id);
+        if self.ast.kids(id).iter().any(|s| self.kind(*s) != K::StEmpty) || self.ast.has_inner_attr(id) {
+            return None;
+        }
+        let lo = self.block_lo(id);
+        if !self.ast.has_comment(lo, n.hi) {
+            if self.in_definition && n.kids.len > 0 {
+                let empty = ";".repeat(n.kids.len as usize);
+                return Some(self.buf.cat(&[P::S("{"), P::S(&empty), P::S("}")]));
+            }
+            return (shape.width >= 2).then(|| self.buf.cat(&[P::S("{}")]));
+        }
+        if self.flat_mode || lo != n.a || n.kids.len != 0 {
+            return None;
+        }
+        let comment = self.ast.text(n.a + 1, n.hi - 1).trim_ascii();
+        if comment.contains(&b'\n') || comment.starts_with(b"//") || comment.len() + 4 > shape.width {
+            return None;
+        }
+        let comment = self.buf.bytes(comment);
+        Some(self.buf.cat(&[P::S("{ "), P::T(comment), P::S(" }")]))
+    }
+
+    /// `rewrite_block_inner`: a block with the text in front of its label.
+    pub(crate) fn block_any(&mut self, id: Id, shape: Shape, prefix: &str, single: bool) -> R {
+        if single
+            && let Some(t) = self.single_line_block(id, shape, prefix)
+            && self.has_three_rows(id, shape)
+        {
+            return Some(t);
+        }
+        let t = self.block_text(id, shape, false)?;
+        let n = self.ast.get(id);
+        if n.b == 0 {
+            return Some(if prefix.is_empty() {
+                t
+            } else {
+                self.buf.cat(&[P::S(prefix), P::T(t)])
+            });
+        }
+        let label = self.label(n.lo, n.b);
+        Some(self.buf.cat(&[P::S(prefix), P::T(label), P::S(": "), P::T(t)]))
+    }
+
+    /// Does the only statement of a block stay on one row when the block is on rows?
+    fn has_three_rows(&mut self, id: Id, shape: Shape) -> bool {
+        let st = self.ast.kid(id, 0);
+        let at = Shape::indented(self.cfg.max, shape.indent.deeper());
+        match self.stmt(st, at, true) {
+            Some(t) => !self.buf.is_multi(t),
+            None => self.flat_mode || !self.ast.text(self.stmt_lo(st), self.ast.get(st).hi).contains(&b'\n'),
+        }
+    }
+
+    /// `rewrite_single_line_block`.
+    pub(crate) fn single_line_block(&mut self, id: Id, shape: Shape, prefix: &str) -> R {
+        let st = self.simple_block(id)?;
+        let x = self.stmt(st, shape.offset_left(prefix.len())?, true)?;
+        if self.buf.is_multi(x) {
+            return None;
+        }
+        let n = self.ast.get(id);
+        let (label, colon) = if n.b == 0 {
+            (Text::EMPTY, "")
+        } else {
+            (self.label(n.lo, n.b), ": ")
+        };
+        let t = self
+            .buf
+            .cat(&[P::S(prefix), P::T(label), P::S(colon), P::S("{ "), P::T(x), P::S(" }")]);
+        self.slack = self.slack.max(self.buf.extra_bytes(t));
+        (t.len() <= shape.width).then_some(t)
+    }
+
+    /// `rewrite_block_with_visitor` from the brace.
+    pub(crate) fn block_text(&mut self, id: Id, shape: Shape, else_follows: bool) -> R {
+        if let Some(t) = self.empty_block(id, shape) {
+            return Some(t);
+        }
+        if self.flat_mode {
+            return None;
+        }
+        if self.relaxed {
+            let t = self.strictly(|e| e.block_text(id, shape, else_follows))?;
+            return Some(self.clip_rows(t));
+        }
+        // Only the indentation changes the rows.
+        let at = Shape::legacy(0, shape.indent);
+        let flags = BLOCK | u8::from(else_follows) | u8::from(self.kept_by_rustfmt) << 1;
+        if let Some(t) = self.tables.memo.get(id, at, flags) {
+            return t;
+        }
+        let mut out = Vec::new();
+        self.visitor(|e| e.visit_block(&mut out, id, shape.indent, else_follows));
+        let t = Some(self.buf.bytes(&out));
+        self.tables.memo.insert(id, at, flags, t);
+        t
+    }
+
+    fn stmt_lo(&self, id: Id) -> u32 {
+        let n = self.ast.get(id);
+        if n.kind == K::StExpr {
+            self.ast.lo(self.ast.kid(id, 0))
+        } else {
+            self.ast.lo(id)
+        }
+    }
+
+    /// `visit_block`. The text goes behind `out`, because the comments in the row of the brace use its columns.
+    pub(crate) fn visit_block(&mut self, out: &mut Vec<u8>, id: Id, outer: Indent, else_follows: bool) {
+        let n = self.ast.get(id);
+        let ast = self.ast;
+        let kids = ast.kids(id);
+        let inner = outer.deeper();
+        let indent = inner.width();
+        out.reserve((n.hi - n.a) as usize + 64);
+        out.push(b'{');
+        let mut last = n.a + 1;
+        let first_attr = ast.attrs(id).iter().find(|a| a.inner).map(|a| a.lo);
+        if let Some(&first) = kids.first() {
+            // `trim_spaces_after_opening_brace`.
+            let hi = first_attr.unwrap_or_else(|| self.stmt_lo(first));
+            let gap = self.ast.text(last, hi);
+            let end = gap.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(gap.len());
+            if let Some(n) = gap[..end].iter().rposition(|b| *b == b'\n') {
+                last += pos(n);
+            }
+        }
+        self.inner_attrs(out, &mut last, id, inner);
+        let mut i = 0;
+        while i < kids.len() {
+            let uses = kids[i..].iter().take_while(|k| self.is_use(**k)).count();
+            if uses > 0 {
+                self.visit_items(out, &mut last, &kids[i..i + uses], inner);
+                i += uses;
+            } else {
+                self.visit_stmt(out, &mut last, kids, i, i + 1 == kids.len(), inner);
+                i += 1;
+            }
+        }
+        if let Some(&st) = kids.last() {
+            let s = self.ast.get(st);
+            if !self.definition
+                && !self.exact
+                && s.kind == K::StExpr
+                && s.flags & SEMI == 0
+                && matches!(self.kind(self.ast.kid(st, 0)), K::Ret | K::Continue | K::Break)
+                && !self.is_read(self.ast.kid(st, 0))
+            {
+                out.push(b';');
+            }
+        }
+        self.close(out, last, n.hi - 1, indent, else_follows && !kids.is_empty());
+    }
+
+    fn visit_stmt(&mut self, out: &mut Vec<u8>, last: &mut u32, kids: &[Id], i: usize, is_last: bool, inner: Indent) {
+        if self.steps == 0 {
+            return;
+        }
+        let id = kids[i];
+        let read = !self.exact
+            && match self.kind(id) {
+                K::StLet | K::StMac => self.is_read(id),
+                K::StExpr => self.is_read(self.ast.kid(id, 0)),
+                _ => false,
+            };
+        if !read {
+            return self.visit_stmt_here(out, last, kids, i, is_last, inner);
+        }
+        let span = (self.stmt_lo(id), self.ast.get(id).hi);
+        self.read_rows(out, last, span, NONE, inner.width(), &|e, out, last| {
+            e.visit_stmt_here(out, last, kids, i, is_last, inner);
+        });
+    }
+
+    fn visit_stmt_here(
+        &mut self,
+        out: &mut Vec<u8>,
+        last: &mut u32,
+        kids: &[Id],
+        i: usize,
+        is_last: bool,
+        inner: Indent,
+    ) {
+        let indent = inner.width();
+        let id = kids[i];
+        let n = self.ast.get(id);
+        let lo = self.stmt_lo(id);
+        match n.kind {
+            K::StEmpty => {
+                let gap = self.ast.text(*last, lo);
+                let text = gap.trim_ascii();
+                let behind_item = i > 0 && self.kind(kids[i - 1]) == K::StItem && !self.is_use(kids[i - 1]);
+                // Without the semicolon, a line comment would take the comment behind it.
+                let next = first_line(&self.ast.src[n.hi as usize..]);
+                let next = next.iter().find(|b| !matches!(b, b' ' | b'\t' | b';'));
+                let between = next == Some(&b'/') && ends_in_line_comment(text);
+                if i == 0 && text.is_empty() && (self.exact || self.in_definition) {
+                    // No statement stands in front of it.
+                    row(out, indent);
+                    out.push(b';');
+                } else if behind_item || between || self.exact || self.in_definition {
+                    self.missing(out, *last, n.hi, indent);
+                } else if !text.is_empty() {
+                    let start = gap.iter().position(|b| *b != b' ').unwrap_or(gap.len());
+                    if gap[start..].starts_with(b"\n") || gap[start..].starts_with(b"\r\n") {
+                        out.push(b'\n');
+                    }
+                    pad(out, indent);
+                    out.extend_from_slice(text);
+                }
+            }
+            K::StItem => self.visit_item(out, last, id, inner, false),
+            K::StMac => {
+                let x = self.ast.kid(id, 0);
+                let at = Shape::indented(self.cfg.max, inner).saturating_sub_width(1);
+                let mac = self.ast.get(x);
+                self.gap(out, *last, lo, indent);
+                if self.skipped(id) {
+                    out.extend_from_slice(self.ast.text(lo, n.hi));
+                } else {
+                    if let Some(end) = self.ast.attrs(id).last().map(|a| a.hi) {
+                        match self.attrs_of(id, false, Shape::indented(self.cfg.max, inner)) {
+                            Some((t, _)) => out.extend_from_slice(self.buf.get(t)),
+                            None => out.extend_from_slice(self.ast.text(lo, end)),
+                        }
+                        self.gap(out, end, mac.lo, indent);
+                    }
+                    let t = self
+                        .mac(x, at)
+                        .or_else(|| self.wide_stmt(mac.lo, mac.hi, indent, |e, n| e.mac(x, at.sub_width(n)?)))
+                        .unwrap_or_else(|| self.unchanged(mac.lo, mac.hi, indent));
+                    let semi = if n.flags & SEMI != 0 { ";" } else { "" };
+                    let t = self.buf.cat(&[P::T(t), P::S(semi)]);
+                    let t = self
+                        .kept(mac.lo, n.hi, t)
+                        .unwrap_or_else(|| self.unchanged(mac.lo, n.hi, indent));
+                    out.extend_from_slice(self.buf.get(t));
+                }
+            }
+            _ => {
+                let node = if n.kind == K::StExpr { self.ast.kid(id, 0) } else { id };
+                let t = if self.skipped(node) {
+                    Some(Text::source(lo, n.hi))
+                } else {
+                    let at = Shape::indented(self.cfg.max, inner);
+                    self.stmt(id, at, is_last)
+                        .or_else(|| self.wide_stmt(lo, n.hi, indent, |e, n| e.stmt(id, at.sub_width(n)?, is_last)))
+                };
+                self.gap(out, *last, lo, indent);
+                match t {
+                    Some(t) => out.extend_from_slice(self.buf.get(t)),
+                    None => {
+                        let t = self.unchanged(lo, n.hi, indent);
+                        out.extend_from_slice(self.buf.get(t).trim_ascii());
+                    }
+                }
+            }
+        }
+        *last = n.hi;
+    }
+
+    /// A block around one expression that has none in the source.
+    pub(crate) fn new_block(&mut self, x: Id, shape: Shape) -> R {
+        if self.flat_mode {
+            return None;
+        }
+        let inner = shape.indent.deeper();
+        let at = Shape::indented(self.cfg.max, inner);
+        let (lo, hi) = (self.ast.lo(x), self.ast.get(x).hi);
+        let t = self.visitor(|e| {
+            e.stmt_expr(x, at, true, false)
+                .or_else(|| {
+                    e.wide_stmt(lo, hi, inner.width(), |e, n| {
+                        e.stmt_expr(x, at.sub_width(n)?, true, false)
+                    })
+                })
+                .unwrap_or_else(|| e.unchanged(lo, hi, inner.width()))
+        });
+        let t = if self.relaxed { self.clip_rows(t) } else { t };
+        let jump = matches!(self.kind(x), K::Ret | K::Continue | K::Break) && !self.is_read(x);
+        let semi = if jump { ";" } else { "" };
+        Some(self.buf.cat(&[
+            P::S("{"),
+            P::N(inner.width()),
+            P::T(t),
+            P::S(semi),
+            P::N(shape.indent.width()),
+            P::S("}"),
+        ]))
+    }
+
+    /// `format_stmt`.
+    pub(crate) fn stmt(&mut self, id: Id, shape: Shape, last: bool) -> R {
+        let n = self.ast.get(id);
+        match n.kind {
+            K::StLet => {
+                let t = self.let_stmt(id, shape)?;
+                let last = self
+                    .ast
+                    .kids(id)
+                    .iter()
+                    .rfind(|k| **k != NONE)
+                    .map_or(n.hi, |k| self.ast.get(*k).hi);
+                self.stmt_kept(id, t, last, shape)
+            }
+            K::StExpr => {
+                let x = self.ast.kid(id, 0);
+                let is_loop = match self.kind(x) {
+                    K::While | K::For => true,
+                    // Without the semicolon, the value of the loop would be the value of the statement.
+                    K::Loop => !self.ast.breaks_with_value(x),
+                    _ => false,
+                };
+                let semi = n.flags & SEMI != 0 && (self.exact || !is_loop);
+                let t = self.stmt_expr(x, shape, last && n.flags & SEMI == 0, semi)?;
+                let end = if semi { self.ast.get(x).hi } else { n.hi };
+                self.stmt_kept(id, t, end, shape)
+            }
+            _ => None,
+        }
+    }
+
+    /// The layout `t` of a statement whose value ends at `end`, or the source when the layout has no place for a
+    /// comment. A comment in front of the semicolon gets a place only when the source has a row past the limit.
+    fn stmt_kept(&mut self, id: Id, mut t: Text, end: u32, shape: Shape) -> R {
+        let (lo, hi) = (self.stmt_lo(id), self.ast.get(id).hi);
+        if self.ast.has_comment(end, hi) {
+            if self.relaxed {
+                let (front, own_row) = self.note(t.cut(1), end, hi - 1, shape);
+                let sep = if own_row { P::N(shape.indent.width()) } else { P::S("") };
+                t = self.buf.cat(&[P::T(front), sep, P::S(";")]);
+            } else if self.has_wide_row(lo, hi, shape.used_width()) {
+                return None;
+            }
+        }
+        Some(
+            self.kept(lo, hi, t)
+                .unwrap_or_else(|| self.unchanged(lo, hi, shape.used_width())),
+        )
+    }
+
+    /// Put the comments of `lo..hi` behind a text. Must the next token start a row?
+    pub(crate) fn note(&mut self, front: Text, lo: u32, hi: u32, shape: Shape) -> (Text, bool) {
+        if !self.ast.has_comment(lo, hi) {
+            return (front, false);
+        }
+        let s = self.ast.text(lo, hi);
+        let start = s.iter().position(|b| *b == b'/').unwrap_or(0);
+        let own_row = s[..start].contains(&b'\n');
+        let indent = shape.indent.width();
+        let column = self.buf.last_width(front)
+            + 1
+            + if self.buf.is_multi(front) {
+                0
+            } else {
+                shape.used_width()
+            };
+        let at = if own_row || self.cfg.e24 { indent } else { column };
+        let comment = rows(s.trim_ascii(), at, self.cfg.e24);
+        let row = own_row || ends_in_line_comment(&comment);
+        let comment = self.buf.bytes(&comment);
+        let sep = if own_row { P::N(indent) } else { P::S(" ") };
+        (self.buf.cat(&[P::T(front), sep, P::T(comment)]), row)
+    }
+
+    fn stmt_expr(&mut self, x: Id, shape: Shape, last: bool, semi: bool) -> R {
+        let shape = if semi { shape.sub_width(1)? } else { shape };
+        let sub = self.cfg.e24 && last && !matches!(self.kind(x), K::Ret | K::Continue | K::Break);
+        let t = if sub {
+            self.expr(x, shape)?
+        } else {
+            self.expr_stmt(x, shape)?
+        };
+        Some(if semi { self.buf.cat(&[P::T(t), P::S(";")]) } else { t })
+    }
+
+    /// `impl Rewrite for ast::Local`.
+    fn let_stmt(&mut self, id: Id, shape: Shape) -> R {
+        let n = self.ast.get(id);
+        let [pat, ty, init, other] = [0, 1, 2, 3].map(|i| self.ast.kid(id, i));
+        let mut front = Text::EMPTY;
+        if self.ast.has_outer_attr(id) {
+            let (rows, end) = self.attrs_of(id, false, shape)?;
+            front = self.combine(rows, Text::EMPTY, end, n.lo, shape, false)?;
+            if !self.buf.get(front).ends_with(b" ") {
+                front = self.buf.cat(&[P::T(front), P::N(shape.indent.width())]);
+            }
+        }
+        let word = if n.b == 1 { "super let " } else { "let " };
+        let p = self.pat(pat, shape.offset_left(word.len())?.sub_width(1)?)?;
+        let mut t = self.buf.cat(&[P::T(front), P::S(word), P::T(p)]);
+        if ty != NONE {
+            let at = if self.buf.is_multi(p) {
+                shape.with_max_width(self.cfg.max)
+            } else {
+                shape
+            };
+            let at = at.offset_left(self.buf.last_width(t) + 2)?.sub_width(2)?;
+            let ty = self.ty(ty, at)?;
+            t = self.buf.cat(&[P::T(t), P::S(": "), P::T(ty)]);
+        }
+        if init == NONE {
+            return Some(self.buf.cat(&[P::T(t), P::S(";")]));
+        }
+        t = self.buf.cat(&[P::T(t), P::S(" =")]);
+        let nested = shape.sub_width(1)?;
+        let rhs = self.assign_rhs(t, Rhs::Expr(init), nested, Assign::Default)?;
+        t = self.buf.cat(&[P::T(t), P::T(rhs)]);
+        if other == NONE {
+            return Some(self.buf.cat(&[P::T(t), P::S(";")]));
+        }
+        let (lo, hi) = (self.ast.get(init).hi, self.ast.get(other).lo);
+        let skip = if self.cfg.e24 { front.len() } else { 0 };
+        let new_row = self.buf.is_multi(p) || !self.else_on_row(t.skip(skip), lo, hi, nested);
+        let kw = self.else_kw(lo, hi, new_row, shape.indent);
+        t = self.buf.cat(&[P::T(t), P::T(kw)]);
+        let assign = t.skip(skip);
+        let room = shape.width.min(self.cfg.single).saturating_sub(assign.len());
+        let single = !new_row && room > 0 && !self.buf.is_multi(assign) && self.ast.get(other).kids.len <= 1;
+        let mut block = self.block_any(other, shape, "", single)?;
+        if single && !self.buf.is_multi(block) && block.len() + 1 > room {
+            block = self.block_any(other, shape, "", false)?;
+        }
+        Some(self.buf.cat(&[P::T(t), P::T(block), P::S(";")]))
+    }
+
+    /// `same_line_else_kw_and_brace`.
+    fn else_on_row(&self, init: Text, lo: u32, hi: u32, shape: Shape) -> bool {
+        let s = self.buf.get(init);
+        if !s.contains(&b'\n') {
+            return shape.width.saturating_sub(s.len()) >= 7;
+        }
+        if !matches!(s.last(), Some(b')' | b']' | b'}')) || self.ast.text(lo, hi).trim_ascii() != b"else" {
+            return false;
+        }
+        let row = last_line(s);
+        let indent = shape.indent.width();
+        row.len() >= indent
+            && row[..indent].iter().all(|b| *b == b' ')
+            && !row[indent..].first().is_some_and(u8::is_ascii_whitespace)
+    }
+}
+
+/// `process_missing_code`: code in a gap keeps its rows without the spaces at their ends. The last row goes to the
+/// indentation.
+fn gap_code(out: &mut Vec<u8>, text: &[u8], indent: usize) {
+    let end = text.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    for l in text[..end].split_inclusive(|b| *b == b'\n') {
+        out.extend_from_slice(l.trim_ascii_end());
+        out.push(b'\n');
+    }
+    let last = text[end..].trim_ascii();
+    if !last.is_empty() {
+        pad(out, indent);
+        out.extend_from_slice(last);
+    }
+}
+
+/// The first row of a comment as it is, the other rows at the indentation.
+fn first_row(out: &mut Vec<u8>, text: &[u8], indent: usize) {
+    match text.iter().position(|b| *b == b'\n') {
+        None => out.extend_from_slice(text),
+        Some(n) if n + 1 == text.len() => out.extend_from_slice(&text[..n]),
+        Some(n) => {
+            out.extend_from_slice(&text[..n]);
+            row(out, indent);
+            out.extend_from_slice(&rows(&text[n + 1..], indent, true));
+        }
+    }
+}

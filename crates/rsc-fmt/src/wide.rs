@@ -1,0 +1,407 @@
+//! Statements that cannot fit. rustfmt returns the source of a statement when a name, a literal or a macro call is too
+//! wide in each place. These rules find the place with the fewest columns past the limit.
+//!
+//! The rules compare the widths of texts in many places. A part that is too wide therefore gets a stand-in with exactly
+//! the columns that it has there. The real text returns when the statement is complete.
+
+use crate::ast::Id;
+use crate::blocks::pad;
+use crate::comments::{has_loose_end, trim_rows};
+use crate::engine::Rule;
+use crate::expr::code_rows;
+use crate::shape::{INFINITE, Indent, Shape};
+use crate::text::{Text, contains, width};
+use crate::{Engine, R};
+use alloc::borrow::Cow;
+use alloc::vec::Vec;
+use rsc_syntax::{Doc, Kind, lex};
+
+/// A stand-in is the first byte of the real text, its number in digits, filler, and the last byte.
+const FILL: u8 = 0x0F;
+const DIGIT: u8 = 0x10;
+/// The columns of the shortest stand-in.
+const SHORTEST: usize = 8;
+/// No part asked for more columns.
+const NOTHING: usize = usize::MAX;
+
+/// Is the byte a part of a stand-in?
+pub(crate) fn is_mark(b: u8) -> bool {
+    (FILL..DIGIT + 16).contains(&b)
+}
+
+/// The search of one node in one shape.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Wide {
+    /// No layout with fewer columns past the limit than this number.
+    Next(usize),
+    Done(usize, Text),
+    Never,
+}
+
+/// The columns in front of the text of a row. A tab has four.
+pub(crate) fn blanks(row: &[u8]) -> usize {
+    let blanks = row.iter().take_while(|b| matches!(b, b' ' | b'\t'));
+    blanks.map(|b| if *b == b'\t' { 4 } else { 1 }).sum()
+}
+
+/// The first byte of a stand-in, the bytes behind its filler and their number. The rules look at the last bytes. The
+/// quotes that remain start or end a string if the row does.
+fn ends(real: &[u8]) -> (u8, [u8; 2], usize) {
+    let plain = |b: u8| if matches!(b, b'"' | b'\'') { b'_' } else { b };
+    let (first, last) = (plain(real[0]), real[real.len() - 1]);
+    let quotes = (0..real.len())
+        .filter(|i| real[*i] == b'"' && (*i == 0 || real[i - 1] != b'\\'))
+        .count();
+    match (quotes % 2 == 1, real.ends_with(b"\"#")) {
+        (odd, true) => (if odd { first } else { b'"' }, *b"\"#", 2),
+        (true, false) if last != b'"' => (first, [b'"', last], 2),
+        (true, false) => (first, [b'"', 0], 1),
+        (false, false) => (first, [plain(last), 0], 1),
+    }
+}
+
+impl<'a> Engine<'a> {
+    /// Run a rule that accepts only parts that fit.
+    pub(crate) fn strictly<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let old = core::mem::replace(&mut self.relaxed, false);
+        let r = f(self);
+        self.relaxed = old;
+        r
+    }
+
+    /// Run a rule with the smallest number of columns past the limit that gives a text. The number is at most the one
+    /// of the caller.
+    pub(crate) fn least(&mut self, f: impl FnMut(&mut Self) -> R) -> Option<(usize, Text)> {
+        if !self.relaxed {
+            let mut f = f;
+            return f(self).map(|t| (0, t));
+        }
+        match self.least_from(0, f) {
+            Wide::Done(n, t) => Some((n, t)),
+            Wide::Next(_) | Wide::Never => None,
+        }
+    }
+
+    fn least_from(&mut self, mut at: usize, mut f: impl FnMut(&mut Self) -> R) -> Wide {
+        let limit = self.allow;
+        loop {
+            if at > limit {
+                self.need = self.need.min(at);
+                return Wide::Next(at);
+            }
+            let need = core::mem::replace(&mut self.need, NOTHING);
+            self.allow = at;
+            let r = f(self);
+            self.allow = limit;
+            let next = core::mem::replace(&mut self.need, need);
+            match r {
+                Some(t) => return Wide::Done(at, t),
+                None if next == NOTHING || next <= at => return Wide::Never,
+                None => at = next,
+            }
+        }
+    }
+
+    /// Run a rule, and tell whether a larger number of columns past the limit can give it a text.
+    pub(crate) fn wants<T>(&mut self, f: impl FnOnce(&mut Self) -> Option<T>) -> (Option<T>, bool) {
+        let need = core::mem::replace(&mut self.need, NOTHING);
+        let r = f(self);
+        let more = self.relaxed && r.is_none() && self.need != NOTHING;
+        self.need = self.need.min(need);
+        (r, more)
+    }
+
+    /// The text of a node with the fewest columns past the limit. The text of the normal rules wins when it fits.
+    pub(crate) fn search(&mut self, id: Id, shape: Shape, flags: u8, rule: Rule<'a>) -> R {
+        let from = match self.tables.wide.get(id, shape, flags) {
+            Some(Wide::Done(n, t)) if n <= self.allow => return Some(t),
+            Some(Wide::Done(n, _)) => {
+                self.need = self.need.min(n);
+                return None;
+            }
+            Some(Wide::Never) => return None,
+            Some(Wide::Next(n)) => n,
+            None => {
+                if let Some(t) = self.strictly(|e| e.run(id, shape, rule))
+                    && self.fits(t, shape)
+                {
+                    self.tables.wide.insert(id, shape, flags, Wide::Done(0, t));
+                    return Some(t);
+                }
+                0
+            }
+        };
+        let found = self.least_from(from, |e| {
+            if let Some(t) = e.run(id, shape, rule)
+                && let Some(t) = e.clip(t, shape)
+            {
+                return Some(t);
+            }
+            // The node on one row, or the text that the normal rules accept.
+            if let Some((t, _, _)) = e.flat_of(id, rule) {
+                return e.clip(t, shape);
+            }
+            let t = e.strictly(|e| e.run(id, shape, rule))?;
+            e.clip(t, shape)
+        });
+        self.tables.wide.insert(id, shape, flags, found);
+        match found {
+            Wide::Done(_, t) => Some(t),
+            Wide::Next(_) | Wide::Never => None,
+        }
+    }
+
+    /// Run a rule, and then the same rule for one row, when the shape has no room for its parts.
+    pub(crate) fn or_one_row(&mut self, shape: Shape, mut f: impl FnMut(&mut Self, Shape) -> R) -> R {
+        let t = f(self, shape);
+        if t.is_some() || !self.relaxed {
+            return t;
+        }
+        let t = self.one_row(f)?;
+        self.clip(t, shape)
+    }
+
+    /// Run a rule for one row without a limit.
+    pub(crate) fn one_row(&mut self, mut f: impl FnMut(&mut Self, Shape) -> R) -> R {
+        let (mode, slack) = (core::mem::replace(&mut self.flat_mode, true), self.slack);
+        let t = self.strictly(|e| f(e, Shape::indented(INFINITE, Indent::new(0))));
+        (self.flat_mode, self.slack) = (mode, slack);
+        t
+    }
+
+    /// Run a rule for a part that has rows of its own. The caller sees rows that fit, because its choices cannot change
+    /// them.
+    pub(crate) fn freely(&mut self, mut f: impl FnMut(&mut Self) -> R) -> R {
+        if !self.relaxed {
+            return f(self);
+        }
+        if let Some(t) = self.strictly(&mut f) {
+            return Some(self.clip_rows(t));
+        }
+        let limit = core::mem::replace(&mut self.allow, INFINITE);
+        let need = self.need;
+        let t = self.least(f);
+        (self.allow, self.need) = (limit, need);
+        t.map(|(_, t)| self.clip_rows(t))
+    }
+
+    /// The text with a stand-in for each row that is too wide. Nothing when a row is too wide by more columns than the
+    /// caller allows.
+    pub(crate) fn clip(&mut self, t: Text, shape: Shape) -> R {
+        if self.fits(t, shape) {
+            return Some(t);
+        }
+        let s = self.buf.get(t);
+        let count = code_rows(s).len();
+        let mut wide = Vec::new();
+        let mut over = 0;
+        for (i, row) in code_rows(s).into_iter().enumerate() {
+            let limit = match i {
+                0 => shape.width,
+                _ if i + 1 == count => self.cfg.max.min(shape.used_width() + shape.width),
+                _ => self.cfg.max,
+            };
+            let w = width(row);
+            if w > limit {
+                over = over.max(w - limit);
+                wide.push((row.as_ptr() as usize - s.as_ptr() as usize, row.len(), limit));
+            }
+        }
+        if over > self.allow {
+            self.need = self.need.min(over);
+            return None;
+        }
+        self.stand_in(t, &wide)
+    }
+
+    /// The text with a stand-in for each row past the limit, for rows that no choice can change.
+    pub(crate) fn clip_rows(&mut self, t: Text) -> Text {
+        self.clip_rows_to(t, self.cfg.max)
+    }
+
+    /// The same with another limit for the last row.
+    pub(crate) fn clip_rows_to(&mut self, t: Text, last: usize) -> Text {
+        let s = self.buf.get(t);
+        let mut wide = Vec::new();
+        let rows = code_rows(s);
+        let count = rows.len();
+        for (i, row) in rows.into_iter().enumerate().skip(1) {
+            let limit = if i + 1 == count { last } else { self.cfg.max };
+            if width(row) > limit {
+                wide.push((row.as_ptr() as usize - s.as_ptr() as usize, row.len(), limit));
+            }
+        }
+        if wide.is_empty() {
+            t
+        } else {
+            self.stand_in(t, &wide).unwrap_or(t)
+        }
+    }
+
+    /// Replace rows: the start, the bytes and the new columns of each.
+    fn stand_in(&mut self, t: Text, wide: &[(usize, usize, usize)]) -> R {
+        let s = self.buf.get(t);
+        let mut out = Vec::with_capacity(s.len());
+        let mut at = 0;
+        let mut found = Vec::with_capacity(wide.len());
+        for (lo, len, limit) in wide {
+            let row = &s[*lo..lo + len];
+            let lead = row.iter().take_while(|b| **b == b' ').count();
+            let room = limit.checked_sub(lead).filter(|n| *n >= SHORTEST)?;
+            let real = &row[lead..];
+            out.extend_from_slice(&s[at..lo + lead]);
+            let (first, last, tail) = ends(real);
+            let start = out.len();
+            out.push(first);
+            let mut number = self.clips.len() + found.len();
+            loop {
+                out.push(DIGIT + number.to_le_bytes()[0] % 16);
+                number /= 16;
+                if number == 0 {
+                    break;
+                }
+            }
+            let end = start + room - tail;
+            if out.len() >= end {
+                return None;
+            }
+            out.resize(end, FILL);
+            out.extend_from_slice(&last[..tail]);
+            found.push(t.skip(lo + lead).prefix(len - lead));
+            at = lo + len;
+        }
+        out.extend_from_slice(&s[at..]);
+        self.clips.append(&mut found);
+        Some(self.buf.bytes(&out))
+    }
+
+    /// The bytes with the real text of each stand-in.
+    pub(crate) fn real(&self, t: Text) -> Cow<'_, [u8]> {
+        let s = self.buf.get(t);
+        if self.clips.is_empty() || !s.iter().any(|b| is_mark(*b)) {
+            return s.into();
+        }
+        let mut out = Vec::with_capacity(2 * s.len());
+        self.real_into(s, &mut out);
+        out.into()
+    }
+
+    fn real_into(&self, s: &[u8], out: &mut Vec<u8>) {
+        let mut at = 0;
+        while let Some(n) = s[at..].iter().position(|b| is_mark(*b)) {
+            let mut end = at + n;
+            out.extend_from_slice(&s[at..end - 1]);
+            let (mut number, mut unit) = (0, 1);
+            while s[end] >= DIGIT {
+                number += usize::from(s[end] - DIGIT) * unit;
+                unit *= 16;
+                end += 1;
+            }
+            while s[end] == FILL {
+                end += 1;
+            }
+            let real = self.buf.get(self.clips[number]);
+            self.real_into(real, out);
+            at = end + ends(real).2;
+        }
+        out.extend_from_slice(&s[at..]);
+    }
+
+    /// The same as a text.
+    pub(crate) fn expand(&mut self, t: Text) -> Text {
+        let Cow::Owned(out) = self.real(t) else { return t };
+        self.buf.bytes(&out)
+    }
+
+    /// The columns past the limit in all rows of a text whose first row starts at `indent`.
+    fn past_limit(&self, t: Text, indent: usize, with_commas: bool) -> usize {
+        let rows = self.buf.get(t).split(|b| *b == b'\n').map(|row| row.trim_ascii_end());
+        rows.enumerate()
+            .map(|(i, row)| {
+                let row = if with_commas {
+                    row
+                } else {
+                    row.strip_suffix(b",").unwrap_or(row)
+                };
+                (width(row) + if i == 0 { indent } else { 0 }).saturating_sub(self.cfg.max)
+            })
+            .sum()
+    }
+
+    /// The source `lo..hi` of a statement that keeps it. All rows move with the statement and lose the spaces at their
+    /// ends, but a row in a literal or in a documentation comment keeps its bytes. A directive can protect the rows.
+    pub(crate) fn unchanged(&mut self, lo: u32, hi: u32, indent: usize) -> Text {
+        let source = Text::source(lo, hi);
+        let s = self.ast.text(lo, hi);
+        if !s.contains(&b'\n') {
+            return source;
+        }
+        if !self.skip_macros.is_empty() || contains(s, b"rustfmt") {
+            return source;
+        }
+        let from = blanks(self.ast.row_front(lo));
+        // rustfmt lays out an outer statement when the rows of this one fit where they are.
+        let fits = self.nested && !self.kept_by_rustfmt && self.past_limit(source, indent, true) == 0;
+        if fits || from == indent && !s.contains(&b'\t') {
+            return if has_loose_end(s) {
+                self.buf.bytes(&trim_rows(s))
+            } else {
+                source
+            };
+        }
+        let mut fixed = lex(s, self.edition)
+            .filter(|t| match t.kind {
+                Kind::Literal(_) => true,
+                Kind::BlockComment(doc) => doc != Doc::None,
+                _ => false,
+            })
+            .map(|t| t.range)
+            .peekable();
+        let mut out = Vec::with_capacity(s.len() + 64);
+        let mut at = 0;
+        for row in s.split(|b| *b == b'\n') {
+            while fixed.next_if(|r| r.end <= at).is_some() {}
+            if at > 0 {
+                out.push(b'\n');
+            }
+            if at == 0 || fixed.peek().is_some_and(|r| r.start < at) {
+                out.extend_from_slice(row);
+            } else if !row.trim_ascii().is_empty() {
+                pad(&mut out, (blanks(row) + indent).saturating_sub(from));
+                out.extend_from_slice(row.trim_ascii_start());
+            }
+            at += row.len() + 1;
+        }
+        self.buf.bytes(&if has_loose_end(&out) { trim_rows(&out) } else { out })
+    }
+
+    /// Has the source of a statement that keeps it a row past the limit?
+    pub(crate) fn has_wide_row(&mut self, lo: u32, hi: u32, indent: usize) -> bool {
+        let t = self.unchanged(lo, hi, indent);
+        self.past_limit(t, indent, true) > 0
+    }
+
+    /// The layout of a statement without one, unless the source `lo..hi` has fewer columns past the limit. The rule
+    /// gets a number of columns that it must leave free.
+    pub(crate) fn wide_stmt(&mut self, lo: u32, hi: u32, indent: usize, mut f: impl FnMut(&mut Self, usize) -> R) -> R {
+        if self.in_definition || self.flat_mode || self.has_marks {
+            return None;
+        }
+        let source = self.unchanged(lo, hi, indent);
+        if self.past_limit(source, indent, true) == 0 {
+            return None;
+        }
+        let outer = (self.kept_by_rustfmt, self.relaxed, self.allow, self.need);
+        self.kept_by_rustfmt = true;
+        // rustfmt can measure a part from the indentation of its parent, or without the semicolon behind it. A layout
+        // for a few columns less then fits.
+        let mut t = (1..=4).find_map(|free| f(self, free).filter(|t| self.past_limit(*t, indent, true) == 0));
+        if t.is_none() {
+            (self.relaxed, self.allow, self.need) = (true, INFINITE, NOTHING);
+            t = self.least(|e| f(e, 0)).map(|t| t.1);
+        }
+        (self.kept_by_rustfmt, self.relaxed, self.allow, self.need) = outer;
+        let t = self.expand(t?);
+        (self.past_limit(t, indent, false) <= self.past_limit(source, indent, false)).then_some(t)
+    }
+}

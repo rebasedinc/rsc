@@ -1,0 +1,222 @@
+//! Results of rules: slices of the source or of one output buffer.
+
+use crate::engine::MOST_BYTES;
+pub(crate) use crate::width::width;
+use alloc::vec::Vec;
+use rsc_syntax::Edition;
+
+/// The edition of a text that can come from a source of each edition. Edition 2024 only reserves `#"` and `##`, so the
+/// lexer of edition 2021 is right for each valid source.
+pub(crate) const LEXED_AS: Edition = Edition::E2021;
+
+/// The bit that marks a slice of the source.
+const SOURCE: u32 = 1 << 31;
+
+/// A position in the source or in a buffer.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "`format` limits the source and `Engine::step` the buffer to less than 2^31 bytes"
+)]
+pub(crate) const fn pos(n: usize) -> u32 {
+    n as u32
+}
+
+/// A slice of the source or of the output buffer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Text {
+    lo: u32,
+    hi: u32,
+}
+
+impl Text {
+    /// The text without bytes.
+    pub(crate) const EMPTY: Self = Self { lo: 0, hi: 0 };
+
+    pub(crate) fn source(lo: u32, hi: u32) -> Self {
+        Self { lo: lo | SOURCE, hi }
+    }
+
+    pub(crate) fn len(self) -> usize {
+        (self.hi - (self.lo & !SOURCE)) as usize
+    }
+
+    pub(crate) fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    /// The first `n` bytes.
+    pub(crate) fn prefix(self, n: usize) -> Self {
+        Self {
+            lo: self.lo,
+            hi: (self.lo & !SOURCE) + pos(n),
+        }
+    }
+
+    /// The text without its last `n` bytes.
+    pub(crate) fn cut(self, n: usize) -> Self {
+        self.prefix(self.len().saturating_sub(n))
+    }
+
+    /// The text of the source from `lo` to the end of this text.
+    pub(crate) fn source_from(self, lo: u32) -> Self {
+        Self::source(lo, self.hi)
+    }
+
+    /// The bytes behind the first `n`.
+    pub(crate) fn skip(self, n: usize) -> Self {
+        Self {
+            lo: self.lo + pos(n),
+            hi: self.hi,
+        }
+    }
+}
+
+pub(crate) fn contains(s: &[u8], what: &[u8]) -> bool {
+    s.windows(what.len()).any(|w| w == what)
+}
+
+/// One part of a new text.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum P<'x> {
+    /// Fixed bytes.
+    S(&'x str),
+    /// A finished text.
+    T(Text),
+    /// A line end and the indentation of the next row.
+    N(usize),
+    /// Bytes of the source.
+    R(u32, u32),
+}
+
+/// The output buffer and the source.
+pub(crate) struct Buf<'a> {
+    pub(crate) src: &'a [u8],
+    pub(crate) out: Vec<u8>,
+}
+
+impl Buf<'_> {
+    pub(crate) fn get(&self, t: Text) -> &[u8] {
+        if t.lo & SOURCE == 0 {
+            &self.out[t.lo as usize..t.hi as usize]
+        } else {
+            &self.src[(t.lo & !SOURCE) as usize..t.hi as usize]
+        }
+    }
+
+    /// Add a part. A buffer that has too many bytes takes no more, so each position fits. Then the pass has no result.
+    pub(crate) fn push(&mut self, part: P<'_>) {
+        if self.out.len() > MOST_BYTES {
+            return;
+        }
+        match part {
+            P::S(s) => self.out.extend_from_slice(s.as_bytes()),
+            P::T(t) => {
+                if t.lo & SOURCE == 0 {
+                    self.out.extend_from_within(t.lo as usize..t.hi as usize);
+                } else {
+                    self.out
+                        .extend_from_slice(&self.src[(t.lo & !SOURCE) as usize..t.hi as usize]);
+                }
+            }
+            P::N(n) => {
+                self.out.push(b'\n');
+                self.out.resize(self.out.len() + n, b' ');
+            }
+            P::R(lo, hi) => self.out.extend_from_slice(&self.src[lo as usize..hi as usize]),
+        }
+    }
+
+    pub(crate) fn cat(&mut self, parts: &[P<'_>]) -> Text {
+        // One part that is not empty needs no copy.
+        if let [P::T(t)] = parts {
+            return *t;
+        }
+        let lo = pos(self.out.len());
+        for p in parts {
+            self.push(*p);
+        }
+        Text {
+            lo,
+            hi: pos(self.out.len()),
+        }
+    }
+
+    /// The text from `start` to the end of the buffer.
+    pub(crate) fn since(&self, start: usize) -> Text {
+        Text {
+            lo: pos(start),
+            hi: pos(self.out.len()),
+        }
+    }
+
+    pub(crate) fn bytes(&mut self, bytes: &[u8]) -> Text {
+        let lo = pos(self.out.len());
+        if self.out.len() <= MOST_BYTES {
+            self.out.extend_from_slice(bytes);
+        }
+        Text {
+            lo,
+            hi: pos(self.out.len()),
+        }
+    }
+
+    pub(crate) fn is_multi(&self, t: Text) -> bool {
+        self.get(t).contains(&b'\n')
+    }
+
+    pub(crate) fn lines(&self, t: Text) -> usize {
+        self.get(t).iter().filter(|b| **b == b'\n').count() + 1
+    }
+
+    pub(crate) fn first_width(&self, t: Text) -> usize {
+        let s = self.get(t);
+        let end = s.iter().position(|b| *b == b'\n').unwrap_or(s.len());
+        width(&s[..end])
+    }
+
+    pub(crate) fn last_width(&self, t: Text) -> usize {
+        width(last_line(self.get(t)))
+    }
+
+    pub(crate) fn width(&self, t: Text) -> usize {
+        width(self.get(t))
+    }
+
+    /// The bytes of a text past its columns. rustfmt counts bytes in some of its limits.
+    pub(crate) fn extra_bytes(&self, t: Text) -> usize {
+        t.len().saturating_sub(self.width(t))
+    }
+
+    /// The width of the last row without spaces at its ends.
+    pub(crate) fn trimmed_last_width(&self, t: Text) -> usize {
+        width(last_line(self.get(t)).trim_ascii())
+    }
+}
+
+/// The bytes behind the last line end.
+pub(crate) fn last_line(s: &[u8]) -> &[u8] {
+    let start = s.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    &s[start..]
+}
+
+/// The bytes in front of the first line end.
+pub(crate) fn first_line(s: &[u8]) -> &[u8] {
+    let end = s.iter().position(|b| *b == b'\n').unwrap_or(s.len());
+    &s[..end]
+}
+
+/// Does the last row hold only closers and spaces, or does the text end a raw string?
+pub(crate) fn last_line_extendable(s: &[u8]) -> bool {
+    if s.ends_with(b"\"#") {
+        return true;
+    }
+    for c in s.iter().rev() {
+        match c {
+            b'(' | b')' | b']' | b'}' | b'?' | b'>' => {}
+            b'\n' => return true,
+            _ if c.is_ascii_whitespace() => {}
+            _ => return false,
+        }
+    }
+    true
+}

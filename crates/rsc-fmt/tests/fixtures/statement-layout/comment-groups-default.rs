@@ -22,7 +22,7 @@ enum Mixed {
     #[cfg(unix)]
     B, // b
     Ccccccccccccccc, // c
-    D,               // d
+    D,        // d
 }
 fn f() {
     let ops = [

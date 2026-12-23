@@ -1,26 +1,48 @@
 //! Formats a borrowed Rust syntax tree with an explicit style edition.
 //!
 //! The default profiles are under qualification. The caller retains control of all source edits.
+//!
+//! The layout rules follow rustfmt. A rule whose documentation names a function of rustfmt makes the decisions of that
+//! function, and a comment tells where a rule decides otherwise. The code is not a copy. rustfmt is available under
+//! Apache-2.0 or MIT.
 #![no_std]
 
 extern crate alloc;
 
-mod attributes;
-mod binary;
-mod cfg_select;
+mod ast;
+mod attrs;
+mod blocks;
 mod chains;
-mod imports;
-mod layout;
-mod macro_args;
-mod macro_input;
+mod closures;
+mod comments;
+mod defs;
+mod engine;
+mod exact;
+mod expr;
+mod file;
+mod items;
+mod line_ends;
+mod lists;
+mod macros;
+mod matches;
 mod observable;
-mod output;
-mod rows;
-mod type_width;
+mod overflow;
+mod pairs;
+mod patterns;
+mod shape;
+mod text;
+mod tokens;
+mod types;
+mod uses;
+mod wide;
+mod width;
 
 use alloc::borrow::Cow;
+use alloc::vec::Vec;
+use ast::{Ast, N};
 use core::ops::Range;
-use rsc_syntax::{ParseDiagnostic, SyntaxTree};
+use engine::{Cfg, Engine, R};
+use rsc_syntax::{ParseDiagnostic, SyntaxTree, parse};
 
 /// The rustfmt style edition, independent of the edition used to parse the source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -116,65 +138,6 @@ impl Width {
     }
 }
 
-/// The widths that the layout compares, derived once from [`Width`] as rustfmt derives them.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Limits {
-    /// `max_width`.
-    pub(crate) max: usize,
-    /// `fn_call_width`, `array_width` and `chain_width`. The heuristics always give them one value.
-    pub(crate) call: usize,
-    /// `attr_fn_like_width`.
-    pub(crate) attr: usize,
-    /// `struct_lit_width`.
-    pub(crate) record: usize,
-    /// `struct_variant_width`.
-    pub(crate) variant: usize,
-    /// `single_line_if_else_max_width` and `single_line_let_else_max_width`.
-    pub(crate) single: usize,
-    /// A stored width past the line limit.
-    pub(crate) over: u8,
-}
-
-impl Limits {
-    pub(crate) fn new(width: Width) -> Self {
-        let max = width.max_width();
-        let [call, attr, record, variant, single] = match width.heuristics {
-            Heuristics::Default => scaled(max),
-            Heuristics::Max => [max; 5],
-            // Rustfmt uses `usize::MAX` for the call widths. A bound far past any line keeps the sums finite.
-            Heuristics::Off => [1 << 20, 1 << 20, 0, 0, 0],
-        };
-        let over = chains::line_width(max + 1);
-        Self {
-            max,
-            call,
-            attr,
-            record,
-            variant,
-            single,
-            over,
-        }
-    }
-}
-
-/// `WidthHeuristics::scaled` of pinned rustfmt: it rounds the ratio to tenths and each width to a column in `f32`.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss,
-    reason = "positive values below 256, rounded as `f32::round` rounds them"
-)]
-fn scaled(max: usize) -> [usize; 5] {
-    // Round half away from zero without the error of adding 0.5 in `f32`.
-    let round = |x: f32| x as usize + usize::from(x - (x as usize) as f32 >= 0.5);
-    let ratio = if max > 100 {
-        round(max as f32 / 100.0 * 10.0) as f32 / 10.0
-    } else {
-        1.0
-    };
-    [60.0, 70.0, 18.0, 35.0, 50.0].map(|base: f32| round(base * ratio))
-}
-
 /// The reason the formatter cannot issue an edit for this file.
 #[derive(Debug, Eq, PartialEq)]
 pub enum FormatError<'a> {
@@ -184,22 +147,63 @@ pub enum FormatError<'a> {
     Unqualified(Range<usize>),
 }
 
+/// The bytes of the longest source. A position in the source or in the texts of an item must fit in 31 bits.
+const LONGEST: usize = 1 << 27;
+
 /// Formats a complete file or returns a reason to retain the original source.
 ///
 /// The caller can share the tree with other readers. An error discards every proposed edit.
-/// An unchanged result borrows the original bytes. A changed result is stable: formatting it again returns it unchanged.
+/// An unchanged result borrows the original bytes. A changed result is stable: formatting it again changes nothing.
+///
+/// A source with more than 255 nested expressions or types is [`FormatError::Unqualified`]. Each other source needs a
+/// stack of at most 2 MiB in an optimized build, and of at most 8 MiB in a build without optimization.
 pub fn format<'a>(tree: &'a SyntaxTree<'_>, options: Options) -> Result<Cow<'a, [u8]>, FormatError<'a>> {
     if let Some(error) = tree.diagnostics().iter().find(|error| error.rejects_parse()) {
         return Err(FormatError::Syntax(error));
     }
-    let mut out = layout::file(tree, options).map_err(FormatError::Unqualified)?;
-    // Some layouts read the line breaks of their input. Format a changed output again until it stops changing.
-    for _ in 0..3 {
-        let Cow::Owned(bytes) = &out else { break };
-        match layout::file(&rsc_syntax::parse(bytes, tree.edition()), options) {
-            Ok(Cow::Owned(next)) => out = Cow::Owned(next),
-            _ => break,
-        }
+    let (source, edition) = (tree.source(), tree.edition());
+    let layout = match line_ends::plain(source, edition) {
+        _ if source.len() > LONGEST => None,
+        Cow::Borrowed(_) => stable(tree, options),
+        Cow::Owned(plain) => stable(&parse(&plain, edition), options),
+    };
+    let Some(layout) = layout else {
+        return Err(FormatError::Unqualified(0..source.len()));
+    };
+    let out = line_ends::restore(layout, source, edition, options.newline_style);
+    Ok(if out == source {
+        Cow::Borrowed(source)
+    } else {
+        Cow::Owned(out)
+    })
+}
+
+/// The layout that is its own layout. Some rules read the line breaks of their input, so a changed output can need more
+/// passes. Nothing when the text still changes after them.
+fn stable(tree: &SyntaxTree<'_>, options: Options) -> Option<Vec<u8>> {
+    let mut out = pass(tree, options)?;
+    if out == tree.source() {
+        return Some(out);
     }
-    Ok(out)
+    for _ in 0..3 {
+        let next = pass(&parse(&out, tree.edition()), options)?;
+        if next == out {
+            return Some(out);
+        }
+        out = next;
+    }
+    None
+}
+
+/// One pass over a source without `\r\n`. Nothing for a source with a syntax error, or when the engine used its budget.
+fn pass(tree: &SyntaxTree<'_>, options: Options) -> Option<Vec<u8>> {
+    if tree.diagnostics().iter().any(|error| error.rejects_parse()) {
+        return None;
+    }
+    let mut ast = Ast::new(tree);
+    let file = ast.file(N::new(tree.root()));
+    if ast.too_deep {
+        return None;
+    }
+    Engine::new(&ast, Cfg::new(options), tree.edition()).format_file(file)
 }

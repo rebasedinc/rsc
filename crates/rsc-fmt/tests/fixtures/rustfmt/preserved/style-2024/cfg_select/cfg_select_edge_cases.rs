@@ -51,9 +51,7 @@ fn works() {
 fn fails() {
     let x = cfg_select! {
         // rustfmt will add braces here
-        _ =>
-        #[cfg(true)]
-        1
+        _ => #[cfg(true)] 1
     };
 }
 
@@ -207,15 +205,19 @@ fn cfg_select_comments_that_might_get_lost() {
 
 fn other_cfg_select_cases() {
     cfg_select! {
-        three_blocks_exclamation_point => {{{
-            a;
-            b
-        }}},
+        three_blocks_exclamation_point => {{
+            {
+                a;
+                b
+            }
+        }},
         // No trailing comma in source
-        three_blocks_exclamation_point => {{{
-            a;
-            b
-        }}}
+        three_blocks_exclamation_point => {{
+            {
+                a;
+                b
+            }
+        }}
     }
 
     cfg_select! {
@@ -313,34 +315,24 @@ fn other_cfg_select_cases() {
         inner_block_with_label => { 'a: { .. } }
     }
     cfg_select! {
-        inner_block_with_outer_attr =>
+        inner_block_with_outer_attr => { #[foo]
         {
-            #[foo]
-            {
-                ..
-            }
-        },
+            ..
+        } },
         // No trailing comma in source
-        inner_block_with_outer_attr =>
+        inner_block_with_outer_attr => { #[foo]
         {
-            #[foo]
-            {
-                ..
-            }
-        }
+            ..
+        } }
     }
     cfg_select! {
-        inner_block_with_inner_attr => {
-            {
-                #![foo]
-            }
-        },
+        inner_block_with_inner_attr => {{
+            #![foo]
+        }},
         // No trailing comma in source
-        inner_block_with_inner_attr => {
-            {
-                #![foo]
-            }
-        }
+        inner_block_with_inner_attr => {{
+            #![foo]
+        }}
     }
 
     cfg_select! {
@@ -368,7 +360,8 @@ fn other_cfg_select_cases() {
     // Doc comments
     cfg_select! {
         // rustfmt adds braces
-        _ => (///
+        _ =>
+        (///
         {})
     }
 

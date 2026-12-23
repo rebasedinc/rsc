@@ -17,7 +17,7 @@ fn main() {
 macro_rules! m {
     ($f:ident <>) => {
         $f();
-    }
+    };
 }
 fn log() {}
 fn main() {
@@ -28,7 +28,7 @@ fn main() {
 macro_rules! m {
     ($f:ident :: <>) => {
         $f();
-    }
+    };
 }
 fn log() {}
 fn main() {
@@ -37,7 +37,7 @@ fn main() {
 
 // Case 3
 macro_rules! m {
-    ($f:ident :: <> ($($a:tt)*)) => {}
+    ($f:ident :: <> ($($a:tt)*)) => {};
 }
 fn main() {
     m!(S::<>());
@@ -45,7 +45,7 @@ fn main() {
 
 // Case 4
 macro_rules! m {
-    ($m:ident :: $n:ident <>) => {}
+    ($m:ident :: $n:ident <>) => {};
 }
 fn main() {
     m!(N::Foo<>);
@@ -53,7 +53,7 @@ fn main() {
 
 // Case 5
 macro_rules! m {
-    ($f:ident <>) => {}
+    ($f:ident <>) => {};
 }
 fn main() {
     m!(Foo< >);
@@ -61,7 +61,7 @@ fn main() {
 
 // Case 6
 macro_rules! m {
-    ($a:ident <>, $b:ident <>) => {}
+    ($a:ident <>, $b:ident <>) => {};
 }
 fn main() {
     m!(log<>, foo<>);
@@ -69,7 +69,7 @@ fn main() {
 
 // Case 7
 macro_rules! m {
-    ($a:ident as $t:ident <>) => {}
+    ($a:ident as $t:ident <>) => {};
 }
 fn main() {
     m!(a as Foo<>);

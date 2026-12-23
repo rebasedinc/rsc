@@ -51,9 +51,7 @@ fn works() {
 fn fails() {
     let x = cfg_select! {
         // rustfmt will add braces here
-        _ =>
-        #[cfg(true)]
-        1
+        _ => #[cfg(true)] 1
     };
 }
 
@@ -215,15 +213,19 @@ fn cfg_select_comments_that_might_get_lost() {
 
 fn other_cfg_select_cases() {
     cfg_select! {
-        three_blocks_exclamation_point => {{{
-            a;
-            b
-        }}},
+        three_blocks_exclamation_point => {{
+            {
+                a;
+                b
+            }
+        }},
         // No trailing comma in source
-        three_blocks_exclamation_point => {{{
-            a;
-            b
-        }}}
+        three_blocks_exclamation_point => {{
+            {
+                a;
+                b
+            }
+        }}
     }
 
     cfg_select! {
@@ -240,56 +242,24 @@ fn other_cfg_select_cases() {
         }
     }
     cfg_select! {
-        outer_const_block => const {
-            {
-                ..
-            }
-        },
+        outer_const_block => const { { .. } },
         // No trailing comma in source
-        outer_const_block => const {
-            {
-                ..
-            }
-        }
+        outer_const_block => const { { .. } }
     }
     cfg_select! {
-        outer_async_block => async {
-            {
-                ..
-            }
-        },
+        outer_async_block => async { { .. } },
         // No trailing comma in source
-        outer_async_block => async {
-            {
-                ..
-            }
-        }
+        outer_async_block => async { { .. } }
     }
     cfg_select! {
-        outer_gen_block => gen {
-            {
-                ..
-            }
-        },
+        outer_gen_block => gen { { .. } },
         // No trailing comma in source
-        outer_gen_block => gen {
-            {
-                ..
-            }
-        }
+        outer_gen_block => gen { { .. } }
     }
     cfg_select! {
-        outer_try_block => try {
-            {
-                ..
-            }
-        },
+        outer_try_block => try { { .. } },
         // No trailing comma in source
-        outer_try_block => try {
-            {
-                ..
-            }
-        }
+        outer_try_block => try { { .. } }
     }
     cfg_select! {
         outer_block_with_label => 'a: {
@@ -373,34 +343,24 @@ fn other_cfg_select_cases() {
         inner_block_with_label => { 'a: { .. } }
     }
     cfg_select! {
-        inner_block_with_outer_attr =>
+        inner_block_with_outer_attr => { #[foo]
         {
-            #[foo]
-            {
-                ..
-            }
-        },
+            ..
+        } },
         // No trailing comma in source
-        inner_block_with_outer_attr =>
+        inner_block_with_outer_attr => { #[foo]
         {
-            #[foo]
-            {
-                ..
-            }
-        }
+            ..
+        } }
     }
     cfg_select! {
-        inner_block_with_inner_attr => {
-            {
-                #![foo]
-            }
-        },
+        inner_block_with_inner_attr => {{
+            #![foo]
+        }},
         // No trailing comma in source
-        inner_block_with_inner_attr => {
-            {
-                #![foo]
-            }
-        }
+        inner_block_with_inner_attr => {{
+            #![foo]
+        }}
     }
 
     cfg_select! {
@@ -428,7 +388,8 @@ fn other_cfg_select_cases() {
     // Doc comments
     cfg_select! {
         // rustfmt adds braces
-        _ => (///
+        _ =>
+        (///
         {})
     }
 
