@@ -254,7 +254,11 @@ impl<'a> Engine<'a> {
             let mut item = Item::new(*text);
             if prev < span.0 && self.ast.has_comment(prev, span.0) {
                 let pre = self.ast.text(prev, span.0);
-                let (a, b) = trim(0, pre.len(), pre);
+                let (mut a, b) = trim(0, pre.len(), pre);
+                // The comma of a match arm on the same row. Rustfmt reads it as a part of the comment and writes it twice.
+                if pre[a..b].starts_with(b",") {
+                    (a, _) = trim(a + 1, b, pre);
+                }
                 let s = &pre[a..b];
                 if s.ends_with(b"*/") || s.starts_with(b"//") || s.starts_with(b"/*") {
                     item.pre = Text::source(prev + pos(a), prev + pos(b));

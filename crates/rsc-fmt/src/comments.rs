@@ -125,7 +125,8 @@ pub(crate) fn block_end(s: &[u8]) -> usize {
     s.len()
 }
 
-/// What a byte is a part of. `Open` is the first byte of a string, and `Quoted` is a string in a comment.
+/// What a byte is a part of. `Open` is the first byte of a string, and `Quoted` is a string in a comment. The manifest of
+/// a script is `Raw` text between its fences.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Class {
     Code,
@@ -139,7 +140,11 @@ enum Class {
 
 fn classes(s: &[u8]) -> Vec<Class> {
     let mut found = vec![Class::Code; s.len()];
-    if !s.contains(&b'"') && !s.windows(3).any(|w| matches!(w, b"///" | b"//!" | b"/**" | b"/*!")) {
+    if !s.contains(&b'"')
+        && !s
+            .windows(3)
+            .any(|w| matches!(w, b"///" | b"//!" | b"/**" | b"/*!" | b"---"))
+    {
         return found;
     }
     let mut at = 0;
@@ -156,6 +161,9 @@ fn classes(s: &[u8]) -> Vec<Class> {
                 let open = lo + text[..quote].iter().position(|b| *b == b'r').unwrap_or(quote);
                 found[lo + quote..hi].fill(if raw { Class::Raw } else { Class::Text });
                 found[open..=lo + quote].fill(Class::Open);
+            }
+            Kind::Frontmatter if token.error.is_none() => {
+                found[lo + first_line(text).len()..hi - last_line(text).len()].fill(Class::Raw);
             }
             Kind::LineComment(Doc::None) => found[lo..hi].fill(Class::Comment),
             Kind::LineComment(_) | Kind::BlockComment(Doc::Inner | Doc::Outer) => found[lo..hi].fill(Class::Doc),

@@ -247,6 +247,7 @@ Both tools join `} else\n    if b {`. Under `#[expect(clippy::suspicious_else_fo
 - A comment behind an import moves with it. Rustfmt leaves the comment of the last import, so another import gets it.
 - The semicolon in `// one\n; // two` stays. Rustfmt removes it and joins both comments on one row.
 - Two trailing spaces in a `///` comment can mark a Markdown line break. The formatter keeps them.
+- A row of script frontmatter keeps the spaces at its end, because a TOML string can hold them. Rustfmt removes them.
 - `unsafe // before\n{ /* after */ \n}` keeps both comments. Pinned rustfmt fails with `left behind trailing whitespace`.
 - Style 2024 keeps multiline strings in blocks of commented-out code ([examples](../../crates/rsc-fmt/tests/fixtures/block-indentation)).
 
@@ -259,6 +260,7 @@ The formatter keeps `<>` before `<` and `<<`. Without it, the compiler rejects `
 #### Comments before punctuation
 
 - Rustfmt can write a second comma after a match arm comment, as in `0 => x,\n/* default */,` ([#6373](https://github.com/rust-lang/rustfmt/issues/6373), [#6759](https://github.com/rust-lang/rustfmt/issues/6759), [#5784](https://github.com/rust-lang/rustfmt/issues/5784), [#7133](https://github.com/rust-lang/rustfmt/issues/7133)). The formatter keeps one comma ([examples](../../crates/rsc-fmt/tests/fixtures/arm-comment-comma/default.rs)).
+- Rustfmt writes the comma twice in `A => b, /* c */ _ => d` when both arms share a row. The formatter keeps one comma, and `/* c */` starts the next row.
 - Rustfmt puts `};` after a line comment in `use library::{a /*a*/, // note\n};`. The formatter puts the brace on its own row.
 - Rustfmt writes a second semicolon in `use a::b // one\n; // two` in front of another import. It deletes the first comment of the last import. The formatter puts both comments behind the semicolon, each on its own row.
 - Rustfmt puts the semicolon of `struct A // one\n;` into the comment. The formatter keeps the source.

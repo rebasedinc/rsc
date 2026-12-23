@@ -13703,3 +13703,47 @@ fn a_name_needs_room_for_its_bytes() {
 ";
     check_launch_pairs(source.as_bytes(), expected.as_bytes());
 }
+
+/// The comma of an arm belongs to the arm, also when a comment and the next arm share its row. The formatter read the
+/// comma as a part of the comment, wrote it twice and then refused its own text.
+#[test]
+fn a_comment_between_two_arms_on_a_row_keeps_one_comma() {
+    let source = b"fn f() {
+    match v { A => None, /* one */ B => { a; b }, /* two */ /* three */ C => {} /* four */ _ => None }
+}
+";
+    let expected = b"fn f() {
+    match v {
+        A => None,
+        /* one */ B => {
+            a;
+            b
+        }
+        /* two */ /* three */ C => {}
+        /* four */ _ => None,
+    }
+}
+";
+    check_launch_pairs(source, expected);
+}
+
+/// The rows between the fences belong to Cargo, and a space can be a part of a string there. The formatter removed the
+/// space at the end of each row. A space behind a fence has no meaning.
+#[test]
+fn a_manifest_keeps_the_spaces_of_its_rows() {
+    let source = b"---cargo \n[package]  \ndescription = '''a  \n  b'''\n---\t\nfn main () {}\n";
+    let expected = b"---cargo\n[package]  \ndescription = '''a  \n  b'''\n---\nfn main() {}\n";
+    for edition in EDITIONS {
+        for style in STYLES {
+            let options = Options::new(style);
+            assert_eq!(
+                format(&parse(source, edition), options).as_deref(),
+                Ok(expected.as_slice())
+            );
+            assert!(matches!(
+                format(&parse(expected, edition), options),
+                Ok(Cow::Borrowed(_))
+            ));
+        }
+    }
+}

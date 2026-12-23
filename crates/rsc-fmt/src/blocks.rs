@@ -1,7 +1,7 @@
 //! Blocks: their statements, the gaps between them, and the comments in the gaps.
 
 use crate::ast::{ASYNC, CONST, GEN, Id, K, NONE, SEMI, TRY};
-use crate::comments::{last_width, rows};
+use crate::comments::{last_width, rows, string_rows, trim_rows};
 use crate::expr::{Assign, Rhs};
 use crate::lists::ends_in_line_comment;
 use crate::shape::{Indent, Shape};
@@ -717,17 +717,17 @@ impl<'a> Engine<'a> {
 }
 
 /// `process_missing_code`: code in a gap keeps its rows without the spaces at their ends. The last row goes to the
-/// indentation.
+/// indentation. A string and the manifest of a script keep their spaces.
 fn gap_code(out: &mut Vec<u8>, text: &[u8], indent: usize) {
-    let end = text.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-    for l in text[..end].split_inclusive(|b| *b == b'\n') {
-        out.extend_from_slice(l.trim_ascii_end());
-        out.push(b'\n');
-    }
-    let last = text[end..].trim_ascii();
-    if !last.is_empty() {
-        pad(out, indent);
+    let text = trim_rows(text);
+    let (quoted, last) = string_rows(&text, false).last().unwrap_or_default();
+    out.extend_from_slice(&text[..text.len() - last.len()]);
+    let code = last.trim_ascii();
+    if quoted {
         out.extend_from_slice(last);
+    } else if !code.is_empty() {
+        pad(out, indent);
+        out.extend_from_slice(code);
     }
 }
 
