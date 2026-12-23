@@ -9359,6 +9359,55 @@ fn width_holds_only_supported_limits() {
     );
 }
 
+/// A macro body behind the arrow stands at the indentation of its rule. The engine took the last row of the matcher for
+/// it, so a call that keeps its source lost its indentation.
+#[test]
+fn a_macro_body_ignores_the_indentation_of_its_matcher() {
+    let source = b"macro_rules! m {
+    ($a:expr,
+            $f:ident) => {{
+        prefixed_extern! {
+            fn $f(
+                a: *const Limb,
+            )
+        }
+    }};
+}
+";
+    check_options(source, source, Options::new(StyleEdition::E2024));
+}
+
+/// Rustfmt searches a comment in front of `where` behind the parameters. It then writes the bounds a second time, which
+/// is no Rust, and deletes the comment of `Third`. The engine did the same and declined the file.
+#[test]
+fn comments_in_the_bounds_of_an_associated_type_stay() {
+    let source = b"trait A {
+    type First<'a>: // one
+Iterator<Item = Entity>
+    where
+        Self: 'a;
+    type Second<'a>: Iterator<Item = Entity> // two
+    where Self: 'a;
+    type Third: /* three */ Iterator;
+}
+";
+    let expected = b"trait A {
+    type First<'a>: // one
+Iterator<Item = Entity>
+    where
+        Self: 'a;
+    type Second<'a>: Iterator<Item = Entity>
+    // two
+    where
+        Self: 'a;
+    type Third: /* three */ Iterator;
+}
+";
+    for style in STYLES {
+        check(source, expected, Edition::E2021, style);
+    }
+}
+
 /// `newline_style` selects the line ends between tokens. A token keeps its bytes, so the comment keeps `\r\n`.
 #[test]
 fn newline_style_sets_line_ends_between_tokens() {

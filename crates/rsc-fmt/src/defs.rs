@@ -289,7 +289,14 @@ impl<'a> Engine<'a> {
             let empty = self.buf.bytes(body);
             return Some(self.buf.cat(&[P::T(args), P::S(front), P::T(empty), P::S("}")]));
         }
-        let body = outdent(body, blanks(ast.row_front(first)), self.cfg.e24);
+        // A body behind the arrow stands at the indentation of its rule. The last row of the matcher can have another one.
+        let row = ast.row_front(first);
+        let row = if row.trim_ascii().is_empty() {
+            row
+        } else {
+            ast.row_front(n.lo)
+        };
+        let body = outdent(body, blanks(row), self.cfg.e24);
         let (text, names) = replace_names(&body, self.edition)?;
         let mut opaque = self.opaque.clone();
         opaque.extend(opaque_names(ast.text(n.lo, n.a), &names, self.edition));

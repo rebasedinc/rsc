@@ -1270,10 +1270,10 @@ impl<'a> Engine<'a> {
         }
         let mut rule = self.snuggled(r);
         rule.no_comma = it.ty == NONE;
-        let before = if it.generics == NONE {
-            it.name.1
-        } else {
-            self.ast.get(it.generics).hi
+        // rustfmt searches a comment behind the parameters, so it writes the bounds again.
+        let before = match (it.bounds, it.generics) {
+            (NONE, NONE) => it.name.1,
+            (NONE, last) | (last, _) => self.ast.get(last).hi,
         };
         let at = Shape::legacy(self.budget(self.buf.last_width(r)), indent);
         let w = self.where_rows(it.preds, at, "=", None, before, rule)?;
@@ -1286,12 +1286,10 @@ impl<'a> Engine<'a> {
             } else {
                 P::S(" ")
             };
-            let end = if it.preds != NONE {
-                self.ast.get(it.preds).hi
-            } else if it.bounds != NONE {
-                self.ast.get(it.bounds).hi
-            } else {
+            let end = if it.preds == NONE {
                 before
+            } else {
+                self.ast.get(it.preds).hi
             };
             let lhs = if self.ast.has_comment(end, it.open) {
                 let at = if it.preds == NONE { shape.block_left(4)? } else { shape };
