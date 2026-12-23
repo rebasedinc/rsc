@@ -36,13 +36,13 @@ pub enum Value {
     ReadOnly,
     /// A standard function call.
     Standard,
-    /// A direct inherent function on a non-Copy type. Protect exported signatures.
+    /// A direct inherent function.
     Inherent,
 }
 
 pub(super) fn check(node: SyntaxNode<'_>, method: Option<&Method<'_>>, kind: Value, position: Position) -> ResultHit {
     if kind == Value::Inherent && node.kind() == N::Item {
-        return definition(node);
+        return Ok(definition(node));
     }
     if kind == Value::Standard
         && position == Position::Constant
@@ -91,12 +91,6 @@ pub(super) fn check(node: SyntaxNode<'_>, method: Option<&Method<'_>>, kind: Val
     let input = text(recv)?;
     let inner = method_name(recv);
     Ok(Some(match (kind, m.name) {
-        (Value::Unsigned(ty), "clone") => Hit::new(
-            "clippy::clone_on_copy",
-            node.range(),
-            format!("using `clone` on type `{ty}` which implements the `Copy` trait"),
-        )
-        .replace(MACHINE, input.to_owned()),
         (Value::RcByte, "clone") => m
             .hit("clippy::clone_on_ref_ptr", "using `.clone()` on a ref-counted pointer")
             .replace(UNSPECIFIED, format!("std::rc::Rc::<u8>::clone(&{input})")),
@@ -213,48 +207,18 @@ fn offset(m: &Method<'_>) -> ResultHit {
     )))
 }
 
-fn definition(node: SyntaxNode<'_>) -> ResultHit {
+fn definition(node: SyntaxNode<'_>) -> Option<Hit> {
     let mut names = node.children().filter_map(|child| match child {
         rsc_syntax::Element::Token(Kind::Keyword | Kind::Ident, range) => Some(&node.source()[range]),
         _ => None,
     });
-    let public = node
-        .child_nodes()
-        .any(|n| n.kind() == N::Visibility && n.text() == b"pub");
-    let mut params = node.child_nodes().filter(|n| n.kind() == N::Parameter);
-    let first = params.next();
-    let output = node.child_nodes().find(|n| n.kind() == N::Type);
-    let name = names.find(|s| *s == b"fn").and_then(|_| names.next());
-    Ok(Some(match name {
-        Some(b"new") if output.is_some_and(|v| matches!(v.text(), b"u8" | b"u16" | b"u32" | b"u64" | b"usize")) => at(
+    let output = node.child_nodes().find(|n| n.kind() == N::Type)?;
+    let constructor = names.any(|s| s == b"fn") && names.next() == Some(b"new");
+    (constructor && matches!(output.text(), b"u8" | b"u16" | b"u32" | b"u64" | b"usize")).then(|| {
+        at(
             "clippy::new_ret_no_self",
             "methods called `new` usually return `Self`",
             node.range(),
-        ),
-        Some(b"next")
-            if public
-                && first.is_some_and(|p| p.text() == b"&mut self")
-                && params.next().is_none()
-                && output.is_some_and(|v| v.text().starts_with(b"Option<")) =>
-        {
-            at(
-                "clippy::should_implement_trait",
-                "method `next` can be confused for the standard trait method `std::iter::Iterator::next`",
-                node.range(),
-            )
-        }
-        Some(n)
-            if !public
-                && n.starts_with(b"from_")
-                && let Some(p) = first
-                && p.text() == b"self" =>
-        {
-            at(
-                "clippy::wrong_self_convention",
-                "methods called `from_*` usually take no `self`",
-                p.range(),
-            )
-        }
-        _ => return Ok(None),
-    }))
+        )
+    })
 }

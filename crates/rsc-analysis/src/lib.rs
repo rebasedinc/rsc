@@ -22,7 +22,7 @@ use std::{
 use rsc_syntax::{Edition, Element, Kind, SyntaxNode, SyntaxTree};
 
 pub use declared::{Declared, INTEGERS, Type};
-pub use infer::{Expected, LocalUse, SelfKind, Size, Ty, Typed, Types};
+pub use infer::{Expected, LocalUse, SelfKind, Size, Ty, Typed, Types, bounds};
 pub use locals::{Local, LocalKind, Locals};
 pub use rsc_resolve::{Written, written};
 use scope::Scope;

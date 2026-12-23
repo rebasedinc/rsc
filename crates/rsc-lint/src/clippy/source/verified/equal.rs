@@ -39,7 +39,12 @@ const LITERALS: [&str; 6] = ["cfg", "concat", "env", "file", "module_path", "str
 
 /// Whether both expressions have the same code.
 pub(super) fn code(a: Node<'_>, b: Node<'_>) -> bool {
-    same(a, b) && a.descendants().all(comparable)
+    matching(a, b, &|_, _| false)
+}
+
+/// Whether both expressions have the same code, where `equal` can join two parts that differ.
+pub(super) fn matching(a: Node<'_>, b: Node<'_>, equal: &dyn Fn(Node<'_>, Node<'_>) -> bool) -> bool {
+    same(a, b, equal) && a.descendants().all(comparable)
 }
 
 /// Whether both expressions have the same value and no effect, as the pinned `eq_expr_value` decides.
@@ -83,8 +88,13 @@ pub(super) fn assigns(operator: Node<'_>) -> bool {
         .is_some_and(|o| !matches!(o, "=" | "!" | "<" | ">"))
 }
 
-fn same(a: Node<'_>, b: Node<'_>) -> bool {
+fn same(a: Node<'_>, b: Node<'_>, equal: &dyn Fn(Node<'_>, Node<'_>) -> bool) -> bool {
+    alike(a, b, equal) || equal(a, b)
+}
+
+fn alike(a: Node<'_>, b: Node<'_>, equal: &dyn Fn(Node<'_>, Node<'_>) -> bool) -> bool {
     let (a, b) = (bare(a), bare(b));
+    let same = |a: Node<'_>, b: Node<'_>| same(a, b, equal);
     if a.kind() != b.kind() {
         return false;
     }

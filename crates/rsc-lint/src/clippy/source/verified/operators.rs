@@ -62,7 +62,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, exports: Exports
                             }
                         }
                         "+" | "-" | "/" | "%" if compound != Some(n.range()) => {
-                            arithmetic(root, f, n, span, minor, out)
+                            arithmetic((root, f, n), span, minor, exports, out)
                         }
                         "&" | "|" => {
                             // The pinned rule needs Rust 1.97 and a primitive integer that is no reference.
@@ -150,7 +150,13 @@ fn decimal_operand(n: Node<'_>, out: &mut Output) {
     }
 }
 
-fn arithmetic(root: Node<'_>, f: Node<'_>, n: Node<'_>, span: Span, minor: u32, out: &mut Output) {
+fn arithmetic<'a>(
+    (root, f, n): (Node<'a>, Node<'a>, Node<'a>),
+    span: Span,
+    minor: u32,
+    exports: Exports<'_>,
+    out: &mut Output,
+) {
     let Some([a, o, b]) = binary(n) else { return };
     let (s, y) = (src(o), src(b));
     let t = ty(f, src(a));
@@ -233,7 +239,7 @@ fn arithmetic(root: Node<'_>, f: Node<'_>, n: Node<'_>, span: Span, minor: u32, 
     };
     let typed = |x: Node<'_>| {
         ty(f, src(x)).is_some_and(|t| unsigned(referent(t).0))
-            || matches!(rsc_analysis::Declared::of(root, f).ty(x), Some(rsc_analysis::Type::Stated(t)) if unsigned(referent(t).0))
+            || matches!(exports.declared(root, f).ty(x), Some(rsc_analysis::Type::Stated(t)) if unsigned(referent(t).0))
     };
     if let Some(l) = ceil
         && minor >= 73

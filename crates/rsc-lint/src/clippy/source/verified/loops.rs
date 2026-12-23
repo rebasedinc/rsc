@@ -25,7 +25,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                 }
             } else if word(n, "while") {
                 if let Some(test) = first(n).and_then(one) {
-                    while_loop(root, f, n, test, body, out);
+                    while_loop((root, f, n), test, body, exports, out);
                 }
             } else if word(n, "loop") {
                 let whole = looped(f, n).0;
@@ -91,7 +91,7 @@ fn iterates(n: Node<'_>, typed: Option<&Typed<'_, '_>>, exports: Exports<'_>) ->
     };
     match typed.and_then(|t| t.ty(n)) {
         Some(ty @ Ty::Local(..)) => exports.types.is_some_and(|t| t.implements(&ty, "iter::Iterator")),
-        Some(Ty::Std("Iterator", _)) => true,
+        Some(ty) if ty.items().is_some() => true,
         _ if typed.is_some_and(|t| t.traits(n).iter().any(named)) => true,
         Some(_) => false,
         None if called(n) == Some("dbg") => child(n, N::TokenTree)
@@ -476,8 +476,7 @@ fn range_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>
 // The pinned rule needs `Iterator::next`. The syntax shows it for a stated `impl` or `dyn` iterator or a standard
 // iterator type, or for a local whose value ends in a standard method that returns one. A type with an inherent `next`
 // gets no finding (aho-corasick, git2, html5ever).
-fn iterator(root: Node<'_>, f: Node<'_>, it: Node<'_>) -> bool {
-    let d = rsc_analysis::Declared::of(root, f);
+fn iterator(d: &rsc_analysis::Declared<'_>, it: Node<'_>) -> bool {
     if let Some(rsc_analysis::Type::Stated(t)) = d.ty(it) {
         let t = target(t).map_or(t, |(r, _)| r);
         let path = t.split('<').next().unwrap_or(t).trim();
@@ -550,7 +549,13 @@ fn irrefutable(p: Node<'_>) -> bool {
     })
 }
 
-fn while_loop(root: Node<'_>, f: Node<'_>, n: Node<'_>, test: Node<'_>, body: Node<'_>, out: &mut Output) {
+fn while_loop<'a>(
+    (root, f, n): (Node<'a>, Node<'a>, Node<'a>),
+    test: Node<'a>,
+    body: Node<'a>,
+    exports: Exports<'_>,
+    out: &mut Output,
+) {
     let header = n.range().start..test.range().end;
     if test.kind() == N::Let
         && let (Some(p), Some(next)) = (first(test), arg(test))
@@ -566,7 +571,7 @@ fn while_loop(root: Node<'_>, f: Node<'_>, n: Node<'_>, test: Node<'_>, body: No
             .tokens()
             .next()
             .is_some_and(|(_, r)| occurrences(body, slice(it, r)).next().is_none())
-        && iterator(root, f, it)
+        && iterator(&exports.declared(root, f), it)
     {
         let hit = out.add(
             "clippy::while_let_on_iterator",

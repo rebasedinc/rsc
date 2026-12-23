@@ -620,7 +620,7 @@ The fixture supplies the facts. Project use still needs verified compiler inputs
 
 The cast warning for a borrow takes precedence over `ref_as_ptr`. Disabling `borrow_as_ptr` can restore that warning.
 Each byte order check suggests only alternatives that the effective policy permits. Each proposed order is a separate choice.
-An edit can cover less than its warning. For example, `map_or_identity` retains the receiver.
+An edit can cover less than its warning. For example, `double_ended_iterator_last` replaces only the method.
 
 The native comparison withholds a function call in place of an address and a mutable borrow of a shared slice.
 It also withholds an unknown slice count, an unchecked nonzero constructor, a pointer dereference and a change to lazy evaluation.
@@ -629,7 +629,8 @@ Compilation alone cannot establish the validity of a reference or the effects of
 
 ## Compare resolved method chains
 
-The [six method groups](../../crates/rsc-lint/tests/clippy/method_groups.rs) cover 116 rules on controlled inputs.
+The [six method groups](../../crates/rsc-lint/tests/clippy/method_groups.rs) hold 87 rules that `check_crate` does not run yet.
+Each test supplies the types that such a rule needs.
 The [native entry point](../../crates/rsc-lint/src/clippy/source/calls/chains.rs) accepts facts for one expression or method definition.
 Clippy still decides project results. A matching warning gives no permission to write a change.
 
@@ -642,11 +643,11 @@ Clippy still decides project results. A matching warning gives no permission to 
 | Group | Required facts | Example |
 | --- | --- | --- |
 | [Options and results](../../crates/rsc-lint/tests/fixtures/stock/variants.rs) | Payload type, captures, adjustments and return position | A change to `?` needs a compatible function return type. |
-| [Iterator adapters](../../crates/rsc-lint/tests/fixtures/stock/adapters.rs) | Item type, closure result, effects and collection target | Combining `filter` and `map` can change the number of calls. |
+| [Iterator adapters](../../crates/rsc-lint/tests/fixtures/stock/adapters.rs) | Item type, closure result, effects and collection target | `try_fold` can skip an effect that `fold` runs. |
 | [Collections](../../crates/rsc-lint/tests/fixtures/stock/containers.rs) | Element type, index, borrow and result use | `v.drain(..);` discards the iterator. A wildcard binding uses a different check. |
 | [Text](../../crates/rsc-lint/tests/fixtures/stock/textual.rs) | Reference depth, minimum Rust version and character boundaries | Rust 1.82 changed the specialization of `to_string` for references. |
 | [Paths and I/O](../../crates/rsc-lint/tests/fixtures/stock/resources.rs) | Target path syntax, builder flags and last buffer mutation | `truncate(false)` supplies an explicit choice. |
-| [Values and signatures](../../crates/rsc-lint/tests/fixtures/stock/values.rs) | Conversion target, layout, guard uses, constant context and export policy | A shared use of a write guard cannot prove that all uses are shared. |
+| [Values and signatures](../../crates/rsc-lint/tests/fixtures/stock/values.rs) | Conversion target, layout, guard uses and constant context | A shared use of a write guard cannot prove that all uses are shared. |
 
 The comparison keeps warnings when a proposed edit could move a borrowed value, drop a comment or change evaluation.
 A missing dependency, a placeholder or an unverified conversion also blocks a proposal.
@@ -831,6 +832,11 @@ A call of a function of another crate has no result type.
 | `needless_range_loop` | `for i in a..b` whose body indexes one sequence with `i` alone, also in a macro group that parses as an expression. | A second sequence, an index with arithmetic, another use of the sequence, and a sequence declared in the loop. |
 | `assign_op_pattern` | `a = a op b`, and `a = b op a` for a commutative operator, where the operands are primitive numbers. | A second use of `a`, a constant context, and the method of the assign operator itself. |
 | `unwrap_or_default` | `unwrap_or(F())` and `unwrap_or_else(F)` on an `Option` or a `Result`, where `F` is `T::default` or a `new` whose type implements `Default`. | A `new` of a type without `Default`, an inherent `default`, and a receiver type with an unknown part. |
+| `unnecessary_lazy_evaluations` | A closure on an `Option`, a `Result` or a `bool` whose value is cheap and cannot panic. | An operator that can overflow, an own `Deref` or `Drop`, and an operand of unknown type. |
+| `unnecessary_literal_unwrap` | A call that takes the value out of `Some`, `None`, `Ok` or `Err`, also through an immutable local. | An own type with a variant of that name. |
+| `unnecessary_to_owned` | An owned copy for a place, a loop, a key or a function of the crate that takes the borrowed value. | A function of another crate, an `async` function and a result with `impl`. |
+| `should_implement_trait` | An exported method with the name and the form of a standard trait method. | Another receiver, result or number of parameters. |
+| `iter_kv_map` | A closure on the entries of a `HashMap` or a `BTreeMap` that reads only the key or only the value. | An own map type. |
 | `useless_transmute` | A transmute from a type to the same type: the type of the argument and the type that the place states, such as the result of the function through an `unsafe` block or a typed `let`, or two equal written type arguments. | A type that holds a reference or a lifetime, and a place without a stated type. |
 | `result_large_err` | A function result `Result<T, E>` where a lower bound of the size of `E` reaches `large-error-threshold`. For an enum of the crate, the bound is the size of its largest variant. | A trait impl, a generic error, a type of another crate, and a closure. |
 | `incompatible_msrv` | A path, a type or an inherent method of `std`, `core` or `alloc` whose `#[stable]` version is newer than the minimum Rust version. A call in a constant context reads `#[rustc_const_stable]`. | A type in a bound or in the trait of an `impl`, a trait method, a file under a `clippy::msrv` attribute of another version, and a name with two definitions of different versions. The type in a path to an associated function, such as `LazyLock` in `LazyLock::new`, is a miss: the table holds no item kind. |
@@ -838,7 +844,7 @@ A call of a function of another crate has no result type.
 `len_zero` accepts a slice, an array, `str`, a standard collection, a `Box`, `Rc` or `Arc` of one, and a type of the crate with an inherent `is_empty`.
 The value of the last expression of a block, of a branch of `if` and of an arm of `match` goes where the value of that expression goes.
 The stated type of an argument lets the compiler dereference only where the function writes it without a generic parameter.
-A type is `Copy` when it is a primitive type other than `str`, a shared reference, or a tuple, an array or an `Option` of such types.
+A type is `Copy` when it is a primitive type other than `str`, a shared reference, or a tuple, an array, an `Option` or a `Result` of such types.
 A type of the crate is `Copy` when it derives `Copy`, or when its one implementation of `Copy` bounds its parameters by `Copy` only.
 A generic parameter is `Copy` when the function or its implementation bounds it by `Copy`, and `Self` when a supertrait is `Copy`.
 A message prints a type as the driver does: each type by its name and each lifetime as `'_`.
@@ -855,7 +861,8 @@ A re-export keeps the version of its definition, so a definition below the modul
 [`rsc_resolve::Crate::active`](../../crates/rsc-resolve/src/lib.rs) tells whether a node is active in the host
 configuration. It reads the `cfg` and `cfg_attr` attributes of each node of a file, also of a statement or an
 expression, with the `cfg` options of the host. A rule skips code that the configuration removes or cannot decide,
-because the driver checks only active code. `missing_transmute_annotations` reads it.
+because the driver checks only active code. A name in a function means a declaration of that configuration.
+A function with undecided code has no types.
 
 ### Format macros
 
@@ -955,6 +962,13 @@ A row that names no control has it in the [probe crates](../../crates/rsc-lint/t
 | `single_range_in_vec_init` for `[0..200]` | Proposes `collect::<std::vec::Vec<i32>>()`. | Proposes `collect::<std::vec::Vec<_>>()`. | The range gives the type of the items. |
 | `unnecessary_unwrap` for `if o.is_none() { 0 } else { o.unwrap() }` | Suggests `if let Some(<item>) = o`. | Keeps the warning. Withholds the edit. | The suggestion swaps the branches. |
 | `let_unit_value` for `let a = unit(); let f = \|\| a;` | Removes `let a = `. | Keeps the warning. Withholds the edit. | The closure still reads `a`. The driver's edit does not compile. |
+| `iter_kv_map` for `m.into_iter().map(\|(k, _)\| k)` with `m: &HashMap<u8, u8>` | Proposes `m.into_keys()`. | Proposes `m.keys()`, and `m.values_mut()` for the values of a `&mut` map. | `into_keys` takes the map by value. Rust reports E0507. |
+| `iter_kv_map` for `m.iter().map(move \|(_, v)\| v + n)` | Proposes the closure without `move`. | Keeps `move`. | The iterator can leave the function that owns `n`. Rust then reports E0373. |
+| `unnecessary_fold` for `fold(false, \|a, &x\| a \|\| x > 1)` | Proposes `any(\|x\| x > 1)`. | Proposes `any(\|&x\| x > 1)`. | The items are references. Rust reports E0308. |
+| `unnecessary_fold` for `fold(false, \|a, x\| a \|\| a && *x > 1)` | Proposes `any(\|x\| a && *x > 1)`. | Keeps the warning. Withholds the edit. | The edit removes the parameter `a`. Rust reports E0425. |
+| `unnecessary_to_owned` for `for x in s.to_owned() { text(&x); }` with `s: Vec<String>` | Proposes `for x in s { text(x); }`. | Proposes `for x in &s { text(x); }`. | The driver's edit passes a `String` for a `&str`. Rust reports E0308. |
+| `unnecessary_lazy_evaluations` for `x.unwrap_or_else(\|\| (a + 1) / 2)` with `a: i8` | Proposes `unwrap_or((a + 1) / 2)`. | No finding. | `a + 1` can panic where the closure does not run. The driver keeps the closure `\|\| a + 1`. |
+| `unnecessary_literal_unwrap` for `unsafe { let y = x + 1; Some(y).unwrap_unchecked() }` | Removes `unsafe { let y = x + 1; ` and the call. | Removes only the call. | The driver's edit deletes a statement. Rust reports E0425. |
 | `needless_late_init` for an `if` at the end of a block, as in `let a; let x = D(5); if c { a = D(1); } else { a = D(3); }` | Moves `let a` below `x`. | No finding. | `D` has a destructor. The edit reverses the order of the two drops. |
 
 ### Open forms

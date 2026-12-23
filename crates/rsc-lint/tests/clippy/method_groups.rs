@@ -75,18 +75,13 @@ fn compare(source: &str, expected: &[Finding], facts: Facts) {
     }
 }
 
-/// Verify constructor identity, tail position, wildcard captures and borrow adjustments.
-/// A nonidentity map or an option borrowed from the caller must retain its value.
+/// Verify the tail position and wildcard captures. A nonidentity map must retain its value.
 #[test]
 fn variants() {
-    compare(chains::VARIANTS, &chains::variants(true), |item, _, first| {
+    compare(chains::VARIANTS, &chains::variants(true), |_, _, first| {
         Input::Variant(match first {
-            "a" | "b" | "other" | "Some" => Variant::Option,
-            "s" if text(item).contains("s: &Option") => Variant::Borrowed,
-            "s" => Variant::Option,
-            "text" => Variant::Reference,
+            "a" => Variant::Option,
             "r" => Variant::Result,
-            "flag" => Variant::Bool,
             _ => return Input::Unknown,
         })
     });
@@ -95,18 +90,14 @@ fn variants() {
 /// Preserve independent nested repeat warnings. A changed predicate, a reversed zip or a shorter skip stays silent.
 #[test]
 fn adapters() {
-    compare(chains::ADAPTERS, &chains::adapters(true), |item, node, first| {
+    compare(chains::ADAPTERS, &chains::adapters(true), |_, node, first| {
         Input::Sequence(match first {
             _ if node.text().starts_with(b"[") => Sequence::Array,
             _ if node.text().starts_with(b"(0..") => Sequence::Range,
-            "a" if text(item).contains("&[Option<") => Sequence::Options,
             "a" => Sequence::Numbers,
             "words" => Sequence::Strings,
             "bytes" => Sequence::Bytes,
-            "m" => Sequence::Map,
             "it" => Sequence::Iterator,
-            "options" => Sequence::OwnedOptions,
-            "results" => Sequence::Results,
             "std::iter::repeat" => Sequence::Repeat,
             _ => return Input::Unknown,
         })
@@ -122,8 +113,6 @@ fn containers() {
             "a" | "b" => Collection::Vector("u32"),
             "v" => Collection::Vector("u8"),
             "slice" => Collection::Slice,
-            "m" => Collection::BorrowedMap,
-            "map" => Collection::Map,
             _ => return Input::Unknown,
         })
     });
@@ -133,9 +122,8 @@ fn containers() {
 /// A retained allocation and a conversion to a different character pattern must stay silent.
 #[test]
 fn textual() {
-    compare(chains::TEXTUAL, &chains::textual(true), |item, node, first| {
+    compare(chains::TEXTUAL, &chains::textual(true), |item, _, first| {
         Input::Text(match first {
-            "s" if node.kind() == N::Prefix && text(item).contains("fn borrowed") => Text::Borrowed,
             "s" | "std::str::from_utf8" => Text::Slice,
             "owned" => Text::Owned,
             "rr" if text(item).contains("fn older") => Text::DoubleRef(78),
@@ -163,14 +151,14 @@ fn resources() {
                     .find(|n| rsc_analysis::method_name(*n) == Some("read_line"))
                     .expect("read"),
             ),
-            "io::Error::new" | "Ipv4Addr::new" => Resource::Constructor,
+            "Ipv4Addr::new" => Resource::Address,
             _ => return Input::Unknown,
         })
     });
 }
 
-/// Verify the target type, guard uses, expression context and private receiver convention.
-/// Keep the narrowing conversion, exported method and initialized storage silent.
+/// Verify the target type, guard uses and expression context.
+/// Keep the narrowing conversion and initialized storage silent.
 #[test]
 fn values() {
     compare(chains::VALUES, &chains::values(true), |item, node, first| {

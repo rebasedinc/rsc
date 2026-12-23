@@ -223,44 +223,7 @@ impl<'a> Method<'a> {
 
     fn options(&self, origin: Origin, out: &mut Vec<Hit>) -> Result<(), Range<usize>> {
         let name = self.name;
-        let input = text(self.receiver)?;
         let inner = method_name(self.receiver);
-        let mut args = self.node.child_nodes().skip(1);
-        let first = args.next();
-        let op = self.tail();
-        if origin == Origin::Result && name == "expect" && matches!(inner, Some("ok" | "err")) {
-            let start = base(self.receiver)?.range().end;
-            if inner == Some("ok") {
-                out.push(
-                    self.hit("clippy::ok_expect", "called `ok().expect()` on a `Result` value")
-                        .suggest(start..self.receiver.range().end, MACHINE, ""),
-                );
-            } else {
-                out.push(
-                    Hit::new(
-                        "clippy::err_expect",
-                        member(self.receiver).ok_or_else(|| self.receiver.range())?.start..self.member.end,
-                        "called `.err().expect()` on a `Result` value",
-                    )
-                    .replace(MACHINE, "expect_err"),
-                );
-            }
-        }
-        if name == "unwrap"
-            && inner == Some("or")
-            && let Some(some) = argument(self.receiver)
-            && some.text().starts_with(b"Some(")
-            && let Some(value) = argument(some)
-        {
-            out.push(
-                Hit::new(
-                    "clippy::or_then_unwrap",
-                    member(self.receiver).ok_or_else(|| self.receiver.range())?.start..op.end,
-                    "found `.or(Some(…)).unwrap()`",
-                )
-                .replace(MACHINE, format!("unwrap_or({})", text(value)?)),
-            );
-        }
         if matches!(name, "unwrap" | "unwrap_err" | "expect" | "expect_err") {
             let rule = if name.starts_with("unwrap") {
                 "clippy::unwrap_used"
@@ -287,50 +250,6 @@ impl<'a> Method<'a> {
                 )
                 .replace(MACHINE, "clone"),
             );
-        }
-        if name == "map" && first.and_then(closure).is_some_and(|(id, body)| id == body) {
-            out.push(
-                Hit::new(
-                    "clippy::map_identity",
-                    self.receiver.range().end..op.end,
-                    "unnecessary map of the identity function",
-                )
-                .replace(UNSPECIFIED, ""),
-            );
-        }
-        if name == "map_or"
-            && let (Some(default), Some(map)) = (first, args.next())
-        {
-            let default = text(default)?;
-            if origin == Origin::Result && default == "None" && map.text() == b"Some" {
-                out.push(
-                    self.hit(
-                        "clippy::result_map_or_into_option",
-                        "called `map_or(None, Some)` on a `Result` value",
-                    )
-                    .replace(MACHINE, format!("{input}.ok()")),
-                );
-            } else if origin == Origin::Option
-                && let Some((id, body)) = closure(map)
-            {
-                if body == id {
-                    out.push(
-                        self.hit(
-                            "clippy::map_or_identity",
-                            "expression can be simplified using `Option::unwrap_or()`",
-                        )
-                        .suggest(op, MACHINE, format!("unwrap_or({default})")),
-                    );
-                } else if default == "None" && body == format!("Some({id})") {
-                    out.push(
-                        self.hit(
-                            "clippy::option_map_or_none",
-                            "called `map_or(None, ..)` on an `Option` value",
-                        )
-                        .replace(MACHINE, format!("{input}.map(|{id}| {id})")),
-                    );
-                }
-            }
         }
         Ok(())
     }
@@ -492,15 +411,6 @@ impl<'a> Method<'a> {
                 "manual backwards iteration",
             )
             .replace(MACHINE, ".next_back()"),
-            ("filter_map" | "flat_map", _) if arg.and_then(closure).is_some_and(|(name, body)| name == body) => {
-                let rule = if self.name == "filter_map" {
-                    "clippy::filter_map_identity"
-                } else {
-                    "clippy::flat_map_identity"
-                };
-                Hit::new(rule, op, format!("use of `{}` with an identity function", self.name))
-                    .replace(MACHINE, "flatten()")
-            }
             ("filter", Some("into_iter")) => match arg.map(|n| n.text()) {
                 Some(b"Option::is_some") => Hit::new(
                     "clippy::iter_filter_is_some",

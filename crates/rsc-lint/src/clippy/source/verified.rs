@@ -15,6 +15,7 @@ mod copies;
 mod defaults;
 mod definitions;
 mod docs;
+mod eager;
 mod equal;
 mod expressions;
 mod external;
@@ -32,6 +33,7 @@ mod loops;
 mod macros;
 mod maps;
 mod members;
+mod methods;
 mod minimum;
 mod modules;
 mod must_use;
@@ -224,6 +226,9 @@ pub enum Group<'a> {
     Standard(u32),
     /// External macros in resolution order for one module import. Include implicit references.
     Macros(&'a [&'a str]),
+    /// Calls of the methods of the standard library and the methods that a type defines. The value is the minor version
+    /// of the minimum supported Rust 1.x release.
+    Methods(u32),
 }
 
 impl Group<'_> {
@@ -237,7 +242,8 @@ impl Group<'_> {
             | Group::Definitions(m)
             | Group::Arithmetic(m)
             | Group::Iterators(m)
-            | Group::Standard(m) => Some(m),
+            | Group::Standard(m)
+            | Group::Methods(m) => Some(m),
             _ => None,
         }
     }
@@ -353,6 +359,12 @@ impl<'a> Exports<'a> {
     // The types of the expressions of a function of the file.
     fn typed(self, f: Node<'_>) -> Option<rsc_analysis::Typed<'a, 'a>> {
         rsc_analysis::Typed::of(self.types?, self.file, &f.range())
+    }
+
+    // The types that the syntax of a function of the file states.
+    fn declared<'n>(self, root: Node<'n>, f: Node<'n>) -> rsc_analysis::Declared<'n> {
+        let locals = rsc_analysis::Locals::in_crate(f, self.facts, self.file);
+        rsc_analysis::Declared::of(root, f, locals)
     }
 
     fn item(self, n: Node<'_>) -> Option<rsc_resolve::Item> {
@@ -627,6 +639,7 @@ fn compare(
                 | Group::Standard(_)
                 | Group::Format { .. }
                 | Group::Futures { .. }
+                | Group::Methods(_)
         ) {
         types = rsc_analysis::Types::new(exports.facts);
         exports.with_types(&types)
@@ -654,7 +667,7 @@ fn compare(
         Group::Branches => branches::run(root, &mut out, exports),
         Group::Options => options::run(root, &mut out, &enabled, exports),
         Group::Arithmetic(minor) => {
-            arithmetic::run(root, &mut out, minor);
+            arithmetic::run(root, &mut out, minor, exports);
             operands::run(root, exports, &mut out);
         }
         Group::Expressions => expressions::run(root, &mut out, exports),
@@ -692,6 +705,7 @@ fn compare(
             stripping::run(root, exports, &mut out);
         }
         Group::Macros(names) => macros::run(root, &mut out, names),
+        Group::Methods(minor) => methods::run(root, exports, minor, &mut out),
         Group::Unknown => return Ok(Vec::new()),
         Group::Signatures => signatures::run(
             root,
@@ -1290,6 +1304,16 @@ fn passes(call: Node<'_>, value: Node<'_>) -> bool {
         && first(call).is_some_and(identifier)
         && arg(call).is_some_and(|v| v.range() == value.range())
         && call.child_nodes().nth(2).is_none()
+}
+// The last name of a path, before its arguments.
+fn leaf(path: Node<'_>) -> Option<&str> {
+    path.children()
+        .filter_map(|c| match c {
+            Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, r) => Some(slice(path, r)),
+            _ => None,
+        })
+        .last()
+        .filter(|_| path.kind() == N::Path)
 }
 fn direct_call<'a>(n: Node<'a>, path: &str) -> Option<Node<'a>> {
     (n.kind() == N::Postfix && first(n).is_some_and(|p| src(p) == path))

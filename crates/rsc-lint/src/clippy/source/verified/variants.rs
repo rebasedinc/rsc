@@ -1,7 +1,8 @@
 //! The pinned `unnecessary_map_or`: `map_or` and `map_or_else` on an `Option` or a `Result` that give a `bool`.
 
 use super::*;
-use options::{eager, mentions};
+use eager::{all, eager};
+use options::mentions;
 use rsc_analysis::{Ty, Typed, Types};
 
 const RULE: &str = "clippy::unnecessary_map_or";
@@ -35,7 +36,7 @@ pub(super) fn run(root: Node<'_>, minor: u32, exports: Exports<'_>, out: &mut Ou
         if calls.is_empty() {
             continue;
         }
-        let declared = rsc_analysis::Declared::of(root, f);
+        let declared = exports.declared(root, f);
         let typed = types.of(f).zip(exports.types);
         for (n, name) in calls {
             let (Some(receiver), Some(member)) = (n.method_receiver(), first(n).and_then(ident)) else {
@@ -69,7 +70,7 @@ pub(super) fn run(root: Node<'_>, minor: u32, exports: Exports<'_>, out: &mut Ou
                     && fallback != mapped
                 {
                     // Without the call, the value and the temporaries of its receiver drop later.
-                    let ordered = own.as_ref().is_none_or(|ty| typed.significant_drop(ty) != Some(false));
+                    let ordered = own.as_ref().is_none_or(|ty| typed.ordered_drop(ty) != Some(false));
                     out.add(RULE, format!("this `{name}` can be simplified"), member.clone())
                         .edit(
                             member.start..n.range().end,
@@ -241,41 +242,26 @@ fn compared<'a>(
         _ => (constructed && number(other)).then_some(true),
     };
     let error = match (parts.get(1), typed) {
-        (Some(ty), Some((_, types))) => comparable(types, ty),
+        (Some(ty), Some((_, types))) => implements(types, ty, "cmp::PartialEq"),
         _ => Some(true),
     };
-    let tests = [eager(other), same, error];
-    if tests.contains(&Some(false)) {
-        Compared::Never
-    } else if tests.contains(&None) {
-        Compared::Perhaps
-    } else {
-        Compared::With(other)
+    match all([eager(other, None, typed.map(|(typed, _)| typed)), same, error]) {
+        Some(true) => Compared::With(other),
+        Some(false) => Compared::Never,
+        None => Compared::Perhaps,
     }
 }
 
-// The answer for a type with these parts: `false` when one part says so.
-fn joined(parts: impl Iterator<Item = Option<bool>>) -> Option<bool> {
-    let found: Vec<_> = parts.collect();
-    if found.contains(&Some(false)) {
-        Some(false)
-    } else if found.contains(&None) {
-        None
-    } else {
-        Some(true)
-    }
-}
-
-// Whether a type implements `PartialEq` with itself.
-fn comparable(types: &Types<'_>, ty: &Ty) -> Option<bool> {
-    let all = |parts: &[Ty]| joined(parts.iter().map(|p| comparable(types, p)));
+/// Whether a type implements `Debug`, or `PartialEq` with itself. Each standard type does when its parts do.
+pub(super) fn implements(types: &Types<'_>, ty: &Ty, path: &str) -> Option<bool> {
+    let each = |parts: &[Ty]| all(parts.iter().map(|p| implements(types, p, path)));
     match ty {
-        Ty::Ref(_, inner) | Ty::Slice(inner) | Ty::Array(inner, _) => comparable(types, inner),
-        Ty::Tuple(parts) => all(parts),
-        Ty::Std("BinaryHeap", _) => Some(false),
+        Ty::Ref(_, inner) | Ty::Slice(inner) | Ty::Array(inner, _) => implements(types, inner, path),
+        Ty::Tuple(parts) => each(parts),
+        Ty::Std("BinaryHeap" | "File" | "Metadata", _) if path == "cmp::PartialEq" => Some(false),
         Ty::Std("Iterator", _) | Ty::Param(_) | Ty::Unknown => None,
-        Ty::Std(_, parts) => all(parts),
-        Ty::Local(_, _, parts) if types.implements(ty, "cmp::PartialEq") => all(parts),
+        Ty::Std(_, parts) => each(parts),
+        Ty::Local(_, _, parts) if types.implements(ty, path) => each(parts),
         Ty::Local(..) => Some(false),
     }
 }

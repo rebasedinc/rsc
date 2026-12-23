@@ -535,10 +535,8 @@ impl<'s> Crate<'s> {
     #[must_use]
     pub fn active(&self, file: usize, range: &core::ops::Range<usize>) -> Option<bool> {
         let inside = self
-            .conditions
-            .get(file)
-            .into_iter()
-            .flatten()
+            .conditional(file)
+            .iter()
             .filter(|(r, _)| r.start <= range.start && range.end <= r.end);
         let mut active = Some(true);
         for (_, condition) in inside {
@@ -548,6 +546,13 @@ impl<'s> Crate<'s> {
             }
         }
         active
+    }
+
+    /// The parts of file `file` that [`Crate::active`] reads: each one with `Some(false)` when it has no effect, and with
+    /// `None` when the host cannot decide it.
+    #[must_use]
+    pub fn conditional(&self, file: usize) -> &[(core::ops::Range<usize>, Option<bool>)] {
+        self.conditions.get(file).map_or(&[], Vec::as_slice)
     }
 }
 

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use rsc_analysis::{INTEGERS, Ty, Typed};
 
+use super::eager::eager;
 use super::references::prefix;
 use super::*;
 
@@ -515,7 +516,7 @@ fn fill(whole: Span, pattern: Node<'_>, source: Node<'_>, body: Node<'_>, typed:
         return;
     };
     let uses = |e: Node<'_>| typed.locals().within(e.range()).any(|(_, l)| l == var);
-    if called(value).is_some() || uses(value) || super::options::eager(value) != Some(true) {
+    if called(value).is_some() || uses(value) || eager(value, None, Some(typed)) != Some(true) {
         return;
     }
     // A slice has no `Clone`, so the pinned rule needs an array or a `Vec`.
@@ -566,7 +567,7 @@ pub(super) fn iterator(source: Node<'_>, typed: &Typed<'_, '_>) -> Option<String
         return Some(enclosed(source));
     }
     match typed.ty(source)? {
-        Ty::Std("Iterator", _) => Some(enclosed(source)),
+        ty if ty.items().is_some() => Some(enclosed(source)),
         Ty::Ref(mutable, inner) => {
             let listed = matches!(
                 *inner,

@@ -104,9 +104,7 @@ impl Walk<'_, '_, '_> {
     // A value that the expression keeps.
     fn keep(&mut self, n: Node<'_>) {
         let known = self.typed.ty(n).and_then(|ty| {
-            // The compiler counts a `HashSet` as a value whose drop has an effect.
             let drops = match ty {
-                Ty::Std("HashSet", _) => Some(true),
                 Ty::Std("Iterator", _) if lazy(n) => Some(false),
                 _ => self.typed.significant_drop(&ty),
             };

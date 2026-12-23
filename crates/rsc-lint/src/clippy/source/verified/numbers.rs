@@ -79,7 +79,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
                     if let Some(f) = functions.last() {
                         infinities(*f, n, span.clone(), &mut types, out);
                         remainder(*f, n, span.clone(), &mut types, out);
-                        stated(root, item, *f, n, span.clone(), &mut typed, out);
+                        stated((root, *f, n), span.clone(), exports, &mut typed, out);
                     }
                     // `contains` is not a const function.
                     if !consts.iter().any(|r| r.contains(&n.range().start))
@@ -685,11 +685,9 @@ fn constant(n: Node<'_>) -> Option<(f64, bool)> {
 // The rules that read a type that the syntax states: `identity_op` and `unnecessary_cast` to the same type.
 // The stated types of each function come from `rsc_analysis::Declared`, built once per function.
 fn stated<'a>(
-    root: Node<'a>,
-    item: Node<'a>,
-    f: Node<'a>,
-    n: Node<'a>,
+    (root, f, n): (Node<'a>, Node<'a>, Node<'a>),
     span: Span,
+    exports: Exports<'_>,
     typed: &mut Option<(Span, rsc_analysis::Declared<'a>)>,
     out: &mut Output,
 ) {
@@ -714,12 +712,12 @@ fn stated<'a>(
         return;
     }
     if typed.as_ref().is_none_or(|(r, _)| *r != f.range()) {
-        *typed = Some((f.range(), rsc_analysis::Declared::of(root, f)));
+        *typed = Some((f.range(), exports.declared(root, f)));
     }
     let Some((_, d)) = typed.as_ref() else { return };
     // The parent in the compiler's tree, which has no parentheses. Only a finding needs it.
     let parent = || {
-        ancestors(item, n)
+        ancestors(f, n)
             .into_iter()
             .rev()
             .find(|x| !(x.kind() == N::Aggregate && src(*x).starts_with('(') && one(*x).is_some()))

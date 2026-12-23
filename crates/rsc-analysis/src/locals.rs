@@ -56,33 +56,38 @@ impl Locals {
     /// The locals of `function`, the item node of a function. Another node has none.
     #[must_use]
     pub fn of(function: SyntaxNode<'_>) -> Self {
-        Self::walked(function, None, None)
+        Self::walked(function, Walk::default())
     }
 
     /// The locals of `function`, and the locals in scope at byte `at` of its file ([`Locals::visible`]).
     #[must_use]
     pub fn scope(function: SyntaxNode<'_>, at: usize) -> Self {
-        Self::walked(function, Some(at), None)
-    }
-
-    /// Resolve local uses and labels in a function of this exact crate view.
-    pub fn in_crate(function: SyntaxNode<'_>, facts: &rsc_resolve::Crate<'_>, file: usize) -> Self {
-        if facts.expansion().is_none() {
-            return Self::of(function);
-        }
-        Self::walked(
-            function,
-            None,
-            Some(&|decl, usage| facts.local_visible(file, decl, usage)),
-        )
-    }
-
-    fn walked(function: SyntaxNode<'_>, probe: Option<usize>, visible: Option<&dyn Fn(usize, usize) -> bool>) -> Self {
-        let mut walk = Walk {
-            hygiene: visible,
-            probe: probe.filter(|probe| function.range().contains(probe)),
+        let walk = Walk {
+            probe: Some(at).filter(|probe| function.range().contains(probe)),
             ..Walk::default()
         };
+        Self::walked(function, walk)
+    }
+
+    /// The locals of a function of file `file` in this build of the crate: without the code of the function that `cfg`
+    /// removes, and under the hygiene of the macros in this view. Code that the host cannot decide makes them partial.
+    #[must_use]
+    pub fn in_crate(function: SyntaxNode<'_>, facts: &rsc_resolve::Crate<'_>, file: usize) -> Self {
+        let whole = function.range();
+        let inside = |part: &Range<usize>| whole.start <= part.start && part.end <= whole.end && *part != whole;
+        let visible = |decl, usage| facts.local_visible(file, decl, usage);
+        let walk = Walk {
+            hygiene: facts.expansion().is_some().then_some(&visible),
+            conditional: (facts.conditional(file).iter())
+                .filter(|(part, _)| inside(part))
+                .cloned()
+                .collect(),
+            ..Walk::default()
+        };
+        Self::walked(function, walk)
+    }
+
+    fn walked(function: SyntaxNode<'_>, mut walk: Walk<'_>) -> Self {
         let elements = significant(function);
         if function.kind() == N::Item && elements.iter().any(|element| keyword(function, Some(element), b"fn")) {
             walk.function(function);
@@ -139,7 +144,8 @@ impl Locals {
             .cloned()
     }
 
-    /// A part of the function was deeper than the walk visits, so a name in it can lack its local.
+    /// A part of the function was deeper than the walk visits, or the host cannot decide its `cfg`. A name can lack its
+    /// local or have the wrong one.
     #[must_use]
     pub fn partial(&self) -> bool {
         self.partial
@@ -164,6 +170,8 @@ type Scope = Vec<(Box<[u8]>, Option<usize>)>;
 #[derive(Default)]
 struct Walk<'a> {
     hygiene: Option<&'a dyn Fn(usize, usize) -> bool>,
+    /// The parts of the function that have no effect, or that the host cannot decide ([`rsc_resolve::Crate::active`]).
+    conditional: Vec<(Range<usize>, Option<bool>)>,
     locals: Vec<Local>,
     names: Vec<(Range<usize>, usize)>,
     /// The names in scope in each namespace.
@@ -367,6 +375,22 @@ impl Walk<'_> {
         true
     }
 
+    /// Whether `cfg` removes the code at `range` of a node. Code that the host cannot decide stays in the walk.
+    fn removed(&mut self, range: &Range<usize>, at: usize) -> bool {
+        let range = shifted(range, at);
+        let mut undecided = false;
+        for (part, active) in &self.conditional {
+            if part.start <= range.start && range.end <= part.end {
+                if *active == Some(false) {
+                    return true;
+                }
+                undecided = true;
+            }
+        }
+        self.partial |= undecided;
+        false
+    }
+
     /// Enters a node. `false` when the node is too deep for the walk.
     fn enter(&mut self) -> bool {
         if self.depth >= DEPTH {
@@ -439,6 +463,9 @@ impl Walk<'_> {
 
     /// Walks the type of a parameter and gives the names that its pattern binds, `self` included.
     fn parameter(&mut self, parameter: SyntaxNode<'_>, at: usize, bound: &mut Bound) {
+        if self.removed(&parameter.range(), at) {
+            return;
+        }
         for element in significant(parameter) {
             match element {
                 Element::Node(node) if node.kind() == N::Pattern => self.pattern(node, at, bound),
@@ -455,7 +482,7 @@ impl Walk<'_> {
 
     /// Gives the names that `pattern` binds, and walks its other parts.
     fn pattern(&mut self, pattern: SyntaxNode<'_>, at: usize, bound: &mut Bound) {
-        if !self.enter() {
+        if self.removed(&pattern.range(), at) || !self.enter() {
             return;
         }
         let source = pattern.source();
@@ -487,7 +514,7 @@ impl Walk<'_> {
                     bound.push((name(source, range), shifted(range, at)));
                 }
                 Element::Node(node) if node.kind() == N::Pattern => self.pattern(*node, at, bound),
-                Element::Node(node) if node.kind() == N::PatternField => {
+                Element::Node(node) if node.kind() == N::PatternField && !self.removed(&node.range(), at) => {
                     let parts = significant(*node);
                     match parts.iter().find_map(|part| match part {
                         Element::Node(inner) if inner.kind() == N::Pattern => Some(*inner),
@@ -575,16 +602,18 @@ impl Walk<'_> {
 
     /// Walks an expression, a statement or a block.
     fn expr(&mut self, node: SyntaxNode<'_>, at: usize) {
-        if !self.enter() {
+        if node.kind() == N::Attribute || self.removed(&node.range(), at) || !self.enter() {
             return;
         }
         match node.kind() {
             N::Block => {
                 let mark = self.mark();
                 // Each item of the block hides an outer local of its name in the whole block.
-                for named in node.child_nodes().filter_map(item_name) {
-                    self.scopes[Space::Value as usize].push((named.clone(), None));
-                    self.scopes[Space::Type as usize].push((named, None));
+                for item in node.child_nodes() {
+                    if let Some(named) = item_name(item).filter(|_| !self.removed(&item.range(), at)) {
+                        self.scopes[Space::Value as usize].push((named.clone(), None));
+                        self.scopes[Space::Type as usize].push((named, None));
+                    }
                 }
                 self.sequence(node, &significant(node), at);
                 self.reset(mark, node.range().end + at);
@@ -600,7 +629,7 @@ impl Walk<'_> {
                 self.bind(bound, LocalKind::Binding);
             }
             N::Type | N::Generics | N::Where => self.ty(node, at),
-            N::Item | N::Attribute | N::Visibility | N::TokenTree | N::Literal | N::Operator | N::Error => {}
+            N::Item | N::Visibility | N::TokenTree | N::Literal | N::Operator | N::Error => {}
             _ => self.sequence(node, &significant(node), at),
         }
         self.depth -= 1;
@@ -831,7 +860,9 @@ impl Walk<'_> {
         }
         for (index, element) in elements.iter().enumerate().skip(1) {
             match element {
-                Element::Token(Kind::Ident | Kind::RawIdent, range) if !punct(elements.get(index + 1), b':') => {
+                Element::Token(Kind::Ident | Kind::RawIdent, range)
+                    if !punct(elements.get(index + 1), b':') && !self.removed(range, at) =>
+                {
                     self.used(Space::Value, node.source(), range, at);
                 }
                 Element::Node(child) => self.expr(*child, at),

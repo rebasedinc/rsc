@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, exports: Exports<'_>) {
     // The associated constants such as `u32::MAX` are stable since Rust 1.43.
     let legacy_on = minor >= 43;
     // A function reports in its own loop below, in the order of the source.
@@ -58,7 +58,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
                     && place(a)
                     && let Some(div) = nodes(b, N::Binary).find(|d| op(*d, "/").is_some_and(|(_, r)| src(r) == src(a)))
                     && matches!(
-                        rsc_analysis::Declared::of(root, f).ty(a),
+                        exports.declared(root, f).ty(a),
                         Some(rsc_analysis::Type::Stated(
                             "u8" | "u16" | "u32" | "u64" | "u128" | "usize"
                         ))

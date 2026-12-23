@@ -281,6 +281,7 @@ pub fn check_crate<'f>(
             Group::Expressions,
             Group::Collections,
             Group::Iterators(0),
+            Group::Methods(0),
             Group::Borrows,
             Group::Platform,
             Group::External,

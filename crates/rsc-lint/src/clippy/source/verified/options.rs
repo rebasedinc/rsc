@@ -1,4 +1,5 @@
 use super::*;
+use eager::eager;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static str) -> bool, exports: Exports<'_>) {
     // A trait fixes the signature of each method that it declares.
@@ -102,7 +103,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                     )
                     .replace(MACHINE, format!("{k}.unwrap()"));
                 }
-                if_let_else(root, f, n, &chained, out);
+                if_let_else(root, f, n, &chained, &mut types, out);
                 if let Some((c, body, other)) = branches(n) {
                     if c.kind() == N::Let
                         && let Some(p) = child(c, N::Pattern)
@@ -285,7 +286,7 @@ fn variant(text: &str) -> Option<(&str, Option<&str>)> {
 }
 
 // The name that a plain binding pattern such as `x`, `ref x` or `mut x` binds.
-fn plain_binding(text: &str) -> Option<&str> {
+pub(super) fn plain_binding(text: &str) -> Option<&str> {
     let name = ["ref mut ", "ref ", "mut "]
         .iter()
         .find_map(|k| text.strip_prefix(k))
@@ -467,10 +468,10 @@ fn wraps(f: Node<'_>, body: Node<'_>, out: &mut Output) {
 }
 
 // Whether each value that `n` can return is a call of `wrapper` with one argument, as Clippy reads a body:
-// the last value of a block, of each branch and of each arm, and the value of each `return`.
+// the last value of a block, of each branch and of each arm, and the value of each `return`. A panic gives no value.
 // `value` tells whether `n` stands at such a place. Each call goes to `found` with its range and its argument.
 // A `?` gives `false`. So does a macro that the standard library does not define: only its expansion shows a `return`.
-fn wrapped<'a>(outer: Node<'a>, wrapper: &str, value: bool, found: &mut Vec<(Span, Node<'a>)>) -> bool {
+pub(super) fn wrapped<'a>(outer: Node<'a>, wrapper: &str, value: bool, found: &mut Vec<(Span, Node<'a>)>) -> bool {
     let n = if value { bare(outer) } else { outer };
     let is = |w: &str| n.kind() == N::Expression && word(n, w);
     if n.kind() == N::Item || closure(n) {
@@ -481,8 +482,10 @@ fn wrapped<'a>(outer: Node<'a>, wrapper: &str, value: bool, found: &mut Vec<(Spa
         return false;
     }
     if let (Some(name), Some(tokens)) = (called(n), child(n, N::TokenTree)) {
-        return !value
-            && PLAIN.contains(&name)
+        // A panic with a message expands to a block without a value.
+        let ends =
+            matches!(name, "panic" | "unreachable" | "todo" | "unimplemented") && tokens.tokens().nth(2).is_some();
+        return (if value { ends } else { PLAIN.contains(&name) })
             && !tokens.tokens().any(|(_, r)| matches!(slice(tokens, r), "?" | "return"));
     }
     if is("return") {
@@ -525,7 +528,14 @@ fn wrapped<'a>(outer: Node<'a>, wrapper: &str, value: bool, found: &mut Vec<(Spa
 // The pinned rule reports `if let Some(x) = v { a } else { b }` and the `match` with the same two cases.
 // Each value must move into a closure. The check stays silent where the syntax does not show a fact:
 // how a branch captures a local, whether a field access moves a part of it, and how Clippy evaluates the default.
-fn if_let_else<'a>(root: Node<'a>, f: Node<'a>, n: Node<'a>, chained: &[usize], out: &mut Output) {
+fn if_let_else<'a>(
+    root: Node<'a>,
+    f: Node<'a>,
+    n: Node<'a>,
+    chained: &[usize],
+    types: &mut Inferred<'_>,
+    out: &mut Output,
+) {
     let kids: Vec<_> = n.child_nodes().collect();
     let absent = |p: Node<'_>| p.kind() == N::Pattern && matches!(src(p), "None" | "_" | "Err(_)");
     let (pattern, value, some, none) = if word(n, "match") {
@@ -606,11 +616,20 @@ fn if_let_else<'a>(root: Node<'a>, f: Node<'a>, n: Node<'a>, chained: &[usize], 
         receiver = next;
     }
     let called = receiver.range() != place.range();
+    // A branch that binds a name can also use the outer local of that name, as `let s = s;` does.
+    let typed = types.of(owner);
+    let outer = |body: Node<'_>, key: &str| {
+        typed.map(rsc_analysis::Typed::locals).is_some_and(|locals| {
+            locals.within(body.range()).any(|(name, index)| {
+                let declared = locals.get(index).map(|l| l.name.start);
+                symbol(slice(owner, name)) == key && declared.is_some_and(|at| !body.range().contains(&at))
+            })
+        })
+    };
     for key in all.iter().copied().chain(["self"]) {
         let tested = (placed || called) && mentions(receiver, key);
-        // A name that a branch binds is no capture of that branch.
-        let [left, right] =
-            [(some, &inside[0]), (none, &inside[1])].map(|(body, own)| !own.contains(&key) && mentions(body, key));
+        let [left, right] = [(some, &inside[0]), (none, &inside[1])]
+            .map(|(body, own)| mentions(body, key) && (!own.contains(&key) || outer(body, key)));
         let left = left && key != name;
         if (left && right || tested && (left || right)) && !shared(key) {
             return;
@@ -645,7 +664,7 @@ fn if_let_else<'a>(root: Node<'a>, f: Node<'a>, n: Node<'a>, chained: &[usize], 
             }
         }
     }
-    let Some(now) = eager(none) else { return };
+    let Some(now) = eager(none, None, typed) else { return };
     // The range of the driver holds the parentheses around the expression.
     let range = chain
         .last()
@@ -810,20 +829,10 @@ pub(super) fn mentions(n: Node<'_>, key: &str) -> bool {
     })
 }
 
-// A path whose last name has the form of a type or a constructor, such as `None` or `Kind::Empty`.
-fn camel(path: Node<'_>) -> bool {
-    path.children()
-        .filter_map(|c| match c {
-            Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, r) => Some(slice(path, r)),
-            _ => None,
-        })
-        .last()
-        .is_some_and(|t| t.starts_with(char::is_uppercase) && t.contains(char::is_lowercase))
-}
-
 // A call of a constructor, such as `Some(x)`.
 fn built(v: Node<'_>) -> bool {
-    v.kind() == N::Postfix && src(v).ends_with(')') && first(v).is_some_and(|c| c.kind() == N::Path && camel(c))
+    let camel = |name: &str| name.starts_with(char::is_uppercase) && name.contains(char::is_lowercase);
+    v.kind() == N::Postfix && src(v).ends_with(')') && first(v).and_then(leaf).is_some_and(camel)
 }
 
 // Whether control stays in `n`: no `return`, `?`, `.await` or `yield`, and no `break` or `continue` of an outer loop.
@@ -915,57 +924,4 @@ fn unneeded(f: Node<'_>, statement: Node<'_>) -> bool {
         at = *n;
     }
     false
-}
-
-// Whether Clippy evaluates the default value before the test, as `map_or` does. `None` when that needs a type:
-// the destructor of a constructed value, the receiver of `len` or `as_ref`, and the operands of an operator.
-pub(super) fn eager(n: Node<'_>) -> Option<bool> {
-    let each = |n: Node<'_>| {
-        let parts: Vec<_> = n.child_nodes().map(eager).collect();
-        if parts.contains(&Some(false)) {
-            Some(false)
-        } else if parts.contains(&None) {
-            None
-        } else {
-            Some(true)
-        }
-    };
-    let text = src(n);
-    match n.kind() {
-        N::Literal | N::Pattern | N::Type | N::Operator | N::Generics => Some(true),
-        N::Path => (!camel(n)).then_some(true),
-        // Clippy keeps a block with statements in a closure.
-        N::Block => match one(n).filter(|s| !src(*s).ends_with(';') && !word(*s, "let")) {
-            Some(s) => one(s).and_then(eager),
-            None => Some(false),
-        },
-        N::Postfix if text.ends_with(')') => {
-            if method_name(n).is_some_and(|m| matches!(m, "len" | "is_empty") || m.starts_with("as_")) {
-                None
-            } else if built(n) {
-                each(n)
-            } else {
-                Some(false)
-            }
-        }
-        N::Postfix if text.ends_with([']', '?']) || text.ends_with(".await") => Some(false),
-        N::Postfix => first(n).and_then(eager),
-        N::Prefix if text.starts_with('&') => n.child_nodes().last().and_then(eager),
-        N::Binary => match binary(n) {
-            Some([a, op, _]) if src(op) == "as" => eager(a),
-            Some([a, op, b]) if a.kind() == N::Literal && b.kind() == N::Literal && !src(op).ends_with('=') => {
-                Some(true)
-            }
-            Some([_, op, _]) if equal::assigns(op) => Some(false),
-            _ => each(n).filter(|now| !now),
-        },
-        N::Prefix if n.child_nodes().last().is_some_and(|v| v.kind() == N::Literal) => Some(true),
-        N::Prefix | N::Range => each(n).filter(|now| !now),
-        N::Expression if closure(n) => Some(true),
-        // A macro expands to calls. A loop stays in a closure.
-        N::Expression if child(n, N::TokenTree).is_some() => Some(false),
-        N::Expression if ["loop", "while", "for"].iter().any(|w| word(n, w)) => Some(false),
-        N::Expression | N::Condition | N::Let | N::LetChain | N::Aggregate => each(n),
-        _ => None,
-    }
 }

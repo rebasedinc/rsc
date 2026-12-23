@@ -5,8 +5,6 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 fn paths(base: &Path, mut p: PathBuf) {
-    let _ = io::Error::new(io::ErrorKind::Other, "bad");
-    let _ = io::Error::new(io::ErrorKind::NotFound, "absent");
     let _ = Ipv4Addr::new(127, 0, 0, 1);
     let _ = Ipv4Addr::new(127, 0, 0, 2);
     let _ = base.join("/tmp");

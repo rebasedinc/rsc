@@ -1,7 +1,6 @@
 use super::{
     Hit, MACHINE, Method, N, REVIEW, ResultHit, SyntaxNode, argument, array_len, at, base, binary, body, closure,
-    comparison, function, member, method_name, number, pair, parts, quoted, related, text, two_params, type_argument,
-    unary,
+    comparison, function, member, method_name, number, pair, parts, quoted, text, two_params, type_argument, unary,
 };
 
 /// Proven initial iterator source. Use standard iterators with no custom adapters or method overrides.
@@ -13,14 +12,6 @@ pub enum Sequence {
     Bytes,
     /// A slice of strings with nontrivial clones.
     Strings,
-    /// A slice of copyable options.
-    Options,
-    /// An owning iterator over options.
-    OwnedOptions,
-    /// An owning iterator over results.
-    Results,
-    /// A reference to a map.
-    Map,
     /// An array literal, excluding repeat syntax.
     Array,
     /// A range with a usize length for repetition.
@@ -58,16 +49,12 @@ pub(super) fn check(m: &Method<'_>, kind: Sequence) -> ResultHit {
                 m.chain()?,
             )
         }
-        (Sequence::Numbers | Sequence::Strings | Sequence::Bytes | Sequence::Options, "into_iter")
-            if recv.kind() == N::Path =>
-        {
-            at(
-                "clippy::into_iter_on_ref",
-                "this `.into_iter()` call is equivalent to `.iter()` and will not consume the `slice`",
-                m.member.clone(),
-            )
-            .replace(MACHINE, "iter")
-        }
+        (Sequence::Numbers | Sequence::Strings | Sequence::Bytes, "into_iter") if recv.kind() == N::Path => at(
+            "clippy::into_iter_on_ref",
+            "this `.into_iter()` call is equivalent to `.iter()` and will not consume the `slice`",
+            m.member.clone(),
+        )
+        .replace(MACHINE, "iter"),
         (Sequence::Numbers | Sequence::Bytes, "cloned") if inner == Some("iter") => at(
             "clippy::cloned_instead_of_copied",
             "used `cloned` where `copied` could be used instead",
@@ -113,9 +100,6 @@ pub(super) fn check(m: &Method<'_>, kind: Sequence) -> ResultHit {
         }
         (Sequence::Numbers, "fold") => return fold(m),
         (Sequence::Numbers, "collect") if inner == Some("map") => return collect(m),
-        (Sequence::Map, "map") if inner == Some("iter") && values_only(m.arg()?) => m
-            .hit("clippy::iter_kv_map", "iterating on a map's values")
-            .replace(MACHINE, format!("{}.values()", text(base(recv)?)?)),
         (Sequence::Numbers, "zip")
             if inner == Some("iter")
                 && let Some(end) = range_end(m.arg()?)
@@ -202,7 +186,6 @@ pub(super) fn check(m: &Method<'_>, kind: Sequence) -> ResultHit {
                 "you appear to be counting bytes the naive way",
             )
         }
-        (_, "map") if matches!(inner, Some("filter" | "find")) => return filtered(m, kind),
         _ => return Ok(None),
     }))
 }
@@ -210,19 +193,6 @@ pub(super) fn check(m: &Method<'_>, kind: Sequence) -> ResultHit {
 fn range_end(node: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
     let [start, op, end] = binary(node)?;
     (node.kind() == N::Range && number(start) == Some(0) && op.text() == b"..").then_some(end)
-}
-
-fn values_only(f: SyntaxNode<'_>) -> bool {
-    let Some(pattern) = f.child_nodes().next().and_then(|p| p.child_nodes().next()) else {
-        return false;
-    };
-    let Some(result) = body(f) else { return false };
-    pattern.text().starts_with(b"(")
-        && result.kind() == N::Path
-        && pattern
-            .child_nodes()
-            .map(|n| n.text())
-            .eq([b"_".as_slice(), result.text()])
 }
 
 fn mapping(m: &Method<'_>) -> ResultHit {
@@ -272,21 +242,6 @@ fn fold(m: &Method<'_>) -> ResultHit {
     let Some((sum, x, expr)) = two_params(f) else {
         return Ok(None);
     };
-    if number(initial) == Some(0)
-        && let Some([left, op, right]) = binary(expr)
-        && op.text() == b"+"
-        && text(left)? == sum
-        && text(right)? == x
-    {
-        return Ok(Some(
-            at(
-                "clippy::unnecessary_fold",
-                "this `.fold` can be written more succinctly using another method",
-                m.tail(),
-            )
-            .replace(MACHINE, "sum::<u32>()"),
-        ));
-    }
     let Some(init) = unary(initial, "Some") else {
         return Ok(None);
     };
@@ -341,69 +296,4 @@ fn collect(m: &Method<'_>) -> ResultHit {
             ),
         _ => return Ok(None),
     }))
-}
-
-fn filtered(m: &Method<'_>, kind: Sequence) -> ResultHit {
-    let Some(test) = argument(m.receiver) else {
-        return Ok(None);
-    };
-    let f = m.arg()?;
-    let (Some((a, _)), Some((b, _)), Some(predicate), Some(unwrap)) = (closure(test), closure(f), body(test), body(f))
-    else {
-        return Ok(None);
-    };
-    if method_name(unwrap) != Some("unwrap") {
-        return Ok(None);
-    }
-    let filter = method_name(m.receiver) == Some("filter");
-    let option = method_name(predicate) == Some("is_some");
-    if !option && method_name(predicate) != Some("is_ok") {
-        return Ok(None);
-    }
-    let (left, right) = (base(predicate)?, base(unwrap)?);
-    if text(left)? == a && text(right)? == b {
-        return Ok(Some(match (kind, filter, option) {
-            (Sequence::Options | Sequence::OwnedOptions, true, true) => at(
-                "clippy::option_filter_map",
-                "`filter` for `Some` followed by `unwrap`",
-                m.chain()?,
-            )
-            .replace(MACHINE, "flatten()"),
-            (Sequence::Results, true, false) => at(
-                "clippy::result_filter_map",
-                "`filter` for `Ok` followed by `unwrap`",
-                m.chain()?,
-            )
-            .replace(MACHINE, "flatten()"),
-            (Sequence::Options, false, true) => at(
-                "clippy::manual_find_map",
-                "`find(..).map(..)` can be simplified as `find_map(..)`",
-                m.chain()?,
-            )
-            .replace(MACHINE, format!("find_map(|{a}| *{a})")),
-            _ => return Ok(None),
-        }));
-    }
-    if filter
-        && option
-        && let Some(path) = function(left)
-        && let Some(input) = unary(left, path)
-        && let Some(output) = unary(right, path)
-        && text(input)? == format!("*{a}")
-        && text(output)? == b
-    {
-        return Ok(Some(related(
-            at(
-                "clippy::manual_filter_map",
-                "`filter(..).map(..)` can be simplified as `filter_map(..)`",
-                m.chain()?,
-            ),
-            left,
-            concat!(
-                "the suggestion might change the behavior of the program when merging `filter` and `map`, ",
-                "because this expression potentially contains side effects and will only execute once",
-            ),
-        )));
-    }
-    Ok(None)
 }

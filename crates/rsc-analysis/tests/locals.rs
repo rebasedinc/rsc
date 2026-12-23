@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 
 use rsc_analysis::{LocalKind, Locals};
+use rsc_resolve::{Crate, Input};
 use rsc_syntax::{Edition, NodeKind, parse};
 
 /// The source with `@n` after each name of local `n`. `«` and `»` stand for the braces of a format string.
@@ -16,6 +17,10 @@ fn marked(source: &str) -> String {
         .expect("a function");
     let locals = Locals::of(function);
     assert!(!locals.partial());
+    numbered(&source, &locals)
+}
+
+fn numbered(source: &str, locals: &Locals) -> String {
     let mut ends: Vec<_> = (0..)
         .map_while(|index| locals.get(index).map(|_| index))
         .flat_map(|index| locals.names(index).map(move |range| (range.end, index)))
@@ -120,6 +125,44 @@ fn items_hide_locals() {
         ),
         "fn n(f@0: u8) { f@0; { fn f() {} f(); } let k@2 = |x@1| x@1; let r#loop@3 = f@0; r#loop@3; fn inner(y: u8) { y; f; } }"
     );
+}
+
+/// Contract: in one build of a crate, code that `cfg` removes declares, hides and names no local. Code that the host
+/// cannot decide makes the locals partial. Defect: a name after two conditional `let`s of that name means the removed one,
+/// so a rule reads a wrong type.
+#[test]
+fn conditional_code() {
+    let read = |source: &str| {
+        let input = Input {
+            edition: Edition::E2024,
+            crates: &[],
+            cfg: &|name, _| (name != "open").then_some(name == "on"),
+        };
+        let facts = Crate::read("lib.rs", &input, &mut |path: &str| {
+            (path == "lib.rs").then_some(source.as_bytes())
+        });
+        let (_, tree) = facts.files().next().expect("the root file");
+        assert_eq!(tree.diagnostics(), [], "{source}");
+        let function = tree.root().child_nodes().next().expect("a function");
+        let locals = Locals::in_crate(function, &facts, 0);
+        (numbered(source, &locals), locals.partial())
+    };
+    let cases = [
+        (
+            "fn f(#[cfg(on)] a: u8, #[cfg(off)] a: u16) { #[cfg(on)] let x = a; #[cfg(off)] let x = a; #[cfg(off)] fn a() {} x }",
+            "fn f(#[cfg(on)] a@0: u8, #[cfg(off)] a: u16) { #[cfg(on)] let x@1 = a@0; #[cfg(off)] let x = a; #[cfg(off)] fn a() {} x@1 }",
+        ),
+        (
+            "fn f(a: S) { match a { #[cfg(off)] a => a, S { #[cfg(off)] a, b } => S { #[cfg(off)] a, b }, _ => [#[cfg(off)] a, a] } }",
+            "fn f(a@0: S) { match a@0 { #[cfg(off)] a => a, S { #[cfg(off)] a, b@1 } => S { #[cfg(off)] a, b@1 }, _ => [#[cfg(off)] a, a@0] } }",
+        ),
+        // The condition of the whole function decides nothing in it.
+        ("#[cfg(open)] fn f(a: u8) { a }", "#[cfg(open)] fn f(a@0: u8) { a@0 }"),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(read(source), (expected.to_owned(), false));
+    }
+    assert!(read("fn f() { let a = 1; #[cfg(open)] let a = 2; a }").1);
 }
 
 /// `self` is a parameter. The `else` block of a `let` does not see its names. In a macro group that is no expression,

@@ -14,26 +14,9 @@ pub enum Text {
     DoubleRef(u16),
     /// A C string constructor with C literal support.
     CStr,
-    /// A borrowed argument to a function accepting a shared string slice with no lifetime change.
-    Borrowed,
 }
 
 pub(super) fn check(node: SyntaxNode<'_>, method: Option<&Method<'_>>, kind: Text) -> ResultHit {
-    if kind == Text::Borrowed
-        && node.kind() == N::Prefix
-        && node.text().starts_with(b"&")
-        && let Some(call) = node.child_nodes().last()
-        && method_name(call) == Some("to_owned")
-    {
-        return Ok(Some(
-            at(
-                "clippy::unnecessary_to_owned",
-                "unnecessary use of `to_owned`",
-                node.range(),
-            )
-            .replace(MACHINE, text(base(call)?)?.to_owned()),
-        ));
-    }
     if kind == Text::Slice
         && let Some(arg) = unary(node, "std::str::from_utf8")
         && arg.kind() == N::Prefix

@@ -10,7 +10,18 @@ impl Typed<'_, '_> {
     /// drop of a guard. A standard owner only frees memory, so its arguments decide. `None` when a part of the type
     /// that decides is unknown.
     #[must_use]
+    pub fn ordered_drop(&self, ty: &Ty) -> Option<bool> {
+        self.drops(ty, false)
+    }
+
+    /// Whether the compiler counts the drop of a value of this type as an effect: as `ordered_drop`, and also the drop
+    /// of a `HashSet`.
+    #[must_use]
     pub fn significant_drop(&self, ty: &Ty) -> Option<bool> {
+        self.drops(ty, true)
+    }
+
+    fn drops(&self, ty: &Ty, sets: bool) -> Option<bool> {
         // A type that is in work gives nothing new, so a recursive type ends here.
         let mut seen = vec![ty.clone()];
         let mut unknown = false;
@@ -24,6 +35,7 @@ impl Typed<'_, '_> {
                 Ty::Ref(..) | Ty::Std("ManuallyDrop", _) => Vec::new(),
                 _ if self.copy(&ty) => Vec::new(),
                 Ty::Param(_) | Ty::Std("File", _) => return Some(true),
+                Ty::Std("HashSet", _) if sets => return Some(true),
                 Ty::Local(..) if self.types.implements(&ty, "ops::Drop") => return Some(true),
                 Ty::Unknown | Ty::Std("Iterator", _) => {
                     unknown = true;

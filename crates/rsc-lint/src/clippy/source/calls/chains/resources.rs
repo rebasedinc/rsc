@@ -1,13 +1,13 @@
 use super::{
     MACHINE, Method, N, Position, REVIEW, ResultHit, SyntaxNode, argument, at, extension, function, method_name,
-    number, pair, parts, quoted, related, text, unary,
+    number, parts, quoted, related, text, unary,
 };
 
 /// Verified standard library owner and effects for one operation.
 #[derive(Clone, Copy, Debug)]
 pub enum Resource<'a> {
-    /// A standard error or address constructor.
-    Constructor,
+    /// The standard constructor of an IPv4 address.
+    Address,
     /// A borrowed path on a target with a slash separator.
     Path,
     /// An owned path buffer on the same target.
@@ -30,43 +30,18 @@ pub(super) fn check(
     kind: Resource<'_>,
     position: Position,
 ) -> ResultHit {
-    if matches!(kind, Resource::Constructor) {
-        let Some(path) = node.child_nodes().next() else {
-            return Ok(None);
-        };
-        return Ok(Some(match function(node) {
-            Some("io::Error::new")
-                if let Some([error, value]) = pair(node)
-                    && error.text() == b"io::ErrorKind::Other" =>
-            {
-                parts(
-                    at(
-                        "clippy::io_other_error",
-                        "this can be `std::io::Error::other(_)`",
-                        node.range(),
-                    ),
-                    MACHINE,
-                    vec![
-                        (path.range().end - 3..path.range().end, "other".into()),
-                        (error.range().start..value.range().start, String::new()),
-                    ],
-                )
-            }
-            Some("Ipv4Addr::new")
-                if node
-                    .child_nodes()
-                    .skip(1)
-                    .map(number)
-                    .eq([Some(127), Some(0), Some(0), Some(1)]) =>
-            {
+    if matches!(kind, Resource::Address) {
+        let mut nodes = node.child_nodes();
+        let path = nodes.next().filter(|_| function(node) == Some("Ipv4Addr::new"));
+        return Ok(path
+            .filter(|_| nodes.map(number).eq([Some(127), Some(0), Some(0), Some(1)]))
+            .map(|path| {
                 at("clippy::ip_constant", "hand-coded well-known IP address", node.range()).suggest(
                     path.range().end - 3..node.range().end,
                     MACHINE,
                     "LOCALHOST",
                 )
-            }
-            _ => return Ok(None),
-        }));
+            }));
     }
     let Some(m) = method else { return Ok(None) };
     let recv = m.receiver;

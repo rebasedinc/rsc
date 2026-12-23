@@ -122,7 +122,7 @@ impl<'x> Lets<'x, '_, '_> {
         if e.kind() == N::Literal || e.kind() == N::Prefix && one_literal(e) {
             return Some(true);
         }
-        if let Some(significant) = self.typed.ty(e).and_then(|ty| self.typed.significant_drop(&ty)) {
+        if let Some(significant) = self.typed.ty(e).and_then(|ty| self.typed.ordered_drop(&ty)) {
             return Some(!significant);
         }
         if called(e) == Some("vec") {
@@ -271,7 +271,7 @@ impl<'x> Lets<'x, '_, '_> {
                             || self
                                 .typed
                                 .place(name.start, slice(*s, name.clone()), &[])
-                                .is_some_and(|ty| self.typed.significant_drop(&ty) == Some(false))
+                                .is_some_and(|ty| self.typed.ordered_drop(&ty) == Some(false))
                     })
             })
     }

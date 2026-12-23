@@ -1,7 +1,7 @@
 //! The types that the syntax of a function states. Each case gives the value of `let probe` and the type that rustc
 //! gives it, written by hand. A type that the syntax does not state gives none, so a rule can stay silent.
 
-use rsc_analysis::{Declared, Type};
+use rsc_analysis::{Declared, Locals, Type};
 use rsc_syntax::{Edition, NodeKind as N};
 
 fn probe(source: &str) -> Option<String> {
@@ -22,7 +22,8 @@ fn probe(source: &str) -> Option<String> {
         })
         .last()
         .expect("a function");
-    Declared::of(root, function).ty(value).map(|t| match t {
+    let declared = Declared::of(root, function, Locals::of(function));
+    declared.ty(value).map(|t| match t {
         Type::Stated(name) => name.to_owned(),
         Type::Integer => "{integer}".to_owned(),
         Type::Float => "{float}".to_owned(),

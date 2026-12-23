@@ -2125,7 +2125,6 @@ fn p11(o: &Option<String>) -> usize { if let Some(ref x) = *o { x.len() } else {
 fn p12(o: &Option<String>) -> usize { if let Some(x) = o { x.len() } else { 0 } }
 fn p16(r: Result<u8, u8>) -> u8 { if let Ok(x) = r { x } else { g() } }
 fn p18(o: Option<u8>) -> u8 { match o { None => 5, Some(x) => x + 1 } }
-impl S { fn p33(&self) -> u8 { if let Some(x) = self.a { x } else { self.b } } }
 impl S { fn p36(&mut self) -> usize { if let Some(x) = &mut self.n { x.push('a'); 1 } else { 0 } } }
 fn p52(o: Option<u8>) -> u8 { if let Some(x) = o { x } else { let y = g(); y } }
 fn p53(o: Option<u8>) -> u8 { if let Some(x) = o { x } else { { 5 } } }
@@ -2141,7 +2140,6 @@ impl S { fn shared(&self, k: u8) -> u8 { match self.m.get(&k) { None => 0, Some(
         "o.as_ref().map_or(0, |x| x.len())",
         "r.map_or_else(|_| g(), |x| x)",
         "o.map_or(5, |x| x + 1)",
-        "self.a.map_or(self.b, |x| x)",
         "self.n.as_mut().map_or(0, |x| { x.push('a'); 1 })",
         "o.map_or_else(|| { let y = g(); y }, |x| x)",
         "o.map_or(5, |x| x)",
@@ -2171,8 +2169,6 @@ fn b(o:Option<u8>)->u8{if let Some(x)=o{x}else{g()}}
 fn c(o:Option<u8>)->u8{match o{None=>5,Some(x)=>x+1}}
 fn d(r:Result<u8,u8>)->u8{match r{Ok(x)=>x,Err(_)=>5}}
 fn e(o:Option<u8>)->u8{if let Some(mut x)=o{x+=1;x}else{5}}
-fn f(o:Option<u8>,s:&S)->u8{if let Some(x)=o{x+s.b}else{s.b}}
-impl S{fn i(&self)->u8{if let Some(x)=self.a{x}else{self.b}}}
 fn j(o:Option<u8>)->u8{if let Some(x)=o{x}else{let y=g();y}}
 fn k(o:Option<u8>)->u8{let f=||if let Some(x)=o{x}else{5};f()}
 fn l(o:Option<u8>)->u8{if let Some(x)=o{let f=|y:u8|->u8{return y+1;};f(x)}else{5}}
@@ -2195,7 +2191,7 @@ impl S{fn ab(&mut self,k:u8)->u8{match self.m.get(&k){None=>0,Some(r)=>self.put(
         "use Option::map_or instead of an if let/else",
         "use Option::map_or_else instead of an if let/else",
     );
-    let expected = [eager, lazy, eager, eager, eager, eager, eager, lazy, eager, eager];
+    let expected = [eager, lazy, eager, eager, eager, lazy, eager, eager];
     assert_eq!(
         by_line(input, Group::Options, "clippy::option_if_let_else"),
         (3..).zip(expected.map(str::to_owned)).collect::<Vec<_>>()

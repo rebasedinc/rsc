@@ -23,12 +23,6 @@ fn standard(bytes: u32, path: &str, kind: FileType, owned: String, value: Option
     let _ = result.err().expect("ok");
     let _ = value.unwrap_or(1);
     let _ = result.is_ok();
-    let _ = value.map_or(None, |x| Some(x));
-    let _ = result.map_or(None, Some);
-    let _ = value.map_or(0, |x| x);
-    let _ = value.or(Some(1)).unwrap();
-    let _ = value.map(|x| x);
-    let _ = value.map(|x| x + 1);
     let _ = value.is_none();
     let _ = value.as_ref().cloned();
     let _ = value.as_ref().copied();
@@ -78,9 +72,6 @@ fn iter(a: &[u32], values: &[Option<u32>], r: &[Result<u32, u8>], mut it: impl I
     let _ = r.iter().filter(|x| x.is_ok());
     let _ = values.iter().filter_map(|x| *x).next();
     let _ = values.iter().find_map(|x| *x);
-    let _ = values.iter().copied().filter_map(|x| x);
-    let _ = values.iter().copied().flat_map(|x| x);
-    let _ = values.iter().copied().flatten();
     let _ = it.skip_while(|x| *x == 0).next();
     let _ = a.iter().find(|x| **x != 0).is_some();
     let _ = a.iter().find(|x| **x != 0);

@@ -1,3 +1,5 @@
+use rsc_syntax::Edition;
+
 use super::*;
 
 // Clippy reports an item, a field or a variant without documentation that the crate does not export.
@@ -117,6 +119,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                         // The default `avoid-breaking-exported-api` keeps an exported method as it is.
                         if exports.private(m) {
                             convention(m, false, copy, out);
+                        } else if open(m, exports).is_some() {
+                            confused(m, src(t), copy, out);
                         }
                     } else {
                         docs(out, m, member(m), exports.private(m));
@@ -185,6 +189,77 @@ fn supertrait_copy(t: Node<'_>) -> Option<bool> {
         Some(false)
     } else {
         None
+    }
+}
+
+// The methods of the standard traits that the pinned `should_implement_trait` reads: the trait, the method, the number
+// of its parameters, how the first one takes `Self`, and the result, where an empty text stands for each type.
+const TRAITS: [(&str, &str, usize, &str, &str); 30] = [
+    ("ops::Add", "add", 2, "value", ""),
+    ("ops::BitAnd", "bitand", 2, "value", ""),
+    ("ops::BitOr", "bitor", 2, "value", ""),
+    ("ops::BitXor", "bitxor", 2, "value", ""),
+    ("ops::Div", "div", 2, "value", ""),
+    ("ops::Mul", "mul", 2, "value", ""),
+    ("ops::Rem", "rem", 2, "value", ""),
+    ("ops::Shl", "shl", 2, "value", ""),
+    ("ops::Shr", "shr", 2, "value", ""),
+    ("ops::Sub", "sub", 2, "value", ""),
+    ("ops::Neg", "neg", 1, "value", ""),
+    ("ops::Not", "not", 1, "value", ""),
+    ("iter::IntoIterator", "into_iter", 1, "value", ""),
+    ("clone::Clone", "clone", 1, "ref", ""),
+    ("cmp::Ord", "cmp", 2, "ref", ""),
+    ("cmp::PartialEq", "eq", 2, "ref", "bool"),
+    ("hash::Hash", "hash", 2, "ref", "()"),
+    ("convert::AsRef", "as_ref", 1, "ref", "&"),
+    ("borrow::Borrow", "borrow", 1, "ref", "&"),
+    ("ops::Deref", "deref", 1, "ref", "&"),
+    ("ops::Index", "index", 2, "ref", "&"),
+    ("convert::AsMut", "as_mut", 1, "mut", "&"),
+    ("borrow::BorrowMut", "borrow_mut", 1, "mut", "&"),
+    ("ops::DerefMut", "deref_mut", 1, "mut", "&"),
+    ("ops::IndexMut", "index_mut", 2, "mut", "&"),
+    ("ops::Drop", "drop", 1, "mut", "()"),
+    ("iter::Iterator", "next", 1, "mut", ""),
+    ("default::Default", "default", 0, "no", ""),
+    ("iter::FromIterator", "from_iter", 1, "no", ""),
+    ("str::FromStr", "from_str", 1, "no", ""),
+];
+
+// The pinned `should_implement_trait`: an exported method with the name and the form of a method of a standard trait.
+// `own` is the type of the implementation, and `copy` tells whether it is `Copy` when the source shows it.
+fn confused(m: Node<'_>, own: &str, copy: Option<bool>, out: &mut Output) {
+    let Some((owner, key, count, takes, result)) = TRAITS.iter().find(|t| Some(t.1) == name(m)).copied() else {
+        return;
+    };
+    // A generic parameter of the method can have the name of the type.
+    let shadowed = child(m, N::Generics).is_some_and(|g| token(g, own).is_some());
+    let kind = params(m).next().map(|p| {
+        let stated = child(p, N::Type).map(src);
+        let ty = stated.unwrap_or_else(|| src(p));
+        let (ty, reference) = target(ty).map_or((ty, "value"), |(t, mutable)| (t, if mutable { "mut" } else { "ref" }));
+        let boxed = ["Box<", "Rc<", "Arc<"]
+            .iter()
+            .find_map(|b| ty.strip_prefix(b)?.strip_suffix('>'));
+        let inner = boxed.filter(|_| reference == "value").unwrap_or(ty);
+        let same = inner == "Self" || inner == own && !shadowed || stated.is_none() && inner.ends_with("self");
+        if same { reference } else { "no" }
+    });
+    let given = child(m, N::Type).map_or("()", src);
+    let explicit = key == "next" && child(m, N::Generics).is_some_and(|g| src(g).contains('\''));
+    if params(m).count() == count
+        && kind.is_none_or(|k| k == takes || (takes, k, copy) == ("ref", "value", Some(true)))
+        && (given == result || result.is_empty() || result == "&" && given.starts_with('&'))
+        && !["const", "async", "unsafe", "extern"].iter().any(|w| word(m, w))
+        && !explicit
+        && (key != "from_iter" || m.edition() >= Edition::E2021)
+    {
+        out.add(
+            "clippy::should_implement_trait",
+            format!("method `{key}` can be confused for the standard trait method `std::{owner}::{key}`"),
+            declared(m),
+        );
     }
 }
 

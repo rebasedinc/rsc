@@ -50,9 +50,9 @@ pub struct Declared<'a> {
 }
 
 impl<'a> Declared<'a> {
-    /// The stated types of `function`, a function item of the file with the root `root`.
+    /// The stated types of `function`, a function item of the file with the root `root`. `locals` are its local names.
     #[must_use]
-    pub fn of(root: SyntaxNode<'a>, function: SyntaxNode<'a>) -> Self {
+    pub fn of(root: SyntaxNode<'a>, function: SyntaxNode<'a>, locals: Locals) -> Self {
         let inside =
             |n: &SyntaxNode<'_>| n.range().start < function.range().start && function.range().end <= n.range().end;
         let owner = root
@@ -63,7 +63,7 @@ impl<'a> Declared<'a> {
             root,
             function,
             owner,
-            locals: Locals::of(function),
+            locals,
         }
     }
 

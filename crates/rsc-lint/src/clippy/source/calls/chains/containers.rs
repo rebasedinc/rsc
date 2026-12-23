@@ -12,10 +12,6 @@ pub enum Collection {
     Slice,
     /// An array literal.
     Array,
-    /// An owned hash map.
-    Map,
-    /// A borrowed hash map.
-    BorrowedMap,
 }
 
 fn full(node: SyntaxNode<'_>) -> bool {
@@ -28,17 +24,6 @@ pub(super) fn check(m: &Method<'_>, kind: Collection, position: Position) -> Res
     let inner = method_name(recv);
     let vector = matches!(kind, Collection::Vector(_));
     Ok(Some(match (kind, m.name) {
-        (Collection::Slice, "chunks_exact")
-            if let Some(n) = number(m.arg()?)
-                && n != 0 =>
-        {
-            at(
-                "clippy::chunks_exact_to_as_chunks",
-                "using `chunks_exact` with a constant chunk size",
-                m.tail(),
-            )
-            .advice(format!("consider using `as_chunks::<{n}>()` instead"))
-        }
         (_, "drain") if vector && full(m.node) => {
             if position == Position::Discarded {
                 at("clippy::clear_with_drain", "`drain` used to clear a `Vec`", m.tail()).replace(MACHINE, "clear()")
@@ -80,24 +65,6 @@ pub(super) fn check(m: &Method<'_>, kind: Collection, position: Position) -> Res
         {
             m.hit("clippy::get_unwrap", "called `.get().unwrap()` on a slice")
                 .replace(MACHINE, format!("&{}[{}]", text(base(recv)?)?, text(index)?))
-        }
-        (Collection::Slice, "is_some") if inner == Some("first") => m
-            .hit(
-                "clippy::unnecessary_first_then_check",
-                "unnecessary use of `first().is_some()` to check if slice is not empty",
-            )
-            .replace(MACHINE, format!("!{}.is_empty()", text(base(recv)?)?)),
-        (Collection::Map, "is_some")
-            if inner == Some("get")
-                && let Some(key) = argument(recv) =>
-        {
-            let key = text(key)?;
-            Hit::new(
-                "clippy::unnecessary_get_then_check",
-                m.chain()?,
-                format!("unnecessary use of `get({key}).is_some()`"),
-            )
-            .replace(REVIEW, format!("contains_key({key})"))
         }
         (Collection::Vector(ty), "sort") => Hit::new(
             "clippy::stable_sort_primitive",

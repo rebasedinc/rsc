@@ -21,14 +21,9 @@ fn text(s: &str, rr: &&str, owned: String, c: char) {
     let _ = std::str::from_utf8(b"hello");
     let _ = "abcd".chars().any(|x| x == c);
     let _ = s.chars().any(|x| x == c);
-    let _ = s.to_owned().len();
-    let _ = s.to_owned();
 }
-fn accept(_: &str) {}
 fn borrowed(s: &str) {
     let _ = std::str::from_utf8(&s.as_bytes()[1..4]);
-    accept(&s.to_owned());
-    accept(s);
 }
 #[clippy::msrv = "1.78"]
 fn older(rr: &&str) {

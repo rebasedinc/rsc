@@ -8,9 +8,7 @@ use std::rc::Rc;
 use std::sync::{Mutex, RwLock};
 use std::task::Waker;
 
-fn clone(n: u32, a: Vec<u32>, owned: String, r: Rc<u8>, cow: Cow<'_,str>, w: &Waker) {
-    let _ = n.clone();
-    let _ = owned.clone();
+fn clone(a: Vec<u32>, r: Rc<u8>, cow: Cow<'_,str>, w: &Waker) {
     let _ = r.clone();
     let _ = Rc::clone(&r);
     let _ = a.to_vec();
@@ -53,20 +51,9 @@ fn locks(lock: &mut Mutex<u32>, rw: &RwLock<u32>) {
 pub struct Record(String);
 impl Record {
     pub fn new() -> u32 { 0 }
-    pub fn is_valid(self) -> bool { true }
-    pub fn is_empty(&self) -> bool { false }
-    pub fn next(&mut self) -> Option<u32> { None }
 }
 fn replace(mut v: u32, mut w: u32) {
     std::mem::swap(&mut v, &mut 0);
     std::mem::swap(&mut v, &mut w);
 }
 const THREE: NonZeroU32 = unsafe { NonZeroU32::new_unchecked(3) };
-impl Record {
-    pub fn from_number(self) -> u32 { 0 }
-    pub fn from_text(s: String) -> Self { Self(s) }
-}
-impl Record {
-    fn from_code(self) -> u32 { 0 }
-    fn from_name(s: String) -> Self { Self(s) }
-}

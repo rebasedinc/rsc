@@ -246,8 +246,8 @@ impl<'a> Typed<'_, 'a> {
                     types.iter().all(|ty| known(ty, false)).then_some(false)
                 }
             }
-            N::Block => match parts.last().filter(|s| s.kind() == N::Statement) {
-                Some(last) if !text(*last).ends_with(';') && !has(*last, "let") => {
+            N::Block => match self.tail(&parts).filter(|s| s.kind() == N::Statement) {
+                Some(last) if !text(last).ends_with(';') && !has(last, "let") => {
                     self.coerced(last.child_nodes().last()?, place, depth)
                 }
                 _ => Some(false),
@@ -496,7 +496,7 @@ fn adjustable(ty: &Ty) -> Option<bool> {
     match ty {
         Ty::Ref(..) => Some(true),
         Ty::Std("Box" | "Rc" | "Arc", args) => match args.first() {
-            None | Some(Ty::Unknown | Ty::Slice(_) | Ty::Std("str" | "Path" | "OsStr", _)) => None,
+            None | Some(Ty::Unknown | Ty::Slice(_) | Ty::Std("str" | "Path" | "OsStr" | "CStr", _)) => None,
             Some(_) => Some(false),
         },
         Ty::Std("Iterator", _) | Ty::Unknown => None,
