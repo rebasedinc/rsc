@@ -66,6 +66,9 @@ pub struct Options {
     pub width: Width,
     /// The columns of one indentation.
     pub tab_spaces: TabSpaces,
+    /// Write each indentation as one tab character. Spaces stay for an alignment. As in rustfmt, some limits count a tab
+    /// as one column.
+    pub hard_tabs: bool,
     /// The rustfmt setting `comment_width`, 80 by default. The formatter wraps no comment. In style 2021, a comment
     /// behind the last statement of a block gets its own row when the statement ends behind this column.
     pub comment_width: usize,
@@ -101,6 +104,7 @@ impl Options {
             style_edition,
             width: Width::DEFAULT,
             tab_spaces: TabSpaces::DEFAULT,
+            hard_tabs: false,
             comment_width: 80,
             use_field_init_shorthand: false,
             merge_derives: true,

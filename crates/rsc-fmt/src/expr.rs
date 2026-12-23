@@ -65,18 +65,18 @@ impl<'a> Engine<'a> {
         if !s.contains(&b'\n') && self.buf.columns(s) <= shape.width {
             return true;
         }
-        let mut rows = self.code_rows(s).map(|row| self.buf.columns(row));
-        if rows.next().is_some_and(|first| first > shape.width) {
+        let mut rows = self.code_rows(s);
+        if rows.next().is_some_and(|first| self.buf.columns(first) > shape.width) {
             return false;
         }
-        let mut last = 0;
-        for columns in rows {
-            if columns > self.cfg.max {
+        let mut last: &[u8] = &[];
+        for row in rows {
+            if self.buf.columns(row) > self.cfg.max {
                 return false;
             }
-            last = columns;
+            last = row;
         }
-        last <= shape.used_width() + shape.width
+        self.buf.row_columns(last) <= shape.used_width() + shape.width
     }
 
     /// `wrap_str`.
@@ -503,16 +503,16 @@ impl<'a> Engine<'a> {
         let t = self.expr(inner, Shape::indented(self.cfg.max, nested))?;
         let mut out = vec![b'('];
         if !pre.is_empty() {
-            row(&mut out, nested);
+            row(&mut out, nested, self.cfg);
             out.extend_from_slice(&pre);
         }
-        row(&mut out, nested);
+        row(&mut out, nested, self.cfg);
         out.extend_from_slice(self.buf.get(t));
         if !post.is_empty() {
-            row(&mut out, nested);
+            row(&mut out, nested, self.cfg);
             out.extend_from_slice(&post);
         }
-        row(&mut out, indent);
+        row(&mut out, indent, self.cfg);
         out.push(b')');
         Some(self.buf.bytes(&out))
     }
@@ -1049,7 +1049,7 @@ impl<'a> Engine<'a> {
         }
         let mut out = Vec::with_capacity(text.len() + 2 * shape.indent.width() + 2);
         for part in [&text[..], &[]] {
-            row(&mut out, shape.indent);
+            row(&mut out, shape.indent, self.cfg);
             out.extend_from_slice(part);
         }
         out

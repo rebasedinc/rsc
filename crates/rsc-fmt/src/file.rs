@@ -390,7 +390,7 @@ impl<'a> Engine<'a> {
             if brace == Brace::Next || force || !(wide && at > 0) && !self.brace_fits(t, indent) {
                 // A header can end with a new row. rustfmt then writes a row of spaces in front of the brace.
                 out.truncate(out.trim_ascii_end().len());
-                row(out, indent);
+                row(out, indent, self.cfg);
             } else if !wide {
                 out.push(b' ');
             }
@@ -403,7 +403,7 @@ impl<'a> Engine<'a> {
                 let own_row = brace == Brace::Next || at == 0 || contains(last_line(&out[..end]), b"//");
                 out.truncate(end);
                 if own_row {
-                    row(out, indent);
+                    row(out, indent, self.cfg);
                 }
             }
         }
@@ -416,7 +416,7 @@ impl<'a> Engine<'a> {
         let t = self.held_header(id, open, indent, t);
         out.extend_from_slice(self.buf.get(t));
         if ends_in_line_comment(self.buf.get(t)) {
-            row(out, indent);
+            row(out, indent, self.cfg);
         } else {
             out.push(b' ');
         }
@@ -475,7 +475,7 @@ impl<'a> Engine<'a> {
                 end = hi;
             }
             self.gap_no_indent(out, end, it.close - 1, inner);
-            indent.push(out);
+            indent.push(out, self.cfg.hard);
         }
         out.push(b'}');
     }

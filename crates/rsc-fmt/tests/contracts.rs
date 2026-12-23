@@ -3119,13 +3119,13 @@ builder(first_argument,second_argument,third_argument,another_argument,final_arg
 }
 
 /// A statement keeps its rows when its layout has more columns past the limit. The rows move with the statement.
-/// Rustfmt moves only the first row.
+/// Rustfmt moves only the first row. The blanks of a row can be spaces or tabs.
 #[test]
 fn a_kept_statement_moves_all_its_rows() {
     let source = br##"fn check(){
 widget.update(cx, |view, cx| {
     view.pending.iter().any(|item| { item.id == id }) && view.seen.iter().any(|item| {
-        matches!(item, SomeLongPath::LongEntryName { worktree, .. } if worktree.absolute_path == *expected_path)
+          matches!(item, SomeLongPath::LongEntryName { worktree, .. } if worktree.absolute_path == *expected_path)
     })
 })
 }
@@ -3133,13 +3133,55 @@ widget.update(cx, |view, cx| {
     let expected = br##"fn check() {
     widget.update(cx, |view, cx| {
         view.pending.iter().any(|item| { item.id == id }) && view.seen.iter().any(|item| {
-            matches!(item, SomeLongPath::LongEntryName { worktree, .. } if worktree.absolute_path == *expected_path)
+              matches!(item, SomeLongPath::LongEntryName { worktree, .. } if worktree.absolute_path == *expected_path)
         })
     })
 }
 "##;
     for style in STYLES {
         check(source, expected, Edition::E2021, style);
+        let options = Options::new(style);
+        check_options(&with_tabs(source), expected, options);
+        let options = Options {
+            hard_tabs: true,
+            ..options
+        };
+        check_options(source, &with_tabs(expected), options);
+        check_options(&with_tabs(source), &with_tabs(expected), options);
+    }
+}
+
+/// The text with a tab for each four spaces.
+fn with_tabs(text: &[u8]) -> Vec<u8> {
+    let text = core::str::from_utf8(text).expect("UTF-8");
+    text.replace("    ", "\t").into_bytes()
+}
+
+/// A comment can put an arrow on a row of its own. Rustfmt then keeps the source of the match. The rule for the space in
+/// front of the arrow did not know a tab, so it wrote `\t =>`.
+#[test]
+fn an_arrow_behind_a_comment_starts_its_row() {
+    let source = b"fn f() { match a { b // one
+=> two(), c /* three */ => four() } }";
+    let expected = b"fn f() {
+    match a {
+        b // one
+        => two(),
+        c /* three */ => four(),
+    }
+}
+";
+    for style in STYLES {
+        let options = Options::new(style);
+        check_options(source, expected, options);
+        check_options(
+            source,
+            &with_tabs(expected),
+            Options {
+                hard_tabs: true,
+                ..options
+            },
+        );
     }
 }
 
@@ -9387,6 +9429,25 @@ fn each_width_setting_limits_its_own_rows() {
     // Rustfmt lowers a width above `max_width`.
     let narrow = width(60, Heuristics::Off).width.with_row(Row::Chain, 1000);
     assert_eq!([narrow.row(Row::Chain), narrow.row(Row::Call)], [Some(60), None]);
+}
+
+/// With `hard_tabs`, a tab stands for each indentation, and spaces align a text. Some limits of rustfmt count a tab as one
+/// column, so a text of 89 columns stays on a row of 101. The targets come from the pinned rustfmt. A rule that wrote or
+/// measured only spaces fails here.
+#[test]
+fn hard_tabs_writes_a_tab_for_each_indentation() {
+    let source = include_bytes!("fixtures/hard-tabs/source.rs");
+    let expected: [&[u8]; 2] = [
+        include_bytes!("fixtures/hard-tabs/2021.rs"),
+        include_bytes!("fixtures/hard-tabs/2024.rs"),
+    ];
+    for (style, expected) in STYLES.into_iter().zip(expected) {
+        let options = Options {
+            hard_tabs: true,
+            ..Options::new(style)
+        };
+        check_options(source, expected, options);
+    }
 }
 
 /// A type argument on its own row needs one more indentation. With eight columns, this type has less room there than on

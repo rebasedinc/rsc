@@ -9,7 +9,7 @@ use crate::comments::{has_loose_end, trim_rows};
 use crate::engine::Rule;
 use crate::shape::{INFINITE, Indent, Shape};
 use crate::text::{Text, contains};
-use crate::{Engine, R};
+use crate::{Cfg, Engine, R};
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use rsc_syntax::{Doc, Kind, lex};
@@ -36,10 +36,32 @@ pub(crate) enum Wide {
     Never,
 }
 
+/// The spaces and tabs in front of the text of a row, and the text.
+pub(crate) fn split_blanks(row: &[u8]) -> (&[u8], &[u8]) {
+    let text = row.iter().position(|b| !matches!(b, b' ' | b'\t'));
+    row.split_at(text.unwrap_or(row.len()))
+}
+
 /// The columns in front of the text of a row. A tab character has the columns of an indentation.
 pub(crate) fn blanks(row: &[u8], tab: usize) -> usize {
-    let blanks = row.iter().take_while(|b| matches!(b, b' ' | b'\t'));
+    let blanks = split_blanks(row).0.iter();
     blanks.map(|b| if *b == b'\t' { tab } else { 1 }).sum()
+}
+
+/// Write the indentation of a row that moves with its statement from the row `own` to `to`. The blanks of a row can hold
+/// tabs. With `hard_tabs`, the blanks behind those of `own` then stay, because they can align a text.
+pub(crate) fn shift(out: &mut Vec<u8>, row: &[u8], own: &[u8], to: Indent, cfg: Cfg) {
+    let (row, own) = (split_blanks(row).0, split_blanks(own).0);
+    match row.strip_prefix(own) {
+        Some(rest) if cfg.hard.is_some() && row.contains(&b'\t') => {
+            to.push(out, cfg.hard);
+            out.extend_from_slice(rest);
+        }
+        _ => {
+            let columns = (blanks(row, cfg.tab) + to.width()).saturating_sub(blanks(own, cfg.tab));
+            Indent::of(columns, cfg.hard).push(out, cfg.hard);
+        }
+    }
 }
 
 /// The first byte of a stand-in, the bytes behind its filler and their number. The rules look at the last bytes. The
@@ -199,7 +221,7 @@ impl<'a> Engine<'a> {
                 _ if i + 1 == count => self.cfg.max.min(shape.used_width() + shape.width),
                 _ => self.cfg.max,
             };
-            let w = self.buf.columns(row);
+            let w = self.buf.row_columns(row);
             if w > limit {
                 over = over.max(w - limit);
                 wide.push((row.as_ptr() as usize - s.as_ptr() as usize, row.len(), limit));
@@ -229,7 +251,7 @@ impl<'a> Engine<'a> {
         let count = self.code_rows(s).count();
         for (i, row) in self.code_rows(s).enumerate().skip(1) {
             let limit = if i + 1 == count { last } else { self.cfg.max };
-            if self.buf.columns(row) > limit {
+            if self.buf.row_columns(row) > limit {
                 wide.push((row.as_ptr() as usize - s.as_ptr() as usize, row.len(), limit));
             }
         }
@@ -248,8 +270,10 @@ impl<'a> Engine<'a> {
         let mut found = Vec::with_capacity(wide.len());
         for (lo, len, limit) in wide {
             let row = &s[*lo..lo + len];
-            let lead = row.iter().take_while(|b| **b == b' ').count();
-            let room = limit.checked_sub(lead).filter(|n| *n >= SHORTEST)?;
+            let lead = split_blanks(row).0.len();
+            let room = limit
+                .checked_sub(blanks(row, self.cfg.tab))
+                .filter(|n| *n >= SHORTEST)?;
             let real = &row[lead..];
             out.extend_from_slice(&s[at..lo + lead]);
             let (first, last, tail) = ends(real);
@@ -325,7 +349,7 @@ impl<'a> Engine<'a> {
                 } else {
                     row.strip_suffix(b",").unwrap_or(row)
                 };
-                (self.buf.columns(row) + if i == 0 { indent } else { 0 }).saturating_sub(self.cfg.max)
+                (self.buf.row_columns(row) + if i == 0 { indent } else { 0 }).saturating_sub(self.cfg.max)
             })
             .sum()
     }
@@ -341,10 +365,11 @@ impl<'a> Engine<'a> {
         if !self.skip_macros.is_empty() || contains(s, b"rustfmt") {
             return source;
         }
-        let (from, indent) = (blanks(self.ast.row_front(lo), self.cfg.tab), indent.width());
+        let own = self.ast.row_front(lo);
         // rustfmt lays out an outer statement when the rows of this one fit where they are.
-        let fits = self.nested && !self.kept_by_rustfmt && self.past_limit(source, indent, true) == 0;
-        if fits || from == indent && !s.contains(&b'\t') {
+        let fits = self.nested && !self.kept_by_rustfmt && self.past_limit(source, indent.width(), true) == 0;
+        let stays = blanks(own, self.cfg.tab) == indent.width() && self.cfg.hard.is_none() && !s.contains(&b'\t');
+        if fits || stays {
             return if has_loose_end(s) {
                 self.buf.bytes(&trim_rows(s))
             } else {
@@ -369,7 +394,7 @@ impl<'a> Engine<'a> {
             if at == 0 || fixed.peek().is_some_and(|r| r.start < at) {
                 out.extend_from_slice(row);
             } else if !row.trim_ascii().is_empty() {
-                Indent::new((blanks(row, self.cfg.tab) + indent).saturating_sub(from)).push(&mut out);
+                shift(&mut out, row, own, indent, self.cfg);
                 out.extend_from_slice(row.trim_ascii_start());
             }
             at += row.len() + 1;

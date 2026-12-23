@@ -100,7 +100,7 @@ impl<'a> Engine<'a> {
                     out.push(b'\n');
                 }
                 if gap[..first].contains(&b'\n') || comment.len() + 1 > self.cfg.max {
-                    row(&mut out, indent);
+                    row(&mut out, indent, self.cfg);
                 } else {
                     out.push(b' ');
                 }
@@ -112,7 +112,7 @@ impl<'a> Engine<'a> {
                     out.push(b'\n');
                 }
             }
-            row(&mut out, indent);
+            row(&mut out, indent, self.cfg);
         }
         Some(self.buf.bytes(&out))
     }

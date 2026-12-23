@@ -1,7 +1,8 @@
 //! Results of rules: slices of the source or of one output buffer.
 
-use crate::engine::MOST_BYTES;
+use crate::engine::{Cfg, MOST_BYTES};
 use crate::shape::Indent;
+use crate::wide::{blanks, split_blanks};
 pub(crate) use crate::width::width;
 use alloc::vec::Vec;
 use rsc_syntax::Edition;
@@ -95,6 +96,9 @@ pub(crate) struct Buf<'a> {
     pub(crate) out: Vec<u8>,
     /// The source is ASCII. Then each text is ASCII, because the rules add only ASCII.
     ascii: bool,
+    /// The columns of a tab in front of a row, when a text can have one.
+    tab: Option<usize>,
+    hard: Option<usize>,
 }
 
 /// Has a text a byte of this class? The loop has no exit in a chunk, so the compiler can vectorize it.
@@ -104,17 +108,31 @@ pub(crate) fn any_byte(text: &[u8], class: impl Fn(u8) -> bool) -> bool {
 }
 
 impl<'a> Buf<'a> {
-    pub(crate) fn new(src: &'a [u8]) -> Self {
+    pub(crate) fn new(src: &'a [u8], cfg: &Cfg) -> Self {
+        let has_tab = cfg.hard.is_some() || any_byte(src, |b| b == b'\t');
         Self {
             src,
             out: Vec::new(),
             ascii: src.is_ascii(),
+            tab: has_tab.then_some(cfg.tab),
+            hard: cfg.hard,
         }
     }
 
-    /// The columns of a part of a text.
+    /// The columns of a part of a text. A tab has one column, as in rustfmt.
     pub(crate) fn columns(&self, s: &[u8]) -> usize {
         if self.ascii { s.len() } else { width(s) }
+    }
+
+    /// `last_line_width`: the columns of a row. Each tab in front of its text has the columns of a block.
+    pub(crate) fn row_columns(&self, row: &[u8]) -> usize {
+        match self.tab {
+            None => self.columns(row),
+            Some(tab) => {
+                let (lead, text) = split_blanks(row);
+                blanks(lead, tab) + self.columns(text)
+            }
+        }
     }
 
     pub(crate) fn get(&self, t: Text) -> &[u8] {
@@ -142,7 +160,7 @@ impl<'a> Buf<'a> {
             }
             P::N(indent) => {
                 self.out.push(b'\n');
-                indent.push(&mut self.out);
+                indent.push(&mut self.out, self.hard);
             }
             P::R(lo, hi) => self.out.extend_from_slice(&self.src[lo as usize..hi as usize]),
         }
@@ -188,6 +206,11 @@ impl<'a> Buf<'a> {
         self.get(t).contains(&b'\n')
     }
 
+    /// Is the next text the first one on its row, or is a blank in front of it?
+    pub(crate) fn ends_in_blank(&self, t: Text) -> bool {
+        self.get(t).last().is_some_and(u8::is_ascii_whitespace)
+    }
+
     pub(crate) fn lines(&self, t: Text) -> usize {
         self.get(t).iter().filter(|b| **b == b'\n').count() + 1
     }
@@ -199,7 +222,7 @@ impl<'a> Buf<'a> {
     }
 
     pub(crate) fn last_width(&self, t: Text) -> usize {
-        self.columns(last_line(self.get(t)))
+        self.row_columns(last_line(self.get(t)))
     }
 
     pub(crate) fn width(&self, t: Text) -> usize {

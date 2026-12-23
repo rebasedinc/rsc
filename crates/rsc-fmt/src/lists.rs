@@ -2,7 +2,7 @@
 
 use crate::comments::{block_end, first_width, rows};
 use crate::shape::{Indent, Shape};
-use crate::text::{P, Text, last_line, pos, width};
+use crate::text::{P, Text, last_line, pos};
 use crate::{Engine, R};
 use alloc::vec::Vec;
 
@@ -458,12 +458,13 @@ impl<'a> Engine<'a> {
             if f.tactic != Tactic::Horizontal && !back.is_empty() {
                 let post = self.buf.get(back).to_vec();
                 let own_row = post.starts_with(b"\n") || post.starts_with(b"\r\n");
-                let so_far = width(last_line(&self.buf.out[start..]));
+                let so_far = self.buf.row_columns(last_line(&self.buf.out[start..]));
                 let multi = self.buf.is_multi(text) || item.split > 0;
-                let mut text_last = width(last_line(self.buf.get(text))) + item_sep;
+                let row = last_line(self.buf.get(text));
+                let mut text_last = self.buf.columns(row) + item_sep;
                 let mut lead = Vec::new();
-                indent.push(&mut lead);
-                if multi && last_line(self.buf.get(text)).starts_with(&lead) {
+                indent.push(&mut lead, self.cfg.hard);
+                if multi && row.starts_with(&lead) {
                     text_last -= lead.len();
                 }
                 let overhead = so_far + first_width(post.trim_ascii());

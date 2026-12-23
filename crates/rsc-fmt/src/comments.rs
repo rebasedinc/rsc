@@ -23,7 +23,7 @@ pub(crate) fn rows(orig: &[u8], indent: Indent, cfg: Cfg) -> Vec<u8> {
         let (group, next) = rest.split_at(end);
         match (block && bare).then(|| keep_layout(group, indent, cfg)).flatten() {
             Some(t) => out.extend_from_slice(&t),
-            None => light_rows(group, indent, !block, &mut out),
+            None => light_rows(group, indent, !block, cfg, &mut out),
         }
         rest = next.trim_ascii_start();
         if !rest.is_empty() {
@@ -31,7 +31,7 @@ pub(crate) fn rows(orig: &[u8], indent: Indent, cfg: Cfg) -> Vec<u8> {
             if bare && !block {
                 out.push(b'\n');
             }
-            indent.push(&mut out);
+            indent.push(&mut out, cfg.hard);
         }
     }
     out
@@ -77,12 +77,12 @@ fn block_group(s: &[u8]) -> (usize, bool) {
 
 /// `light_rewrite_comment`: each row at the indentation, with one more space in front of a `*`.
 /// Two spaces at the end of a doc row are a line break in Markdown.
-fn light_rows(group: &[u8], indent: Indent, line: bool, out: &mut Vec<u8>) {
+fn light_rows(group: &[u8], indent: Indent, line: bool, cfg: Cfg, out: &mut Vec<u8>) {
     let group = group.strip_suffix(b"\n").unwrap_or(group);
     for (i, l) in group.split(|b| *b == b'\n').enumerate() {
         if i > 0 {
             out.push(b'\n');
-            indent.push(out);
+            indent.push(out, cfg.hard);
         }
         let text = l.trim_ascii_start();
         if text.starts_with(b"*") {
@@ -300,7 +300,7 @@ pub(crate) fn keep_layout(orig: &[u8], indent: Indent, cfg: Cfg) -> Option<Vec<u
         if fixed[i] {
             out.extend_from_slice(l);
         } else if !text.is_empty() {
-            Indent::new(indent + prefix(l).saturating_sub(min)).push(&mut out);
+            Indent::of(indent + prefix(l).saturating_sub(min), cfg.hard).push(&mut out, cfg.hard);
             out.extend_from_slice(text.trim_ascii_start());
         }
     }
@@ -436,9 +436,4 @@ fn letters(comment: &[u8]) -> impl Iterator<Item = &u8> {
 /// The width of the first row.
 pub(crate) fn first_width(s: &[u8]) -> usize {
     width(first_line(s))
-}
-
-/// The width of the last row.
-pub(crate) fn last_width(s: &[u8]) -> usize {
-    width(last_line(s))
 }

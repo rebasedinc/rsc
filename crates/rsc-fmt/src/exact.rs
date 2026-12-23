@@ -3,7 +3,7 @@
 
 use crate::ast::{Form, Id, NONE, PAREN, Role};
 use crate::shape::Indent;
-use crate::text::{Text, width};
+use crate::text::Text;
 use crate::tokens::{Tokens, compare};
 use crate::{Engine, R};
 use alloc::vec::Vec;
@@ -129,7 +129,7 @@ impl<'a> Engine<'a> {
             Tokens::Restored(t) => {
                 let over = |s: &[u8]| -> usize {
                     s.split(|b| *b == b'\n')
-                        .map(|r| width(r).saturating_sub(self.cfg.max))
+                        .map(|r| self.buf.row_columns(r).saturating_sub(self.cfg.max))
                         .sum()
                 };
                 if !last && over(&t) > over(&out[start..]) {

@@ -296,7 +296,7 @@ impl<'a> Engine<'a> {
         let is_block = n.kind == K::Block && n.flags & !UNSAFE == 0;
         let is_empty = is_block && self.is_empty_block(body);
         let comma = self.arm_comma(body);
-        let arrow_text = if self.buf.get(lhs).ends_with(b" ") { "=>" } else { " =>" };
+        let arrow_text = if self.buf.ends_in_blank(lhs) { "=>" } else { " =>" };
         let next_indent = if !is_block || is_empty {
             shape.indent.deeper(self.cfg.tab)
         } else {

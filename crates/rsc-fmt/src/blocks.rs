@@ -1,7 +1,7 @@
 //! Blocks: their statements, the gaps between them, and the comments in the gaps.
 
 use crate::ast::{ASYNC, CONST, GEN, Id, K, NONE, SEMI, TRY};
-use crate::comments::{last_width, rows, string_rows, trim_rows};
+use crate::comments::{rows, string_rows, trim_rows};
 use crate::expr::{Assign, Rhs};
 use crate::lists::ends_in_line_comment;
 use crate::shape::{Indent, Shape};
@@ -30,9 +30,9 @@ fn vertical(out: &mut Vec<u8>, n: usize) {
 }
 
 /// Start a row.
-pub(crate) fn row(out: &mut Vec<u8>, indent: Indent) {
+pub(crate) fn row(out: &mut Vec<u8>, indent: Indent, cfg: Cfg) {
     out.push(b'\n');
-    indent.push(out);
+    indent.push(out, cfg.hard);
 }
 
 /// One part of a gap: a comment or the bytes between two comments.
@@ -100,9 +100,9 @@ impl<'a> Engine<'a> {
     pub(crate) fn gap(&self, out: &mut Vec<u8>, lo: u32, hi: u32, indent: Indent) {
         if lo < hi {
             self.gap_parts(out, lo, hi, indent);
-            indent.push(out);
+            indent.push(out, self.cfg.hard);
         } else if !out.is_empty() {
-            row(out, indent);
+            row(out, indent, self.cfg);
         }
     }
 
@@ -139,7 +139,7 @@ impl<'a> Engine<'a> {
             if part.comment {
                 self.gap_comment(out, lo, s, &part, indent);
             } else if !text.trim_ascii().is_empty() {
-                gap_code(out, text, indent);
+                gap_code(out, text, indent, self.cfg);
             } else if newlines(text) > 0 {
                 vertical(out, newlines(text));
             }
@@ -158,7 +158,7 @@ impl<'a> Engine<'a> {
             if front == Some(&b'{') {
                 out.push(b'\n');
             }
-            indent.push(out);
+            indent.push(out, self.cfg.hard);
             indent
         } else if self.cfg.e24 && !s.starts_with(b"\n") {
             same_row = true;
@@ -166,7 +166,7 @@ impl<'a> Engine<'a> {
             indent
         } else {
             out.push(b' ');
-            Indent::new(last_width(out))
+            Indent::of(self.buf.row_columns(last_line(out)), self.cfg.hard)
         };
         if same_row {
             first_row(out, text, at, self.cfg);
@@ -185,13 +185,13 @@ impl<'a> Engine<'a> {
     pub(crate) fn close(&self, out: &mut Vec<u8>, lo: u32, hi: u32, indent: Indent, unindent: bool) {
         let outer = indent.shallower(self.cfg.tab);
         if lo >= hi || !self.ast.has_comment(lo, hi) {
-            row(out, outer);
+            row(out, outer, self.cfg);
             out.push(b'}');
             return;
         }
         let s = self.ast.text(lo, hi);
         let first = s.iter().position(|b| *b == b'/').unwrap_or(s.len());
-        let right = last_width(&s[..first]) > last_width(s);
+        let right = self.buf.row_columns(last_line(&s[..first])) > self.buf.row_columns(last_line(s));
         let at = if unindent && !right { outer } else { indent };
         let mut last = 0;
         let mut prev_newline = false;
@@ -201,7 +201,7 @@ impl<'a> Engine<'a> {
             if part.comment {
                 let between = &s[last..part.lo];
                 let mut same = !between.contains(&b'\n');
-                let column = 1 + last_width(out).max(at.width());
+                let column = 1 + self.buf.row_columns(last_line(out)).max(at.width());
                 same &= self.cfg.e24 || column <= self.cfg.comment.max(at.width());
                 if same && self.cfg.e24 {
                     out.push(b' ');
@@ -213,21 +213,21 @@ impl<'a> Engine<'a> {
                     if newlines(between) >= 2 || extra {
                         out.push(b'\n');
                     }
-                    row(out, at);
+                    row(out, at, self.cfg);
                     out.extend_from_slice(&rows(text, at, self.cfg));
                 }
             } else if text.iter().all(|b| b.is_ascii_whitespace() || *b == b';') {
                 extra = prev_newline && text.contains(&b'\n');
                 continue;
             } else {
-                row(out, at);
+                row(out, at, self.cfg);
                 out.extend_from_slice(text.trim_ascii());
             }
             prev_newline = text.ends_with(b"\n");
             extra = false;
             last = part.hi;
         }
-        row(out, outer);
+        row(out, outer, self.cfg);
         out.push(b'}');
     }
 
@@ -466,7 +466,7 @@ impl<'a> Engine<'a> {
                 let between = next == Some(&b'/') && ends_in_line_comment(text);
                 if i == 0 && text.is_empty() && (self.exact || self.in_definition) {
                     // No statement stands in front of it.
-                    row(out, indent);
+                    row(out, indent, self.cfg);
                     out.push(b';');
                 } else if behind_item || between || self.exact || self.in_definition {
                     self.missing(out, *last, n.hi, indent);
@@ -475,7 +475,7 @@ impl<'a> Engine<'a> {
                     if gap[start..].starts_with(b"\n") || gap[start..].starts_with(b"\r\n") {
                         out.push(b'\n');
                     }
-                    indent.push(out);
+                    indent.push(out, self.cfg.hard);
                     out.extend_from_slice(text);
                 }
             }
@@ -624,7 +624,7 @@ impl<'a> Engine<'a> {
         let at = if own_row || self.cfg.e24 {
             indent
         } else {
-            Indent::new(column)
+            Indent::of(column, self.cfg.hard)
         };
         let comment = rows(s.trim_ascii(), at, self.cfg);
         let row = own_row || ends_in_line_comment(&comment);
@@ -652,7 +652,7 @@ impl<'a> Engine<'a> {
         if self.ast.has_outer_attr(id) {
             let (rows, end) = self.attrs_of(id, false, shape)?;
             front = self.combine(rows, Text::EMPTY, end, n.lo, shape, false)?;
-            if !self.buf.get(front).ends_with(b" ") {
+            if !self.buf.ends_in_blank(front) {
                 front = self.buf.cat(&[P::T(front), P::N(shape.indent)]);
             }
         }
@@ -703,17 +703,16 @@ impl<'a> Engine<'a> {
         if !matches!(s.last(), Some(b')' | b']' | b'}')) || self.ast.text(lo, hi).trim_ascii() != b"else" {
             return false;
         }
-        let row = last_line(s);
-        let indent = shape.indent.width();
-        row.len() >= indent
-            && row[..indent].iter().all(|b| *b == b' ')
-            && !row[indent..].first().is_some_and(u8::is_ascii_whitespace)
+        let mut lead = Vec::new();
+        shape.indent.push(&mut lead, self.cfg.hard);
+        let row = last_line(s).strip_prefix(&lead[..]);
+        row.is_some_and(|row| !row.first().is_some_and(u8::is_ascii_whitespace))
     }
 }
 
 /// `process_missing_code`: code in a gap keeps its rows without the spaces at their ends. The last row goes to the
 /// indentation. A string and the manifest of a script keep their spaces.
-fn gap_code(out: &mut Vec<u8>, text: &[u8], indent: Indent) {
+fn gap_code(out: &mut Vec<u8>, text: &[u8], indent: Indent, cfg: Cfg) {
     let text = trim_rows(text);
     let (quoted, last) = string_rows(&text, false).last().unwrap_or_default();
     out.extend_from_slice(&text[..text.len() - last.len()]);
@@ -721,7 +720,7 @@ fn gap_code(out: &mut Vec<u8>, text: &[u8], indent: Indent) {
     if quoted {
         out.extend_from_slice(last);
     } else if !code.is_empty() {
-        indent.push(out);
+        indent.push(out, cfg.hard);
         out.extend_from_slice(code);
     }
 }
@@ -733,7 +732,7 @@ fn first_row(out: &mut Vec<u8>, text: &[u8], indent: Indent, cfg: Cfg) {
         Some(n) if n + 1 == text.len() => out.extend_from_slice(&text[..n]),
         Some(n) => {
             out.extend_from_slice(&text[..n]);
-            row(out, indent);
+            row(out, indent, cfg);
             out.extend_from_slice(&rows(&text[n + 1..], indent, cfg));
         }
     }

@@ -23,6 +23,8 @@ pub(crate) struct Cfg {
     rows: [usize; ROWS],
     /// `tab_spaces`.
     pub(crate) tab: usize,
+    /// The columns of a tab character in an indentation, with `hard_tabs`.
+    pub(crate) hard: Option<usize>,
     /// `comment_width`.
     pub(crate) comment: usize,
     /// `use_field_init_shorthand`.
@@ -60,6 +62,7 @@ impl Cfg {
             max,
             rows,
             tab: options.tab_spaces.get(),
+            hard: options.hard_tabs.then(|| options.tab_spaces.get()),
             comment: options.comment_width.min(max),
             short_fields: options.use_field_init_shorthand,
             derive_lists: options.merge_derives,
@@ -263,7 +266,7 @@ impl<'a> Engine<'a> {
     pub(crate) fn new(ast: &'a Ast<'a>, cfg: Cfg, edition: Edition) -> Self {
         Self {
             ast,
-            buf: Buf::new(ast.src),
+            buf: Buf::new(ast.src, &cfg),
             cfg,
             edition,
             tables: Tables::default(),

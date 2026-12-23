@@ -45,7 +45,7 @@ use rsc_syntax::Edition;
 
 let mut settings = Settings::default();
 settings.set("max_width", Value::Number(120)).expect("a supported value");
-let refusal = settings.set("hard_tabs", Value::Flag(true)).expect_err("no native tabs");
+let refusal = settings.set("wrap_comments", Value::Flag(true)).expect_err("no native wrapping");
 assert_eq!(refusal.to_string(), "must be `false` for the native formatter");
 let options = settings.options(Edition::E2024);
 assert_eq!(options.width.max_width(), 120);
@@ -60,6 +60,7 @@ assert_eq!(options.width.max_width(), 120);
 | `use_small_heuristics` | Each value |
 | `fn_call_width`, `attr_fn_like_width`, `struct_lit_width`, `struct_variant_width`, `array_width`, `chain_width`, `single_line_if_else_max_width`, `single_line_let_else_max_width` | Each number. A number above `max_width` counts as `max_width`. |
 | `tab_spaces` | 1 through 16 |
+| `hard_tabs` | Both. Spaces still align a text. As in rustfmt, some limits count a tab as one column, so a row can pass `max_width`. |
 | `newline_style` | Each value |
 | `use_field_init_shorthand`, `match_block_trailing_comma` | Both. Code that a macro can read keeps its tokens. |
 | `merge_derives` | Both. The formatter merges no attributes. With `false`, a derive list has the layout of another attribute. |
@@ -75,7 +76,7 @@ Default widths are 60 columns for calls, arrays and chains, 70 for attributes, 1
 A one-line `if` or `let`-`else` gets 50 columns. Above 100 columns, [rustfmt's scaling rule](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/config/options.rs#L329) increases these widths.
 `"Max"` gives each row the full line. `"Off"` disables the width heuristics.
 
-A tab character in the source counts as one indentation. The formatter writes spaces.
+A tab character in the source counts as one indentation.
 With `use_field_init_shorthand`, `S { a: a }` becomes `S { a }`.
 In a macro definition, `$a: $a` keeps its value when `$a` can be an integer, as with `$a:tt`. Rustfmt writes `$a`, and `S { 0 }` is no Rust.
 
@@ -87,7 +88,7 @@ A `Refusal` names the supported values. For a value that rustfmt reads, it also 
 | --- | --- | --- |
 | `RunOnce` | `imports_granularity`, `group_imports`, `merge_imports`, `reorder_impl_items`, `wrap_comments`, `normalize_comments`, `normalize_doc_attributes`, `format_code_in_doc_comments`, `format_strings`, `format_macro_matchers`, `condense_wildcard_suffixes`, `hex_literal_case`, `float_literal_trailing_zero` | Run rustfmt with the key once more. Then remove the key. The formatter keeps the result. |
 | `Remove` | `color`, `emit_mode`, `make_backup`, `print_misformatted_file_names`, `show_parse_errors`, `hide_parse_errors`, `error_on_line_overflow`, `error_on_unformatted`, `required_version` | Remove the key. It changes no layout. |
-| `Reformat` | Each other key, such as `hard_tabs` or `fn_params_layout` | Remove the key and accept the new layout, or keep rustfmt. |
+| `Reformat` | Each other key, such as `fn_params_layout` or `indent_style` | Remove the key and accept the new layout, or keep rustfmt. |
 
 Stable rustfmt ignores a nightly key and prints a warning. `Refusal::Unsupported` marks such a key with `nightly`.
 

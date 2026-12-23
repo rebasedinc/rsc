@@ -4,9 +4,9 @@ use crate::ast::{Ast, Id, K, N};
 use crate::comments::{has_loose_end, string_rows, trim_rows};
 use crate::lists::{Format, Tactic, Trailing};
 use crate::shape::{Indent, Shape};
-use crate::text::{LEXED_AS, P, Text, pos, width};
+use crate::text::{Buf, LEXED_AS, P, Text, pos};
 use crate::tokens::words;
-use crate::wide::blanks;
+use crate::wide::shift;
 use crate::{Cfg, Engine, R};
 use alloc::vec::Vec;
 use rsc_syntax::{Edition, Kind, lex, parse};
@@ -40,9 +40,11 @@ fn snippet(outer: &mut Engine<'_>, text: &[u8], cfg: Cfg, opaque: &[Vec<u8>]) ->
 /// `format_code_block`: the layout of `text` in a function, without the function.
 fn code_block(outer: &mut Engine<'_>, text: &[u8], cfg: Cfg, opaque: &[Vec<u8>]) -> Option<Vec<u8>> {
     let mut s = b"fn main() {\n".to_vec();
+    let mut lead = Vec::new();
+    Indent::new(cfg.tab).push(&mut lead, cfg.hard);
     for (raw, r) in string_rows(text, cfg.e24) {
         if !raw {
-            Indent::new(cfg.tab).push(&mut s);
+            s.extend_from_slice(&lead);
         }
         s.extend_from_slice(r);
         s.push(b'\n');
@@ -59,14 +61,14 @@ fn code_block(outer: &mut Engine<'_>, text: &[u8], cfg: Cfg, opaque: &[Vec<u8>])
         if !raw && r.len() > cfg.max {
             return None;
         }
-        let inside = !raw && r.len() > cfg.tab && r[..cfg.tab].iter().all(|b| *b == b' ');
-        body.extend_from_slice(if inside { &r[cfg.tab..] } else { r });
+        let inside = r.strip_prefix(&lead[..]).filter(|text| !raw && !text.is_empty());
+        body.extend_from_slice(inside.unwrap_or(r));
     }
     Some(body)
 }
 
-/// `s` without the first `n` columns of its rows, so that a part that keeps its source moves with the body.
-fn outdent(s: &[u8], n: usize, cfg: Cfg) -> Vec<u8> {
+/// `s` without the indentation `own` of its rows, so that a part that keeps its source moves with the body.
+fn outdent(s: &[u8], own: &[u8], cfg: Cfg) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len());
     for (i, (raw, row)) in string_rows(s, cfg.e24).enumerate() {
         if i > 0 {
@@ -76,7 +78,7 @@ fn outdent(s: &[u8], n: usize, cfg: Cfg) -> Vec<u8> {
         if i == 0 || raw || text.is_empty() {
             out.extend_from_slice(row);
         } else {
-            Indent::new(blanks(row, cfg.tab).saturating_sub(n)).push(&mut out);
+            shift(&mut out, row, own, Indent::new(0), cfg);
             out.extend_from_slice(text);
         }
     }
@@ -84,7 +86,7 @@ fn outdent(s: &[u8], n: usize, cfg: Cfg) -> Vec<u8> {
 }
 
 /// `filtered_str_fits`: comments can be wider.
-fn fits(text: &[u8], max: usize, shape: Shape) -> bool {
+fn fits(buf: &Buf<'_>, text: &[u8], max: usize, shape: Shape) -> bool {
     let mut rows = Vec::new();
     let mut comment = false;
     let mut at = 0;
@@ -101,7 +103,7 @@ fn fits(text: &[u8], max: usize, shape: Shape) -> bool {
         let end = start + r.len();
         comment |= notes.iter().any(|n| n.0 < end && end <= n.1);
         if !comment {
-            rows.push(width(r));
+            rows.push(r);
         }
         comment = false;
         start = end + 1;
@@ -109,9 +111,11 @@ fn fits(text: &[u8], max: usize, shape: Shape) -> bool {
     let Some((first, rest)) = rows.split_first() else {
         return true;
     };
-    *first <= shape.width
-        && rest.iter().all(|w| *w <= max)
-        && rest.last().is_none_or(|w| *w <= shape.indent.width() + shape.width)
+    buf.columns(first) <= shape.width
+        && rest.iter().all(|r| buf.columns(r) <= max)
+        && rest
+            .last()
+            .is_none_or(|r| buf.row_columns(r) <= shape.indent.width() + shape.width)
 }
 
 /// `replace_names`: the text with a letter for each `$`, and the names.
@@ -301,7 +305,7 @@ impl<'a> Engine<'a> {
         } else {
             ast.row_front(n.lo)
         };
-        let body = outdent(body, blanks(row, self.cfg.tab), self.cfg);
+        let body = outdent(body, row, self.cfg);
         let (text, names) = replace_names(&body, self.edition)?;
         let mut opaque = self.opaque.clone();
         opaque.extend(opaque_names(ast.text(n.lo, n.a), &names, self.edition));
@@ -314,7 +318,7 @@ impl<'a> Engine<'a> {
                 code_block(self, &text, cfg, &opaque)?
             }
         };
-        if !fits(&out, cfg.max, shape) {
+        if !fits(&self.buf, &out, cfg.max, shape) {
             return None;
         }
         restore_names(&mut out, &names, self.edition);
@@ -322,7 +326,7 @@ impl<'a> Engine<'a> {
         for (raw, r) in string_rows(out.trim_ascii_end(), self.cfg.e24) {
             rows.push(b'\n');
             if !raw && !r.is_empty() {
-                indent.push(&mut rows);
+                indent.push(&mut rows, self.cfg.hard);
             }
             rows.extend_from_slice(r);
         }

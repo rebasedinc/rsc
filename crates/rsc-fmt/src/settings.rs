@@ -115,6 +115,7 @@ impl Settings {
         let options = &mut self.options;
         match value {
             Value::Flag(on) => match key {
+                "hard_tabs" => options.hard_tabs = on,
                 "use_field_init_shorthand" => options.use_field_init_shorthand = on,
                 "merge_derives" => options.merge_derives = on,
                 "match_block_trailing_comma" => options.match_block_trailing_comma = on,
@@ -252,7 +253,7 @@ impl fmt::Display for Values {
     }
 }
 
-/// The reason behind the name of the key, as in "`hard_tabs` must be `false` for the native formatter".
+/// The reason behind the name of the key, as in "`wrap_comments` must be `false` for the native formatter".
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -327,7 +328,7 @@ static OPTIONS: [Known; 87] = [
         Number(*Width::SUPPORTED.start(), *Width::SUPPORTED.end()),
         Reformat,
     ),
-    stable("hard_tabs", Flag, Only(false), Reformat),
+    stable("hard_tabs", Flag, Flag, Reformat),
     stable(
         "tab_spaces",
         NUMBER,
@@ -606,6 +607,7 @@ mod tests {
             ("max_width", Value::Number(120)),
             ("use_small_heuristics", Value::Text("max")),
             ("tab_spaces", Value::Number(2)),
+            ("hard_tabs", Value::Flag(true)),
             ("newline_style", Value::Text("Windows")),
             ("use_field_init_shorthand", Value::Flag(true)),
             ("merge_derives", Value::Flag(false)),
@@ -622,7 +624,7 @@ mod tests {
             );
             let rows = [Row::Chain, Row::Record, Row::Call].map(|row| options.width.row(row));
             assert_eq!(rows, [Some(120), Some(0), None]);
-            assert_eq!(options.tab_spaces, TabSpaces(2));
+            assert_eq!((options.tab_spaces, options.hard_tabs), (TabSpaces(2), true));
             assert_eq!(options.newline_style, NewlineStyle::Windows);
             assert_eq!((options.use_field_init_shorthand, options.merge_derives), (true, false));
             assert_eq!((options.match_block_trailing_comma, options.comment_width), (true, 100));

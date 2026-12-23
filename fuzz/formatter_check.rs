@@ -40,6 +40,7 @@ pub(crate) fn input(source: &[u8]) {
                 merge_derives: mix / 69408 % 2 == 0,
                 match_block_trailing_comma: mix / 97 % 2 == 0,
                 comment_width: mix / 101 % 200,
+                hard_tabs: mix / 103 % 2 == 0,
                 ..Options::new(style_edition)
             };
             for options in [Options::new(style_edition), setting] {

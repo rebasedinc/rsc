@@ -14,6 +14,16 @@ impl Indent {
         Self { block, align: 0 }
     }
 
+    /// `from_width`: the indentation with these columns. `hard` is the size of a tab character. Then the columns behind
+    /// the last whole block are extra columns.
+    pub(crate) fn of(columns: usize, hard: Option<usize>) -> Self {
+        let align = hard.map_or(0, |tab| columns % tab);
+        Self {
+            block: columns - align,
+            align,
+        }
+    }
+
     pub(crate) fn width(self) -> usize {
         self.block + self.align
     }
@@ -39,9 +49,12 @@ impl Indent {
         }
     }
 
-    /// Write the indentation of a row.
-    pub(crate) fn push(self, out: &mut Vec<u8>) {
-        out.resize(out.len() + self.width(), b' ');
+    /// Write the indentation of a row. `hard` is the size of a tab character. Then each block is a tab.
+    pub(crate) fn push(self, out: &mut Vec<u8>, hard: Option<usize>) {
+        let tabs = hard.map_or(0, |tab| self.block / tab);
+        out.resize(out.len() + tabs, b'\t');
+        let spaces = if hard.is_some() { self.align } else { self.width() };
+        out.resize(out.len() + spaces, b' ');
     }
 
     pub(crate) fn plus(self, n: usize) -> Self {
