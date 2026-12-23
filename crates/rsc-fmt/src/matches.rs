@@ -4,7 +4,7 @@ use crate::ast::{Id, K, NONE, POSTFIX, UNSAFE};
 use crate::blocks::newlines;
 use crate::comments::rows;
 use crate::lists::{Format, Item, Tactic, ends_in_line_comment, find_uncommented};
-use crate::shape::Shape;
+use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, last_line_extendable, pos};
 use crate::{Engine, R};
 use alloc::vec::Vec;
@@ -25,7 +25,7 @@ impl<'a> Engine<'a> {
         let cond = self.expr(subject, at)?;
         let extendable = last_line_extendable(self.buf.get(cond));
         let own_row = !extendable && (self.buf.is_multi(cond) || cond.len() + 2 > at.width);
-        let sep = if own_row { P::N(shape.indent.width()) } else { P::S(" ") };
+        let sep = if own_row { P::N(shape.indent) } else { P::S(" ") };
         let head = if n.flags & POSTFIX != 0 {
             [P::T(cond), P::S(".match")]
         } else {
@@ -39,7 +39,7 @@ impl<'a> Engine<'a> {
             }
             return Some(self.source(id));
         }
-        let nested = shape.indent.deeper(self.cfg.tab).width();
+        let nested = shape.indent.deeper(self.cfg.tab);
         let mut open = n.a + 1;
         let mut attrs = None;
         if ast.has_inner_attr(id) {
@@ -95,13 +95,13 @@ impl<'a> Engine<'a> {
         }
         self.buf.push(P::N(nested));
         self.buf.push(P::T(list));
-        self.buf.push(P::N(shape.indent.width()));
+        self.buf.push(P::N(shape.indent));
         self.buf.push(P::S("}"));
         Some(self.buf.since(start))
     }
 
     /// A comment between the body and its comma keeps its place. rustfmt writes a second comma.
-    fn arm_separator(&mut self, text: &mut R, span: &mut (u32, u32), end: u32, indent: usize) {
+    fn arm_separator(&mut self, text: &mut R, span: &mut (u32, u32), end: u32, indent: Indent) {
         let Some(t) = *text else { return };
         if !self.ast.has_comment(span.1, end) || !self.buf.get(t).ends_with(b",") {
             return;
@@ -215,7 +215,7 @@ impl<'a> Engine<'a> {
             )?;
             self.note(t, end, n.a, shape)
         };
-        let sep = if own_row { P::N(shape.indent.width()) } else { P::S("") };
+        let sep = if own_row { P::N(shape.indent) } else { P::S("") };
         let mut lhs = self.buf.cat(&[P::T(p), P::T(guard), sep]);
         if !attrs.is_empty() {
             let lo = self.ast.get(pat).lo;
@@ -240,7 +240,7 @@ impl<'a> Engine<'a> {
             .offset_left(3)?
             .sub_width(5)?;
         let t = self.expr(guard, at)?;
-        Some(self.buf.cat(&[P::N(at.indent.width()), P::S("if "), P::T(t)]))
+        Some(self.buf.cat(&[P::N(at.indent), P::S("if "), P::T(t)]))
     }
 
     /// `can_flatten_block_around_this`.
@@ -309,7 +309,7 @@ impl<'a> Engine<'a> {
             return None;
         }
         let comment = if self.ast.has_comment(arrow, hi) {
-            rows(self.ast.text(arrow, hi).trim_ascii(), shape.indent.width(), self.cfg)
+            rows(self.ast.text(arrow, hi).trim_ascii(), shape.indent, self.cfg)
         } else {
             Vec::new()
         };
@@ -349,16 +349,16 @@ impl<'a> Engine<'a> {
             );
         }
         let next = next?;
-        let indent = shape.indent.width();
+        let indent = shape.indent;
         let start = self.buf.out.len();
         self.buf.push(P::T(lhs));
         self.buf.push(P::S(arrow_text));
         if is_block {
             if !comment.is_empty() {
-                self.buf.push(P::N(next_indent.width()));
+                self.buf.push(P::N(next_indent));
                 self.buf.out.extend_from_slice(&comment);
             }
-            self.buf.push(P::N(next_indent.width()));
+            self.buf.push(P::N(next_indent));
             self.buf.push(P::T(next));
             self.buf.push(P::S(comma));
             return Some(self.buf.since(start));
@@ -377,7 +377,7 @@ impl<'a> Engine<'a> {
             }
             self.buf.push(P::S("{"));
         }
-        self.buf.push(P::N(next_indent.width()));
+        self.buf.push(P::N(next_indent));
         self.buf.push(P::T(next));
         if !braces {
             self.buf.push(P::S(","));

@@ -1,5 +1,7 @@
 //! The space that a rule can use.
 
+use alloc::vec::Vec;
+
 /// The indentation of a row: whole blocks, then extra columns.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct Indent {
@@ -16,12 +18,30 @@ impl Indent {
         self.block + self.align
     }
 
+    /// The blocks without the extra columns.
+    pub(crate) fn block_only(self) -> Self {
+        Self::new(self.block)
+    }
+
     /// One more block of `tab` columns.
     pub(crate) fn deeper(self, tab: usize) -> Self {
         Self {
             block: self.block + tab,
             align: self.align,
         }
+    }
+
+    /// One block of `tab` columns less.
+    pub(crate) fn shallower(self, tab: usize) -> Self {
+        Self {
+            block: self.block.saturating_sub(tab),
+            align: self.align,
+        }
+    }
+
+    /// Write the indentation of a row.
+    pub(crate) fn push(self, out: &mut Vec<u8>) {
+        out.resize(out.len() + self.width(), b' ');
     }
 
     pub(crate) fn plus(self, n: usize) -> Self {
@@ -103,7 +123,7 @@ impl Shape {
     /// The same space with rows at the block indentation.
     pub(crate) fn block(self) -> Self {
         Self {
-            indent: Indent::new(self.indent.block),
+            indent: self.indent.block_only(),
             ..self
         }
     }
@@ -140,6 +160,14 @@ impl Shape {
 
     pub(crate) fn used_width(self) -> usize {
         self.indent.block + self.offset
+    }
+
+    /// The indentation of a row that starts where the text starts.
+    pub(crate) fn start(self) -> Indent {
+        Indent {
+            block: self.indent.block,
+            align: self.offset,
+        }
     }
 
     pub(crate) fn rhs_overhead(self, max: usize) -> usize {

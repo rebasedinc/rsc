@@ -215,9 +215,7 @@ impl<'a> Engine<'a> {
             }
             let text = (*text)?;
             rows.push(P::T(t));
-            t = self
-                .buf
-                .cat(&[P::N(nested.indent.width()), P::S(op.trim_start()), P::T(text)]);
+            t = self.buf.cat(&[P::N(nested.indent), P::S(op.trim_start()), P::T(text)]);
         }
         rows.push(P::T(t));
         Some(self.buf.cat(&rows))
@@ -289,7 +287,7 @@ impl<'a> Engine<'a> {
             at = at.offset_left(sep.len())?;
         }
         let t = self.rhs(r, at)?;
-        let row = P::N(indent.width());
+        let row = P::N(indent);
         let (a, b) = if front { (row, P::S(sep)) } else { (P::S(sep), row) };
         Some(self.buf.cat(&[P::T(lhs), a, b, P::T(t), P::S(suffix)]))
     }

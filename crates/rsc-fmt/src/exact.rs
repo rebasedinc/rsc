@@ -2,6 +2,7 @@
 //! the source back. A part whose layout changes another token uses the rules that change none, or it keeps its source.
 
 use crate::ast::{Form, Id, NONE, PAREN, Role};
+use crate::shape::Indent;
 use crate::text::{Text, width};
 use crate::tokens::{Tokens, compare};
 use crate::{Engine, R};
@@ -98,7 +99,7 @@ impl<'a> Engine<'a> {
         last: &mut u32,
         (lo, hi): (u32, u32),
         free: u32,
-        indent: usize,
+        indent: Indent,
         f: Visit<'_, 'a>,
     ) {
         let (start, from) = (out.len(), *last);

@@ -192,7 +192,7 @@ impl<'a> Engine<'a> {
                 if self.flat_mode {
                     return None;
                 }
-                let (row, end) = (P::N(indent.width()), P::N(shape.indent.block));
+                let (row, end) = (P::N(indent), P::N(shape.indent.block_only()));
                 self.buf.cat(&[P::S("("), row, P::T(comment), end, P::S(")")])
             } else {
                 self.buf.cat(&[P::S("("), P::T(comment), P::S(")")])
@@ -204,7 +204,7 @@ impl<'a> Engine<'a> {
         if fits || self.flat_mode {
             return Some(self.buf.cat(&[P::T(args), P::T(out)]));
         }
-        Some(self.buf.cat(&[P::T(args), P::N(indent.width()), P::T(out.skip(1))]))
+        Some(self.buf.cat(&[P::T(args), P::N(indent), P::T(out.skip(1))]))
     }
 
     /// The parameters of a function type in parentheses, in front of the return type `out`.
@@ -243,7 +243,7 @@ impl<'a> Engine<'a> {
         if tactic == Tactic::Horizontal {
             return Some(self.buf.cat(&[P::S("("), P::T(list), P::S(")")]));
         }
-        let (row, end) = (P::N(at.indent.width()), P::N(shape.indent.block));
+        let (row, end) = (P::N(at.indent), P::N(shape.indent.block_only()));
         Some(self.buf.cat(&[P::S("("), row, P::T(list), end, P::S(")")]))
     }
 
@@ -377,13 +377,10 @@ impl<'a> Engine<'a> {
                 }
                 let nested = shape.block_indent(self.cfg.tab).with_max_width(self.cfg.max);
                 let t = self.ty(kids[0], nested)?;
-                Some(self.buf.cat(&[
-                    P::S("("),
-                    P::N(nested.indent.width()),
-                    P::T(t),
-                    P::N(shape.indent.width()),
-                    P::S(")"),
-                ]))
+                Some(
+                    self.buf
+                        .cat(&[P::S("("), P::N(nested.indent), P::T(t), P::N(shape.indent), P::S(")")]),
+                )
             }
             K::TyDyn => {
                 let t = self.join_bounds(kids, shape.offset_left(4)?, true)?;
@@ -598,7 +595,7 @@ impl<'a> Engine<'a> {
                 let behind = self.ast.has_comment(plus + 1, hi);
                 let gap = match (before, rows && (!extendable || !in_order)) {
                     (true, _) => P::S(""),
-                    (false, true) => P::N(at.indent.width()),
+                    (false, true) => P::N(at.indent),
                     (false, false) => P::S(" "),
                 };
                 let next = if behind {
@@ -657,7 +654,7 @@ impl<'a> Engine<'a> {
         for (i, t) in texts.iter().enumerate() {
             if i > 0 {
                 if rows && (!extendable || !in_order) {
-                    self.buf.push(P::N(at.indent.width()));
+                    self.buf.push(P::N(at.indent));
                     self.buf.push(P::S("+ "));
                 } else {
                     self.buf.push(P::S(" + "));

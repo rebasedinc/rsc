@@ -217,7 +217,7 @@ impl<'a> Engine<'a> {
             }
             Part::Await => self.buf.cat(&[P::S(".await")]),
             Part::Comment(t, _) => {
-                let t = rows(self.buf.get(t), shape.indent.width(), self.cfg);
+                let t = rows(self.buf.get(t), shape.indent, self.cfg);
                 self.buf.bytes(&t)
             }
         };
@@ -413,7 +413,7 @@ impl<'a> Engine<'a> {
         }
         let start = self.buf.out.len();
         self.buf.push(P::T(texts[0]));
-        let indent = child.indent.block + child.offset;
+        let indent = child.start();
         for (t, l) in texts[1..].iter().zip(links) {
             if let Part::Comment(_, true) = l.part {
                 self.buf.push(P::S(" "));

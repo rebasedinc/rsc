@@ -1,7 +1,7 @@
 //! Comments: their rows at a new indentation, and the check that no rule loses one.
 
 use crate::lists::ends_in_line_comment;
-use crate::shape::Shape;
+use crate::shape::{Indent, Shape};
 use crate::text::{LEXED_AS, P, Text, first_line, last_line, width};
 use crate::wide::blanks;
 use crate::{Cfg, Engine, R};
@@ -14,8 +14,8 @@ use rsc_syntax::{Doc, Kind, Token, lex};
 /// `rewrite_comment` of rustfmt with its default settings: trim each row and place it at the indentation.
 ///
 /// `identify_comment`: each group of rows has its own rule.
-pub(crate) fn rows(orig: &[u8], indent: usize, cfg: Cfg) -> Vec<u8> {
-    let mut out = Vec::with_capacity(orig.len() + indent);
+pub(crate) fn rows(orig: &[u8], indent: Indent, cfg: Cfg) -> Vec<u8> {
+    let mut out = Vec::with_capacity(orig.len() + indent.width());
     let mut rest = orig.trim_ascii_start();
     while !rest.is_empty() {
         let block = rest.starts_with(b"/*");
@@ -31,7 +31,7 @@ pub(crate) fn rows(orig: &[u8], indent: usize, cfg: Cfg) -> Vec<u8> {
             if bare && !block {
                 out.push(b'\n');
             }
-            out.resize(out.len() + indent, b' ');
+            indent.push(&mut out);
         }
     }
     out
@@ -77,12 +77,12 @@ fn block_group(s: &[u8]) -> (usize, bool) {
 
 /// `light_rewrite_comment`: each row at the indentation, with one more space in front of a `*`.
 /// Two spaces at the end of a doc row are a line break in Markdown.
-fn light_rows(group: &[u8], indent: usize, line: bool, out: &mut Vec<u8>) {
+fn light_rows(group: &[u8], indent: Indent, line: bool, out: &mut Vec<u8>) {
     let group = group.strip_suffix(b"\n").unwrap_or(group);
     for (i, l) in group.split(|b| *b == b'\n').enumerate() {
         if i > 0 {
             out.push(b'\n');
-            out.resize(out.len() + indent, b' ');
+            indent.push(out);
         }
         let text = l.trim_ascii_start();
         if text.starts_with(b"*") {
@@ -241,8 +241,8 @@ pub(crate) fn trim_rows(s: &[u8]) -> Vec<u8> {
 /// A row that starts inside a string or a documentation comment keeps its bytes, because a macro can read its spaces.
 /// When such a row is left of `indent`, the leftmost of the other rows is one step behind `indent`. rustfmt measures
 /// from the row that stays, so it moves the others again in each pass. Nothing when no row tells the columns.
-pub(crate) fn keep_layout(orig: &[u8], indent: usize, cfg: Cfg) -> Option<Vec<u8>> {
-    let e24 = cfg.e24;
+pub(crate) fn keep_layout(orig: &[u8], indent: Indent, cfg: Cfg) -> Option<Vec<u8>> {
+    let (indent, e24) = (indent.width(), cfg.e24);
     let class = classes(orig);
     let body = orig.strip_suffix(b"\n").unwrap_or(orig);
     let rows: Vec<&[u8]> = body.split(|b| *b == b'\n').collect();
@@ -300,7 +300,7 @@ pub(crate) fn keep_layout(orig: &[u8], indent: usize, cfg: Cfg) -> Option<Vec<u8
         if fixed[i] {
             out.extend_from_slice(l);
         } else if !text.is_empty() {
-            out.resize(out.len() + indent + prefix(l).saturating_sub(min), b' ');
+            Indent::new(indent + prefix(l).saturating_sub(min)).push(&mut out);
             out.extend_from_slice(text.trim_ascii_start());
         }
     }
@@ -309,7 +309,7 @@ pub(crate) fn keep_layout(orig: &[u8], indent: usize, cfg: Cfg) -> Option<Vec<u8
 
 impl<'a> Engine<'a> {
     /// The comment in `lo..hi`, or empty.
-    pub(crate) fn missing_comment(&self, lo: u32, hi: u32, indent: usize) -> Vec<u8> {
+    pub(crate) fn missing_comment(&self, lo: u32, hi: u32, indent: Indent) -> Vec<u8> {
         if lo >= hi || !self.ast.has_comment(lo, hi) {
             return Vec::new();
         }
@@ -318,7 +318,7 @@ impl<'a> Engine<'a> {
 
     /// `combine_strs_with_missing_comments`: join two texts with the comments between them.
     pub(crate) fn combine(&mut self, prev: Text, next: Text, lo: u32, hi: u32, shape: Shape, extend: bool) -> R {
-        let indent = shape.indent.width();
+        let indent = shape.indent;
         let missing = self.missing_comment(lo, hi, indent);
         let prev_multi = self.buf.is_multi(prev);
         let next_multi = self.buf.is_multi(next);
@@ -363,7 +363,7 @@ impl<'a> Engine<'a> {
         } else {
             let sep1_len = match sep1 {
                 P::S(s) => s.len(),
-                _ => indent + 1,
+                _ => indent.width() + 1,
             };
             one_line += missing.len() + sep1_len + 1;
             allow &= !self.buf.is_multi(missing);

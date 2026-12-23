@@ -93,11 +93,7 @@ impl<'a> Engine<'a> {
         let multi = self.buf.is_multi(list);
         let mut parts = vec![P::T(binder), P::S(&words), P::S("|"), P::T(list), P::S("|")];
         if !ret.is_empty() {
-            parts.push(if multi {
-                P::N(nested.indent.width() + 1)
-            } else {
-                P::S(" ")
-            });
+            parts.push(if multi { P::N(nested.indent.plus(1)) } else { P::S(" ") });
             parts.push(P::T(ret));
         }
         let t = self.buf.cat(&parts);

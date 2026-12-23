@@ -306,13 +306,10 @@ impl<'a> Engine<'a> {
         f.nested = nested;
         let t = self.write_list(&items, &f)?;
         if self.buf.is_multi(t) || t.len() > room || f.tactic == Tactic::Vertical {
-            return Some(self.buf.cat(&[
-                P::S("{"),
-                P::N(inner.indent.width()),
-                P::T(t),
-                P::N(shape.indent.width()),
-                P::S("}"),
-            ]));
+            return Some(
+                self.buf
+                    .cat(&[P::S("{"), P::N(inner.indent), P::T(t), P::N(shape.indent), P::S("}")]),
+            );
         }
         Some(self.buf.cat(&[P::S("{"), P::T(t), P::S("}")]))
     }

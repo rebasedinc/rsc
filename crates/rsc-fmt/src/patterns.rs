@@ -88,7 +88,7 @@ impl<'a> Engine<'a> {
         } else {
             self.tactic(&items, Wish::HorizontalVertical, 3, shape.width)
         };
-        let indent = shape.indent.width();
+        let indent = shape.indent;
         let start = self.buf.out.len();
         let mut line = 0;
         for (i, item) in items.iter().enumerate() {
@@ -407,8 +407,7 @@ impl<'a> Engine<'a> {
         if rest {
             list = if self.buf.is_multi(list) || list.len() > room {
                 let comma = if comma { "" } else { "," };
-                self.buf
-                    .cat(&[P::T(list), P::S(comma), P::N(at.indent.width()), P::S("..")])
+                self.buf.cat(&[P::T(list), P::S(comma), P::N(at.indent), P::S("..")])
             } else if list.is_empty() {
                 self.buf.cat(&[P::S("..")])
             } else {
@@ -419,9 +418,9 @@ impl<'a> Engine<'a> {
             return Some(self.buf.cat(&[
                 P::T(path),
                 P::S(" {"),
-                P::N(v.indent.width()),
+                P::N(v.indent),
                 P::T(list),
-                P::N(shape.indent.width()),
+                P::N(shape.indent),
                 P::S("}"),
             ]));
         }
@@ -461,7 +460,7 @@ impl<'a> Engine<'a> {
                 }
                 let nested = shape.block_indent(self.cfg.tab);
                 let p = self.pat(x, nested)?;
-                self.buf.cat(&[name, P::S(":"), P::N(nested.indent.width()), P::T(p)])
+                self.buf.cat(&[name, P::S(":"), P::N(nested.indent), P::T(p)])
             }
         };
         if !attributed {

@@ -5,7 +5,6 @@
 //! the columns that it has there. The real text returns when the statement is complete.
 
 use crate::ast::Id;
-use crate::blocks::pad;
 use crate::comments::{has_loose_end, trim_rows};
 use crate::engine::Rule;
 use crate::shape::{INFINITE, Indent, Shape};
@@ -333,7 +332,7 @@ impl<'a> Engine<'a> {
 
     /// The source `lo..hi` of a statement that keeps it. All rows move with the statement and lose the spaces at their
     /// ends, but a row in a literal or in a documentation comment keeps its bytes. A directive can protect the rows.
-    pub(crate) fn unchanged(&mut self, lo: u32, hi: u32, indent: usize) -> Text {
+    pub(crate) fn unchanged(&mut self, lo: u32, hi: u32, indent: Indent) -> Text {
         let source = Text::source(lo, hi);
         let s = self.ast.text(lo, hi);
         if !s.contains(&b'\n') {
@@ -342,7 +341,7 @@ impl<'a> Engine<'a> {
         if !self.skip_macros.is_empty() || contains(s, b"rustfmt") {
             return source;
         }
-        let from = blanks(self.ast.row_front(lo), self.cfg.tab);
+        let (from, indent) = (blanks(self.ast.row_front(lo), self.cfg.tab), indent.width());
         // rustfmt lays out an outer statement when the rows of this one fit where they are.
         let fits = self.nested && !self.kept_by_rustfmt && self.past_limit(source, indent, true) == 0;
         if fits || from == indent && !s.contains(&b'\t') {
@@ -370,7 +369,7 @@ impl<'a> Engine<'a> {
             if at == 0 || fixed.peek().is_some_and(|r| r.start < at) {
                 out.extend_from_slice(row);
             } else if !row.trim_ascii().is_empty() {
-                pad(&mut out, (blanks(row, self.cfg.tab) + indent).saturating_sub(from));
+                Indent::new((blanks(row, self.cfg.tab) + indent).saturating_sub(from)).push(&mut out);
                 out.extend_from_slice(row.trim_ascii_start());
             }
             at += row.len() + 1;
@@ -379,18 +378,25 @@ impl<'a> Engine<'a> {
     }
 
     /// Has the source of a statement that keeps it a row past the limit?
-    pub(crate) fn has_wide_row(&mut self, lo: u32, hi: u32, indent: usize) -> bool {
+    pub(crate) fn has_wide_row(&mut self, lo: u32, hi: u32, indent: Indent) -> bool {
         let t = self.unchanged(lo, hi, indent);
-        self.past_limit(t, indent, true) > 0
+        self.past_limit(t, indent.width(), true) > 0
     }
 
     /// The layout of a statement without one, unless the source `lo..hi` has fewer columns past the limit. The rule
     /// gets a number of columns that it must leave free.
-    pub(crate) fn wide_stmt(&mut self, lo: u32, hi: u32, indent: usize, mut f: impl FnMut(&mut Self, usize) -> R) -> R {
+    pub(crate) fn wide_stmt(
+        &mut self,
+        lo: u32,
+        hi: u32,
+        indent: Indent,
+        mut f: impl FnMut(&mut Self, usize) -> R,
+    ) -> R {
         if self.in_definition || self.flat_mode || self.has_marks {
             return None;
         }
         let source = self.unchanged(lo, hi, indent);
+        let indent = indent.width();
         if self.past_limit(source, indent, true) == 0 {
             return None;
         }

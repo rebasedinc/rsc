@@ -28,7 +28,7 @@ impl<'a> Engine<'a> {
     /// Move the rows of a source range to the indentation of the shape. Literals keep their rows.
     fn moved(&mut self, lo: u32, hi: u32, shape: Shape) -> Text {
         let s = self.ast.text(lo, hi);
-        match keep_layout(s, shape.indent.width(), self.cfg) {
+        match keep_layout(s, shape.indent, self.cfg) {
             Some(t) => self.buf.bytes(&t),
             None => Text::source(lo, hi),
         }
@@ -233,12 +233,12 @@ impl<'a> Engine<'a> {
             return Some(self.buf.cat(&[
                 P::T(ident),
                 P::S(open),
-                P::N(at.indent.width()),
+                P::N(at.indent),
                 P::T(lhs),
                 P::S(";"),
-                P::N(at.indent.width()),
+                P::N(at.indent),
                 P::T(rhs),
-                P::N(shape.indent.width()),
+                P::N(shape.indent),
                 P::S(close),
             ]));
         }
@@ -328,9 +328,9 @@ impl<'a> Engine<'a> {
         Some(self.buf.cat(&[
             P::T(ident),
             P::S(open),
-            P::N(indent.width()),
+            P::N(indent),
             P::T(list),
-            P::N(shape.indent.width()),
+            P::N(shape.indent),
             P::S(close),
         ]))
     }
@@ -363,12 +363,12 @@ impl<'a> Engine<'a> {
         let start = self.buf.out.len();
         self.buf.push(P::S("lazy_static! {"));
         for (lhs, rhs) in texts {
-            self.buf.push(P::N(nested.indent.width()));
+            self.buf.push(P::N(nested.indent));
             self.buf.push(P::T(lhs));
             self.buf.push(P::T(rhs));
             self.buf.push(P::S(";"));
         }
-        self.buf.push(P::N(shape.indent.width()));
+        self.buf.push(P::N(shape.indent));
         self.buf.push(P::S("}"));
         Some(self.buf.since(start))
     }
@@ -400,9 +400,9 @@ impl<'a> Engine<'a> {
         Some(self.buf.cat(&[
             P::T(ident),
             P::S(open),
-            P::N(nested.indent.width()),
+            P::N(nested.indent),
             P::T(list),
-            P::N(shape.indent.width()),
+            P::N(shape.indent),
             P::S(close),
         ]))
     }
@@ -429,7 +429,7 @@ impl<'a> Engine<'a> {
         let t = match self.double_block(body) {
             Some(inner) => {
                 let lo = ast.get(body).lo;
-                let comment = rows(ast.text(n.a + 2, lo).trim_ascii(), shape.indent.width(), self.cfg);
+                let comment = rows(ast.text(n.a + 2, lo).trim_ascii(), shape.indent, self.cfg);
                 let comma = if n.b == 0 { "" } else { "," };
                 let front = if comment.is_empty() {
                     self.extra_offset(lhs, shape) + 4
@@ -438,7 +438,7 @@ impl<'a> Engine<'a> {
                 };
                 let at = shape.offset_left(front + 1)?.sub_width(1 + comma.len())?;
                 let t = self.expr(inner, at)?;
-                let row = P::N(shape.indent.width());
+                let row = P::N(shape.indent);
                 let comment = self.buf.bytes(&comment);
                 let gap = if comment.is_empty() { P::S(" ") } else { row };
                 let next = if comment.is_empty() { P::S("") } else { row };
@@ -525,9 +525,9 @@ impl<'a> Engine<'a> {
         Some(self.buf.cat(&[
             P::T(lhs),
             P::S(" => {"),
-            P::N(nested.indent.width()),
+            P::N(nested.indent),
             P::T(t),
-            P::N(shape.indent.width()),
+            P::N(shape.indent),
             P::S("}"),
             P::S(comma),
         ]))

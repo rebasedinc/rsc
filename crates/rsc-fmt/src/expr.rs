@@ -473,7 +473,7 @@ impl<'a> Engine<'a> {
 
     /// Parentheses around `inner`. The source between them is `lo..hi`.
     pub(crate) fn paren_around(&mut self, mut inner: Id, mut lo: u32, mut hi: u32, shape: Shape) -> R {
-        let indent = shape.indent.width();
+        let indent = shape.indent;
         let (pre, post) = loop {
             let n = self.ast.get(inner);
             let start = self.ast.lo(inner);
@@ -498,19 +498,18 @@ impl<'a> Engine<'a> {
             return Some(self.buf.cat(&[P::S("("), P::T(pre), P::T(t), P::T(post), P::S(")")]));
         }
         let nested = shape.indent.deeper(self.cfg.tab);
-        let at = nested.width();
-        let pre = self.missing_comment(lo, self.ast.lo(inner), at);
-        let post = self.missing_comment(self.ast.get(inner).hi, hi, at);
+        let pre = self.missing_comment(lo, self.ast.lo(inner), nested);
+        let post = self.missing_comment(self.ast.get(inner).hi, hi, nested);
         let t = self.expr(inner, Shape::indented(self.cfg.max, nested))?;
         let mut out = vec![b'('];
         if !pre.is_empty() {
-            row(&mut out, at);
+            row(&mut out, nested);
             out.extend_from_slice(&pre);
         }
-        row(&mut out, at);
+        row(&mut out, nested);
         out.extend_from_slice(self.buf.get(t));
         if !post.is_empty() {
-            row(&mut out, at);
+            row(&mut out, nested);
             out.extend_from_slice(&post);
         }
         row(&mut out, indent);
@@ -546,10 +545,7 @@ impl<'a> Engine<'a> {
         let next = self.expr(index, at);
         match (same, next) {
             (_, Some(i)) if !self.buf.is_multi(i) || same.is_none() => {
-                Some(
-                    self.buf
-                        .cat(&[P::T(t), P::N(indent.width()), P::S("["), P::T(i), P::S("]")]),
-                )
+                Some(self.buf.cat(&[P::T(t), P::N(indent), P::S("["), P::T(i), P::S("]")]))
             }
             (Some(i), _) => Some(self.buf.cat(&[P::T(t), P::S("["), P::T(i), P::S("]")])),
             _ => None,
@@ -657,9 +653,9 @@ impl<'a> Engine<'a> {
             return Some(self.buf.cat(&[
                 P::T(path),
                 P::S(" {"),
-                P::N(v.indent.width()),
+                P::N(v.indent),
                 P::T(list),
-                P::N(shape.indent.width()),
+                P::N(shape.indent),
                 P::S("}"),
             ]));
         }
@@ -710,13 +706,13 @@ impl<'a> Engine<'a> {
                 None => {
                     let indent = shape.indent.deeper(self.cfg.tab);
                     let x = self.expr(x, Shape::indented(self.cfg.max, indent))?;
-                    self.buf.cat(&[P::T(name), P::S(":"), P::N(indent.width()), P::T(x)])
+                    self.buf.cat(&[P::T(name), P::S(":"), P::N(indent), P::T(x)])
                 }
             };
         }
         if self.ast.has_outer_attr(id) {
             let (rows, _) = self.attrs_of(id, false, shape)?;
-            t = self.buf.cat(&[P::T(rows), P::N(shape.indent.width()), P::T(t)]);
+            t = self.buf.cat(&[P::T(rows), P::N(shape.indent), P::T(t)]);
         }
         Some(t)
     }
@@ -788,9 +784,9 @@ impl<'a> Engine<'a> {
         match (same, next) {
             (Some(o), Some(n)) if !self.fits(n, new) => Some(self.buf.cat(&[P::S(" "), P::T(o)])),
             (Some(o), Some(n)) if tactic == Assign::SameIndent || self.prefer_next_line(o, n) => {
-                Some(self.buf.cat(&[P::N(indent.width()), P::T(n)]))
+                Some(self.buf.cat(&[P::N(indent), P::T(n)]))
             }
-            (None, Some(n)) => Some(self.buf.cat(&[P::N(indent.width()), P::T(n)])),
+            (None, Some(n)) => Some(self.buf.cat(&[P::N(indent), P::T(n)])),
             (None, None) if tactic == Assign::Overflow => {
                 let wide = Shape {
                     width: INFINITE,
@@ -929,7 +925,7 @@ impl<'a> Engine<'a> {
         let nested = shape.block_indent(self.cfg.tab).with_max_width(self.cfg.max);
         match (same, self.least(|e| e.expr(f.cond, nested))) {
             (Some((a, t)), next) if next.is_none_or(|n| a <= n.0) => Some(t),
-            (_, next) => Some(self.buf.cat(&[P::N(nested.indent.width()), P::T(next?.1)])),
+            (_, next) => Some(self.buf.cat(&[P::N(nested.indent), P::T(next?.1)])),
         }
     }
 
@@ -964,7 +960,7 @@ impl<'a> Engine<'a> {
     }
 
     /// The text from the label to the block, and the columns that it uses. 0 columns: the text is complete.
-    fn flow_cond(&mut self, f: &Flow, shape: Shape, sep: usize) -> Option<(Text, usize)> {
+    fn flow_cond(&mut self, f: &Flow, shape: Shape, sep: Indent) -> Option<(Text, usize)> {
         let max = self.cfg.max;
         let fresh = Shape {
             width: if self.flat_mode {
@@ -1047,15 +1043,13 @@ impl<'a> Engine<'a> {
 
     /// `extract_comment`: a comment on its own rows, or empty.
     fn around_comment(&self, lo: u32, hi: u32, shape: Shape) -> Vec<u8> {
-        let indent = shape.indent.width();
-        let text = self.missing_comment(lo, hi, indent);
+        let text = self.missing_comment(lo, hi, shape.indent);
         if text.is_empty() {
             return text;
         }
-        let mut out = Vec::with_capacity(text.len() + 2 * indent + 2);
+        let mut out = Vec::with_capacity(text.len() + 2 * shape.indent.width() + 2);
         for part in [&text[..], &[]] {
-            out.push(b'\n');
-            out.resize(out.len() + indent, b' ');
+            row(&mut out, shape.indent);
             out.extend_from_slice(part);
         }
         out
@@ -1069,7 +1063,7 @@ impl<'a> Engine<'a> {
         let mut parts = Vec::with_capacity(4);
         // Each turn writes an `if` or an `else if`.
         loop {
-            let (cond, used) = self.flow_cond(&f, shape, shape.indent.width())?;
+            let (cond, used) = self.flow_cond(&f, shape, shape.indent)?;
             if used == 0 {
                 return Some(cond);
             }
@@ -1101,7 +1095,7 @@ impl<'a> Engine<'a> {
 
     /// `rewrite_else_kw_with_comments`.
     pub(crate) fn else_kw(&mut self, lo: u32, hi: u32, new_row: bool, indent: Indent) -> Text {
-        let front = if new_row { P::N(indent.width()) } else { P::S(" ") };
+        let front = if new_row { P::N(indent) } else { P::S(" ") };
         if !self.ast.has_comment(lo, hi) {
             return self.buf.cat(&[front, P::S("else ")]);
         }
@@ -1131,7 +1125,7 @@ impl<'a> Engine<'a> {
             }
             K::If | K::While | K::For | K::Loop => {
                 let f = self.flow_of(id, true);
-                self.flow_cond(&f, shape, shape.indent.block).map(|c| c.0)
+                self.flow_cond(&f, shape, shape.indent.block_only()).map(|c| c.0)
             }
             _ => None,
         }

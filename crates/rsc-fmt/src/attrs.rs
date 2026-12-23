@@ -61,7 +61,7 @@ impl<'a> Engine<'a> {
 
     /// `impl Rewrite for [ast::Attribute]`. Adjacent derives stay apart.
     pub(crate) fn attr_rows(&mut self, attrs: &[Attr], shape: Shape) -> R {
-        let indent = shape.indent.width();
+        let indent = shape.indent;
         let mut out = Vec::new();
         let mut read_before = false;
         // A macro reads each byte of the documentation, also a space at the end of a row.
@@ -122,7 +122,7 @@ impl<'a> Engine<'a> {
         if a.meta == NONE {
             return Some(Text::source(a.lo, a.hi));
         }
-        let source = self.unchanged(a.lo, a.hi, shape.indent.width());
+        let source = self.unchanged(a.lo, a.hi, shape.indent);
         let n = self.ast.get(a.meta);
         if self.skip_attrs.contains(&self.ast.text(n.a, n.b)) {
             return Some(source);
@@ -250,9 +250,9 @@ impl<'a> Engine<'a> {
             return Some(self.buf.cat(&[
                 P::S(prefix),
                 P::S("derive("),
-                P::N(at.indent.width()),
+                P::N(at.indent),
                 P::T(list),
-                P::N(shape.indent.width()),
+                P::N(shape.indent),
                 P::S(")]"),
             ]));
         }

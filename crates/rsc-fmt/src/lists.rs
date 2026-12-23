@@ -1,7 +1,7 @@
 //! Lists: their items with comments, the choice of rows and the text.
 
 use crate::comments::{block_end, first_width, rows};
-use crate::shape::Shape;
+use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, last_line, pos, width};
 use crate::{Engine, R};
 use alloc::vec::Vec;
@@ -369,7 +369,7 @@ impl<'a> Engine<'a> {
             return None;
         }
         let start = self.buf.out.len();
-        let indent = f.shape.indent.width();
+        let indent = f.shape.indent;
         let sep_len = f.sep.len();
         let mut trailing = f.needs_trailing();
         let mut line_len = 0;
@@ -433,7 +433,7 @@ impl<'a> Engine<'a> {
             }
             self.buf.push(P::T(text));
             if f.tactic == Tactic::Horizontal && !item.post.is_empty() {
-                let comment = rows(self.buf.get(item.post), 0, self.cfg);
+                let comment = rows(self.buf.get(item.post), Indent::new(0), self.cfg);
                 self.buf.push(P::S(" "));
                 self.buf.out.extend_from_slice(&comment);
                 separate &= item.split == 0;
@@ -461,8 +461,10 @@ impl<'a> Engine<'a> {
                 let so_far = width(last_line(&self.buf.out[start..]));
                 let multi = self.buf.is_multi(text) || item.split > 0;
                 let mut text_last = width(last_line(self.buf.get(text))) + item_sep;
-                if multi && last_line(self.buf.get(text)).starts_with(&b" ".repeat(indent)) {
-                    text_last -= indent;
+                let mut lead = Vec::new();
+                indent.push(&mut lead);
+                if multi && last_line(self.buf.get(text)).starts_with(&lead) {
+                    text_last -= lead.len();
                 }
                 let overhead = so_far + first_width(post.trim_ascii());
                 let cfg = self.cfg;
@@ -474,7 +476,7 @@ impl<'a> Engine<'a> {
                     } else {
                         text_last + 1
                     };
-                    rows(&post, indent + over, cfg)
+                    rows(&post, indent.plus(over), cfg)
                 };
                 if group.is_none() && !last && !multi {
                     group = Some(self.post_group_width(&items[i..], overhead));

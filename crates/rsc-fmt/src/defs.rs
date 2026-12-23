@@ -1,7 +1,6 @@
 //! Macro definitions. The body of each branch has the layout of a file or of a function body.
 
 use crate::ast::{Ast, Id, K, N};
-use crate::blocks::pad;
 use crate::comments::{has_loose_end, string_rows, trim_rows};
 use crate::lists::{Format, Tactic, Trailing};
 use crate::shape::{Indent, Shape};
@@ -43,7 +42,7 @@ fn code_block(outer: &mut Engine<'_>, text: &[u8], cfg: Cfg, opaque: &[Vec<u8>])
     let mut s = b"fn main() {\n".to_vec();
     for (raw, r) in string_rows(text, cfg.e24) {
         if !raw {
-            pad(&mut s, cfg.tab);
+            Indent::new(cfg.tab).push(&mut s);
         }
         s.extend_from_slice(r);
         s.push(b'\n');
@@ -77,7 +76,7 @@ fn outdent(s: &[u8], n: usize, cfg: Cfg) -> Vec<u8> {
         if i == 0 || raw || text.is_empty() {
             out.extend_from_slice(row);
         } else {
-            pad(&mut out, blanks(row, cfg.tab).saturating_sub(n));
+            Indent::new(blanks(row, cfg.tab).saturating_sub(n)).push(&mut out);
             out.extend_from_slice(text);
         }
     }
@@ -263,14 +262,8 @@ impl<'a> Engine<'a> {
         f.preserve_newline = true;
         let list = self.write_list(&items, &f)?;
         let t = if multi {
-            self.buf.cat(&[
-                P::T(head),
-                P::S(" {"),
-                P::N(at.width()),
-                P::T(list),
-                P::N(indent.width()),
-                P::S("}"),
-            ])
+            self.buf
+                .cat(&[P::T(head), P::S(" {"), P::N(at), P::T(list), P::N(indent), P::S("}")])
         } else {
             self.buf.cat(&[P::T(head), P::T(list)])
         };
@@ -329,7 +322,7 @@ impl<'a> Engine<'a> {
         for (raw, r) in string_rows(out.trim_ascii_end(), self.cfg.e24) {
             rows.push(b'\n');
             if !raw && !r.is_empty() {
-                rows.resize(rows.len() + indent.width(), b' ');
+                indent.push(&mut rows);
             }
             rows.extend_from_slice(r);
         }
@@ -340,7 +333,7 @@ impl<'a> Engine<'a> {
             self.buf.out.extend_from_slice(rows.trim_ascii());
         } else {
             self.buf.out.extend_from_slice(&rows);
-            self.buf.push(P::N(shape.indent.width()));
+            self.buf.push(P::N(shape.indent));
         }
         self.buf.push(P::S("}"));
         Some(self.buf.since(start))

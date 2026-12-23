@@ -186,7 +186,7 @@ impl<'a> Engine<'a> {
                 && list.len() + 2 <= room
                 && !ends_in_line_comment(self.buf.get(list));
         }
-        let indent = shape.indent.block;
+        let indent = shape.indent.block_only();
         if same_row {
             return Some(self.buf.cat(&[P::T(d.ident), P::S(d.open), P::T(list), P::S(d.close)]));
         }
@@ -199,7 +199,7 @@ impl<'a> Engine<'a> {
         Some(self.buf.cat(&[
             P::T(d.ident),
             P::S(d.open),
-            P::N(nested.indent.width()),
+            P::N(nested.indent),
             P::T(list),
             P::N(indent),
             P::S(d.close),

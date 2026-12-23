@@ -74,7 +74,7 @@ impl<'a> Engine<'a> {
     }
 
     /// `recover_missing_comment_in_span`.
-    fn recover(&mut self, lo: u32, hi: u32, indent: usize, used: usize) -> Text {
+    fn recover(&mut self, lo: u32, hi: u32, indent: Indent, used: usize) -> Text {
         let comment = self.missing_comment(lo, hi, indent);
         if comment.is_empty() {
             return Text::EMPTY;
@@ -171,7 +171,7 @@ impl<'a> Engine<'a> {
             return t;
         }
         let s = self.ast.text(lo, hi);
-        self.unchanged(lo, lo + pos(s.trim_ascii_end().len()), indent.width())
+        self.unchanged(lo, lo + pos(s.trim_ascii_end().len()), indent)
     }
 
     /// The same for an item without its attributes.
@@ -180,7 +180,7 @@ impl<'a> Engine<'a> {
         let n = self.ast.get(id);
         Some(
             self.kept(n.lo, n.hi, t)
-                .unwrap_or_else(|| self.unchanged(n.lo, n.hi, indent.width())),
+                .unwrap_or_else(|| self.unchanged(n.lo, n.hi, indent)),
         )
     }
 
@@ -271,7 +271,7 @@ impl<'a> Engine<'a> {
         if self.ast.has_comment(end, n.lo) {
             return self.combine(rows, t, end, n.lo, shape, !doc);
         }
-        let sep = if doc { P::N(shape.indent.width()) } else { P::S(" ") };
+        let sep = if doc { P::N(shape.indent) } else { P::S(" ") };
         Some(self.buf.cat(&[P::T(rows), sep, P::T(t)]))
     }
 
@@ -327,8 +327,8 @@ impl<'a> Engine<'a> {
         let block = shape.block().with_max_width(self.cfg.max);
         let clause = block.block_left(self.cfg.tab)?.sub_width(1)?;
         let first = ast.lo(kids[0]);
-        let front = self.missing_comment(before, lo, block.indent.width());
-        let behind = self.missing_comment(lo + 5, first, clause.indent.width());
+        let front = self.missing_comment(before, lo, block.indent);
+        let behind = self.missing_comment(lo + 5, first, clause.indent);
         let mut texts = Vec::with_capacity(kids.len());
         for p in kids {
             texts.push(self.pred(*p, clause));
@@ -358,22 +358,18 @@ impl<'a> Engine<'a> {
         self.buf.push(match o.front {
             Front::Space if front.is_empty() => P::S(" "),
             Front::None => P::S(""),
-            _ => P::N(block.indent.width()),
+            _ => P::N(block.indent),
         });
         if !front.is_empty() {
             self.buf.push(P::T(front));
-            self.buf.push(P::N(shape.indent.width()));
+            self.buf.push(P::N(shape.indent));
         }
         self.buf.push(P::S("where"));
         if !behind.is_empty() {
-            self.buf.push(P::N(clause.indent.width()));
+            self.buf.push(P::N(clause.indent));
             self.buf.push(P::T(behind));
         }
-        self.buf.push(if one_row {
-            P::S(" ")
-        } else {
-            P::N(clause.indent.width())
-        });
+        self.buf.push(if one_row { P::S(" ") } else { P::N(clause.indent) });
         self.buf.push(P::T(list));
         Some(self.buf.since(start))
     }
@@ -469,8 +465,8 @@ impl<'a> Engine<'a> {
         let mut colon = self.buf.cat(&[P::S(": ")]);
         if self.ast.has_comment(lo, hi) {
             let at = self.after_byte(lo, b':');
-            let before = self.missing_comment(lo, at - 1, shape.indent.width());
-            let behind = self.missing_comment(at, hi, shape.indent.width());
+            let before = self.missing_comment(lo, at - 1, shape.indent);
+            let behind = self.missing_comment(at, hi, shape.indent);
             let (before, behind) = (self.buf.bytes(&before), self.buf.bytes(&behind));
             colon = self.buf.cat(&[
                 P::S(if before.is_empty() { "" } else { " " }),
@@ -488,7 +484,7 @@ impl<'a> Engine<'a> {
         let front = if rows.is_empty() {
             name
         } else {
-            let rows = self.buf.cat(&[P::T(rows), P::N(shape.indent.width())]);
+            let rows = self.buf.cat(&[P::T(rows), P::N(shape.indent)]);
             self.combine(rows, name, end, n.lo, shape, !multi)?
         };
         let t = self.buf.cat(&[P::T(front), P::T(colon)]);
@@ -583,9 +579,7 @@ impl<'a> Engine<'a> {
         let mut comment = false;
         let mut closed = false;
         if in_block {
-            r = self
-                .buf
-                .cat(&[P::T(r), P::N(inner.width()), P::T(p), P::N(at), P::S(")")]);
+            r = self.buf.cat(&[P::T(r), P::N(inner), P::T(p), P::N(indent), P::S(")")]);
         } else {
             r = self.buf.cat(&[P::T(r), P::T(p)]);
             let used = self.used(r, at) + self.buf.first_width(ret);
@@ -594,15 +588,15 @@ impl<'a> Engine<'a> {
             r = if e24 {
                 closed = comment || over;
                 if comment {
-                    self.buf.cat(&[P::T(r), P::N(at), P::S(")")])
+                    self.buf.cat(&[P::T(r), P::N(indent), P::S(")")])
                 } else if over && (it.ty != NONE || it.preds == NONE) {
-                    self.buf.cat(&[P::T(r), P::S(")"), P::N(at)])
+                    self.buf.cat(&[P::T(r), P::S(")"), P::N(indent)])
                 } else {
                     // A where clause starts its own row. rustfmt writes a row of spaces in front of it.
                     self.buf.cat(&[P::T(r), P::S(")")])
                 }
             } else if over || comment {
-                self.buf.cat(&[P::T(r), P::N(at), P::S(")")])
+                self.buf.cat(&[P::T(r), P::N(indent), P::S(")")])
             } else {
                 self.buf.cat(&[P::T(r), P::S(")")])
             };
@@ -616,10 +610,10 @@ impl<'a> Engine<'a> {
                 r.len() + at + ret_len + 1 + if it.preds == NONE { 2 } else { 0 } > max
             };
             let shape = if own_row && !e24 {
-                r = self.buf.cat(&[P::T(r), P::N(inner.width())]);
+                r = self.buf.cat(&[P::T(r), P::N(inner)]);
                 Shape::indented(max, inner)
             } else if own_row {
-                r = self.buf.cat(&[P::T(r), P::N(at)]);
+                r = self.buf.cat(&[P::T(r), P::N(indent)]);
                 Shape::indented(max, indent)
             } else {
                 if !e24 || !p.is_empty() || !closed {
@@ -664,7 +658,7 @@ impl<'a> Engine<'a> {
         let rule = WhereRule::new(brace == Brace::None, front);
         let w = self.where_rows(it.preds, Shape::indented(max, indent), "{", Some(hi), before, rule)?;
         if w.is_empty() && it.ty == NONE {
-            let c = self.recover(it.close, hi, at, self.buf.last_width(r));
+            let c = self.recover(it.close, hi, indent, self.buf.last_width(r));
             if !c.is_empty() {
                 r = self.buf.cat(&[P::T(r), P::T(c)]);
                 force = true;
@@ -679,11 +673,7 @@ impl<'a> Engine<'a> {
     pub(crate) fn required_fn(&mut self, id: Id, indent: Indent, foreign: bool) -> R {
         let hi = self.ast.get(id).hi - 1;
         let (r, comment, _) = self.fn_base(id, indent, hi, Brace::None)?;
-        let end = if comment && !foreign {
-            P::N(indent.width())
-        } else {
-            P::S("")
-        };
+        let end = if comment && !foreign { P::N(indent) } else { P::S("") };
         Some(self.buf.cat(&[P::T(r), end, P::S(";")]))
     }
 
@@ -719,7 +709,7 @@ impl<'a> Engine<'a> {
         let mut line = false;
         if it.preds == NONE {
             let end = if open == Open::None { hi } else { hi - 1 };
-            let comment = self.missing_comment(before, end, at);
+            let comment = self.missing_comment(before, end, indent);
             if !comment.is_empty() {
                 let block = comment.ends_with(b"*/");
                 let comment = self.buf.bytes(&comment);
@@ -732,7 +722,7 @@ impl<'a> Engine<'a> {
             let room = self.budget(self.used(g, at));
             let mut rule = self.snuggled(g);
             rule.no_comma = open == Open::None;
-            let shape = Shape::legacy(room, Indent::new(indent.block));
+            let shape = Shape::legacy(room, indent.block_only());
             let w = self.where_rows(it.preds, shape, "{", Some(hi), before, rule)?;
             r = self.buf.cat(&[P::T(r), P::T(w)]);
             same = open == Open::Same;
@@ -745,14 +735,14 @@ impl<'a> Engine<'a> {
         if fits && same {
             return Some(self.buf.cat(&[P::T(r), P::S(" {")]));
         }
-        Some(self.buf.cat(&[P::T(r), P::N(indent.block), P::S("{")]))
+        Some(self.buf.cat(&[P::T(r), P::N(indent.block_only()), P::S("{")]))
     }
 
     /// `format_empty_struct_or_tuple`.
     pub(crate) fn empty_body(&mut self, lo: u32, hi: u32, indent: Indent, r: Text, open: &str, close: &str) -> Text {
-        let at = indent.width();
-        let comment = self.missing_comment(lo, hi, at + self.cfg.tab);
-        let over = self.used(r, at) + 3 > self.cfg.max;
+        let inner = indent.deeper(self.cfg.tab);
+        let comment = self.missing_comment(lo, hi, inner);
+        let over = self.used(r, indent.width()) + 3 > self.cfg.max;
         let multi = comment.contains(&b'\n');
         let row = !comment.is_empty() && (multi || first_line(&comment).windows(2).any(|w| w == b"//"));
         let end = !comment.is_empty() && (multi || line_comment_last(&comment));
@@ -762,11 +752,11 @@ impl<'a> Engine<'a> {
         let over = over && !(row && open.is_empty());
         self.buf.cat(&[
             P::T(r),
-            if over { P::N(at) } else { none },
+            if over { P::N(indent) } else { none },
             P::S(open),
-            if row { P::N(at + self.cfg.tab) } else { none },
+            if row { P::N(inner) } else { none },
             P::T(comment),
-            if end { P::N(at) } else { none },
+            if end { P::N(indent) } else { none },
             P::S(close),
         ])
     }
@@ -805,7 +795,7 @@ impl<'a> Engine<'a> {
         let empty = fields.is_empty();
         let g = if it.form == Form::Variant {
             let own_row = max < if empty { 3 } else { 2 } + r.len();
-            let sep = if own_row { P::N(indent.block) } else { P::S(" ") };
+            let sep = if own_row { P::N(indent.block_only()) } else { P::S(" ") };
             self.buf.cat(&[sep, P::S("{")])
         } else {
             let open = if empty { Open::Same } else { Open::Auto };
@@ -816,7 +806,7 @@ impl<'a> Engine<'a> {
         r = if !self.buf.is_multi(g) && total > max {
             let s = self.buf.get(g);
             let skip = s.len() - s.trim_ascii_start().len();
-            self.buf.cat(&[P::T(r), P::N(at), P::T(g.skip(skip))])
+            self.buf.cat(&[P::T(r), P::N(indent), P::T(g.skip(skip))])
         } else {
             self.buf.cat(&[P::T(r), P::T(g)])
         };
@@ -848,7 +838,7 @@ impl<'a> Engine<'a> {
         }
         Some(
             self.buf
-                .cat(&[P::T(r), P::N(inner.width()), P::T(list), P::N(at), P::S("}")]),
+                .cat(&[P::T(r), P::N(inner), P::T(list), P::N(indent), P::S("}")]),
         )
     }
 
@@ -862,7 +852,7 @@ impl<'a> Engine<'a> {
             let shape = Shape::legacy(self.budget(self.buf.last_width(r)), indent);
             let g = self.generics(Text::EMPTY, it.generics, shape)?;
             r = self.buf.cat(&[P::T(r), P::T(g)]);
-            let shape = Shape::legacy(self.budget(self.buf.last_width(r)), Indent::new(indent.block));
+            let shape = Shape::legacy(self.budget(self.buf.last_width(r)), indent.block_only());
             w = self.where_rows(it.preds, shape, ";", None, it.close, WhereRule::new(true, Front::Row))?;
         }
         r = if fields.is_empty() {
@@ -889,7 +879,9 @@ impl<'a> Engine<'a> {
             && !self.buf.is_multi(w)
             && (self.buf.is_multi(r) || indent.block + r.len() + w.len() + 1 > self.cfg.max)
         {
-            r = self.buf.cat(&[P::T(r), P::N(indent.block + self.cfg.tab - 1)]);
+            r = self
+                .buf
+                .cat(&[P::T(r), P::N(indent.block_only().plus(self.cfg.tab - 1))]);
         }
         let end = if it.form == Form::Variant { "" } else { ";" };
         Some(self.buf.cat(&[P::T(r), P::T(w), P::S(end)]))
@@ -990,13 +982,10 @@ impl<'a> Engine<'a> {
         f.trailing = Trailing::Vertical;
         f.preserve_newline = true;
         let list = self.write_list(&items, &f)?;
-        Some(self.buf.cat(&[
-            P::T(r),
-            P::N(inner.width()),
-            P::T(list),
-            P::N(indent.width()),
-            P::S("}"),
-        ]))
+        Some(
+            self.buf
+                .cat(&[P::T(r), P::N(inner), P::T(list), P::N(indent), P::S("}")]),
+        )
     }
 
     fn variant(&mut self, id: Id, shape: Shape, limit: usize) -> R {
@@ -1031,7 +1020,7 @@ impl<'a> Engine<'a> {
 
     /// `format_impl_ref_and_type`.
     fn impl_header(&mut self, it: &Data, indent: Indent) -> R {
-        let (max, at) = (self.cfg.max, indent.width());
+        let max = self.cfg.max;
         let mut r = self.words(it);
         let used = self.buf.last_width(r);
         let mut shape = Shape::indented(max, indent.plus(used));
@@ -1055,7 +1044,7 @@ impl<'a> Engine<'a> {
                 _ => {
                     let inner = indent.deeper(self.cfg.tab);
                     let t = self.ty(it.of, Shape::indented(max, inner))?;
-                    self.buf.cat(&[P::T(r), P::N(inner.width()), P::S(not), P::T(t)])
+                    self.buf.cat(&[P::T(r), P::N(inner), P::S(not), P::T(t)])
                 }
             };
             over = 4;
@@ -1070,7 +1059,7 @@ impl<'a> Engine<'a> {
         }
         r = self.buf.cat(&[
             P::T(r),
-            P::N(at + self.cfg.tab),
+            P::N(indent.deeper(self.cfg.tab)),
             P::S(if it.of == NONE { "" } else { "for " }),
         ]);
         let shape = Shape::legacy(self.budget(self.buf.last_width(r)), indent.deeper(self.cfg.tab));
@@ -1082,7 +1071,6 @@ impl<'a> Engine<'a> {
     fn impl_rows(&mut self, id: Id, indent: Indent) -> R {
         let it = *self.ast.item_of(id);
         let n = self.ast.get(id);
-        let at = indent.width();
         let mut r = self.impl_header(&it, indent)?;
         let multi = self.buf.is_multi(r);
         let room = if multi {
@@ -1102,7 +1090,7 @@ impl<'a> Engine<'a> {
             };
         }
         let end = self.ast.get(it.ty).hi;
-        let shape = Shape::legacy(room, Indent::new(indent.block));
+        let shape = Shape::legacy(room, indent.block_only());
         let mut w = self.where_rows(it.preds, shape, "{", Some(it.open), end, rule)?;
         if rule.no_comma && self.buf.is_multi(w) {
             let last = self.ast.get(self.ast.kids(it.preds)[0]).hi;
@@ -1113,7 +1101,7 @@ impl<'a> Engine<'a> {
             }
         }
         if it.preds == NONE {
-            let c = self.recover(end, it.open, at, self.buf.last_width(r));
+            let c = self.recover(end, it.open, indent, self.buf.last_width(r));
             r = self.buf.cat(&[P::T(r), P::T(c)]);
         }
         let w_multi = self.buf.is_multi(w);
@@ -1125,24 +1113,27 @@ impl<'a> Engine<'a> {
                 r = self.buf.cat(&[P::T(r), P::S(",")]);
             }
             if w_multi || line_comment_last(self.buf.get(r)) {
-                return Some(self.buf.cat(&[P::T(r), P::N(at), P::S("{"), P::N(at), P::S("}")]));
+                return Some(
+                    self.buf
+                        .cat(&[P::T(r), P::N(indent), P::S("{"), P::N(indent), P::S("}")]),
+                );
             }
             return Some(self.buf.cat(&[P::T(r), P::S(" {}")]));
         }
         let row = self.buf.is_multi(r) || line_comment_last(self.buf.get(r));
-        let sep = if row || !w.is_empty() { P::N(at) } else { P::S(" ") };
+        let sep = if row || !w.is_empty() { P::N(indent) } else { P::S(" ") };
         r = self.buf.cat(&[P::T(r), sep, P::S("{")]);
         if !empty || comment {
-            let body = self.item_body(id, Indent::new(indent.block + self.cfg.tab), true);
+            let body = self.item_body(id, indent.block_only().deeper(self.cfg.tab), true);
             return Some(self.buf.cat(&[
                 P::T(r),
-                P::N(indent.block + self.cfg.tab),
+                P::N(indent.block_only().deeper(self.cfg.tab)),
                 P::T(body),
-                P::N(indent.block),
+                P::N(indent.block_only()),
                 P::S("}"),
             ]));
         }
-        let sep = if row { P::N(at) } else { P::S("") };
+        let sep = if row { P::N(indent) } else { P::S("") };
         Some(self.buf.cat(&[P::T(r), sep, P::S("}")]))
     }
 
@@ -1171,11 +1162,11 @@ impl<'a> Engine<'a> {
                 self.ast.get(it.generics).lo
             };
             if let Some(lo) = self.ast.first_comment(it.name.1, hi) {
-                let c = self.recover(lo, hi, at, self.buf.last_width(r));
+                let c = self.recover(lo, hi, indent, self.buf.last_width(r));
                 r = self.buf.cat(&[P::T(r), P::T(c)]);
             }
         } else {
-            let shape = Shape::legacy(self.budget(self.buf.last_width(r)), Indent::new(indent.block));
+            let shape = Shape::legacy(self.budget(self.buf.last_width(r)), indent.block_only());
             let before = if it.bounds == NONE {
                 self.ast.get(it.preds).lo
             } else {
@@ -1184,7 +1175,9 @@ impl<'a> Engine<'a> {
             let rule = self.snuggled(g);
             let w = self.where_rows(it.preds, shape, "{", None, before, rule)?;
             if !self.buf.is_multi(w) && self.buf.last_width(r) + w.len() + at > self.cfg.comment {
-                r = self.buf.cat(&[P::T(r), P::N(indent.block + self.cfg.tab - 1)]);
+                r = self
+                    .buf
+                    .cat(&[P::T(r), P::N(Indent::new(0).plus(indent.block + self.cfg.tab - 1))]);
             }
             r = self.buf.cat(&[P::T(r), P::T(w)]);
         }
@@ -1193,27 +1186,27 @@ impl<'a> Engine<'a> {
         let empty = n.kids.len == 0;
         let multi = self.buf.is_multi(r);
         let sep = if line_comment_last(self.buf.get(r)) || self.buf.last_width(r) + 2 > self.budget(at) {
-            P::N(at)
+            P::N(indent)
         } else if empty && !multi && !comment {
             return Some(self.buf.cat(&[P::T(r), P::S(" {}")]));
         } else if multi || it.preds != NONE && !empty {
-            P::N(at)
+            P::N(indent)
         } else {
             P::S(" ")
         };
         r = self.buf.cat(&[P::T(r), sep, P::S("{")]);
         if !empty || comment {
-            let body = self.item_body(id, Indent::new(indent.block + self.cfg.tab), false);
+            let body = self.item_body(id, indent.block_only().deeper(self.cfg.tab), false);
             return Some(self.buf.cat(&[
                 P::T(r),
-                P::N(indent.block + self.cfg.tab),
+                P::N(indent.block_only().deeper(self.cfg.tab)),
                 P::T(body),
-                P::N(indent.block),
+                P::N(indent.block_only()),
                 P::S("}"),
             ]));
         }
         let sep = if self.buf.is_multi(r) {
-            P::N(indent.block)
+            P::N(indent.block_only())
         } else {
             P::S("")
         };
@@ -1252,7 +1245,7 @@ impl<'a> Engine<'a> {
         } else if one {
             P::S(" ")
         } else {
-            P::N(shape.indent.width())
+            P::N(shape.indent)
         };
         Some(self.buf.cat(&[P::T(b), sep, P::T(w)]))
     }
@@ -1286,9 +1279,9 @@ impl<'a> Engine<'a> {
         r = self.buf.cat(&[P::T(r), P::T(w)]);
         if it.ty != NONE {
             let sep = if it.preds != NONE {
-                P::N(indent.width())
+                P::N(indent)
             } else if it.preds_after != NONE {
-                P::N(indent.width() + self.cfg.tab)
+                P::N(indent.deeper(self.cfg.tab))
             } else {
                 P::S(" ")
             };
@@ -1335,7 +1328,7 @@ impl<'a> Engine<'a> {
         if self.ast.has_comment(it.name.1, hi) {
             // rustfmt writes a second colon behind the comment.
             let n = self.ast.get(id);
-            return Some(self.unchanged(n.lo, n.hi, indent.width()));
+            return Some(self.unchanged(n.lo, n.hi, indent));
         }
         let g = if it.generics == NONE {
             Text::EMPTY
@@ -1352,7 +1345,7 @@ impl<'a> Engine<'a> {
             P::T(g),
             P::S(": "),
         ]);
-        let block = Indent::new(indent.block);
+        let block = indent.block_only();
         let at = Shape::indented(max, block).offset_left(self.buf.last_width(front) + 2)?;
         let t = match self.ty(it.ty, at) {
             Some(t) => self.buf.cat(&[P::T(front), P::T(t)]),
@@ -1360,7 +1353,7 @@ impl<'a> Engine<'a> {
                 let inner = indent.deeper(self.cfg.tab);
                 let t = self.ty(it.ty, Shape::indented(max, inner))?;
                 let front = front.cut(1);
-                self.buf.cat(&[P::T(front), P::N(inner.width()), P::T(t)])
+                self.buf.cat(&[P::T(front), P::N(inner), P::T(t)])
             }
         };
         if it.value == NONE {

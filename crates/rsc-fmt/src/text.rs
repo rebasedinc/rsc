@@ -1,6 +1,7 @@
 //! Results of rules: slices of the source or of one output buffer.
 
 use crate::engine::MOST_BYTES;
+use crate::shape::Indent;
 pub(crate) use crate::width::width;
 use alloc::vec::Vec;
 use rsc_syntax::Edition;
@@ -83,7 +84,7 @@ pub(crate) enum P<'x> {
     /// A finished text.
     T(Text),
     /// A line end and the indentation of the next row.
-    N(usize),
+    N(Indent),
     /// Bytes of the source.
     R(u32, u32),
 }
@@ -139,9 +140,9 @@ impl<'a> Buf<'a> {
                         .extend_from_slice(&self.src[(t.lo & !SOURCE) as usize..t.hi as usize]);
                 }
             }
-            P::N(n) => {
+            P::N(indent) => {
                 self.out.push(b'\n');
-                self.out.resize(self.out.len() + n, b' ');
+                indent.push(&mut self.out);
             }
             P::R(lo, hi) => self.out.extend_from_slice(&self.src[lo as usize..hi as usize]),
         }

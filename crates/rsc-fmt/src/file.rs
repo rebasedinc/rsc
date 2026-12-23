@@ -2,7 +2,7 @@
 //! them, functions, and groups of imports.
 
 use crate::ast::{Form, Id, NONE, Role};
-use crate::blocks::{newlines, pad, row};
+use crate::blocks::{newlines, row};
 use crate::items::Brace;
 use crate::lists::{Format, Tactic, ends_in_line_comment};
 use crate::shape::{Indent, Shape};
@@ -38,11 +38,11 @@ impl<'a> Engine<'a> {
         let rows = |e: &mut Self, out: &mut Vec<u8>, last: &mut u32| {
             e.inner_attrs(out, last, file, indent);
             e.visit_items(out, last, ast.kids(file), indent);
-            e.gap(out, *last, hi, 0);
+            e.gap(out, *last, hi, indent);
             *last = hi;
         };
         if !self.exact && self.is_read(file) {
-            self.read_rows(&mut out, &mut last, (pos(blank), hi), NONE, 0, &rows);
+            self.read_rows(&mut out, &mut last, (pos(blank), hi), NONE, indent, &rows);
         } else {
             rows(self, &mut out, &mut last);
         }
@@ -109,7 +109,7 @@ impl<'a> Engine<'a> {
 
     /// `push_rewrite`: the gap and the text, or the source.
     fn push_rewrite(&mut self, out: &mut Vec<u8>, last: &mut u32, lo: u32, hi: u32, t: R, indent: Indent) {
-        self.gap(out, *last, lo, indent.width());
+        self.gap(out, *last, lo, indent);
         match t {
             Some(t) => out.extend_from_slice(self.buf.get(t)),
             None => out.extend_from_slice(self.ast.text(lo, hi).trim_ascii()),
@@ -240,7 +240,7 @@ impl<'a> Engine<'a> {
             let span = (self.ast.lo(id), self.ast.get(id).hi);
             let free = self.free_list(id);
             let outer = core::mem::replace(&mut self.free, free);
-            self.read_rows(out, last, span, free, indent.width(), &|e, out, last| {
+            self.read_rows(out, last, span, free, indent, &|e, out, last| {
                 e.visit_item_here(out, last, id, indent, member);
             });
             self.free = outer;
@@ -271,15 +271,14 @@ impl<'a> Engine<'a> {
                 .map(|t| t.0);
             self.push_rewrite(out, last, lo, end, t, indent);
         }
-        let at = indent.width();
         match it.form {
             Form::Fn if it.body != NONE => self.visit_fn(out, last, id, indent),
             Form::Mod => {
-                self.gap(out, *last, n.lo, at);
+                self.gap(out, *last, n.lo, indent);
                 self.visit_mod(out, last, id, indent);
             }
             Form::Foreign => {
-                self.gap(out, *last, n.lo, at);
+                self.gap(out, *last, n.lo, indent);
                 self.visit_foreign(out, last, id, indent);
             }
             _ => {
@@ -288,11 +287,11 @@ impl<'a> Engine<'a> {
                     self.wide_stmt(
                         from,
                         n.hi,
-                        at,
+                        indent,
                         |e, n| if n == 0 { e.item_rule(id, indent) } else { None },
                     )
                 });
-                self.gap(out, *last, from, at);
+                self.gap(out, *last, from, indent);
                 let hi = if it.form == Form::MacroCall && self.ast.src[n.hi as usize - 1] != b';' {
                     self.ast.get(it.value).hi
                 } else {
@@ -305,7 +304,7 @@ impl<'a> Engine<'a> {
                 match t {
                     Some(t) => out.extend_from_slice(self.buf.get(t)),
                     None => {
-                        let t = self.unchanged(from, hi, at);
+                        let t = self.unchanged(from, hi, indent);
                         out.extend_from_slice(self.buf.get(t).trim_ascii());
                     }
                 }
@@ -333,7 +332,7 @@ impl<'a> Engine<'a> {
                 Some(self.buf.cat(&[P::T(t), P::S(if brace { "" } else { ";" })]))
             }
             Form::ConstBlock => {
-                let block = Indent::new(indent.block);
+                let block = indent.block_only();
                 let t = self.expr(it.body, Shape::legacy(self.cfg.max.saturating_sub(indent.block), block))?;
                 // rustfmt removes the visibility, which an attribute can read.
                 let vis = self.vis(it.vis);
@@ -359,7 +358,7 @@ impl<'a> Engine<'a> {
         let wide = header.is_none();
         if wide {
             let mut force = false;
-            let t = self.wide_stmt(n.lo, b.a, at, |e, n| {
+            let t = self.wide_stmt(n.lo, b.a, indent, |e, n| {
                 let h = if n == 0 {
                     e.fn_base(id, indent, b.a, brace)?
                 } else {
@@ -372,7 +371,7 @@ impl<'a> Engine<'a> {
         }
         if let Some((t, force)) = header {
             let t = self.held_header(id, b.a, indent, t);
-            self.gap(out, *last, n.lo, at);
+            self.gap(out, *last, n.lo, indent);
             let header = self.buf.get(t);
             out.extend_from_slice(header);
             let row_comment = contains(last_line(header), b"//");
@@ -391,20 +390,20 @@ impl<'a> Engine<'a> {
             if brace == Brace::Next || force || !(wide && at > 0) && !self.brace_fits(t, indent) {
                 // A header can end with a new row. rustfmt then writes a row of spaces in front of the brace.
                 out.truncate(out.trim_ascii_end().len());
-                row(out, at);
+                row(out, indent);
             } else if !wide {
                 out.push(b' ');
             }
         } else {
             // The header stays in the gap.
             let gap = out.len();
-            self.missing(out, *last, b.a, at);
+            self.missing(out, *last, b.a, indent);
             let end = gap + out[gap..].trim_ascii_end().len();
             if out[end..].contains(&b'\n') {
                 let own_row = brace == Brace::Next || at == 0 || contains(last_line(&out[..end]), b"//");
                 out.truncate(end);
                 if own_row {
-                    row(out, at);
+                    row(out, indent);
                 }
             }
         }
@@ -417,7 +416,7 @@ impl<'a> Engine<'a> {
         let t = self.held_header(id, open, indent, t);
         out.extend_from_slice(self.buf.get(t));
         if ends_in_line_comment(self.buf.get(t)) {
-            row(out, indent.width());
+            row(out, indent);
         } else {
             out.push(b' ');
         }
@@ -450,7 +449,7 @@ impl<'a> Engine<'a> {
         let mut end = it.open + 1;
         self.inner_attrs(out, &mut end, id, inner);
         self.visit_items(out, &mut end, ast.kids(id), inner);
-        self.close(out, end, it.close - 1, inner.width(), false);
+        self.close(out, end, it.close - 1, inner, false);
     }
 
     /// `format_foreign_mod`.
@@ -468,15 +467,15 @@ impl<'a> Engine<'a> {
             for item in ast.kids(id) {
                 let (lo, hi) = (ast.lo(*item), ast.get(*item).hi);
                 let t = self.foreign_item(*item, inner);
-                self.gap(out, end, lo, inner.width());
+                self.gap(out, end, lo, inner);
                 match t {
                     Some(t) => out.extend_from_slice(self.buf.get(t)),
                     None => out.extend_from_slice(ast.text(lo, hi).trim_ascii()),
                 }
                 end = hi;
             }
-            self.gap_no_indent(out, end, it.close - 1, inner.width());
-            pad(out, indent.width());
+            self.gap_no_indent(out, end, it.close - 1, inner);
+            indent.push(out);
         }
         out.push(b'}');
     }
@@ -495,7 +494,7 @@ impl<'a> Engine<'a> {
                 e.visit_item(&mut out, &mut last, *item, indent, true);
             }
         });
-        self.missing(&mut out, last, it.close - 1, indent.width());
+        self.missing(&mut out, last, it.close - 1, indent);
         self.buf.bytes(out.trim_ascii())
     }
 }
