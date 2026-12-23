@@ -9389,6 +9389,20 @@ fn each_width_setting_limits_its_own_rows() {
     assert_eq!([narrow.row(Row::Chain), narrow.row(Row::Call)], [Some(60), None]);
 }
 
+/// A type argument on its own row needs one more indentation. With eight columns, this type has less room there than on
+/// one row, so the pinned rustfmt splits it. The measure of one row counted four columns.
+#[test]
+fn a_wide_indentation_leaves_less_room_in_a_nested_row() {
+    let source = b"type Answer = Pin<Box<dyn Future<Output = Result<Vec<Address>, Error>> + Send>>;\n";
+    let expected = b"type Answer = Pin<
+        Box<dyn Future<Output = Result<Vec<Address>, Error>> + Send>,
+>;
+";
+    let tab_spaces = TabSpaces::new(8).expect("supported size");
+    let options = width(78, Heuristics::Default);
+    check_options(source, expected, Options { tab_spaces, ..options });
+}
+
 /// Each rule that indents a row, or that compares a part with one indentation, reads `tab_spaces`. The targets come from
 /// pinned rustfmt. A rule with a fixed number of four columns changes one of them.
 #[test]

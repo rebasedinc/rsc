@@ -401,7 +401,8 @@ impl<'a> Engine<'a> {
             && let Ok(columns) = u8::try_from(columns)
             && usize::from(columns) <= self.cfg.max
         {
-            let slack = u8::try_from(slack).unwrap_or(u8::MAX);
+            // The real rule gives a part the room of a nested row. A wide tab leaves less there than the one row.
+            let slack = u8::try_from(slack + self.cfg.tab.saturating_sub(4)).unwrap_or(u8::MAX);
             self.tables.flat[at] = Flat::Yes(t, columns, slack);
             self.slack = outer.max(slack.into());
             return Some((t, columns.into(), slack.into()));
