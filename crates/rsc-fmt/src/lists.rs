@@ -276,8 +276,15 @@ impl<'a> Engine<'a> {
                     a = row;
                 }
                 item.post = Text::source(span.1 + pos(a), span.1 + pos(b));
+                let split = find_uncommented(&post[a..b], sep.as_bytes());
                 if sep == "," {
-                    item.split = find_uncommented(&post[a..b], b",").unwrap_or(0);
+                    item.split = split.unwrap_or(0);
+                } else if sep == ";"
+                    && let Some(at) = split
+                {
+                    // Rustfmt keeps this semicolon and writes one more, which is not valid.
+                    let (front, back) = (post[a..a + at].trim_ascii_end(), post[a + at + 1..b].trim_ascii_start());
+                    item.post = self.buf.bytes(&[front, b"\n", back].concat());
                 }
             }
             prev = span.1 + pos(stop);

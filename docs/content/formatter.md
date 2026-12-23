@@ -259,6 +259,8 @@ The formatter keeps `<>` before `<` and `<<`. Without it, the compiler rejects `
 
 - Rustfmt can write a second comma after a match arm comment, as in `0 => x,\n/* default */,` ([#6373](https://github.com/rust-lang/rustfmt/issues/6373), [#6759](https://github.com/rust-lang/rustfmt/issues/6759), [#5784](https://github.com/rust-lang/rustfmt/issues/5784), [#7133](https://github.com/rust-lang/rustfmt/issues/7133)). The formatter keeps one comma ([examples](../../crates/rsc-fmt/tests/fixtures/arm-comment-comma/default.rs)).
 - Rustfmt puts `};` after a line comment in `use library::{a /*a*/, // note\n};`. The formatter puts the brace on its own row.
+- Rustfmt writes a second semicolon in `use a::b // one\n; // two` in front of another import. It deletes the first comment of the last import. The formatter puts both comments behind the semicolon, each on its own row.
+- Rustfmt puts the semicolon of `struct A // one\n;` into the comment. The formatter keeps the source.
 - Rustfmt moves `use d;` into the line comment of `#[a] /* b */ // c\nuse d;`. The formatter keeps two rows.
 - Rustfmt writes a second colon in `const N /* a */: u8 = 1;`. The formatter keeps the source.
 - Rustfmt adds a comma inside the last comment of `impl<A> B for C<A> where A: B // a\n// b\n{}`, one more in each run. The formatter puts one comma behind the bound.

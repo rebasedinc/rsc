@@ -13558,6 +13558,38 @@ fn an_empty_statement_between_two_comments_stays() {
     check_launch_pairs(source, expected);
 }
 
+/// The comments on both sides of the semicolon of an import stay behind it, each on its own row. Rustfmt gives the expected
+/// text when the semicolon stands in front of both. Here it deletes the first comment of the last import, or it writes a
+/// second semicolon in front of the next import. The formatter declined such a file, or it joined the comments.
+#[test]
+fn comments_around_the_semicolon_of_an_import_keep_their_rows() {
+    let source = b"use c::d // one
+; // two
+use a::b; // three
+
+pub use e::{f, g} // four
+; // five
+fn f() {}
+";
+    let old = b"use a::b; // three
+use c::d; // one
+          // two
+
+pub use e::{f, g}; // four
+                   // five
+fn f() {}
+";
+    let new = b"use a::b; // three
+use c::d; // one
+// two
+
+pub use e::{f, g}; // four
+// five
+fn f() {}
+";
+    check_launch_styles(source, old, new);
+}
+
 /// Before edition 2024, `#\"` is a mark and a string. The formatter read the text with the rules of edition 2024 and gave
 /// the rows of the string a new indentation.
 #[test]

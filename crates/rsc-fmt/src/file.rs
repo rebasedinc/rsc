@@ -167,7 +167,10 @@ impl<'a> Engine<'a> {
         if items.len() == 1 && !self.ast.has_comment(end(items[0]), *hi) {
             return texts[0];
         }
-        if order.last() != Some(&(items.len() - 1)) {
+        // The next comment needs its own row when a line comment goes behind the semicolon.
+        let front = self.ast.text(end(items[items.len() - 1]), *hi);
+        let moved = front.ends_with(b";") && ends_in_line_comment(front[..front.len() - 1].trim_ascii_end());
+        if order.last() != Some(&(items.len() - 1)) || moved {
             *hi = self.ast.row_comments(*hi);
         }
         let spans: Vec<(u32, u32)> = items.iter().map(|i| (self.ast.lo(*i), end(*i))).collect();
