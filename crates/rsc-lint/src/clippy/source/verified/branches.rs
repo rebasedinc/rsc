@@ -159,7 +159,7 @@ fn braces(f: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>, out: &mut Output) 
             if !leaves(v)
                 && holder(f, n.range().start)
                     .and_then(|f| types.of(f))
-                    .is_some_and(|t| temporaries::kept(t, v, false) == Some(false))
+                    .is_some_and(|t| temporaries::kept(t, v, temporaries::Kept::Droppable) == Some(false))
             {
                 out.add(RULE, "omit braces around single expression condition", test.range())
                     .replace(MACHINE, options::reindent(src(v), indent(n).len()));

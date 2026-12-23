@@ -412,7 +412,7 @@ fn repeated(item: Node<'_>, n: Node<'_>, exports: Exports<'_>, config: &ClippyCo
         if let [a, b] = *pair
             && !binds(i)
             && !binds(i + 1)
-            && equal::code(a, b)
+            && equal::blocks(a, b)
         {
             out.add("clippy::if_same_then_else", "this `if` has identical blocks", a.range())
                 .also(b.range());

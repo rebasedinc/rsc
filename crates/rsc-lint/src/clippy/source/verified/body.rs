@@ -7,6 +7,8 @@ use rsc_resolve::Named;
 
 /// The function, the constant or the static around an expression.
 pub(super) struct Body<'f, 't, 'a> {
+    /// The file.
+    pub(super) root: Node<'a>,
     pub(super) function: Node<'a>,
     pub(super) typed: &'f Typed<'t, 'a>,
     pub(super) exports: Exports<'f>,

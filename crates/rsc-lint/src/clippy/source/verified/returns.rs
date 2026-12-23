@@ -82,7 +82,11 @@ impl End<'_, '_, '_> {
         } else if word(e, "return") {
             let (span, value) = match one(e) {
                 // The value would keep a guard until the end of the block, after the drop of its locals.
-                Some(v) if self.typed.is_some_and(|t| temporaries::kept(t, v, true) == Some(true)) => {
+                Some(v)
+                    if self
+                        .typed
+                        .is_some_and(|t| temporaries::kept(t, v, temporaries::Kept::Borrowed) == Some(true)) =>
+                {
                     return;
                 }
                 Some(v) if block_like_left(v) => (e.range(), format!("({})", src(v))),

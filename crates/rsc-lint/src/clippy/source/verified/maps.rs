@@ -1,38 +1,13 @@
 //! The pinned rules for a `match` or an `if let` that gives back its own value or rebuilds an `Option`:
 //! `match_as_ref`, `needless_match`, `manual_map` and `manual_filter`.
 
+use super::body::Body;
 use super::references::{prefix, spanned};
 use super::*;
 use rsc_analysis::{SelfKind, Ty, Typed};
 
 const MAP: (&str, &str) = ("clippy::manual_map", "manual implementation of `Option::map`");
 const FILTER: (&str, &str) = ("clippy::manual_filter", "manual implementation of `Option::filter`");
-
-/// The function around an expression with its types.
-#[derive(Clone, Copy)]
-pub(super) struct View<'t, 'a> {
-    /// The item of the module that holds the function.
-    pub(super) item: Node<'a>,
-    /// The function.
-    pub(super) function: Node<'a>,
-    /// The types of its expressions.
-    pub(super) typed: &'t Typed<'t, 't>,
-    /// The facts of the crate.
-    pub(super) exports: Exports<'t>,
-}
-
-impl<'t, 'a> View<'t, 'a> {
-    /// The view of the innermost function around an expression of the item. A constant has no function.
-    pub(super) fn of(item: Node<'a>, function: Option<Node<'a>>, types: &'t mut Inferred<'_>) -> Option<Self> {
-        let (function, exports) = (function?, types.exports);
-        Some(Self {
-            item,
-            function,
-            typed: types.of(function)?,
-            exports,
-        })
-    }
-}
 
 /// An arm of a `match`, or a branch of an `if let`. The `else` branch has no pattern.
 pub(super) struct Arm<'a> {
@@ -60,9 +35,9 @@ struct Choice<'a> {
     wild: bool,
 }
 
-/// How the closure of the edit takes the value of the `Option`.
+/// How a pattern binds a value, and how the closure of the edit takes the value of the `Option`.
 #[derive(Clone, Copy, PartialEq)]
-enum Mode {
+pub(super) enum Mode {
     Value,
     Shared,
     Exclusive,
@@ -90,7 +65,7 @@ struct Test<'a> {
 }
 
 /// Check a `match` expression.
-pub(super) fn matched<'a>(view: View<'_, 'a>, n: Node<'a>, out: &mut Output) {
+pub(super) fn matched<'a>(view: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Output) {
     let (Some(scrutinee), Some(arms)) = (first(n), arms(n)) else {
         return;
     };
@@ -119,7 +94,7 @@ pub(super) fn matched<'a>(view: View<'_, 'a>, n: Node<'a>, out: &mut Output) {
 }
 
 /// Check an `if let` with an `else` branch.
-pub(super) fn tested<'a>(view: View<'_, 'a>, n: Node<'a>, out: &mut Output) {
+pub(super) fn tested<'a>(view: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Output) {
     let Some((test, yes, Some(no))) = branches(n) else {
         return;
     };
@@ -144,7 +119,7 @@ pub(super) fn tested<'a>(view: View<'_, 'a>, n: Node<'a>, out: &mut Output) {
 }
 
 /// Check `option.and_then(|x| if test { Some(x) } else { None })`.
-pub(super) fn chained<'a>(view: View<'_, 'a>, n: Node<'a>, out: &mut Output) {
+pub(super) fn chained<'a>(view: &Body<'_, '_, 'a>, n: Node<'a>, out: &mut Output) {
     let typed = view.typed;
     let (Some(receiver), Some(taken), None) = (method(n, "and_then"), arg(n), n.child_nodes().nth(2)) else {
         return;
@@ -212,8 +187,8 @@ pub(super) fn arms(n: Node<'_>) -> Option<Vec<Arm<'_>>> {
     Some(all)
 }
 
-// The expression without the blocks and the parentheses around it.
-fn plain(n: Node<'_>) -> Node<'_> {
+/// The expression without the blocks and the parentheses around it.
+pub(super) fn plain(n: Node<'_>) -> Node<'_> {
     let mut n = n;
     loop {
         let next = bare(unblocked(n));
@@ -224,13 +199,13 @@ fn plain(n: Node<'_>) -> Node<'_> {
     }
 }
 
-// Whether the expression is `None`.
-fn empty(typed: &Typed<'_, '_>, n: Node<'_>) -> bool {
+/// Whether the expression is `None`.
+pub(super) fn empty(typed: &Typed<'_, '_>, n: Node<'_>) -> bool {
     n.kind() == N::Path && typed.variant(n) == Some("None")
 }
 
-// The value of `Some(value)`.
-fn full<'a>(typed: &Typed<'_, '_>, n: Node<'a>) -> Option<Node<'a>> {
+/// The value of `Some(value)`.
+pub(super) fn full<'a>(typed: &Typed<'_, '_>, n: Node<'a>) -> Option<Node<'a>> {
     let mut parts = n.child_nodes();
     let (path, value) = (parts.next()?, parts.next()?);
     (n.kind() == N::Postfix
@@ -289,7 +264,7 @@ fn choice<'a>(typed: &Typed<'_, '_>, arms: &[Arm<'a>]) -> Option<Choice<'a>> {
 }
 
 // The name that a pattern binds alone, and how: `x`, `mut x`, `ref x` or `ref mut x`, also before `@`.
-fn named(pattern: Node<'_>) -> Option<(Span, Option<Mode>, bool)> {
+pub(super) fn named(pattern: Node<'_>) -> Option<(Span, Option<Mode>, bool)> {
     let (name, holder) = bound(pattern).into_iter().next()?;
     if holder.range() != pattern.range() {
         return None;
@@ -308,7 +283,7 @@ fn option(ty: Option<&Ty>) -> Option<&Ty> {
 }
 
 // `None => None` with `Some(ref x) => Some(x)`.
-fn borrowed<'a>(view: View<'_, 'a>, n: Node<'a>, scrutinee: Node<'a>, arms: &[Arm<'a>], out: &mut Output) {
+fn borrowed<'a>(view: &Body<'_, '_, 'a>, n: Node<'a>, scrutinee: Node<'a>, arms: &[Arm<'a>], out: &mut Output) {
     let typed = view.typed;
     let Some(choice) = choice(typed, arms).filter(|c| !c.wild && c.references == 0) else {
         return;
@@ -425,7 +400,7 @@ fn branched(typed: &Typed<'_, '_>, n: Node<'_>) -> bool {
 
 // Whether the value of `n` reaches a `let` or the result of a free function with the type of the scrutinee. `whole` tells
 // that an arm gives back the scrutinee itself.
-fn unchanged<'a>(view: View<'_, 'a>, n: Node<'a>, scrutinee: Node<'a>, whole: bool) -> bool {
+fn unchanged<'a>(view: &Body<'_, '_, 'a>, n: Node<'a>, scrutinee: Node<'a>, whole: bool) -> bool {
     let typed = view.typed;
     // No coercion changes a type without a reference and without an owner of an unsized value.
     fn fixed(ty: &Ty) -> bool {
@@ -462,7 +437,7 @@ fn unchanged<'a>(view: View<'_, 'a>, n: Node<'a>, scrutinee: Node<'a>, whole: bo
                 }
             }
             N::Item => {
-                let free = ancestors(view.item, parent)
+                let free = ancestors(view.root, parent)
                     .last()
                     .is_none_or(|p| !word(*p, "impl") && !word(*p, "trait"));
                 return free && !word(parent, "async") && same(&typed.result(), direct);
@@ -497,9 +472,12 @@ pub(super) fn otherwise(function: Node<'_>, n: Node<'_>) -> bool {
 }
 
 // Report `manual_map` or `manual_filter`.
-fn rebuilt<'a>(view: View<'_, 'a>, n: Node<'a>, scrutinee: Node<'a>, arms: &[Arm<'a>], out: &mut Output) {
+fn rebuilt<'a>(view: &Body<'_, '_, 'a>, n: Node<'a>, scrutinee: Node<'a>, arms: &[Arm<'a>], out: &mut Output) {
     let typed = view.typed;
-    let Some(choice) = choice(typed, arms) else { return };
+    // The methods of `Option` are not `const`.
+    let Some(choice) = choice(typed, arms).filter(|_| view.constant(n).is_none()) else {
+        return;
+    };
     let mut pattern = choice.inside;
     while src(pattern).starts_with('(') && !word(pattern, ",") {
         let Some(next) = one(pattern) else { return };
@@ -706,7 +684,7 @@ fn unit(typed: &Typed<'_, '_>, value: Node<'_>) -> bool {
 
 // The condition of `if test { Some(x) } else { None }` or of its reverse for the binding `x` of the pattern. A condition
 // that can change the value gives none, because `Option::filter` lends it.
-fn filtered<'a>(view: View<'_, '_>, pattern: Node<'a>, body: Node<'a>, scrutinee: Node<'_>) -> Option<Test<'a>> {
+fn filtered<'a>(view: &Body<'_, '_, '_>, pattern: Node<'a>, body: Node<'a>, scrutinee: Node<'_>) -> Option<Test<'a>> {
     let typed = view.typed;
     let (name, mode, _) = named(pattern)?;
     let (condition, yes, no) = branches(bare(layer(body).unwrap_or(body)))?;
@@ -744,7 +722,7 @@ fn filtered<'a>(view: View<'_, '_>, pattern: Node<'a>, body: Node<'a>, scrutinee
 
 // The parameter of the closure for `Option::filter`, which gets a reference to the value. `None` when the condition can
 // need another text for that reference.
-fn parameter(view: View<'_, '_>, test: &Test<'_>, scrutinee: Node<'_>, mode: Mode) -> Option<String> {
+fn parameter(view: &Body<'_, '_, '_>, test: &Test<'_>, scrutinee: Node<'_>, mode: Mode) -> Option<String> {
     let typed = view.typed;
     if matches!(test.condition.kind(), N::Let | N::LetChain) {
         return None;
@@ -776,7 +754,7 @@ fn parameter(view: View<'_, '_>, test: &Test<'_>, scrutinee: Node<'_>, mode: Mod
 }
 
 // Whether the value in the `Option` that the scrutinee gives is `Copy`.
-fn copies(view: View<'_, '_>, scrutinee: Node<'_>) -> Option<bool> {
+fn copies(view: &Body<'_, '_, '_>, scrutinee: Node<'_>) -> Option<bool> {
     let typed = view.typed;
     match option(typed.ty(scrutinee).as_ref().map(Ty::peeled)) {
         Some(Ty::Std(name, _)) if variants::OWNERS.contains(name) => return Some(false),
@@ -814,7 +792,7 @@ fn accessed(n: Node<'_>) -> Option<Node<'_>> {
 
 // Whether the compiler adjusts the whole expression at its place: the receiver of a method that borrows it, or an
 // operand of a comparison.
-fn adjusted(view: View<'_, '_>, n: Node<'_>) -> bool {
+fn adjusted(view: &Body<'_, '_, '_>, n: Node<'_>) -> bool {
     let chain = ancestors(view.function, n);
     let mut above = chain.iter().rev().skip_while(|p| bare(**p).range() != p.range());
     match above.next() {
@@ -832,7 +810,7 @@ fn adjusted(view: View<'_, '_>, n: Node<'_>) -> bool {
 
 // Whether a closure can hold the expression, as the pinned `can_move_expr_to_closure` decides: no jump leaves it, and it
 // moves no part out of a local. A macro with an unknown expansion can hold a jump.
-fn movable(view: View<'_, '_>, value: Node<'_>) -> bool {
+fn movable(view: &Body<'_, '_, '_>, value: Node<'_>) -> bool {
     let mut stack = vec![value];
     while let Some(n) = stack.pop() {
         match n.kind() {
@@ -897,7 +875,7 @@ fn outside(typed: &Typed<'_, '_>, value: Node<'_>, at: usize) -> bool {
 }
 
 // Whether a macro group reads a field of a local that the code can move in parts.
-fn fields_in(view: View<'_, '_>, call: Node<'_>) -> bool {
+fn fields_in(view: &Body<'_, '_, '_>, call: Node<'_>) -> bool {
     let tokens: Vec<_> = call
         .tokens()
         .filter(|(k, _)| *k != Kind::Whitespace)
@@ -914,7 +892,7 @@ fn fields_in(view: View<'_, '_>, call: Node<'_>) -> bool {
 
 // Whether the code can move a field out of the local at the offset, as the pinned `can_partially_move_ty` decides. A type
 // that is not known can lose a part.
-fn parted(view: View<'_, '_>, at: usize, name: &str) -> bool {
+fn parted(view: &Body<'_, '_, '_>, at: usize, name: &str) -> bool {
     let Some(ty) = view.typed.place(at, name, &[]) else {
         return true;
     };

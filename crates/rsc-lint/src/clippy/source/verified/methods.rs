@@ -570,6 +570,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, config: &ClippyConfig, m
             continue;
         };
         let body = Body {
+            root,
             function,
             typed: &typed,
             exports,

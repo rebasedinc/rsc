@@ -62,3 +62,16 @@ fn j02(o: Option<u8>, z: u8) { match o { Some(y) if y == z => { cost(); } _ => {
 fn k01(o: Option<u8>) { match o { Some(y) => { cost(); } _ => {} } }
 fn k02(o: Option<u8>) { match o { Some(y) => { cost(); } _ => { /* nothing */ } } }
 fn k03(o: Option<u8>) { match o { Some(y) => { cost(); } None => { cost(); } } }
+fn l01(a: u8) -> u8 {
+    if a == 1 {
+        // One reason.
+        return 1;
+    } else if a == 2 {
+        return 1;
+    }
+    2
+}
+fn l02(a: u8) -> u8 { if a == 1 { return 1; } else if a == 2 { return 1; } 2 }
+fn l03(a: u8) -> u8 { if a == 1 { return 1; /* one */ } else if a == 2 { return 1; /* one */ } 2 }
+fn l04(a: u8) -> u8 { if a == 1 { /* one */ return 1 } else { /* two */ return 1 } }
+fn l05(a: u8, b: bool) -> u8 { if a == 1 { if b { return 1; } else { cost(); } } else { if b { return 1 } else { cost(); } } 2 }

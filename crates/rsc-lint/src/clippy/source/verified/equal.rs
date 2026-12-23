@@ -53,13 +53,19 @@ pub(super) fn matching(a: Node<'_>, b: Node<'_>, equal: &dyn Fn(Node<'_>, Node<'
     same(a, b, equal) && a.descendants().all(comparable)
 }
 
+/// Whether both blocks of an `if` have the same code. The pinned `eq_block` also compares the comments before a single
+/// `return`.
+pub(super) fn blocks(a: Node<'_>, b: Node<'_>) -> bool {
+    written(a, b, &|_, _| false) && a.descendants().all(comparable)
+}
+
 /// Whether both expressions have the same value and no effect, as the pinned `eq_expr_value` decides.
 pub(super) fn value(a: Node<'_>, b: Node<'_>) -> bool {
     code(a, b) && !a.descendants().any(effect)
 }
 
-// `todo!`, `unimplemented!`, a closure, an `async` block, a type with a trait object or a function pointer and the
-// definition of a type equal nothing.
+// `todo!`, `unimplemented!`, a closure, an `async` block, a type with a trait object or a function pointer, the
+// definition of a type and a function that uses its parameters equal nothing.
 fn comparable(n: Node<'_>) -> bool {
     match n.kind() {
         N::Expression => {
@@ -69,9 +75,14 @@ fn comparable(n: Node<'_>) -> bool {
             .tokens()
             .next()
             .is_some_and(|(_, r)| matches!(slice(n, r), "dyn" | "fn" | "unsafe" | "extern" | "impl" | "for" | "!")),
-        N::Item => ["fn", "const", "static", "type", "use", "mod"]
-            .iter()
-            .any(|w| word(n, w)),
+        N::Item if word(n, "fn") => {
+            let used = |(name, p): (Span, Node<'_>)| occurrences(n, slice(p, name)).nth(1).is_some();
+            !nodes(n, N::Pattern)
+                .take_while(|p| child(n, N::Block).is_none_or(|b| p.range().end <= b.range().start))
+                .flat_map(bound)
+                .any(used)
+        }
+        N::Item => ["const", "static", "type", "use", "mod"].iter().any(|w| word(n, w)),
         _ => true,
     }
 }
@@ -98,8 +109,20 @@ fn same(a: Node<'_>, b: Node<'_>, equal: &dyn Fn(Node<'_>, Node<'_>) -> bool) ->
     alike(a, b, equal) || equal(a, b)
 }
 
+// The `return` in a block of its own. The pinned `eq_expr` ignores such a block.
+fn reduced(n: Node<'_>) -> Node<'_> {
+    let n = bare(n);
+    let statement = one(n).filter(|s| n.kind() == N::Block && s.kind() == N::Statement && !word(*s, "let"));
+    let jump = statement.and_then(one).map(bare);
+    jump.filter(|v| v.kind() == N::Expression && word(*v, "return"))
+        .unwrap_or(n)
+}
+
 fn alike(a: Node<'_>, b: Node<'_>, equal: &dyn Fn(Node<'_>, Node<'_>) -> bool) -> bool {
-    let (a, b) = (bare(a), bare(b));
+    written(reduced(a), reduced(b), equal)
+}
+
+fn written(a: Node<'_>, b: Node<'_>, equal: &dyn Fn(Node<'_>, Node<'_>) -> bool) -> bool {
     let same = |a: Node<'_>, b: Node<'_>| same(a, b, equal);
     if a.kind() != b.kind() {
         return false;
@@ -156,8 +179,8 @@ pub(super) fn chain(n: Node<'_>) -> (Vec<Node<'_>>, Vec<Node<'_>>) {
 }
 
 /// The groups of two or more equal expressions, in the order of their first members.
-pub(super) fn groups<'a>(all: &[Node<'a>], same: impl Fn(Node<'a>, Node<'a>) -> bool) -> Vec<Vec<Node<'a>>> {
-    let mut groups: Vec<Vec<Node<'a>>> = Vec::new();
+pub(super) fn groups<T: Copy>(all: &[T], same: impl Fn(T, T) -> bool) -> Vec<Vec<T>> {
+    let mut groups: Vec<Vec<T>> = Vec::new();
     for n in all {
         match groups.iter_mut().find(|g| g.first().is_some_and(|v| same(*n, *v))) {
             Some(group) => group.push(*n),

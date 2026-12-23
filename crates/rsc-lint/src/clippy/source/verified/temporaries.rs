@@ -70,13 +70,23 @@ const TAKES: [&str; 40] = [
     "unwrap_or_else",
 ];
 
-/// Whether an expression keeps a value until its end whose drop can have an effect, as the pinned
-/// `leaks_droppable_temporary`. With `borrowed`, only a value that borrows from another value counts, as in the pinned
-/// `leaks_droppable_temporary_with_limited_lifetime`. `None` when a type is unknown.
-pub(super) fn kept(typed: &Typed<'_, '_>, e: Node<'_>, borrowed: bool) -> Option<bool> {
+/// The values that count.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Kept {
+    /// A value whose drop can have an effect, as in the pinned `leaks_droppable_temporary`.
+    Droppable,
+    /// Such a value that borrows from another value, as in the pinned
+    /// `leaks_droppable_temporary_with_limited_lifetime`.
+    Borrowed,
+    /// A value whose drop does more than free memory, as in the pinned `any_temporaries_need_ordered_drop`.
+    Ordered,
+}
+
+/// Whether an expression keeps such a value until its end. `None` when a type is unknown.
+pub(super) fn kept(typed: &Typed<'_, '_>, e: Node<'_>, kind: Kept) -> Option<bool> {
     let mut walk = Walk {
         typed,
-        borrowed,
+        kind,
         found: false,
         known: true,
     };
@@ -88,9 +98,24 @@ pub(super) fn kept(typed: &Typed<'_, '_>, e: Node<'_>, borrowed: bool) -> Option
     }
 }
 
+/// Whether a value holds only numbers. The function does not have to state their type.
+pub(super) fn numeric(typed: &Typed<'_, '_>, n: Node<'_>) -> bool {
+    let Some(n) = typed.origin(n) else { return false };
+    // The parser limits the depth of a tree, so the recursion has a bound.
+    typed.digits(n).is_some()
+        || match n.kind() {
+            N::Postfix if src(n).ends_with('?') => first(n).is_some_and(|v| numeric(typed, v)),
+            N::Postfix if n.method_receiver().is_some() => n.method_receiver().is_some_and(|list| typed.literals(list)),
+            N::Postfix if src(n).ends_with(')') => {
+                first(n).is_some_and(|path| typed.variant(path).is_some()) && arg(n).is_some_and(|v| numeric(typed, v))
+            }
+            _ => false,
+        }
+}
+
 struct Walk<'t, 'a, 'x> {
     typed: &'x Typed<'t, 'a>,
-    borrowed: bool,
+    kind: Kept,
     found: bool,
     known: bool,
 }
@@ -106,9 +131,10 @@ impl Walk<'_, '_, '_> {
         let known = self.typed.ty(n).and_then(|ty| {
             let drops = match ty {
                 Ty::Std("Iterator", _) if lazy(n) => Some(false),
+                _ if self.kind == Kept::Ordered => self.typed.ordered_drop(&ty),
                 _ => self.typed.significant_drop(&ty),
             };
-            if !self.borrowed || drops == Some(false) {
+            if self.kind != Kept::Borrowed || drops == Some(false) {
                 return drops;
             }
             match self.typed.borrows(&ty) {
@@ -116,7 +142,8 @@ impl Walk<'_, '_, '_> {
                 other => other,
             }
         });
-        self.answer(known.or_else(|| guard(n).then_some(true)));
+        let own = known.or_else(|| guard(n).then_some(true));
+        self.answer(own.or_else(|| numeric(self.typed, n).then_some(false)));
     }
 
     // The parser limits the depth of a tree, so the recursion has a bound. `moved` tells that the value moves to a new
@@ -233,7 +260,7 @@ impl Walk<'_, '_, '_> {
 
     // Whether an awaited value is a future with a lifetime. An `async` function takes the lifetime of each argument.
     fn future(&self, base: Node<'_>) -> Option<bool> {
-        if !self.borrowed || base.method_receiver().is_some() {
+        if self.kind != Kept::Borrowed || base.method_receiver().is_some() {
             return Some(true);
         }
         if base.kind() != N::Postfix || !src(base).ends_with(')') {

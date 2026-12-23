@@ -42,7 +42,7 @@ fn spelled(n: Node<'_>) -> bool {
 
 impl<'a> Body<'_, '_, 'a> {
     /// Whether the type of an expression follows from its own parts, as the pinned `expr_type_is_certain` reads it.
-    pub(super) fn stated(&self, n: Node<'a>) -> bool {
+    pub(in super::super) fn stated(&self, n: Node<'a>) -> bool {
         self.settles(n, false, HOPS)
     }
 

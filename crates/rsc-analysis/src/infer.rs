@@ -59,7 +59,7 @@ const VALUE_MACROS: [(&str, bool, &str); 11] = [
 
 /// The standard types that the analysis names, by their path below `std`, `core` or `alloc`. The first path of a type is
 /// the one that rustc prints.
-const STANDARD: [(&str, &str); 60] = [
+const STANDARD: [(&str, &str); 64] = [
     ("string::String", "String"),
     ("vec::Vec", "Vec"),
     ("boxed::Box", "Box"),
@@ -112,11 +112,15 @@ const STANDARD: [(&str, &str); 60] = [
     ("fs::OpenOptions", "OpenOptions"),
     ("fs::Metadata", "Metadata"),
     ("fs::Permissions", "Permissions"),
+    ("net::IpAddr", "IpAddr"),
+    ("net::Ipv4Addr", "Ipv4Addr"),
+    ("net::Ipv6Addr", "Ipv6Addr"),
     ("net::TcpStream", "TcpStream"),
     ("time::Duration", "Duration"),
     ("time::Instant", "Instant"),
     ("process::Command", "Command"),
     ("task::Context", "Context"),
+    ("task::Poll", "Poll"),
     ("task::Waker", "Waker"),
     ("collections::hash_map::Entry", "Entry"),
     ("collections::btree_map::Entry", "Entry"),
@@ -2928,8 +2932,13 @@ impl<'t, 'a> Typed<'t, 'a> {
         })
     }
 
-    // The struct, the union or the enum of the crate that the path of a constructor names, and the variant of the enum. The
-    // arguments of the type are inferred, so each generic parameter is unknown. `Self` keeps its arguments.
+    /// The struct, the union or the enum of the crate that the path of a constructor names, and the variant of the enum.
+    /// The arguments of the type are inferred, so each generic parameter is unknown. `Self` keeps its arguments.
+    #[must_use]
+    pub fn constructor(&self, path: SyntaxNode<'_>) -> Option<(Ty, Option<&'a str>)> {
+        self.constructed(self.own(path).filter(|p| p.kind() == N::Path)?)
+    }
+
     fn constructed(&self, path: SyntaxNode<'a>) -> Option<(Ty, Option<&'a str>)> {
         let (names, _) = segments(path)?;
         let (last, prefix) = names.split_last()?;
@@ -3367,9 +3376,9 @@ impl<'t, 'a> Typed<'t, 'a> {
     }
 
     /// Whether a value of this type is `Copy`, by what the crate states: a primitive type other than `str`, a
-    /// `Duration`, an `Instant`, a `NonZero`, a shared reference, a tuple or an array of such types, an `Option` of one,
-    /// a type of the crate that derives `Copy` or implements it with `Copy` bounds only, or a generic parameter with a
-    /// `Copy` bound. Each other type is not.
+    /// `Duration`, an `Instant`, a `NonZero`, an IP address, a shared reference, a tuple or an array of such types, an
+    /// `Option` or a `Poll` of one, a type of the crate that derives `Copy` or implements it with `Copy` bounds only, or
+    /// a generic parameter with a `Copy` bound. Each other type is not.
     #[must_use]
     pub fn copy(&self, ty: &Ty) -> bool {
         self.copied(ty, DEPTH)
@@ -3381,9 +3390,10 @@ impl<'t, 'a> Typed<'t, 'a> {
         };
         match ty {
             Ty::Ref(mutable, _) => !mutable,
-            Ty::Std("Option", args) => args.len() == 1 && args.iter().all(|a| self.copied(a, depth)),
+            Ty::Std("Option" | "Poll", args) => args.len() == 1 && args.iter().all(|a| self.copied(a, depth)),
             Ty::Std("Result", args) => args.len() == 2 && args.iter().all(|a| self.copied(a, depth)),
             Ty::Std("Duration" | "Instant" | "NonZero" | "NonNull" | "FileType" | "*const" | "*mut", _) => true,
+            Ty::Std("IpAddr" | "Ipv4Addr" | "Ipv6Addr", _) => true,
             Ty::Std(name, _) => *name != "str" && PRIMITIVES.contains(name),
             Ty::Tuple(parts) => parts.iter().all(|p| self.copied(p, depth)),
             Ty::Array(element, _) => self.copied(element, depth),

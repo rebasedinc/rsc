@@ -33,6 +33,7 @@ mod lifetimes;
 mod loops;
 mod macros;
 mod maps;
+mod matches;
 mod members;
 mod methods;
 mod minimum;
@@ -45,7 +46,6 @@ mod options;
 mod package;
 mod pairs;
 mod parameters;
-mod patterns;
 mod platform;
 mod ranges;
 mod reachability;
@@ -719,10 +719,7 @@ fn compare(
         ),
         Group::Bindings(limit) => bindings::run(root, limit, &mut out),
         Group::Operators(minor) => operators::run(root, &mut out, minor, exports),
-        Group::Patterns(minor) => {
-            let on = ["clippy::manual_unwrap_or_default", patterns::REDUNDANT].map(&enabled);
-            patterns::run(root, &mut out, on, minor, exports);
-        }
+        Group::Patterns(minor) => matches::run(root, exports, config, minor, &enabled, &mut out),
         Group::Loops => loops::run(root, &mut out, exports),
         Group::Format { minor, mixed, macros } => format::run(root, &mut out, minor, mixed, macros, exports),
         Group::Docs(include) => docs::run(root, &mut out, include, exports),

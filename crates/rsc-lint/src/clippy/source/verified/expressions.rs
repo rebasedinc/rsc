@@ -302,7 +302,8 @@ fn semicolons(f: Node<'_>, typed: Option<&rsc_analysis::Typed<'_, '_>>, exports:
             // Without the semicolon, the last statement is the value of the block. A temporary value of it can then live
             // longer before Rust 2024, and the type of a block that never ends changes.
             if i + 1 == parts.len()
-                && (v.edition() < rsc_syntax::Edition::E2024 && temporaries::kept(typed, v, true) != Some(false)
+                && (v.edition() < rsc_syntax::Edition::E2024
+                    && temporaries::kept(typed, v, temporaries::Kept::Borrowed) != Some(false)
                     || !unit(block))
             {
                 continue;

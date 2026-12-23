@@ -40,7 +40,14 @@ const EARLY: [&str; 5] = [
 ];
 
 // The rules whose level another rule reads at its place.
-const READ: [&str; 3] = [pairs::RETURN, must_use::REASON, patterns::REDUNDANT];
+const READ: [&str; 6] = [
+    pairs::RETURN,
+    must_use::REASON,
+    matches::REDUNDANT,
+    "clippy::manual_unwrap_or_default",
+    "clippy::match_bool",
+    "clippy::match_same_arms",
+];
 
 // Whether a rule is off in test code, by the settings of the package.
 fn off_in_tests(rule: &str, config: &ClippyConfig) -> bool {
