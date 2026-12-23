@@ -6,7 +6,7 @@ use crate::lists::{Format, Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::{INFINITE, Indent, Shape};
 use crate::text::{LEXED_AS, P, Text, first_line, last_line, last_line_extendable, pos, width};
-use crate::{Engine, R};
+use crate::{Engine, R, Row};
 use alloc::vec;
 use alloc::vec::Vec;
 use rsc_syntax::{Kind, lex};
@@ -397,7 +397,7 @@ impl<'a> Engine<'a> {
                 what: What::Expr,
                 open: "(",
                 close: ")",
-                limit: self.cfg.call,
+                limit: self.cfg.row(Row::Call),
                 lo: n.a + 1,
                 hi: n.b,
                 force,
@@ -424,7 +424,7 @@ impl<'a> Engine<'a> {
                 what: What::Expr,
                 open,
                 close,
-                limit: self.cfg.call,
+                limit: self.cfg.row(if open == "[" { Row::Array } else { Row::Call }),
                 lo: n.lo + 1,
                 hi: n.hi,
                 force,
@@ -594,7 +594,7 @@ impl<'a> Engine<'a> {
         let h = shape
             .width
             .checked_sub(prefix + suffix)
-            .map(|w| Shape::legacy(w.min(self.cfg.record), shape.indent));
+            .map(|w| Shape::legacy(w.min(self.cfg.row(Row::Record)), shape.indent));
         (h, v)
     }
 
@@ -638,7 +638,7 @@ impl<'a> Engine<'a> {
                 }
                 self.buf.push(P::T(*t));
             }
-            if self.buf.out.len() - first > self.cfg.record {
+            if self.buf.out.len() - first > self.cfg.row(Row::Record) {
                 return None;
             }
             self.buf.push(P::S(" }"));
@@ -1024,7 +1024,7 @@ impl<'a> Engine<'a> {
         let brace_row = (multi || s.len() > budget) && (!last_line_extendable(s) || blanks > shape.used_width());
         if f.single
             && let Some(t) = self.single_line_if(f, cond, shape.width)
-            && t.len() <= self.cfg.single
+            && t.len() <= self.cfg.row(Row::IfElse)
         {
             return Some((t, 0));
         }

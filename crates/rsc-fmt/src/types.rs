@@ -5,7 +5,7 @@ use crate::lists::{Format, Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, last_line_extendable, pos};
-use crate::{Engine, R};
+use crate::{Engine, R, Row};
 use alloc::vec::Vec;
 
 impl<'a> Engine<'a> {
@@ -347,7 +347,7 @@ impl<'a> Engine<'a> {
                         what: What::Type,
                         open: "(",
                         close: ")",
-                        limit: self.cfg.call,
+                        limit: self.cfg.row(Row::Call),
                         lo: n.lo + 1,
                         hi: n.hi,
                         force,

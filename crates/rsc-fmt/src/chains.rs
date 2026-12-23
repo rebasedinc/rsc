@@ -4,7 +4,7 @@ use crate::ast::{ANGLE, Id, K};
 use crate::comments::rows;
 use crate::shape::Shape;
 use crate::text::{P, Text, first_line, last_line_extendable};
-use crate::{Engine, R};
+use crate::{Engine, R, Row};
 use alloc::vec::Vec;
 
 /// What stands in front of the dot of a tuple field.
@@ -294,7 +294,7 @@ impl<'a> Engine<'a> {
             }
             let t = self.buf.since(start);
             let total = self.buf.width(t);
-            if links.len() > 1 && total + last_tries > self.cfg.call {
+            if links.len() > 1 && total + last_tries > self.cfg.row(Row::Chain) {
                 return None;
             }
             self.slack = self.slack.max((self.cfg.tab + last_tries).saturating_sub(total));
@@ -355,7 +355,7 @@ impl<'a> Engine<'a> {
         let budget = if child_count == 1 {
             shape.width
         } else {
-            shape.width.min(self.cfg.call)
+            shape.width.min(self.cfg.row(Row::Chain))
         }
         .saturating_sub(almost);
         let all_one = !links.iter().any(|l| matches!(l.part, Part::Comment(..)))

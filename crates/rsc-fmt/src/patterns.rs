@@ -5,7 +5,7 @@ use crate::lists::{Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::Shape;
 use crate::text::{P, Text, pos};
-use crate::{Engine, R};
+use crate::{Engine, R, Row};
 use alloc::vec::Vec;
 
 impl<'a> Engine<'a> {
@@ -304,7 +304,7 @@ impl<'a> Engine<'a> {
                     what: What::Element,
                     open: "[",
                     close: "]",
-                    limit: self.cfg.call,
+                    limit: self.cfg.row(Row::Array),
                     lo: n.lo + 1,
                     hi: n.hi,
                     force: None,
@@ -367,7 +367,7 @@ impl<'a> Engine<'a> {
             if rest {
                 self.buf.push(P::S(if fields.is_empty() { ".." } else { ", .." }));
             }
-            if self.buf.out.len() - first > self.cfg.record {
+            if self.buf.out.len() - first > self.cfg.row(Row::Record) {
                 return None;
             }
             self.buf.push(P::S(" }"));

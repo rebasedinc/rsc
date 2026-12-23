@@ -8,7 +8,7 @@ use crate::overflow::{Delimited, What};
 use crate::shape::Shape;
 use crate::text::{P, Text, last_line};
 use crate::tokens::{Tokens, compare, words};
-use crate::{Engine, R};
+use crate::{Engine, R, Row};
 use alloc::vec::Vec;
 use rsc_syntax::Kind;
 
@@ -260,7 +260,7 @@ impl<'a> Engine<'a> {
                 what: What::MacroExpr,
                 open,
                 close,
-                limit: self.cfg.call,
+                limit: self.cfg.row(if open == "[" { Row::Array } else { Row::Call }),
                 lo: n.a + 1,
                 hi: n.hi,
                 force: Some(force),

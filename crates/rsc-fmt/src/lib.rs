@@ -29,6 +29,7 @@ mod observable;
 mod overflow;
 mod pairs;
 mod patterns;
+mod settings;
 mod shape;
 mod text;
 mod tokens;
@@ -43,6 +44,7 @@ use ast::{Ast, N};
 use core::ops::Range;
 use engine::{Cfg, Engine, R};
 use rsc_syntax::{ParseDiagnostic, SyntaxTree, parse};
+pub use settings::{Migration, Refusal, Settings, Value, Values};
 
 /// The rustfmt style edition, independent of the edition used to parse the source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -62,13 +64,21 @@ pub struct Options {
     pub width: Width,
     /// The columns of one indentation.
     pub tab_spaces: TabSpaces,
+    /// The rustfmt setting `comment_width`, 80 by default. The formatter wraps no comment. In style 2021, a comment
+    /// behind the last statement of a block gets its own row when the statement ends behind this column.
+    pub comment_width: usize,
     /// Write the field `x: x` of a record expression as `x`. A field that a macro can read keeps its tokens.
     pub use_field_init_shorthand: bool,
+    /// Give a derive list its own layout. Without it, the list has the layout of another attribute, as in rustfmt.
+    /// The formatter merges no attributes.
+    pub merge_derives: bool,
+    /// Write a comma behind a match arm with a block. A match that a macro can read keeps its commas.
+    pub match_block_trailing_comma: bool,
     /// The line end between tokens.
     pub newline_style: NewlineStyle,
 }
 
-/// The rustfmt setting `newline_style`. The caller resolves `Native` for its platform.
+/// The rustfmt setting `newline_style`. [`Settings`] resolves `Native` for the platform of the program.
 ///
 /// A token keeps its bytes. The setting selects only the line ends between tokens.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -89,7 +99,10 @@ impl Options {
             style_edition,
             width: Width::DEFAULT,
             tab_spaces: TabSpaces::DEFAULT,
+            comment_width: 80,
             use_field_init_shorthand: false,
+            merge_derives: true,
+            match_block_trailing_comma: false,
             newline_style: NewlineStyle::Auto,
         }
     }
@@ -106,11 +119,37 @@ pub enum Heuristics {
     Off,
 }
 
-/// The rustfmt settings `max_width` and `use_small_heuristics`. The type holds only supported values.
+/// A row that a rustfmt width setting limits. [`Heuristics`] select the limits that a project does not set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Row {
+    /// `fn_call_width`: the arguments of a call, a tuple and the fields of a tuple struct.
+    Call,
+    /// `attr_fn_like_width`: the arguments of an attribute.
+    Attribute,
+    /// `struct_lit_width`: the fields of a record expression or pattern.
+    Record,
+    /// `struct_variant_width`: the fields of an enum variant.
+    Variant,
+    /// `array_width`: the elements between square brackets.
+    Array,
+    /// `chain_width`: a chain of method calls.
+    Chain,
+    /// `single_line_if_else_max_width`: an `if` with its `else`. At 0 it always gets more rows.
+    IfElse,
+    /// `single_line_let_else_max_width`: a `let` with its `else`. At 0 the block always gets more rows.
+    LetElse,
+}
+
+/// The number of rows with a width setting.
+const ROWS: usize = Row::LetElse as usize + 1;
+
+/// The rustfmt settings `max_width` and `use_small_heuristics`, and the width of each [`Row`].
+/// The type holds only supported values.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Width {
     max: u8,
     heuristics: Heuristics,
+    rows: [Option<u8>; ROWS],
 }
 
 impl Width {
@@ -118,6 +157,7 @@ impl Width {
     pub const DEFAULT: Self = Self {
         max: 100,
         heuristics: Heuristics::Default,
+        rows: [None; ROWS],
     };
     /// The supported range of `max_width`. A measured width is stored in one byte, so the limit stays below 255.
     pub const SUPPORTED: core::ops::RangeInclusive<usize> = 10..=250;
@@ -128,7 +168,18 @@ impl Width {
         let max = u8::try_from(max_width)
             .ok()
             .filter(|_| Self::SUPPORTED.contains(&max_width))?;
-        Some(Self { max, heuristics })
+        Some(Self {
+            max,
+            heuristics,
+            rows: [None; ROWS],
+        })
+    }
+
+    /// The same widths with `columns` for one kind of row. A row never gets more than `max_width`, as in rustfmt.
+    #[must_use]
+    pub fn with_row(mut self, row: Row, columns: usize) -> Self {
+        self.rows[row as usize] = Some(u8::try_from(columns).map_or(self.max, |columns| columns.min(self.max)));
+        self
     }
 
     /// The line limit in columns.
@@ -141,6 +192,12 @@ impl Width {
     #[must_use]
     pub const fn heuristics(self) -> Heuristics {
         self.heuristics
+    }
+
+    /// The columns that the project selects for a row, or `None` when the heuristics select them.
+    #[must_use]
+    pub fn row(self, row: Row) -> Option<usize> {
+        self.rows[row as usize].map(usize::from)
     }
 }
 

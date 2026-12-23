@@ -33,35 +33,63 @@ Both scoped directives apply to nested items. `skip::macros` also protects a cal
 
 ## Settings
 
-`Options::new` selects 100 columns, default width heuristics, four spaces for each indentation and automatic line ends.
-`Width::new` and `TabSpaces::new` return `None` outside the supported range.
-
-| rustfmt setting | `Options` field | Values |
-| --- | --- | --- |
-| `style_edition` | `style_edition` | `2021`, `2024` |
-| `max_width` | `width` | 10 through 250 |
-| `use_small_heuristics` | `width` | `"Default"`, `"Max"`, `"Off"` |
-| `newline_style` | `newline_style` | `"Auto"`, `"Unix"`, `"Windows"`. The caller resolves `"Native"`. |
-| `tab_spaces` | `tab_spaces` | 1 through 16 |
-| `use_field_init_shorthand` | `use_field_init_shorthand` | `true`, `false` |
+`Options::new` selects the defaults of rustfmt. `Settings` reads the keys of a `rustfmt.toml` file in any order.
+Its list has [each option](../../crates/rsc-fmt/tests/fixtures/rustfmt/options.txt) of rustfmt 1.12.0, the version of the pinned toolchain.
 
 ```rust
-use rsc_fmt::{Heuristics, Options, StyleEdition, Width};
+use rsc_fmt::{Settings, Value};
+use rsc_syntax::Edition;
 
-let width = Width::new(120, Heuristics::Default).expect("supported width");
-let options = Options { width, ..Options::new(StyleEdition::E2024) };
+let mut settings = Settings::default();
+settings.set("max_width", Value::Number(120)).expect("a supported value");
+let refusal = settings.set("hard_tabs", Value::Flag(true)).expect_err("no native tabs");
+assert_eq!(refusal.to_string(), "must be `false` for the native formatter");
+let options = settings.options(Edition::E2024);
+assert_eq!(options.width.max_width(), 120);
 ```
+
+| Key | Supported values |
+| --- | --- |
+| `style_edition` | `"2021"`, `"2024"` |
+| `version` | `"One"` selects style 2021 and `"Two"` style 2024. `style_edition` wins. |
+| `edition` | Each edition. It counts only for a file without a crate, because `cargo fmt` gives rustfmt the edition of the crate. |
+| `max_width` | 10 through 250 |
+| `use_small_heuristics` | Each value |
+| `fn_call_width`, `attr_fn_like_width`, `struct_lit_width`, `struct_variant_width`, `array_width`, `chain_width`, `single_line_if_else_max_width`, `single_line_let_else_max_width` | Each number. A number above `max_width` counts as `max_width`. |
+| `tab_spaces` | 1 through 16 |
+| `newline_style` | Each value |
+| `use_field_init_shorthand`, `match_block_trailing_comma` | Both. Code that a macro can read keeps its tokens. |
+| `merge_derives` | Both. The formatter merges no attributes. With `false`, a derive list has the layout of another attribute. |
+| `reorder_modules` | Both. The formatter [keeps the order](#a-child-module-can-export-a-macro-to-later-siblings). |
+| `use_try_shorthand` | Both. `try!` is no macro call since Rust 2018. `r#try!(x)` stays. |
+| `required_version` | A plain version from `"1.0.0"` through `"1.12.0"` |
+| `comment_width` | Each number. No comment wraps. In style 2021, a comment behind the last statement of a block gets its own row when the statement ends behind this column, as in rustfmt. |
+| `doc_comment_code_block_width`, `doc_comment_code_block_small_heuristics`, `generated_marker_line_search_limit`, `unstable_features` | Each value. They have no effect without another key that is not supported. |
+
+Each other key has one supported value, the default of rustfmt.
 
 Default widths are 60 columns for calls, arrays and chains, 70 for attributes, 18 for records and 35 for variants.
 A one-line `if` or `let`-`else` gets 50 columns. Above 100 columns, [rustfmt's scaling rule](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/config/options.rs#L329) increases these widths.
 `"Max"` gives each row the full line. `"Off"` disables the width heuristics.
 
 A tab character in the source counts as one indentation. The formatter writes spaces.
-With `use_field_init_shorthand`, `S { a: a }` becomes `S { a }`. The field keeps its value where a macro can read it.
+With `use_field_init_shorthand`, `S { a: a }` becomes `S { a }`.
 In a macro definition, `$a: $a` keeps its value when `$a` can be an integer, as with `$a:tt`. Rustfmt writes `$a`, and `S { 0 }` is no Rust.
 
+### Give up an unsupported value
+
+A `Refusal` names the supported values. For a value that rustfmt reads, it also names the way out.
+
+| `Migration` | Keys | Action |
+| --- | --- | --- |
+| `RunOnce` | `imports_granularity`, `group_imports`, `merge_imports`, `reorder_impl_items`, `wrap_comments`, `normalize_comments`, `normalize_doc_attributes`, `format_code_in_doc_comments`, `format_strings`, `format_macro_matchers`, `condense_wildcard_suffixes`, `hex_literal_case`, `float_literal_trailing_zero` | Run rustfmt with the key once more. Then remove the key. The formatter keeps the result. |
+| `Remove` | `color`, `emit_mode`, `make_backup`, `print_misformatted_file_names`, `show_parse_errors`, `hide_parse_errors`, `error_on_line_overflow`, `error_on_unformatted`, `required_version` | Remove the key. It changes no layout. |
+| `Reformat` | Each other key, such as `hard_tabs` or `fn_params_layout` | Remove the key and accept the new layout, or keep rustfmt. |
+
+Stable rustfmt ignores a nightly key and prints a warning. `Refusal::Unsupported` marks such a key with `nightly`.
+
 In Subrosa, `engine = "native"` under `[format]` in the root `subrosa.toml` selects this formatter.
-Without that key, Subrosa runs rustfmt, which reads each setting. Keep rustfmt for a project that needs an unsupported setting such as `fn_call_width`.
+Without that key, Subrosa runs rustfmt, which reads each setting. Keep rustfmt for a project that needs an unsupported value.
 
 ## Line ends
 

@@ -6,7 +6,7 @@ use crate::observable::Rebound;
 use crate::shape::{INFINITE, Indent, Shape};
 use crate::text::{Buf, Text, pos};
 use crate::wide::{Wide, is_mark};
-use crate::{Heuristics, Options, StyleEdition};
+use crate::{Heuristics, Options, ROWS, Row, StyleEdition};
 use alloc::vec;
 use alloc::vec::Vec;
 use rsc_syntax::Edition;
@@ -19,20 +19,18 @@ pub(crate) type R = Option<Text>;
 pub(crate) struct Cfg {
     /// `max_width`.
     pub(crate) max: usize,
-    /// `fn_call_width`, `array_width` and `chain_width`. The heuristics always give them one value.
-    pub(crate) call: usize,
-    /// `attr_fn_like_width`.
-    pub(crate) attr: usize,
-    /// `struct_lit_width`.
-    pub(crate) record: usize,
-    /// `struct_variant_width`.
-    pub(crate) variant: usize,
-    /// `single_line_if_else_max_width` and `single_line_let_else_max_width`.
-    pub(crate) single: usize,
+    /// The width of each [`Row`].
+    rows: [usize; ROWS],
     /// `tab_spaces`.
     pub(crate) tab: usize,
+    /// `comment_width`.
+    pub(crate) comment: usize,
     /// `use_field_init_shorthand`.
     pub(crate) short_fields: bool,
+    /// `merge_derives`.
+    pub(crate) derive_lists: bool,
+    /// `match_block_trailing_comma`.
+    pub(crate) block_commas: bool,
     /// Style edition 2024.
     pub(crate) e24: bool,
     options: Options,
@@ -43,32 +41,42 @@ impl Cfg {
         Self::with(options, options.width.max_width())
     }
 
-    /// The same settings with another `max_width`. The other widths follow it.
+    /// The same settings with another `max_width`. The width of each row follows it.
     pub(crate) fn with_max(self, max: usize) -> Self {
         Self::with(self.options, max)
     }
 
     fn with(options: Options, max: usize) -> Self {
-        let [call, attr, record, variant, single] = match options.width.heuristics() {
+        let mut rows = match options.width.heuristics {
             Heuristics::Default => scaled(max),
-            Heuristics::Max => [max; 5],
-            // Rustfmt uses `usize::MAX` for the call widths. A bound far past any line keeps the sums finite.
-            Heuristics::Off => [1 << 20, 1 << 20, 0, 0, 0],
+            Heuristics::Max => [max; ROWS],
+            // Rustfmt uses `usize::MAX` for four widths. A bound far past any line keeps the sums finite.
+            Heuristics::Off => [FREE, FREE, 0, 0, FREE, FREE, 0, 0],
         };
+        for (row, columns) in rows.iter_mut().zip(options.width.rows) {
+            *row = columns.map_or(*row, |columns| max.min(columns.into()));
+        }
         Self {
             max,
-            call,
-            attr,
-            record,
-            variant,
-            single,
+            rows,
             tab: options.tab_spaces.get(),
+            comment: options.comment_width.min(max),
             short_fields: options.use_field_init_shorthand,
+            derive_lists: options.merge_derives,
+            block_commas: options.match_block_trailing_comma,
             e24: options.style_edition == StyleEdition::E2024,
             options,
         }
     }
+
+    /// The columns that a row can have.
+    pub(crate) fn row(&self, row: Row) -> usize {
+        self.rows[row as usize]
+    }
 }
+
+/// A width without a limit.
+const FREE: usize = 1 << 20;
 
 /// `WidthHeuristics::scaled` of pinned rustfmt: it rounds the ratio to tenths and each width to a column in `f32`.
 #[expect(
@@ -77,7 +85,7 @@ impl Cfg {
     clippy::cast_sign_loss,
     reason = "positive values below 256, rounded as `f32::round` rounds them"
 )]
-fn scaled(max: usize) -> [usize; 5] {
+fn scaled(max: usize) -> [usize; ROWS] {
     // Round half away from zero without the error of adding 0.5 in `f32`.
     let round = |x: f32| x as usize + usize::from(x - (x as usize) as f32 >= 0.5);
     let ratio = if max > 100 {
@@ -85,7 +93,7 @@ fn scaled(max: usize) -> [usize; 5] {
     } else {
         1.0
     };
-    [60.0, 70.0, 18.0, 35.0, 50.0].map(|base: f32| round(base * ratio))
+    [60.0, 70.0, 18.0, 35.0, 60.0, 60.0, 50.0, 50.0].map(|base: f32| round(base * ratio))
 }
 
 /// The one-row text of a node.

@@ -6,7 +6,7 @@ use crate::expr::{Assign, Rhs};
 use crate::lists::ends_in_line_comment;
 use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, first_line, last_line, pos};
-use crate::{Cfg, Engine, R};
+use crate::{Cfg, Engine, R, Row};
 use alloc::vec::Vec;
 
 /// The mode of a block in the table of layouts.
@@ -205,8 +205,7 @@ impl<'a> Engine<'a> {
                 let between = &s[last..part.lo];
                 let mut same = !between.contains(&b'\n');
                 let column = 1 + last_width(out).max(at);
-                // The comment has 80 columns at most, with the text in front of it.
-                same &= self.cfg.e24 || column <= self.cfg.max.min(80).max(at);
+                same &= self.cfg.e24 || column <= self.cfg.comment.max(at);
                 if same && self.cfg.e24 {
                     out.push(b' ');
                     first_row(out, text, at, self.cfg);
@@ -691,7 +690,7 @@ impl<'a> Engine<'a> {
         let kw = self.else_kw(lo, hi, new_row, shape.indent);
         t = self.buf.cat(&[P::T(t), P::T(kw)]);
         let assign = t.skip(skip);
-        let room = shape.width.min(self.cfg.single).saturating_sub(assign.len());
+        let room = shape.width.min(self.cfg.row(Row::LetElse)).saturating_sub(assign.len());
         let single = !new_row && room > 0 && !self.buf.is_multi(assign) && self.ast.get(other).kids.len <= 1;
         let mut block = self.block_any(other, shape, "", single)?;
         if single && !self.buf.is_multi(block) && block.len() + 1 > room {

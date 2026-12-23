@@ -7,6 +7,7 @@ Each line in `cases.tsv` names the Rust language edition, style edition, source,
 Each case uses the default options for its requested style edition. Cases with an explicit style run in that style.
 The language edition comes from the fixture configuration. The upstream default language edition is 2015.
 An indirectly tested module also supplies an independent single-file input.
+`options.txt` is the output of `rustfmt --unstable-features --help=config`. It checks the list of settings.
 
 The `style-2021` and `style-2024` directories contain the pinned formatter's bytes when the requested profile differs from the upstream target.
 The same pinned executable checked each reference and its second pass before import.

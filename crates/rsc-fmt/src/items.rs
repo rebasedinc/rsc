@@ -6,7 +6,7 @@ use crate::lists::{Format, Item, Tactic, Trailing, Wish};
 use crate::overflow::{Delimited, What};
 use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, first_line, last_line, pos, width};
-use crate::{Engine, R};
+use crate::{Engine, R, Row};
 use alloc::vec::Vec;
 use rsc_syntax::{Edition, Kind, lex};
 
@@ -876,7 +876,7 @@ impl<'a> Engine<'a> {
                     what: What::Field,
                     open: "(",
                     close: ")",
-                    limit: self.cfg.call,
+                    limit: self.cfg.row(Row::Call),
                     lo: it.open + 1,
                     hi: it.close,
                     force: None,
@@ -975,7 +975,7 @@ impl<'a> Engine<'a> {
         let inner = indent.deeper(self.cfg.tab);
         let shape = Shape::indented(self.cfg.max, inner);
         let mut texts = Vec::with_capacity(kids.len());
-        for limit in [self.cfg.variant, 0] {
+        for limit in [self.cfg.row(Row::Variant), 0] {
             texts.clear();
             for v in kids {
                 texts.push(self.variant(*v, shape, limit));
@@ -1183,7 +1183,7 @@ impl<'a> Engine<'a> {
             };
             let rule = self.snuggled(g);
             let w = self.where_rows(it.preds, shape, "{", None, before, rule)?;
-            if !self.buf.is_multi(w) && self.buf.last_width(r) + w.len() + at > 80 {
+            if !self.buf.is_multi(w) && self.buf.last_width(r) + w.len() + at > self.cfg.comment {
                 r = self.buf.cat(&[P::T(r), P::N(indent.block + self.cfg.tab - 1)]);
             }
             r = self.buf.cat(&[P::T(r), P::T(w)]);

@@ -7,7 +7,7 @@ use crate::observable::{Rebound, standard_test};
 use crate::overflow::{Delimited, What};
 use crate::shape::Shape;
 use crate::text::{P, Text};
-use crate::{Engine, R};
+use crate::{Engine, R, Row};
 use alloc::vec::Vec;
 use rsc_syntax::Edition;
 
@@ -128,7 +128,7 @@ impl<'a> Engine<'a> {
             return Some(source);
         }
         let prefix = if a.inner { "#![" } else { "#[" };
-        if a.role == Role::Derive {
+        if a.role == Role::Derive && self.cfg.derive_lists {
             let t = self.derive(a, prefix, free, shape)?;
             return Some(if self.keeps_comments(a.lo, a.hi, t) { t } else { source });
         }
@@ -215,7 +215,7 @@ impl<'a> Engine<'a> {
                 what: What::Meta,
                 open: "(",
                 close: ")",
-                limit: self.cfg.attr,
+                limit: self.cfg.row(Row::Attribute),
                 lo,
                 hi: n.hi,
                 force: Some(force),

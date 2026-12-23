@@ -151,7 +151,11 @@ impl<'a> Engine<'a> {
 
     fn arm_comma(&self, body: Id) -> &'static str {
         let n = self.ast.get(body);
-        if n.kind == K::Block && n.flags == 0 { "" } else { "," }
+        if n.kind == K::Block && n.flags == 0 && !self.cfg.block_commas {
+            ""
+        } else {
+            ","
+        }
     }
 
     fn arm(&mut self, id: Id, shape: Shape) -> R {
@@ -381,7 +385,7 @@ impl<'a> Engine<'a> {
                 self.buf.push(P::S(";"));
             }
             self.buf.push(P::N(indent));
-            self.buf.push(P::S("}"));
+            self.buf.push(P::S(if self.cfg.block_commas { "}," } else { "}" }));
         }
         Some(self.buf.since(start))
     }

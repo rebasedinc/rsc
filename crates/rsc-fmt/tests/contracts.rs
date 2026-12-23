@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use rsc_fmt::{FormatError, Heuristics, NewlineStyle, Options, StyleEdition, TabSpaces, Width, format};
+use rsc_fmt::{FormatError, Heuristics, NewlineStyle, Options, Row, StyleEdition, TabSpaces, Width, format};
 use rsc_syntax::{Edition, parse};
 
 const STYLES: [StyleEdition; 2] = [StyleEdition::E2021, StyleEdition::E2024];
@@ -9359,6 +9359,38 @@ fn width_holds_only_supported_limits() {
     );
 }
 
+/// Each width setting limits its own rows. Pinned rustfmt keeps `one.rs` with these limits, and writes `more.rs`
+/// when each limit is one column lower. No two limits are equal, so a rule that reads the width of another row fails.
+#[test]
+fn each_width_setting_limits_its_own_rows() {
+    let [one, more] = [
+        include_bytes!("fixtures/row-widths/one.rs").as_slice(),
+        include_bytes!("fixtures/row-widths/more.rs"),
+    ];
+    let options = |heuristics, less: usize| {
+        let mut options = width(100, heuristics);
+        for (row, columns) in [
+            (Row::Call, 72),
+            (Row::Array, 74),
+            (Row::Attribute, 76),
+            (Row::Record, 78),
+            (Row::Variant, 80),
+            (Row::Chain, 82),
+            (Row::IfElse, 84),
+            (Row::LetElse, 86),
+        ] {
+            options.width = options.width.with_row(row, columns - less);
+        }
+        options
+    };
+    check_options(one, one, options(Heuristics::Default, 0));
+    check_options(one, more, options(Heuristics::Max, 1));
+
+    // Rustfmt lowers a width above `max_width`.
+    let narrow = width(60, Heuristics::Off).width.with_row(Row::Chain, 1000);
+    assert_eq!([narrow.row(Row::Chain), narrow.row(Row::Call)], [Some(60), None]);
+}
+
 /// Each rule that indents a row, or that compares a part with one indentation, reads `tab_spaces`. The targets come from
 /// pinned rustfmt. A rule with a fixed number of four columns changes one of them.
 #[test]
@@ -9379,6 +9411,51 @@ fn tab_spaces_sets_each_indentation() {
     assert_eq!(TabSpaces::new(0), None);
     assert_eq!(TabSpaces::new(17), None);
     assert_eq!(TabSpaces::new(4), Some(Options::new(StyleEdition::E2024).tab_spaces));
+}
+
+/// In style 2021, pinned rustfmt moves a comment behind the last statement of a block to its own row when the statement
+/// ends behind `comment_width`. Its documentation names no effect without `wrap_comments`. The targets come from it.
+#[test]
+fn comment_width_moves_a_comment_behind_the_last_statement() {
+    let same = b"fn f() {\n    function_with_a_long_name(first_argument_of_the_call, second_argument_of_it, another); // comment\n}\n";
+    let own = b"fn f() {\n    function_with_a_long_name(first_argument_of_the_call, second_argument_of_it, another);\n    // comment\n}\n";
+    for (comment_width, style_edition, expected) in [
+        (80, StyleEdition::E2021, own.as_slice()),
+        (100, StyleEdition::E2021, same.as_slice()),
+        (80, StyleEdition::E2024, same.as_slice()),
+    ] {
+        let options = Options {
+            comment_width,
+            ..Options::new(style_edition)
+        };
+        check_options(same, expected, options);
+    }
+}
+
+/// `match_block_trailing_comma` writes a comma behind each arm with a block, also when the block is new. The target comes
+/// from pinned rustfmt, except for the item behind `#[observe]`: a macro can read its commas, so they stay as they are.
+#[test]
+fn match_block_trailing_comma_follows_each_block() {
+    let source = include_bytes!("fixtures/match-block-comma/setting-source.rs");
+    let expected = include_bytes!("fixtures/match-block-comma/setting.rs");
+    let options = Options {
+        match_block_trailing_comma: true,
+        ..Options::new(StyleEdition::E2024)
+    };
+    check_options(source, expected, options);
+}
+
+/// With `merge_derives = false`, rustfmt gives a derive list the layout and the width of another attribute. The target
+/// comes from pinned rustfmt. The layout of the default would change each long list of such a project.
+#[test]
+fn derive_lists_have_the_layout_of_attributes_without_merge_derives() {
+    let source = b"#[derive(Clone, Copy)]\n#[derive(::std::clone::Clone, ::std::cmp::PartialEq, ::std::default::Default, ::std::fmt::Debug)]\nstruct S;\n";
+    let expected = b"#[derive(Clone, Copy)]\n#[derive(\n    ::std::clone::Clone,\n    ::std::cmp::PartialEq,\n    ::std::default::Default,\n    ::std::fmt::Debug\n)]\nstruct S;\n";
+    let options = Options {
+        merge_derives: false,
+        ..Options::new(StyleEdition::E2024)
+    };
+    check_options(source, expected, options);
 }
 
 /// `use_field_init_shorthand` shortens `a: a` in a record expression, also in a macro definition. The targets come from
