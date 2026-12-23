@@ -9,7 +9,7 @@ use rsc_lint::{
         verified::{Package, check_crate},
     },
 };
-use rsc_syntax::{Edition, Kind, SyntaxTree, lex, parse};
+use rsc_syntax::{Edition, Kind, NodeKind, SyntaxTree, lex, parse};
 
 const POLICY: RuleFile<'static> = RuleFile {
     name: "policy",
@@ -95,7 +95,9 @@ pub(super) fn input(bytes: &[u8]) {
                 |_, _| true,
                 |hit| {
                     assert!(rsc_lint::catalog::clippy(hit.rule).is_some());
-                    assert!(node.range().contains(&hit.site));
+                    // The function around a `let` sets the level for the names that the `let` declares.
+                    let local = node.kind() == NodeKind::Statement && hit.site < node.range().start;
+                    assert!(local || node.range().contains(&hit.site));
                     let range = hit.range.clone();
                     assert!(
                         node.range().start <= range.start && range.start <= range.end && range.end <= node.range().end
