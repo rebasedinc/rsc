@@ -22,12 +22,10 @@ struct Direct {
     text: String,
     /// The byte of the base name in the file.
     at: usize,
-    /// The fields from the base to the sequence, when the sequence holds no index.
-    fields: Option<Vec<String>>,
     /// The range of the index expression in the file.
     index: Span,
-    /// The range and the kind of the sequence in the function, outside each macro group.
-    node: Option<(Span, N)>,
+    /// The type of the sequence.
+    ty: Option<Ty>,
 }
 
 /// What the pinned `VarVisitor` finds in the body of a loop.
@@ -147,9 +145,8 @@ fn exclusive(typed: &Typed<'_, '_>, receiver: Option<Ty>, name: &str) -> Option<
     }
 }
 
-// The pinned `VarVisitor::visit_expr`. Byte 0 of the tree of `e` is byte `at` of the file. With `mutable`, the place is
-// mutable.
-fn visit(typed: &Typed<'_, '_>, var: usize, w: &mut Walk, e: Node<'_>, at: usize, mutable: bool, depth: usize) {
+// The pinned `VarVisitor::visit_expr`. With `mutable`, the place is mutable.
+fn visit(typed: &Typed<'_, '_>, var: usize, w: &mut Walk, e: Node<'_>, mutable: bool, depth: usize) {
     let Some(depth) = depth.checked_sub(1) else {
         w.unknown = true;
         return;
@@ -161,9 +158,8 @@ fn visit(typed: &Typed<'_, '_>, var: usize, w: &mut Walk, e: Node<'_>, at: usize
         return;
     }
     let locals = typed.locals();
-    let shifted = |n: Node<'_>| n.range().start + at..n.range().end + at;
     let uses = |n: Node<'_>| {
-        let r = shifted(n);
+        let r = n.range();
         locals.names(var).any(|u| r.start <= u.start && u.end <= r.end)
     };
     // A macro call: its group as an expression.
@@ -171,21 +167,21 @@ fn visit(typed: &Typed<'_, '_>, var: usize, w: &mut Walk, e: Node<'_>, at: usize
         && let Some(group) = child(e, N::TokenTree)
     {
         match group.parse_expression() {
-            Some(tree) => visit(typed, var, w, tree.root(), at + group.range().start, false, depth),
-            None => w.opaque.push(shifted(group)),
+            Some(tree) => visit(typed, var, w, tree.root(), false, depth),
+            None => w.opaque.push(group.range()),
         }
         return;
     }
     if let Some((seq, idx)) = indexed(e)
-        && !index(typed, var, w, (e, seq, idx), at, mutable)
+        && !index(typed, var, w, (e, seq, idx), mutable)
     {
         return;
     }
     if e.kind() == N::Path {
         if single(e)
-            && let Some(local) = locals.at(e.range().start + at)
+            && let Some(local) = locals.at(e.range().start)
         {
-            w.seen.insert(e.range().start + at);
+            w.seen.insert(e.range().start);
             if local == var {
                 w.other = true;
             } else {
@@ -194,10 +190,9 @@ fn visit(typed: &Typed<'_, '_>, var: usize, w: &mut Walk, e: Node<'_>, at: usize
         }
         return;
     }
-    let ty = |n: Node<'_>| if at == 0 { typed.ty(n) } else { None };
     let borrowed = |n: Node<'_>| {
         prefix(n).is_some_and(|(o, _)| o.replace(char::is_whitespace, "") == "&mut")
-            || ty(n).is_some_and(|t| matches!(t, Ty::Ref(true, _)))
+            || typed.ty(n).is_some_and(|t| matches!(t, Ty::Ref(true, _)))
     };
     if let Some([lhs, o, rhs]) = binary(e).filter(|_| e.kind() == N::Binary)
         && matches!(
@@ -205,13 +200,13 @@ fn visit(typed: &Typed<'_, '_>, var: usize, w: &mut Walk, e: Node<'_>, at: usize
             "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "^=" | "&=" | "|=" | "<<=" | ">>="
         )
     {
-        visit(typed, var, w, lhs, at, true, depth);
-        visit(typed, var, w, rhs, at, false, depth);
+        visit(typed, var, w, lhs, true, depth);
+        visit(typed, var, w, rhs, false, depth);
         return;
     }
     if let Some((o, operand)) = prefix(e) {
         let exclusive = o.replace(char::is_whitespace, "") == "&mut";
-        visit(typed, var, w, operand, at, mutable || exclusive, depth);
+        visit(typed, var, w, operand, mutable || exclusive, depth);
         return;
     }
     if let (Some(name), Some(receiver)) = (method_name(e), e.method_receiver()) {
@@ -219,13 +214,13 @@ fn visit(typed: &Typed<'_, '_>, var: usize, w: &mut Walk, e: Node<'_>, at: usize
             w.unknown = true;
             return;
         }
-        let taken = exclusive(typed, ty(receiver), name);
+        let taken = exclusive(typed, typed.ty(receiver), name);
         if taken.is_none() && uses(receiver) {
             w.unsure.insert(base(receiver).map_or("*", src).to_owned());
         }
-        visit(typed, var, w, receiver, at, taken == Some(true), depth);
+        visit(typed, var, w, receiver, taken == Some(true), depth);
         for a in e.child_nodes().skip(1) {
-            visit(typed, var, w, a, at, borrowed(a), depth);
+            visit(typed, var, w, a, borrowed(a), depth);
         }
         return;
     }
@@ -235,14 +230,14 @@ fn visit(typed: &Typed<'_, '_>, var: usize, w: &mut Walk, e: Node<'_>, at: usize
             .trim_start()
             .starts_with('(')
     {
-        visit(typed, var, w, callee, at, mutable, depth);
+        visit(typed, var, w, callee, mutable, depth);
         for a in e.child_nodes().skip(1) {
-            visit(typed, var, w, a, at, borrowed(a), depth);
+            visit(typed, var, w, a, borrowed(a), depth);
         }
         return;
     }
     for c in e.child_nodes() {
-        visit(typed, var, w, c, at, mutable, depth);
+        visit(typed, var, w, c, mutable, depth);
     }
 }
 
@@ -253,16 +248,14 @@ fn index(
     var: usize,
     w: &mut Walk,
     (e, seq, idx): (Node<'_>, Node<'_>, Node<'_>),
-    at: usize,
     mutable: bool,
 ) -> bool {
     let locals = typed.locals();
-    let shifted = |r: Span| r.start + at..r.end + at;
     let uses = |n: Node<'_>| {
-        let r = shifted(n.range());
+        let r = n.range();
         locals.names(var).any(|u| r.start <= u.start && u.end <= r.end)
     };
-    let alone = |n: Node<'_>| identifier(n) && locals.at(n.range().start + at) == Some(var);
+    let alone = |n: Node<'_>| identifier(n) && locals.at(n.range().start) == Some(var);
     let (mut count, mut direct) = (0, true);
     if uses(idx) {
         count += 1;
@@ -288,7 +281,7 @@ fn index(
             (base, fields) = (inner, None);
         } else if let Some((inner, name)) = field(base) {
             if let Some(list) = &mut fields {
-                list.insert(0, name.to_owned());
+                list.insert(0, name);
             }
             base = inner;
         } else {
@@ -302,14 +295,14 @@ fn index(
     }
     if base.kind() == N::Aggregate && src(base).starts_with('[') {
         w.unnamed = true;
-        w.covered.push(shifted(e.range()));
+        w.covered.push(e.range());
         return false;
     }
     if !single(base) {
         return true;
     }
     let name = src(base).to_owned();
-    let start = base.range().start + at;
+    let start = base.range().start;
     // A local, a constant or a static of the crate. Another name, such as a constant of another crate, is unknown.
     if locals.at(start).is_none() && !typed.global(start, &name) {
         w.unknown = true;
@@ -318,22 +311,21 @@ fn index(
     if mutable {
         w.mutable.insert(name.clone());
     }
-    w.covered.push(shifted(e.range()));
+    w.covered.push(e.range());
     if !direct {
         w.indirect = true;
         return false;
     }
     let key = spanless(nested);
     match w.direct.iter_mut().find(|d| d.name == name && d.key == key) {
-        Some(d) => d.index = shifted(span),
+        Some(d) => d.index = span,
         None => w.direct.push(Direct {
             name,
             key,
             text: src(nested).to_owned(),
             at: start,
-            fields,
-            index: shifted(span),
-            node: (at == 0).then(|| (nested.range(), nested.kind())),
+            index: span,
+            ty: typed.ty(nested).or_else(|| typed.place(start, src(base), &fields?)),
         }),
     }
     false
@@ -361,7 +353,7 @@ pub(super) fn check(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, out: &mut O
     let locals = typed.locals();
     let Some(var) = locals.at(p.range().start) else { return };
     let mut w = Walk::default();
-    visit(typed, var, &mut w, body, 0, false, DEPTH);
+    visit(typed, var, &mut w, body, false, DEPTH);
     let [d] = w.direct.as_slice() else { return };
     if w.unknown || w.indirect || w.unnamed {
         return;
@@ -402,18 +394,8 @@ pub(super) fn check(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, out: &mut O
     if declared.is_some_and(|l| inside(&l.name, &n.range())) {
         return;
     }
-    let ty = match &d.node {
-        Some((r, kind)) => f
-            .descendants()
-            .find(|x| x.range() == *r && x.kind() == *kind)
-            .and_then(|x| typed.ty(x)),
-        None => d.fields.as_ref().and_then(|list| {
-            let list: Vec<&str> = list.iter().map(String::as_str).collect();
-            typed.place(d.at, &d.name, &list)
-        }),
-    };
-    let Some(ty) = ty else { return };
-    let own = match &ty {
+    let Some(ty) = &d.ty else { return };
+    let own = match ty {
         Ty::Ref(_, inner) => &**inner,
         other => other,
     };

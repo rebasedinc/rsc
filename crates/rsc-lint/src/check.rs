@@ -528,7 +528,7 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
         let mut groups = Vec::new();
         for owner in root.descendants_pruned(opaque) {
             for group in groups.extract_if(.., |g: &mut SyntaxNode<'t>| g.range().start < owner.range().start) {
-                self.group(group, 0, GROUP_DEPTH)?;
+                self.group(group, GROUP_DEPTH)?;
             }
             self.visit(owner)?;
             if self.reads_groups(owner) {
@@ -536,7 +536,7 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
             }
         }
         for group in groups {
-            self.group(group, 0, GROUP_DEPTH)?;
+            self.group(group, GROUP_DEPTH)?;
         }
         Ok(())
     }
@@ -546,15 +546,10 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
         !self.scopes.registry.by_syntax.is_empty() && owner.child_nodes().any(|n| n.kind() == NodeKind::TokenTree)
     }
 
-    // The expression in a macro group, such as the arguments of `println!`, `assert!` or `vec!`, at `base` in the file.
+    // The expression in a macro group, such as the arguments of `println!`, `assert!` or `vec!`.
     // A macro call in it takes its own group after its path. A group that holds no expression stays opaque.
-    pub(super) fn group(&mut self, group: SyntaxNode<'_>, base: usize, depth: usize) -> Result<(), CheckError<'a>> {
-        let base = base + group.range().start;
-        let source = self.source;
-        let (Some(depth), Some(text)) = (depth.checked_sub(1), source.get(base..base + group.range().len())) else {
-            return Ok(());
-        };
-        let Some(tree) = group.parse_expression() else {
+    pub(super) fn group(&mut self, group: SyntaxNode<'_>, depth: usize) -> Result<(), CheckError<'a>> {
+        let (Some(depth), Some(tree)) = (depth.checked_sub(1), group.parse_expression()) else {
             return Ok(());
         };
         let mut nested = Vec::new();
@@ -562,27 +557,26 @@ impl<'a, 't> Evaluation<'_, 'a, 't> {
             self.remaining = self
                 .remaining
                 .checked_sub(1)
-                .ok_or_else(|| CheckError::Work(base..base + text.len()))?;
+                .ok_or_else(|| CheckError::Work(group.range()))?;
             for inner in nested.extract_if(.., |g: &mut SyntaxNode<'_>| g.range().start < owner.range().start) {
-                self.group(inner, base, depth)?;
+                self.group(inner, depth)?;
             }
             if owner.kind() == NodeKind::Path && !self.scopes.registry.paths() {
                 continue;
             }
-            let Some((form, range)) = written(owner, text, &mut self.words) else {
+            let Some((form, range)) = written(owner, self.source, &mut self.words) else {
                 continue;
             };
-            let range = base + range.start..base + range.end;
             if form != Form::Method {
                 self.imports.expand(range.start, &mut self.words);
             }
-            self.matched(base + owner.range().start, form, range)?;
+            self.matched(owner.range().start, form, range)?;
             if form == Form::Macro {
                 nested.extend(owner.child_nodes().filter(|n| n.kind() == NodeKind::TokenTree));
             }
         }
         for inner in nested {
-            self.group(inner, base, depth)?;
+            self.group(inner, depth)?;
         }
         Ok(())
     }

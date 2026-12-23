@@ -205,10 +205,6 @@ fn name(source: &[u8], range: &Range<usize>) -> Box<[u8]> {
     text.strip_prefix(b"r#").unwrap_or(text).into()
 }
 
-fn shifted(range: &Range<usize>, at: usize) -> Range<usize> {
-    range.start + at..range.end + at
-}
-
 /// The single identifier of a path with one segment and no arguments.
 fn single(path: SyntaxNode<'_>) -> Option<Range<usize>> {
     match significant(path).as_slice() {
@@ -364,20 +360,19 @@ impl Walk<'_> {
     }
 
     /// Records the name at `range` of `source` as a use of its local in `space`, when one is in scope.
-    fn used(&mut self, space: Space, source: &[u8], range: &Range<usize>, at: usize) -> bool {
-        if self.holds(&shifted(range, at)) {
+    fn used(&mut self, space: Space, source: &[u8], range: &Range<usize>) -> bool {
+        if self.holds(range) {
             self.reached();
         }
-        let Some(local) = self.lookup(space, &name(source, range), at + range.start) else {
+        let Some(local) = self.lookup(space, &name(source, range), range.start) else {
             return false;
         };
-        self.names.push((shifted(range, at), local));
+        self.names.push((range.clone(), local));
         true
     }
 
     /// Whether `cfg` removes the code at `range` of a node. Code that the host cannot decide stays in the walk.
-    fn removed(&mut self, range: &Range<usize>, at: usize) -> bool {
-        let range = shifted(range, at);
+    fn removed(&mut self, range: &Range<usize>) -> bool {
         let mut undecided = false;
         for (part, active) in &self.conditional {
             if part.start <= range.start && range.end <= part.end {
@@ -407,15 +402,15 @@ impl Walk<'_> {
                 N::Generics => self.generics(child),
                 N::Parameter => {
                     let mut bound = Bound::new();
-                    self.parameter(child, 0, &mut bound);
+                    self.parameter(child, &mut bound);
                     let alone = sole(child, &bound);
                     self.bind(bound, LocalKind::Parameter);
                     if alone && let Some(local) = self.locals.last_mut() {
                         local.ty = child.child_nodes().find(|n| n.kind() == N::Type).map(|n| n.range());
                     }
                 }
-                N::Type | N::Where => self.ty(child, 0),
-                N::Block => self.expr(child, 0),
+                N::Type | N::Where => self.ty(child),
+                N::Block => self.expr(child),
                 _ => {}
             }
         }
@@ -451,29 +446,29 @@ impl Walk<'_> {
                 Element::Node(node) if node.kind() == N::LifetimeParameter => {
                     for (kind, range) in node.tokens().skip(1) {
                         if matches!(kind, Kind::Lifetime | Kind::RawLifetime) {
-                            self.used(Space::Lifetime, source, &range, 0);
+                            self.used(Space::Lifetime, source, &range);
                         }
                     }
                 }
-                Element::Node(node) if node.kind() != N::TypeParameter => self.ty(*node, 0),
+                Element::Node(node) if node.kind() != N::TypeParameter => self.ty(*node),
                 _ => {}
             }
         }
     }
 
     /// Walks the type of a parameter and gives the names that its pattern binds, `self` included.
-    fn parameter(&mut self, parameter: SyntaxNode<'_>, at: usize, bound: &mut Bound) {
-        if self.removed(&parameter.range(), at) {
+    fn parameter(&mut self, parameter: SyntaxNode<'_>, bound: &mut Bound) {
+        if self.removed(&parameter.range()) {
             return;
         }
         for element in significant(parameter) {
             match element {
-                Element::Node(node) if node.kind() == N::Pattern => self.pattern(node, at, bound),
-                Element::Node(node) if node.kind() == N::Type => self.ty(node, at),
+                Element::Node(node) if node.kind() == N::Pattern => self.pattern(node, bound),
+                Element::Node(node) if node.kind() == N::Type => self.ty(node),
                 Element::Token(Kind::Keyword, range)
                     if parameter.source().get(range.clone()) == Some(b"self".as_slice()) =>
                 {
-                    bound.push((name(parameter.source(), &range), shifted(&range, at)));
+                    bound.push((name(parameter.source(), &range), range));
                 }
                 _ => {}
             }
@@ -481,8 +476,8 @@ impl Walk<'_> {
     }
 
     /// Gives the names that `pattern` binds, and walks its other parts.
-    fn pattern(&mut self, pattern: SyntaxNode<'_>, at: usize, bound: &mut Bound) {
-        if self.removed(&pattern.range(), at) || !self.enter() {
+    fn pattern(&mut self, pattern: SyntaxNode<'_>, bound: &mut Bound) {
+        if self.removed(&pattern.range()) || !self.enter() {
             return;
         }
         let source = pattern.source();
@@ -504,31 +499,29 @@ impl Walk<'_> {
                             || first.is_some_and(|byte| byte.is_ascii_lowercase() || *byte == b'_' || !byte.is_ascii())
                     });
                     match binding {
-                        Some(range) if !constructor && !ranged => {
-                            bound.push((name(source, &range), shifted(&range, at)))
-                        }
-                        _ => self.type_path(*node, at),
+                        Some(range) if !constructor && !ranged => bound.push((name(source, &range), range)),
+                        _ => self.type_path(*node),
                     }
                 }
                 Element::Token(Kind::Ident | Kind::RawIdent, range) => {
-                    bound.push((name(source, range), shifted(range, at)));
+                    bound.push((name(source, range), range.clone()));
                 }
-                Element::Node(node) if node.kind() == N::Pattern => self.pattern(*node, at, bound),
-                Element::Node(node) if node.kind() == N::PatternField && !self.removed(&node.range(), at) => {
+                Element::Node(node) if node.kind() == N::Pattern => self.pattern(*node, bound),
+                Element::Node(node) if node.kind() == N::PatternField && !self.removed(&node.range()) => {
                     let parts = significant(*node);
                     match parts.iter().find_map(|part| match part {
                         Element::Node(inner) if inner.kind() == N::Pattern => Some(*inner),
                         _ => None,
                     }) {
-                        Some(inner) => self.pattern(inner, at, bound),
+                        Some(inner) => self.pattern(inner, bound),
                         None => {
                             if let Some(Element::Token(Kind::Ident | Kind::RawIdent, range)) = parts.last() {
-                                bound.push((name(source, range), shifted(range, at)));
+                                bound.push((name(source, range), range.clone()));
                             }
                         }
                     }
                 }
-                Element::Node(node) if node.kind() == N::Block => self.expr(*node, at),
+                Element::Node(node) if node.kind() == N::Block => self.expr(*node),
                 _ => {}
             }
         }
@@ -536,9 +529,9 @@ impl Walk<'_> {
     }
 
     /// Walks a type, its paths and its lifetimes.
-    fn ty(&mut self, node: SyntaxNode<'_>, at: usize) {
+    fn ty(&mut self, node: SyntaxNode<'_>) {
         if node.kind() == N::Path {
-            self.type_path(node, at);
+            self.type_path(node);
             return;
         }
         if !self.enter() {
@@ -547,13 +540,13 @@ impl Walk<'_> {
         for element in significant(node) {
             match element {
                 Element::Node(child) => match child.kind() {
-                    N::Path => self.type_path(child, at),
-                    N::Type | N::Generics | N::Where | N::Parameter => self.ty(child, at),
+                    N::Path => self.type_path(child),
+                    N::Type | N::Generics | N::Where | N::Parameter => self.ty(child),
                     N::Pattern | N::Literal | N::TokenTree | N::Attribute => {}
-                    _ => self.expr(child, at),
+                    _ => self.expr(child),
                 },
                 Element::Token(Kind::Lifetime | Kind::RawLifetime, range) => {
-                    self.used(Space::Lifetime, node.source(), &range, at);
+                    self.used(Space::Lifetime, node.source(), &range);
                 }
                 Element::Token(..) => {}
             }
@@ -562,47 +555,47 @@ impl Walk<'_> {
     }
 
     /// A path in a type: its first segment can name a type parameter, or a const parameter when it is alone.
-    fn type_path(&mut self, path: SyntaxNode<'_>, at: usize) {
+    fn type_path(&mut self, path: SyntaxNode<'_>) {
         let elements = significant(path);
         if let Some(Element::Token(Kind::Ident | Kind::RawIdent, range)) = elements.first()
-            && !self.used(Space::Type, path.source(), range, at)
+            && !self.used(Space::Type, path.source(), range)
             && elements.len() == 1
-            && let Some(local) = self.lookup(Space::Value, &name(path.source(), range), at + range.start)
+            && let Some(local) = self.lookup(Space::Value, &name(path.source(), range), range.start)
             && self
                 .locals
                 .get(local)
                 .is_some_and(|local| local.kind == LocalKind::Generic)
         {
-            self.names.push((shifted(range, at), local));
+            self.names.push((range.clone(), local));
         }
         for child in path.child_nodes() {
-            self.ty(child, at);
+            self.ty(child);
         }
     }
 
     /// A path in an expression: a value when it has one segment, else its first segment can name a type parameter.
-    fn value_path(&mut self, path: SyntaxNode<'_>, at: usize) {
+    fn value_path(&mut self, path: SyntaxNode<'_>) {
         let elements = significant(path);
         match elements.as_slice() {
             [Element::Token(Kind::Ident | Kind::RawIdent, range)] => {
-                self.used(Space::Value, path.source(), range, at);
+                self.used(Space::Value, path.source(), range);
             }
             [Element::Token(Kind::Keyword, range)] if path.source().get(range.clone()) == Some(b"self".as_slice()) => {
-                self.used(Space::Value, path.source(), range, at);
+                self.used(Space::Value, path.source(), range);
             }
             [Element::Token(Kind::Ident | Kind::RawIdent, range), ..] => {
-                self.used(Space::Type, path.source(), range, at);
+                self.used(Space::Type, path.source(), range);
             }
             _ => {}
         }
         for child in path.child_nodes() {
-            self.ty(child, at);
+            self.ty(child);
         }
     }
 
     /// Walks an expression, a statement or a block.
-    fn expr(&mut self, node: SyntaxNode<'_>, at: usize) {
-        if node.kind() == N::Attribute || self.removed(&node.range(), at) || !self.enter() {
+    fn expr(&mut self, node: SyntaxNode<'_>) {
+        if node.kind() == N::Attribute || self.removed(&node.range()) || !self.enter() {
             return;
         }
         match node.kind() {
@@ -610,41 +603,41 @@ impl Walk<'_> {
                 let mark = self.mark();
                 // Each item of the block hides an outer local of its name in the whole block.
                 for item in node.child_nodes() {
-                    if let Some(named) = item_name(item).filter(|_| !self.removed(&item.range(), at)) {
+                    if let Some(named) = item_name(item).filter(|_| !self.removed(&item.range())) {
                         self.scopes[Space::Value as usize].push((named.clone(), None));
                         self.scopes[Space::Type as usize].push((named, None));
                     }
                 }
-                self.sequence(node, &significant(node), at);
-                self.reset(mark, node.range().end + at);
+                self.sequence(node, &significant(node));
+                self.reset(mark, node.range().end);
             }
-            N::Statement if keyword(node, unattributed(node).first(), b"let") => self.local(node, at),
-            N::Path => self.value_path(node, at),
-            N::Expression => self.expression(node, at),
-            N::Aggregate => self.aggregate(node, at),
-            N::Condition | N::LetChain | N::Let => self.condition(node, at),
+            N::Statement if keyword(node, unattributed(node).first(), b"let") => self.local(node),
+            N::Path => self.value_path(node),
+            N::Expression => self.expression(node),
+            N::Aggregate => self.aggregate(node),
+            N::Condition | N::LetChain | N::Let => self.condition(node),
             N::Pattern => {
                 let mut bound = Bound::new();
-                self.pattern(node, at, &mut bound);
+                self.pattern(node, &mut bound);
                 self.bind(bound, LocalKind::Binding);
             }
-            N::Type | N::Generics | N::Where => self.ty(node, at),
+            N::Type | N::Generics | N::Where => self.ty(node),
             N::Item | N::Visibility | N::TokenTree | N::Literal | N::Operator | N::Error => {}
-            _ => self.sequence(node, &significant(node), at),
+            _ => self.sequence(node, &significant(node)),
         }
         self.depth -= 1;
     }
 
     /// Walks the nodes of `elements`, which belong to `node`. A lifetime and a colon before a node label it, and a path,
     /// `!` and a group are a macro call.
-    fn sequence(&mut self, node: SyntaxNode<'_>, elements: &[Element<'_>], at: usize) {
+    fn sequence(&mut self, node: SyntaxNode<'_>, elements: &[Element<'_>]) {
         let mut index = 0;
         while let Some(element) = elements.get(index) {
             let start = match element {
                 Element::Token(_, range) => range.start,
                 Element::Node(child) => child.range().start,
             };
-            if self.probe.is_some_and(|probe| probe <= start + at) {
+            if self.probe.is_some_and(|probe| probe <= start) {
                 self.reached();
             }
             match element {
@@ -655,10 +648,10 @@ impl Walk<'_> {
                             Space::Label,
                             LocalKind::Label,
                             name(node.source(), range),
-                            shifted(range, at),
+                            range.clone(),
                         );
-                        self.expr(*target, at);
-                        self.reset(mark, target.range().end + at);
+                        self.expr(*target);
+                        self.reset(mark, target.range().end);
                         index += 2;
                     }
                 }
@@ -666,11 +659,11 @@ impl Walk<'_> {
                     if let Some(Element::Node(group)) = elements.get(index + 2)
                         && group.kind() == N::TokenTree
                     {
-                        self.macro_call(*group, at);
+                        self.macro_call(*group);
                         index += 2;
                     }
                 }
-                Element::Node(child) => self.expr(*child, at),
+                Element::Node(child) => self.expr(*child),
                 Element::Token(..) => {}
             }
             index += 1;
@@ -678,7 +671,7 @@ impl Walk<'_> {
     }
 
     /// A `let` statement: its type, initializer and `else` block see the names before it, and its names follow it.
-    fn local(&mut self, statement: SyntaxNode<'_>, at: usize) {
+    fn local(&mut self, statement: SyntaxNode<'_>) {
         let mut bound = Bound::new();
         let (mut patterned, mut assigned, mut alone, mut ty) = (false, false, false, None);
         let mut rest = Vec::new();
@@ -686,21 +679,21 @@ impl Walk<'_> {
             match element {
                 Element::Node(node) if node.kind() == N::Pattern && !patterned => {
                     patterned = true;
-                    self.pattern(node, at, &mut bound);
+                    self.pattern(node, &mut bound);
                     alone = sole(node, &bound);
                 }
                 Element::Node(node) if node.kind() == N::Type && !assigned => {
-                    ty = Some(shifted(&node.range(), at));
-                    self.ty(node, at);
+                    ty = Some(node.range());
+                    self.ty(node);
                 }
                 Element::Token(Kind::Punct(b'='), _) if !assigned => assigned = true,
                 _ if assigned => rest.push(element),
                 _ => {}
             }
         }
-        self.sequence(statement, &rest, at);
+        self.sequence(statement, &rest);
         // The names of a `let` follow it, so a probe inside it does not see them.
-        let range = shifted(&statement.range(), at);
+        let range = statement.range();
         if self.probe.is_some_and(|probe| range.start < probe && probe < range.end) {
             self.reached();
         }
@@ -708,21 +701,21 @@ impl Walk<'_> {
         if alone && let Some(local) = self.locals.last_mut() {
             local.ty = ty;
             local.value = rest.iter().find_map(|element| match element {
-                Element::Node(node) => Some(shifted(&node.range(), at)),
+                Element::Node(node) => Some(node.range()),
                 Element::Token(..) => None,
             });
         }
     }
 
     /// The `let` of a condition binds names for the rest of its chain and for the block that the condition guards.
-    fn condition(&mut self, node: SyntaxNode<'_>, at: usize) {
+    fn condition(&mut self, node: SyntaxNode<'_>) {
         if node.kind() == N::Let {
             let mut bound = Bound::new();
             for child in node.child_nodes() {
                 if child.kind() == N::Pattern {
-                    self.pattern(child, at, &mut bound);
+                    self.pattern(child, &mut bound);
                 } else {
-                    self.expr(child, at);
+                    self.expr(child);
                 }
             }
             self.bind(bound, LocalKind::Binding);
@@ -730,13 +723,13 @@ impl Walk<'_> {
         }
         for child in node.child_nodes() {
             match child.kind() {
-                N::Let | N::LetChain | N::Condition => self.condition(child, at),
-                _ => self.expr(child, at),
+                N::Let | N::LetChain | N::Condition => self.condition(child),
+                _ => self.expr(child),
             }
         }
     }
 
-    fn expression(&mut self, node: SyntaxNode<'_>, at: usize) {
+    fn expression(&mut self, node: SyntaxNode<'_>) {
         let elements = significant(node);
         let first = elements.first();
         let word = |word: &[u8]| keyword(node, first, word);
@@ -746,16 +739,16 @@ impl Walk<'_> {
             let mut guarded = false;
             for child in node.child_nodes() {
                 match child.kind() {
-                    N::Condition if !guarded => self.condition(child, at),
+                    N::Condition if !guarded => self.condition(child),
                     N::Block if !guarded => {
-                        self.expr(child, at);
-                        self.reset(mark, child.range().end + at);
+                        self.expr(child);
+                        self.reset(mark, child.range().end);
                         guarded = true;
                     }
-                    _ => self.expr(child, at),
+                    _ => self.expr(child),
                 }
             }
-            self.reset(mark, node.range().end + at);
+            self.reset(mark, node.range().end);
         } else if word(b"for") {
             // `for`, the pattern, `in`, the iterator, and the body last. The pattern binds names for the body.
             let nodes: Vec<_> = node.child_nodes().collect();
@@ -763,10 +756,10 @@ impl Walk<'_> {
                 && pattern.kind() == N::Pattern
             {
                 let mut bound = Bound::new();
-                self.pattern(*pattern, at, &mut bound);
+                self.pattern(*pattern, &mut bound);
                 let alone = sole(*pattern, &bound);
                 for node in iterator {
-                    self.expr(*node, at);
+                    self.expr(*node);
                 }
                 let mark = self.mark();
                 self.bind(bound, LocalKind::Binding);
@@ -774,53 +767,53 @@ impl Walk<'_> {
                     && let [single] = iterator
                     && let Some(local) = self.locals.last_mut()
                 {
-                    local.iterator = Some(shifted(&single.range(), at));
+                    local.iterator = Some(single.range());
                 }
-                self.expr(*body, at);
-                self.reset(mark, body.range().end + at);
+                self.expr(*body);
+                self.reset(mark, body.range().end);
             }
         } else if word(b"match") {
-            self.arms(node, &elements, at);
+            self.arms(node, &elements);
         } else if word(b"break") || word(b"continue") {
             for element in &elements {
                 match element {
                     Element::Token(Kind::Lifetime | Kind::RawLifetime, range) => {
-                        self.used(Space::Label, node.source(), range, at);
+                        self.used(Space::Label, node.source(), range);
                     }
-                    Element::Node(child) => self.expr(*child, at),
+                    Element::Node(child) => self.expr(*child),
                     Element::Token(..) => {}
                 }
             }
         } else if elements.iter().any(|element| punct(Some(element), b'|')) {
-            self.closure(node, at);
+            self.closure(node);
         } else {
-            self.sequence(node, &elements, at);
+            self.sequence(node, &elements);
         }
     }
 
     /// The arms of a `match`: each pattern binds names for its guard and its body.
-    fn arms(&mut self, node: SyntaxNode<'_>, elements: &[Element<'_>], at: usize) {
+    fn arms(&mut self, node: SyntaxNode<'_>, elements: &[Element<'_>]) {
         let mut opened = false;
         let mut arm = None;
         let mut body = false;
         for element in elements {
             match element {
-                Element::Node(child) if !opened => self.expr(*child, at),
+                Element::Node(child) if !opened => self.expr(*child),
                 Element::Token(Kind::Punct(b'{'), _) if !opened => opened = true,
                 Element::Node(child) if child.kind() == N::Pattern && arm.is_none() => {
                     let mark = self.mark();
                     let mut bound = Bound::new();
-                    self.pattern(*child, at, &mut bound);
+                    self.pattern(*child, &mut bound);
                     self.bind(bound, LocalKind::Binding);
                     arm = Some(mark);
                     body = false;
                 }
-                Element::Node(child) if child.kind() == N::Condition && !body => self.condition(*child, at),
+                Element::Node(child) if child.kind() == N::Condition && !body => self.condition(*child),
                 Element::Token(Kind::Punct(b'>'), _) if arm.is_some() => body = true,
                 Element::Node(child) if body => {
-                    self.expr(*child, at);
+                    self.expr(*child);
                     if let Some(mark) = arm.take() {
-                        self.reset(mark, child.range().end + at);
+                        self.reset(mark, child.range().end);
                     }
                     body = false;
                 }
@@ -828,44 +821,44 @@ impl Walk<'_> {
             }
         }
         if let Some(mark) = arm {
-            self.reset(mark, node.range().end + at);
+            self.reset(mark, node.range().end);
         }
     }
 
     /// A closure: its parameters bind names for its body.
-    fn closure(&mut self, node: SyntaxNode<'_>, at: usize) {
+    fn closure(&mut self, node: SyntaxNode<'_>) {
         let mark = self.mark();
         let mut bound = Bound::new();
         for child in node.child_nodes() {
             match child.kind() {
-                N::Parameter => self.parameter(child, at, &mut bound),
-                N::Type => self.ty(child, at),
+                N::Parameter => self.parameter(child, &mut bound),
+                N::Type => self.ty(child),
                 _ => {
                     self.bind(core::mem::take(&mut bound), LocalKind::Binding);
-                    self.expr(child, at);
+                    self.expr(child);
                 }
             }
         }
-        self.reset(mark, node.range().end + at);
+        self.reset(mark, node.range().end);
     }
 
     /// A struct expression: a field with no value names a local of its name.
-    fn aggregate(&mut self, node: SyntaxNode<'_>, at: usize) {
+    fn aggregate(&mut self, node: SyntaxNode<'_>) {
         let elements = significant(node);
         let fields = matches!(elements.first(), Some(Element::Node(path)) if path.kind() == N::Path)
             && punct(elements.get(1), b'{');
         if !fields {
-            self.sequence(node, &elements, at);
+            self.sequence(node, &elements);
             return;
         }
         for (index, element) in elements.iter().enumerate().skip(1) {
             match element {
                 Element::Token(Kind::Ident | Kind::RawIdent, range)
-                    if !punct(elements.get(index + 1), b':') && !self.removed(range, at) =>
+                    if !punct(elements.get(index + 1), b':') && !self.removed(range) =>
                 {
-                    self.used(Space::Value, node.source(), range, at);
+                    self.used(Space::Value, node.source(), range);
                 }
-                Element::Node(child) => self.expr(*child, at),
+                Element::Node(child) => self.expr(*child),
                 Element::Token(..) => {}
             }
         }
@@ -873,15 +866,15 @@ impl Walk<'_> {
 
     /// A macro call: the inline arguments of its strings, then its group as an expression, or each identifier of the
     /// group that names a local value in scope.
-    fn macro_call(&mut self, group: SyntaxNode<'_>, at: usize) {
+    fn macro_call(&mut self, group: SyntaxNode<'_>) {
         let source = group.source();
         for element in group.children() {
             if let Element::Token(Kind::Literal(form), range) = element {
-                self.format(form, source, &range, at);
+                self.format(form, source, &range);
             }
         }
         if let Some(tree) = group.parse_expression() {
-            self.expr(tree.root(), at + group.range().start);
+            self.expr(tree.root());
             return;
         }
         let tokens: Vec<_> = (group.tokens())
@@ -895,13 +888,13 @@ impl Walk<'_> {
             let named = matches!(kind, Kind::Ident | Kind::RawIdent)
                 || *kind == Kind::Keyword && source.get(range.clone()) == Some(b"self".as_slice());
             if named && !member {
-                self.used(Space::Value, source, range, at);
+                self.used(Space::Value, source, range);
             }
         }
     }
 
     /// The inline arguments of a format string. An invalid placeholder hides no other one.
-    fn format(&mut self, form: Literal, source: &[u8], range: &Range<usize>, at: usize) {
+    fn format(&mut self, form: Literal, source: &[u8], range: &Range<usize>) {
         let text = source
             .get(range.clone())
             .and_then(|text| core::str::from_utf8(text).ok());
@@ -914,7 +907,11 @@ impl Walk<'_> {
             .flatten()
         {
             if matches!(argument.position, Position::Name(_)) {
-                self.used(Space::Value, source, &shifted(&argument.range, range.start), at);
+                self.used(
+                    Space::Value,
+                    source,
+                    &(range.start + argument.range.start..range.start + argument.range.end),
+                );
             }
         }
     }

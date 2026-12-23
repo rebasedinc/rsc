@@ -61,14 +61,13 @@ fn placeholders(literal: &str, named: &[&str]) -> Option<Vec<Placeholder>> {
         .collect()
 }
 
-/// A direct call of a formatting macro: its name, its format string, the arguments after the string, the placeholders
-/// of the string, and the file offset of the token tree that holds the literal and the arguments.
+/// A direct call of a formatting macro: its name, its format string, the arguments after the string and the placeholders
+/// of the string.
 struct Call<'a> {
     name: &'a str,
     literal: Node<'a>,
     values: &'a [Node<'a>],
     list: Vec<Placeholder>,
-    base: usize,
 }
 
 // The value of an argument, without the name of a named argument `name = value`.
@@ -244,12 +243,9 @@ fn newline(n: Node<'_>, head: Span, call: &Call<'_>, out: &mut Output) {
         format!("using `{name}!()` with a format string that ends in a single newline"),
         n.range(),
     );
-    let (start, end) = (
-        call.base + call.literal.range().start,
-        call.base + call.literal.range().end,
-    );
+    let Span { start, end } = call.literal.range();
     let removed = if value == "\n" {
-        let comma = slice(n, call.base..start).rfind(',').map(|i| call.base + i);
+        let comma = slice(n, head.end..start).rfind(',').map(|i| head.end + i);
         match (name, comma) {
             ("write", Some(c)) => c..end,
             ("write", None) => return,
@@ -340,7 +336,6 @@ fn arguments(
         literal,
         values,
         list,
-        base: g.range().start,
     };
     let mut borrowed = Vec::new();
     for p in &call.list {
@@ -371,7 +366,7 @@ fn arguments(
 // shortest output of the format type changes nothing. `n` is the macro call.
 fn specs(root: Node<'_>, n: Node<'_>, call: &Call<'_>, p: &Placeholder, types: &mut Inferred<'_>, out: &mut Output) {
     const RULE: &str = "clippy::unused_format_specs";
-    let start = call.base + call.literal.range().start;
+    let start = call.literal.range().start;
     let whole = start + p.range.start..start + p.range.end;
     let counted = p.counts.iter().any(Option::is_some) || p.options.width.is_some() || p.options.precision.is_some();
     if counted || p.options != Options::default() {
@@ -388,7 +383,7 @@ fn specs(root: Node<'_>, n: Node<'_>, call: &Call<'_>, p: &Placeholder, types: &
         // The byte of a name that a local with such a value can have.
         let named = match plain {
             None => Some(start + p.value.name.start),
-            Some(v) => identifier(v).then(|| call.base + v.range().start),
+            Some(v) => identifier(v).then(|| v.range().start),
         };
         let mut local = || {
             let f = holder(root, n.range().start)?;
@@ -406,10 +401,7 @@ fn specs(root: Node<'_>, n: Node<'_>, call: &Call<'_>, p: &Placeholder, types: &
             // `format!` writes a text that has the width and the precision.
             match value.filter(|v| counted && arguments(*v)).and_then(first) {
                 Some(path) => hit.alternatives(vec![
-                    (
-                        call.base + path.range().start..call.base + path.range().end,
-                        "format".to_owned(),
-                    ),
+                    (path.range().start..path.range().end, "format".to_owned()),
                     (removed, String::new()),
                 ]),
                 None => hit.edit(removed, REVIEW, ""),
@@ -433,7 +425,7 @@ fn borrows(root: Node<'_>, n: Node<'_>, call: &Call<'_>, value: Node<'_>, types:
     while let Some((operator, inner)) = references::prefix(unwrapped(peeled))
         && operator.starts_with('&')
         && !operator.contains("raw")
-        && !open_ended(root, n, call.base, unwrapped(inner), types)
+        && !open_ended(root, n, unwrapped(inner), types)
     {
         peeled = inner;
     }
@@ -443,14 +435,14 @@ fn borrows(root: Node<'_>, n: Node<'_>, call: &Call<'_>, value: Node<'_>, types:
     out.add(
         "clippy::useless_borrows_in_formatting",
         format!("redundant reference in `{}!` argument", call.name),
-        call.base + value.range().start..call.base + value.range().end,
+        value.range(),
     )
     .replace(MACHINE, src(peeled).to_owned());
 }
 
 // Whether an argument of the macro call `n` can lack a size: the target of a dereference, an element or a field. Each
-// other expression gives a value with a size. `base` is the offset of the tokens of the call in the file.
-fn open_ended(root: Node<'_>, n: Node<'_>, base: usize, place: Node<'_>, types: &mut Inferred<'_>) -> bool {
+// other expression gives a value with a size.
+fn open_ended(root: Node<'_>, n: Node<'_>, place: Node<'_>, types: &mut Inferred<'_>) -> bool {
     let target = references::prefix(place).filter(|(o, _)| *o == "*").map(|(_, v)| v);
     let index = (place.kind() == N::Postfix && word(place, "[")).then(|| place.child_nodes().last());
     let field = place.kind() == N::Postfix && arg(place).is_some_and(|o| src(o) == ".") && !word(place, "await");
@@ -461,23 +453,20 @@ fn open_ended(root: Node<'_>, n: Node<'_>, base: usize, place: Node<'_>, types: 
     let typed = holder(root, n.range().start).and_then(|f| types.of(f));
     if let Some(v) = target {
         // The type behind an unknown reference can lack one.
-        let ty = typed.and_then(|t| Some(t.deref(&reached(v, base, t)?)));
+        let ty = typed.and_then(|t| Some(t.deref(&reached(v, t)?)));
         return ty.is_none_or(|t| t == Ty::Unknown || lacks(&t, root, exports));
     }
     if let Some(at) = index {
         // `Index` of another type can give `str` or a slice, as `regex::Captures` does.
         let element = |t: &Typed<'_, '_>| {
-            let (own, at) = (reached(first(place)?, base, t)?, at?);
-            let range = at.kind() == N::Range
-                || t.locals()
-                    .at(base + at.range().start)
-                    .is_some_and(|i| ranged(root, t, i));
+            let (own, at) = (reached(first(place)?, t)?, at?);
+            let range = at.kind() == N::Range || t.locals().at(at.range().start).is_some_and(|i| ranged(root, t, i));
             let known = matches!(own.peeled(), Ty::Std("HashMap" | "BTreeMap", _)) || t.first_element(&own).is_some();
             Some(known && !range)
         };
         return typed.and_then(element) != Some(true);
     }
-    match typed.and_then(|t| reached(place, base, t)) {
+    match typed.and_then(|t| reached(place, t)) {
         Some(ty) => lacks(&ty, root, exports),
         None => stated(place, root),
     }
@@ -491,8 +480,8 @@ fn ranged(root: Node<'_>, typed: &Typed<'_, '_>, local: usize) -> bool {
     })
 }
 
-// The type of a name with its fields in the tokens that start at byte `base` of the file.
-fn reached(n: Node<'_>, base: usize, typed: &Typed<'_, '_>) -> Option<Ty> {
+// The type of a name with its fields.
+fn reached(n: Node<'_>, typed: &Typed<'_, '_>) -> Option<Ty> {
     let (mut fields, mut at) = (Vec::new(), unwrapped(n));
     // Each step enters a child, so the depth of the tree bounds the loop.
     while at.kind() == N::Postfix
@@ -505,8 +494,7 @@ fn reached(n: Node<'_>, base: usize, typed: &Typed<'_, '_>) -> Option<Ty> {
     }
     fields.reverse();
     let name = identifier(at) || src(at) == "self";
-    name.then(|| typed.place(base + at.range().start, src(at), &fields))
-        .flatten()
+    name.then(|| typed.place(at.range().start, src(at), &fields)).flatten()
 }
 
 // Whether a value of the type can lack a size. The last field of a struct decides for the struct.
@@ -564,7 +552,7 @@ fn uninlined(n: Node<'_>, call: &Call<'_>, minor: u32, mixed: bool, out: &mut Ou
     if minor < 58 || n.edition() < Edition::E2021 && panics(call.name) {
         return;
     }
-    let start = call.base + call.literal.range().start;
+    let start = call.literal.range().start;
     let mut fixes = Vec::new();
     // The name replaces the whole width `1$` and the whole precision `.1$` or `.*`.
     let uses = call.list.iter().flat_map(|p| {
@@ -589,10 +577,7 @@ fn uninlined(n: Node<'_>, call: &Call<'_>, minor: u32, mixed: bool, out: &mut Ou
                 start + used.name.start - before.len()..start + used.name.end + usize::from(dollar),
                 format!("{before}{}{after}", src(value)),
             ));
-            fixes.push((
-                call.base + previous.range().end..call.base + value.range().end,
-                String::new(),
-            ));
+            fixes.push((previous.range().end..value.range().end, String::new()));
         } else if used.number || mixed {
             return;
         }
@@ -637,14 +622,13 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, mixed: bool, mac
             let (Some(literal), Some(v)) = (first(tree.root()), arg(tree.root())) else {
                 continue;
             };
-            let base = g.range().start;
             let s = src(literal);
             let Some((i, j)) = s.find('{').zip(s.find('}')).filter(|(i, j)| i < j) else {
                 continue;
             };
-            let start = base + literal.range().start;
+            let start = literal.range().start;
             let field = start + i..start + j + 1;
-            let a = base + v.range().start..base + v.range().end;
+            let a = v.range();
             match (s.get(i..=j), src(path)) {
                 (Some("{}"), "format") => {
                     if src(v).starts_with("format!(") {
@@ -657,7 +641,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, mixed: bool, mac
                         out.add(
                             "clippy::to_string_in_format_args",
                             "`to_string` applied to a type that implements `Display` in `format!` args",
-                            base + x.range().end..a.end,
+                            x.range().end..a.end,
                         )
                         .replace(MACHINE, "");
                     }

@@ -25,7 +25,7 @@ An argument, a field value and a `match` arm have no node of their own. Use `lis
 
 Call `SyntaxNode::parse_expression` on a macro token tree to check one group, including its delimiters.
 The parser uses the original tokens and language edition. It returns `None` if the group has a diagnostic or contains no complete expression.
-Offsets in the new tree start at the opening delimiter. The file tree stays unchanged.
+The new tree keeps the offsets of the file. The file tree stays unchanged.
 
 `SyntaxNode::parse_fragments` parses a group without its delimiters. Your callback selects each fragment or token through `Fragments`, as a macro matcher does.
 A fragment with an error leaves the cursor in front of it, so the callback can select another. The result is `None` if the callback stops or leaves a token.

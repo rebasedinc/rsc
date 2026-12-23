@@ -95,7 +95,7 @@ fn check(f: Node<'_>, test: Span, condition: Node<'_>, then: Node<'_>, typed: &T
         suffix: kind == "suffix",
     };
     let mut found = Vec::new();
-    strip.find(then, 0, User::Other, &mut found);
+    strip.find(then, User::Other, &mut found);
     found.sort_by_key(|r| r.start);
     let Some(first) = found.first().cloned().filter(|_| !strip.changed(then)) else {
         return;
@@ -170,9 +170,8 @@ struct Strip<'a, 'n> {
 }
 
 impl<'n> Strip<'_, 'n> {
-    // Add the range of each stripping under a node of the tree that starts at byte `base` of the file. A closure runs at
-    // another time.
-    fn find(&self, root: Node<'_>, base: usize, user: User, found: &mut Vec<Span>) {
+    // Add the range of each stripping under a node. A closure runs at another time.
+    fn find(&self, root: Node<'_>, user: User, found: &mut Vec<Span>) {
         let mut work: Vec<_> = root.child_nodes().map(|n| (n, user)).collect();
         while let Some((outer, user)) = work.pop() {
             let n = unwrapped(outer);
@@ -182,8 +181,8 @@ impl<'n> Strip<'_, 'n> {
                 User::Compares => None,
                 User::Other => reference,
             };
-            if text.is_some_and(|v| self.strips(v, base)) {
-                found.push(base + outer.range().start..base + outer.range().end);
+            if text.is_some_and(|v| self.strips(v)) {
+                found.push(outer.range());
                 continue;
             }
             let own = n.kind() == N::Item || n.kind() == N::Expression && (word(n, "|") || word(n, "async"));
@@ -195,7 +194,7 @@ impl<'n> Strip<'_, 'n> {
                     } else {
                         User::Borrows
                     };
-                    self.find(tree.root(), base + arguments.range().start, user, found);
+                    self.find(tree.root(), user, found);
                 }
             } else if !own {
                 let reads = n.kind() == N::Postfix && !word(n, "(");
@@ -214,18 +213,18 @@ impl<'n> Strip<'_, 'n> {
     }
 
     // `target[length..]` for a prefix, or `target[..target.len() - length]` for a suffix.
-    fn strips(&self, n: Node<'_>, base: usize) -> bool {
+    fn strips(&self, n: Node<'_>) -> bool {
         let (true, Some(range)) = (word(n, "["), arg(n).map(unwrapped)) else {
             return false;
         };
-        if range.kind() != N::Range || !first(n).is_some_and(|t| self.names(t, base)) {
+        if range.kind() != N::Range || !first(n).is_some_and(|t| self.names(t)) {
             return false;
         }
         let parts: Vec<_> = range.child_nodes().collect();
         match (self.suffix, parts.as_slice()) {
             (false, [length, o]) => src(*o) == ".." && self.length(*length),
             (true, [o, end]) => {
-                let whole = |n| self.sized && method(unwrapped(n), "len").is_some_and(|t| self.names(t, base));
+                let whole = |n| self.sized && method(unwrapped(n), "len").is_some_and(|t| self.names(t));
                 src(*o) == ".."
                     && op(unwrapped(*end), "-").is_some_and(|(all, length)| whole(all) && self.length(length))
             }
@@ -234,11 +233,9 @@ impl<'n> Strip<'_, 'n> {
     }
 
     // Whether an expression names the tested text.
-    fn names(&self, n: Node<'_>, base: usize) -> bool {
+    fn names(&self, n: Node<'_>) -> bool {
         let n = unwrapped(n);
-        n.kind() == N::Path
-            && src(n) == src(self.target)
-            && self.typed.locals().at(base + n.range().start) == self.local
+        n.kind() == N::Path && src(n) == src(self.target) && self.typed.locals().at(n.range().start) == self.local
     }
 
     // Whether an expression gives the length of the pattern: the number for a literal, or its `len`.
@@ -262,9 +259,9 @@ impl<'n> Strip<'_, 'n> {
         }
         unwraps::mutated(then, self.target, self.typed)
             || nodes(then, N::Postfix).any(|n| {
-                let changes = |r| self.names(r, 0) && !READS.contains(&method_name(n).unwrap_or_default());
+                let changes = |r| self.names(r) && !READS.contains(&method_name(n).unwrap_or_default());
                 n.method_receiver().is_some_and(changes)
-                    || exclusive && word(n, "(") && n.child_nodes().skip(1).any(|a| self.names(a, 0))
+                    || exclusive && word(n, "(") && n.child_nodes().skip(1).any(|a| self.names(a))
             })
     }
 

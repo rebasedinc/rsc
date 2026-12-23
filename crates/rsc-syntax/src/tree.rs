@@ -332,7 +332,7 @@ impl<'a> SyntaxNode<'a> {
     }
 
     /// Parse one macro group, including its delimiters, as a Rust expression. The original tree stays opaque.
-    /// Return no tree on diagnostics. Expression offsets start at the opening delimiter.
+    /// Return no tree on diagnostics. The offsets of the new tree are the offsets of the group in its source.
     pub fn parse_expression(self) -> Option<SyntaxTree<'a>> {
         if self.kind() != NodeKind::TokenTree {
             return None;
@@ -344,13 +344,10 @@ impl<'a> SyntaxNode<'a> {
             return None;
         }
         let record = self.record();
-        let mut leaves = self.tree.tables.leaves[record.first as usize..record.end as usize].to_vec();
-        let offset = leaves.first()?.start;
-        for leaf in &mut leaves {
-            leaf.start -= offset;
-        }
-        let expression = crate::parser::group(self.text(), self.edition(), leaves, crate::parser::Grammar::Group);
-        (expression.tables.errors.is_empty() && expression.root().range() == (0..span.len())).then_some(expression)
+        let leaves = self.tree.tables.leaves[record.first as usize..record.end as usize].to_vec();
+        let source = self.tree.source.get(..span.end)?;
+        let expression = crate::parser::group(source, self.edition(), leaves, crate::parser::Grammar::Group);
+        (expression.tables.errors.is_empty() && expression.root().range() == span).then_some(expression)
     }
 
     /// Parse the input of one macro group, without its delimiters, as the fragments that `read` selects.

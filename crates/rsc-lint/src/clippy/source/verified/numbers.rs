@@ -86,7 +86,7 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
                         && let Some([a, o, b]) = binary(n)
                         && matches!(src(o), "&&" | "||" | "&" | "|")
                     {
-                        contains(0, span, a, src(o), b, out);
+                        contains(span, a, src(o), b, out);
                     }
                 }
                 _ => {}
@@ -516,8 +516,7 @@ fn infinity(n: Node<'_>) -> Option<bool> {
 // The pinned `manual_range_contains`: one local compared with two constants in opposite directions.
 // `&&` needs an inclusive lower bound and gives `(lo..hi).contains(&x)`. `||` needs an exclusive one and gives
 // the negation, except for floats, where NaN changes the result. A chain of the same operator checks its last pair.
-// A node of a parsed macro argument has offsets from `base`.
-fn contains(base: usize, span: Span, a: Node<'_>, o: &str, b: Node<'_>, out: &mut Output) {
+fn contains(span: Span, a: Node<'_>, o: &str, b: Node<'_>, out: &mut Output) {
     if let (Some((x, p, less_p, inc_p)), Some((y, q, less_q, inc_q))) = (comparison(a), comparison(b))
         && src(x) == src(y)
         && less_p != less_q
@@ -546,7 +545,7 @@ fn contains(base: usize, span: Span, a: Node<'_>, o: &str, b: Node<'_>, out: &mu
             out.add(
                 "clippy::manual_range_contains",
                 format!("manual `{not}{kind}::contains` implementation"),
-                base + span.start..base + span.end,
+                span,
             )
             .replace(
                 MACHINE,
@@ -558,7 +557,7 @@ fn contains(base: usize, span: Span, a: Node<'_>, o: &str, b: Node<'_>, out: &mu
         && src(o2) == o
         && balanced(slice(a, rest.range().start..b.range().end))
     {
-        contains(base, rest.range().start..b.range().end, rest, o, b, out);
+        contains(rest.range().start..b.range().end, rest, o, b, out);
     }
 }
 
@@ -596,7 +595,7 @@ fn asserted(n: Node<'_>, out: &mut Output) {
                 .clone()
                 .filter(|(_, inner)| *inner == here)
                 .map_or(here, |(outer, _)| outer);
-            contains(g.range().start, span, a, src(o), b, out);
+            contains(span, a, src(o), b, out);
         }
     }
 }

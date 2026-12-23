@@ -415,16 +415,15 @@ fn ranges(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
             continue;
         }
         let tree;
-        // The nodes of a macro group count their offsets from its start.
-        let (group, base) = if array {
-            (n, 0)
+        let group = if array {
+            n
         } else {
             let Some(input) = child(n, N::TokenTree) else { continue };
             let Some(parsed) = input.parse_expression() else {
                 continue;
             };
             tree = parsed;
-            (tree.root(), input.range().start)
+            tree.root()
         };
         let Some(element) = one(group) else { continue };
         let range = bare(element);
@@ -457,7 +456,7 @@ fn ranges(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
         // Only a range of integers or characters has values to collect.
         let above = ancestors(root, n);
         let typed = above.iter().rev().find(|a| function(**a)).and_then(|f| types.of(*f));
-        let sides = [start, end].map(|side| step(side, base, typed));
+        let sides = [start, end].map(|side| step(side, typed));
         if sides.iter().all(Option::is_none) {
             continue;
         }
@@ -485,18 +484,17 @@ fn ranges(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
         let length = bare(end);
         if operator == ".."
             && matches!(length.single_token(), Some(Kind::Literal(Literal::Integer(_))))
-            && matches!(step(length, base, None).as_deref(), Some("" | "usize"))
+            && matches!(step(length, None).as_deref(), Some("" | "usize"))
         {
-            let at = base + element.range().start;
-            choices.push((at..at + element.range().len(), format!("{}; {}", src(start), src(end))));
+            choices.push((element.range(), format!("{}; {}", src(start), src(end))));
         }
         out.add(SINGLE_RANGE, message, n.range()).alternatives(choices);
     }
 }
 
 // The type of a side of a range that has values to collect: an integer type or `char`. An integer of unknown width has
-// an empty name. A node of a macro group counts its offset from `base`.
-fn step(side: Node<'_>, base: usize, typed: Option<&rsc_analysis::Typed<'_, '_>>) -> Option<String> {
+// an empty name.
+fn step(side: Node<'_>, typed: Option<&rsc_analysis::Typed<'_, '_>>) -> Option<String> {
     let known = |t: &str| {
         INTEGERS
             .iter()
@@ -511,7 +509,7 @@ fn step(side: Node<'_>, base: usize, typed: Option<&rsc_analysis::Typed<'_, '_>>
         return known(src(t));
     }
     if let Some(("-", operand)) = references::prefix(side) {
-        return step(operand, base, typed);
+        return step(operand, typed);
     }
     let text = src(side);
     match side.single_token() {
@@ -524,14 +522,9 @@ fn step(side: Node<'_>, base: usize, typed: Option<&rsc_analysis::Typed<'_, '_>>
         Some(Kind::Literal(Literal::Byte)) => return known("u8"),
         _ => {}
     }
-    let ty = if base == 0 {
-        typed?.ty(side)?
-    } else if identifier(side) {
-        typed?.place(base + side.range().start, text, &[])?
-    } else {
-        return None;
-    };
-    match ty {
+    let typed = typed?;
+    let local = || typed.place(side.range().start, text, &[]).filter(|_| identifier(side));
+    match typed.ty(side).or_else(local)? {
         Ty::Std(name, _) => known(name),
         _ => None,
     }

@@ -54,7 +54,6 @@ pub fn check(node: SyntaxNode<'_>, standard: bool) -> Result<Vec<Hit>, Range<usi
                 name,
                 range,
                 head: path.range(),
-                base: group.range().start,
             };
             match name {
                 "dbg" => {
@@ -84,14 +83,9 @@ struct Site<'a> {
     name: &'a str,
     range: Range<usize>,
     head: Range<usize>,
-    base: usize,
 }
 
 impl Site<'_> {
-    fn span(&self, node: SyntaxNode<'_>) -> Range<usize> {
-        self.base + node.range().start..self.base + node.range().end
-    }
-
     fn assertions(&self, args: &[SyntaxNode<'_>], out: &mut Vec<Hit>) -> Result<(), Range<usize>> {
         let Some(&first) = args.first() else {
             return Err(self.range.clone());
@@ -119,8 +113,8 @@ impl Site<'_> {
                 MACHINE,
                 vec![
                     (self.head.clone(), "assert".into()),
-                    (self.span(first).end..self.span(rhs).end, String::new()),
-                    (self.span(first), format!("{negate}{}", text(first)?)),
+                    (first.range().end..rhs.range().end, String::new()),
+                    (first.range(), format!("{negate}{}", text(first)?)),
                 ],
             );
             out.push(hit);
@@ -145,7 +139,7 @@ impl Site<'_> {
                 MACHINE,
                 vec![
                     (self.head.end..self.head.end, "_eq".into()),
-                    (self.span(left).end..self.span(right).start, ", ".into()),
+                    (left.range().end..right.range().start, ", ".into()),
                 ],
             );
             out.push(hit);
@@ -165,7 +159,7 @@ impl Site<'_> {
             && matches!(fmt.text(), b"\"{}\"" | b"\"{:?}\"")
             && arg.single_token() == Some(Kind::Ident)
         {
-            let start = self.span(*fmt).start + 2;
+            let start = fmt.range().start + 2;
             let mut hit = Hit::new(
                 "clippy::uninlined_format_args",
                 self.range.clone(),
@@ -175,7 +169,7 @@ impl Site<'_> {
                 MACHINE,
                 vec![
                     (start..start, text(*arg)?.to_owned()),
-                    (self.span(*fmt).end..self.span(*arg).end, String::new()),
+                    (fmt.range().end..arg.range().end, String::new()),
                 ],
             );
             out.push(hit);
@@ -193,7 +187,7 @@ impl Site<'_> {
         let Some(body) = literal.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
             return Ok(());
         };
-        let span = self.span(fmt);
+        let span = fmt.range();
         let inside = span.start + 1..span.end - 1;
         if name == "format" && fields.len() == 1 && !body.contains(['{', '}']) {
             out.push(
@@ -203,7 +197,7 @@ impl Site<'_> {
         }
         if name.ends_with("ln") && body.is_empty() && fields.len() == 1 {
             let (rule, start) = if write {
-                ("clippy::writeln_empty_string", self.span(args[0]).end)
+                ("clippy::writeln_empty_string", args[0].range().end)
             } else {
                 ("clippy::println_empty_string", span.start)
             };
@@ -251,13 +245,10 @@ impl Site<'_> {
             } else {
                 "clippy::print_literal"
             };
-            let mut hit = Hit::new(rule, self.span(*arg), "literal with an empty format string");
+            let mut hit = Hit::new(rule, arg.range(), "literal with an empty format string");
             hit.change = Change::Multipart(
                 MACHINE,
-                vec![
-                    (inside, value.to_owned()),
-                    (span.end..self.span(*arg).end, String::new()),
-                ],
+                vec![(inside, value.to_owned()), (span.end..arg.range().end, String::new())],
             );
             out.push(hit);
         }

@@ -12,13 +12,9 @@ pub(crate) fn input(source: &[u8]) {
             while let Some(children) = stack.last_mut() {
                 match children.next() {
                     Some(Element::Node(node)) => {
-                        // Expression offsets start at the macro delimiter. Each token must still own the same bytes.
+                        // Each token of a macro expression must own the same bytes.
                         if let Some(expr) = node.parse_expression() {
-                            let start = node.range().start;
-                            let original = node
-                                .tokens()
-                                .map(|(kind, span)| (kind, span.start - start..span.end - start));
-                            assert!(expr.root().tokens().eq(original));
+                            assert!(expr.root().tokens().eq(node.tokens()));
                         }
                         stack.push(node.children());
                     }

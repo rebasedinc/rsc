@@ -183,7 +183,8 @@ fn declaration_delimiters() {
     }
 }
 
-/// A macro argument has local offsets. A later argument can contain tokens that form no Rust expression.
+/// A macro argument keeps the offsets of its file, so a finding in it needs no arithmetic. A later argument can contain
+/// tokens that form no Rust expression.
 #[test]
 fn macro_expression_offsets_and_recovery() {
     let tree = parse(b"call!(|i| { a + i }); select!(|i| { let x = ; });", Edition::E2024);
@@ -197,7 +198,7 @@ fn macro_expression_offsets_and_recovery() {
             .operators()
             .map(|op| (op.text(), op.range()))
             .collect::<Vec<_>>(),
-        [(b"+".as_slice(), 9..10)]
+        [(b"+".as_slice(), 14..15)]
     );
     assert!(groups.next().expect("non-Rust argument").parse_expression().is_none());
 }
