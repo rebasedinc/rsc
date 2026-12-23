@@ -1,18 +1,63 @@
 use super::*;
+use maps::View;
+use rsc_analysis::Ty;
 use rsc_syntax::Literal;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, defaults: bool, minor: u32, exports: Exports<'_>) {
+/// The rule that reports a test for `Some(_)`.
+pub(super) const REDUNDANT: &str = "clippy::redundant_pattern_matching";
+
+// `defaults` tells that `manual_unwrap_or_default` is on, and `redundant` that `redundant_pattern_matching` is.
+pub(super) fn run(
+    root: Node<'_>,
+    out: &mut Output,
+    [defaults, redundant]: [bool; 2],
+    minor: u32,
+    exports: Exports<'_>,
+) {
+    let mut types = Inferred::new(exports);
+    let on = |p: Node<'_>| exports.on(REDUNDANT, p.range().start).unwrap_or(redundant);
     for item in items(root) {
         let mut statement = None;
         let mut consts = Vec::new();
+        // The functions around the node, the innermost last.
+        let mut around: Vec<Node<'_>> = Vec::new();
         for n in item.descendants() {
             if const_context(n) {
                 consts.push(n.range());
             }
+            while around.last().is_some_and(|f| f.range().end <= n.range().start) {
+                around.pop();
+            }
+            if function(n) {
+                around.push(n);
+            }
+            let function = around.last().copied();
             match n.kind() {
                 N::Statement => statement = Some(n),
-                N::Expression if word(n, "match") => arms(root, n, statement, defaults, out, exports),
-                N::Expression if word(n, "if") => if_let(root, n, out, exports),
+                N::Expression if word(n, "match") => {
+                    let view = View::of(item, function, &mut types);
+                    // The pinned pass reads the equal arms only when `matches!` cannot replace the match.
+                    let macros = matched(item, n, view, &on, out) && minor >= 42;
+                    arms(root, n, statement, (view, defaults, macros), out);
+                    if let Some(view) = view {
+                        maps::matched(view, n, out);
+                    }
+                }
+                N::Expression if word(n, "if") => {
+                    if word(n, "else") && src(n).starts_with("if let") {
+                        let view = View::of(item, function, &mut types);
+                        tested(item, n, view, &on, out);
+                        if let Some(view) = view {
+                            maps::tested(view, n, out);
+                        }
+                    }
+                    if_let(n, out);
+                }
+                N::Postfix if method(n, "and_then").is_some() => {
+                    if let Some(view) = View::of(item, function, &mut types) {
+                        maps::chained(view, n, out);
+                    }
+                }
                 N::Pattern => {
                     if let Some(dots) = n.child_nodes().find(|v| v.kind() == N::PatternField && src(*v) == "..")
                         && let Some(t) = first(n)
@@ -63,49 +108,121 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, defaults: bool, minor: u32, 
     }
     // `matches!` is stable since Rust 1.42 (unicode-normalization declares 1.36).
     if minor < 42 {
-        out.0.retain(|r| r.finding.rule != "clippy::match_like_matches_macro");
+        out.0.retain(|r| r.finding.rule != MACRO);
     }
 }
 
-fn if_let(root: Node<'_>, n: Node<'_>, out: &mut Output, exports: Exports<'_>) {
-    let Some((test, yes, no)) = branches(n) else { return };
+const MACRO: &str = "clippy::match_like_matches_macro";
+
+/// The pinned `match_like_matches_macro` for a `match`: the last arm is `_`, and each other arm gives the opposite `bool`.
+/// Only the first of two arms can have a guard. `on` tells whether `redundant_pattern_matching` is on at a pattern: it
+/// reports a test for `Some(_)`. The answer tells whether the match has this form.
+fn matched(
+    item: Node<'_>,
+    n: Node<'_>,
+    view: Option<View<'_, '_>>,
+    on: &impl Fn(Node<'_>) -> bool,
+    out: &mut Output,
+) -> bool {
+    let (Some(value), Some(all)) = (first(n), maps::arms(n)) else {
+        return false;
+    };
+    let [front, middle @ .., last] = all.as_slice() else {
+        return false;
+    };
+    let Some(yes) = constant(front.body).filter(|yes| constant(last.body) == Some(!yes)) else {
+        return false;
+    };
+    let binds = |g: Node<'_>| one(g).is_none_or(|v| matches!(v.kind(), N::Let | N::LetChain));
+    let two = middle.is_empty() && !front.guard.is_some_and(binds);
+    let tests = || std::iter::once(front).chain(middle);
+    if !two && !tests().all(|a| !a.marked && a.guard.is_none() && constant(a.body) == Some(yes)) {
+        return false;
+    }
+    let patterns: Vec<_> = tests().filter_map(|a| a.pattern).collect();
+    if last.pattern.map(src) != Some("_") || patterns.iter().any(|p| full(*p) && on(*p)) || comment(n) {
+        return false;
+    }
+    let mut pattern = patterns.into_iter().map(src).collect::<Vec<_>>().join(" | ");
+    if let Some(guard) = front.guard {
+        pattern.push_str(" if ");
+        pattern.push_str(src(guard));
+    }
+    let text = matches(yes, value, &pattern, view);
+    out.add(
+        MACRO,
+        "match expression looks like `matches!` macro",
+        references::spanned(item, n),
+    )
+    .replace(REVIEW, text);
+    true
+}
+
+/// The pinned `match_like_matches_macro` for `if let P = v { true } else { false }`.
+fn tested(item: Node<'_>, n: Node<'_>, view: Option<View<'_, '_>>, on: &impl Fn(Node<'_>) -> bool, out: &mut Output) {
+    let Some((test, yes, Some(no))) = branches(n).filter(|(test, ..)| test.kind() == N::Let) else {
+        return;
+    };
+    let (Some(pattern), Some(value), Some(yes), Some(no)) = (first(test), arg(test), constant(yes), constant(no))
+    else {
+        return;
+    };
+    if yes == no || full(pattern) && on(pattern) || comment(n) {
+        return;
+    }
+    let text = matches(yes, value, src(pattern), view);
+    // The `else` part of another `if` needs its block.
+    let text = if maps::otherwise(item, n) {
+        format!("{{ {text} }}")
+    } else {
+        text
+    };
+    out.add(
+        MACRO,
+        "`if let .. else` expression looks like `matches!` macro",
+        references::spanned(item, n),
+    )
+    .replace(REVIEW, text);
+}
+
+// `matches!(value, pattern)`, or its negation. A borrow of a reference goes.
+fn matches(yes: bool, value: Node<'_>, pattern: &str, view: Option<View<'_, '_>>) -> String {
+    let borrowed = references::prefix(bare(value))
+        .filter(|(operator, _)| matches!(*operator, "&" | "&mut"))
+        .map(|(_, v)| v)
+        .filter(|v| view.and_then(|w| w.typed.ty(*v)).is_some_and(|ty| ty.is_ref()));
+    let not = if yes { "" } else { "!" };
+    format!("{not}matches!({}, {pattern})", src(borrowed.unwrap_or(value)))
+}
+
+// The value of `true` or `false`, also as the only content of a block.
+fn constant(n: Node<'_>) -> Option<bool> {
+    let value = if n.kind() == N::Block { inner(n)? } else { n };
+    match src(bare(value)) {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+// The pattern `Some(_)`.
+fn full(p: Node<'_>) -> bool {
+    first(p).is_some_and(|path| src(path) == "Some") && arg(p).is_some_and(|x| src(x) == "_")
+}
+
+fn comment(n: Node<'_>) -> bool {
+    n.tokens()
+        .any(|(kind, _)| matches!(kind, Kind::LineComment(_) | Kind::BlockComment(_)))
+}
+
+fn if_let(n: Node<'_>, out: &mut Output) {
+    let Some((test, yes, None)) = branches(n) else { return };
     if test.kind() != N::Let {
         return;
     }
     let (Some(p), Some(v)) = (first(test), arg(test)) else {
         return;
     };
-    // `if let Some(b) = x { Some(value) } else { None }`. The `else` is a wildcard arm, so the pinned rule needs a
-    // plain binding `b`. The edit of an `else if` is a block.
-    if let Some(no) = no {
-        if first(p).map(src) == Some("Some")
-            && let (Some(binding), Some(then)) = (arg(p), inner(yes))
-            && src(binding)
-                .trim_start_matches("ref ")
-                .trim_start_matches("mut ")
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
-            && then.kind() == N::Postfix
-            && first(then).map(src) == Some("Some")
-            && then.child_nodes().nth(2).is_none()
-            && let Some(value) = arg(then)
-            && no.kind() == N::Block
-            && inner(no).map(src) == Some("None")
-            && !reference(root, exports, value)
-            && let Some(edit) = map_edit(v, binding, value)
-        {
-            let nested = src(root)
-                .get(..n.range().start)
-                .is_some_and(|t| t.trim_end().ends_with("else"));
-            out.add(
-                "clippy::manual_map",
-                "manual implementation of `Option::map`",
-                n.range(),
-            )
-            .replace(MACHINE, if nested { format!("{{ {edit} }}") } else { edit });
-        }
-        return;
-    }
     if src(p) == "Some(_)" {
         out.add(
             "clippy::redundant_pattern_matching",
@@ -135,13 +252,14 @@ fn if_let(root: Node<'_>, n: Node<'_>, out: &mut Output, exports: Exports<'_>) {
     }
 }
 
+// The rules for a `match` with two or three arms. `defaults` tells that `manual_unwrap_or_default` is on, and `macros` that
+// `matches!` can replace the match.
 fn arms(
     root: Node<'_>,
     n: Node<'_>,
     statement: Option<Node<'_>>,
-    defaults: bool,
+    (view, defaults, macros): (Option<View<'_, '_>>, bool, bool),
     out: &mut Output,
-    exports: Exports<'_>,
 ) {
     let nodes: Vec<_> = n.child_nodes().collect();
     // The pinned `wildcard_in_or_patterns` reads the or-pattern of each arm. `GenericDecimal(f, _)` holds `_` as a
@@ -189,19 +307,20 @@ fn arms(
                 .replace(MACHINE, format!("let {}({}) = {};", src(t), src(x), src(v)));
             }
         }
-        [_, p, guard, _, _, _] if guard.kind() == N::Condition => {
+        [_, p, guard, body, _, _] if guard.kind() == N::Condition => {
             if let Some((lhs, rhs)) = one(guard).and_then(|v| op(v, "=="))
                 && let Some(key) = arg(p)
                 && lhs.text() == key.text()
-                && rhs.kind() == N::Literal
-                // The pinned rule needs one type on both sides. A string also compares with `String`, `Ident` and
-                // other types through `PartialEq<str>`, so it needs the type of the binding (thiserror, zvariant).
-                && !matches!(
-                    rhs.single_token(),
-                    Some(Kind::Literal(
-                        Literal::Str | Literal::RawStr | Literal::ByteStr | Literal::RawByteStr | Literal::CStr | Literal::RawCStr
-                    ))
-                )
+                // The arm must not read the binding, which the literal replaces.
+                && !options::mentions(body, src(key))
+                // The pinned rule needs one type on both sides. Another type can compare with a literal through
+                // `PartialEq` (thiserror, zvariant).
+                && let Some(Ty::Std(own, _)) = view.and_then(|w| w.typed.ty(lhs))
+                && match rhs.single_token() {
+                    Some(Kind::Literal(Literal::Integer(_))) => rsc_analysis::INTEGERS.contains(&own),
+                    Some(Kind::Literal(Literal::Char)) => own == "char",
+                    _ => matches!(src(rhs), "true" | "false") && own == "bool",
+                }
             {
                 out.add("clippy::redundant_guards", "redundant guard", guard.range())
                     .parts(
@@ -217,7 +336,7 @@ fn arms(
             if src(q) == "_" {
                 wildcard(root, &[p], q, out);
             }
-            pair(root, n, [v, p, a, q, b], defaults, out, exports);
+            pair(root, n, [v, p, a, q, b], view, defaults, out);
         }
         [_, p, a, q, b, r, _] => {
             if let (Some((_, h)), Some((l, _))) = (range(p), range(q))
@@ -226,7 +345,7 @@ fn arms(
                 out.add("clippy::match_overlapping_arm", "some ranges overlap", p.range())
                     .also(q.range());
             }
-            if a.text() == b.text() && a.kind() == N::Literal {
+            if a.text() == b.text() && a.kind() == N::Literal && !macros {
                 out.add(
                     "clippy::match_same_arms",
                     "these match arms have identical bodies",
@@ -316,19 +435,29 @@ fn pair(
     root: Node<'_>,
     n: Node<'_>,
     [v, p, a, q, b]: [Node<'_>; 5],
+    view: Option<View<'_, '_>>,
     defaults: bool,
     out: &mut Output,
-    exports: Exports<'_>,
 ) {
+    let span = || references::spanned(root, n);
     let (x, pat, y, alt, z) = (src(v), src(p), src(a), src(q), src(b));
+    // Another enum can have the variants `Some` and `None`.
+    let option = || {
+        let path = first(p).filter(|c| c.kind() == N::Path);
+        path.and_then(|c| view?.typed.variant(c)) == Some("Some")
+    };
+    let block = |n: Node<'_>| match n.kind() {
+        N::Block => src(n).to_owned(),
+        _ => format!("{{ {} }}", src(n)),
+    };
     if pat == "true" && alt == "false" {
-        out.add("clippy::match_bool", "`match` on a boolean expression", n.range())
+        out.add("clippy::match_bool", "`match` on a boolean expression", span())
             .replace(MACHINE, format!("if {x} {{ {y} }} else {{ {z} }}"));
     } else if [x, pat, alt].iter().all(|s| s.starts_with('&')) {
         out.add(
             "clippy::match_ref_pats",
             "you don't need to add `&` to both the expression and the patterns",
-            n.range(),
+            span(),
         )
         .parts(
             MACHINE,
@@ -344,7 +473,7 @@ fn pair(
             && first(a).map(src) == Some("Some")
             && arg(a).map(src) == arg(p).map(src)
         {
-            out.add("clippy::manual_ok_err", "manual implementation of `ok`", n.range())
+            out.add("clippy::manual_ok_err", "manual implementation of `ok`", span())
                 .replace(MACHINE, format!("{x}.ok()"));
         }
     } else if alt == "None"
@@ -352,96 +481,39 @@ fn pair(
         && let Some(binding) = arg(p)
     {
         let key = src(binding);
-        if z == "None"
-            && first(a).map(src) == Some("Some")
-            && let Some(value) = arg(a)
-        {
-            if key.strip_prefix("ref ") == Some(src(value)) {
-                out.add(
-                    "clippy::match_as_ref",
-                    "manual implementation of `Option::as_ref`",
-                    n.range(),
-                )
-                .replace(MACHINE, format!("({x}).as_ref()"));
-            } else {
-                // A rebuilt reference needs a coercion: a borrowed scrutinee binds `&T` for another expected type
-                // (aws-smithy-types), and `&mut T` gets a reborrow (sqlx). The pinned rules then stay silent.
-                let coerced = src(value) == key && (x.starts_with('&') || x.contains("&mut") || x.contains("_mut("));
-                // A tuple pattern binds references through a reference scrutinee, so the rebuilt value can have
-                // another type (hashbrown). The pinned rule compares types.
-                if src(value) == key && identifier(binding) && !coerced {
-                    out.add(
-                        "clippy::needless_match",
-                        "this match expression is unnecessary",
-                        n.range(),
-                    )
-                    .replace(MACHINE, x.to_owned());
-                }
-                if !reference(root, exports, value)
-                    && let Some(edit) = map_edit(v, binding, value)
-                {
-                    out.add(
-                        "clippy::manual_map",
-                        "manual implementation of `Option::map`",
-                        n.range(),
-                    )
-                    .replace(MACHINE, edit);
-                }
-            }
         // A borrowed scrutinee binds `&T`, and the pinned rule needs one type in both arms (cc).
-        } else if y == key && b.kind() == N::Literal && !x.starts_with('&') {
+        if y == key && b.kind() == N::Literal && !x.starts_with('&') {
             if defaults && z == "0" {
                 out.add(
                     "clippy::manual_unwrap_or_default",
                     "match can be simplified with `.unwrap_or_default()`",
-                    n.range(),
+                    span(),
                 )
                 .replace(MACHINE, format!("{x}.unwrap_or_default()"));
             } else {
                 out.add(
                     "clippy::manual_unwrap_or",
                     "this pattern reimplements `Option::unwrap_or`",
-                    n.range(),
+                    span(),
                 )
                 .replace(MACHINE, format!("{x}.unwrap_or({z})"));
             }
-        } else if z == "None"
-            && let Some((test, yes, Some(no))) = branches(a)
-            && inner(no).map(src) == Some("None")
-            && let Some(some) = inner(yes)
-            && first(some).map(src) == Some("Some")
-            && arg(some).map(src) == Some(key)
-        {
-            out.add(
-                "clippy::manual_filter",
-                "manual implementation of `Option::filter`",
-                n.range(),
-            )
-            .replace(MACHINE, format!("{x}.filter(|&{key}| {})", expression(test)));
-        } else if z == "()" {
+        } else if z == "()" && option() {
             out.add(
                 "clippy::single_match",
                 "you seem to be trying to use `match` for destructuring a single pattern. Consider using `if let`",
-                n.range(),
+                span(),
             )
-            .replace(MACHINE, format!("if let {pat} = {x} {{ {y} }}"));
-        } else if b.kind() == N::Block && b.child_nodes().count() > 1 {
+            .replace(MACHINE, format!("if let {pat} = {x} {}", block(a)));
+        } else if b.kind() == N::Block && b.child_nodes().count() > 1 && option() {
             out.add(
                 "clippy::single_match_else",
                 "you seem to be trying to use `match` for destructuring a single pattern. Consider using `if let`",
-                n.range(),
+                span(),
             )
-            .replace(MACHINE, format!("if let {pat} = {x} {{ {y} }} else {z}"));
+            .replace(MACHINE, format!("if let {pat} = {x} {} else {z}", block(a)));
         }
     } else if alt == "_" {
-        if y == "true" && z == "false" {
-            out.add(
-                "clippy::match_like_matches_macro",
-                "match expression looks like `matches!` macro",
-                n.range(),
-            )
-            .replace(REVIEW, format!("matches!({x}, {pat})"));
-        }
         if method(v, "as_str").and_then(|v| method(v, "to_lowercase")).is_some()
             && pat.starts_with('"')
             && pat.to_lowercase() != pat
@@ -462,80 +534,15 @@ fn pair(
             out.add("clippy::significant_drop_in_scrutinee", "temporary with significant `Drop` in `match` scrutinee will live until the end of the `match` expression",v.range()).also(end..end);
         }
         if z == "()" && integer(p).is_some() {
-            out.add(
+            let hit = out.add(
                 "clippy::single_match",
                 "you seem to be trying to use `match` for an equality check. Consider using `if`",
-                n.range(),
-            )
-            .replace(MACHINE, format!("if {x} == {pat} {{ {y} }}"));
+                span(),
+            );
+            // A pattern reads through a reference, and `==` does not.
+            if view.and_then(|w| w.typed.ty(v)).is_some_and(|ty| !ty.is_ref()) {
+                hit.replace(MACHINE, format!("if {x} == {pat} {}", block(a)));
+            }
         }
     }
-}
-
-// Whether the types of the crate give `value` a reference type. The expected type then makes rustc reborrow the value
-// inside `Some`, and the pinned `manual_map` skips each coercion (`expr_requires_coercion`).
-fn reference(root: Node<'_>, exports: Exports<'_>, value: Node<'_>) -> bool {
-    functions(root)
-        .filter(|f| f.range().start <= value.range().start && value.range().end <= f.range().end)
-        .last()
-        .and_then(|f| exports.typed(f))
-        .and_then(|t| t.ty(value))
-        .is_some_and(|t| t.is_ref())
-}
-
-// The pinned `manual_map` edit for `x` with `Some(binding)` and the value `Some(value)`. The pinned rule stays silent
-// for a value that leaves the closure, for a borrow that can need a coercion such as a reborrow, and for a moved field
-// of `self` (cookie, signal-hook-registry). A borrowed scrutinee needs `as_ref`, which the edit does not give.
-fn map_edit(v: Node<'_>, binding: Node<'_>, value: Node<'_>) -> Option<String> {
-    // A `ref` binding takes the value through `as_ref` or `as_mut`.
-    let (x, key) = (src(v), src(binding));
-    let (key, by) = match key.strip_prefix("ref mut ") {
-        Some(k) => (k, ".as_mut()"),
-        None => key.strip_prefix("ref ").map_or((key, ""), |k| (k, ".as_ref()")),
-    };
-    let coerced = src(value) == key && (x.contains("&mut") || x.contains("_mut("));
-    // A method call such as `self.make(g)` holds `self.make`, which is no field.
-    let moved = nodes(value, N::Postfix).any(|e| {
-        src(e)
-            .strip_prefix("self.")
-            .is_some_and(|f| !f.is_empty() && f.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
-            && !slice(value, e.range().end..value.range().end).starts_with('(')
-    });
-    if ["?", "return", "break", "continue", "await"]
-        .iter()
-        .any(|k| token(value, k).is_some())
-        || src(value).starts_with('&')
-        || x.starts_with('&')
-        || coerced
-        || moved
-    {
-        return None;
-    }
-    let x = if binary(v).is_some() || v.kind() == N::Prefix {
-        format!("({x})")
-    } else {
-        x.to_owned()
-    };
-    // A call that passes the binding alone takes the function itself.
-    let body = match (first(value), arg(value)) {
-        (Some(f), Some(a))
-            if value.kind() == N::Postfix
-                && f.kind() == N::Path
-                && key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-                && src(a) == key
-                && value.child_nodes().nth(2).is_none()
-                && slice(value, f.range().end..value.range().end).starts_with('(') =>
-        {
-            src(f).to_owned()
-        }
-        _ => format!("|{key}| {}", expression(value)),
-    };
-    Some(format!("{x}{by}.map({body})"))
-}
-
-fn expression(n: Node<'_>) -> String {
-    binary(n).map_or_else(
-        || src(n).to_owned(),
-        |[a, o, b]| format!("{} {} {}", src(a), src(o), src(b)),
-    )
 }

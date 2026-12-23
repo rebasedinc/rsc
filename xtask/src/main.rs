@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const USAGE: &str = "Usage: cargo xtask fix [Cargo options]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare-lint [--pinned | clippy::RULE...]\n       cargo xtask compare-lint --feature-corpus DIRECTORY [--targets DIRECTORY]\n       cargo xtask lint-catalog [--write | --compare PREVIOUS CANDIDATE [OLD_SOURCE NEW_SOURCE]]\n       cargo xtask compare PATH...\n       cargo xtask compare-fmt --manifest FILE [--capture DIRECTORY | --replay]\n       cargo xtask compare-fmt --manifest FILE --review CHANNEL DIRECTORY\n       cargo xtask compare-fmt --manifest FILE --against FILE\n       cargo xtask compare-parse EDITION PATH... | --manifest FILE\n       cargo xtask fuzz [lexer|parser|reparse|formatter|lint_rules|lint_config|lint_catalog|lint] --build | --runs COUNT --seed SEED\n       cargo xtask std-stability\n       cargo xtask unicode UCD_DIRECTORY";
+const USAGE: &str = "Usage: cargo xtask fix [Cargo options]\n       cargo xtask test [Cargo options]\n       cargo xtask gate [--check]\n       cargo xtask compare-lint [--pinned | --record | clippy::RULE...]\n       cargo xtask compare-lint --feature-corpus DIRECTORY [--targets DIRECTORY]\n       cargo xtask lint-catalog [--write | --compare PREVIOUS CANDIDATE [OLD_SOURCE NEW_SOURCE]]\n       cargo xtask compare PATH...\n       cargo xtask compare-fmt --manifest FILE [--capture DIRECTORY | --replay]\n       cargo xtask compare-fmt --manifest FILE --review CHANNEL DIRECTORY\n       cargo xtask compare-fmt --manifest FILE --against FILE\n       cargo xtask compare-parse EDITION PATH... | --manifest FILE\n       cargo xtask fuzz [lexer|parser|reparse|formatter|lint_rules|lint_config|lint_catalog|lint] --build | --runs COUNT --seed SEED\n       cargo xtask std-stability\n       cargo xtask unicode UCD_DIRECTORY";
 const TOOLCHAIN: &str = include_str!("../../rust-toolchain.toml");
 const STANDALONE: [&str; 2] = ["tools/lexer-oracle/Cargo.toml", "fuzz/Cargo.toml"];
 const STEP_LIMIT: Duration = Duration::from_secs(600);
@@ -78,6 +78,7 @@ fn run(args: &[OsString]) -> Result<(), String> {
             ],
             &options[1..],
         ),
+        Some("compare-lint") if options == ["--record"] => compare::record(),
         Some("compare-lint") if options == ["--pinned"] => compare::selected(&[], None),
         Some("compare-lint") if options.iter().any(|arg| arg == "--pinned") => {
             Err("use `--pinned` alone for all fixtures or supply only the rule names".into())

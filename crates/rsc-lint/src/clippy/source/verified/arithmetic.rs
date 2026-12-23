@@ -50,23 +50,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
             if legacy_on {
                 legacy(n, &mut uses, &mut local, out);
             }
-            if let Some((c, b, other)) = branches(n) {
-                if let Some((a, z)) = op(c, ">")
-                    && let Some(v) = inner(b)
-                    && let Some((x, y)) = op(v, "-")
-                    && src(a) == src(y)
-                    && src(z) == src(x)
-                    && other.and_then(inner).and_then(integer) == Some(0)
-                    && let Some(r) = token(c, ">")
-                {
-                    out.add(
-                        "clippy::inverted_saturating_sub",
-                        "inverted arithmetic check before subtraction",
-                        r,
-                    )
-                    .also(v.range())
-                    .edit(v.range(), REVIEW, format!("{} - {}", src(a), src(z)));
-                }
+            if let Some((c, b, _)) = branches(n) {
                 // The pinned rule needs an unsigned divisor without side effects. A signed `checked_div` also fails
                 // on `MIN / -1` (ndarray), and a call can differ between the test and the division (bytemuck).
                 if let Some((a, z)) = op(c, "!=")
@@ -114,17 +98,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
             if n.kind() == N::Binary {
                 arithmetic(f, n, out);
             }
-            if let Some(get) = method(n, "leading_zeros")
-                && let Some(x) = method(get, "get")
-                && ty(f, src(x)).is_some_and(|t| t.starts_with("NonZero"))
-            {
-                out.add(
-                    "clippy::needless_nonzero_get",
-                    "unnecessary `get` before `leading_zeros`",
-                    x.range().end + 1..get.range().end,
-                )
-                .edit(x.range().end..get.range().end, MACHINE, "");
-            }
         }
     }
 }
@@ -138,13 +111,6 @@ fn arithmetic(f: Node<'_>, n: Node<'_>, out: &mut Output) {
                 n.range(),
             )
             .replace(MACHINE, format!("u8::try_from({}).is_ok()", src(a))),
-        "<" if op(a, "+").is_some_and(|(x, _)| src(x) == src(b)) => {
-            out.add(
-                "clippy::panicking_overflow_checks",
-                "you are trying to use classic C overflow conditions that will fail in Rust",
-                n.range(),
-            );
-        }
         "-" => {
             if let Some(v) = method(b, "leading_zeros") {
                 let key = src(v);

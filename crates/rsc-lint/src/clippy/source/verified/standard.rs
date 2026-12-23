@@ -1,6 +1,7 @@
 use super::*;
+use rsc_analysis::{Ty, Typed};
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
+pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output, minor: u32) {
     io_other(root, minor, out);
     let mut late = Output::default();
     // A method and a function of an inline module have bodies too.
@@ -38,17 +39,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
             continue;
         }
         let Some(b) = child(i, N::Block) else { continue };
-        for n in b.child_nodes().filter_map(one) {
-            // `read` and `write` of `std::io` take a buffer. The guards of a lock take no argument.
-            if let Some(call) = method(n, "unwrap").filter(|c| arg(*c).is_some()) {
-                if method(call, "read").is_some() {
-                    out.add("clippy::unused_io_amount", "read amount is not handled", n.range());
-                }
-                if method(call, "write").is_some() {
-                    out.add("clippy::unused_io_amount", "written amount is not handled", n.range());
-                }
-            }
-        }
+        let typed = exports.typed(i).filter(|_| src(b).contains("set_readonly"));
         for p in b.child_nodes().collect::<Vec<_>>().windows(2) {
             if let Some((pat, v)) = binding(p[0])
                 && let Some(key) = src(pat).strip_prefix("mut ")
@@ -78,50 +69,13 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
                     )
                     .replace(MACHINE, format!("{key}.is_ascii_lowercase()"));
                 }
-                if let Some((c, body, other)) = branches(n) {
-                    if let Some(x) = method(c, "starts_with")
-                        && let Some(prefix) = arg(c)
-                            .map(src)
-                            .and_then(|x| x.strip_prefix('"'))
-                            .and_then(|x| x.strip_suffix('"'))
-                        && !prefix.contains('\\')
-                        && let Some(p) =
-                            nodes(body, N::Prefix).find(|s| src(*s) == format!("&{}[{}..]", src(x), prefix.len()))
-                        // The pinned rule skips a target that the block changes, such as `line = &line[1..]`
-                        // (chrono, ignore, pyo3-macros-backend).
-                        && !nodes(body, N::Binary)
-                            .filter_map(|a| op(a, "="))
-                            .any(|(d, _)| src(d).trim_start_matches('*') == src(x))
-                    {
-                        let head = n.range().start..c.range().end;
-                        let hit = out
-                            .add("clippy::manual_strip", "stripping a prefix manually", p.range())
-                            .also(head.clone());
-                        if ty(i, src(x)) == Some("&str")
-                            && !src(root).contains("stripped")
-                            && one(body)
-                                .and_then(binding)
-                                .is_some_and(|(_, init)| init.range() == p.range())
-                        {
-                            hit.parts(
-                                REVIEW,
-                                vec![
-                                    (
-                                        head,
-                                        format!("if let Some(stripped) = {}.strip_prefix(\"{prefix}\")", src(x)),
-                                    ),
-                                    (p.range(), "stripped".into()),
-                                ],
-                            );
-                        }
-                    }
-                    if ty(i, src(c)) == Some("bool")
-                        && src(body) == format!("{{{}=false;true}}", src(c))
-                        && other.is_some_and(|x| src(x) == "{false}")
-                    {
-                        out.add("clippy::manual_take", "manual implementation of `mem::take`", n.range())
-                            .replace(MACHINE, format!("std::mem::take(&mut {})", src(c)));
-                    }
+                if let Some((c, body, other)) = branches(n)
+                    && ty(i, src(c)) == Some("bool")
+                    && src(body) == format!("{{{}=false;true}}", src(c))
+                    && other.is_some_and(|x| src(x) == "{false}")
+                {
+                    out.add("clippy::manual_take", "manual implementation of `mem::take`", n.range())
+                        .replace(MACHINE, format!("std::mem::take(&mut {})", src(c)));
                 }
             }
             if n.kind() == N::Statement
@@ -179,13 +133,13 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32) {
                 .replace(MACHINE, "std::path::MAIN_SEPARATOR_STR");
             }
             if n.kind() == N::Postfix {
-                call(n, ancestors(b, n).last().copied(), out);
+                call(n, ancestors(b, n).last().copied(), typed.as_ref(), out);
             }
         }
     }
     out.0.extend(late.0);
 }
-fn call(n: Node<'_>, parent: Option<Node<'_>>, out: &mut Output) {
+fn call(n: Node<'_>, parent: Option<Node<'_>>, typed: Option<&Typed<'_, '_>>, out: &mut Output) {
     if method(n, "set_mode").is_some()
         && let Some(v) = arg(n)
         && !src(v).starts_with('0')
@@ -198,7 +152,11 @@ fn call(n: Node<'_>, parent: Option<Node<'_>>, out: &mut Output) {
         )
         .replace(MACHINE, format!("0o{}", src(v)));
     }
-    if method(n, "set_readonly").is_some() && arg(n).is_some_and(|v| src(v) == "false") {
+    // Another type can have a method with this name.
+    if let Some(receiver) = method(n, "set_readonly")
+        && arg(n).is_some_and(|v| src(unwrapped(v)) == "false")
+        && matches!(typed.and_then(|t| t.ty(receiver)), Some(Ty::Std("Permissions", _)))
+    {
         out.add(
             "clippy::permissions_set_readonly_false",
             "call to `set_readonly` with argument `false`",
@@ -263,6 +221,7 @@ fn call(n: Node<'_>, parent: Option<Node<'_>>, out: &mut Output) {
             "constructing a `Duration` using a smaller unit when a larger unit would be more readable",
             n.range(),
         )
+        .since(91)
         .parts(
             MACHINE,
             vec![(r, "from_mins".into()), (x.range(), (secs / 60).to_string())],
@@ -284,6 +243,7 @@ fn call(n: Node<'_>, parent: Option<Node<'_>>, out: &mut Output) {
             "this manual char comparison can be written more succinctly",
             fun.range(),
         )
+        .since(58)
         .replace(MACHINE, format!("[{}, {}]", src(x), src(y)));
     }
 }

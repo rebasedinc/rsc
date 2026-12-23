@@ -25,8 +25,11 @@ The check runs each group, `SourceChecks`, `AttributeChecks` and `types::Limits`
 The attributes of the crate root, of each `mod` item above a file and of the file then decide each level.
 After expansion, the check skips inactive code and `#[test]` functions.
 Rules that run before expansion, such as `non_minimal_cfg`, can report removed code.
-A rule that reads the level of another rule, such as `question_mark` with `question_mark_used`, reads the file level.
-A file with a syntax error gives its error and no finding.
+`question_mark` reads the level of `question_mark_used` for the whole file. Another such pair of rules reads the level at the finding.
+`#[clippy::msrv]` sets the minimum version for its item. A rule stays silent where that version lacks its proposal.
+An `allow-*-in-tests` setting applies below `#[cfg(test)]`.
+A file with a syntax error gives its error and no finding. Syntax that only needs a nightly feature is no error.
+The check has no crate type, so a `pub` item of a binary counts as exported.
 
 ## Discover rules
 
@@ -190,6 +193,7 @@ Each row uses the `clippy::` namespace. Enable the rule at warning level for the
 Add a positive case and a near miss to the shared [fixture](../../crates/rsc-lint/tests/fixtures/stock/spelling.rs).
 Write the expected results independently for [spelling](../../crates/rsc-lint/tests/fixtures/spelling.rs) or [structure](../../crates/rsc-lint/tests/fixtures/structure.rs).
 Run `cargo xtask compare-lint clippy::unused_unit` for this fixture or `cargo xtask compare-lint --pinned` for all fixtures.
+A case that needs a whole crate goes into a [probe](../../CONTRIBUTING.md#add-a-probe).
 The native test compares each selected rule separately with its findings in the group. Both runs use the same source policy.
 
 An octal warning has two alternatives. The second keeps the original bytes. For `b"\01"`, use `b"\x001"`.
@@ -458,7 +462,6 @@ A glob path in macro tokens, an item-level `include!` or a module file that a ma
 A name in the tokens of an unexpanded macro, such as a method that `options!` defines, gives no report. The expansion of local `macro_rules!` macros would supply these findings.
 
 The rules that depend on exports read the same facts. `check_crate` supplies them. With `verified::check_with`, supply `Exports::new` for each file of the crate.
-These rules are `redundant_pub_crate`, `missing_docs_in_private_items`, `missing_inline_in_public_items`, `must_use_candidate`, `return_self_not_must_use`, `unnecessary_wraps`, `exhaustive_enums`, `exhaustive_structs`, `missing_errors_doc`, `missing_panics_doc` and `too_long_first_doc_paragraph`.
 A rule for an exported item reports only when the source proves the export. A rule for a private item reports only when no macro output can export the item.
 `verified::check` reads the file alone as the root of a crate. Each module file that it declares then counts as empty.
 A method of a type that an unexpanded macro defines, such as a `bitflags!` type, gives no report. Its levels need the expansion.
@@ -790,8 +793,7 @@ A mask of all ones, such as `x & 0xffff_ffff` with `x: u32`, needs the stated wi
 `unnecessary_map_or` reports `map_or(false, f)` from Rust 1.70. Its edit names `is_some_and` or `is_ok_and`, so it
 needs the variant: the stated type of a local, a field or a function of the file, or a standard method such as `ok`,
 `get` or `find`, also through `as_ref`. A receiver of another stated type has its own `map_or` and gives no finding.
-`map_or(true, f)` needs an `Option`. A closure `|x| x == y` with the bare parameter on one side gets no edit, because
-the driver proposes `== Some(y)` when the types allow it. `question_mark` gives `x.as_ref()?;` for `if x.is_none() { return None; }`
+`map_or(true, f)` needs an `Option`. A closure such as `|x| x == 3` gives the edit `a == Some(3)`. `question_mark` gives `x.as_ref()?;` for `if x.is_none() { return None; }`
 when the stated `Option` holds a type that is not `Copy`.
 `missing_transmute_annotations` reports the call without the suggested `transmute::<A, B>`. That edit needs the
 source and destination types, which the syntax does not state. The finding is the same as the driver's.
@@ -812,8 +814,10 @@ They know the inherent methods of the types of the crate and a table of standard
 A C type alias of `std::os::raw`, `std::ffi` or `core::ffi` is its primitive type where the type does not depend on the target, such as `c_uint` for `u32`. `c_int` and `c_uint` need a target with 32-bit or 64-bit pointers, and `c_char` and `c_long` stay unknown.
 The value of the last expression of an `unsafe` block or a bare block goes where the value of the block goes.
 
+They give the type that a place states, whether the compiler adjusts a value there, and whether its drop only frees memory.
+
 An unknown part of a type stays unknown, and a rule that needs that part stays silent.
-A function with an item in its body has no types. A call of a function of another crate has no result type.
+A call of a function of another crate has no result type.
 
 | Rule | Finding | No finding |
 | --- | --- | --- |
@@ -845,7 +849,6 @@ The size of a type is a lower bound that holds on each target: the size and the 
 An unknown part, such as a generic parameter or a type of another crate, counts as empty. `packed` removes the padding, and a pointer to a slice or `str` holds its length.
 [`cargo xtask std-stability`](../../xtask/src/stability.rs) reads the stability attributes from the `rust-src` of the pinned toolchain into [`stability.tsv`](../../crates/rsc-analysis/src/stability.tsv).
 A re-export keeps the version of its definition, so a definition below the module of the path wins over one elsewhere.
-The probes `refs121` to `refs130`, `chunks124`, `first127`, `copy132`, `ranges134`, `assign136`, `defaults138`, `large141`, `msrv141` and `transmute149` hold the driver result of each form.
 
 ### Active code
 
@@ -917,7 +920,8 @@ Clippy supplies the final diagnostics, suggestions and edits.
 
 ## Differences from Clippy
 
-The native result differs from the pinned driver in the cases below. The [Boolean controls](../../crates/rsc-lint/tests/clippy/remaining.rs) have names that start with `boolean_`.
+The native result differs from the pinned driver in the cases below. Each other difference is a defect or an [open form](#open-forms).
+A row that names no control has it in the [probe crates](../../crates/rsc-lint/tests/fixtures/probes) or in a [test](../../crates/rsc-lint/tests/clippy/remaining.rs) whose name starts with `boolean_`.
 
 | Rule and input | Pinned driver | Native result | Reason |
 | --- | --- | --- | --- |
@@ -927,168 +931,41 @@ The native result differs from the pinned driver in the cases below. The [Boolea
 | `collapsible_else_if` for `else { if c { 2 } else { 3 }; }` | Proposes `else if c { 2 } else { 3 }`. | No finding. | The semicolon discards the value. The edit changes the type of the branch. Rust reports E0308. |
 | `if_then_some_else_none` for `if x.valid() { Some(x) } else { None }` | Proposes `x.valid().then(\|\| x)`. | Proposes `x.valid().then_some(x)`. | The value has no call or operator. `unnecessary_lazy_evaluations` rejects the driver's closure and proposes the native form. |
 | A condition on several lines in `needless_bool` and the other condition edits | Joins the operands of the last operator on one line. | Keeps the source text of the condition. | The formatter owns line breaks. The edit changes only the reported construct. |
-| `collapsible_if` with a comment after the inner `if` or before the outer block | Proposes an edit that removes the comment. | Keeps the warning. Withholds the edit. | An edit must not remove a comment. |
-| `manual_map` for `if let Some(g) = x { // SAFETY: .. \n Some(unsafe { f(g) }) } else { None }` | Proposes `x.map(\|g\| unsafe { f(g) })`, which removes the comment. | Keeps the warning. Withholds the edit. | An edit must not remove a comment, and a fix that removes a `// SAFETY:` comment hides the reason for the `unsafe` block. The [control](../../crates/rsc-lint/tests/clippy/verified.rs) is `manual_maps_in_if_let`. |
+| An edit whose range holds a comment, for example of `collapsible_if`, `let_and_return` or `manual_map` | Proposes an edit that removes the comment. | Keeps the warning. Withholds the edit. | An edit must not remove a comment. A `// SAFETY:` comment gives the reason for an `unsafe` block. The [control](../../crates/rsc-lint/tests/clippy/verified.rs) is `manual_maps_in_if_let`. |
 | `doc_markdown` for a word in a table at the end of the documentation | No finding. It reports the word when a paragraph follows the table. | Reports the word in both cases. | The later paragraph does not change the word. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `documentation_words`. |
 | `doc_lazy_continuation` for a lazy line whose range the driver cannot map to the source | No finding. | Reports the line with its edit. | rustdoc renders the line inside the list item or quote. The driver maps each range with `source_span_for_markdown_range`, which gives no span in three forms: an empty range in docs that mix `///` with a `doc` attribute, docs in two files (`///` on `mod m;` and `//!` in `m.rs`), and a range whose text occurs twice on a doc line that an attribute macro writes again. The [control](../../crates/rsc-lint/tests/clippy/verified.rs) is `unmapped_lazy_lines`. |
 | `needless_lifetimes` edit when the parameter before the elidable lifetime has a bound, as in `impl<'a, 'b: 'a, 'c>` | Removes `: 'a, 'c`. | Removes `, 'c`. | The driver measures the previous parameter without its bound, so its edit also removes the bound `'b: 'a`. The [control](../../crates/rsc-lint/tests/clippy/verified.rs) is `bounded_parameter_edit`. |
-| `must_use_unit` when another attribute follows `#[must_use]` | Gives help without an edit. | Removes `#[must_use]` and its line break. | The other attributes stay. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `function_attributes`. |
+| `must_use_unit` and `double_must_use` | Removes `#[must_use]` and keeps the space after it. Gives no edit beside another attribute. | Removes the attribute with the space or line break after it. | The other attributes and the documentation stay. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `function_attributes`. |
 | `shadow_unrelated` for `for x in x` | Reports `shadow_unrelated`: `x` shadows a previous, unrelated binding. | Reports `shadow_reuse`: `x` is shadowed. | The loop binds an item of the earlier `x`. Clippy documents `shadow_unrelated` for a binding that does not use the original value. It reports `shadow_reuse` for `let x = x.into_iter().next();`. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `shadowed_bindings`. |
 | `option_if_let_else` for `match self.m.get(&k) { None => 0, Some(r) => self.put(*r) }` in a method with `&mut self` | Proposes `self.m.get(&k).map_or(0, \|r\| self.put(*r))`. | No finding. | The closure needs unique access to `*self` while the result of `get` borrows it. Rust reports E0500. The pinned source names this check as open work. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `option_branches`. |
 | `unnecessary_wraps` edit for `Option<Vec<u8>>`, and for `Option<F>` below `use super::m1::F` | Proposes the types `std::vec::Vec<u8>` and `m1::F`. | Proposes `Vec<u8>` and `F`, as the source writes them. | The driver prints the path of the definition. `m1::F` does not resolve in the module of the function, so that edit does not compile. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `wrapped_results`. |
+| `bool_comparison` for `(a \|\| b) == true && c`, `ifs_as_logical_ops` for `(if a { b } else { false }) == c`, and `deref_addrof` for `*&(a + b) * c` | Proposes `a \|\| b`, `a && b` and `a + b`. | Proposes `(a \|\| b)`, `(a && b)` and `(a + b)`. | The next operator binds more tightly. The driver's edit changes the value. |
+| `bool_comparison`, `needless_bool` and `manual_assert` for `a < b` on floats or on an unknown type | Proposes `a >= b` for the negation. | Proposes `!(a < b)`. | With NaN, both orderings are false. |
+| `comparison_to_empty` for `s >= ""` and `s < ""` | Proposes `!s.is_empty()` and `s.is_empty()`. | Keeps the warning. Withholds the edit. | The first comparison is always true. The second is always false. |
+| `match_like_matches_macro` and `implicit_saturating_sub` for an `else if` | Proposes text without braces after `else`. | Proposes the text in braces. | `else` needs a block. The driver's edit does not parse. |
+| `manual_strip` with an index in the body | Names the new value `<stripped>`. | Names it `stripped` where that name is free. | The driver's text does not compile. |
+| `manual_strip` for `let n = rest.len(); let rest = &s[2..];` in the body | Binds `rest` before both statements. | Binds `stripped`. | `rest.len()` must read the earlier `rest`. |
+| `only_used_in_recursion` | Renames the parameter only. | Renames each use too. Withholds the edit when the new name is in use. | The driver's edit does not compile. |
+| `manual_is_finite` for `x != f32::INFINITY && x != f32::NEG_INFINITY` | Proposes `!x.is_infinite()`, `x.is_finite() \|\| x.is_nan()` and `x.is_finite()`. | Proposes `!x.is_infinite()`. | The last text of the driver gives another value for NaN. |
+| `manual_filter` for `Some(x) => if even(x) { Some(x) } else { None }` | Proposes `a.filter(e&ven)`. | Proposes `a.filter(\|&x\| even(x))`. | The driver's edit does not parse. |
+| `needless_nonzero_get` for `(n.get()).leading_zeros()` | Removes `.get())`. | Removes `.get()`. | The driver's edit does not parse. |
+| `useless_borrows_in_formatting` for `&format!("a")` | Proposes the text of the macro definition. | Proposes `format!("a")`. | The driver's edit does not compile. |
+| `useless_borrows_in_formatting` for `println!("{0} {0:p}", &a)` | Reports the borrow. | No finding. | `{:p}` prints the reference. |
+| `uninlined_format_args` for `{0 }` | Proposes `{a}`. | Proposes `{a }`. | The edit changes only the name. |
+| `single_range_in_vec_init` for `[0..200]` | Proposes `collect::<std::vec::Vec<i32>>()`. | Proposes `collect::<std::vec::Vec<_>>()`. | The range gives the type of the items. |
+| `unnecessary_unwrap` for `if o.is_none() { 0 } else { o.unwrap() }` | Suggests `if let Some(<item>) = o`. | Keeps the warning. Withholds the edit. | The suggestion swaps the branches. |
+| `let_unit_value` for `let a = unit(); let f = \|\| a;` | Removes `let a = `. | Keeps the warning. Withholds the edit. | The closure still reads `a`. The driver's edit does not compile. |
+| `needless_late_init` for an `if` at the end of a block, as in `let a; let x = D(5); if c { a = D(1); } else { a = D(3); }` | Moves `let a` below `x`. | No finding. | `D` has a destructor. The edit reverses the order of the two drops. |
 
-The native check follows the driver in four cases and reports none of them.
-They are a sequence of return guards, a comment inside a return guard, an `else if` branch for `if_then_some_else_none`, and an inner `if let` before Rust 2024.
-A value with a call, an index or an operator on a value gets `then(|| value)`. The call must run only when the condition holds.
+### Open forms
 
-`doc_markdown` and `doc_paragraphs_missing_punctuation` follow the pinned driver on each documented item, field and file.
-They use its default `doc-valid-idents` list. An item under an inactive `cfg` needs the activation decision of the host.
+`check_crate` does not run each rule of the catalog yet, and some rules find only a part of their forms.
+A line with `-` in a [probe record](../../crates/rsc-lint/tests/fixtures/probes) shows such a form, unless a row above explains it.
+The check also stays silent or withholds the edit where it needs one of these facts:
 
-`undocumented_unsafe_blocks` follows the pinned driver. A safety comment counts above the block, above its statement or at its start.
-The rule groups for statements, operators, options, branches, collections, expressions, arithmetic and platform checks visit methods as well as free functions.
-
-`missing_docs_in_private_items` reports each item, field and variant that the crate does not export, also in an inline module.
-A module declaration such as `mod name;` needs the file of the module, because that file can hold the documentation.
-`too_many_lines` counts each line of a body with code outside a comment, as the pinned driver does.
-
-Six rules that are on by default follow the pinned driver more closely.
-`inherent_to_string` needs `self` as the only parameter. `needless_question_mark` reads the value of `return` and the last value of a body.
-`while_let_on_iterator` omits a loop whose body uses the iterator. Its edit adds `by_ref` when the function uses the iterator after the loop.
-`crate_in_macro_def` reads each exported macro.
-`nonstandard_macro_braces` uses the default delimiters of Clippy, and the package setting is an input.
-`let_and_return` before Rust 2024 needs the signature of each call in the value, so the check reports a value without a call only.
-The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `default_rule_forms`.
-
-The loop rules and the storage rules visit methods and the functions of inline modules as well as free functions.
-`explicit_iter_loop` and `explicit_into_iter_loop` need the type of the receiver. The check reads the type of a parameter.
-`explicit_iter_loop` reports a vector or an array, and a shared reference to a vector, an array or a slice.
-The edit borrows an owned receiver and keeps a shared reference as it is. A `&mut` receiver gets no finding, as in the pinned driver.
-The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `loop_receivers`.
-
-Four loop rules that are on by default read the exits of the loop body, as the pinned driver does.
-`never_loop` gives no finding when a `continue` starts the next pass. A `continue` in an inner loop or a closure does not count.
-`for_unbounded_range` gives no finding when a pass can leave the loop by `break`, `return`, `?`, a labeled `continue` or a call that never returns.
-A macro other than a print or a format can hold such an exit, so the check takes it as an exit too.
-The edit names the type of the start: a suffix, a character or a parameter. An unsuffixed literal needs the inferred type, so the check withholds that edit.
-`explicit_counter_loop` needs the `let` of the counter in the block of the loop, no `continue` in the body and no use of the counter after the loop.
-`for_kv_map` needs a shared or unique reference to a `HashMap` or a `BTreeMap`. The pattern `(_, v)` gives `values` or `values_mut`.
-The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `loop_exits`.
-
-Four more loop rules follow the conditions of the pinned driver. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `loop_conditions`.
-`while_let_loop` needs two arms without a guard. The `break` arm must match each other value: `_`, a binding, `None` or `Poll::Pending`.
-`single_element_loop` needs Rust 2021 for a bare array, a body that is not empty and no `break` or `continue`.
-`manual_flatten` needs an inner pattern that matches each value and no use of the element in the body.
-`needless_range_loop` gives no finding when the body also uses the container without the index.
-
-`drop_non_drop` and `forget_non_drop` need a struct of the file that is not `Copy` and has no destructor and no field with one.
-The check accepts a field of a primitive type or a reference. Each other field type needs the type facts of the host.
-`drop_non_drop` also needs a struct without `#[must_use]` and a call that is not the body of a match arm.
-The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `drop_types`.
-
-`cognitive_complexity` follows the score of the pinned rule. Each `if`, `while`, `for`, `?` and `.await` adds one, and so does each `match` with two or more arms and each guard.
-Each `return` and each `?` lowers the score: by one in a function that returns a `Result`, else by one half.
-A closure and an inner item keep their own score. A macro adds what its expansion holds, so the check knows the standard macros only.
-A function with another macro needs its expansion, and an `async` function needs the score of its body. The check stays silent for both.
-The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `complexity_scores`.
-`needless_for_each` reads a receiver that is a name, an array or a call by path, as the pinned driver does.
-
-`arbitrary_source_item_ordering` follows the pinned rule. The package setting `source-item-ordering` selects the kinds of items. Clippy checks all five by default.
-The other settings keep the defaults of Clippy: the seven module groupings without an order inside a grouping, `const`, `type` and `fn` for associated items, and the alphabetical order in each implementation.
-A setting other than the default needs an input of the group. An item with `#[repr]` keeps the order of its fields.
-A test item, a `use` list, a `use` with `*` and a name that starts with `_` do not count, as in the pinned driver.
-A macro call can make items. The check leaves out a list of members that holds one.
-The build can leave out an item under `cfg`. The check compares neither that item nor the next one. The activation decision of the host can close that gap.
-The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `item_order`.
-
-`absolute_paths` counts the segments of each path through the root of a crate, as the pinned driver does. The variant of an enum and the item of a trait add no segment.
-Before an associated function or constant, Clippy reports the path of the type, because rustc resolves that path. The check tells a trait from a type by the traits of the standard library and of the file.
-A path through another crate needs the names of the external crates of the package. The group takes them as an input. A local module and an import with the name of a crate keep their paths.
-The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `absolute_path_forms`.
-
-`use_self` reads an implementation without generics for a struct, an enum or a union of the file. It reports each type and each path that names that type, as the pinned driver does.
-The name in a generic argument counts too. An inner item and a macro keep the name. In an implementation of a trait of the file that names the type in a signature, the check leaves that signature alone.
-A generic implementation needs the type facts of the host. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `use_self_paths`.
-
-Nine more rules that are on by default follow the conditions of the pinned driver. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `default_rule_conditions`.
-`toplevel_ref_arg` writes `let x = &mut v;` for `let ref mut x = v;`, keeps a declared type and puts an operation in parentheses after `&`.
-It also reports a `ref` parameter, and it leaves each pattern to `ref_patterns` when that rule is on.
-`unused_io_amount` needs a call with a buffer, so the guard of an `RwLock` gives no finding. `zombie_processes` reports a child that the statement drops at once, and its edit adds `.wait()`.
-A bound child needs the uses of the binding, so the check stays silent for it.
-`let_underscore_lock` reports a lock of `parking_lot` only. rustc reports the lock of `std` with its own lint, and `File::lock` is no guard.
-`await_holding_refcell_ref` needs a `RefCell` receiver. `await_holding_invalid_type` reads the package setting `await-holding-invalid-types`, which is empty by default.
-`manual_pattern_char_comparison` needs the parameter of the closure as the compared value.
-`suspicious_arithmetic_impl` and `suspicious_op_assign_impl` read each operator trait. They report the one binary operator of a method when it belongs to another trait.
-
-The standard, borrow, iterator, future and settings groups apply their body rules to methods and to the functions of inline modules.
-Their rules for parameters and signatures read top-level functions only. Clippy skips a method of a trait implementation for several of them.
-
-`manual_is_multiple_of`, `manual_div_ceil`, `manual_midpoint` and `manual_isolate_lowest_one` propose a method of the standard library.
-The method needs Rust 1.87, 1.73, 1.85 and 1.97. `i32::midpoint` and the other signed forms need Rust 1.87.
-The operator group takes the minimum Rust version of the package as an input. Below that version the check gives no finding.
-The check reads the type of each operand from a parameter or from a parenthesized operation on one. `is_multiple_of` and `div_ceil` need unsigned operands, as in the pinned driver.
-A reference divisor needs a dereference in the edit. A divisor that is a local, a constant or a call needs its type, so the check withholds that edit.
-The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `operator_versions`.
-
-`must_use_candidate` omits a function with a parameter that the function can change, as the pinned driver does.
-The file shows a type parameter, `impl Trait`, a trait object and a function pointer, and `self` of a struct with a field of a type parameter.
-A struct with a cell in a field needs the type facts of the host. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `changing_parameters`.
-
-`min_ident_chars` checks the name of each item, field, variant and binding, as the pinned driver does.
-The package list of permitted short names is an input. Clippy has a default list.
-A trait fixes the names in its implementation. A parameter there needs the parameter names of the trait.
-The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `short_item_names`.
-
-`shadow_same`, `shadow_reuse` and `shadow_unrelated` follow the pinned driver in each scope of a body. The table gives the one difference.
-The check compares a binding with the nearest earlier binding of its name in a block, a branch, an arm, a loop or a closure.
-A binding of a completed block or of another branch is no earlier binding. A name in a macro argument counts as a use.
-A pattern in a macro argument needs the expansion of the host. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `shadowed_bindings`.
-
-`option_if_let_else` follows the pinned driver for `if let` and for `match`, and for `Some` and for `Ok`.
-It reports no `else if` branch, no value of the unit type and no `const fn`.
-It reports no branch that leaves with `return`, `?`, `break`, `continue` or `.await`.
-The message names `map_or_else` when the default value has a call, an index, a macro or a statement.
-The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `option_branches`. The check stays silent where a comparison needs one of these types:
-
-- **Capture.** The driver omits a local that both branches use unless each use is a shared borrow. The check knows a parameter with a shared reference type or a primitive type.
-- **Field.** The driver omits a field access on a local whose type can lose one field by a move. The check knows a shared reference.
-- **Default value.** The driver names `map_or_else` for a constructed value with a destructor. `len`, `is_empty`, `as_ref` and each operator need the operand types.
-- **Receiver.** The tested value is a method result, and a branch changes or moves the receiver. The signature of the method tells whether the result borrows the receiver.
-
-A macro in a branch needs its expansion. The check assumes that it holds no `return`.
-
-The edit is `v.map_or(default, |x| body)`, as the driver writes it. A default with a call gives `map_or_else`. A function without arguments goes by its name.
-A reference adds `as_ref` or `as_mut`, so the edit needs the type of the tested value.
-The file shows that type for `&v`, for `&mut v`, and for a parameter or a field with an option, a result or a reference type.
-The field must belong to a struct of the file. The check withholds the edit for a local, a call result and a field of another file. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `option_edits`.
-
-A restricted item such as `pub(crate)` is not exported. The checks for exported items report only plain `pub`.
-An item of an inline module without `pub` is not exported, unless a `pub use` of the file names that module.
-A `pub` item in a private module of another file needs the module facts of the host. So does a re-export from another file.
-
-`missing_inline_in_public_items` also reports a method with a body in an exported trait.
-It reports a method of a trait implementation when the file shows that the crate exports the trait and the type.
-rustc reads only the outer name of that type. A generic argument does not count.
-A reference, a slice, an array, a tuple, a pointer and a type parameter have no name, so the trait alone decides.
-
-A name from `std`, from another crate or from the prelude is exported. A path through `crate`, `self` or `super` needs the module facts of the host.
-A type alias needs its target. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `exported_trait_methods`.
-
-`unnecessary_wraps` omits an exported function and a method that a trait declares, as the pinned driver does.
-It reports `Option` with `Some` and `Result` with `Ok`. It reads the last value of the body, of each branch and of each arm, and the value of each `return`.
-The edit removes the wrapper from the result type and from each returned value.
-
-The check stays silent when the body holds a `?` or a macro that the standard library does not define. The expansion of such a macro can hold a `return`, as `bail!` does.
-An alias other than `io::Result` does not show the order of its type arguments, so the check withholds the edit. An alias without type arguments needs its definition.
-The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `wrapped_results`.
-
-Three comparisons stay incomplete until the host supplies a fact.
-`a != b` inside a closure needs the operand types. The check proposes `!(a != b)` without them.
-A method call or a dereference in the value of `if_then_some_else_none` needs the receiver type. The check proposes the closure without it.
-With Rust 2024 and Rust 1.88 or later, `collapsible_if` joins an outer or inner `if let` with `&&` and gives the edit.
-
-The third is `implicit_return` in a closure. It needs the type of the value. The check reports a closure when the syntax shows that type.
-The forms are a declared result type, a literal, a comparison, a reference, a cast, a tuple, an array, a struct value, `Some`, `Ok`, `Err`, `None` and a closure.
-A name, a field, a call and an arithmetic operator need the type facts of the host. The [control](../../crates/rsc-lint/tests/clippy/remaining.rs) is `closure_returns`.
+- a type that the crate does not state, such as the result of a function of another crate
+- the expansion of a macro other than a standard format macro
+- the file of an `include!`
 
 ## Release condition
 

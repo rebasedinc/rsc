@@ -552,14 +552,34 @@ pub(crate) fn removed(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> bool {
     Attrs::read(tree.root(), cfg, true).active == Some(false)
 }
 
-/// Code whose outer `cfg` or `cfg_attr` attributes are not active, with these attributes: `Some(false)` when false,
-/// `None` when the host cannot decide them.
+/// Code whose outer `cfg` or `cfg_attr` attributes are not active, with these attributes, and each `cfg_attr` attribute
+/// that has no effect: `Some(false)` when the condition is false, `None` when the host cannot decide it.
 type Inactive = (std::ops::Range<usize>, Option<bool>);
 
 /// The inactive parts of each node of `tree`.
 pub(crate) fn conditions(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> Vec<Inactive> {
-    let nodes = tree.root().descendants().filter(|n| attributed(*n));
-    nodes.flat_map(|n| inactive(n, cfg)).collect()
+    let nodes = tree.root().descendants();
+    nodes
+        .flat_map(|n| match n.kind() {
+            N::Attribute => conditional(n, cfg).into_iter().collect(),
+            _ if attributed(n) => inactive(n, cfg),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// A `cfg_attr` attribute whose condition does not hold. A second condition inside it stays undecided.
+fn conditional(attribute: SyntaxNode<'_>, cfg: Cfg<'_>) -> Option<Inactive> {
+    let mut head = words(attribute).skip(1).filter(|t| t.0 != "!").skip(1);
+    if head.next()?.0 != "cfg_attr" {
+        return None;
+    }
+    let all = tokens(attribute);
+    let open = all.iter().position(|t| t.0 == "(")?;
+    let parts = commas(group(all.get(open..all.len().checked_sub(1)?)?)?);
+    let nested = all.iter().filter(|t| t.0 == "cfg_attr").count() > 1;
+    let active = evaluate(parts.first()?, cfg).filter(|on| !on || !nested);
+    (active != Some(true)).then(|| (attribute.range(), active))
 }
 
 fn attributed(node: SyntaxNode<'_>) -> bool {

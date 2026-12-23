@@ -1,9 +1,12 @@
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
+    let mut types = Inferred::new(exports);
     for f in functions(root) {
         // An or-pattern needs one binding mode in each alternative.
         let mut alternatives = 0..0;
+        // The start of each `else if` that the walk still has to reach.
+        let mut chained = Vec::new();
         for n in f.descendants() {
             if n.kind() == N::Pattern && word(n, "|") && !alternatives.contains(&n.range().start) {
                 alternatives = n.range();
@@ -48,7 +51,16 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 );
             }
             if n.kind() == N::Expression && word(n, "if") {
-                condition(f, n, out);
+                let head = chained.pop_if(|start| *start == n.range().start).is_none();
+                if let Some((_, _, Some(other))) = branches(n)
+                    && other.kind() == N::Expression
+                {
+                    chained.push(other.range().start);
+                }
+                condition(f, n, head, out);
+            }
+            if n.kind() == N::Expression {
+                braces(f, n, &mut types, out);
             }
             if n.kind() == N::Pattern {
                 pattern(root, n, alternatives.contains(&n.range().start), out);
@@ -115,40 +127,102 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
         }
     }
 }
-fn condition(f: Node<'_>, n: Node<'_>, out: &mut Output) {
+// The pinned `blocks_in_conditions`: a plain block as the condition of an `if` or as the scrutinee of a `match`.
+fn braces(f: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>, out: &mut Output) {
+    const RULE: &str = "clippy::blocks_in_conditions";
+    let (word, place, test) = if let Some((test, ..)) = branches(n) {
+        ("if", "an `if` condition", test)
+    } else if let Some(value) = first(n).filter(|v| word(n, "match") && v.range().start > n.range().start) {
+        ("match", "a `match` scrutinee", value)
+    } else {
+        return;
+    };
+    let block = bare(test);
+    if block.kind() != N::Block {
+        return;
+    }
+    let parts: Vec<_> = block.child_nodes().filter(|c| c.kind() != N::Attribute).collect();
+    let value = |s: &Node<'_>| {
+        s.child_nodes()
+            .find(|c| c.kind() != N::Attribute)
+            .is_some_and(|v| called(v).is_some())
+    };
+    let end = parts
+        .last()
+        .filter(|s| s.kind() == N::Statement && !super::word(**s, ";") && !super::word(**s, "let"));
+    match (parts.as_slice(), end) {
+        ([s], Some(_)) => {
+            let Some(v) = one(*s).filter(|v| called(*v).is_none()) else {
+                return;
+            };
+            // Without the block, a value such as a guard lives until the end of the `if`.
+            if !leaves(v)
+                && holder(f, n.range().start)
+                    .and_then(|f| types.of(f))
+                    .is_some_and(|t| temporaries::kept(t, v, false) == Some(false))
+            {
+                out.add(RULE, "omit braces around single expression condition", test.range())
+                    .replace(MACHINE, options::reindent(src(v), indent(n).len()));
+            }
+        }
+        ([start, ..], end) if !value(end.unwrap_or(start)) => {
+            let span = n.range().start..test.range().end;
+            let hit = out.add(
+                RULE,
+                format!(
+                    "in {place}, avoid complex blocks or closures with blocks; instead, move the block or closure \
+                     higher and bind it with a `let`"
+                ),
+                span,
+            );
+            // A new `let` can stand before a statement only.
+            if ancestors(f, n)
+                .last()
+                .is_some_and(|p| p.kind() == N::Statement && !super::word(*p, "let"))
+            {
+                let block = options::reindent(src(block), indent(n).len());
+                hit.replace(MACHINE, format!("let res = {block}; {word} res"));
+            }
+        }
+        _ => {}
+    }
+}
+
+// Whether an expression can return from its function, outside its closures.
+fn leaves(e: Node<'_>) -> bool {
+    e.descendants().any(|n| match n.kind() {
+        N::Expression => word(n, "return") && !nodes(e, N::Expression).any(|c| closure(c) && contains(c, n)),
+        N::TokenTree => word(n, "return"),
+        _ => false,
+    })
+}
+
+fn contains(outer: Node<'_>, n: Node<'_>) -> bool {
+    outer.range().start <= n.range().start && n.range().end <= outer.range().end
+}
+
+fn condition(f: Node<'_>, n: Node<'_>, head: bool, out: &mut Output) {
     let Some(c) = child(n, N::Condition).and_then(one) else {
         return;
     };
     // An `unsafe` or `const` block wraps its block in another node. The driver skips both.
-    if let Some(b) = match c.kind() {
-        N::Block => Some(c),
-        N::Let => child(c, N::Block),
-        _ => None,
-    } && let Some(v) = inner(b)
+    if c.kind() == N::Let
+        && n.edition() == rsc_syntax::Edition::E2021
+        && let Some(b) = child(c, N::Block)
+        && let Some(v) = inner(b)
     {
-        if c.kind() == N::Let {
-            if n.edition() == rsc_syntax::Edition::E2021 {
-                let hit = out.add(
-                    "clippy::block_scrutinee",
-                    "this scrutinee is wrapped in a block",
-                    b.range(),
-                );
-                // A direct call without arguments has no argument temporaries to extend.
-                if v.kind() == N::Postfix
-                    && one(v).is_some_and(identifier)
-                    && src(v).ends_with(')')
-                    && first(b).is_some_and(|s| !word(s, ";"))
-                {
-                    hit.replace(REVIEW, src(v).to_owned());
-                }
-            }
-        } else {
-            out.add(
-                "clippy::blocks_in_conditions",
-                "omit braces around single expression condition",
-                b.range(),
-            )
-            .replace(MACHINE, src(v).to_owned());
+        let hit = out.add(
+            "clippy::block_scrutinee",
+            "this scrutinee is wrapped in a block",
+            b.range(),
+        );
+        // A direct call without arguments has no argument temporaries to extend.
+        if v.kind() == N::Postfix
+            && one(v).is_some_and(identifier)
+            && src(v).ends_with(')')
+            && first(b).is_some_and(|s| !word(s, ";"))
+        {
+            hit.replace(REVIEW, src(v).to_owned());
         }
     }
     if let Some(p) = child(c, N::Pattern)
@@ -163,23 +237,25 @@ fn condition(f: Node<'_>, n: Node<'_>, out: &mut Output) {
         .replace(MACHINE, format!("{} == {}", src(rhs), src(p)));
     }
     if let Some((test, then, Some(other))) = branches(n) {
-        if let Some((next, _, _)) = branches(other)
-            && test.kind() == N::Postfix
-            && src(test) == src(next)
-        {
-            out.add(
-                "clippy::same_functions_in_if_condition",
-                "these `if` branches have the same function call",
-                test.range(),
-            )
-            .also(next.range());
-        // Clippy checks a whole `if` chain from its first `if`, and a shared statement must not change a local of the
-        // condition (arrow).
-        } else if let (Some(a), Some(b)) = (first(then), first(other))
+        // Clippy checks a whole `if` chain from its first `if`. `ifs_same_cond` reports equal values.
+        if head {
+            let (tests, _) = equal::chain(n);
+            for group in equal::groups(&tests, |a, b| !equal::value(a, b) && equal::code(a, b)) {
+                let mut spans = group.iter().map(|n| n.range());
+                let Some(first) = spans.next() else { continue };
+                let hit = out.add(
+                    "clippy::same_functions_in_if_condition",
+                    "these `if` branches have the same function call",
+                    first,
+                );
+                hit.locations.extend(spans);
+            }
+        }
+        // A shared statement must not change a local of the condition (arrow).
+        if head
+            && let (Some(a), Some(b)) = (first(then), first(other))
             && src(a) == src(b)
             && !changes(a, test)
-            && !nodes(f, N::Expression)
-                .any(|m| branches(m).is_some_and(|(_, _, o)| o.is_some_and(|o| o.range() == n.range())))
         {
             let hit = out.add(
                 "clippy::branches_sharing_code",

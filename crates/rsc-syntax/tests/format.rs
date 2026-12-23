@@ -2,7 +2,9 @@
 //! in the argument order of its expansion, the names that the format string takes from its scope.
 
 use rsc_syntax::{
-    Edition, Element, Kind, NodeKind as N, ParseError, lex,
+    Edition, Element, Kind, NodeKind as N, ParseError,
+    format::Options,
+    lex,
     stream::{InputToken, Spacing, Span, TokenBuffer},
 };
 
@@ -158,6 +160,71 @@ fn rejected() {
         (r#""{65536}""#, "16-bit number"),
     ] {
         assert_eq!(captures(input), Err(ParseError::Expected(expected)), "{input}");
+    }
+}
+
+/// A lint removes a written option or moves an argument into the string. The range holds the braces, and a width or a
+/// precision from an argument is no written number.
+#[test]
+#[expect(clippy::literal_string_with_formatting_args, reason = "each row is a format string")]
+fn options() {
+    let plain = Options::default();
+    let flags = Options { flags: true, ..plain };
+    for (text, expected) in [
+        ("{}", plain),
+        ("{x:}", plain),
+        (
+            "{:5}",
+            Options {
+                width: Some(5),
+                ..plain
+            },
+        ),
+        (
+            "{:05}",
+            Options {
+                width: Some(5),
+                ..flags
+            },
+        ),
+        (
+            "{:.3}",
+            Options {
+                precision: Some(3),
+                ..plain
+            },
+        ),
+        (
+            "{:#?}",
+            Options {
+                alternate: true,
+                ..plain
+            },
+        ),
+        ("{:+}", flags),
+        ("{:x?}", flags),
+        ("{:x}", plain),
+        (
+            "{:*>8.2}",
+            Options {
+                width: Some(8),
+                precision: Some(2),
+                ..flags
+            },
+        ),
+        ("{:1$}", plain),
+        ("{:.*}", plain),
+        ("{:w$.p$}", plain),
+    ] {
+        let token = format!("\"a{text}b\"");
+        let Some(Kind::Literal(literal)) = lex(token.as_bytes(), Edition::E2024).next().map(|t| t.kind) else {
+            panic!("a string token");
+        };
+        let mut found = literal.placeholders(&token).expect("a string");
+        let placeholder = found.next().expect("a placeholder").expect("a valid placeholder");
+        assert_eq!(placeholder.options, expected, "{text}");
+        assert_eq!(token.get(placeholder.range), Some(text));
+        assert_eq!(found.next(), None, "{text}");
     }
 }
 

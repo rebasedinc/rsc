@@ -11,6 +11,7 @@ pub mod expand;
 pub use collect::{Ns as Namespace, Written, written};
 mod levels;
 mod resolve;
+pub use resolve::PRELUDE;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -167,6 +168,10 @@ pub struct Crate<'s> {
     partial: Option<&'static str>,
     /// The size of a pointer of the target in bytes, from `target_pointer_width`.
     pointer: Option<u64>,
+    /// The unstable features that the crate root enables.
+    features: BTreeSet<String>,
+    /// The library whose prelude the compiler adds.
+    library: Option<&'static str>,
 }
 
 struct Loaded<'s> {
@@ -299,7 +304,7 @@ impl<'s> Crate<'s> {
     }
 
     fn from_loaded(loaded: Loaded<'s>, input: &Input<'_>, view: Option<&'s expand::Expanded<'s>>) -> Self {
-        let (parents, items, modules, incomplete, (names, resolving, opened)) = {
+        let (parents, items, modules, incomplete, (features, library), (names, resolving, opened)) = {
             let mut model = loaded.model(input, false, view, true);
             let (lower, done) = levels::compute(&model, false);
             let (upper, bounded) = levels::compute(&model, true);
@@ -343,7 +348,11 @@ impl<'s> Crate<'s> {
                     ((def.file, def.node.range().start), item)
                 })
                 .collect();
-            (parents, items, modules, model.partial, model.tables())
+            // An attribute that the host cannot decide can state a feature or another library.
+            let library = model.library.filter(|_| model.partial != Some("cfg"));
+            let features = model.features.iter().map(|f| (*f).to_owned()).collect();
+            let root = (features, library);
+            (parents, items, modules, model.partial, root, model.tables())
         };
         let Loaded {
             files,
@@ -373,6 +382,8 @@ impl<'s> Crate<'s> {
                     .filter(|on| *on)
                     .map(|_| bytes)
             }),
+            features,
+            library,
         }
     }
 
@@ -499,14 +510,28 @@ impl<'s> Crate<'s> {
         self.pointer
     }
 
+    /// Whether an active attribute of the crate root enables the unstable feature `name`.
+    #[must_use]
+    pub fn feature(&self, name: &str) -> bool {
+        self.features.contains(name)
+    }
+
+    /// The library whose prelude the compiler adds to the crate: `std`, or `core` under `#![no_std]`. `None` under
+    /// `#![no_core]` and when the host cannot decide a `cfg`.
+    #[must_use]
+    pub fn library(&self) -> Option<&'static str> {
+        self.library
+    }
+
     /// The reason that the facts are partial. A partial result proves reachability only.
     pub fn partial(&self) -> Option<&'static str> {
         self.partial
     }
 
     /// Whether the code at `range` of file `file` is active in the configuration of the host: `Some(false)` inside code
-    /// whose `cfg` attribute is false, `None` inside code that the host cannot decide, else `Some(true)`. An attribute on
-    /// an argument, a field value or a `match` arm decides that part only.
+    /// whose `cfg` attribute is false and inside a `cfg_attr` attribute whose condition is false, `None` inside code that
+    /// the host cannot decide, else `Some(true)`. An attribute on an argument, a field value or a `match` arm decides that
+    /// part only.
     #[must_use]
     pub fn active(&self, file: usize, range: &core::ops::Range<usize>) -> Option<bool> {
         let inside = self

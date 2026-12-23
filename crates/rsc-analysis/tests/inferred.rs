@@ -1,0 +1,187 @@
+//! The type of an expression and the facts about it that the crate states. `«` and `»` mark the expression of a case.
+//! Each answer follows from the rules of the language, written by hand. An unknown part gives no answer, so a rule can
+//! stay silent.
+
+use rsc_analysis::{Ty, Typed, Types};
+use rsc_resolve::{Crate, Input};
+use rsc_syntax::{Edition, NodeKind as N, SyntaxNode};
+
+fn ask<T>(marked: &str, question: impl FnOnce(&Types<'_>, &Typed<'_, '_>, SyntaxNode<'_>) -> T) -> T {
+    let (before, rest) = marked.split_once('«').expect("a start mark");
+    let (value, after) = rest.split_once('»').expect("an end mark");
+    let source = [before, value, after].concat();
+    let range = before.len()..before.len() + value.len();
+    let input = Input {
+        edition: Edition::E2024,
+        crates: &["dependency"],
+        cfg: &|_, _| Some(false),
+    };
+    let facts = Crate::read("lib.rs", &input, &mut |path: &str| {
+        (path == "lib.rs").then_some(source.as_bytes())
+    });
+    let root = facts.files().next().expect("the root file").1.root();
+    let nodes = || {
+        root.descendants()
+            .filter(|n| n.range().start <= range.start && range.end <= n.range().end)
+    };
+    let function = nodes()
+        .filter(|n| n.kind() == N::Item && n.tokens().any(|(_, r)| source.get(r) == Some("fn")))
+        .last()
+        .expect("a function");
+    let expression = nodes()
+        .find(|n| n.range() == range && n.kind() != N::Statement)
+        .expect("a marked expression");
+    let types = Types::new(&facts);
+    let typed = Typed::of(&types, 0, &function.range()).expect("a function with a body");
+    question(&types, &typed, expression)
+}
+
+fn std(name: &'static str, args: &[Ty]) -> Ty {
+    Ty::Std(name, args.to_vec())
+}
+
+/// A wrong type makes a rule report correct code. A branch that never ends takes the type of the others.
+#[test]
+fn types() {
+    let byte = || std("u8", &[]);
+    let cases = [
+        ("fn f() { let x = «None»; }", std("Option", &[Ty::Unknown])),
+        ("struct None; fn f() { let x = «None»; }", Ty::Local(0, 0, Vec::new())),
+        (
+            "struct Some(u8); fn f() { let x = «Some(1)»; }",
+            Ty::Local(0, 0, Vec::new()),
+        ),
+        (
+            "enum L { None } use L::*; fn f() { let x = «None»; }",
+            Ty::Local(0, 0, Vec::new()),
+        ),
+        (
+            "fn f(c: bool) { let x = «if c { None } else { Some(1u8) }»; }",
+            std("Option", &[byte()]),
+        ),
+        ("fn f(c: bool) { let x = «if c { return; } else { 1u8 }»; }", byte()),
+        (
+            "macro_rules! out { () => { return } } fn f(c: bool) { let x = «if c { out!(); } else { 1u8 }»; }",
+            byte(),
+        ),
+        (
+            "macro_rules! out { () => { return } } fn f(c: bool) { let x = «if c { out!(); } else { out!() }»; }",
+            Ty::Unknown,
+        ),
+        (
+            "fn f(c: bool) { let x = «if c { dbg!(c); } else {}»; }",
+            Ty::Tuple(Vec::new()),
+        ),
+        (
+            "fn f(c: u8) { let x = «match c { 0 => { dependency::call(); } _ => dependency::value() }»; }",
+            Ty::Unknown,
+        ),
+        ("struct S<T> { a: T } fn f(s: S<u8>) { let x = «s.a»; }", byte()),
+        (
+            "fn f(r: Result<u8, ()>) -> Result<(), ()> { let x = «r?»; Ok(()) }",
+            byte(),
+        ),
+        ("fn f<T>(a: T) { let x = «a»; }", Ty::Param("T".into())),
+        ("fn f(a: dependency::Value) { let x = «a»; }", Ty::Unknown),
+    ];
+    for (source, expected) in cases {
+        let found = ask(source, |_, typed, n| typed.ty(n));
+        assert_eq!(found.unwrap_or(Ty::Unknown), expected, "{source}");
+    }
+}
+
+/// An edit that moves an expression into a closure loses an adjustment of the compiler. The compiler borrows a reference
+/// again at each place that states one.
+#[test]
+fn coercions() {
+    let cases = [
+        ("fn g(a: &[u8]) {} fn f(a: &[u8; 2]) { g(«a»); }", Some(true)),
+        ("fn g(a: &[u8]) {} fn f(a: &[u8]) { g(«a»); }", Some(true)),
+        ("fn g(a: Vec<u8>) {} fn f(a: Vec<u8>) { g(«a»); }", Some(false)),
+        ("fn g(a: &str) {} fn f(a: &String) { g(«a»); }", Some(true)),
+        ("fn g<T>(a: T) {} fn f(a: String) { g(«a»); }", Some(false)),
+        ("fn f(a: &u8) { dependency::call(«a»); }", None),
+        (
+            "fn f(a: &'static [u8; 2]) -> Option<&'static [u8]> { «Some(a)» }",
+            Some(true),
+        ),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(ask(source, |_, typed, n| typed.coerces(n)), expected, "{source}");
+    }
+}
+
+/// An edit that moves a value over such a drop changes the behavior.
+#[test]
+fn drops() {
+    let cases = [
+        ("struct S; fn f(a: S) { «a»; }", Some(false)),
+        ("fn f(a: Vec<Option<String>>) { «a»; }", Some(false)),
+        (
+            "struct S; impl Drop for S { fn drop(&mut self) {} } fn f(a: Vec<Option<S>>) { «a»; }",
+            Some(true),
+        ),
+        (
+            "struct S; impl Drop for S { fn drop(&mut self) {} } struct T(u8, S); fn f(a: T) { «a»; }",
+            Some(true),
+        ),
+        (
+            "struct S; impl Drop for S { fn drop(&mut self) {} } fn f(a: &S) { «a»; }",
+            Some(false),
+        ),
+        ("fn f(a: Option<std::fs::File>) { «a»; }", Some(true)),
+        ("fn f<T>(a: Vec<T>) { «a»; }", Some(true)),
+        ("fn f(a: dependency::Guard) { «a»; }", None),
+    ];
+    for (source, expected) in cases {
+        let found = ask(source, |_, typed, n| typed.significant_drop(&typed.ty(n)?));
+        assert_eq!(found, expected, "{source}");
+    }
+}
+
+/// A trait of the crate with the name of a standard trait has other methods.
+#[test]
+fn traits() {
+    let cases = [
+        ("fn f(a: impl Iterator<Item = u8>) { «a»; }", "std::iter::Iterator"),
+        (
+            "fn f<T: ExactSizeIterator>(a: T) { «a»; }",
+            "std::iter::ExactSizeIterator",
+        ),
+        ("fn f<T>(a: T) where T: std::io::Read + Send { «a»; }", "std::io::Read"),
+        ("fn f(a: Box<dyn std::io::Write>) { «a»; }", "std::io::Write"),
+        ("trait Iterator {} fn f(a: impl Iterator) { «a»; }", ""),
+        ("fn f(a: Vec<u8>) { «a»; }", ""),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(
+            ask(source, |_, typed, n| typed.traits(n)).join(" "),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+/// A rule reads the implementations that the crate writes or derives. A trait with the same name in the crate is
+/// another trait.
+#[test]
+fn implementations() {
+    let cases = [
+        ("#[derive(Clone)] struct S; fn f(a: S) { «a»; }", true),
+        (
+            "struct S; impl Clone for S { fn clone(&self) -> S { S } } fn f(a: S) { «a»; }",
+            true,
+        ),
+        ("struct S; fn f(a: S) { «a»; }", false),
+        (
+            "trait Clone {} struct S; impl Clone for S {} fn f(a: S) { «a»; }",
+            false,
+        ),
+    ];
+    for (source, expected) in cases {
+        let found = ask(source, |types, typed, n| {
+            Some(types.implements(&typed.ty(n)?, "clone::Clone"))
+        });
+        assert_eq!(found, Some(expected), "{source}");
+    }
+}

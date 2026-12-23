@@ -306,9 +306,15 @@ fn method_item(root: Node<'_>, m: Node<'_>, owner: Option<&str>, exports: Export
             );
         }
     }
-    if returns
-        && let (Some(ty), Some(key)) = (owner, name(m))
-        && ty.eq_ignore_ascii_case(key)
+    // The pinned rule reads each type in the result, as in `Result<Self, Error>`.
+    if let (Some(ty), Some(key), Some(result)) = (owner, name(m), child(m, N::Type))
+        && let Some(ty) = ty.split('<').next().map(str::trim)
+        && (ty.to_lowercase() == key || ty.to_lowercase() == key.replace('_', ""))
+        && !src(result).starts_with("impl")
+        && (token(result, "Self").is_some() || token(result, ty).is_some())
+        && !params(m)
+            .next()
+            .is_some_and(|p| p.tokens().any(|(_, r)| slice(p, r) == "self"))
     {
         out.add(
             "clippy::self_named_constructors",
@@ -322,28 +328,10 @@ fn method_item(root: Node<'_>, m: Node<'_>, owner: Option<&str>, exports: Export
     {
         out.add("clippy::unused_self", "unused `self` argument", p.range());
     }
-    if let Some(block) = child(m, N::Block) {
-        let stmts = block.child_nodes().collect::<Vec<_>>();
-        for pair in stmts.windows(2) {
-            // The pinned rule needs a struct whose fields this code can name: one of this file, not `Box` or an
-            // external type with private fields or `#[non_exhaustive]` (miniz_oxide, aws-runtime). It assigns a
-            // field, not an element of one (poly1305).
-            if let Some((pat, v)) = binding(pair[0])
-                && let Some(t) = src(v).strip_suffix("::default()")
-                && let Some(t) = if t == "Self" { owner } else { Some(t) }
-                && nodes(root, N::Item).any(|d| word(d, "struct") && name(d) == Some(t))
-                && let Some(k) = src(pat).strip_prefix("mut ")
-                && src(pair[1]).starts_with(&format!("{k}."))
-                && one(pair[1])
-                    .and_then(|n| op(n, "="))
-                    .is_some_and(|(dest, _)| !src(dest).ends_with(']'))
-            {
-                out.add(
-                    "clippy::field_reassign_with_default",
-                    "field assignment outside of initializer for an instance created with Default::default()",
-                    pair[1].range(),
-                )
-                .also(pair[0].range());
+    if src(m).contains("default()") {
+        for f in m.descendants().filter(|n| function(*n)) {
+            if let Some(typed) = exports.typed(f) {
+                super::defaults::check(f, &typed, exports, out);
             }
         }
     }

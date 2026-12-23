@@ -396,8 +396,12 @@ mod chains;
 mod corpus;
 #[path = "clippy/method_groups.rs"]
 mod method_groups;
+#[path = "fixtures/probes.rs"]
+mod probes;
 #[path = "clippy/reachability.rs"]
 mod reachability;
+#[path = "clippy/recorded.rs"]
+mod recorded;
 #[path = "clippy/remaining.rs"]
 mod remaining;
 #[path = "clippy/batches.rs"]
@@ -427,6 +431,24 @@ fn source_finding(hit: rsc_lint::clippy::SourceMatch<'_>) -> spelling::Finding {
             .map(|(span, text)| (span.clone(), text.to_string())),
         edits: hit.edits(),
     }
+}
+
+/// A finding, whether an included file holds it, and its other locations.
+type Located = (spelling::Finding, (bool, Vec<std::ops::Range<usize>>));
+
+/// Compare two lists of findings by place, rule and message. A native group can report its rules in another order than
+/// the driver.
+fn same(mut actual: Vec<Located>, mut expected: Vec<Located>, label: &str) {
+    for rows in [&mut actual, &mut expected] {
+        rows.sort_by(|(a, _), (b, _)| {
+            let key = |h: &spelling::Finding| (h.range.start, h.range.end, h.rule);
+            key(a).cmp(&key(b)).then_with(|| a.message.cmp(&b.message))
+        });
+    }
+    for (found, row) in actual.iter().zip(&expected) {
+        assert_eq!(found, row, "{label}");
+    }
+    assert_eq!(actual.len(), expected.len(), "{label}: {actual:?}");
 }
 
 /// Compare each attribute rule with the group. Keep overlapping findings in order and exclude inactive payloads.

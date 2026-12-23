@@ -24,7 +24,18 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
         .descendants()
         .filter(|n| matches!(n.kind(), N::File | N::Item | N::Field))
     {
-        let attrs: Vec<_> = item.child_nodes().filter(|a| a.kind() == N::Attribute).collect();
+        // The docs of a function also hold the inner docs of its body.
+        let body = child(item, N::Block).filter(|_| function(item));
+        let inner = body.into_iter().flat_map(|b| b.child_nodes());
+        // A `cfg_attr` whose condition is false gives no docs.
+        let off = |a: Node<'_>| {
+            token(a, "cfg_attr").is_some() && exports.facts.active(exports.file, &a.range()) == Some(false)
+        };
+        let attrs: Vec<_> = item
+            .child_nodes()
+            .chain(inner)
+            .filter(|a| a.kind() == N::Attribute && !off(*a))
+            .collect();
         // The pinned docs pass skips `#[doc(hidden)]` and docs that a macro other than `include_str!` gives. A module
         // has the attributes of its `mod` item and of its file.
         // An included file that the host did not supply hides the sections of the docs (radium).
@@ -73,16 +84,16 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
         if skipped {
             continue;
         }
+        if let Some(range) = blank(&attrs).filter(|_| !elsewhere(item, exports)) {
+            out.add("clippy::empty_docs", "empty doc comment", range);
+            signature(item, root, exports, out);
+            continue;
+        }
         // An item without docs still needs its sections, as the driver reads every item.
         let Some(head) = lines.first().copied() else {
             signature(item, root, exports, out);
             continue;
         };
-        if lines.len() == 1 && src(head.node).trim() == "///" {
-            out.add("clippy::empty_docs", "empty doc comment", head.node.range());
-            signature(item, root, exports, out);
-            continue;
-        }
         // rustdoc removes the smallest indentation of the lines, as `unindent_doc_fragments` does, so `//!text`
         // keeps four spaces of `//!    code` as a code block. A raw `doc` attribute counts one space more.
         let mixed = lines.iter().any(|l| !l.sugared);
@@ -260,7 +271,11 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
                 hit.replace(MACHINE, "\\");
                 late.push(hit);
             }
-            links(line, start, item, out);
+            let defined = |label: &str| {
+                let definition = format!("[^{label}]:");
+                lines.iter().any(|l| l.text.trim_start().starts_with(&definition))
+            };
+            links(line, start, a.node, defined, out);
         }
         if let Some((tags, block)) = code.take() {
             doctest(&tags, &block, out);
@@ -270,6 +285,58 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, include: Option<(&str, &str)
         out.0.append(&mut late);
         signature(item, root, exports, out);
     }
+}
+
+/// The range of the docs of an item when they hold no text. The pinned `empty_docs` reads them as one text.
+fn blank(attrs: &[Node<'_>]) -> Option<Span> {
+    let mut range: Option<Span> = None;
+    for &a in attrs {
+        let mut lines = Vec::new();
+        let part = if src(a).starts_with('#') {
+            match (child(a, N::Path).map(src), child(a, N::Literal)) {
+                (Some("doc"), Some(text)) => {
+                    let text_of = src(text).trim_start_matches(['r', '#']).trim_end_matches('#');
+                    lines.push(DocLine::new(a, text_of.trim_matches('"'), text.range().end, false));
+                    text.range()
+                }
+                // A macro or a condition gives docs that this check does not read.
+                (Some("doc"), None) if word(a, "=") => return None,
+                (Some("cfg_attr"), _) if token(a, "doc").is_some() => return None,
+                _ => continue,
+            }
+        } else {
+            match src(a).strip_prefix("///").or_else(|| src(a).strip_prefix("//!")) {
+                Some(text) => lines.push(DocLine::new(a, text, a.range().end, true)),
+                None => block_lines(a, &mut lines),
+            }
+            a.range()
+        };
+        if lines.iter().any(|l| !l.text.trim().is_empty()) {
+            return None;
+        }
+        range = Some(range.map_or(part.start, |r| r.start)..part.end);
+    }
+    range
+}
+
+/// Whether the other part of a module has docs: the file of a `mod m;` item, or the item of a file.
+fn elsewhere(item: Node<'_>, exports: Exports<'_>) -> bool {
+    let facts = exports.facts;
+    let documented = |n: Node<'_>| {
+        n.child_nodes()
+            .any(|a| a.kind() == N::Attribute && (!src(a).starts_with('#') || token(a, "doc").is_some()))
+    };
+    let root = |file: usize| facts.files().nth(file).map(|(_, t)| t.root());
+    if item.kind() == N::File {
+        return facts.declaration(exports.file).is_some_and(|(file, start)| {
+            root(file).is_some_and(|r| nodes(r, N::Item).any(|m| m.range().start == start && documented(m)))
+        });
+    }
+    word(item, "mod")
+        && word(item, ";")
+        && (0..facts.files().count())
+            .filter(|f| facts.declaration(*f) == Some((exports.file, item.range().start)))
+            .any(|f| root(f).is_some_and(documented))
 }
 
 /// A doc attribute whose value a macro gives, such as `#![doc = document_features!()]`. The pinned docs pass skips the
@@ -699,8 +766,12 @@ fn signature(item: Node<'_>, root: Node<'_>, exports: Exports<'_>, out: &mut Out
         return;
     };
     let docs = slice(item, item.range().start..start);
+    let inner: Vec<&str> = child(item, N::Block)
+        .into_iter()
+        .flat_map(|b| b.child_nodes().filter(|a| a.kind() == N::Attribute).map(src))
+        .collect();
     let section = |names: &[&str]| {
-        docs.lines().any(|l| {
+        docs.lines().chain(inner.iter().flat_map(|a| a.lines())).any(|l| {
             let l = l.trim_start().trim_start_matches(['/', '!']).trim();
             l.starts_with('#') && names.contains(&l.trim_start_matches('#').trim())
         })
@@ -791,7 +862,7 @@ fn signature(item: Node<'_>, root: Node<'_>, exports: Exports<'_>, out: &mut Out
     }
 }
 
-fn links(line: &str, base: usize, item: Node<'_>, out: &mut Output) {
+fn links(line: &str, base: usize, comment: Node<'_>, defined: impl Fn(&str) -> bool, out: &mut Output) {
     if let Some(i) = line.find("['")
         && let Some(j) = line.find("']")
         && j > i
@@ -802,18 +873,34 @@ fn links(line: &str, base: usize, item: Node<'_>, out: &mut Output) {
             base + i + 1..base + j + 1,
         );
     }
-    // Text in a code span, such as `[^a]`, is no footnote reference.
-    if let Some(i) = line.find("[^")
-        && line.get(..i).is_some_and(|before| before.matches('`').count() % 2 == 0)
-        && let Some(tail) = line.get(i..)
-        && let Some((marker, _)) = tail.split_once(']')
-        && !src(item).contains(&format!("{marker}]:"))
-    {
-        out.add(
-            "clippy::doc_suspicious_footnotes",
-            "looks like a footnote ref, but has no matching footnote",
-            base + i..base + i + marker.len() + 1,
-        );
+    // The pinned rule reads a number in `[^..]` without a definition. A backslash or a code span makes it plain text.
+    for (i, _) in line.match_indices("[^") {
+        if let Some((label, after)) = line.get(i + 2..).and_then(|t| t.split_once(']'))
+            && (1..64).contains(&label.len())
+            && label.bytes().all(|b| b.is_ascii_digit())
+            && !after.starts_with(':')
+            && let Some(before) = line.get(..i)
+            && !before.ends_with('\\')
+            && before.matches('`').count() % 2 == 0
+            && !defined(label)
+        {
+            let (open, close) = match (src(comment).starts_with("/*"), src(comment).get(2..3) == Some("!")) {
+                (false, false) => ("\n///\n/// ", ""),
+                (false, true) => ("\n//!\n//! ", ""),
+                (true, false) => ("\n/** ", " */"),
+                (true, true) => ("\n/*! ", " */"),
+            };
+            out.add(
+                "clippy::doc_suspicious_footnotes",
+                "looks like a footnote ref, but has no matching footnote",
+                base + i..base + i + label.len() + 3,
+            )
+            .edit(
+                end_of(comment),
+                PLACEHOLDERS,
+                format!("{open}[^{label}]: <!-- description -->{close}"),
+            );
+        }
     }
     if let Some(i) = line.find('[')
         && let Some((_, target)) = line.split_once("](")

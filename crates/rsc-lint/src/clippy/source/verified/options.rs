@@ -6,6 +6,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
         .filter(|n| word(*n, "trait") || word(*n, "impl") && word(*n, "for"))
         .map(|n| n.range())
         .collect();
+    unwraps::run(root, exports, out);
+    let mut types = Inferred::new(exports);
     for f in functions(root) {
         let Some(b) = child(f, N::Block) else { continue };
         // Clippy keeps the signature of an exported function and of a method that a trait declares.
@@ -54,47 +56,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                 "`fn` that only maps over argument",
                 f.range(),
             );
-        }
-        for n in nodes(b, N::Expression) {
-            if let Some((c, body, _)) = branches(n)
-                && let Some(a) = method(c, "is_some").or_else(|| method(c, "is_none"))
-                // The pinned rule tracks a local and its fields only, not the result of a call.
-                && place(a)
-                && let Some(u) =
-                    nodes(body, N::Postfix).find(|x| method(*x, "unwrap").is_some_and(|v| src(v) == src(a)))
-            {
-                if method(c, "is_some").is_some() {
-                    let hit = out.add(
-                        "clippy::unnecessary_unwrap",
-                        format!(
-                            "called `unwrap` on `{}` after checking its variant with `is_some`",
-                            src(a)
-                        ),
-                        u.range(),
-                    );
-                    if ty(f, src(a))
-                        .and_then(|t| t.strip_prefix("Option<")?.strip_suffix('>'))
-                        .is_some_and(integer_type)
-                        && inner(body).is_some_and(|call| passes(call, u))
-                    {
-                        let key = src(a);
-                        hit.parts(
-                            REVIEW,
-                            vec![
-                                (n.range().start..c.range().end, format!("if let Some({key}) = {key}")),
-                                (u.range(), key.into()),
-                            ],
-                        );
-                    }
-                } else {
-                    out.add(
-                        "clippy::panicking_unwrap",
-                        "this call to `unwrap()` will always panic",
-                        u.range(),
-                    )
-                    .also(c.range());
-                }
-            }
         }
         // The `if` after an `else` is a part of the first `if`.
         let chained: Vec<_> = nodes(b, N::Expression)
@@ -186,16 +147,18 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                 && let Some(v) = one(n)
                 && s.ends_with(';')
             {
-                // The pinned rule checks a statement `return Err(..)?;` that does not end the body. A `return` in a
-                // match arm keeps the type of its value (plist).
-                if src(v).starts_with("return Err(")
-                    && src(v).ends_with('?')
-                    && b.child_nodes().last().is_none_or(|l| l.range() != n.range())
+                if word(v, "return")
+                    && let Some(value) = one(v).filter(|q| src(*q).ends_with('?'))
+                    && first(value)
+                        .filter(|c| src(*c).ends_with(')'))
+                        .and_then(first)
+                        .is_some_and(|c| src(c) == "Err" || src(c).ends_with("Result::Err"))
+                    && unneeded(f, n)
                 {
                     out.add(
                         "clippy::needless_return_with_question_mark",
                         "unneeded `return` statement with `?` operator",
-                        v.range().start..v.range().start + 7,
+                        v.range().start..value.range().start,
                     )
                     .replace(MACHINE, "");
                 }
@@ -236,24 +199,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                 )
                 .replace(MACHINE, format!("{k}.as_slice()"));
             }
-            // The `?` must close the whole argument: `Some(a? - b?)` and `Some(x..y?)` keep it (ttf-parser, object).
-            if let Some(v) = direct_call(n, "Some")
-                && v.kind() == N::Postfix
-                && src(v).ends_with('?')
-                && returned.contains(&n.range())
-            {
-                out.add(
-                    "clippy::needless_question_mark",
-                    "enclosing `Some` and `?` operator are unneeded",
-                    n.range(),
-                )
-                .parts(
-                    MACHINE,
-                    vec![
-                        (n.range().start..v.range().start, String::new()),
-                        (v.range().end - 1..n.range().end, String::new()),
-                    ],
-                );
+            if returned.contains(&n.range()) {
+                rewrapped(f, n, &mut types, out);
             }
             if s.ends_with('?') {
                 out.add("clippy::question_mark_used", "the `?` operator was used", n.range());
@@ -270,6 +217,54 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, enabled: &impl Fn(&'static s
                 .replace(MACHINE, format!("Some({}({}))", src(func), src(x)));
             }
         }
+    }
+}
+
+// The pinned `needless_question_mark`: `Some(x?)` or `Ok(x?)` where `x` has the type of the whole value, so that neither
+// a coercion of the value nor a conversion of the error stands between them.
+fn rewrapped(f: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>, out: &mut Output) {
+    let (Some(path), Some(tried), None) = (first(n), arg(n), n.child_nodes().nth(2)) else {
+        return;
+    };
+    // The `?` must close the whole argument: `Some(a? - b?)` and `Some(x..y?)` keep it (ttf-parser, object).
+    if path.kind() != N::Path || tried.kind() != N::Postfix || !src(tried).ends_with('?') {
+        return;
+    }
+    let own = holder(f, n.range().start).unwrap_or(f);
+    let (Some(value), Some(typed)) = (first(tried), types.of(own)) else {
+        return;
+    };
+    let name = match typed.variant(path) {
+        Some(name @ ("Some" | "Ok")) => name,
+        _ => return,
+    };
+    let same =
+        |a: Option<&rsc_analysis::Ty>, b: Option<&rsc_analysis::Ty>| a.is_some_and(|a| Some(a) == b && certain(a));
+    let kept = typed.coerces(tried) == Some(false)
+        || same(typed.ty(tried).as_ref(), typed.expected(tried).map(|e| e.ty).as_ref());
+    let error = |ty: Option<rsc_analysis::Ty>| match ty {
+        Some(rsc_analysis::Ty::Std("Result", args)) => args.into_iter().nth(1),
+        _ => None,
+    };
+    if kept
+        && (name == "Some"
+            || same(
+                error(typed.ty(value)).as_ref(),
+                error(typed.expected(n).map(|e| e.ty)).as_ref(),
+            ))
+    {
+        out.add(
+            "clippy::needless_question_mark",
+            format!("enclosing `{name}` and `?` operator are unneeded"),
+            n.range(),
+        )
+        .parts(
+            MACHINE,
+            vec![
+                (n.range().start..value.range().start, String::new()),
+                (value.range().end..n.range().end, String::new()),
+            ],
+        );
     }
 }
 
@@ -325,7 +320,7 @@ fn try_arms<'a>(keep: Node<'a>, value: Node<'a>, exit: Node<'a>, body: Node<'a>)
 }
 
 // The pinned `reindent_multiline` with the first line kept.
-fn reindent(text: &str, indent: usize) -> String {
+pub(super) fn reindent(text: &str, indent: usize) -> String {
     let once = |s: &str, ch: char| {
         let x = s
             .lines()
@@ -887,9 +882,44 @@ fn used<'a>(chain: &[Node<'a>], n: Node<'a>) -> Option<bool> {
     Some(true)
 }
 
+// Whether the pinned `needless_return_with_question_mark` reports the statement `return Err(..)?;`. Its block must have
+// another value, or its place must have the type `()`. A `let` with `else` around it needs the `return`.
+fn unneeded(f: Node<'_>, statement: Node<'_>) -> bool {
+    let chain = ancestors(f, statement);
+    if chain.iter().any(|n| word(*n, "let") && word(*n, "else")) {
+        return false;
+    }
+    let Some((block, around)) = chain.split_last() else {
+        return false;
+    };
+    let ends = |b: Node<'_>, s: Node<'_>| b.child_nodes().last().is_some_and(|l| l.range() == s.range());
+    if block
+        .child_nodes()
+        .last()
+        .is_some_and(|l| l.kind() == N::Statement && !src(l).ends_with(';'))
+    {
+        return true;
+    }
+    let mut at = *block;
+    for (i, n) in around.iter().enumerate().rev() {
+        match n.kind() {
+            N::Statement if word(*n, "let") => return child(*n, N::Type).is_some_and(|t| src(t) == "()"),
+            N::Statement if src(*n).ends_with(';') => return at.kind() == N::Block,
+            N::Statement if around.get(i.wrapping_sub(1)).is_some_and(|b| !ends(*b, *n)) => return true,
+            N::Expression if word(*n, "while") || word(*n, "for") => return true,
+            N::Expression if word(*n, "if") && !word(*n, "else") => return true,
+            N::Expression if closure(*n) => return false,
+            N::Expression | N::Block | N::Statement => {}
+            _ => return false,
+        }
+        at = *n;
+    }
+    false
+}
+
 // Whether Clippy evaluates the default value before the test, as `map_or` does. `None` when that needs a type:
 // the destructor of a constructed value, the receiver of `len` or `as_ref`, and the operands of an operator.
-fn eager(n: Node<'_>) -> Option<bool> {
+pub(super) fn eager(n: Node<'_>) -> Option<bool> {
     let each = |n: Node<'_>| {
         let parts: Vec<_> = n.child_nodes().map(eager).collect();
         if parts.contains(&Some(false)) {
@@ -926,7 +956,7 @@ fn eager(n: Node<'_>) -> Option<bool> {
             Some([a, op, b]) if a.kind() == N::Literal && b.kind() == N::Literal && !src(op).ends_with('=') => {
                 Some(true)
             }
-            Some([_, op, _]) if src(op).ends_with('=') && !matches!(src(op), "==" | "!=" | "<=" | ">=") => Some(false),
+            Some([_, op, _]) if equal::assigns(op) => Some(false),
             _ => each(n).filter(|now| !now),
         },
         N::Prefix if n.child_nodes().last().is_some_and(|v| v.kind() == N::Literal) => Some(true),

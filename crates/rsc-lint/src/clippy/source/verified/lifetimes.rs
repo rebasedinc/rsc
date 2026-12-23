@@ -1,24 +1,35 @@
 use super::*;
+use rsc_resolve::{Named, PRELUDE};
 
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, api: bool) {
+    // A trait fixes the parameters of its methods.
+    let fixed: Vec<usize> = nodes(root, N::Item)
+        .filter(|n| word(*n, "trait") || word(*n, "impl") && word(*n, "for"))
+        .flat_map(items)
+        .map(|m| m.range().start)
+        .collect();
     // The pinned rule reports no unused lifetime of a method in a trait implementation.
     let traits: Vec<Span> = nodes(root, N::Item)
         .filter(|n| word(*n, "impl") && word(*n, "for"))
         .map(|n| n.range())
         .collect();
-    // The types of the file without a lifetime parameter. A path to one hides no lifetime.
-    let free: Vec<&str> = nodes(root, N::Item)
-        .filter(|n| ["struct", "enum", "union", "type"].iter().any(|k| word(*n, k)))
-        .filter(|n| child(*n, N::Generics).is_none_or(|g| child(g, N::LifetimeParameter).is_none()))
-        .filter_map(name)
+    // The pinned rules read no function of an `extern` block.
+    let foreign: Vec<usize> = nodes(root, N::Item)
+        .filter(|n| word(*n, "extern") && word(*n, "{"))
+        .flat_map(items)
+        .map(|m| m.range().start)
         .collect();
-    for i in nodes(root, N::Item) {
+    for i in nodes(root, N::Item).filter(|i| !foreign.contains(&i.range().start)) {
         if let Some(g) = child(i, N::Generics) {
             if function(i) {
                 let trait_impl = traits
                     .iter()
                     .any(|r| r.start < i.range().start && i.range().end <= r.end);
-                lifetime(i, g, trait_impl, &free, out);
+                lifetime(i, g, trait_impl, exports, out);
+                // The setting `avoid-breaking-exported-api` keeps the parameters of an exported function.
+                if !fixed.contains(&i.range().start) && (!api || exports.private(i)) {
+                    parameters::unused(i, g, exports, out);
+                }
                 bounds(i, g, out);
             } else if word(i, "impl") {
                 impl_lifetimes(i, g, out);
@@ -84,7 +95,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
         }
     }
 }
-// Types whose paths hold no hidden lifetime parameter. Another named type can hide one, as `Formatter` does.
+
+// Types of other crates whose paths hold no hidden lifetime. Another type can hide one, as `Formatter` does.
 const FREE: &[&str] = &[
     "Self",
     "String",
@@ -129,8 +141,8 @@ const FREE: &[&str] = &[
 
 /// The lifetimes of signature types as the pinned `RefVisitor` collects them: each named, `'static` or `'_` lifetime
 /// and the hidden lifetime of each reference, in order, with whether it follows `&`. A lifetime inside `Fn(..)` or
-/// `fn(..)` belongs to a nested elision site. A trait object with its own lifetime stops the check. A named type that
-/// can hide a lifetime makes the count uncertain.
+/// `fn(..)` belongs to a nested elision site. A trait object with its own lifetime stops the check. A type or a trait
+/// that can hide a lifetime makes the count uncertain.
 #[derive(Default)]
 struct Lifetimes<'a> {
     lts: Vec<(&'a str, Span, bool)>,
@@ -140,7 +152,16 @@ struct Lifetimes<'a> {
 }
 
 impl<'a> Lifetimes<'a> {
-    fn scan(&mut self, n: Node<'a>, known: &[&str]) {
+    fn scan(&mut self, n: Node<'a>, i: Node<'_>, exports: Exports<'_>) {
+        // The path at its last name, with whether it names a trait.
+        let paths: Vec<(usize, Node<'_>, bool)> = nodes(n, N::Type)
+            .flat_map(|t| {
+                let bounds = word(t, "dyn") || word(t, "impl");
+                t.child_nodes()
+                    .filter(|p| p.kind() == N::Path)
+                    .filter_map(move |p| Some((last_name(p)?, p, bounds)))
+            })
+            .collect();
         let tokens: Vec<(Kind, Span, &str)> = n
             .tokens()
             .filter(|(k, _)| !matches!(k, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
@@ -196,23 +217,16 @@ impl<'a> Lifetimes<'a> {
                 }
                 Kind::Ident if !inner => {
                     let path = text(k + 1) == ":" && text(k + 2) == ":";
-                    let trait_name = matches!(text(k.wrapping_sub(1)), "dyn" | "impl" | "+");
                     let explicit = text(k + 1) == "<" && matches!(tokens.get(k + 2), Some((Kind::Lifetime, ..)));
                     let keyword = matches!(
                         *t,
                         "dyn" | "impl" | "mut" | "const" | "unsafe" | "extern" | "fn" | "for" | "as" | "self"
                     );
-                    // An associated type of a type parameter, such as `T::Item`, hides no lifetime.
-                    let associated = text(k.wrapping_sub(1)) == ":" && known.contains(&text(k.wrapping_sub(3)));
-                    if !(path
-                        || trait_name
-                        || explicit
-                        || keyword
-                        || associated
-                        || FREE.contains(t)
-                        || known.contains(t))
-                    {
-                        self.uncertain = true;
+                    if !(path || explicit || keyword) {
+                        self.uncertain |= match paths.iter().find(|(at, ..)| *at == r.start) {
+                            Some((_, p, bounds)) => hides(*p, *bounds, i, exports),
+                            None => !FREE.contains(t),
+                        };
                     }
                 }
                 _ => {}
@@ -221,13 +235,57 @@ impl<'a> Lifetimes<'a> {
     }
 }
 
+// More types of the standard library without a lifetime. Another crate can use one of these names.
+const STANDARD: [&str; 7] = ["CStr", "CString", "File", "Instant", "OsStr", "Path", "SystemTime"];
+
+// The start of the last name of a path.
+fn last_name(path: Node<'_>) -> Option<usize> {
+    let names = path.children().filter_map(|c| match c {
+        Element::Token(Kind::Ident | Kind::RawIdent, r) => Some(r.start),
+        _ => None,
+    });
+    names.last()
+}
+
+/// Whether a path without a lifetime argument in the signature of `i` can hide a lifetime. The declaration of the crate
+/// decides. No trait of the standard library has a lifetime parameter, and `bounds` tells that the path names a trait.
+fn hides(path: Node<'_>, bounds: bool, i: Node<'_>, exports: Exports<'_>) -> bool {
+    let names = defaults::words(path);
+    let known = names.last().is_some_and(|name| FREE.contains(name));
+    match exports.facts.named(exports.file, i.range().start, &names, false) {
+        Some(Named::Local(file, start)) => exports
+            .definition(file, start)
+            .is_none_or(|d| child(d, N::Generics).is_some_and(|g| child(g, N::LifetimeParameter).is_some())),
+        // A generic parameter or a name of the prelude.
+        Some(Named::Free) => false,
+        Some(Named::Glob(true)) => !known && !names.last().is_some_and(|name| PRELUDE.contains(name)),
+        Some(Named::Foreign(whole)) if ["std::", "core::", "alloc::"].iter().any(|k| whole.starts_with(k)) => {
+            !bounds && !known && !names.last().is_some_and(|name| STANDARD.contains(name))
+        }
+        Some(Named::Foreign(_)) if bounds => true,
+        // The associated type of a type parameter or of `Self`, such as `T::Item`.
+        None if names.len() == 2 && parameter(i, &names) => false,
+        _ => !known,
+    }
+}
+
+// Whether the first name of a path is `Self` or a type parameter of the function.
+fn parameter(i: Node<'_>, names: &[&str]) -> bool {
+    let mut own = child(i, N::Generics)
+        .into_iter()
+        .flat_map(|g| g.child_nodes().filter(|n| n.kind() == N::TypeParameter));
+    names
+        .first()
+        .is_some_and(|first| *first == "Self" || own.any(|p| src(p) == *first))
+}
+
 /// The pinned `needless_lifetimes` and `elidable_lifetime_names` follow `could_use_elision`. A lifetime parameter can
 /// go when it occurs once among the input lifetimes, and either it is the only input lifetime or the output does not
 /// use it. The input lifetimes include the hidden lifetime of each reference and of `&self`, `'_` and `'static`.
 /// Elision is impossible with a lifetime in a bound or a `where` clause, a lifetime of the enclosing item, a trait
 /// object with its own lifetime, an own lifetime in `impl`, `dyn` or `fn(..)`, or a named lifetime in the body.
 /// The edit removes each elidable parameter and its comma, `'a ` after `&`, and turns other uses into `'_`.
-fn lifetime(i: Node<'_>, g: Node<'_>, trait_impl: bool, free: &[&str], out: &mut Output) {
+fn lifetime(i: Node<'_>, g: Node<'_>, trait_impl: bool, exports: Exports<'_>, out: &mut Output) {
     let names: Vec<_> = g.child_nodes().filter(|n| n.kind() == N::LifetimeParameter).collect();
     if names.is_empty() {
         return;
@@ -254,7 +312,7 @@ fn lifetime(i: Node<'_>, g: Node<'_>, trait_impl: bool, free: &[&str], out: &mut
                 && occurrences(i, id).take(2).count() == 1
         })
         .collect();
-    elide(i, g, &names, &ids, free, out);
+    elide(i, g, &names, &ids, exports, out);
     for n in unused {
         out.add(
             "clippy::extra_unused_lifetimes",
@@ -264,7 +322,7 @@ fn lifetime(i: Node<'_>, g: Node<'_>, trait_impl: bool, free: &[&str], out: &mut
     }
 }
 
-fn elide(i: Node<'_>, g: Node<'_>, names: &[Node<'_>], ids: &[&str], free: &[&str], out: &mut Output) {
+fn elide(i: Node<'_>, g: Node<'_>, names: &[Node<'_>], ids: &[&str], exports: Exports<'_>, out: &mut Output) {
     let sig = signature(i);
     let uses_own = |n: Node<'_>| ids.iter().any(|id| occurrences(n, id).next().is_some());
     let foreign = i.tokens().any(|(k, r)| {
@@ -302,23 +360,17 @@ fn elide(i: Node<'_>, g: Node<'_>, names: &[Node<'_>], ids: &[&str], free: &[&st
     if foreign || wrapped || explicit_self || body {
         return;
     }
-    let known: Vec<&str> = g
-        .child_nodes()
-        .filter(|n| n.kind() == N::TypeParameter)
-        .map(src)
-        .chain(free.iter().copied())
-        .collect();
     let mut inputs = Lifetimes::default();
     for p in params(i) {
         match child(p, N::Type) {
-            Some(t) => inputs.scan(t, &known),
+            Some(t) => inputs.scan(t, i, exports),
             // `&self`, `&'a self` or `&mut self`.
-            None => inputs.scan(p, &known),
+            None => inputs.scan(p, i, exports),
         }
     }
     let mut output = Lifetimes::default();
     if let Some(t) = child(i, N::Type) {
-        output.scan(t, &known);
+        output.scan(t, i, exports);
     }
     if inputs.object || output.object || inputs.nested.iter().chain(&output.nested).any(|n| ids.contains(n)) {
         return;
@@ -498,14 +550,6 @@ fn bounds(i: Node<'_>, g: Node<'_>, out: &mut Output) {
         return;
     };
     let key = src(param);
-    if !src(g).contains(':') && single_use(i, key).is_some() && tail(i).is_some() {
-        out.add(
-            "clippy::extra_unused_type_parameters",
-            format!("type parameter `{key}` goes unused in function definition"),
-            g.range(),
-        )
-        .replace(REVIEW, "");
-    }
     let Some((_, bounds)) = src(g).trim_matches(['<', '>']).split_once(':') else {
         return;
     };

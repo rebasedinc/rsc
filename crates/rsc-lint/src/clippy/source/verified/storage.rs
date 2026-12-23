@@ -1,7 +1,12 @@
 use super::*;
+use rsc_analysis::{INTEGERS, Ty};
+use rsc_syntax::{Base, Literal};
 use std::collections::HashMap;
 
+const SINGLE_RANGE: &str = "clippy::single_range_in_vec_init";
+
 pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
+    ranges(root, exports, out);
     // A method and a function of an inline module hold values too.
     for item in functions(root) {
         let Some(block) = child(item, N::Block) else { continue };
@@ -59,7 +64,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                                 .replace(MACHINE, format!("*{} = {}", src(a), src(v)));
                         }
                     }
-                    N::Expression if src(n).starts_with("vec![") => vector(root, item, n, s, out),
+                    N::Expression if src(n).starts_with("vec![") => vector(root, n, s, out),
                     _ => {}
                 }
             }
@@ -361,7 +366,7 @@ fn call(root: Node<'_>, item: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: 
     }
 }
 
-fn vector(root: Node<'_>, item: Node<'_>, n: Node<'_>, s: Node<'_>, out: &mut Output) {
+fn vector(root: Node<'_>, n: Node<'_>, s: Node<'_>, out: &mut Output) {
     let Some(tree) = child(n, N::TokenTree).and_then(Node::parse_expression) else {
         return;
     };
@@ -397,17 +402,138 @@ fn vector(root: Node<'_>, item: Node<'_>, n: Node<'_>, s: Node<'_>, out: &mut Ou
                 format!("{};\n{}let _: std::vec::Vec<{}> = vec![];", src(v), indent(s), src(t)),
             );
         }
-    } else if let Some(range) = one(group)
-        && range.kind() == N::Range
-        && let Some((_, end)) = op(range, "..")
-        && let Some(t) = ty(item, src(end))
+    }
+}
+
+// An array or a vector whose one element is a range. The author can want the values of the range, or a length.
+fn ranges(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
+    let mut types = Inferred::new(exports);
+    for n in root.descendants() {
+        let text = src(n);
+        let array = n.kind() == N::Aggregate && text.starts_with('[');
+        if !(array || n.kind() == N::Expression && text.starts_with("vec!")) || !text.contains("..") {
+            continue;
+        }
+        let tree;
+        // The nodes of a macro group count their offsets from its start.
+        let (group, base) = if array {
+            (n, 0)
+        } else {
+            let Some(input) = child(n, N::TokenTree) else { continue };
+            let Some(parsed) = input.parse_expression() else {
+                continue;
+            };
+            tree = parsed;
+            (tree.root(), input.range().start)
+        };
+        let Some(element) = one(group) else { continue };
+        let range = bare(element);
+        if range.kind() != N::Range {
+            continue;
+        }
+        let parts: Vec<_> = range.child_nodes().collect();
+        let (start, operator, end) = match parts.as_slice() {
+            [a, o, b] => (Some(*a), src(*o), Some(*b)),
+            [o, b] if o.kind() == N::Operator => (None, src(*o), Some(*b)),
+            [a, o] => (Some(*a), src(*o), None),
+            [o] => (None, src(*o), None),
+            _ => continue,
+        };
+        let name = match (start, operator, end) {
+            (Some(_), "..", Some(_)) => "Range",
+            (Some(_), "..=", Some(_)) => "RangeInclusive",
+            (Some(_), "..", None) => "RangeFrom",
+            (None, "..", Some(_)) => "RangeTo",
+            (None, "..=", Some(_)) => "RangeToInclusive",
+            (None, "..", None) => "RangeFull",
+            _ => continue,
+        };
+        let kind = if array { "an array" } else { "a `Vec`" };
+        let message = format!("{kind} of `{name}` that is only one element");
+        let (Some(start), Some(end)) = (start, end) else {
+            out.add(SINGLE_RANGE, message, n.range());
+            continue;
+        };
+        // Only a range of integers or characters has values to collect.
+        let above = ancestors(root, n);
+        let typed = above.iter().rev().find(|a| function(**a)).and_then(|f| types.of(*f));
+        let sides = [start, end].map(|side| step(side, base, typed));
+        if sides.iter().all(Option::is_none) {
+            continue;
+        }
+        // Nothing else decides the type of the literals in a statement of its own.
+        let alone = above
+            .last()
+            .is_some_and(|s| s.kind() == N::Statement && !word(*s, "let") && word(*s, ";"))
+            && sides.iter().all(|s| s.as_deref() == Some(""));
+        let element_type = sides
+            .into_iter()
+            .flatten()
+            .find(|t| !t.is_empty())
+            .unwrap_or_else(|| if alone { "i32" } else { "_" }.to_owned());
+        let mut choices = Vec::new();
+        if exports.no_std() != Some(true) {
+            let (a, b) = (src(start), src(end));
+            // The ranges of this feature are no iterators.
+            let text = if exports.facts.feature("new_range") {
+                format!("std::vec::Vec::<{element_type}>::from_iter({a}{operator}{b})")
+            } else {
+                format!("({a}{operator}{b}).collect::<std::vec::Vec<{element_type}>>()")
+            };
+            choices.push((n.range(), text));
+        }
+        let length = bare(end);
+        if operator == ".."
+            && matches!(length.single_token(), Some(Kind::Literal(Literal::Integer(_))))
+            && matches!(step(length, base, None).as_deref(), Some("" | "usize"))
+        {
+            let at = base + element.range().start;
+            choices.push((at..at + element.range().len(), format!("{}; {}", src(start), src(end))));
+        }
+        out.add(SINGLE_RANGE, message, n.range()).alternatives(choices);
+    }
+}
+
+// The type of a side of a range that has values to collect: an integer type or `char`. An integer of unknown width has
+// an empty name. A node of a macro group counts its offset from `base`.
+fn step(side: Node<'_>, base: usize, typed: Option<&rsc_analysis::Typed<'_, '_>>) -> Option<String> {
+    let known = |t: &str| {
+        INTEGERS
+            .iter()
+            .chain(&["char"])
+            .find(|k| **k == t)
+            .map(|k| (*k).to_owned())
+    };
+    let side = bare(side);
+    if let Some([_, o, t]) = binary(side)
+        && src(o) == "as"
     {
-        out.add(
-            "clippy::single_range_in_vec_init",
-            "a `Vec` of `Range` that is only one element",
-            n.range(),
-        )
-        .replace(REVIEW, format!("({}).collect::<std::vec::Vec<{t}>>()", src(range)));
+        return known(src(t));
+    }
+    if let Some(("-", operand)) = references::prefix(side) {
+        return step(operand, base, typed);
+    }
+    let text = src(side);
+    match side.single_token() {
+        Some(Kind::Literal(Literal::Integer(radix))) => {
+            let float = radix == Base::Decimal && ["f32", "f64"].iter().any(|t| text.ends_with(t));
+            let suffix = INTEGERS.iter().find(|t| text.ends_with(**t));
+            return (!float).then(|| suffix.map_or_else(String::new, |t| (*t).to_owned()));
+        }
+        Some(Kind::Literal(Literal::Char)) => return known("char"),
+        Some(Kind::Literal(Literal::Byte)) => return known("u8"),
+        _ => {}
+    }
+    let ty = if base == 0 {
+        typed?.ty(side)?
+    } else if identifier(side) {
+        typed?.place(base + side.range().start, text, &[])?
+    } else {
+        return None;
+    };
+    match ty {
+        Ty::Std(name, _) => known(name),
+        _ => None,
     }
 }
 

@@ -1215,6 +1215,56 @@ fn attributed_parts() {
     }
 }
 
+/// The root attributes that hold for the host state the library and the features. An attribute that the host cannot
+/// decide can state another library, so the library is unknown.
+#[test]
+fn root_attributes() {
+    let cfg = |key: &str, _: Option<&str>| (key != "unknown").then_some(key == "on");
+    let read = |src: &'static str| {
+        let input = Input {
+            edition: Edition::E2024,
+            crates: &[],
+            cfg: &cfg,
+        };
+        Crate::read("lib.rs", &input, &mut |_| Some(src.as_bytes()))
+    };
+    for (src, library, feature) in [
+        ("fn f() {}", Some("std"), false),
+        ("#![no_std] #![feature(never_type)]", Some("core"), true),
+        (
+            "#![cfg_attr(on, no_std)] #![cfg_attr(on, feature(never_type))]",
+            Some("core"),
+            true,
+        ),
+        (
+            "#![cfg_attr(off, no_std)] #![cfg_attr(off, feature(never_type))]",
+            Some("std"),
+            false,
+        ),
+        ("#![cfg_attr(unknown, no_std)]", None, false),
+        ("#![feature(no_core)] #![no_core]", None, false),
+    ] {
+        let facts = read(src);
+        assert_eq!(
+            (facts.library(), facts.feature("never_type")),
+            (library, feature),
+            "{src}"
+        );
+    }
+    // An attribute under a condition has the state of the condition. Its item stays active.
+    let src = "#[cfg_attr(on, inline)] fn a() {} #[cfg_attr(off, cold)] fn b() {} #[cfg_attr(unknown, track_caller)] fn c() {}";
+    let facts = read(src);
+    for (text, active) in [
+        ("inline", Some(true)),
+        ("cold", Some(false)),
+        ("track_caller", None),
+        ("fn b", Some(true)),
+    ] {
+        let at = src.find(text).expect("text");
+        assert_eq!(facts.active(0, &(at..at + text.len())), active, "{text}");
+    }
+}
+
 /// The pin expands a call in each type and constant of an item: a field, a variant, a header, a signature and a default.
 /// A walk of function bodies alone loses the other calls without a gap, as `pattern_type!` in the pinned `core`.
 #[test]

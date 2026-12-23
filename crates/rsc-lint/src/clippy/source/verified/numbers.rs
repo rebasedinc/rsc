@@ -1,7 +1,13 @@
 use super::*;
+use rsc_analysis::{INTEGERS, Ty};
 
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+type Branches<'a> = (Node<'a>, Node<'a>, Option<Node<'a>>);
+
+pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
+    let mut types = Inferred::new(exports);
     for item in items(root) {
+        // Each `if` that follows `else`.
+        let mut chained = Vec::new();
         // The innermost function that holds the node, and its stated types once a rule needs them.
         let (mut functions, mut typed): (Vec<Node<'_>>, _) = (Vec::new(), None);
         // Preorder visits a const context and a parenthesized group before the nodes in them.
@@ -27,10 +33,21 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             if const_context(n) {
                 consts.push(n.range());
             }
+            let here = n.range();
+            let span = group
+                .clone()
+                .filter(|(_, inner)| *inner == here)
+                .map_or(here, |(outer, _)| outer);
             match n.kind() {
                 N::Literal => literal(n, out),
                 N::Expression => {
-                    conditional(n, out);
+                    if let Some(parts) = branches(n) {
+                        let nested = chained.contains(&n.range().start);
+                        chained.extend(parts.2.map(|next| next.range().start));
+                        if let Some(f) = functions.last() {
+                            conditional(span, parts, nested, (*f, &mut types), out);
+                        }
+                    }
                     if !consts.iter().any(|r| r.contains(&n.range().start)) {
                         asserted(n, out);
                     }
@@ -58,13 +75,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                 }
                 N::Binary => {
                     arithmetic(functions.last().copied().unwrap_or(item), n, out);
-                    let here = n.range();
-                    let span = group
-                        .clone()
-                        .filter(|(_, inner)| *inner == here)
-                        .map_or(here, |(outer, _)| outer);
                     literal_cast(n, span.clone(), out);
                     if let Some(f) = functions.last() {
+                        infinities(*f, n, span.clone(), &mut types, out);
+                        remainder(*f, n, span.clone(), &mut types, out);
                         stated(root, item, *f, n, span.clone(), &mut typed, out);
                     }
                     // `contains` is not a const function.
@@ -115,57 +129,233 @@ fn literal(n: Node<'_>, out: &mut Output) {
     }
 }
 
-fn conditional(n: Node<'_>, out: &mut Output) {
-    let Some((test, yes, no)) = branches(n) else { return };
-    let Some([x, cmp, y]) = binary(test) else { return };
-    let Some([dest, action, rhs]) = inner(yes).and_then(binary) else {
+// An `if` that compares two numbers.
+fn conditional(
+    span: Span,
+    (test, yes, no): Branches<'_>,
+    nested: bool,
+    (f, types): (Node<'_>, &mut Inferred<'_>),
+    out: &mut Output,
+) {
+    let Some([x, cmp, y]) = binary(bare(test)) else { return };
+    let Some(no) = no else {
+        return step(span, [x, cmp, y], yes, nested, (f, types), out);
+    };
+    let (big, little) = match src(cmp) {
+        ">" | ">=" => (x, y),
+        "<" | "<=" => (y, x),
+        _ => return,
+    };
+    let (yes, no) = (unblocked(yes), unblocked(no));
+    let minus = |v: Node<'_>, a: Node<'_>, b: Node<'_>| {
+        op(v, "-").is_some_and(|(l, r)| equal::value(l, a) && equal::value(r, b))
+    };
+    // Both operands have one type, so a literal has the type of the other one.
+    let mut shared = || {
+        let typed = types.of(f)?;
+        typed.ty(x).or_else(|| typed.ty(y))
+    };
+    let (up, down, to) = match (op(yes, "as"), op(no, "as")) {
+        (Some((a, t)), Some((b, u))) if src(t) == src(u) => (unblocked(a), unblocked(b), Some(src(t))),
+        _ => (yes, no, None),
+    };
+    if minus(up, big, little) && minus(down, little, big) {
+        difference([big, little], shared(), to, span, out);
+        return;
+    }
+    // The branch without the subtraction gives 0.
+    let zero = |v: Node<'_>| bare(v).kind() == N::Literal && value(v) == Some(0);
+    let (big, little, rest) = match (zero(yes), zero(no)) {
+        (true, false) => (little, big, no),
+        (false, true) => (big, little, yes),
+        _ => return,
+    };
+    let (kept, inverted) = (minus(rest, big, little), minus(rest, little, big));
+    if !(kept || inverted) || effects(big) || effects(little) {
+        return;
+    }
+    let Some(Ty::Std(ty, _)) = shared().filter(|t| matches!(t, Ty::Std(t, _) if unsigned(t))) else {
         return;
     };
-    if dest.text() != x.text() {
+    if inverted {
+        out.add(
+            "clippy::inverted_saturating_sub",
+            "inverted arithmetic check before subtraction",
+            cmp.range(),
+        )
+        .also(rest.range())
+        .edit(rest.range(), REVIEW, subtraction(big, little));
         return;
     }
-    let (a, b) = (src(x), src(y));
-    match (src(cmp), src(action), src(rhs), no.and_then(inner)) {
-        (">", "-", r, Some(other)) if b == r => {
-            if let Some((l, r)) = op(other, "-")
-                && src(l) == b
-                && src(r) == a
-            {
-                out.add(
-                    "clippy::manual_abs_diff",
-                    "manual absolute difference pattern without using `abs_diff`",
-                    n.range(),
-                )
-                .replace(MACHINE, format!("{a}.abs_diff({b})"));
-            } else if src(other) == "0" && place(x) && place(y) {
-                // The pinned rule skips an operand that can have a side effect, such as a call.
-                out.add(
-                    "clippy::implicit_saturating_sub",
-                    "manual arithmetic check found",
-                    n.range(),
-                )
-                .replace(MACHINE, format!("{a}.saturating_sub({b})"));
-            }
+    let from = if unsuffixed(big) {
+        format!("{}_{ty}", src(big)).into()
+    } else {
+        receiver(big)
+    };
+    let text = format!("{from}.saturating_sub({})", written(little));
+    out.add("clippy::implicit_saturating_sub", "manual arithmetic check found", span)
+        .replace(MACHINE, if nested { format!("{{ {text} }}") } else { text });
+}
+
+fn unsigned(ty: &str) -> bool {
+    ty.starts_with('u') && INTEGERS.contains(&ty)
+}
+
+// A numeric literal that states no type.
+pub(super) fn unsuffixed(n: Node<'_>) -> bool {
+    let n = bare(n);
+    n.kind() == N::Literal
+        && src(n).starts_with(|c: char| c.is_ascii_digit())
+        && !INTEGERS.iter().chain(&["f32", "f64"]).any(|t| src(n).ends_with(t))
+}
+
+// `a - b`, with parentheses around an operand that binds less.
+fn subtraction(a: Node<'_>, b: Node<'_>) -> String {
+    let operator = |n| binary(bare(n)).map_or("", |[_, o, _]| src(o));
+    let higher = |o: &str| matches!(o, "" | "*" | "/" | "%" | "as");
+    let left = if higher(operator(a)) || operator(a) == "+" {
+        written(a)
+    } else {
+        receiver(a)
+    };
+    let right = if higher(operator(b)) { written(b) } else { receiver(b) };
+    format!("{left} - {right}")
+}
+
+// `if a > b { a - b } else { b - a }`. The difference of two signed integers needs a cast to the unsigned type.
+fn difference([a, b]: [Node<'_>; 2], ty: Option<Ty>, to: Option<&str>, span: Span, out: &mut Output) {
+    let Some(ty) = ty else { return };
+    let minor = match (ty.peeled(), to) {
+        (Ty::Std("Duration", _), None) => 81,
+        (Ty::Std(t, _), None) if unsigned(t) => 60,
+        (Ty::Std(t, _), Some(to))
+            if INTEGERS.contains(t)
+                && t.strip_prefix('i')
+                    .is_some_and(|bits| to.strip_prefix('u') == Some(bits)) =>
+        {
+            60
         }
-        ("<", "+=", "1", None) if b.ends_with("::MAX") => {
-            out.add(
-                "clippy::implicit_saturating_add",
-                "manual saturating add detected",
-                n.range(),
-            )
-            .replace(MACHINE, format!("{a} = {a}.saturating_add(1);"));
-        }
-        // The pinned rule needs a local as the target and no `else`.
-        (">", "-=", "1", None) if b == "0" && no.is_none() && identifier(x) => {
-            out.add(
-                "clippy::implicit_saturating_sub",
-                "implicitly performing saturating subtraction",
-                n.range(),
-            )
-            .replace(MACHINE, format!("{a} = {a}.saturating_sub(1);"));
-        }
-        _ => {}
+        _ => return,
+    };
+    let mut derefs = String::new();
+    let mut at = &ty;
+    while let Ty::Ref(_, inner) = at {
+        derefs.push('*');
+        at = inner;
     }
+    let (a, b) = if unsuffixed(a) && !unsuffixed(b) {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    out.add(
+        "clippy::manual_abs_diff",
+        "manual absolute difference pattern without using `abs_diff`",
+        span,
+    )
+    .since(minor)
+    .replace(MACHINE, format!("{}.abs_diff({derefs}{})", receiver(a), written(b)));
+}
+
+// `if x > 0 { x -= 1; }` and `if x < u8::MAX { x += 1; }`.
+fn step(
+    span: Span,
+    [x, cmp, y]: [Node<'_>; 3],
+    yes: Node<'_>,
+    nested: bool,
+    (f, types): (Node<'_>, &mut Inferred<'_>),
+    out: &mut Output,
+) {
+    let Some(statement) = one(yes) else { return };
+    let Some([target, by, amount]) = one(statement).and_then(binary) else {
+        return;
+    };
+    let (limit, greater) = if equal::code(x, target) {
+        (y, ">")
+    } else if equal::code(y, target) {
+        (x, "<")
+    } else {
+        return;
+    };
+    let one = |v: Node<'_>| bare(v).kind() == N::Literal && value(v) == Some(1);
+    let down = match src(by) {
+        "-=" => one(amount),
+        "=" => op(amount, "-").is_some_and(|(l, r)| equal::code(l, target) && one(r)),
+        _ => false,
+    };
+    let up = src(by) == "+=" && one(amount) && unsuffixed(amount) && src(statement).ends_with(';');
+    // The limit of a primitive integer type, such as `i8::MIN` or `i8::min_value()`.
+    let bound = |name: &str| {
+        src(limit)
+            .strip_suffix(name)
+            .and_then(|t| t.strip_suffix("::"))
+            .is_some_and(|t| INTEGERS.contains(&t))
+    };
+    let mut ty = || match types.of(f).and_then(|t| t.ty(target)) {
+        Some(Ty::Std(t, _)) if INTEGERS.contains(&t) => Some(t),
+        _ => None,
+    };
+    let text = src(target);
+    let (rule, message, call) = if down
+        && identifier(target)
+        && (src(cmp) == "!=" || src(cmp) == greater)
+        && (bound("MIN") || bound("min_value()") || value(limit) == Some(0) && bare(limit).kind() == N::Literal)
+        && ty().is_some_and(|t| unsigned(t) || bound("MIN") || bound("min_value()"))
+    {
+        (
+            "clippy::implicit_saturating_sub",
+            "implicitly performing saturating subtraction",
+            "saturating_sub",
+        )
+    } else if up && (src(cmp) == "!=" || src(cmp) == if greater == ">" { "<" } else { ">" }) && bound("MAX") {
+        (
+            "clippy::implicit_saturating_add",
+            "manual saturating add detected",
+            "saturating_add",
+        )
+    } else {
+        return;
+    };
+    let text = format!("{text} = {text}.{call}(1);");
+    // The body of an `else` keeps its braces.
+    out.add(rule, message, span)
+        .replace(MACHINE, if nested { format!("{{{text} }}") } else { text });
+}
+
+// `(x % c + c) % c`, where `x` is a parameter or a local that states its type.
+fn remainder(f: Node<'_>, n: Node<'_>, span: Span, types: &mut Inferred<'_>, out: &mut Output) {
+    let number = |v: Node<'_>| value(v).filter(|v| *v > 0);
+    let Some((sum, by)) = op(n, "%") else { return };
+    let (Some(by), Some((l, r))) = (number(by), op(sum, "+")) else {
+        return;
+    };
+    let rest = if number(l) == Some(by) { r } else { l };
+    let other = if number(l) == Some(by) { l } else { r };
+    let Some((x, last)) = op(rest, "%") else { return };
+    if number(other) != Some(by) || number(last) != Some(by) || !identifier(bare(x)) {
+        return;
+    }
+    let Some(typed) = types.of(f) else { return };
+    let locals = typed.locals();
+    let Some(local) = locals.at(bare(x).range().start).and_then(|i| locals.get(i)) else {
+        return;
+    };
+    let parameter = || {
+        params_of(f).any(|p| {
+            child(p, N::Pattern).is_some_and(
+                |p| matches!(bound(p).as_slice(), [(name, at)] if *name == local.name && at.range() == p.range()),
+            )
+        })
+    };
+    if local.ty.clone().is_some_and(|t| slice(f, t) != "_") || parameter() {
+        out.add("clippy::manual_rem_euclid", "manual `rem_euclid` implementation", span)
+            .replace(MACHINE, format!("{}.rem_euclid({by})", src(x)));
+    }
+}
+
+// Each parameter of a function and of the closures in it.
+fn params_of(f: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+    nodes(f, N::Parameter)
 }
 
 fn arithmetic(item: Node<'_>, n: Node<'_>, out: &mut Output) {
@@ -228,22 +418,6 @@ fn arithmetic(item: Node<'_>, n: Node<'_>, out: &mut Output) {
                 .replace(MACHINE, format!("{}.rotate_left({left})", src(v)));
             }
         }
-        "%" => {
-            if let Some((m, c)) = op(a, "+")
-                && let Some((v, d)) = op(m, "%")
-                && b.text() == c.text()
-                && b.text() == d.text()
-                && integer(b).is_some_and(|i| i > 0)
-            {
-                out.add(
-                    "clippy::manual_rem_euclid",
-                    "manual `rem_euclid` implementation",
-                    n.range(),
-                )
-                .replace(MACHINE, format!("{}.rem_euclid({y})", src(v)));
-            }
-        }
-        "&&" | "||" => bounds(n, a, b, out),
         "/" if matches!(x, "0.0" | "0.0f32" | "0.0f64") && y == "0.0" => {
             out.add(
                 "clippy::zero_divided_by_zero",
@@ -274,43 +448,68 @@ fn arithmetic(item: Node<'_>, n: Node<'_>, out: &mut Output) {
     }
 }
 
-fn bounds(n: Node<'_>, a: Node<'_>, b: Node<'_>, out: &mut Output) {
-    let (Some([v, l, lo]), Some([w, r, hi])) = (binary(a), binary(b)) else {
+// One local that is compared with both infinities. The constants can stand on each side.
+fn infinities(f: Node<'_>, n: Node<'_>, span: Span, types: &mut Inferred<'_>, out: &mut Output) {
+    let Some([a, o, b]) = binary(n) else { return };
+    let (Some([v, l, lo]), Some([w, r, hi])) = (binary(unwrapped(a)), binary(unwrapped(b))) else {
         return;
     };
-    if v.text() != w.text() {
+    let infinite = match (src(l), src(o), src(r)) {
+        ("==", "||", "==") => true,
+        ("!=", "&&", "!=") => false,
+        _ => return,
+    };
+    let sides = [(v, lo), (w, hi)].map(|(x, y)| match (infinity(x), infinity(y)) {
+        (None, Some(positive)) => Some((x, positive)),
+        (Some(positive), None) => Some((y, positive)),
+        _ => None,
+    });
+    let [Some((x, first)), Some((y, second))] = sides else {
+        return;
+    };
+    if first == second {
         return;
     }
-    let x = src(v);
-    match (src(l), src(r), word(n, "||") || op(n, "||").is_some()) {
-        // The constants must belong to a float type. `Self::INFINITY` can be another type (sqlx-postgres).
-        (left, right, or)
-            if left == right
-                && src(lo).strip_suffix("::INFINITY").is_some_and(|t| {
-                    src(hi) == format!("{t}::NEG_INFINITY") && matches!(t.rsplit("::").next(), Some("f32" | "f64"))
-                }) =>
-        {
-            if or && left == "==" {
-                out.add(
-                    "clippy::manual_is_infinite",
-                    "manually checking if a float is infinite",
-                    n.range(),
-                )
-                .replace(MACHINE, format!("{x}.is_infinite()"));
-            }
-            if !or && left == "!=" {
-                // Both inequalities hold for NaN. An is_finite call alone would return false.
-                let hit = out.add(
-                    "clippy::manual_is_finite",
-                    "manually checking if a float is finite",
-                    n.range(),
-                );
-                if identifier(v) && matches!(src(lo), "f32::INFINITY" | "f64::INFINITY") {
-                    hit.replace(REVIEW, format!("!{x}.is_infinite()"));
-                }
-            }
-        }
-        _ => {}
+    let Some(typed) = types.of(f) else { return };
+    let local = |e| {
+        identifier(unwrapped(e))
+            .then(|| typed.locals().at(unwrapped(e).range().start))
+            .flatten()
+    };
+    if local(x).is_none() || local(x) != local(y) {
+        return;
+    }
+    let x = src(x);
+    if infinite {
+        out.add(
+            "clippy::manual_is_infinite",
+            "manually checking if a float is infinite",
+            span,
+        )
+        .replace(MACHINE, format!("{x}.is_infinite()"));
+    } else {
+        // Both inequalities hold for NaN. An `is_finite` call alone would return false.
+        out.add(
+            "clippy::manual_is_finite",
+            "manually checking if a float is finite",
+            span,
+        )
+        .replace(REVIEW, format!("!{x}.is_infinite()"));
+    }
+}
+
+// Whether a constant of a float type is the positive infinity. Another expression gives none. `Self::INFINITY` can
+// belong to another type (sqlx-postgres).
+fn infinity(n: Node<'_>) -> Option<bool> {
+    let n = unwrapped(n);
+    if let Some(("-", x)) = references::prefix(n) {
+        return infinity(x).map(|positive| !positive);
+    }
+    let (ty, name) = src(n).rsplit_once("::")?;
+    match (ty.rsplit("::").next(), name) {
+        (Some("f32" | "f64"), "INFINITY") => Some(true),
+        (Some("f32" | "f64"), "NEG_INFINITY") => Some(false),
+        _ => None,
     }
 }
 

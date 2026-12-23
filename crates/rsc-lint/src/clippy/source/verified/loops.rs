@@ -1,37 +1,43 @@
+use rsc_analysis::{Ty, Typed};
+
+use super::copies::Copies;
 use super::*;
 
 pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
+    let mut types = Inferred::new(exports);
     // A method and a function of an inline module have loops too.
     for f in functions(root) {
         let Some(block) = child(f, N::Block) else { continue };
-        let typed = exports.typed(f);
         for n in block.descendants().filter(|n| n.kind() == N::Expression) {
             let Some(body) = child(n, N::Block) else { continue };
             if word(n, "for") {
-                if let (Some(p), Some(v)) = (first(n), arg(n)) {
-                    for_loop(f, n, p, v, body, out);
-                }
                 // The innermost function item that holds the loop gives its types.
-                let inner = nodes(f, N::Item)
-                    .filter(|g| function(*g) && g.range().start <= n.range().start && n.range().end <= g.range().end)
-                    .last()
-                    .filter(|g| g.range() != f.range());
-                match (inner, &typed) {
-                    (Some(g), _) => {
-                        if let Some(own) = exports.typed(g) {
-                            super::ranges::check(&own, g, n, out);
-                        }
-                    }
-                    (None, Some(typed)) => super::ranges::check(typed, f, n, out),
-                    (None, None) => {}
+                let own = holder(f, n.range().start).unwrap_or(f);
+                let typed = types.of(own);
+                if let (Some(p), Some(v)) = (first(n), arg(n)) {
+                    for_loop(f, n, (p, v), body, typed, exports, out);
+                }
+                // The pinned driver tries the copy first, and a copy ends the rules on the index.
+                if let Some(typed) = typed
+                    && super::copies::check(own, n, typed, out) == Copies::No
+                {
+                    super::ranges::check(typed, own, n, out);
                 }
             } else if word(n, "while") {
                 if let Some(test) = first(n).and_then(one) {
                     while_loop(root, f, n, test, body, out);
                 }
             } else if word(n, "loop") {
+                let whole = looped(f, n).0;
                 if first(body).is_none() {
-                    out.add("clippy::empty_loop", "empty `loop {}` wastes CPU cycles", n.range());
+                    // A panic handler can only wait.
+                    let handler = holder(f, n.range().start).is_some_and(|g| {
+                        g.child_nodes()
+                            .any(|a| a.kind() == N::Attribute && token(a, "panic_handler").is_some())
+                    });
+                    if !handler {
+                        out.add("clippy::empty_loop", "empty `loop {}` wastes CPU cycles", whole);
+                    }
                 } else if let Some(m) = inner(body)
                     && word(m, "match")
                     && let [_, _, _, other, exit] = m.child_nodes().collect::<Vec<_>>()[..]
@@ -45,7 +51,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                     let hit = out.add(
                         "clippy::while_let_loop",
                         "this loop could be written as a `while let` loop",
-                        n.range(),
+                        whole,
                     );
                     if let Some((input, bound, action)) = option_match(m, "break")
                         && let Some(vector) = method(input, "pop")
@@ -66,7 +72,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                 {
                     let start = f.range().start;
                     let pos = start + slice(f, start..block.range().start).trim_end().len();
-                    out.add("clippy::infinite_loop", "infinite loop detected", n.range())
+                    out.add("clippy::infinite_loop", "infinite loop detected", whole)
                         .edit(pos..pos, REVIEW, " -> !");
                 }
             }
@@ -74,31 +80,44 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
     }
 }
 
-fn for_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, out: &mut Output) {
+// Whether a value is an iterator, by its type, by a trait that the type states or by the standard method that gives it.
+// `dbg!` gives its argument.
+fn iterates(n: Node<'_>, typed: Option<&Typed<'_, '_>>, exports: Exports<'_>) -> bool {
+    let named = |path: &String| {
+        let name = path
+            .strip_prefix("std::iter::")
+            .or_else(|| path.strip_prefix("core::iter::"));
+        matches!(name, Some("Iterator" | "DoubleEndedIterator" | "ExactSizeIterator"))
+    };
+    match typed.and_then(|t| t.ty(n)) {
+        Some(ty @ Ty::Local(..)) => exports.types.is_some_and(|t| t.implements(&ty, "iter::Iterator")),
+        Some(Ty::Std("Iterator", _)) => true,
+        _ if typed.is_some_and(|t| t.traits(n).iter().any(named)) => true,
+        Some(_) => false,
+        None if called(n) == Some("dbg") => child(n, N::TokenTree)
+            .and_then(|t| {
+                t.tokens()
+                    .filter(|(k, _)| *k == Kind::Ident)
+                    .last()
+                    .map(|(_, r)| slice(t, r))
+            })
+            .is_some_and(sequence),
+        None => method_name(n).is_some_and(sequence),
+    }
+}
+
+fn for_loop(
+    f: Node<'_>,
+    n: Node<'_>,
+    (p, v): (Node<'_>, Node<'_>),
+    body: Node<'_>,
+    typed: Option<&Typed<'_, '_>>,
+    exports: Exports<'_>,
+    out: &mut Output,
+) {
     let header = n.range().start..v.range().end;
     let (key, x) = (src(p), src(v));
     if let Some(last) = body.child_nodes().last() {
-        if let Some((counter, amount)) = one(last).and_then(|s| op(s, "+="))
-            && src(amount) == "1"
-            && let Some(parent) = child(f, N::Block)
-            // The pinned driver needs the `let` in the block of the loop, no `continue` and no use after the loop.
-            && standalone(f, n)
-            && !body.descendants().any(|c| c.kind() == N::Expression && word(c, "continue"))
-            && !parent
-                .child_nodes()
-                .any(|s| s.range().start >= n.range().end && super::options::mentions(s, src(counter)))
-            && counted(parent, n, src(counter))
-        {
-            let hit = out.add(
-                "clippy::explicit_counter_loop",
-                format!("the variable `{}` is used as a loop counter", src(counter)),
-                header.clone(),
-            );
-            // A counter without a declared type that starts at zero becomes the index of `enumerate`.
-            if let Some(items) = iterated(f, v) {
-                hit.replace(REVIEW, format!("for ({}, {key}) in {items}.enumerate()", src(counter)));
-            }
-        }
         // A `continue` starts the next pass, so the loop can loop.
         if src(last) == "break;" && !continues(body) {
             let hit = out.add("clippy::never_loop", "this loop never actually loops", n.range());
@@ -130,8 +149,19 @@ fn for_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, 
                     target(t).filter(|&(r, m)| !m && owned(r)).map(|_| "")
                 }
             });
-            if let (Some((base, _)), Some(prefix)) = (receiver, prefix) {
-                out.add("clippy::explicit_iter_loop", "it is more concise to loop over references to containers instead of using explicit iteration methods",v.range()).replace(MACHINE,format!("{prefix}{}",src(base)));
+            if let (Some((base, t)), Some(prefix)) = (receiver, prefix) {
+                // `for` takes an array itself from Rust 1.53, and a reference to one of more than 32 elements from 1.47.
+                let count = target(t)
+                    .map_or(t, |(r, _)| r)
+                    .strip_suffix(']')
+                    .and_then(|t| Some(t.rsplit_once(';')?.1));
+                let since = match count.filter(|n| !n.contains(']')) {
+                    Some(_) if prefix == "&" => 53,
+                    Some(n) if n.trim().parse::<u64>().is_ok_and(|n| n <= 32) => 0,
+                    Some(_) => 47,
+                    None => 0,
+                };
+                out.add("clippy::explicit_iter_loop", "it is more concise to loop over references to containers instead of using explicit iteration methods",v.range()).since(since).replace(MACHINE,format!("{prefix}{}",src(base)));
             }
         }
         Some("into_iter") => {
@@ -144,10 +174,12 @@ fn for_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, 
                 .replace(MACHINE, src(base).to_owned());
             }
         }
-        Some("next") => {
+        Some("next") if v.method_receiver().is_some_and(|r| iterates(r, typed, exports)) => {
             out.add("clippy::iter_next_loop", "you are iterating over `Iterator::next()` which is an Option; this will compile but is probably not what you want",v.range());
         }
-        Some("enumerate") => enumerate(p, v, body, out),
+        Some("enumerate") if v.method_receiver().is_some_and(|r| iterates(r, typed, exports)) => {
+            enumerate(p, v, body, out)
+        }
         _ => {}
     }
     // The pinned driver needs a reference to a `HashMap` or a `BTreeMap`. The pattern `(_, v)` keeps the values.
@@ -207,8 +239,7 @@ fn for_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, 
     }
     if let Some(nested) = inner(body)
         && let Some((test, yes, None)) = branches(nested)
-    {
-        if test.kind() == N::Let
+        && test.kind() == N::Let
             && arg(test).map(src) == Some(key)
             && let Some(pattern) = first(test)
             && first(pattern).map(src) == Some("Some")
@@ -216,48 +247,132 @@ fn for_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>, 
             // The pinned driver needs an inner pattern that matches each value and no use of the element in the body.
             && (src(y) == "_" || identifier(y) && src(y).starts_with(|c: char| c.is_lowercase() || c == '_'))
             && !super::options::mentions(yes, key)
-        {
-            out.add(
-                "clippy::manual_flatten",
-                "unnecessary `if let` since only the `Some` variant of the iterator element is used",
-                n.range(),
-            )
-            .also(nested.range())
-            .parts(
-                MACHINE,
-                vec![
-                    (v.range(), format!("{x}.into_iter().flatten()")),
-                    (p.range(), src(y).into()),
-                    (body.range(), src(yes).into()),
-                ],
-            );
-        } else if let Some(ret) = inner(yes)
-            && word(ret, "return")
-            && one(ret).map(src) == Some(format!("Some({key})").as_str())
-            // The pinned rule needs one binding and the loop right before the final `None` (scc). A condition with a
-            // macro or a range stops it, as rustc writes a range as a desugaring (probe manualfind, combine).
-            && identifier(p)
-            && nodes(test, N::Range).next().is_none()
-            && nodes(test, N::Expression).all(|e| child(e, N::TokenTree).is_none())
-            && let Some(block) = child(f, N::Block)
-            && let Some(tail) = block.child_nodes().last()
-            && src(tail) == "None"
-            && block
-                .child_nodes()
-                .take_while(|s| s.range() != tail.range())
-                .last()
-                .is_some_and(|s| s.range().start == n.range().start)
-        {
-            out.add(
-                "clippy::manual_find",
-                "manual implementation of `Iterator::find`",
-                n.range().start..tail.range().end,
-            )
-            .replace(
-                MACHINE,
-                format!("{x}.iter().find(|&{key}| {}).map(|v| v as _)", src(test)),
-            );
-        }
+    {
+        out.add(
+            "clippy::manual_flatten",
+            "unnecessary `if let` since only the `Some` variant of the iterator element is used",
+            n.range(),
+        )
+        .also(nested.range())
+        .parts(
+            MACHINE,
+            vec![
+                (v.range(), format!("{x}.into_iter().flatten()")),
+                (p.range(), src(y).into()),
+                (body.range(), src(yes).into()),
+            ],
+        );
+    }
+    find(f, n, (p, v), body, typed, out);
+}
+
+// The pinned `manual_find`: the last loop of a function before its final `None` gives the first item with a property.
+fn find(
+    f: Node<'_>,
+    n: Node<'_>,
+    (p, v): (Node<'_>, Node<'_>),
+    body: Node<'_>,
+    typed: Option<&Typed<'_, '_>>,
+    out: &mut Output,
+) {
+    let mut only = body;
+    while only.kind() == N::Block {
+        let Some(next) = inner(only) else { return };
+        only = next;
+    }
+    let Some((test, yes, None)) = branches(only) else {
+        return;
+    };
+    let given = one(yes).filter(|s| src(*s).ends_with(';')).and_then(returned);
+    let Some(given) = given.filter(|g| src(*g).ends_with(')')) else {
+        return;
+    };
+    let (Some(constructor), Some(item), None) = (first(given), arg(given), given.child_nodes().nth(2)) else {
+        return;
+    };
+    let variant = |path: Node<'_>, name| match typed {
+        Some(typed) => typed.variant(path) == Some(name),
+        None => src(path) == name,
+    };
+    let bindings = bound(p);
+    let [(name, holder)] = bindings.as_slice() else { return };
+    if test.kind() == N::Let
+        || !variant(constructor, "Some")
+        || word(*holder, "mut")
+        || word(*holder, "ref")
+        || src(bare(item)) != slice(p, name.clone())
+        || interrupted(test)
+    {
+        return;
+    }
+    let chain = ancestors(f, n);
+    let [.., outer, block, statement] = chain.as_slice() else {
+        return;
+    };
+    let whole = function(*outer) || outer.kind() == N::Expression && word(*outer, "|");
+    if !whole || word(*outer, "async") || block.kind() != N::Block {
+        return;
+    }
+    let mut rest = block
+        .child_nodes()
+        .filter(|s| s.range().start > statement.range().start);
+    let (Some(end), None) = (rest.next(), rest.next()) else {
+        return;
+    };
+    let last = if src(end).ends_with(';') {
+        returned(end)
+    } else {
+        one(end).map(bare)
+    };
+    if !last.is_some_and(|l| variant(l, "None")) {
+        return;
+    }
+    let hit = out.add(
+        "clippy::manual_find",
+        "manual implementation of `Iterator::find`",
+        looped(f, n).0.start..end.range().end,
+    );
+    // The edit needs the iterator, the type of the item and whether the compiler adjusts the item in `Some(..)`.
+    let Some(typed) = typed else { return };
+    let (Some(items), Some(ty), Some(adjusted)) =
+        (super::copies::iterator(v, typed), typed.ty(item), typed.coerces(item))
+    else {
+        return;
+    };
+    let reference = word(p, "&") && child(p, N::Pattern).is_some_and(|q| q.range() == holder.range());
+    if !certain(&ty) || reference && word(p, "mut") {
+        return;
+    }
+    let (item, test) = (src(item), src(test));
+    let map = if reference || p.range() == holder.range() {
+        String::new()
+    } else {
+        format!(".map(|{}| {item})", src(p))
+    };
+    let (mode, found) = match (typed.copy(&ty), reference) {
+        (true, true) => (MACHINE, format!(".find(|&&{item}| {test}).copied()")),
+        (true, false) => (MACHINE, format!(".find(|&{item}| {test})")),
+        (false, _) => (REVIEW, format!(".find(|{item}| {test})")),
+    };
+    let cast = if adjusted { ".map(|v| v as _)" } else { "" };
+    hit.replace(mode, format!("{items}{map}{found}{cast}"));
+}
+
+// The value of a statement `return value;`.
+fn returned(statement: Node<'_>) -> Option<Node<'_>> {
+    one(statement).filter(|r| word(*r, "return")).and_then(one).map(bare)
+}
+
+// The pinned `contains_return_break_continue_macro`. The compiler writes `?`, `.await`, a range and a loop as macros.
+fn interrupted(n: Node<'_>) -> bool {
+    let exit = |w: &&str| word(n, w);
+    match n.kind() {
+        N::Item => false,
+        N::Range | N::TokenTree => true,
+        N::Expression if word(n, "|") || word(n, "async") => false,
+        N::Expression if ["return", "break", "continue", "for", "while"].iter().any(exit) => true,
+        N::Postfix if src(n).ends_with('?') || word(n, "await") => true,
+        _ => n.child_nodes().any(interrupted),
     }
 }
 
@@ -319,7 +434,7 @@ fn range_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>
         }
         return;
     }
-    let Some((start, end)) = op(v, "..") else { return };
+    let Some((_, end)) = op(v, "..") else { return };
     for s in body.child_nodes().filter_map(one) {
         if let Some((a, _)) = op(s, "=")
             && a.text() == end.text()
@@ -355,48 +470,6 @@ fn range_loop(f: Node<'_>, n: Node<'_>, p: Node<'_>, v: Node<'_>, body: Node<'_>
             "it looks like the same item is being pushed into this `Vec`",
             dest.range(),
         );
-    }
-    if src(start) != "0" {
-        return;
-    }
-    let indexed =
-        |node: Node<'_>| node.kind() == N::Postfix && src(node).ends_with(']') && arg(node).map(src) == Some(src(p));
-    let full = method(end, "len");
-    if let Some((l, r)) = op(s, "=")
-        && indexed(l)
-        && let Some(dest) = first(l)
-    {
-        // The pinned rule needs slice-like operands. A type with its own `Index` can copy in another way (ndarray).
-        let slice_like = |x: Node<'_>| {
-            ty(f, src(x)).is_some_and(|t| {
-                let t = t.trim_start_matches('&').trim_start_matches("mut ").trim_start();
-                t.starts_with('[') || t.starts_with("Vec<")
-            })
-        };
-        if indexed(r)
-            && let Some(source) = first(r)
-            && slice_like(dest)
-            && slice_like(source)
-        {
-            out.add(
-                "clippy::manual_memcpy",
-                "it looks like you're manually copying between slices",
-                n.range(),
-            )
-            .replace(
-                UNSPECIFIED,
-                format!(
-                    "{}[..{}].copy_from_slice(&{}[..{}]);",
-                    src(dest),
-                    src(end),
-                    src(source),
-                    src(end)
-                ),
-            );
-        } else if full.map(src) == Some(src(dest)) && r.kind() == N::Literal {
-            out.add("clippy::manual_slice_fill", "manually filling a slice", n.range())
-                .replace(MACHINE, format!("{}.fill({});", src(dest), src(r)));
-        }
     }
 }
 
@@ -442,23 +515,26 @@ fn iterator(root: Node<'_>, f: Node<'_>, it: Node<'_>) -> bool {
             .at(it.range().start)
             .and_then(|i| d.node(locals.get(i)?.value.as_ref()?))
             .and_then(rsc_analysis::method_name)
-            .is_some_and(|m| {
-                matches!(
-                    m,
-                    "iter"
-                        | "iter_mut"
-                        | "into_iter"
-                        | "chars"
-                        | "char_indices"
-                        | "bytes"
-                        | "lines"
-                        | "split_whitespace"
-                        | "peekable"
-                        | "enumerate"
-                        | "rev"
-                        | "drain"
-                )
-            })
+            .is_some_and(sequence)
+}
+
+// A standard method whose result is an iterator.
+fn sequence(name: &str) -> bool {
+    matches!(
+        name,
+        "iter"
+            | "iter_mut"
+            | "into_iter"
+            | "chars"
+            | "char_indices"
+            | "bytes"
+            | "lines"
+            | "split_whitespace"
+            | "peekable"
+            | "enumerate"
+            | "rev"
+            | "drain"
+    )
 }
 
 // A binding, `_`, or a tuple or a reference of them always matches (sysinfo: `Some(Ok(line))`).
@@ -623,24 +699,4 @@ fn iterated(f: Node<'_>, v: Node<'_>) -> Option<String> {
         None if t.starts_with("Vec<") || t.starts_with('[') => Some(format!("{x}.into_iter()")),
         _ => None,
     }
-}
-
-// The block declares the counter with `let mut counter = 0;` before the loop, and no statement between them uses it.
-// The pinned scan from the `let` to the loop stops at another use (smallvec).
-fn counted(parent: Node<'_>, n: Node<'_>, counter: &str) -> bool {
-    let before: Vec<_> = parent
-        .child_nodes()
-        .take_while(|s| s.range().start < n.range().start)
-        .collect();
-    before
-        .iter()
-        .rposition(|s| {
-            first(*s).is_some_and(|b| src(b).strip_prefix("mut ") == Some(counter)) && arg(*s).map(src) == Some("0")
-        })
-        .is_some_and(|at| {
-            !before
-                .iter()
-                .skip(at + 1)
-                .any(|s| super::options::mentions(*s, counter))
-        })
 }

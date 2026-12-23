@@ -81,6 +81,7 @@ Use the [pinned fixtures](xtask/src/compare.rs) and independent expected results
 | [Expansion](crates/rsc-lint/tests/clippy/expansion.rs) | Check forwarded items, generated modules, both suggestion spans, repeated input, directive offsets and incomplete evidence. |
 | [Methods](crates/rsc-lint/tests/fixtures/stock/methods.rs) | Verify [iterator origins](docs/content/clippy.md#string-and-iterator-calls), both findings on `skip(0).next()` and [binding notes](crates/rsc-lint/tests/fixtures/methods.rs). Identical calls to local methods must stay silent. |
 | [Resolved groups](crates/rsc-lint/tests/fixtures/batches.rs) | Supply [verified facts](crates/rsc-lint/tests/clippy/batches.rs) within the [comparison limits](docs/content/clippy.md#compare-resolved-expressions-and-types). Check `ref_as_ptr` without `borrow_as_ptr`. Check each byte order alone and all three together. |
+| [Probe crates](crates/rsc-lint/tests/fixtures/probes) | Check whole crates through `verified::check_crate`. A native finding that the driver does not give fails the test. |
 
 Run `cargo xtask test -p rsc-analysis` for aliases, reference order, shadowing and stale revisions.
 Record compiler definitions and adjustments independently. [Function facts](docs/content/clippy.md#semantic-inputs) cannot establish project coverage.
@@ -89,6 +90,17 @@ The [configured groups](docs/content/clippy.md#compare-configured-source-groups)
 The automatic check reports unavailable targets separately. Native tests still run on each host.
 The full `--pinned` comparison needs Unix and the `x86_64-unknown-linux-gnu` standard library for assembly.
 An explicit selection fails on missing driver inputs.
+
+### Add a probe
+
+A probe is a small library crate `NAME.rs`. Its record `NAME.EDITION.txt` holds the findings of the driver and of the native check.
+
+1. Add functions to the probe of the topic. For a new probe, add `#![warn(clippy::RULE)]` and an empty record.
+2. Run `cargo xtask compare-lint --record`. It writes both sides of each record.
+3. Review the changed lines. A space marks a finding of both sides. `-` marks the driver only, and `+` marks a different native edit.
+
+A probe with its own `clippy.toml` goes into a directory of its own.
+`cargo xtask compare-lint clippy::RULE` checks the probes that select the rule. `--pinned` checks all of them.
 
 ### Recheck selected rules
 
@@ -107,7 +119,7 @@ The first command keeps all six Cargo rules active. An unknown rule or missing t
 
 The command writes its Markdown report after all checks pass. It pairs findings by rule, byte range and occurrence.
 A changed range leaves an unmatched finding on each side. Review messages, labels, advice and edits separately.
-The report identifies the first reversed pair from different rules. The summary counts each rule once.
+The summary counts each rule once.
 Keep native test names with each fixture. Add a control for shared policy or input. Clippy still decides project results.
 
 The third command adds [feature replay](crates/rsc-lint/examples/feature_corpus.rs). Set `capture` to the trusted project policy directory from 2026-12-12.

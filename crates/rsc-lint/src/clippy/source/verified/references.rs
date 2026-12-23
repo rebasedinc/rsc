@@ -15,6 +15,23 @@ pub(super) fn prefix(n: Node<'_>) -> Option<(&str, Node<'_>)> {
     Some((slice(n, n.range().start..operand.range().start).trim(), operand))
 }
 
+// The expression with the parentheses around it, and the nodes above them. rustc gives a parenthesized expression the
+// range of its parentheses and no node of its own.
+pub(super) fn enclosed<'a, 'b>(above: &'b [Node<'a>], n: Node<'a>) -> (Node<'a>, &'b [Node<'a>]) {
+    let parentheses = above
+        .iter()
+        .rev()
+        .take_while(|p| bare(**p).range() != p.range())
+        .count();
+    let (up, own) = above.split_at(above.len() - parentheses);
+    (own.first().copied().unwrap_or(n), up)
+}
+
+/// The range of the expression `n` of `item` with the parentheses around it.
+pub(super) fn spanned(item: Node<'_>, n: Node<'_>) -> Span {
+    enclosed(&ancestors(item, n), n).0.range()
+}
+
 // The number of references around a type.
 fn layers(ty: &Ty) -> usize {
     std::iter::successors(Some(ty), |t| match t {
@@ -45,15 +62,7 @@ pub(super) fn check(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, auto: bool,
         stars.push(operand);
         operand = next;
     }
-    // rustc gives a parenthesized expression the range of its parentheses.
-    let wrapped = above
-        .last()
-        .copied()
-        .filter(|p| p.kind() == N::Aggregate && src(*p).starts_with('(') && one(*p).is_some() && !word(*p, ","));
-    let outer = wrapped.unwrap_or(n);
-    let up = above
-        .get(..above.len() - usize::from(wrapped.is_some()))
-        .unwrap_or_default();
+    let (outer, up) = enclosed(&above, n);
     let stated = typed.expected(outer);
     if auto {
         let Some(stated) = stated.filter(rsc_analysis::Expected::deref_stable) else {
@@ -153,18 +162,12 @@ pub(super) fn clone_on_copy(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, out
     };
     let Some(shown) = typed.display(&ty) else { return };
     let above = ancestors(f, n);
-    // rustc gives a parenthesized expression the range of its parentheses and no node of its own.
-    let paren = |p: Node<'_>| p.kind() == N::Aggregate && src(p).starts_with('(') && one(p).is_some() && !word(p, ",");
-    let wrapped = above.last().copied().filter(|p| paren(*p));
-    let outer = wrapped.unwrap_or(n);
-    let up = above
-        .get(..above.len() - usize::from(wrapped.is_some()))
-        .unwrap_or_default();
+    let (outer, up) = enclosed(&above, n);
     let same = |c: Node<'_>| c.range() == outer.range();
     let called = |p: Node<'_>| slice(p, outer.range().end..p.range().end).trim_start().starts_with('(');
     // Whether the call is the base of a field, an index, `?`, `.await` or a method that takes `self`.
     let suffix = match up {
-        [.., p] if paren(*p) || prefix(*p).is_some_and(|(o, _)| matches!(o, "&" | "&mut")) => return,
+        [.., p] if prefix(*p).is_some_and(|(o, _)| matches!(o, "&" | "&mut")) => return,
         [.., p] if p.kind() == N::Statement && word(*p, "let") => {
             if first(*p).is_some_and(|pattern| word(pattern, "ref")) {
                 return;
@@ -195,6 +198,125 @@ pub(super) fn clone_on_copy(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, out
         outer.range(),
     )
     .replace(MACHINE, text);
+}
+
+/// The pinned `deref_addrof` on the prefix expression `n` of function or item `f`: `*&x`, also with `&mut` and with a
+/// raw borrow. A list of elements stays, because `*&[a, b]` reads static memory.
+///
+/// A place in a union takes no implicit `DerefMut` of a `ManuallyDrop`. Where the expression takes one, the edit states
+/// it. Where a later field or index takes one, the borrow stays. An unknown type in `unsafe` code gives no finding.
+pub(super) fn deref_addrof(
+    f: Node<'_>,
+    typed: Option<&Typed<'_, '_>>,
+    n: Node<'_>,
+    exports: Exports<'_>,
+    out: &mut Output,
+) {
+    let (Some(borrow), above) = (prefix(n).filter(|(o, _)| *o == "*").map(|(_, v)| v), ancestors(f, n)) else {
+        return;
+    };
+    let mut parts = std::iter::successors(Some(borrow), |v| Some(bare(*v)).filter(|b| b.range() != v.range()));
+    let Some((_, target)) = parts.find_map(prefix).filter(|(o, _)| o.starts_with('&')) else {
+        return;
+    };
+    let value = std::iter::successors(Some(target), |v| Some(bare(*v)).filter(|b| b.range() != v.range()))
+        .last()
+        .unwrap_or(target);
+    if called(value).is_some() || (value.kind() == N::Aggregate && src(value).starts_with('[') && !word(value, ";")) {
+        return;
+    }
+    let (outer, up) = enclosed(&above, n);
+    let explicit = match in_union(typed, value, exports) {
+        Some(false) => false,
+        Some(true) => match typed
+            .and_then(|t| Some((t, t.ty(value)?)))
+            .and_then(|(t, ty)| implicit(t, &above, n, ty))
+        {
+            Some(None) => false,
+            Some(Some(0)) => true,
+            _ => return,
+        },
+        None if token(f, "unsafe").is_some() => return,
+        None => false,
+    };
+    let operand = up
+        .last()
+        .is_some_and(|p| matches!(p.kind(), N::Prefix | N::Binary | N::Postfix));
+    let text = match (explicit, outer.range() != n.range()) {
+        (true, true) => format!("(*{})", src(target)),
+        (true, false) => format!("*{}", src(target)),
+        (false, true) => receiver(target).into_owned(),
+        // The operator around the expression can bind tighter than the one in the target.
+        (false, false) if operand => src(target).to_owned(),
+        (false, false) => written(target).into_owned(),
+    };
+    out.add(
+        "clippy::deref_addrof",
+        "immediately dereferencing a reference",
+        outer.range(),
+    )
+    .replace(MACHINE, text);
+}
+
+// The base of a field access or of an index.
+fn base(n: Node<'_>) -> Option<Node<'_>> {
+    let through =
+        n.kind() == N::Postfix && (word(n, "[") || arg(n).is_some_and(|o| src(o) == ".") && !word(n, "await"));
+    first(n).filter(|_| through)
+}
+
+// Whether a field or an index of the place reads a union. `None` when the type of a base is unknown.
+fn in_union(typed: Option<&Typed<'_, '_>>, place: Node<'_>, exports: Exports<'_>) -> Option<bool> {
+    let mut known = true;
+    for at in std::iter::successors(base(place), |at| base(bare(*at))) {
+        let Some((typed, ty)) = typed.and_then(|t| Some((t, t.ty(at)?))) else {
+            known = false;
+            continue;
+        };
+        // The bound covers a type whose `Deref` target is the type itself.
+        let mut targets =
+            std::iter::successors(Some(ty), |t| Some(typed.deref(t)).filter(|t| *t != Ty::Unknown)).take(16);
+        let declaration = |t: &Ty| exports.types.and_then(|types| types.declaration(t));
+        if targets.any(|t| declaration(&t).is_some_and(|(_, item)| word(item, "union"))) {
+            return Some(true);
+        }
+    }
+    known.then_some(false)
+}
+
+// The number of fields and indexes after the expression `n` before the place takes an implicit `DerefMut` of a
+// `ManuallyDrop`. The inner `None` stands for no such place, and the outer one for an unknown type or method.
+fn implicit(typed: &Typed<'_, '_>, above: &[Node<'_>], n: Node<'_>, ty: Ty) -> Option<Option<usize>> {
+    let (mut at, mut ty, mut found, mut depth) = (n, Some(ty), None, 0);
+    let mut parents = above.iter().rev().copied().peekable();
+    while let Some(parent) = parents.next() {
+        if bare(parent).range() != parent.range() {
+            at = parent;
+            continue;
+        }
+        let held = matches!(ty, Some(Ty::Std("ManuallyDrop", _)));
+        if let Some(call) = parents
+            .peek()
+            .filter(|c| c.method_receiver().is_some_and(|r| r.range() == at.range()))
+        {
+            let kind = typed.inherent(ty.as_ref()?, method_name(*call)?)?;
+            found = found.or_else(|| held.then_some(depth));
+            return Some(found.filter(|_| kind == SelfKind::Exclusive));
+        }
+        if base(parent).is_none_or(|b| b.range() != at.range()) {
+            let written = match binary(parent) {
+                Some([to, operator, _]) => to.range() == at.range() && equal::assigns(operator),
+                None => prefix(parent).is_some_and(|(o, _)| o.starts_with('&') && o.ends_with("mut")),
+            };
+            return Some(found.filter(|_| written));
+        }
+        found = found.or_else(|| held.then_some(depth));
+        if ty.is_none() && found.is_none() {
+            return None;
+        }
+        (at, ty, depth) = (parent, typed.ty(parent), depth + 1);
+    }
+    Some(None)
 }
 
 // An expression that needs no parentheses as a receiver or after a prefix operator.

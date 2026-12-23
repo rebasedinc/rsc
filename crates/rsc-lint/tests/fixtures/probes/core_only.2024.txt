@@ -1,0 +1,6 @@
+ 7:12..7:19 clippy::empty_loop "empty `loop {}` wastes CPU cycles"
+ 8:1..8:31 clippy::result_unit_err "this returns a `Result<_, ()>`"
+ 9:43..9:72 clippy::mem_replace_option_with_some "replacing an `Option` with `Some(..)`"
+     9:43..9:72 MachineApplicable "o.replace(1)"
+ 10:33..10:62 clippy::unwrap_or_default "use of `unwrap_or` to construct default value"
+     10:33..10:62 MachineApplicable "unwrap_or_default()"

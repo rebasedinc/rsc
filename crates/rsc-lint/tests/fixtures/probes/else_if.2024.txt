@@ -1,0 +1,6 @@
+ 8:76..8:91 clippy::unnecessary_unwrap "called `unwrap` on `self.a` after checking its variant with `is_some`"
+     8:54..8:73 Unspecified "if let Some(<item>) = self.a"
+ 9:90..9:105 clippy::unnecessary_unwrap "called `unwrap` on `self.a` after checking its variant with `is_some`"
+     9:68..9:87 Unspecified "if let Some(<item>) = self.a"
+ 11:74..11:89 clippy::panicking_unwrap "this call to `unwrap()` will always panic"
+ 12:89..12:104 clippy::panicking_unwrap "this call to `unwrap()` will always panic"

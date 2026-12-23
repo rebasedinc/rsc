@@ -5,16 +5,11 @@ use std::collections::BTreeSet;
 
 use rsc_analysis::{Ty, stability};
 
-use super::*;
+use super::{minimum::Scopes, *};
 
-/// `minor` and `patch` give the minimum Rust 1.x version of the package.
-pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, (minor, patch): (u32, u32)) {
-    // A `clippy::msrv` attribute changes the version inside its item. The check reads none, so it stays silent
-    // unless each such attribute states the version of the package.
-    let same = format!("#![clippy::msrv = \"1.{minor}");
-    let crate_root = exports.facts.files().next().map(|(_, t)| t.root());
-    let other = |r: Node<'_>| src(r).matches("clippy::msrv").count() != src(r).matches(same.as_str()).count();
-    if minor == u32::MAX || [Some(root), crate_root].into_iter().flatten().any(other) {
+/// `scopes` gives the minimum version at each place.
+pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, scopes: &Scopes) {
+    if scopes.minors() == [u32::MAX] {
         return;
     }
     // The single glob import of the standard library in the file can bind a single name.
@@ -24,6 +19,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, (minor
         .collect();
     let mut report = |span: Span, found: Option<stability::Stable>, constant: bool| {
         let Some(found) = found else { return };
+        let (minor, patch) = scopes.at(span.start);
         let since = found.constant.filter(|_| constant).unwrap_or(found.since);
         if u32::from(since) > minor {
             let context = if constant { " in a `const` context" } else { "" };

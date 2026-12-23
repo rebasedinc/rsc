@@ -3,36 +3,53 @@
 //! The caller verifies standard item identity, primitive operations, captures, effects and adjustments.
 //! Skip an item when any of these facts is unknown. Suggestions cannot authorize a write.
 
+mod amounts;
 mod arithmetic;
 mod bindings;
 mod booleans;
 mod borrows;
 mod branches;
 mod collections;
+mod comparisons;
+mod copies;
+mod defaults;
 mod definitions;
 mod docs;
+mod equal;
 mod expressions;
 mod external;
 mod flow;
 mod format;
 mod futures;
 mod imports;
+mod indexing;
 mod iterators;
 mod layout;
+mod lengths;
+mod lets;
 mod lifetimes;
 mod loops;
 mod macros;
+mod maps;
 mod members;
+mod minimum;
 mod modules;
+mod must_use;
 mod numbers;
+mod operands;
 mod operators;
 mod options;
 mod package;
+mod pairs;
+mod parameters;
 mod patterns;
 mod platform;
 mod ranges;
 mod reachability;
+mod recursion;
 mod references;
+mod repetitions;
+mod returns;
 mod settings;
 mod signatures;
 mod spans;
@@ -41,14 +58,25 @@ mod standard;
 mod statements;
 mod storage;
 mod strings;
+mod stripping;
+mod temporaries;
+mod text;
 mod traits;
+mod units;
+mod unwraps;
+mod variants;
 mod versions;
 
 use super::{
     Change, Cow, Element, Kind, MACHINE, N, PLACEHOLDERS, REVIEW, Range, SourceMatch, SyntaxNode, UNSPECIFIED,
 };
-use crate::clippy::{binary, config::ClippyConfig};
+use crate::{
+    Level,
+    catalog::Entry,
+    clippy::{Decision, SourcePolicy, binary, config::ClippyConfig},
+};
 use rsc_analysis::method_name;
+use text::{receiver, written};
 
 pub use package::{Found, Package, check_crate};
 
@@ -198,6 +226,23 @@ pub enum Group<'a> {
     Macros(&'a [&'a str]),
 }
 
+impl Group<'_> {
+    // The minimum version of a group that reads one.
+    fn minor(&mut self) -> Option<&mut u32> {
+        match self {
+            Group::Operators(m)
+            | Group::Patterns(m)
+            | Group::Format { minor: m, .. }
+            | Group::Booleans(m)
+            | Group::Definitions(m)
+            | Group::Arithmetic(m)
+            | Group::Iterators(m)
+            | Group::Standard(m) => Some(m),
+            _ => None,
+        }
+    }
+}
+
 /// A primary diagnostic and all additional source locations in driver order.
 #[derive(Debug)]
 pub struct Report {
@@ -207,6 +252,12 @@ pub struct Report {
     pub locations: Vec<Span>,
     /// All offsets refer to the separately supplied source or macro definition.
     pub included: bool,
+    /// The minor number of the Rust 1.x version that this form of the rule needs. [`check_crate`] drops the finding
+    /// below that version.
+    pub since: u32,
+    /// Another definition whose lint level also decides, such as the type of a method: the index of its file and its
+    /// offset. [`check_crate`] drops the finding when the rule is off there.
+    pub definition: Option<(usize, usize)>,
 }
 
 impl Report {
@@ -215,9 +266,15 @@ impl Report {
             finding: SourceMatch::new(rule, span, message),
             locations: Vec::new(),
             included: false,
+            since: 0,
+            definition: None,
         }
     }
 
+    fn since(&mut self, minor: u32) -> &mut Self {
+        self.since = minor;
+        self
+    }
     fn also(&mut self, span: Span) -> &mut Self {
         self.locations.push(span);
         self
@@ -230,6 +287,10 @@ impl Report {
     }
     fn parts(&mut self, mode: &'static str, parts: Vec<(Span, String)>) {
         self.finding.change = Change::Multipart(mode, parts);
+    }
+    // Each edit is one choice for review.
+    fn alternatives(&mut self, choices: Vec<(Span, String)>) {
+        self.finding.change = Change::Alternatives(choices.into_iter().map(|(r, t)| (r, t.into())).collect());
     }
 }
 
@@ -249,6 +310,15 @@ pub struct Exports<'a> {
     facts: &'a rsc_resolve::Crate<'a>,
     file: usize,
     types: Option<&'a rsc_analysis::Types<'a>>,
+    levels: Option<Levels<'a>>,
+}
+
+// The levels of the rules that another rule reads: the level above the file, and the policy of the file. A rule that the
+// crate expects has no level above the file.
+#[derive(Clone, Copy, Debug)]
+struct Levels<'a> {
+    above: &'a [(Entry<'static>, Option<Level>)],
+    policy: &'a SourcePolicy<'a>,
 }
 
 impl<'a> Exports<'a> {
@@ -258,6 +328,7 @@ impl<'a> Exports<'a> {
             facts,
             file,
             types: None,
+            levels: None,
         }
     }
 
@@ -270,6 +341,15 @@ impl<'a> Exports<'a> {
         }
     }
 
+    // Whether the level of a rule at a byte of the file is not `allow`. A check of one file has no levels.
+    fn on(self, rule: &str, at: usize) -> Option<bool> {
+        let levels = self.levels?;
+        let (e, above) = levels.above.iter().find(|(e, _)| e.name == rule)?;
+        let Some(above) = *above else { return Some(true) };
+        let decision = levels.policy.at(at, e.name, e.groups, above)?;
+        Some(decision != Decision::Level(Level::Allow))
+    }
+
     // The types of the expressions of a function of the file.
     fn typed(self, f: Node<'_>) -> Option<rsc_analysis::Typed<'a, 'a>> {
         rsc_analysis::Typed::of(self.types?, self.file, &f.range())
@@ -279,18 +359,26 @@ impl<'a> Exports<'a> {
         self.facts.item(self.file, n)
     }
 
+    // The item of the crate that starts at this byte of a file.
+    fn definition(self, file: usize, start: usize) -> Option<Node<'a>> {
+        let (_, tree) = self.facts.files().nth(file)?;
+        tree.root()
+            .descendants()
+            .find(|n| n.kind() == N::Item && n.range().start == start)
+    }
+
+    // The item that adds the file to the crate, in the tree of another file. The crate root has none.
+    fn declaring(self) -> Option<Node<'a>> {
+        let (file, start) = self.facts.declaration(self.file)?;
+        self.definition(file, start)
+    }
+
     // Whether a `mod` item written `pub` holds the file at some depth.
     pub(super) fn public_module(self) -> bool {
         let Some((file, start)) = self.facts.declaration(self.file) else {
             return false;
         };
-        let Some(item) = self.facts.files().nth(file).and_then(|(_, tree)| {
-            let declared = tree
-                .root()
-                .descendants()
-                .find(|n| n.kind() == N::Item && n.range().start == start)?;
-            self.facts.item(file, declared)
-        }) else {
+        let Some(item) = self.definition(file, start).and_then(|n| self.facts.item(file, n)) else {
             return false;
         };
         let public = |i: rsc_resolve::Item| i.nominal == rsc_resolve::Visibility::Public;
@@ -304,9 +392,11 @@ impl<'a> Exports<'a> {
         self.facts.active(self.file, &n.range()) == Some(true)
     }
 
-    // Whether the crate root states `#![no_std]`. Another attribute that names `no_std`, such as a `cfg_attr`, gives
-    // no answer.
+    // Whether the crate root states `#![no_std]`. An attribute that the host cannot decide gives no answer.
     fn no_std(self) -> Option<bool> {
+        if let Some(library) = self.facts.library() {
+            return Some(library == "core");
+        }
         let (_, tree) = self.facts.files().next()?;
         let named: Vec<_> = tree
             .root()
@@ -355,18 +445,23 @@ impl<'a> Exports<'a> {
     /// Whether `#[doc(hidden)]` stands on an item around the `mod` item that adds this file, or with `chain` on any
     /// module above it. rustc merges the attributes of `mod m;` with the inner attributes of `m.rs`.
     fn hidden(self, chain: bool) -> bool {
+        if chain {
+            self.above(hidden_at)
+        } else {
+            self.declaring().is_some_and(hidden_item)
+        }
+    }
+
+    // Whether the test holds for the `mod` item of this file or of a file above it: the root of the file with that item
+    // and the offset of the item.
+    fn above(self, test: impl Fn(Node<'_>, usize) -> bool) -> bool {
         let mut at = self.facts.declaration(self.file);
         for _ in 0..64 {
             let Some((file, start)) = at else { return false };
             let Some((_, tree)) = self.facts.files().nth(file) else {
                 return false;
             };
-            let root = tree.root();
-            let declaring = |n: &Node<'_>| n.kind() == N::Item && n.range().start == start;
-            if !chain {
-                return root.descendants().find(declaring).is_some_and(hidden_item);
-            }
-            if hidden_at(root, start) {
+            if test(tree.root(), start) {
                 return true;
             }
             at = self.facts.declaration(file);
@@ -381,6 +476,36 @@ impl<'a> Exports<'a> {
                 i.largest
                     .is_none_or(|e| e.reexported != rsc_resolve::Visibility::Public)
             })
+    }
+}
+
+// The types of the function that a rule reads last. A rule asks for them when the syntax matches.
+struct Inferred<'a> {
+    exports: Exports<'a>,
+    last: Option<(Span, Option<rsc_analysis::Typed<'a, 'a>>)>,
+}
+
+impl<'a> Inferred<'a> {
+    fn new(exports: Exports<'a>) -> Self {
+        Self { exports, last: None }
+    }
+
+    fn of(&mut self, f: Node<'_>) -> Option<&rsc_analysis::Typed<'a, 'a>> {
+        if self.last.as_ref().is_none_or(|(range, _)| *range != f.range()) {
+            self.last = Some((f.range(), self.exports.typed(f)));
+        }
+        self.last.as_ref()?.1.as_ref()
+    }
+}
+
+// Whether each part of a type is known.
+fn certain(ty: &rsc_analysis::Ty) -> bool {
+    use rsc_analysis::Ty;
+    match ty {
+        Ty::Unknown => false,
+        Ty::Ref(_, inner) | Ty::Slice(inner) | Ty::Array(inner, _) => certain(inner),
+        Ty::Tuple(parts) | Ty::Std(_, parts) | Ty::Local(_, _, parts) => parts.iter().all(certain),
+        Ty::Param(_) => true,
     }
 }
 
@@ -439,11 +564,26 @@ pub fn check_with(
 }
 
 /// Compare one resolved group with the module facts of the file and the settings of its `clippy.toml`.
-/// A group reads its thresholds from `config`, such as `too-many-arguments-threshold`.
+/// A group reads its thresholds from `config`, such as `too-many-arguments-threshold`. The `msrv` of `config` takes
+/// precedence over the version that the host passed with the group, as in the pinned driver.
 ///
 /// # Errors
 /// Return the source range for invalid UTF-8.
 pub fn check_configured(
+    root: SyntaxNode<'_>,
+    mut group: Group<'_>,
+    enabled: impl Fn(&'static str) -> bool,
+    exports: Option<Exports<'_>>,
+    config: &ClippyConfig,
+) -> Result<Vec<Report>, Range<usize>> {
+    if let Some(minor) = group.minor() {
+        *minor = msrv(config, *minor);
+    }
+    compare(root, group, enabled, exports, config)
+}
+
+// The same comparison for the minimum version of the group.
+fn compare(
     root: SyntaxNode<'_>,
     group: Group<'_>,
     enabled: impl Fn(&'static str) -> bool,
@@ -473,6 +613,20 @@ pub fn check_configured(
                 | Group::Signatures
                 | Group::Platform
                 | Group::Patterns(_)
+                | Group::Options
+                | Group::Collections
+                | Group::Numbers
+                | Group::Members
+                | Group::Definitions(_)
+                | Group::Statements
+                | Group::Storage
+                | Group::Branches
+                | Group::Traits
+                | Group::Arithmetic(_)
+                | Group::Flow(_)
+                | Group::Standard(_)
+                | Group::Format { .. }
+                | Group::Futures { .. }
         ) {
         types = rsc_analysis::Types::new(exports.facts);
         exports.with_types(&types)
@@ -488,22 +642,31 @@ pub fn check_configured(
             module,
             allowed,
         } => spelling::run(root, &mut out, [minimum, nesting], module, allowed, &enabled),
-        Group::Lifetimes => lifetimes::run(root, &mut out),
-        Group::Traits => traits::run(root, &mut out),
+        Group::Lifetimes => {
+            let api = config.boolean("avoid-breaking-exported-api").unwrap_or(true);
+            lifetimes::run(root, &mut out, exports, api);
+        }
+        Group::Traits => {
+            traits::run(root, &mut out);
+            pairs::run(root, exports, enabled(pairs::RETURN), &mut out);
+        }
         Group::Members => members::run(root, &mut out, exports),
-        Group::Branches => branches::run(root, &mut out),
+        Group::Branches => branches::run(root, &mut out, exports),
         Group::Options => options::run(root, &mut out, &enabled, exports),
-        Group::Arithmetic(minor) => arithmetic::run(root, &mut out, minor),
+        Group::Arithmetic(minor) => {
+            arithmetic::run(root, &mut out, minor);
+            operands::run(root, exports, &mut out);
+        }
         Group::Expressions => expressions::run(root, &mut out, exports),
-        Group::Collections => collections::run(root, &mut out),
+        Group::Collections => collections::run(root, exports, &mut out),
         Group::Modules {
             files,
             limit,
             braces,
             ordering,
-        } => modules::run(root, &mut out, files, limit, braces, ordering),
+        } => modules::run(root, &mut out, files, limit, braces, ordering, exports),
         Group::Settings { disallowed, complexity } => settings::run(root, &mut out, disallowed, complexity),
-        Group::Futures { sizes, limit, held } => futures::run(root, &mut out, sizes, limit, held),
+        Group::Futures { sizes, limit, held } => futures::run(root, &mut out, sizes, limit, held, exports),
         Group::Iterators(minor) => iterators::run(root, &mut out, minor, exports),
         Group::Layout {
             frames,
@@ -517,41 +680,47 @@ pub fn check_configured(
                 .strings("may-panic-functions")
                 .iter()
                 .any(|p| matches!(*p, "std::option::Option::unwrap" | "core::option::Option::unwrap"));
+            recursion::run(root, exports, &mut out);
             flow::run(root, &mut out, origins, enabled("clippy::single_call_fn"), unwrap);
         }
         Group::Borrows => borrows::run(root, &mut out, enabled("clippy::ref_patterns")),
         Group::Platform => platform::run(root, &mut out, exports),
         Group::External => external::run(root, &mut out),
-        Group::Standard(minor) => standard::run(root, &mut out, minor),
+        Group::Standard(minor) => {
+            standard::run(root, exports, &mut out, minor);
+            amounts::run(root, exports, &mut out);
+            stripping::run(root, exports, &mut out);
+        }
         Group::Macros(names) => macros::run(root, &mut out, names),
         Group::Unknown => return Ok(Vec::new()),
         Group::Signatures => signatures::run(
             root,
             &mut out,
-            enabled("clippy::must_use_without_reason"),
+            [must_use::REASON, "clippy::must_use_candidate"].map(&enabled),
             exports,
             config,
         ),
         Group::Bindings(limit) => bindings::run(root, limit, &mut out),
         Group::Operators(minor) => operators::run(root, &mut out, minor, exports),
         Group::Patterns(minor) => {
-            patterns::run(
-                root,
-                &mut out,
-                enabled("clippy::manual_unwrap_or_default"),
-                minor,
-                exports,
-            );
+            let on = ["clippy::manual_unwrap_or_default", patterns::REDUNDANT].map(&enabled);
+            patterns::run(root, &mut out, on, minor, exports);
         }
         Group::Loops => loops::run(root, &mut out, exports),
         Group::Format { minor, mixed, macros } => format::run(root, &mut out, minor, mixed, macros, exports),
         Group::Docs(include) => docs::run(root, &mut out, include, exports),
-        Group::Numbers => numbers::run(root, &mut out),
+        Group::Numbers => numbers::run(root, exports, &mut out),
         Group::Booleans(minor) => booleans::run(root, &mut out, &enabled, minor, exports),
         Group::Spans => spans::run(root, &mut out, exports),
-        Group::Statements => statements::run(root, &mut out),
+        Group::Statements => {
+            let grouped = config.boolean("check-grouped-late-init").unwrap_or(true);
+            statements::run(root, &mut out, exports, grouped);
+        }
         Group::Storage => storage::run(root, &mut out, exports),
-        Group::Definitions(minor) => definitions::run(root, &mut out, exports, minor),
+        Group::Definitions(minor) => {
+            definitions::run(root, &mut out, exports, minor);
+            repetitions::run(root, exports, config, &mut out);
+        }
         Group::Strings => strings::run(root, &mut out, enabled("clippy::string_add_assign")),
     }
     out.0.retain(|r| enabled(r.finding.rule));
@@ -562,17 +731,24 @@ pub fn check_configured(
             .collect();
         for report in &mut out.0 {
             let hit = &mut report.finding;
-            let overlaps = |r: &Span| {
+            // An edit must not remove a comment. It can move one.
+            let lost = |r: &Span, texts: &[&str]| {
                 let i = comments.partition_point(|c| c.end <= r.start);
-                comments.get(i).is_some_and(|c| c.start < r.end)
+                comments[i..]
+                    .iter()
+                    .take_while(|c| c.start < r.end)
+                    .any(|c| !texts.iter().any(|t| t.contains(slice(root, c.clone()))))
             };
-            if overlaps(&hit.range)
-                || match &hit.change {
-                    Change::Suggest(r, ..) => overlaps(r),
-                    Change::Multipart(_, parts) => parts.iter().any(|(r, _)| overlaps(r)),
-                    _ => false,
+            if match &hit.change {
+                Change::Proposal(_, text) => lost(&hit.range, &[text.as_ref()]),
+                Change::Suggest(r, _, text) => lost(r, &[text.as_str()]),
+                Change::Multipart(_, parts) => {
+                    let texts: Vec<_> = parts.iter().map(|(_, t)| t.as_str()).collect();
+                    parts.iter().any(|(r, _)| lost(r, &texts))
                 }
-            {
+                Change::Alternatives(choices) => choices.iter().any(|(r, t)| lost(r, &[t.as_ref()])),
+                _ => false,
+            } {
                 hit.change = Change::None;
             }
         }
@@ -580,31 +756,18 @@ pub fn check_configured(
     Ok(out.0)
 }
 
-// A setting of `clippy.toml` replaces the threshold or the minimum version that the host passed with the group.
-// `msrv` takes precedence over the `rust-version` of the package, as in the pinned driver.
+// A setting of `clippy.toml` replaces the threshold that the host passed with the group.
 fn configure<'a>(group: Group<'a>, config: &ClippyConfig) -> Group<'a> {
     let set = |key: &str, value: u64| setting(config, key, value);
     let size = |key: &str, value: usize| {
         usize::try_from(set(key, u64::try_from(value).unwrap_or(u64::MAX))).unwrap_or(usize::MAX)
     };
-    let minor = |value: u32| msrv(config, value);
     match group {
         Group::Bindings(limit) => Group::Bindings(set("single-char-binding-names-threshold", limit)),
-        Group::Operators(m) => Group::Operators(minor(m)),
-        Group::Booleans(m) => Group::Booleans(minor(m)),
-        Group::Arithmetic(m) => Group::Arithmetic(minor(m)),
-        Group::Standard(m) => Group::Standard(minor(m)),
-        Group::Iterators(m) => Group::Iterators(minor(m)),
-        Group::Patterns(m) => Group::Patterns(minor(m)),
-        Group::Definitions(m) => Group::Definitions(minor(m)),
-        Group::Format {
-            minor: m,
-            mixed,
-            macros,
-        } => {
+        Group::Format { minor, mixed, macros } => {
             let key = "allow-mixed-uninlined-format-args";
             Group::Format {
-                minor: minor(m),
+                minor,
                 mixed: config.boolean(key).filter(|_| config.sets(key)).unwrap_or(mixed),
                 macros,
             }
@@ -722,16 +885,37 @@ fn one(n: Node<'_>) -> Option<Node<'_>> {
 fn inner(n: Node<'_>) -> Option<Node<'_>> {
     one(n).and_then(one)
 }
+// The value in parentheses. The tuple `(x,)` keeps its own.
 fn bare(n: Node<'_>) -> Node<'_> {
-    if n.kind() == N::Aggregate && src(n).starts_with('(') {
+    if n.kind() == N::Aggregate && src(n).starts_with('(') && !word(n, ",") {
         one(n).unwrap_or(n)
     } else {
         n
     }
 }
+// The value in each level of parentheses.
+fn unwrapped(n: Node<'_>) -> Node<'_> {
+    let mut n = n;
+    // Each step enters a child, so the depth of the tree bounds the loop.
+    while bare(n).range() != n.range() {
+        n = bare(n);
+    }
+    n
+}
 fn op<'a>(n: Node<'a>, symbol: &str) -> Option<(Node<'a>, Node<'a>)> {
     let [a, o, b] = binary(bare(n))?;
     (src(o) == symbol).then_some((a, b))
+}
+// The value of a block that holds nothing else, through nested blocks.
+fn unblocked(n: Node<'_>) -> Node<'_> {
+    let mut n = n;
+    while n.kind() == N::Block
+        && let Some(statement) = one(n).filter(|s| !src(*s).ends_with(';'))
+        && let Some(value) = one(statement)
+    {
+        n = value;
+    }
+    n
 }
 fn method<'a>(n: Node<'a>, name: &str) -> Option<Node<'a>> {
     if method_name(n)? == name {
@@ -874,6 +1058,23 @@ fn ancestors<'a>(root: Node<'a>, n: Node<'a>) -> Vec<Node<'a>> {
         at = next;
     }
     chain
+}
+// The range of a loop with its label, and that label. The label is a token of the node around the loop.
+fn looped(root: Node<'_>, n: Node<'_>) -> (Span, Option<Span>) {
+    let label = ancestors(root, n).last().and_then(|p| {
+        p.children()
+            .take_while(|c| !matches!(c, Element::Node(c) if c.range() == n.range()))
+            .filter_map(|c| match c {
+                Element::Token(Kind::Lifetime | Kind::RawLifetime, r) => Some(r),
+                _ => None,
+            })
+            .last()
+    });
+    let mut span = n.range();
+    if let Some(label) = &label {
+        span.start = label.start;
+    }
+    (span, label)
 }
 fn items(n: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     n.child_nodes().filter(|c| c.kind() == N::Item)
@@ -1030,6 +1231,41 @@ fn two_uses(n: Node<'_>, key: &str) -> Option<(Span, Span)> {
 
 fn function(n: Node<'_>) -> bool {
     n.kind() == N::Item && word(n, "fn")
+}
+// The innermost function of `item` that holds the offset.
+fn holder(item: Node<'_>, at: usize) -> Option<Node<'_>> {
+    item.descendants()
+        .filter(|f| function(*f) && f.range().contains(&at))
+        .last()
+}
+// Whether the evaluation of an expression can have an effect, as the compiler decides for its edits. A call of a
+// constructor such as `Some(x)` has none.
+fn effects(n: Node<'_>) -> bool {
+    match n.kind() {
+        N::Path | N::Literal => false,
+        N::Prefix => n.child_nodes().last().is_none_or(effects),
+        N::Binary => binary(n).is_none_or(|[a, o, b]| match src(o) {
+            "as" => effects(a),
+            o if o.ends_with('=') && !matches!(o, "==" | "!=" | "<=" | ">=") => true,
+            _ => effects(a) || effects(b),
+        }),
+        N::Postfix if src(n).ends_with(')') => {
+            let constructor = first(n).is_some_and(|f| {
+                f.kind() == N::Path
+                    && src(f)
+                        .rsplit("::")
+                        .next()
+                        .is_some_and(|s| s.starts_with(char::is_uppercase))
+            });
+            !constructor || n.child_nodes().skip(1).any(effects)
+        }
+        N::Postfix => src(n).ends_with('?') || word(n, "await") || first(n).is_none_or(effects),
+        N::Aggregate => n
+            .child_nodes()
+            .filter(|c| !matches!(c.kind(), N::Path | N::Field))
+            .any(effects),
+        _ => true,
+    }
 }
 // A closure or an async block. Its exits stay inside it.
 fn closure(n: Node<'_>) -> bool {

@@ -40,3 +40,4 @@ fn width()->usize { std::mem::size_of::<i16>() * 4 }
 use std::mem::size_of;
 fn plain()->usize { size_of::<u32>() * 8 }
 fn bytes()->usize { size_of::<u32>() * 4 }
+fn backwards(a:u32,b:u32)->u32 { if a > b { b - a } else { 0 } }

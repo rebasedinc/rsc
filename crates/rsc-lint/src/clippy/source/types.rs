@@ -138,10 +138,9 @@ impl Limits {
                 return Ok(None);
             }
             return Ok(match (nested, leaf) {
-                (Some("Box"), Some(value)) => Some(
-                    hit("clippy::borrowed_box", "you seem to be trying to use `&Box<T>`")
-                        .replace(UNSPECIFIED, format!("{prefix}{}", text(value)?)),
-                ),
+                (Some("Box"), Some(value)) => borrowed_box(prefix, value)?.map(|edit| {
+                    hit("clippy::borrowed_box", "you seem to be trying to use `&Box<T>`").replace(UNSPECIFIED, edit)
+                }),
                 (Some("Option"), Some(value)) if value.text().starts_with(b"&") && !text(value)?.contains("mut ") => {
                     Some(
                         hit(
@@ -156,6 +155,29 @@ impl Limits {
         }
         if exported && self.avoid_breaking_exported_api {
             return Ok(None);
+        }
+        if let Some(outer @ ("Box" | "Rc" | "Arc")) = outer {
+            let usage = || {
+                SourceMatch::new(
+                    "clippy::redundant_allocation",
+                    range.clone(),
+                    format!("usage of `{name}`"),
+                )
+            };
+            if content.starts_with('&') {
+                return Ok(Some(usage().replace(REVIEW, content.to_owned())));
+            }
+            // A second pointer to a value without a size makes the first pointer thin.
+            if let Some(within @ ("Box" | "Rc" | "Arc")) = nested
+                && let Some(value) = leaf
+                && sized(ty.source(), text(value)?)
+            {
+                return Ok(Some(if outer == within {
+                    usage().replace(REVIEW, format!("{outer}<{}>", text(value)?))
+                } else {
+                    usage()
+                }));
+            }
         }
         Ok(match (outer, nested) {
             (Some("Box"), Some("Vec")) => Some(hit(
@@ -175,10 +197,6 @@ impl Limits {
                 ),
             ),
             (Some("Rc"), Some("Mutex")) => Some(hit("clippy::rc_mutex", "usage of `Rc<Mutex<_>>`")),
-            (Some("Box"), Some("Box")) => Some(
-                SourceMatch::new("clippy::redundant_allocation", range, format!("usage of `{name}`"))
-                    .replace(REVIEW, content.to_owned()),
-            ),
             (Some("Cow"), Some("String")) => Some(
                 SourceMatch::new("clippy::owned_cow", child.range(), "needlessly owned Cow type")
                     .replace(UNSPECIFIED, "str"),
@@ -289,6 +307,41 @@ impl Limits {
     }
 }
 
+// Whether the node has a token of its own with this text.
+fn holds(node: SyntaxNode<'_>, token: &[u8]) -> bool {
+    node.children().any(|c| match c {
+        Element::Token(_, r) => node.source().get(r) == Some(token),
+        Element::Node(_) => false,
+    })
+}
+
+// The reference to the content of a box. A box of `dyn Any` stays, because `downcast` needs it. More than one bound
+// needs parentheses after `&`.
+fn borrowed_box(prefix: &str, content: SyntaxNode<'_>) -> Result<Option<String>, Range<usize>> {
+    let mut value = content;
+    while value.text().starts_with(b"(")
+        && let Some(within) = value.child_nodes().next().filter(|n| n.kind() == N::Type)
+        && !holds(value, b",")
+    {
+        value = within;
+    }
+    let value_text = text(value)?;
+    let any =
+        |path: SyntaxNode<'_>| path.kind() == N::Path && path.text().rsplit(|b| *b == b':').next() == Some(b"Any");
+    if value_text.starts_with("dyn ") && value.child_nodes().any(any) {
+        return Ok(None);
+    }
+    let lifetime = match prefix.trim_start_matches('&').trim() {
+        "" | "'_" => String::new(),
+        named => format!("{named} "),
+    };
+    Ok(Some(if holds(value, b"+") {
+        format!("&{lifetime}({value_text})")
+    } else {
+        format!("&{lifetime}{value_text}")
+    }))
+}
+
 /// Check an unannotated local initialized by the resolved standard mutex constructor.
 /// Supply the primitive argument type on targets that support the corresponding atomic operation.
 ///
@@ -354,6 +407,31 @@ fn hides_lifetime(source: &[u8], value: &str) -> bool {
         let pattern = format!("{k} {name}<'");
         source.windows(pattern.len()).any(|w| w == pattern.as_bytes())
     })
+}
+
+// The type has a size: no slice, no trait object, no type of the standard library without a size, no parameter with a
+// `?Sized` bound and no struct of the file whose last field has none.
+fn sized(source: &[u8], value: &str) -> bool {
+    let fat = |t: &str| {
+        let name = t.rsplit("::").next().unwrap_or(t);
+        t.starts_with("dyn ")
+            || t.starts_with('[') && !t.contains(';')
+            || matches!(name, "str" | "Path" | "OsStr" | "CStr" | "Self")
+    };
+    let name = value.split('<').next().unwrap_or(value).trim();
+    let source = str::from_utf8(source).unwrap_or_default();
+    let last = source.split(&format!("struct {name}")).nth(1).and_then(|rest| {
+        let fields = rest.split(['}', ';']).next()?.trim_end().trim_end_matches([')', ',']);
+        fields.rsplit([':', ',', '(']).next()
+    });
+    let bound = [":", " :"].iter().any(|colon| {
+        source.split(&format!("{name}{colon}")).skip(1).any(|rest| {
+            rest.split([',', '>', '{', ';', ')'])
+                .next()
+                .is_some_and(|b| b.contains("?Sized"))
+        })
+    });
+    !fat(value) && !last.is_some_and(|t| fat(t.trim())) && !bound
 }
 
 // Each use of the parameter works on a slice, as the pinned `check_ptr_arg_usage` reads it: an index, or a call of

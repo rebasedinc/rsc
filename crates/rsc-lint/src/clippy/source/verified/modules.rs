@@ -24,6 +24,7 @@ pub(super) fn run(
     limit: usize,
     braces: &[(&str, char)],
     ordering: &[&str],
+    exports: Exports<'_>,
 ) {
     let top = items(root).collect::<Vec<_>>();
     // A macro statement with braces has no semicolon. Another delimiter needs one, unless the statement is last.
@@ -119,28 +120,8 @@ pub(super) fn run(
             )
             .also(i.range());
         }
-        if src(i).starts_with("#[cfg(test)]")
-            && let Some(m) = token(i, "mod")
-            && let Some(id) = ident(i)
-            && let Some(after) = top.get(idx + 1)
-            && let Some(prev) = idx.checked_sub(1).and_then(|j| top.get(j))
-        {
-            let hit = out
-                .add(
-                    "clippy::items_after_test_module",
-                    "items after a test module",
-                    m.start..id.end,
-                )
-                .also(signature(*after));
-            if idx + 2 == top.len() {
-                let moved = i.range().end..after.range().end;
-                hit.parts(
-                    MACHINE,
-                    vec![(end_of(*prev), slice(i, moved.clone()).into()), (moved, String::new())],
-                );
-            }
-        }
     }
+    after_tests(root, out, exports);
     let mut last = None;
     for i in top {
         if let Some(e) = child(i, N::Expression)
@@ -325,4 +306,81 @@ fn grouping(i: Node<'_>) -> Option<(usize, Span)> {
     } else {
         None
     }
+}
+
+// The pinned `items_after_test_module` reads the items after the first `#[cfg(test)]` module with a body, in the file and
+// in each inline module. Another module or a macro call after it keeps the rule silent.
+fn after_tests(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
+    let marked = |a: Node<'_>, text: &str| a.kind() == N::Attribute && src(a).split_whitespace().eq([text]);
+    let test = |a: Node<'_>| marked(a, "#[cfg(test)]");
+    for list in std::iter::once(root).chain(nodes(root, N::Item).filter(|i| word(*i, "mod"))) {
+        let tests = |i: &Node<'_>| word(*i, "mod") && word(*i, "{") && i.child_nodes().any(test);
+        // The rule reads the items of a test build. A build without tests removes the module, and the crate check then
+        // drops the finding.
+        let built = |i: &Node<'_>| i.child_nodes().any(|a| test(a) || marked(a, "#[test]"));
+        // `#[test]` and `#[bench]` also add a hidden constant beside their function.
+        let expanded = |i: Node<'_>| {
+            i.child_nodes()
+                .filter(|a| a.kind() == N::Attribute)
+                .filter_map(|a| src(child(a, N::Path)?).rsplit("::").next())
+                .any(|last| matches!(last, "test" | "bench"))
+        };
+        let active: Vec<_> = items(list).filter(|i| built(i) || exports.active(*i)).collect();
+        let Some(at) = active.iter().position(tests) else {
+            continue;
+        };
+        let (before, rest) = active.split_at(at);
+        let Some((module, after)) = rest.split_first() else {
+            continue;
+        };
+        let Some(last) = after.last() else { continue };
+        if after
+            .iter()
+            .any(|i| word(*i, "mod") || expanded(*i) || word(*i, "!") && name(*i) != Some("macro_rules"))
+        {
+            continue;
+        }
+        let hit = out.add(
+            "clippy::items_after_test_module",
+            "items after a test module",
+            header(*module),
+        );
+        for i in after {
+            hit.also(header(*i));
+        }
+        if let Some(prev) = before.last() {
+            let moved = module.range().end..last.range().end;
+            hit.parts(
+                MACHINE,
+                vec![
+                    (end_of(*prev), slice(*module, moved.clone()).into()),
+                    (moved, String::new()),
+                ],
+            );
+        }
+    }
+}
+
+// The part of an item that the compiler shows for it: up to the result of a function, the type of a constant, the bounds
+// of an implementation, or the name and the parameters of another item.
+fn header(n: Node<'_>) -> Span {
+    if word(n, "use")
+        && let Some(path) = child(n, N::Path)
+    {
+        return path.range();
+    }
+    let r = declared(n);
+    let end = if word(n, "fn") || word(n, "impl") || word(n, "trait") {
+        signature(n).end
+    } else if (word(n, "const") || word(n, "static"))
+        && let Some(ty) = child(n, N::Type)
+    {
+        ty.range().end
+    } else {
+        child(n, N::Generics)
+            .map(|g| g.range())
+            .or_else(|| ident(n))
+            .map_or(r.end, |r| r.end)
+    };
+    r.start..end
 }

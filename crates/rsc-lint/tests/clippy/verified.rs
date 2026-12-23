@@ -1,7 +1,7 @@
 //! Compare original coordinates and ordered changes. The stock sources contain close negative cases.
 //! The declarations establish the identity of the direct standard operations in each group.
 
-use super::{batches::MACHINE, corpus, source_finding, spelling::Finding};
+use super::{batches::MACHINE, corpus, same, source_finding, spelling::Finding};
 use rsc_lint::clippy::verified::{Group, check, format_macros};
 use rsc_syntax::Edition;
 use std::collections::BTreeSet;
@@ -32,7 +32,7 @@ fn isolated(rule: &str, expected: Vec<Finding>) -> Vec<Finding> {
         "clippy::must_use_candidate" => {
             for h in &mut rows {
                 let start = h.range.start - "pub fn ".len();
-                h.edits.push((start..start, MACHINE, "#[must_use]\n".into()));
+                h.edits = vec![(start..start, MACHINE, "#[must_use]\n".into())];
             }
         }
         _ => {}
@@ -55,18 +55,14 @@ fn compare(source: &str, group: Group<'_>, expected: fn(bool) -> Vec<Finding>) {
             } else {
                 expected(true)
             };
-            let mut actual = hits.into_iter();
-            for row in rows {
-                let hit = actual.next().expect("missing expected diagnostic");
+            let actual = hits
+                .into_iter()
+                .map(|h| (source_finding(h.finding), (h.included, h.locations)));
+            let rows = rows.into_iter().map(|row| {
                 let context = corpus::context(&row);
-                assert_eq!(source_finding(hit.finding), row, "{edition:?} {selected:?}");
-                assert_eq!((hit.included, hit.locations), context, "{row:?}");
-            }
-            assert!(
-                actual.as_slice().is_empty(),
-                "extra {selected:?} {:?}",
-                actual.as_slice()
-            );
+                (row, context)
+            });
+            same(actual.collect(), rows.collect(), &format!("{edition:?} {selected:?}"));
         }
     }
 }
@@ -667,7 +663,7 @@ fn fence_in_doc_attributes() {
 /// One control for each rule keeps its finding.
 #[test]
 fn pinned_flow_exceptions() {
-    let source = "impl S {\n    fn walk(&self, n: u8) { if n > 0 { self.walk(n - 1) } }\n    fn slice(&self) -> u8 { 1 }\n    fn iter(&self) -> u8 { 1 }\n}\nimpl R {\n    fn iter(&self) -> RowsIter<'_> { todo!() }\n}\nimpl A for S {\n    fn slice(&self) -> u8 { self.slice() }\n}\nfn f(p: &u8) -> Option<u8> {\n    if unsafe { g() } {}\n    if const { true } {}\n    if { g() } {}\n    let a = 1;\n    let a = a;\n    let p: &dyn Any = p;\n    let _ = (|x: u8| x)(1);\n    let _ = (|| -> Option<u8> { Some(h()?) })();\n    None\n}\n";
+    let source = "impl S {\n    fn walk(&self, n: u8) { if n > 0 { self.walk(n - 1) } }\n    fn slice(&self) -> u8 { 1 }\n    fn iter(&self) -> u8 { 1 }\n}\nimpl R {\n    fn iter(&self) -> RowsIter<'_> { todo!() }\n}\nimpl A for S {\n    fn slice(&self) -> u8 { self.slice() }\n}\nfn f(p: &u8) -> Option<u8> {\n    if unsafe { g() } {}\n    if const { true } {}\n    if { g() } {}\n    let a = 1;\n    let a = a;\n    let p: &dyn Any = p;\n    let _ = (|x: u8| x)(1);\n    let _ = (|| -> Option<u8> { Some(h()?) })();\n    None\n}\nstruct S;\n";
     let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
     let selected = |rule: &str| {
         matches!(
@@ -1444,12 +1440,12 @@ fn constructor_closures() {
 
 /// The pinned `needless_lifetimes` counts each input lifetime, also the hidden one of `&mut` and `'_`. A lifetime that
 /// occurs once can go when it is the only input lifetime or the output does not use it, so `'b` goes alone and a type
-/// parameter stays. A named type such as `Stream` can hide a lifetime, so the check stays silent with it.
+/// parameter stays. The declaration of a named type decides whether the type hides a lifetime, as `Stream` does.
 /// Before, the native rule counted only named lifetimes (corpus run 74: toml_parser, zlib-rs, 12 wrong findings) and
 /// skipped functions with a type parameter or with a second lifetime (249 missed findings).
 #[test]
 fn elided_lifetimes() {
-    let source = "fn a<'a, 'b>(x: &'a str, y: &'b str) -> &'a str { x }\nfn b<'a>(read: &mut &'a str) -> &'a str { read }\nfn c<'a>(s: &'a mut Stream) -> &'a mut u8 { todo() }\nfn d<'a, T>(x: &'a T) -> &'a T { x }\nfn e<'a>(x: &'a Any<'_>) -> &'a [u8] { x.0 }\nfn f<'a>(x: &'a u8, y: u32) -> &'a u8 { x }\n";
+    let source = "fn a<'a, 'b>(x: &'a str, y: &'b str) -> &'a str { x }\nfn b<'a>(read: &mut &'a str) -> &'a str { read }\nfn c<'a>(s: &'a mut Stream) -> &'a mut u8 { todo() }\nfn d<'a, T>(x: &'a T) -> &'a T { x }\nfn e<'a>(x: &'a Any<'_>) -> &'a [u8] { x.0 }\nfn f<'a>(x: &'a u8, y: u32) -> &'a u8 { x }\nfn g<'a>(s: &'a mut Plain) -> &'a mut u8 { &mut s.0 }\nstruct Stream<'s>(&'s u8);\nstruct Plain(u8);\n";
     let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
     let selected = |rule: &str| matches!(rule, "clippy::needless_lifetimes" | "clippy::elidable_lifetime_names");
     let rows: Vec<_> = check(tree.root(), Group::Lifetimes, selected)
@@ -1486,7 +1482,8 @@ fn elided_lifetimes() {
         [
             row("'b", 1, "'b |, 'b"),
             row("'a", 4, "'a |'a |'a, "),
-            row("'a", 6, "'a |'a |<'a>")
+            row("'a", 6, "'a |'a |<'a>"),
+            row("'a", 7, "'a |'a |<'a>")
         ]
     );
 }
@@ -1640,10 +1637,11 @@ fn accepted_forms() {
         hits(Group::Numbers, "clippy::implicit_saturating_sub", saturating),
         ["if n > 0 {\n        n -= 1;\n    }"]
     );
-    let footnote = "/// `[^a]` is negated.\n/// See [^b].\npub fn f() {}\n";
+    // The pinned `doc_suspicious_footnotes` reads a footnote with digits only.
+    let footnote = "/// `[^1]` is code.\n/// See [^b] and [^2].\npub fn f() {}\n";
     assert_eq!(
         hits(Group::Docs(None), "clippy::doc_suspicious_footnotes", footnote),
-        ["[^b]"]
+        ["[^2]"]
     );
     let identity = "fn f(x: Option<&(u8, u8)>, y: Option<u8>) {\n    let _ = match x {\n        Some((a, b)) => Some((a, b)),\n        None => None,\n    };\n    let _ = match y {\n        Some(t) => Some(t),\n        None => None,\n    };\n}\n";
     assert_eq!(
@@ -1665,7 +1663,7 @@ fn accepted_forms() {
         hits(Group::Lifetimes, "clippy::mismatching_type_param_order", order),
         ["B", "A"]
     );
-    let reassign = "struct R {\n    a: u8,\n    v: [u8; 2],\n}\nfn f() {\n    let mut r = R::default();\n    r.a = 1;\n    let mut b = Box::<R>::default();\n    b.a = 2;\n    let mut e = E::default();\n    e.a = 3;\n    let mut i = R::default();\n    i.v[0] = 4;\n}\n";
+    let reassign = "#[derive(Default)]\nstruct R {\n    a: u8,\n    v: [u8; 2],\n}\nfn f() {\n    let mut r = R::default();\n    r.a = 1;\n    let mut b = Box::<R>::default();\n    b.a = 2;\n    let mut e = E::default();\n    e.a = 3;\n    let mut i = R::default();\n    i.v[0] = 4;\n}\n";
     assert_eq!(
         hits(Group::Members, "clippy::field_reassign_with_default", reassign).len(),
         1
@@ -1700,7 +1698,8 @@ fn accepted_forms() {
         hits(Group::Definitions(u32::MAX), "clippy::derivable_impls", derivable).len(),
         1
     );
-    let ord = "#[derive(PartialEq, Eq, PartialOrd, Ord)]\nstruct G;\nimpl Ord for G {\n    fn to_ordering() {}\n}\n#[derive(PartialEq, Eq, PartialOrd)]\nstruct H;\nimpl Ord for H {\n    fn cmp(&self, o: &Self) -> Ordering {\n        Ordering::Equal\n    }\n}\n";
+    // A crate can declare its own trait `Ord` (typenum).
+    let ord = "mod own {\n    pub trait Ord {\n        fn to_ordering();\n    }\n    #[derive(PartialEq, Eq, PartialOrd, Ord)]\n    struct G;\n    impl Ord for G {\n        fn to_ordering() {}\n    }\n}\n#[derive(PartialEq, Eq, PartialOrd)]\nstruct H;\nimpl Ord for H {\n    fn cmp(&self, o: &Self) -> Ordering {\n        Ordering::Equal\n    }\n}\n";
     assert_eq!(hits(Group::Traits, "clippy::derive_ord_xor_partial_ord", ord).len(), 1);
     let tail = "fn f() -> u8 {\n    let a = 1;\n    // Forward.\n    a\n}\nfn g() -> (u8, u8) {\n    let (a, b) = (1, 2);\n    (a, b)\n}\nfn h() -> u8 {\n    let c = 1;\n    c\n}\n";
     assert_eq!(hits(Group::Statements, "clippy::let_and_return", tail), ["c"]);
@@ -1912,11 +1911,12 @@ fn accepted_forms() {
         hits(Group::Loops, "clippy::needless_range_loop", field),
         ["0..self.v.len()"]
     );
-    // `bool_comparison` needs a `bool`. A local of another type can compare with `true` (schemars).
-    let truth = "fn f(a: bool, s: Schema) {\n    let _ = a == true;\n    let _ = s == true;\n    let _ = s.is_empty() == true;\n}\n";
+    // `bool_comparison` needs a `bool`. A local of another type can compare with `true` (schemars), and so can the
+    // result of a method on a type without a known declaration.
+    let truth = "fn f(a: bool, s: Schema, t: &str) {\n    let _ = a == true;\n    let _ = s == true;\n    let _ = s.is_empty() == true;\n    let _ = t.is_empty() == true;\n}\n";
     assert_eq!(
         hits(Group::Booleans(u32::MAX), "clippy::bool_comparison", truth),
-        ["a == true", "s.is_empty() == true"]
+        ["a == true", "t.is_empty() == true"]
     );
     // `from_over_into` and `non_canonical_partial_ord_impl` read any self type, also a generic one (ahash, arrayvec).
     // `Some(self.cmp(other))` is the canonical body.
@@ -2117,8 +2117,8 @@ fn transmute_annotations() {
 
 /// The pinned `useless_borrows_in_formatting` reports a `&` before an argument of a `Display` or `Debug` placeholder
 /// of each standard formatting macro, also a named argument (ansi_term `write!`, corpus run 91). A pointer placeholder
-/// and a borrow of an unsized value, a dereference, a range index or an unsized field (ron), keep the `&`. The driver
-/// gives no finding in `panic!` of Rust 2021 and later (wiremock, run 93).
+/// and a borrow of an unsized value, such as a range index or an unsized field (ron), keep the `&`. The driver gives no
+/// finding in `panic!("{}", value)` (wiremock, run 93), because the compiler writes that form without a format string.
 #[test]
 fn formatting_borrows() {
     // A placeholder with a format spec comes in pieces: this file holds no format string outside a macro.
@@ -2154,6 +2154,7 @@ fn formatting_borrows() {
             row("&n", "write", "n"),
             row("&s", "write", "s"),
             row("&n", "println", "n"),
+            row("&*s", "println", "*s"),
             row("&n", "assert_eq", "n"),
         ]
     );

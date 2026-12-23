@@ -26,15 +26,33 @@ pub struct Argument {
     pub range: Range<usize>,
 }
 
+/// The options between the colon and the format type of a placeholder. A width or a precision from an argument stands in
+/// [`Placeholder`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Options {
+    /// The written number of the width.
+    pub width: Option<usize>,
+    /// The written number of the precision.
+    pub precision: Option<usize>,
+    /// The `#` flag.
+    pub alternate: bool,
+    /// An alignment, a sign, the `0` flag, or the `x` or `X` of `Debug`.
+    pub flags: bool,
+}
+
 /// One `{..}` of a format string.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Placeholder {
+    /// Bytes of the placeholder with its braces in the literal token.
+    pub range: Range<usize>,
     /// The formatted value.
     pub value: Argument,
     /// The argument of `.precision$` or `.*`.
     pub precision: Option<Argument>,
     /// The argument of `width$`.
     pub width: Option<Argument>,
+    /// The other options.
+    pub options: Options,
     /// The written format type. `Display` has none, and each form of `Debug` gives `?`. It can be unknown.
     pub format: String,
 }
@@ -78,7 +96,7 @@ impl Iterator for Placeholders<'_> {
                 continue;
             }
             return Some(if brace == '{' {
-                self.placeholder()
+                self.placeholder(range.start)
             } else {
                 Err(expected(range, "}}"))
             });
@@ -161,23 +179,29 @@ impl Placeholders<'_> {
         Argument { position, range }
     }
 
-    // A width or precision uses an argument only as `5$` or `name$`. A word without `$` is the format type.
-    fn count(&mut self) -> Result<Option<Argument>, ParseDiagnostic> {
+    // A width or precision is a number, or the argument `5$` or `name$`. A word without `$` is the format type.
+    fn count(&mut self) -> Result<(Option<Argument>, Option<usize>), ParseDiagnostic> {
         let mut ahead = self.clone();
         let argument = ahead.written()?;
-        let used = argument.is_some() && ahead.eat('$');
-        if used || matches!(&argument, Some(a) if matches!(a.position, Position::Index(_))) {
+        if argument.is_some() && ahead.eat('$') {
             *self = ahead;
+            return Ok((argument, None));
         }
-        Ok(argument.filter(|_| used))
+        let Some(Position::Index(number)) = argument.map(|a| a.position) else {
+            return Ok((None, None));
+        };
+        *self = ahead;
+        Ok((None, Some(number)))
     }
 
-    fn placeholder(&mut self) -> Result<Placeholder, ParseDiagnostic> {
+    // The placeholder whose opening brace stands at byte `open`.
+    fn placeholder(&mut self, open: usize) -> Result<Placeholder, ParseDiagnostic> {
         let start = self.start();
         let written = self.written()?;
         self.spaces();
         let end = self.chars.offset().max(start);
         let (mut precision, mut width, mut format) = (None, None, String::new());
+        let mut options = Options::default();
         if self.eat(':') {
             // Any character before an alignment fills the width.
             let mut ahead = self.clone();
@@ -185,19 +209,20 @@ impl Placeholders<'_> {
             if matches!(ahead.peek(), Some('<' | '^' | '>')) {
                 *self = ahead;
             }
-            self.take(|c| matches!(c, '<' | '^' | '>'));
-            self.take(|c| matches!(c, '+' | '-'));
-            self.eat('#');
+            options.flags = self.take(|c| matches!(c, '<' | '^' | '>')).is_some();
+            options.flags |= self.take(|c| matches!(c, '+' | '-')).is_some();
+            options.alternate = self.eat('#');
             // A zero is a flag, except in the width `0$`.
             let mut ahead = self.clone();
             if ahead.eat('0') && ahead.peek() != Some('$') {
                 *self = ahead;
+                options.flags = true;
             }
-            width = self.count()?;
+            (width, options.width) = self.count()?;
             if self.eat('.') {
                 let star = self.start();
-                precision = if self.eat('*') {
-                    Some(self.implicit(star..self.chars.offset()))
+                (precision, options.precision) = if self.eat('*') {
+                    (Some(self.implicit(star..self.chars.offset())), None)
                 } else {
                     self.count()?
                 };
@@ -205,6 +230,7 @@ impl Placeholders<'_> {
             // `x?` and `X?` are forms of `Debug`. The compiler reads no longer word after an `x`.
             let hexadecimal = self.take(|c| matches!(c, 'x' | 'X'));
             format = if self.eat('?') {
+                options.flags |= hexadecimal.is_some();
                 "?".into()
             } else if let Some(letter) = hexadecimal {
                 letter.into()
@@ -220,9 +246,11 @@ impl Placeholders<'_> {
             return Err(expected(at..at, "}"));
         }
         Ok(Placeholder {
+            range: open..self.chars.offset(),
             value,
             precision,
             width,
+            options,
             format,
         })
     }

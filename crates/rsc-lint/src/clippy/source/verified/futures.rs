@@ -1,7 +1,17 @@
+use rsc_analysis::{LocalKind, Typed};
+
 use super::*;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output, sizes: &[(&str, u64)], limit: u64, held: &[&str]) {
+pub(super) fn run(
+    root: Node<'_>,
+    out: &mut Output,
+    sizes: &[(&str, u64)],
+    limit: u64,
+    held: &[&str],
+    exports: Exports<'_>,
+) {
     let mut late = Output::default();
+    let mut types = Inferred::new(exports);
     // A method and a function of an inline module have bodies too.
     for (i, top) in units(root) {
         if word(i, "impl")
@@ -134,8 +144,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, sizes: &[(&str, u64)], limit
         for n in b.descendants() {
             if let Some((p, v)) = binding(n) {
                 if src(p) == "_" {
-                    if first(v).is_some_and(|path| items(root).any(|f| word(f, "async") && name(f) == Some(src(path))))
-                    {
+                    let known = |f| types.of(f).map(|t| future(v, f, t, exports));
+                    // A stated type shows that the author knows what the statement drops.
+                    if child(n, N::Type).is_none() && holder(i, n.range().start).and_then(known) == Some(true) {
                         out.add(
                             "clippy::let_underscore_future",
                             "non-binding `let` on a future",
@@ -186,27 +197,11 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, sizes: &[(&str, u64)], limit
             }
             if n.kind() == N::Expression
                 && word(n, "async")
-                && let Some(body) = child(n, N::Block)
-                && let Some(x) = inner(body)
+                && let Some(f) = holder(i, n.range().start)
+                && let Some(typed) = types.of(f)
             {
-                if let Some(key) = src(x).strip_suffix(".await")
-                    && first(x).is_some_and(|v| v.kind() == N::Path)
-                {
-                    out.add(
-                        "clippy::redundant_async_block",
-                        "this async expression only awaits a single future",
-                        n.range(),
-                    )
-                    .replace(MACHINE, key.to_owned());
-                } else if word(x, "async") {
-                    out.add(
-                        "clippy::async_yields_async",
-                        "an async construct yields a type which is itself awaitable",
-                        x.range(),
-                    )
-                    .also(body.range())
-                    .replace(REVIEW, format!("{}.await", src(x)));
-                }
+                awaits(n, f, typed, exports, out);
+                yields(n, f, typed, exports, out);
             }
             if root.edition() == rsc_syntax::Edition::E2021
                 && let Some((c, _, Some(other))) = branches(n)
@@ -229,6 +224,124 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, sizes: &[(&str, u64)], limit
     late.0
         .sort_by_key(|r| r.finding.rule != "clippy::unused_async_trait_impl");
     out.0.extend(late.0);
+}
+
+// The value of a block, which its last statement gives.
+fn result(block: Node<'_>) -> Option<Node<'_>> {
+    let last = block.child_nodes().last().filter(|s| s.kind() == N::Statement)?;
+    let ends = !word(last, ";") && !word(last, "let") && child(last, N::Attribute).is_none();
+    ends.then(|| last.child_nodes().last()).flatten()
+}
+
+// Whether an expression is an `async` block.
+fn block(n: Node<'_>) -> bool {
+    n.kind() == N::Expression && word(n, "async") && !word(n, "|")
+}
+
+// Whether a value certainly is a future: an `async` block, a call of an `async` function of the crate, a value whose
+// type implements or states `Future`, or a local that holds one of these.
+fn future(value: Node<'_>, f: Node<'_>, typed: &Typed<'_, '_>, exports: Exports<'_>) -> bool {
+    let certain = |v: Node<'_>| {
+        let callee = first(v).filter(|p| v.kind() == N::Postfix && word(v, "(") && p.kind() == N::Path);
+        let started = callee
+            .and_then(|path| typed.function(path))
+            .and_then(|(file, start)| exports.definition(file, start))
+            .is_some_and(|d| word(d, "async"));
+        let named = |t: &String| matches!(&**t, "std::future::Future" | "core::future::Future");
+        let implemented = |t| {
+            exports
+                .types
+                .is_some_and(|types| types.implements(&t, "future::Future"))
+        };
+        block(v) || started || typed.traits(v).iter().any(named) || typed.ty(v).is_some_and(implemented)
+    };
+    let mut value = unwrapped(value);
+    // Each step enters a child, so the depth of the tree bounds the loop.
+    while value.kind() == N::Block
+        && let Some(last) = result(value)
+    {
+        value = unwrapped(last);
+    }
+    if certain(value) {
+        return true;
+    }
+    let locals = typed.locals();
+    let bytes = locals
+        .at(value.range().start)
+        .filter(|_| value.kind() == N::Path)
+        .and_then(|i| locals.get(i)?.value.clone());
+    bytes.is_some_and(|r| f.descendants().find(|v| v.range() == r).is_some_and(certain))
+}
+
+// The pinned `redundant_async_block`: the block only awaits one future, so the future can replace it. The block must own
+// each value that it captures, and an effect of the expression before `.await` must stay in the block.
+fn awaits(n: Node<'_>, f: Node<'_>, typed: &Typed<'_, '_>, exports: Exports<'_>, out: &mut Output) {
+    let Some(mut at) = child(n, N::Block).filter(|_| !word(n, "|")) else {
+        return;
+    };
+    // Each step enters a child, so the depth of the tree bounds the loop.
+    while at.kind() == N::Block
+        && let Some(value) = result(at).filter(|_| one(at).is_some())
+    {
+        at = value;
+    }
+    let Some(value) = first(at).filter(|_| at.kind() == N::Postfix && word(at, "await")) else {
+        return;
+    };
+    let outer = |block: Node<'_>| {
+        let range = block.range();
+        typed.locals().within(range.clone()).any(|(_, i)| {
+            let local = typed.locals().get(i);
+            local.is_some_and(|l| {
+                matches!(l.kind, LocalKind::Parameter | LocalKind::Binding) && !range.contains(&l.name.start)
+            })
+        })
+    };
+    let owns = |block: Node<'_>| word(block, "move") || !outer(block);
+    let inner = unwrapped(value);
+    let redundant = if inner.kind() == N::Expression {
+        block(inner) && owns(n) && owns(inner)
+    } else {
+        // A block without `move` borrows a value that is `Copy`. An `impl` type can state that bound.
+        let copied = || {
+            let locals = typed.locals();
+            let bytes = locals.at(inner.range().start).and_then(|i| locals.get(i)?.ty.clone());
+            bytes.is_some_and(|r| slice(n, r).contains("Copy")) || typed.ty(inner).is_some_and(|t| typed.copy(&t))
+        };
+        let plain = place(inner) && matches!(inner.kind(), N::Path | N::Postfix);
+        plain && future(inner, f, typed, exports) && (word(n, "move") || !copied())
+    };
+    if redundant {
+        out.add(
+            "clippy::redundant_async_block",
+            "this async expression only awaits a single future",
+            references::spanned(f, n),
+        )
+        .replace(MACHINE, src(value).to_owned());
+    }
+}
+
+// The pinned `async_yields_async`: the value of an `async` block or closure is a future that nothing awaits.
+fn yields(n: Node<'_>, f: Node<'_>, typed: &Typed<'_, '_>, exports: Exports<'_>, out: &mut Output) {
+    let Some(body) = n.child_nodes().last() else { return };
+    let value = match body.kind() {
+        N::Block => result(body),
+        N::Path => word(n, "|").then_some(body),
+        _ => None,
+    };
+    if let Some(value) = value.filter(|v| future(*v, f, typed, exports)) {
+        let text = match unwrapped(value) {
+            v if block(v) => src(value).into(),
+            _ => receiver(value),
+        };
+        out.add(
+            "clippy::async_yields_async",
+            "an async construct yields a type which is itself awaitable",
+            value.range(),
+        )
+        .also(body.range())
+        .replace(REVIEW, format!("{text}.await"));
+    }
 }
 
 // Whether the receiver of `lock` is a `parking_lot` lock: a parameter of that type, or a local that a constructor

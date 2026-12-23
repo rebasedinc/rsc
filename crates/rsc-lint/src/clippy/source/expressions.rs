@@ -1,6 +1,6 @@
 //! Statement and expression checks. Only direct children can supply the relevant operators or punctuation.
 
-use rsc_syntax::{Base, Element, Kind, Literal, LiteralExpr, NodeKind as N, SyntaxNode};
+use rsc_syntax::{Base, Edition, Element, Kind, Literal, LiteralExpr, NodeKind as N, SyntaxNode};
 
 use super::{Change, MACHINE, Passes, SourceMatch, preserve_comments, text};
 use crate::{
@@ -308,10 +308,47 @@ fn delete_unit(
     hit
 }
 
+// Whether the last statement of a block has a value that the program never reaches.
+fn endless(statement: SyntaxNode<'_>) -> bool {
+    let word = |n: SyntaxNode<'_>, words: &[&[u8]]| {
+        n.tokens()
+            .find(|(k, _)| !trivia(*k))
+            .is_some_and(|(_, r)| n.source().get(r).is_some_and(|t| words.contains(&t)))
+    };
+    let mut nodes = statement.child_nodes();
+    let (Some(value), None) = (nodes.next(), nodes.next()) else {
+        return false;
+    };
+    if statement.kind() != N::Statement || statement.text().ends_with(b";") || value.kind() != N::Expression {
+        return false;
+    }
+    let called = value.child_nodes().any(|n| n.kind() == N::TokenTree);
+    if called {
+        let path = value.child_nodes().next().map_or(&b""[..], SyntaxNode::text);
+        let name = path.rsplit(|b| *b == b':').next().unwrap_or_default();
+        return [&b"panic"[..], b"todo", b"unimplemented", b"unreachable"].contains(&name);
+    }
+    word(value, &[b"return", b"break", b"continue"])
+        || word(value, &[b"loop"])
+            && !value
+                .descendants()
+                .any(|n| n.kind() == N::Expression && word(n, &[b"break"]))
+}
+
 pub(super) fn unit_return(item: SyntaxNode<'_>) -> Option<SourceMatch<'_>> {
     let result = item.child_nodes().filter(|n| n.kind() == N::Type).last()?;
-    if !unit(result) || item.kind() == N::Item && !item.child_nodes().any(|n| n.kind() == N::Block) {
+    if !unit(result) {
         return None;
+    }
+    if item.kind() == N::Item {
+        let body = item.child_nodes().find(|n| n.kind() == N::Block)?;
+        // The result of an `async fn` is a future. From the 2024 edition, a body that never ends needs the type.
+        let future = item
+            .children()
+            .any(|c| matches!(c, Element::Token(_, r) if item.source().get(r.clone()) == Some(b"async")));
+        if future || item.edition() >= Edition::E2024 && body.child_nodes().last().is_some_and(endless) {
+            return None;
+        }
     }
     let mut line_comment = false;
     let arrow = item.children().find_map(|part| match part {

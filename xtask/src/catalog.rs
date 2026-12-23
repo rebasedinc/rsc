@@ -91,9 +91,9 @@ pub(super) fn run(write: bool) -> Result<(), String> {
     let channel = pinned_channel()?;
     let output = driver_output(channel, &["-W", "help"])?;
     let rules = help::read(&output)?;
-    let compared = compare::selectors();
-    for &name in &compared {
-        if !rules.contains_key(name) {
+    let compared = compare::selectors()?;
+    for name in &compared {
+        if !rules.contains_key(name.as_str()) {
             return Err(format!(
                 "comparison fixture selects {name} outside the {channel} catalog"
             ));

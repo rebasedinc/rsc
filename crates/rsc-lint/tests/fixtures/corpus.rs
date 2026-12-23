@@ -47,11 +47,7 @@ pub(super) fn signatures(native: bool) -> Vec<Finding> {
             "clippy::must_use_candidate",
             172..177,
             "this function could have a `#[must_use]` attribute",
-            if native {
-                &[]
-            } else {
-                &[(165..165, PLACEHOLDERS, "#[must_use = \"<REASON>\"]\n")]
-            },
+            &[(165..165, PLACEHOLDERS, "#[must_use = \"<REASON>\"]\n")],
         ),
         warning(
             "clippy::impl_trait_in_params",
@@ -73,11 +69,7 @@ pub(super) fn signatures(native: bool) -> Vec<Finding> {
             "clippy::must_use_candidate",
             517..524,
             "this function could have a `#[must_use]` attribute",
-            if native {
-                &[]
-            } else {
-                &[(510..510, PLACEHOLDERS, "#[must_use = \"<REASON>\"]\n")]
-            },
+            &[(510..510, PLACEHOLDERS, "#[must_use = \"<REASON>\"]\n")],
         ),
         warning(
             "clippy::not_unsafe_ptr_arg_deref",
@@ -89,11 +81,7 @@ pub(super) fn signatures(native: bool) -> Vec<Finding> {
             "clippy::must_use_candidate",
             570..574,
             "this function could have a `#[must_use]` attribute",
-            if native {
-                &[]
-            } else {
-                &[(563..563, PLACEHOLDERS, "#[must_use = \"<REASON>\"]\n")]
-            },
+            &[(563..563, PLACEHOLDERS, "#[must_use = \"<REASON>\"]\n")],
         ),
         warning(
             "clippy::misnamed_getters",
@@ -123,21 +111,13 @@ pub(super) fn signatures(native: bool) -> Vec<Finding> {
             "clippy::must_use_without_reason",
             2706..2717,
             "`#[must_use]` attribute without a reason",
-            if native {
-                &[]
-            } else {
-                &[(2706..2717, PLACEHOLDERS, "#[must_use = \"<REASON>\"]")]
-            },
+            &[(2706..2717, PLACEHOLDERS, "#[must_use = \"<REASON>\"]")],
         ),
         warning(
             "clippy::must_use_without_reason",
             2793..2804,
             "`#[must_use]` attribute without a reason",
-            if native {
-                &[]
-            } else {
-                &[(2793..2804, PLACEHOLDERS, "#[must_use = \"<REASON>\"]")]
-            },
+            &[(2793..2804, PLACEHOLDERS, "#[must_use = \"<REASON>\"]")],
         ),
     ]
 }
@@ -632,11 +612,16 @@ pub(super) fn patterns(native: bool) -> Vec<Finding> {
             "clippy::single_match",
             1690..1749,
             "you seem to be trying to use `match` for an equality check. Consider using `if`",
-            &[(
-                1690..1749,
-                MACHINE,
-                "if m.lock().unwrap().len() == 1 { println!(\"one\") }",
-            )],
+            // The guard of a lock has no known type, so a reference in the scrutinee stays possible.
+            if native {
+                &[]
+            } else {
+                &[(
+                    1690..1749,
+                    MACHINE,
+                    "if m.lock().unwrap().len() == 1 { println!(\"one\") }",
+                )]
+            },
         ),
         warning(
             "clippy::manual_filter",
@@ -834,7 +819,7 @@ pub(super) fn loops(native: bool) -> Vec<Finding> {
     ]
 }
 
-pub(super) fn format(native: bool) -> Vec<Finding> {
+pub(super) fn format(_native: bool) -> Vec<Finding> {
     vec![
         warning(
             "clippy::format_in_format_args",
@@ -859,11 +844,7 @@ pub(super) fn format(native: bool) -> Vec<Finding> {
             "clippy::unused_format_specs",
             318..323,
             "format specifiers have no effect on `format_args!()`",
-            if native {
-                &[]
-            } else {
-                &[(325..336, REVIEW, "format"), (319..322, REVIEW, "")]
-            },
+            &[(325..336, REVIEW, "format"), (319..322, REVIEW, "")],
         ),
         warning(
             "clippy::useless_borrows_in_formatting",
@@ -926,11 +907,7 @@ pub(super) fn docs(native: bool) -> Vec<Finding> {
             "clippy::doc_suspicious_footnotes",
             339..343,
             "looks like a footnote ref, but has no matching footnote",
-            if native {
-                &[]
-            } else {
-                &[(344..344, PLACEHOLDERS, "\n///\n/// [^1]: <!-- description -->")]
-            },
+            &[(344..344, PLACEHOLDERS, "\n///\n/// [^1]: <!-- description -->")],
         ),
         warning(
             "clippy::doc_lazy_continuation",
@@ -1209,6 +1186,12 @@ pub(super) fn numbers(native: bool) -> Vec<Finding> {
             1347..1367,
             "usage of `size_of::<T>()` to obtain the size of `T` in bits",
             &[(1347..1367, MACHINE, "u32::BITS as usize")],
+        ),
+        warning(
+            "clippy::inverted_saturating_sub",
+            1451..1452,
+            "inverted arithmetic check before subtraction",
+            &[(1457..1462, REVIEW, "a - b")],
         ),
     ]
 }
@@ -2046,6 +2029,7 @@ pub(super) fn context(hit: &Finding) -> (bool, Vec<Range<usize>>) {
         ("clippy::drop_non_drop", 446) => one(451..459),
         ("clippy::forget_non_drop", 491) => one(503..511),
         ("clippy::multiple_inherent_impl", 544) => one(495..543),
+        ("clippy::inverted_saturating_sub", 1451) => one(1457..1462),
         _ => (false, vec![]),
     }
 }

@@ -129,6 +129,16 @@ impl Locals {
             .map(|(range, _)| range.clone())
     }
 
+    /// Each declaring name and each use in `range`, with the number of its local, in source order.
+    pub fn within(&self, range: Range<usize>) -> impl Iterator<Item = (Range<usize>, usize)> + '_ {
+        let first = self.names.partition_point(|(name, _)| name.start < range.start);
+        self.names
+            .iter()
+            .skip(first)
+            .take_while(move |(name, _)| name.end <= range.end)
+            .cloned()
+    }
+
     /// A part of the function was deeper than the walk visits, so a name in it can lack its local.
     #[must_use]
     pub fn partial(&self) -> bool {

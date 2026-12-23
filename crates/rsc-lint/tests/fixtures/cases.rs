@@ -848,7 +848,7 @@ pub(super) fn options(native: bool) -> Vec<Finding> {
 }
 
 pub(super) fn arithmetic(native: bool) -> Vec<Finding> {
-    vec![
+    let mut rows = vec![
         warning(
             "clippy::default_numeric_fallback",
             168..170,
@@ -952,7 +952,12 @@ pub(super) fn arithmetic(native: bool) -> Vec<Finding> {
             "manually reimplementing `ilog2`",
             &[(732..752, MACHINE, "x.ilog2()")],
         ),
-    ]
+    ];
+    if native {
+        // The number checks report this rule.
+        rows.retain(|h| h.rule != "clippy::inverted_saturating_sub");
+    }
+    rows
 }
 
 pub(super) fn expressions(native: bool) -> Vec<Finding> {
@@ -2015,7 +2020,7 @@ pub(super) fn standard(native: bool) -> Vec<Finding> {
             "stripping a prefix manually",
             if native {
                 &[
-                    (324..347, REVIEW, "if let Some(stripped) = s.strip_prefix(\"pre\")"),
+                    (324..347, REVIEW, "if let Some(stripped) = s.strip_prefix(\"pre\") "),
                     (354..361, REVIEW, "stripped"),
                 ]
             } else {

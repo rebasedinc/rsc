@@ -26,6 +26,7 @@ mod corpus;
 mod methods;
 #[path = "../../crates/rsc-lint/tests/fixtures/packages.rs"]
 mod packages;
+mod recorded;
 #[path = "../../crates/rsc-lint/tests/fixtures/spelling.rs"]
 mod spelling;
 #[path = "../../crates/rsc-lint/tests/fixtures/structure.rs"]
@@ -156,8 +157,27 @@ pub(super) fn lint(channel: &str) -> Result<(), String> {
             }
             fixture.compare(channel, &(fixture.expected)(false))?;
         }
+        recorded::compare(channel, &recorded::chosen(&BTreeSet::new())?, false)?;
     }
     Ok(())
+}
+
+/// Record the driver side and the native side of each probe crate.
+pub(super) fn record() -> Result<(), String> {
+    recorded::compare(crate::pinned_channel()?, &recorded::chosen(&BTreeSet::new())?, true)?;
+    let mut native = command("cargo")?;
+    native
+        .args([
+            "test",
+            "--locked",
+            "-p",
+            "rsc-lint",
+            "--test",
+            "clippy",
+            "recorded_probes",
+        ])
+        .env("RSC_RECORD", "1");
+    step("record the native side", &mut native)
 }
 
 // Keep each independent expectation with the driver input and settings that produce it.
@@ -625,12 +645,14 @@ fn fixtures() -> [Fixture; 50] {
 }
 
 /// Count each selector once. A control can appear in several fixtures.
-pub(super) fn selectors() -> BTreeSet<&'static str> {
-    fixtures()
-        .into_iter()
-        .flat_map(|fixture| (fixture.expected)(false))
-        .map(|hit| hit.rule)
-        .collect()
+pub(super) fn selectors() -> Result<BTreeSet<String>, String> {
+    let probes = recorded::chosen(&BTreeSet::new())?;
+    let hits = fixtures().into_iter().flat_map(|fixture| (fixture.expected)(false));
+    let names = probes
+        .iter()
+        .flat_map(recorded::selected)
+        .chain(hits.map(|hit| hit.rule));
+    Ok(names.map(str::to_owned).collect())
 }
 
 // The replay recipe and the saved diagnostics belong to the same pinned toolchain.
@@ -692,6 +714,10 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
             plan.push((fixture, driver, native));
         }
     }
+    let probes = recorded::chosen(&requested)?;
+    for rule in probes.iter().flat_map(recorded::selected) {
+        missing.remove(rule);
+    }
     if !missing.is_empty() {
         return Err(format!("no comparison fixture for {missing:?}"));
     }
@@ -699,12 +725,14 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
     let tests = plan
         .iter()
         .flat_map(|(f, _, _)| f.tests.iter().copied())
+        .chain((!probes.is_empty()).then_some("recorded::recorded_probes"))
         .collect::<BTreeSet<_>>();
     let replay = corpus.map(replay).transpose()?;
     native_tests(&tests)?;
     for (fixture, driver, _) in &plan {
         fixture.compare(channel, driver)?;
     }
+    recorded::compare(channel, &probes, false)?;
     println!("# Lint comparisons on {channel}\n");
     println!(
         "{} native checks passed. Each fixture used one driver invocation. Clippy retains the decisions.\n",
@@ -715,14 +743,7 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
     println!("| --- | --- | ---: | ---: | --- |");
     let mut compared = BTreeMap::new();
     let mut differences = Vec::new();
-    let mut order = Vec::new();
     for (fixture, driver, native) in plan {
-        if let Some((a, b)) = first_reversal(&driver, &native) {
-            order.push(format!(
-                "- {} · Clippy reports `{}` at `{:?}` before `{}` at `{:?}`. The native check reverses them.",
-                fixture.name, a.rule, a.range, b.rule, b.range
-            ));
-        }
         let mut rows = BTreeMap::<_, [Vec<_>; 2]>::new();
         for (index, hits) in [driver, native].into_iter().enumerate() {
             for hit in hits {
@@ -757,47 +778,10 @@ pub(super) fn selected(options: &[OsString], corpus: Option<&[OsString]>) -> Res
             println!("{detail}");
         }
     }
-    if !order.is_empty() {
-        println!("\n## First order change between rules\n\n{}", order.join("\n"));
-    }
     if let Some(report) = replay {
         println!("\n{report}");
     }
     Ok(())
-}
-
-// Pair repeated locations in occurrence order. An extra or missing finding alone cannot reverse two others.
-fn first_reversal<'a>(
-    driver: &'a [spelling::Finding],
-    native: &[spelling::Finding],
-) -> Option<(&'a spelling::Finding, &'a spelling::Finding)> {
-    let key = |hit: &spelling::Finding| (hit.rule, hit.range.start, hit.range.end);
-    let mut positions = driver
-        .iter()
-        .enumerate()
-        .map(|(i, hit)| (key(hit), i))
-        .collect::<BTreeSet<_>>();
-    let mut shared = native.iter().filter_map(|hit| {
-        let id = key(hit);
-        let first = *positions.range((id, 0)..=(id, usize::MAX)).next()?;
-        positions.take(&first).map(|(_, i)| i)
-    });
-    // Within one rule the table already reports changes. Compare each run to the latest position of the previous run.
-    let mut latest = shared.next()?;
-    let mut previous = None;
-    for next in shared {
-        if driver[next].rule != driver[latest].rule {
-            previous = Some(latest);
-            latest = next;
-        }
-        if let Some(earlier) = previous
-            && next < earlier
-        {
-            return Some((&driver[next], &driver[earlier]));
-        }
-        latest = latest.max(next);
-    }
-    None
 }
 
 // A missing occurrence must not shift the comparison of later messages, advice and edits.

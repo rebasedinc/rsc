@@ -1,0 +1,7 @@
+ 13:5..13:15 clippy::needless_return "unneeded `return` statement"
+     13:15..13:16 MachineApplicable ""
+     13:5..13:15 MachineApplicable "sum"
+ 17:35..17:52 clippy::len_zero "length comparison to zero"
+     17:35..17:52 MachineApplicable "values.is_empty()"
+ 18:26..18:38 clippy::bool_comparison "equality checks against true are unnecessary"
+     18:26..18:38 MachineApplicable "open"

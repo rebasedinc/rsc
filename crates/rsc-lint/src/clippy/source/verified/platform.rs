@@ -189,7 +189,6 @@ fn transmutes(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
             .filter(|s| word(*s, "let") && child(*s, N::Type).is_some_and(|t| src(t) != "_"))
             .filter_map(|s| binding(s).map(|(_, v)| peeled(v).range()))
             .collect();
-        let tail = peeled(body).range();
         for c in nodes(body, N::Postfix) {
             let Some(callee) = first(c).filter(|p| p.kind() == N::Path) else {
                 continue;
@@ -225,8 +224,22 @@ fn transmutes(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
             }
             if generics.is_some_and(|g| !g.trim_end_matches('>').split(',').any(|a| a.trim() == "_"))
                 || typed.contains(&c.range())
-                || tail == c.range()
             {
+                continue;
+            }
+            // The result type of the innermost function or closure states the type of its tail, and so does the type of
+            // a constant.
+            let holds = ancestors(f, c)
+                .into_iter()
+                .rev()
+                .find_map(|n| match n.kind() {
+                    N::Item if function(n) => child(n, N::Block),
+                    N::Item => n.child_nodes().last(),
+                    N::Expression if closure(n) => n.child_nodes().last(),
+                    _ => None,
+                })
+                .is_some_and(|body| peeled(body).range() == c.range());
+            if holds {
                 continue;
             }
             let start = callee.range().start + base.rfind("::").map_or(0, |i| i + 2);

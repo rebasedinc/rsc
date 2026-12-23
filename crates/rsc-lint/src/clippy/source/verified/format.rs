@@ -1,47 +1,61 @@
+use rsc_analysis::{Ty, Typed};
+use rsc_syntax::{
+    Edition, Literal,
+    format::{Argument, Options, Position},
+};
+
 use super::*;
-use rsc_syntax::{Literal, format::Position};
 
-/// The formatting trait of one placeholder.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Trait {
-    Display,
-    Debug,
-    Other,
-}
-
-/// One placeholder of a format string: the index of its argument, its trait, whether a number names the argument,
-/// and the range of that name or number in the literal. An implicit `{}` has only the white space after `{`.
-struct Placeholder {
+/// One use of an argument in a format string: the index of the argument, whether a number names it, and the range of
+/// that name or number in the literal. An implicit value has only the white space after `{`.
+struct Use {
     index: Option<usize>,
-    format: Trait,
     number: bool,
     name: Span,
 }
 
+/// One placeholder of a format string: its value, the arguments that give its width and its precision, its range in the
+/// literal, its other options and its format type.
+struct Placeholder {
+    value: Use,
+    counts: [Option<Use>; 2],
+    range: Span,
+    options: Options,
+    format: String,
+}
+
+impl Placeholder {
+    // The value, then the arguments of the width and of the precision.
+    fn uses(&self) -> impl Iterator<Item = &Use> {
+        std::iter::once(&self.value).chain(self.counts.iter().flatten())
+    }
+}
+
 // The placeholders of a format string literal. `named[k]` is the name of argument `k`, or empty. An inline name such
-// as `{x}` that no argument gives has no index. An invalid string and a width or a precision from an argument (`$`,
-// `*`) give no result.
+// as `{x}` that no argument gives has no index. An invalid string gives no result.
 fn placeholders(literal: &str, named: &[&str]) -> Option<Vec<Placeholder>> {
     let form = if literal.starts_with('r') {
         Literal::RawStr
     } else {
         Literal::Str
     };
+    let used = |a: Argument| Use {
+        number: matches!(a.position, Position::Index(_)),
+        index: match a.position {
+            Position::Next(k) | Position::Index(k) => Some(k),
+            Position::Name(name) => named.iter().position(|n| *n == name),
+        },
+        name: a.range,
+    };
     form.placeholders(literal)?
         .map(|read| {
-            let p = read.ok().filter(|p| p.precision.is_none() && p.width.is_none())?;
+            let p = read.ok()?;
             Some(Placeholder {
-                number: matches!(p.value.position, Position::Index(_)),
-                index: match p.value.position {
-                    Position::Next(k) | Position::Index(k) => Some(k),
-                    Position::Name(name) => named.iter().position(|n| *n == name),
-                },
-                format: match &*p.format {
-                    "" => Trait::Display,
-                    "?" => Trait::Debug,
-                    _ => Trait::Other,
-                },
-                name: p.value.range,
+                value: used(p.value),
+                counts: [p.width.map(used), p.precision.map(used)],
+                range: p.range,
+                options: p.options,
+                format: p.format,
             })
         })
         .collect()
@@ -153,8 +167,12 @@ fn candidates(parts: &[Node<'_>]) -> Vec<usize> {
             let values = parts.get(i + 1..).unwrap_or_default();
             let named: Vec<_> = values.iter().map(|v| key(*v)).collect();
             placeholders(src(literal), &named).is_some_and(|list| {
-                (0..values.len()).all(|k| list.iter().any(|p| p.index == Some(k)))
-                    && list.iter().all(|p| p.index.is_none_or(|k| k < values.len()))
+                let used: Vec<_> = list
+                    .iter()
+                    .flat_map(Placeholder::uses)
+                    .filter_map(|u| u.index)
+                    .collect();
+                (0..values.len()).all(|k| used.contains(&k)) && used.iter().all(|k| *k < values.len())
             })
         })
         .collect()
@@ -263,14 +281,21 @@ fn useless(n: Node<'_>, call: &Call<'_>, borrow: Option<Node<'_>>, out: &mut Out
         .replace(MACHINE, edit);
 }
 
+// Whether the macro panics with its format string as the message.
+fn panics(name: &str) -> bool {
+    matches!(name, "panic" | "assert" | "debug_assert")
+}
+
 // The rules on the arguments of each direct call of a standard formatting macro or of a marked macro. `borrow` is the
-// expression `&n` when one holds the call.
+// expression `&n` when one holds the call. `todo!` and `unimplemented!` pass their arguments through a second
+// formatting call, and the driver gives no finding there.
 fn arguments(
     root: Node<'_>,
     n: Node<'_>,
     borrow: Option<Node<'_>>,
     (minor, mixed): (u32, bool),
     marks: &Marks<'_, '_>,
+    types: &mut Inferred<'_>,
     out: &mut Output,
 ) {
     let (Some(path), Some(g)) = (first(n), child(n, N::TokenTree)) else {
@@ -278,8 +303,7 @@ fn arguments(
     };
     let written = src(path).rsplit("::").next().unwrap_or_default();
     let known = match written {
-        // The driver gives no finding in `panic!` of Rust 2021 and later, which expands twice (wiremock).
-        "format" | "print" | "println" | "eprint" | "eprintln" | "format_args" | "todo" | "unimplemented" => Some(0),
+        "format" | "print" | "println" | "eprint" | "eprintln" | "format_args" | "panic" => Some(0),
         "write" | "writeln" | "assert" | "debug_assert" => Some(1),
         "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => Some(2),
         _ => None,
@@ -302,6 +326,10 @@ fn arguments(
         return;
     };
     let values = parts.get(position + 1..).unwrap_or_default();
+    // These macros show the one argument of `"{}"` without a format string (wiremock).
+    if panics(name) && src(literal) == "\"{}\"" && values.len() == 1 {
+        return;
+    }
     // A named argument `name = value` also has its position.
     let named: Vec<_> = values.iter().map(|v| key(*v)).collect();
     let Some(list) = placeholders(src(literal), &named) else {
@@ -314,7 +342,24 @@ fn arguments(
         list,
         base: g.range().start,
     };
-    borrows(root, &call, out);
+    let mut borrowed = Vec::new();
+    for p in &call.list {
+        specs(root, n, &call, p, types, out);
+        if !matches!(&*p.format, "" | "?") {
+            continue;
+        }
+        for k in p.uses().filter_map(|u| u.index) {
+            // `{:p}` writes an address, so its argument stays a reference.
+            let address = call.list.iter().any(|q| q.format == "p" && q.value.index == Some(k));
+            if !address
+                && !borrowed.contains(&k)
+                && let Some(value) = call.values.get(k)
+            {
+                borrowed.push(k);
+                borrows(root, n, &call, value_of(*value), types, out);
+            }
+        }
+    }
     uninlined(n, &call, minor, mixed, out);
     if known.is_some() {
         newline(n, path.range(), &call, out);
@@ -322,64 +367,212 @@ fn arguments(
     }
 }
 
-// The pinned `useless_borrows_in_formatting`: a `&` before an argument of a `Display` or `Debug` placeholder of a
-// formatting macro. A borrow of a dereference or of a range index stays, because its value is unsized.
-fn borrows(root: Node<'_>, call: &Call<'_>, out: &mut Output) {
-    for (k, value) in call.values.iter().enumerate() {
-        let value = value_of(*value);
-        let uses: Vec<_> = call.list.iter().filter(|p| p.index == Some(k)).collect();
-        let [p] = uses.as_slice() else { continue };
-        if p.format == Trait::Other {
-            continue;
-        }
-        let mut peeled = value;
-        while peeled.kind() == N::Prefix
-            && src(peeled).starts_with('&')
-            && let Some(inner) = arg(peeled)
+// The pinned `unused_format_specs`: `format_args!(..)` ignores the options of its placeholder, and a width below the
+// shortest output of the format type changes nothing. `n` is the macro call.
+fn specs(root: Node<'_>, n: Node<'_>, call: &Call<'_>, p: &Placeholder, types: &mut Inferred<'_>, out: &mut Output) {
+    const RULE: &str = "clippy::unused_format_specs";
+    let start = call.base + call.literal.range().start;
+    let whole = start + p.range.start..start + p.range.end;
+    let counted = p.counts.iter().any(Option::is_some) || p.options.width.is_some() || p.options.precision.is_some();
+    if counted || p.options != Options::default() {
+        let value = p.value.index.and_then(|k| call.values.get(k)).map(|v| value_of(*v));
+        // The compiler joins `(format_args!(..))` with the string around it, so those parentheses stay.
+        let mut inner = value;
+        while let Some((operator, v)) = inner.map(unwrapped).and_then(references::prefix)
+            && operator.starts_with('&')
         {
-            peeled = inner;
+            inner = Some(unwrapped(v));
         }
-        // A field of this file with an unsized type, such as `ron: str`, also keeps it (ron).
-        let field = src(peeled).rsplit_once('.').map(|(_, f)| f.trim());
-        let unsized_field = field.is_some_and(|f| {
-            nodes(root, N::Field).any(|x| {
-                super::name(x) == Some(f)
-                    && child(x, N::Type).is_some_and(|t| {
-                        let t = src(t);
-                        t == "str" || t.starts_with("dyn ") || t.starts_with('[') && !t.contains(';')
-                    })
-            })
-        });
-        let unsized_value = unsized_field
-            || peeled.kind() == N::Prefix && src(peeled).starts_with('*')
-            || peeled.kind() == N::Postfix
-                && src(peeled).ends_with(']')
-                && arg(peeled).is_some_and(|i| i.kind() == N::Range);
-        if peeled.range() == value.range() || unsized_value {
-            continue;
+        let plain = inner.map(unwrapped);
+        let arguments = |v: Node<'_>| called(v) == Some("format_args");
+        // The byte of a name that a local with such a value can have.
+        let named = match plain {
+            None => Some(start + p.value.name.start),
+            Some(v) => identifier(v).then(|| call.base + v.range().start),
+        };
+        let mut local = || {
+            let f = holder(root, n.range().start)?;
+            let locals = types.of(f)?.locals();
+            let bytes = locals.get(locals.at(named?)?)?.value.clone()?;
+            nodes(f, N::Expression).find(|v| v.range() == bytes)
+        };
+        if inner.is_some_and(arguments) || plain.is_none_or(identifier) && local().is_some_and(arguments) {
+            let hit = out.add(
+                RULE,
+                "format specifiers have no effect on `format_args!()`",
+                whole.clone(),
+            );
+            let removed = start + p.value.name.end..whole.end - 1;
+            // `format!` writes a text that has the width and the precision.
+            match value.filter(|v| counted && arguments(*v)).and_then(first) {
+                Some(path) => hit.alternatives(vec![
+                    (
+                        call.base + path.range().start..call.base + path.range().end,
+                        "format".to_owned(),
+                    ),
+                    (removed, String::new()),
+                ]),
+                None => hit.edit(removed, REVIEW, ""),
+            }
         }
-        out.add(
-            "clippy::useless_borrows_in_formatting",
-            format!("redundant reference in `{}!` argument", call.name),
-            call.base + value.range().start..call.base + value.range().end,
-        )
-        .replace(MACHINE, src(peeled).to_owned());
     }
+    let prefixed = p.options.alternate && matches!(&*p.format, "b" | "o" | "x" | "X");
+    if (prefixed || matches!(&*p.format, "e" | "E" | "p")) && p.options.width.is_some_and(|w| w < 4) {
+        out.add(
+            RULE,
+            "format width has no effect on the output for this format trait",
+            whole,
+        );
+    }
+}
+
+// The pinned `useless_borrows_in_formatting`: a formatting macro borrows each argument, so a borrow of a value with a
+// size is redundant.
+fn borrows(root: Node<'_>, n: Node<'_>, call: &Call<'_>, value: Node<'_>, types: &mut Inferred<'_>, out: &mut Output) {
+    let mut peeled = value;
+    while let Some((operator, inner)) = references::prefix(unwrapped(peeled))
+        && operator.starts_with('&')
+        && !operator.contains("raw")
+        && !open_ended(root, n, call.base, unwrapped(inner), types)
+    {
+        peeled = inner;
+    }
+    if peeled.range() == value.range() {
+        return;
+    }
+    out.add(
+        "clippy::useless_borrows_in_formatting",
+        format!("redundant reference in `{}!` argument", call.name),
+        call.base + value.range().start..call.base + value.range().end,
+    )
+    .replace(MACHINE, src(peeled).to_owned());
+}
+
+// Whether an argument of the macro call `n` can lack a size: the target of a dereference, an element or a field. Each
+// other expression gives a value with a size. `base` is the offset of the tokens of the call in the file.
+fn open_ended(root: Node<'_>, n: Node<'_>, base: usize, place: Node<'_>, types: &mut Inferred<'_>) -> bool {
+    let target = references::prefix(place).filter(|(o, _)| *o == "*").map(|(_, v)| v);
+    let index = (place.kind() == N::Postfix && word(place, "[")).then(|| place.child_nodes().last());
+    let field = place.kind() == N::Postfix && arg(place).is_some_and(|o| src(o) == ".") && !word(place, "await");
+    if target.is_none() && index.is_none() && !field {
+        return false;
+    }
+    let exports = types.exports;
+    let typed = holder(root, n.range().start).and_then(|f| types.of(f));
+    if let Some(v) = target {
+        // The type behind an unknown reference can lack one.
+        let ty = typed.and_then(|t| Some(t.deref(&reached(v, base, t)?)));
+        return ty.is_none_or(|t| t == Ty::Unknown || lacks(&t, root, exports));
+    }
+    if let Some(at) = index {
+        // `Index` of another type can give `str` or a slice, as `regex::Captures` does.
+        let element = |t: &Typed<'_, '_>| {
+            let (own, at) = (reached(first(place)?, base, t)?, at?);
+            let range = at.kind() == N::Range
+                || t.locals()
+                    .at(base + at.range().start)
+                    .is_some_and(|i| ranged(root, t, i));
+            let known = matches!(own.peeled(), Ty::Std("HashMap" | "BTreeMap", _)) || t.first_element(&own).is_some();
+            Some(known && !range)
+        };
+        return typed.and_then(element) != Some(true);
+    }
+    match typed.and_then(|t| reached(place, base, t)) {
+        Some(ty) => lacks(&ty, root, exports),
+        None => stated(place, root),
+    }
+}
+
+// Whether a local can hold a range, by its declaration.
+fn ranged(root: Node<'_>, typed: &Typed<'_, '_>, local: usize) -> bool {
+    typed.locals().get(local).is_some_and(|l| {
+        let text = |r: &Option<Span>| r.clone().map_or("", |r| slice(root, r));
+        text(&l.ty).contains("Range") || text(&l.value).contains("..")
+    })
+}
+
+// The type of a name with its fields in the tokens that start at byte `base` of the file.
+fn reached(n: Node<'_>, base: usize, typed: &Typed<'_, '_>) -> Option<Ty> {
+    let (mut fields, mut at) = (Vec::new(), unwrapped(n));
+    // Each step enters a child, so the depth of the tree bounds the loop.
+    while at.kind() == N::Postfix
+        && let Some((value, dot)) = first(at).zip(arg(at))
+        && src(dot) == "."
+    {
+        // `a.0.1` holds the number `0.1`.
+        fields.extend(slice(at, dot.range().end..at.range().end).rsplit('.').map(str::trim));
+        at = unwrapped(value);
+    }
+    fields.reverse();
+    let name = identifier(at) || src(at) == "self";
+    name.then(|| typed.place(base + at.range().start, src(at), &fields))
+        .flatten()
+}
+
+// Whether a value of the type can lack a size. The last field of a struct decides for the struct.
+fn lacks(ty: &Ty, root: Node<'_>, exports: Exports<'_>) -> bool {
+    let mut ty = ty.clone();
+    for _ in 0..8 {
+        ty = match &ty {
+            Ty::Slice(_) | Ty::Std("str" | "Path" | "OsStr" | "CStr", _) => return true,
+            Ty::Param(_) => return src(root).contains("?Sized"),
+            Ty::Local(..) => {
+                let Some(types) = exports.types else { return true };
+                let last = types
+                    .declaration(&ty)
+                    .filter(|(_, i)| word(*i, "struct"))
+                    .and_then(|(_, i)| fields(i).last());
+                if last.and_then(|f| child(f, N::Type)).is_some_and(|t| word(t, "dyn")) {
+                    return true;
+                }
+                match types.fields(&ty).pop().filter(|_| last.is_some()) {
+                    Some(field) => field,
+                    None => return false,
+                }
+            }
+            _ => return false,
+        };
+    }
+    true
+}
+
+// Whether a struct of this file states a type without a size for a field with this name or this position, such as
+// `ron: str` (ron).
+fn stated(place: Node<'_>, root: Node<'_>) -> bool {
+    let Some((_, key)) = src(place).rsplit_once('.') else {
+        return false;
+    };
+    let key = key.trim();
+    let open = |f: Node<'_>| {
+        child(f, N::Type).is_some_and(|t| {
+            word(t, "dyn")
+                || word(t, "[") && !word(t, ";")
+                || matches!(src(t).rsplit("::").next(), Some("str" | "Path" | "OsStr" | "CStr"))
+        })
+    };
+    nodes(root, N::Item).any(|i| match key.parse() {
+        Ok(k) => fields(i).nth(k).is_some_and(|f| super::name(f).is_none() && open(f)),
+        Err(_) => fields(i).any(|f| super::name(f) == Some(key) && open(f)),
+    })
 }
 
 // The pinned `uninlined_format_args` from Rust 1.58: the name of each argument that is a plain identifier or `self`
 // moves into its placeholder, and the argument goes. An argument that cannot move stops the rule when a number names it,
 // or when mixed forms are allowed (`allow-mixed-uninlined-format-args`). A name that the string holds does not stop it.
-// `assert!`, `todo!` and `unimplemented!` pass the string through a second formatting call, and the driver gives no
-// finding there. It reports `assert_eq!` (probe format95, colored in corpus run 96).
+// Before Rust 2021 a macro that panics shows a lone string without its placeholders, so its names must stay arguments.
 fn uninlined(n: Node<'_>, call: &Call<'_>, minor: u32, mixed: bool, out: &mut Output) {
-    if minor < 58 || matches!(call.name, "assert" | "debug_assert" | "todo" | "unimplemented") {
+    if minor < 58 || n.edition() < Edition::E2021 && panics(call.name) {
         return;
     }
     let start = call.base + call.literal.range().start;
     let mut fixes = Vec::new();
-    for p in &call.list {
-        let Some(k) = p.index else { continue };
+    // The name replaces the whole width `1$` and the whole precision `.1$` or `.*`.
+    let uses = call.list.iter().flat_map(|p| {
+        let [width, precision] = p.counts.each_ref().map(Option::as_ref);
+        [(Some(&p.value), "", ""), (width, "", "$"), (precision, ".", "$")]
+    });
+    for (used, before, after) in uses.filter_map(|(u, before, after)| Some((u?, before, after))) {
+        let Some(k) = used.index else { continue };
         let Some(value) = call.values.get(k).map(|v| value_of(*v)) else {
             return;
         };
@@ -389,12 +582,18 @@ fn uninlined(n: Node<'_>, call: &Call<'_>, minor: u32, mixed: bool, out: &mut Ou
                 .checked_sub(1)
                 .and_then(|i| call.values.get(i))
                 .map_or(call.literal, |v| value_of(*v));
-            fixes.push((start + p.name.start..start + p.name.end, src(value).to_owned()));
+            let dollar = src(call.literal)
+                .get(used.name.end..)
+                .is_some_and(|t| !after.is_empty() && t.starts_with(after));
+            fixes.push((
+                start + used.name.start - before.len()..start + used.name.end + usize::from(dollar),
+                format!("{before}{}{after}", src(value)),
+            ));
             fixes.push((
                 call.base + previous.range().end..call.base + value.range().end,
                 String::new(),
             ));
-        } else if p.number || mixed {
+        } else if used.number || mixed {
             return;
         }
     }
@@ -413,6 +612,7 @@ fn uninlined(n: Node<'_>, call: &Call<'_>, minor: u32, mixed: bool, out: &mut Ou
 
 pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, mixed: bool, macros: &[&str], exports: Exports<'_>) {
     let marks = Marks::new(root, macros, exports);
+    let mut types = Inferred::new(exports);
     for f in items(root) {
         // Each shared borrow `&value` by the range of its value. HIR has no parentheses.
         let refs: Vec<_> = f
@@ -426,7 +626,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, mixed: bool, mac
             .collect();
         for n in f.descendants().filter(|n| n.kind() == N::Expression) {
             let borrow = refs.iter().find(|(r, _)| *r == n.range()).map(|(_, p)| *p);
-            arguments(root, n, borrow, (minor, mixed), &marks, out);
+            arguments(root, n, borrow, (minor, mixed), &marks, &mut types, out);
             let (Some(path), Some(g)) = (first(n), child(n, N::TokenTree)) else {
                 continue;
             };
@@ -470,14 +670,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, mixed: bool, mac
                         "clippy::unnecessary_debug_formatting",
                         "unnecessary `Debug` formatting in `println!` args",
                         a,
-                    );
-                }
-                (Some(spec), _) if spec.starts_with("{:") && src(v).starts_with("format_args!(") => {
-                    // Both alternatives replace the same formatting operation in different ways.
-                    out.add(
-                        "clippy::unused_format_specs",
-                        "format specifiers have no effect on `format_args!()`",
-                        field,
                     );
                 }
                 _ => {}

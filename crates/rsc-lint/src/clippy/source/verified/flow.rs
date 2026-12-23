@@ -6,47 +6,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, origins: &[(&str, Span)], si
     let origin = |key: &str| origins.iter().find(|(s, _)| *s == key).map(|(_, r)| r.clone());
     for i in items(root) {
         if function(i)
-            && let (Some(k), Some(b)) = (name(i), child(i, N::Block))
+            && let Some(b) = child(i, N::Block)
         {
-            // A call, not an index of a local with the name of the function (base64).
-            if let Some(call) = nodes(b, N::Postfix).find(|x| {
-                first(*x).is_some_and(|p| src(p) == k) && src(*x).strip_prefix(k).is_some_and(|t| t.starts_with('('))
-            }) {
-                let locals = rsc_analysis::Locals::of(i);
-                if k == "main"
-                    && let Some(p) = first(call)
-                {
-                    out.add("clippy::main_recursion", "recursing into entrypoint `main`", p.range());
-                }
-                for p in params(i).filter_map(first) {
-                    // Each use of the parameter, also as an inline argument of a format string (arrow-ipc).
-                    let mut uses = locals
-                        .at(p.range().end)
-                        .into_iter()
-                        .flat_map(|l| locals.names(l).skip(1));
-                    if let (Some(r), None) = (uses.next(), uses.next())
-                        && !locals.partial()
-                        && call.range().contains(&r.start)
-                    {
-                        let hit = out
-                            .add(
-                                "clippy::only_used_in_recursion",
-                                "parameter is only used in recursion",
-                                p.range(),
-                            )
-                            .also(r.clone());
-                        let new = format!("_{}", src(p));
-                        if p.single_token() == Some(Kind::Ident)
-                            && !src(p).starts_with('_')
-                            && !src(root).contains(&new)
-                            && nodes(b, N::TokenTree).next().is_none()
-                            && nodes(b, N::Path).any(|path| path.range() == r)
-                        {
-                            hit.parts(REVIEW, vec![(p.range(), new.clone()), (r, new)]);
-                        }
-                    }
-                }
-            } else if !word(i, "const")
+            if !word(i, "const")
                 && nodes(b, N::Postfix).next().is_none()
                 && nodes(b, N::Expression).next().is_none()
                 && params(i).all(|p| child(p, N::Type).is_some_and(|t| matches!(src(t), "i32" | "u32" | "u8")))
@@ -132,19 +94,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, origins: &[(&str, Span)], si
         }
         let Some(t) = child(i, N::Type) else { continue };
         for m in items(i).filter(|n| function(*n)) {
-            // In a trait impl, `self.key(..)` can call an inherent method of the same name.
-            if !word(i, "for")
-                && let Some(key) = name(m)
-                && let Some((a, b)) = two_uses(m, "self")
-                && src(m).contains(&format!("self.{key}("))
-            {
-                out.add(
-                    "clippy::self_only_used_in_recursion",
-                    "`self` is only used in recursion",
-                    a,
-                )
-                .also(b);
-            }
             if word(i, "for") {
                 suspicious(src(t), m, out);
             }

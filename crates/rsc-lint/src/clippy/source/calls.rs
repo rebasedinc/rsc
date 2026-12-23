@@ -215,7 +215,7 @@ impl<'a> Method<'a> {
             forms
                 .into_iter()
                 .filter(|(_, other)| rule != *other && !enabled(other))
-                .map(|(name, _)| name)
+                .map(|(name, _)| (self.member.clone(), name.into()))
                 .collect(),
         );
         Some(hit)

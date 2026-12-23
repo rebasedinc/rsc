@@ -78,7 +78,8 @@ enum Change<'a> {
     Suggest(Range<usize>, &'static str, String),
     Remove(Range<usize>),
     Multipart(&'static str, Vec<(Range<usize>, String)>),
-    Alternatives(Vec<&'static str>),
+    // Each edit is one choice.
+    Alternatives(Vec<(Range<usize>, Cow<'static, str>)>),
     Octal(u8),
     Tabs,
     BlankLines(Vec<Range<usize>>),
@@ -118,7 +119,8 @@ impl<'a> SourceMatch<'a> {
     }
 
     /// Return the ordered ranges, driver applicability and replacement text for comparison only.
-    /// Numeric, byte-order and octal suggestions are alternatives. Each other rule needs all its edits together.
+    /// Numeric, byte-order, octal and `single_range_in_vec_init` suggestions are alternatives. Each other rule needs all
+    /// its edits together.
     pub fn edits(self) -> Vec<(Range<usize>, &'static str, String)> {
         let automatic = "MachineApplicable";
         match self.change {
@@ -132,7 +134,7 @@ impl<'a> SourceMatch<'a> {
             Change::BlankLines(gaps) => gaps.into_iter().map(|r| (r, "MaybeIncorrect", String::new())).collect(),
             Change::Alternatives(values) => values
                 .into_iter()
-                .map(|value| (self.range.clone(), REVIEW, value.to_owned()))
+                .map(|(range, value)| (range, REVIEW, value.into_owned()))
                 .collect(),
             Change::Octal(value) => {
                 // A null escape consumes only `\0`. Preserve the exact number of following digits.

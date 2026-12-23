@@ -5,6 +5,13 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
     for f in functions(root) {
         let Some(block) = child(f, N::Block) else { continue };
         let typed = exports.typed(f);
+        for inner in f.descendants().filter(|n| function(*n)) {
+            if inner.range() == f.range() {
+                semicolons(inner, typed.as_ref(), exports, out);
+            } else {
+                semicolons(inner, exports.typed(inner).as_ref(), exports, out);
+            }
+        }
         let statements: Vec<_> = block.child_nodes().collect();
         let assign = |s| one(s).and_then(|n| op(n, "="));
         for p in statements.windows(3) {
@@ -38,14 +45,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
             }
         }
         for (i, s) in statements.iter().copied().enumerate() {
-            if let Some((l, r)) = assign(s)
-                && first(l).is_some_and(|n| n.kind() == N::Aggregate)
-            {
-                out.add(
-                    "clippy::temporary_assignment",
-                    "assignment to temporary",
-                    l.range().start..r.range().end,
-                );
+            for n in nodes(s, N::Binary).filter(|n| temporary(*n)) {
+                out.add("clippy::temporary_assignment", "assignment to temporary", n.range());
             }
             if let Some((_, v)) = binding(s)
                 && let Some(t) = child(s, N::Type)
@@ -100,13 +101,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                         v.range(),
                     )
                     .replace(MACHINE, format!("{};", src(v)));
-                } else if branches(v).is_some() && src(s).ends_with(';') {
-                    out.add(
-                        "clippy::unnecessary_semicolon",
-                        "unnecessary semicolon",
-                        v.range().end..s.range().end,
-                    )
-                    .replace(MACHINE, "");
                 }
             }
             for n in s.descendants() {
@@ -174,6 +168,28 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
             }
         }
     }
+}
+
+// The pinned `temporary_assignment`: an assignment to a part of a tuple or of a struct literal. A field that the literal
+// does not write can belong to the target of its `Deref`, which outlives the assignment.
+fn temporary(n: Node<'_>) -> bool {
+    let Some((target, _)) = op(n, "=") else { return false };
+    let (mut at, mut field) = (unwrapped(target), None);
+    // Each step enters a child, so the depth of the tree bounds the loop.
+    while at.kind() == N::Postfix
+        && let Some(value) = first(at)
+    {
+        let dot = arg(at).filter(|o| src(*o) == "." && !word(at, "await"));
+        if dot.is_none() && !word(at, "[") {
+            return false;
+        }
+        field = dot.map(|o| slice(at, o.range().end..at.range().end).trim());
+        at = unwrapped(value);
+    }
+    let Some(field) = field.filter(|_| at.kind() == N::Aggregate) else {
+        return false;
+    };
+    word(at, "(") || word(at, "{") && word(at, field)
 }
 
 // The pinned `redundant_closure` where the syntax decides it: `|| vec![]` as an argument of a call, and a closure that
@@ -253,6 +269,50 @@ fn closures(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
             };
             out.add("clippy::redundant_closure", "redundant closure", c.range())
                 .replace(MACHINE, replacement.to_owned());
+        }
+    }
+}
+
+// The pinned `unnecessary_semicolon` on each block of a function: a semicolon after an `if` or a `match` that gives the
+// unit value.
+fn semicolons(f: Node<'_>, typed: Option<&rsc_analysis::Typed<'_, '_>>, exports: Exports<'_>, out: &mut Output) {
+    let (Some(body), Some(typed)) = (child(f, N::Block), typed) else {
+        return;
+    };
+    let unit = |n: Node<'_>| matches!(typed.ty(n), Some(rsc_analysis::Ty::Tuple(parts)) if parts.is_empty());
+    for block in body
+        .descendants_pruned(|k| k == N::Item)
+        .filter(|n| n.kind() == N::Block)
+    {
+        let parts: Vec<_> = block.child_nodes().filter(|c| c.kind() != N::Attribute).collect();
+        for (i, s) in parts.iter().enumerate() {
+            // Without the semicolon, the attribute of a statement would stand on an expression.
+            if s.kind() != N::Statement
+                || !word(*s, ";")
+                || child(*s, N::Attribute).is_some() && !exports.facts.feature("stmt_expr_attributes")
+            {
+                continue;
+            }
+            let Some(v) = s.child_nodes().find(|c| c.kind() != N::Attribute) else {
+                continue;
+            };
+            if v.kind() != N::Expression || closure(v) || !(word(v, "if") || word(v, "match")) || !unit(v) {
+                continue;
+            }
+            // Without the semicolon, the last statement is the value of the block. A temporary value of it can then live
+            // longer before Rust 2024, and the type of a block that never ends changes.
+            if i + 1 == parts.len()
+                && (v.edition() < rsc_syntax::Edition::E2024 && temporaries::kept(typed, v, true) != Some(false)
+                    || !unit(block))
+            {
+                continue;
+            }
+            out.add(
+                "clippy::unnecessary_semicolon",
+                "unnecessary semicolon",
+                v.range().end..s.range().end,
+            )
+            .replace(MACHINE, "");
         }
     }
 }

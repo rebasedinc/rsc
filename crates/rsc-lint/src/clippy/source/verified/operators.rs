@@ -22,10 +22,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, exports: Exports
                     }
                     match s {
                         "=" => {
-                            if x == y {
+                            if assignable(a) && equal::value(a, b) {
                                 out.add(
                                     "clippy::self_assignment",
-                                    format!("self-assignment of `{x}` to `{y}`"),
+                                    format!("self-assignment of `{y}` to `{x}`"),
                                     span,
                                 );
                             } else if let Some((value, sign)) = assigned(typed.as_ref(), (root, f, n), a, b) {
@@ -93,6 +93,20 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, minor: u32, exports: Exports
                 _ => {}
             }
         }
+    }
+}
+
+// The left side of an assignment is a place. The compiler turns a destructuring assignment such as `(a, b) = (a, b)` or
+// `E::V = E::V` into a `let` with a pattern, so the pinned rules see no assignment.
+fn assignable(n: Node<'_>) -> bool {
+    match n.kind() {
+        N::Path => {
+            let name = src(n).rsplit("::").next().unwrap_or_default();
+            name != "_" && !(name.starts_with(char::is_uppercase) && name.contains(char::is_lowercase))
+        }
+        N::Postfix => !src(n).ends_with(')'),
+        N::Prefix => true,
+        _ => bare(n).range() != n.range() && assignable(bare(n)),
     }
 }
 

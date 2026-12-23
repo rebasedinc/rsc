@@ -15,7 +15,7 @@ pub(crate) struct Origin {
 }
 
 /// The primitive types and the types and traits of the standard prelude. None of them is a local definition.
-const PRELUDE: &[&str] = &[
+pub const PRELUDE: &[&str] = &[
     "AsMut",
     "AsRef",
     "Box",

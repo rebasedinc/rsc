@@ -562,6 +562,11 @@ impl<'t> Pass<'_, 't> {
         let words = direct(ty);
         let paths: Vec<SyntaxNode<'t>> = ty.child_nodes().filter(|c| c.kind() == N::Path).collect();
         let object = words.first().is_some_and(|t| t.0 == "dyn");
+        // Parentheses around a type do not change its head. A tuple has a comma.
+        let inner = ty.child_nodes().find(|c| c.kind() == N::Type);
+        if let Some(inner) = inner.filter(|_| depth <= DEPTH && words.iter().map(|t| t.0).eq(["(", ")"])) {
+            return self.shallow(inner, d, heads, depth + 1);
+        }
         if depth > DEPTH || !(object || (words.is_empty() && paths.len() == 1)) {
             return Ok(());
         }

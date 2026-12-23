@@ -7,15 +7,12 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, minor:
     for i in root.descendants().filter(|n| n.kind() == N::Item) {
         if word(i, "struct") || word(i, "enum") {
             declaration(i, exports, out, &mut empty);
-        } else if word(i, "mod") {
-            for nested in items(i).filter(|m| word(*m, "mod") && name(*m) == name(i)) {
-                out.add(
-                    "clippy::module_inception",
-                    "module has the same name as its containing module",
-                    nested.range(),
-                );
-            }
+        } else if word(i, "trait") {
+            super::lengths::declaration(i, exports, out);
         } else if word(i, "impl") {
+            if !word(i, "for") {
+                super::lengths::implementation(i, exports, out);
+            }
             implementation(root, i, exports, minor, out);
             if !word(i, "for")
                 && let Some(t) = child(i, N::Type)
@@ -48,27 +45,18 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, minor:
                     i.range(),
                 );
             }
-            for expr in i
-                .descendants()
-                .filter(|n| matches!(n.kind(), N::Aggregate | N::Postfix))
-            {
-                constructor(root, expr, out);
+            // Each function reads its own body, so an inner function gives its findings once.
+            let typed = src(i).contains("default").then(|| exports.typed(i)).flatten();
+            let nodes = child(i, N::Block)
+                .into_iter()
+                .flat_map(|b| b.descendants_pruned(|k| k == N::Item));
+            for n in nodes {
+                if n.kind() == N::Aggregate {
+                    constructor(root, n, out);
+                } else if let Some(typed) = &typed {
+                    super::defaults::unit(n, typed, exports, out);
+                }
             }
-        }
-        if let Some(key) = name(i)
-            && child(i, N::Visibility).is_some()
-            && let Some(id) = ident(i)
-            && items(root).any(|m| {
-                word(m, "mod")
-                    && name(m).is_some_and(|p| key.len() > p.len() && key.to_lowercase().starts_with(p))
-                    && items(m).any(|n| n.range() == i.range())
-            })
-        {
-            out.add(
-                "clippy::module_name_repetitions",
-                "item name starts with its containing module's name",
-                id,
-            );
         }
     }
     out.0.extend(late.0);
@@ -153,7 +141,6 @@ fn declaration(i: Node<'_>, exports: Exports<'_>, out: &mut Output, empty: &mut 
             );
         }
     }
-    let prefix = key.to_lowercase();
     for f in &fields {
         let Some(r) = ident(*f) else { continue };
         let value = slice(*f, r.clone());
@@ -165,30 +152,6 @@ fn declaration(i: Node<'_>, exports: Exports<'_>, out: &mut Output, empty: &mut 
                 "clippy::pub_underscore_fields",
                 "field marked as public but also inferred as unused because it's prefixed with `_`",
                 f.range().start..r.end,
-            );
-        }
-        if child(i, N::Visibility).is_none() && !enumeration && value.split_once('_').is_some_and(|(s, _)| s == prefix)
-        {
-            out.add(
-                "clippy::struct_field_names",
-                "field name starts with the struct's name",
-                f.range(),
-            );
-        }
-    }
-    if fields.len() >= 3 && child(i, N::Visibility).is_none() {
-        if enumeration {
-            if let Some(message) = affix(fields.iter().filter_map(|f| name(*f))) {
-                out.add("clippy::enum_variant_names", message, declared(i));
-            }
-        } else if fields
-            .iter()
-            .all(|f| name(*f).is_some_and(|v| v.starts_with(&format!("{prefix}_"))))
-        {
-            out.add(
-                "clippy::struct_field_names",
-                format!("all fields have the same prefix: `{prefix}`"),
-                i.range(),
             );
         }
     }
@@ -263,20 +226,6 @@ fn implementation(root: Node<'_>, i: Node<'_>, exports: Exports<'_>, minor: u32,
             continue;
         }
         match name(m) {
-            Some("len")
-                if exact.is_some()
-                    && params(m).count() == 1
-                    && !items(root)
-                        .filter(|x| word(*x, "impl") && child(*x, N::Type).map(src) == Some(t))
-                        .any(|x| items(x).any(|f| name(f) == Some("is_empty"))) =>
-            {
-                // The driver reports the signature without docs and attributes (aho-corasick).
-                out.add(
-                    "clippy::len_without_is_empty",
-                    format!("struct `{t}` has a public `len` method, but no `is_empty` method"),
-                    signature(m),
-                );
-            }
             // The pinned rule skips a generic, unsafe or hidden `new`, and reads `-> Self` and `-> Name` alike. It
             // reports the method without its docs (csv, globset, headers).
             Some("new")
@@ -353,26 +302,6 @@ fn without_default(root: Node<'_>, t: &str) -> bool {
 }
 
 fn constructor(root: Node<'_>, n: Node<'_>, out: &mut Output) {
-    if let Some(t) = src(n).strip_suffix("::default()")
-        // A `#[non_exhaustive]` struct keeps its constructor (aws-config).
-        && items(root).any(|i| {
-            name(i) == Some(t)
-                && word(i, "struct")
-                && src(i).ends_with(';')
-                && child(i, N::Field).is_none()
-                && !i.child_nodes().any(|a| a.kind() == N::Attribute && src(a) == "#[non_exhaustive]")
-        })
-    {
-        out.add(
-            "clippy::default_constructed_unit_structs",
-            "use of `default` to create a unit struct",
-            n.range(),
-        )
-        .edit(n.range().start + t.len()..n.range().end, MACHINE, "");
-    }
-    if n.kind() != N::Aggregate {
-        return;
-    }
     let Some(t) = first(n).map(src) else { return };
     let Some(def) = items(root).find(|i| word(*i, "struct") && name(*i) == Some(t)) else {
         return;
@@ -442,69 +371,6 @@ fn constructor(root: Node<'_>, n: Node<'_>, out: &mut Output) {
         )
         .replace(MACHINE, proposal);
     }
-}
-
-// The pinned `check_enum_common_affix`: the camel-case words that all variants share at the start, else at the end.
-// A variant of one word ends the check (ron: `Range`).
-fn affix<'a>(names: impl Iterator<Item = &'a str>) -> Option<String> {
-    let mut names = names.peekable();
-    let first = camel_words(names.peek()?);
-    let (mut pre, mut post) = (first.clone(), first.into_iter().rev().collect::<Vec<_>>());
-    for v in names {
-        let words = camel_words(v);
-        if words.len() == 1 {
-            return None;
-        }
-        pre = pre
-            .iter()
-            .zip(&words)
-            .take_while(|(a, b)| a == b)
-            .map(|(a, _)| *a)
-            .collect();
-        post = post
-            .iter()
-            .zip(words.iter().rev())
-            .take_while(|(a, b)| a == b)
-            .map(|(a, _)| *a)
-            .collect();
-    }
-    if !pre.iter().all(|p| p.is_empty() || *p == "_") {
-        Some(format!("all variants have the same prefix: `{}`", pre.concat()))
-    } else if post.is_empty() {
-        None
-    } else {
-        post.reverse();
-        Some(format!("all variants have the same postfix: `{}`", post.concat()))
-    }
-}
-
-// The pinned `camel_case_split`. A name whose last character is not lowercase is one word (termcolor:
-// `InvalidAnsi256`), and a character that is neither upper- nor lowercase stops the backward scan.
-fn camel_words(s: &str) -> Vec<&str> {
-    let start = |from: usize| {
-        let mut chars = s.char_indices().rev();
-        if !chars.next().is_some_and(|(_, c)| c.is_lowercase()) {
-            return s.len();
-        }
-        let mut last = s.len();
-        for (i, c) in chars.take_while(|(i, _)| *i >= from) {
-            if c.is_uppercase() {
-                last = i;
-            } else if !c.is_lowercase() {
-                return last;
-            }
-        }
-        last
-    };
-    let mut offsets = vec![0];
-    let mut at = start(0);
-    while at < s.len() {
-        offsets.push(at);
-        at = start(at + 1);
-    }
-    offsets.push(at);
-    offsets.dedup();
-    offsets.windows(2).filter_map(|w| s.get(w[0]..w[1])).collect()
 }
 
 // The pinned `check_enum`: `impl Default` for an enum of the file whose `default` gives a unit variant, with one item,

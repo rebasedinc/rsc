@@ -1,10 +1,22 @@
-use super::*;
 use std::collections::BTreeMap;
 
-pub(super) fn run(root: Node<'_>, out: &mut Output) {
+use rsc_analysis::Locals;
+use rsc_syntax::{Base, Literal};
+
+use super::*;
+
+pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, grouped: bool) {
+    let mut types = Inferred::new(exports);
     // These rules read the statements of one body. A function inside another function needs its own visit.
     for item in root.descendants().filter(|n| function(*n)) {
         let Some(block) = child(item, N::Block) else { continue };
+        let typed = types.of(item);
+        if let Some(typed) = typed {
+            super::units::check(item, typed, out);
+            lets::check(item, typed, grouped, out);
+        }
+        returns::function_end(block, typed, out);
+        returns::bound_values(item, typed, exports, out);
         // Clippy reports the value of a closure that has a type other than the unit type. A declared result type
         // or the form of the value shows that type. Clippy gives no finding when the body is a macro call or a range.
         for c in block.descendants_pruned(|k| k == N::Item).filter(|c| closure(*c)) {
@@ -14,16 +26,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             if returns && value.kind() != N::Range && called(value).is_none() {
                 implicit(value, out);
             }
-            // The pinned `needless_return` reads the body of a closure as a function body (yasna, corpus run 99). It
-            // replaces a bare `return` that is the whole body with `{}` (probe returns100). An async block is no
-            // closure body here.
+            // The pinned `needless_return` reads the body of a closure as a function body (yasna, corpus run 99). An
+            // async block is no closure body here.
             if !word(c, "async") {
-                if word(value, "return") && one(value).is_none() {
-                    out.add("clippy::needless_return", "unneeded `return` statement", value.range())
-                        .replace(MACHINE, "{}");
-                } else {
-                    tail_value(value, Vec::new(), false, out);
-                }
+                returns::closure_end(value, typed, out);
             }
         }
         let body: Vec<_> = block.child_nodes().collect();
@@ -54,22 +60,9 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             if i + 1 == body.len() && !word(s, "let") {
                 // A function without a result type returns no value.
                 let returns = child(item, N::Type).is_some_and(|t| !matches!(src(t), "()" | "!"));
-                tail(block, s, head, body.iter().rev().nth(1).copied(), returns, out);
-            }
-            // `let x = x;` repeats a binding of the same form.
-            if head.kind() == N::Pattern
-                && child(s, N::Type).is_none()
-                && let Some(prior) = locals.get(src(head)).filter(|prior| src(**prior) == src(head))
-                && s.child_nodes()
-                    .last()
-                    .is_some_and(|v| v.kind() == N::Path && src(v) == src(head))
-            {
-                out.add(
-                    "clippy::redundant_locals",
-                    format!("redundant redefinition of a binding `{}`", src(head)),
-                    s.range(),
-                )
-                .also(prior.range());
+                if returns && !word(head, "return") && !src(s).ends_with(';') {
+                    implicit(head, out);
+                }
             }
             scope.walk(s, out);
             if head.kind() == N::Pattern {
@@ -81,9 +74,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                     .skip(1)
                     .find(|n| n.kind() != N::Type)
                 else {
-                    if let Some(next) = body.get(i + 1).copied().and_then(one) {
-                        late(s, key, next, out);
-                    }
                     continue;
                 };
                 if key == "_" {
@@ -96,7 +86,13 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                             s.range(),
                         );
                     }
-                    if child(s, N::Type).is_none() {
+                    // No annotation can name the type of a closure, of an `async` block or of an `impl Trait` result.
+                    let nameless = closure(value)
+                        || word(value, "async")
+                        || call(root, value)
+                            .and_then(|f| child(f, N::Type))
+                            .is_some_and(|t| nodes(t, N::Type).any(|t| word(t, "impl")));
+                    if child(s, N::Type).is_none() && !nameless {
                         out.add(
                             "clippy::let_underscore_untyped",
                             "non-binding `let` without a type annotation",
@@ -108,10 +104,6 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
                     locals.insert(key, head);
                     if key.starts_with('_') && value.kind() == N::Literal {
                         unused.push(head);
-                    }
-                    if unit(root, value) {
-                        out.add("clippy::let_unit_value", "this let-binding has unit value", s.range())
-                            .edit(s.range().start..value.range().start, MACHINE, "");
                     }
                 }
                 for v in value
@@ -143,6 +135,11 @@ pub(super) fn run(root: Node<'_>, out: &mut Output) {
             }
         }
         for v in unused {
+            // A binding with a use has an effect.
+            let once = |l: &Locals| l.at(v.range().start).is_some_and(|i| l.names(i).count() == 1);
+            if !typed.is_some_and(|t| once(t.locals())) {
+                continue;
+            }
             out.add(
                 "clippy::no_effect_underscore_binding",
                 "binding to `_` prefixed variable with no side-effect",
@@ -369,7 +366,10 @@ fn itself(mut v: Node<'_>, name: &str) -> bool {
 }
 
 fn discarded(root: Node<'_>, s: Node<'_>, n: Node<'_>, out: &mut Output) {
-    if n.kind() == N::Literal {
+    // The compiler rejects a decimal number with an unknown suffix.
+    let decimal = matches!(n.single_token(), Some(Kind::Literal(Literal::Integer(Base::Decimal))));
+    let invalid = decimal && numbers::unsuffixed(n) && src(n).contains(|c: char| c.is_ascii_alphabetic());
+    if n.kind() == N::Literal && !invalid {
         out.add("clippy::no_effect", "statement with no effect", s.range());
     }
     if let Some((a, b)) = op(n, "+")
@@ -553,135 +553,4 @@ fn implicit(n: Node<'_>, out: &mut Output) {
     }
     out.add(RULE, "missing `return` statement", n.range())
         .replace(MACHINE, format!("return {}", src(n)));
-}
-
-fn tail(block: Node<'_>, s: Node<'_>, n: Node<'_>, prev: Option<Node<'_>>, returns: bool, out: &mut Output) {
-    tail_block(block, &[], out);
-    if !word(n, "return") && !src(s).ends_with(';') {
-        if returns {
-            implicit(n, out);
-        }
-        if let Some(p) = prev.filter(|_| !word(n, "if"))
-            && word(p, "let")
-            // The pinned rule needs one binding and only whitespace between, not a comment (hashbrown, servo_arc).
-            && first(p).is_some_and(|k| identifier(k) && k.text() == n.text())
-            && slice(n, p.range().end..n.range().start).trim().is_empty()
-            && let Some(v) = arg(p)
-            && v.kind() != N::Type
-            // Before Rust 2024 Clippy omits a value with a call whose result holds a borrow.
-            // The signature of the call shows that. The syntax does not, so each call counts.
-            && (n.edition() >= rsc_syntax::Edition::E2024
-                || !v
-                    .descendants()
-                    .any(|c| c.kind() == N::Postfix && src(c).ends_with(')') || called(c).is_some()))
-        {
-            out.add(
-                "clippy::let_and_return",
-                "returning the result of a `let` binding from a block",
-                n.range(),
-            )
-            .also(p.range())
-            .parts(MACHINE, vec![(p.range(), String::new()), (n.range(), src(v).into())]);
-        }
-    }
-}
-
-fn late(s: Node<'_>, key: &str, n: Node<'_>, out: &mut Output) {
-    let Some((_, yes, Some(no))) = branches(n) else { return };
-    let mut parts = Vec::new();
-    for block in [yes, no] {
-        let Some(st) = one(block) else { return };
-        let Some((dest, v)) = one(st).and_then(|x| op(x, "=")) else {
-            return;
-        };
-        if src(dest) != key || !src(st).ends_with(';') {
-            return;
-        }
-        parts.push((dest.range().start..v.range().start, String::new()));
-        parts.push((v.range().end..st.range().end, String::new()));
-    }
-    let r = n.range();
-    parts.extend([
-        (s.range(), String::new()),
-        (r.start..r.start, format!("let {key} = ")),
-        (r.end..r.end, ";".into()),
-    ]);
-    out.add("clippy::needless_late_init", "unneeded late initialization", s.range())
-        .parts(MACHINE, parts);
-}
-
-// The pinned `needless_return` checks the tail of the function body: the last statement of a block, both branches
-// of an `if` and each arm of a `match`. Its edit removes `return` and each semicolon on the way with the spaces
-// around it on its line. A statement with an attribute keeps its `return`, such as one under `#[cfg(..)]`.
-fn tail_block(b: Node<'_>, semis: &[Span], out: &mut Output) {
-    let Some(s) = b.child_nodes().filter(|c| c.kind() != N::Attribute).last() else {
-        return;
-    };
-    if s.kind() != N::Statement || word(s, "let") || child(s, N::Attribute).is_some() {
-        return;
-    }
-    let Some(e) = s.child_nodes().next() else { return };
-    let mut semis = semis.to_vec();
-    if src(s).ends_with(';') {
-        let rest = slice(s, e.range().end..b.range().end);
-        semis.push(e.range().end..e.range().end + rest.len() - rest.trim_start_matches([' ', ';']).len());
-    }
-    tail_value(e, semis, false, out);
-}
-
-fn tail_value(e: Node<'_>, semis: Vec<Span>, arm: bool, out: &mut Output) {
-    if let Some((_, then, other)) = branches(e) {
-        tail_block(then, &semis, out);
-        if let Some(other) = other {
-            tail_value(other, semis, false, out);
-        }
-    } else if word(e, "match") {
-        for body in e
-            .child_nodes()
-            .skip(1)
-            .filter(|c| !matches!(c.kind(), N::Pattern | N::Condition | N::Attribute))
-        {
-            tail_value(body, semis.clone(), true, out);
-        }
-    } else if e.kind() == N::Block {
-        tail_block(e, &semis, out);
-    } else if word(e, "unsafe")
-        && let Some(b) = child(e, N::Block)
-    {
-        tail_block(b, &semis, out);
-    } else if word(e, "return") {
-        // A bare `return` removes the spaces before it. In a `match` arm it needs the type of the `match`.
-        let (span, value) = match one(e) {
-            // A block-like left operand needs parentheses without `return`.
-            Some(v) if block_like_left(v) => (e.range(), format!("({})", src(v))),
-            Some(v) => (e.range(), src(v).to_owned()),
-            None if arm => return,
-            None => {
-                let before = slice(e, 0..e.range().start);
-                (
-                    before.trim_end_matches([' ', '\t', '\n']).len()..e.range().end,
-                    String::new(),
-                )
-            }
-        };
-        let parts = std::iter::once((span, value))
-            .chain(semis.into_iter().map(|s| (s, String::new())))
-            .collect();
-        out.add("clippy::needless_return", "unneeded `return` statement", e.range())
-            .parts(MACHINE, parts);
-    }
-}
-
-fn block_like_left(v: Node<'_>) -> bool {
-    let mut left = v;
-    while left.kind() == N::Binary
-        && let Some(a) = left.child_nodes().next()
-    {
-        left = a;
-    }
-    left.range() != v.range()
-        && (left.kind() == N::Block
-            || ["if", "match", "unsafe", "loop", "while", "for"]
-                .iter()
-                .any(|k| word(left, k)))
 }

@@ -8,6 +8,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
         let at = known.partition_point(|(f, _)| f.range().end <= n.range().start);
         known.get(at).filter(|(f, _)| f.range().start <= n.range().start)
     };
+    let mut types = Inferred::new(exports);
     for item in items(root) {
         for n in item.descendants() {
             match n.kind() {
@@ -51,12 +52,14 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                 }
                 N::Prefix => {
                     borrow(item, n, out);
+                    let (f, typed) = around(n).map_or((item, None), |(f, typed)| (*f, Some(typed)));
+                    references::deref_addrof(f, typed, n, exports, out);
                     if let Some((f, typed)) = around(n) {
                         references::check(typed, *f, n, false, out);
                     }
                 }
                 N::Postfix => {
-                    postfix(root, item, n, out);
+                    postfix(root, item, n, &mut types, out);
                     if let Some((f, typed)) = around(n) {
                         references::clone_on_copy(typed, *f, n, out);
                     }
@@ -85,16 +88,7 @@ fn shared(t: &str) -> bool {
 
 fn borrow(item: Node<'_>, n: Node<'_>, out: &mut Output) {
     let Some(x) = arg(n) else { return };
-    if let Some(v) = src(n).strip_prefix("*&")
-        && x.kind() == N::Prefix
-    {
-        out.add(
-            "clippy::deref_addrof",
-            "immediately dereferencing a reference",
-            n.range(),
-        )
-        .replace(MACHINE, v.to_owned());
-    } else if let Some(v) = src(n).strip_prefix("&*")
+    if let Some(v) = src(n).strip_prefix("&*")
         && ty(item, v).is_some_and(shared)
     {
         out.add("clippy::borrow_deref_ref", "deref on an immutable reference", n.range())
@@ -190,7 +184,7 @@ fn comparison(item: Node<'_>, n: Node<'_>, out: &mut Output) {
     }
 }
 
-fn postfix(root: Node<'_>, item: Node<'_>, n: Node<'_>, out: &mut Output) {
+fn postfix(root: Node<'_>, item: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>, out: &mut Output) {
     if let Some(v) = method(n, "deref")
         && ty(item, src(v)).is_some_and(|t| t.starts_with("&Box<"))
     {
@@ -203,22 +197,9 @@ fn postfix(root: Node<'_>, item: Node<'_>, n: Node<'_>, out: &mut Output) {
     }
     let (Some(v), Some(i)) = (first(n), arg(n)) else { return };
     if src(n).ends_with(']') {
-        if v.kind() == N::Aggregate {
-            if integer(i).is_some_and(|k| k >= v.child_nodes().count() as u64) {
-                out.add("clippy::out_of_bounds_indexing", "index is out of bounds", n.range());
-            }
-        } else if ty(item, src(v)) == Some("&str") {
-            out.add(
-                "clippy::string_slice",
-                "indexing into a string may panic if the index is within a UTF-8 character",
-                n.range(),
-            );
-        } else if src(i) != ".." {
-            if i.kind() == N::Range {
-                out.add("clippy::indexing_slicing", "slicing may panic", n.range());
-            } else {
-                out.add("clippy::indexing_slicing", "indexing may panic", n.range());
-            }
+        let exports = types.exports;
+        if let Some(typed) = holder(item, n.range().start).and_then(|f| types.of(f)) {
+            indexing::check(n, typed, exports, out);
         }
     } else if i.kind() == N::Prefix
         && let Some(p) = arg(i)

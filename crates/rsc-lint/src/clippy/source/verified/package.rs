@@ -3,11 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::*;
+use super::{minimum::Scopes, *};
 use crate::{
-    CheckError, Level,
-    catalog::{Entry, clippy},
-    clippy::{AttributeChecks, Decision, SourceChecks, SourcePolicy, types},
+    CheckError,
+    catalog::clippy,
+    clippy::{AttributeChecks, SourceChecks, types},
 };
 
 /// The settings of the package around one crate. The host reads them, and the check reads no file.
@@ -39,26 +39,68 @@ const EARLY: [&str; 5] = [
     "clippy::nonstandard_macro_braces",
 ];
 
+// The rules whose level another rule reads at its place.
+const READ: [&str; 3] = [pairs::RETURN, must_use::REASON, patterns::REDUNDANT];
+
+// Whether a rule is off in test code, by the settings of the package.
+fn off_in_tests(rule: &str, config: &ClippyConfig) -> bool {
+    let key = match rule {
+        "clippy::assigning_clones"
+        | "clippy::disallowed_names"
+        | "clippy::explicit_write"
+        | "clippy::missing_assert_message"
+        | "clippy::unnecessary_debug_formatting" => return true,
+        "clippy::incompatible_msrv" => return config.boolean("check-incompatible-msrv-in-tests") == Some(false),
+        "clippy::dbg_macro" => "allow-dbg-in-tests",
+        "clippy::expect_used" => "allow-expect-in-tests",
+        "clippy::indexing_slicing" => "allow-indexing-slicing-in-tests",
+        "clippy::panic" => "allow-panic-in-tests",
+        "clippy::print_literal"
+        | "clippy::print_stderr"
+        | "clippy::print_stdout"
+        | "clippy::print_with_newline"
+        | "clippy::println_empty_string" => "allow-print-in-tests",
+        "clippy::unwrap_used" => "allow-unwrap-in-tests",
+        "clippy::useless_vec" => "allow-useless-vec-in-tests",
+        _ => return false,
+    };
+    config.boolean(key) == Some(true)
+}
+
+// Whether `#[cfg(test)]` stands on the file or on an item or a statement that holds the offset.
+fn in_tests(root: Node<'_>, at: usize) -> bool {
+    let test = |n: Node<'_>| {
+        n.child_nodes().any(|a| {
+            let text: String = src(a).split_whitespace().collect();
+            a.kind() == N::Attribute && matches!(&*text, "#[cfg(test)]" | "#![cfg(test)]")
+        })
+    };
+    root.descendants()
+        .any(|n| matches!(n.kind(), N::File | N::Item | N::Statement | N::Block) && n.range().contains(&at) && test(n))
+}
+
 /// Check each module file of a crate in a build without tests. `level` gives the level of a rule before source
 /// attributes: from the `[lints]` table of Cargo, the command line or the default of the pinned driver.
 /// Apply the attributes of the crate root, of each `mod` item above a file and of the file. Drop each finding in code
 /// that the host `cfg` removes or in a `#[test]` function. Each result holds the index of its file in `facts`.
-/// A file with a syntax error or an unreadable policy gives its error and no finding.
+/// A file with a syntax error or an unreadable policy gives its error and no finding. Syntax that only needs a nightly
+/// feature is no error: the compiler checks the feature, as for the driver.
 pub fn check_crate<'f>(
     facts: &'f rsc_resolve::Crate<'_>,
     package: &Package<'_>,
     level: impl Fn(Entry<'static>) -> Level,
 ) -> Vec<(usize, Found<'f>)> {
     let config = package.config;
-    let minor = msrv(config, package.minor);
     let patch = match config.msrv() {
         Some([1, _, patch]) => u32::try_from(patch).unwrap_or(0),
         _ => package.patch,
     };
-    // A conditional attribute counts as inactive.
+    let version = (msrv(config, package.minor), patch);
+    // A conditional attribute that the host cannot decide counts as inactive.
     let policies: Vec<_> = facts
         .files()
-        .map(|(_, tree)| SourcePolicy::read(tree, 1 << 24, |_| false))
+        .enumerate()
+        .map(|(file, (_, tree))| SourcePolicy::read(tree, 1 << 24, |r| facts.active(file, &r) == Some(true)))
         .collect();
     let crate_policy = match policies.first() {
         Some(Ok(policy)) => policy,
@@ -97,28 +139,42 @@ pub fn check_crate<'f>(
         complexity: setting(config, "type-complexity-threshold", 250),
         vec_box: setting(config, "vec-box-size-threshold", 4096),
     };
-    let rust = (1, u16::try_from(minor).unwrap_or(u16::MAX));
     let types = rsc_analysis::Types::new(facts);
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
+    // A file has the version of its `mod` item, which stands in an earlier file.
+    let mut scopes: Vec<Scopes> = Vec::new();
     for (file, ((path, tree), policy)) in facts.files().zip(&policies).enumerate() {
+        let around = facts
+            .declaration(file)
+            .and_then(|(parent, offset)| Some(scopes.get(parent)?.at(offset)));
+        scopes.push(Scopes::read(tree.root(), around.unwrap_or(version)));
         // The selected branch of a `cfg_if!` is a second tree of its file. The file holds it as a macro call.
         if !seen.insert(path) {
             continue;
         }
-        let policy = match (tree.diagnostics().first(), policy) {
-            (Some(d), _) => Err(CheckError::Syntax(d.clone())),
-            (None, policy) => policy.as_ref().map_err(Clone::clone),
-        };
         let policy = match policy {
             Ok(policy) => policy,
             Err(e) => {
-                out.push((file, Err(e)));
+                out.push((file, Err(e.clone())));
                 continue;
             }
         };
         let root = tree.root();
-        let exports = Exports::new(facts, file).with_types(&types);
+        let scopes = &scopes[file];
+        // A check that reads one version runs once for each version of the file. A finding counts in the run of the
+        // version at its place.
+        let minors = scopes.minors();
+        let counts = |minor: u32, hit: &SourceMatch<'_>| scopes.at(hit.range.start).0 == minor;
+        let above: Vec<_> = READ
+            .into_iter()
+            .filter_map(clippy)
+            .map(|e| (e, inherit(file, e)))
+            .collect();
+        let exports = Exports {
+            levels: Some(Levels { above: &above, policy }),
+            ..Exports::new(facts, file).with_types(&types)
+        };
         // A rule can be on in part of the file when the file names it or one of its groups.
         let text = src(root);
         let named: BTreeSet<&str> = text
@@ -144,17 +200,36 @@ pub fn check_crate<'f>(
             )
             .map(|n| n.range())
             .collect();
-        let mut emit = |site: usize, hit: SourceMatch<'f>| {
+        let mut emit = |site: usize, since: u32, definition: Option<(usize, usize)>, hit: SourceMatch<'f>| {
             let r = &hit.range;
+            let minor = scopes.at(r.start).0;
+            if minor < since || !minimum::met(hit.rule, minor, root, r.start) {
+                return;
+            }
             let removed =
                 facts.active(file, r) == Some(false) || dead.iter().any(|d| d.start <= r.start && r.end <= d.end);
             if removed && !EARLY.contains(&hit.rule) {
                 return;
             }
-            if let Some(e) = clippy(hit.rule)
-                && let Some(Decision::Level(l)) = inherit(file, e).and_then(|i| policy.at(site, hit.rule, e.groups, i))
-                && l != Level::Allow
-            {
+            if off_in_tests(hit.rule, config) && (in_tests(root, r.start) || exports.above(in_tests)) {
+                return;
+            }
+            let Some(e) = clippy(hit.rule) else { return };
+            // The level at an offset of a file, or none where the rule is off or expected.
+            let on = |policy: &SourcePolicy<'_>, file: usize, at: usize| match policy.at(
+                at,
+                hit.rule,
+                e.groups,
+                inherit(file, e)?,
+            )? {
+                Decision::Level(l) if l != Level::Allow => Some(l),
+                _ => None,
+            };
+            let off = |(f, at): (usize, usize)| {
+                let policy = policies.get(f).and_then(|p| p.as_ref().ok());
+                policy.is_none_or(|p| on(p, f, at).is_none())
+            };
+            if let Some(l) = on(policy, file, site).filter(|_| !definition.is_some_and(off)) {
                 out.push((file, Ok((l, hit))));
             }
         };
@@ -177,38 +252,39 @@ pub fn check_crate<'f>(
             .collect::<BTreeMap<_, _>>()
             .into_iter()
             .collect();
-        for group in [
+        for mut group in [
+            // `0` is a start value: a group that depends on the Rust version gets each version before its run.
             Group::Signatures,
             Group::Bindings(4),
-            Group::Operators(minor),
-            Group::Patterns(minor),
+            Group::Operators(0),
+            Group::Patterns(0),
             Group::Loops,
             Group::Format {
-                minor,
+                minor: 0,
                 mixed: true,
                 macros: package.macros,
             },
             Group::Docs(None),
             Group::Numbers,
-            Group::Booleans(minor),
+            Group::Booleans(0),
             Group::Spans,
             Group::Statements,
             Group::Storage,
-            Group::Definitions(minor),
+            Group::Definitions(0),
             Group::Strings,
             Group::Lifetimes,
             Group::Traits,
             Group::Members,
             Group::Branches,
             Group::Options,
-            Group::Arithmetic(minor),
+            Group::Arithmetic(0),
             Group::Expressions,
             Group::Collections,
-            Group::Iterators(minor),
+            Group::Iterators(0),
             Group::Borrows,
             Group::Platform,
             Group::External,
-            Group::Standard(minor),
+            Group::Standard(0),
             Group::Imports {
                 limit: 2,
                 rename: ("", ""),
@@ -245,29 +321,46 @@ pub fn check_crate<'f>(
             Group::Flow(&[]),
             Group::Macros(&[]),
         ] {
-            // The only error is invalid UTF-8, a syntax error that stopped the file above.
-            for report in check_configured(root, group, enabled, Some(exports), config).unwrap_or_default() {
-                // An included report refers to other source.
-                if !report.included {
+            let runs = if group.minor().is_some() {
+                &minors[..]
+            } else {
+                &minors[..1]
+            };
+            for &minor in runs {
+                if let Some(m) = group.minor() {
+                    *m = minor;
+                }
+                // The only error is invalid UTF-8, a syntax error that stopped the file above.
+                for report in compare(root, group, enabled, Some(exports), config).unwrap_or_default() {
                     let hit = report.finding;
-                    emit(hit.range.end.saturating_sub(1).max(hit.range.start), hit);
+                    // An included report refers to other source.
+                    if !report.included && (runs.len() == 1 || counts(minor, &hit)) {
+                        let site = hit.range.end.saturating_sub(1).max(hit.range.start);
+                        emit(site, report.since, report.definition, hit);
+                    }
                 }
             }
         }
         let mut versions = Output::default();
-        versions::run(root, &mut versions, exports, (minor, patch));
+        versions::run(root, &mut versions, exports, scopes);
         for report in versions.0 {
             let hit = report.finding;
-            emit(hit.range.start, hit);
+            emit(hit.range.start, 0, None, hit);
         }
-        let mut checks = SourceChecks::default().minimum(minor).exports(exports);
-        for node in root.descendants() {
-            checks.visit(node, |_, _| true, |hit| emit(hit.site, hit));
-        }
-        // The policy read above succeeded on the same tree, so this check has no other error.
-        if let Ok((_, found)) = AttributeChecks::new(|_| true).check(tree, usize::MAX, rust, |_| true) {
-            for hit in found {
-                emit(hit.site, hit);
+        for &minor in &minors {
+            let mut own = |hit: SourceMatch<'f>| {
+                if counts(minor, &hit) {
+                    emit(hit.site, 0, None, hit);
+                }
+            };
+            let mut checks = SourceChecks::default().minimum(minor).exports(exports);
+            for node in root.descendants() {
+                checks.visit(node, |_, _| true, &mut own);
+            }
+            let rust = (1, u16::try_from(minor).unwrap_or(u16::MAX));
+            // The policy read above succeeded on the same tree, so this check has no other error.
+            if let Ok((_, found)) = AttributeChecks::new(|_| true).check(tree, usize::MAX, rust, |_| true) {
+                found.into_iter().for_each(&mut own);
             }
         }
         // Each field type, and each signature outside a trait impl.
@@ -286,7 +379,7 @@ pub fn check_crate<'f>(
                 && let Some(ty) = child(node, N::Type)
                 && let Ok(Some(hit)) = limits.check(ty, exported(node), None)
             {
-                emit(hit.site, hit);
+                emit(hit.site, 0, None, hit);
             }
             if function(node)
                 && child(node, N::Block).is_some()
@@ -296,7 +389,9 @@ pub fn check_crate<'f>(
                 && let Ok(found) = limits.signature(node, exported(node))
             {
                 for hit in found {
-                    emit(hit.site, hit);
+                    // `core` has the trait `Error` from this version.
+                    let error = hit.rule == "clippy::result_unit_err" && exports.no_std() != Some(false);
+                    emit(hit.site, if error { 81 } else { 0 }, None, hit);
                 }
             }
         }

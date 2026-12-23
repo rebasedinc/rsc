@@ -1,5 +1,5 @@
 //! Compare resolved Rust input, alternate editions and policy interactions against the pinned driver.
-use super::{cases, source_finding, spelling::Finding};
+use super::{cases, same, source_finding, spelling::Finding};
 use rsc_lint::clippy::config::ClippyConfig;
 use rsc_lint::clippy::verified::{Group, check, check_configured};
 use rsc_syntax::Edition;
@@ -19,10 +19,13 @@ fn configured(source: &str, group: Group<'_>, expected: fn(bool) -> Vec<Finding>
             .chain(std::iter::once(Some("")))
             .chain(rules.iter().copied().map(Some))
         {
+            // The level of `implicit_return` changes the edit of another rule. The driver run turns only the rules of the
+            // table on.
+            let style = "clippy::implicit_return";
             let hits = check_configured(
                 tree.root(),
                 group,
-                |rule| selected.is_none_or(|r| r == rule),
+                |rule| selected.map_or_else(|| rule != style || rules.contains(rule), |r| r == rule),
                 None,
                 config,
             )
@@ -38,18 +41,14 @@ fn configured(source: &str, group: Group<'_>, expected: fn(bool) -> Vec<Finding>
                 // With each rule on, Clippy leaves a `ref` pattern to `ref_patterns`.
                 rows.retain(|h| h.rule != "clippy::toplevel_ref_arg");
             }
-            let mut actual = hits.into_iter();
-            for row in rows {
-                let hit = actual.next().expect("missing expected diagnostic");
+            let actual = hits
+                .into_iter()
+                .map(|h| (source_finding(h.finding), (h.included, h.locations)));
+            let rows = rows.into_iter().map(|row| {
                 let context = context(&row);
-                assert_eq!(source_finding(hit.finding), row, "{edition:?} {selected:?}");
-                assert_eq!((hit.included, hit.locations), context, "{row:?}");
-            }
-            assert!(
-                actual.as_slice().is_empty(),
-                "extra {selected:?} {:?}",
-                actual.as_slice()
-            );
+                (row, context)
+            });
+            same(actual.collect(), rows.collect(), &format!("{edition:?} {selected:?}"));
         }
     }
 }
@@ -719,7 +718,7 @@ fn e(ref x: u8) -> u8 { *x }";
     // The guard of a lock takes no buffer. A child that a binding keeps can still be waited for.
     // The compared value of a pattern must be the parameter of the closure.
     let input = b"fn a(l: &RwLock<u8>) { l.read().unwrap(); }
-fn b(mut f: File, buf: &mut [u8]) { f.read(buf).unwrap(); }
+fn b(mut f: std::fs::File, buf: &mut [u8]) { use std::io::Read; f.read(buf).unwrap(); }
 fn c() { std::process::Command::new(\"true\").spawn().unwrap(); }
 fn d() { let mut c = std::process::Command::new(\"true\").spawn().unwrap(); c.wait().unwrap(); }
 fn e(s: &str, x: char) -> usize { s.split(|c: char| x == 'a' || x == 'b').count() }
@@ -1095,8 +1094,9 @@ fn nonzero_divisors() {
     );
 }
 
-/// Keep an index used by arithmetic and an option read after mutation. Do not move work before a call. The edit of
-/// `needless_range_loop` keeps the body and names the item with a placeholder, as the driver does.
+/// Keep an index used by arithmetic. An option that the branch changes before the read has no known variant, so the
+/// rule stays silent. Do not move work before a call. The edit of `needless_range_loop` keeps the body and names the
+/// item with a placeholder, as the driver does.
 #[test]
 fn evaluation_order() {
     let input = "fn f(a:&[u8]){for i in 0..a.len(){see(a[i]+1);}}";
@@ -1105,7 +1105,7 @@ fn evaluation_order() {
         [Some("fn f(a:&[u8]){for <item> in &a{see(a[i]+1);}}".to_owned())]
     );
     let input = "fn f(mut v:Option<u32>){if v.is_some(){v=Some(3);take(v.unwrap());}}";
-    assert_eq!(proposals(input, Group::Options, "clippy::unnecessary_unwrap"), [None]);
+    assert_eq!(proposals(input, Group::Options, "clippy::unnecessary_unwrap"), []);
     let input = "fn f(){if flag(){take(1);a();}else{take(1);b();}}";
     assert_eq!(
         proposals(input, Group::Branches, "clippy::branches_sharing_code"),
@@ -1158,12 +1158,18 @@ fn observed_storage() {
     );
 }
 
-/// The strip binding must be fresh. An escaped prefix has a different byte count from its source spelling.
+/// The strip binding must be fresh, so a function that uses the name `stripped` gets the placeholder of the driver. An
+/// escaped prefix has a different byte count from its source spelling. The index 2 does not strip the one byte of `\n`.
 #[test]
 fn prefix_edits() {
     let rule = "clippy::manual_strip";
     let input = r#"fn keep(s:&str,stripped:&str){if s.starts_with("a"){let _=&s[1..];}}"#;
-    assert_eq!(proposals(input, Group::Standard(u32::MAX), rule), [None]);
+    let placeholder =
+        r#"fn keep(s:&str,stripped:&str){if let Some(<stripped>) = s.strip_prefix("a") {let _=<stripped>;}}"#;
+    assert_eq!(
+        proposals(input, Group::Standard(u32::MAX), rule),
+        [Some(placeholder.to_owned())]
+    );
     let escaped = r#"fn keep(s:&str){if s.starts_with("\n"){let _=&s[2..];}}"#;
     assert_eq!(proposals(escaped, Group::Standard(u32::MAX), rule), []);
 }
@@ -1227,13 +1233,14 @@ fn boolean_operands() {
     );
 }
 
-/// The dereference belongs to the value. A method on the reference would return a bool before the dereference.
+/// A method call dereferences its receiver, so the edit drops the `*` of the comparison. A `*` that stays before the
+/// call would apply to the `bool` that the method returns.
 #[test]
 fn boolean_receivers() {
     let input = "fn f(s:&&str,v:&Option<u8>)->bool{*s == \"\" && *v == None}";
     for (rule, before, after) in [
-        ("clippy::comparison_to_empty", "*s == \"\"", "(*s).is_empty()"),
-        ("clippy::partialeq_to_none", "*v == None", "(*v).is_none()"),
+        ("clippy::comparison_to_empty", "*s == \"\"", "s.is_empty()"),
+        ("clippy::partialeq_to_none", "*v == None", "v.is_none()"),
     ] {
         assert_eq!(
             proposals(input, Group::Booleans(u32::MAX), rule),
@@ -1312,7 +1319,7 @@ fn boolean_return_guards() {
     assert_eq!(
         proposals(input, Group::Booleans(u32::MAX), rule),
         [
-            Some(input.replace("if x||b{return false;} true", "!(x||b)")),
+            Some(input.replace("if x||b{return false;} true", "!(x || b)")),
             Some(input.replace("if g(a){return true;}false", "g(a)")),
         ]
     );
@@ -1398,7 +1405,9 @@ fn boolean_method_branch() {
     let input = "fn f(a:bool,b:bool,s:&str)->bool{if a||b {s.is_empty()}else{false}}";
     assert_eq!(
         proposals(input, Group::Booleans(u32::MAX), "clippy::ifs_as_logical_ops"),
-        [Some("fn f(a:bool,b:bool,s:&str)->bool{(a||b) && s.is_empty()}".into())]
+        [Some(
+            "fn f(a:bool,b:bool,s:&str)->bool{(a || b) && s.is_empty()}".into()
+        )]
     );
 }
 
@@ -1603,9 +1612,10 @@ async fn d(x: Option<u8>) -> Option<u8> {
 }
 
 /// The pinned `unnecessary_map_or` reports `map_or(false, f)` from Rust 1.70, and `map_or(true, f)` on an `Option`
-/// from Rust 1.82. The edit names the variant when the file shows it, also through `as_ref`. A comparison with the bare
-/// closure parameter on one side can take another edit, so it gets none. A receiver of another stated type has its
-/// own `map_or`. Before, `|x| *x == 3` withheld the edit (proc-macro-error-attr), and `w.map_or` was reported.
+/// from Rust 1.82. The edit names the variant when the file shows it, also through `as_ref`. A comparison of the bare
+/// closure parameter with a value becomes a comparison with `Some(value)`, which each Rust version accepts. A receiver
+/// of another stated type has its own `map_or`. Before, `|x| *x == 3` withheld the edit (proc-macro-error-attr), and
+/// `w.map_or` was reported.
 #[test]
 fn map_or_forms() {
     let input = "fn f(a: Option<u8>, r: Result<u8, E>, s: &str, w: W) {
@@ -1633,12 +1643,13 @@ fn map_or_forms() {
         "a.as_ref().map_or(false, |x| *x == 3)",
         "a.as_ref().is_some_and(|x| *x == 3)",
     );
+    let equal = edit("a.map_or(false, |x| x == 3)", "a == Some(3)");
     assert_eq!(
         found(u32::MAX),
-        [some.clone(), ok.clone(), None, none, None, adapted.clone()]
+        [some.clone(), ok.clone(), None, none, equal.clone(), adapted.clone()]
     );
-    assert_eq!(found(81), [some, ok, None, None, adapted]);
-    assert!(found(69).is_empty());
+    assert_eq!(found(81), [some, ok, None, equal.clone(), adapted]);
+    assert_eq!(found(69), [equal]);
 }
 
 /// A restricted item such as `pub(crate)` is not exported. Clippy reports an item without its documentation.
@@ -2244,6 +2255,7 @@ fn t(x:u8,v:Vec<u8>)->u8{let mut n=x;for x in v{n+=x;}n}";
 /// when the crate exports the trait and the type. A check of inherent methods misses both.
 /// A private type, a private trait and `#[inline]` give no finding. Neither does an item of a private inline module.
 /// rustc reads the outer name of the type only, so a reference, a slice and a tuple take the visibility of the trait.
+/// Parentheses around a type are no tuple.
 #[test]
 fn exported_trait_methods() {
     let input = b"use std::fmt;
@@ -2262,11 +2274,13 @@ impl Q for A {}
 mod inner { pub struct D; impl Default for D { fn default() -> Self { D } } pub trait S { fn t(&self) {} } }
 impl P for &A { fn q(&self) {} }
 impl P for [A] { fn q(&self) {} }
-impl P for (A, B) { fn q(&self) {} }";
+impl P for (A, B) { fn q(&self) {} }
+pub struct C; impl P for (C) { fn q(&self) {} }
+struct E; impl P for (E) { fn q(&self) {} }";
     let message = "missing `#[inline]` on a publicly callable function";
     assert_eq!(
         by_line(input, Group::Members, "clippy::missing_inline_in_public_items"),
-        [3, 5, 7, 9, 11, 14, 15, 16].map(|line| (line, message.to_owned()))
+        [3, 5, 7, 9, 11, 14, 15, 16, 17].map(|line| (line, message.to_owned()))
     );
 }
 

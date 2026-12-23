@@ -71,6 +71,24 @@ pub fn clippy(name: &str) -> Option<Entry<'static>> {
     Some(pinned::RULES[index])
 }
 
+/// Whether each row names a pinned Clippy rule, in the order of the catalog. A table by rule name can check itself with
+/// this function when it compiles.
+pub(crate) const fn listed(rows: &[(&str, u32, u32)]) -> bool {
+    let (mut row, mut rule) = (0, 0);
+    while row < rows.len() && rule < pinned::RULES.len() {
+        let (a, b) = (rows[row].0.as_bytes(), pinned::RULES[rule].name.as_bytes());
+        let mut i = 0;
+        while i < a.len() && i < b.len() && a[i] == b[i] {
+            i += 1;
+        }
+        if i == a.len() && i == b.len() {
+            row += 1;
+        }
+        rule += 1;
+    }
+    row == rows.len()
+}
+
 impl<'a> Rules<'a> {
     /// List the selected definitions, including disabled rules, followed by the pinned driver inventory.
     /// The returned entries borrow only the original definitions.
