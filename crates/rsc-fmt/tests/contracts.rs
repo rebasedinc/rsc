@@ -1573,22 +1573,20 @@ fn macro_argument_follows_the_method_indent() {
     }
 }
 
-/// Rustfmt keeps a method statement when a macro in it cannot fit. The macro moves to its own row, because its rows have a fixed place.
-/// Moving only the opening row splits the literal layout.
+/// Rustfmt keeps a method statement when a macro in it cannot fit. With a short row it writes the layout below. The rows
+/// of the macro move, and the text of the literal keeps its place.
 #[test]
-fn an_overwide_macro_argument_takes_its_own_row() {
+fn an_overwide_macro_row_keeps_the_call_around_it() {
     let source = br##"fn test(){build().add(x! {
             r#"head
             123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890"#,
         });}
 "##;
     let expected = br##"fn test() {
-    build().add(
-        x! {
-            r#"head
+    build().add(x! {
+        r#"head
             123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890"#,
-        },
-    );
+    });
 }
 "##;
     for style in STYLES {
@@ -13621,4 +13619,87 @@ fn a_trigram_has_one_column() {
 }
 ";
     check_launch_pairs(source.as_bytes(), source.as_bytes());
+}
+
+/// No layout can change the rows inside a string, so they do not decide the layout around it. Rustfmt keeps this text
+/// with short rows, and it has no layout with a long one. The formatter then gave each macro call its own rows.
+#[test]
+fn a_long_row_in_a_macro_string_keeps_the_call_around_it() {
+    let source = br##"fn f() {
+    lockfile
+        .write_str(&formatdoc! {r#"
+        version = 1
+        wheel = { url = "https://files.example.org/packages/ef/a6/62565a6e1cf69e10f5727360368e451d4b7f58be/a.whl" }
+    "#})
+        .unwrap();
+    lockfile.write_str(indoc! {r#"
+        wheel = { url = "https://files.example.org/packages/ef/a6/62565a6e1cf69e10f5727360368e451d4b7f58be/a.whl" }
+    "#})?;
+}
+"##;
+    check_launch_pairs(source, source);
+}
+
+/// Style 2024 keeps the rows of a string in a comment and moves the others. A comment inside the string does not end it.
+/// The formatter ended the string there. Then a row of the string with one space moved the complete comment.
+#[test]
+fn a_comment_in_a_quoted_part_of_a_comment_keeps_its_rows() {
+    let source = b"fn f() {
+    a();
+    /* later
+    let fix = (
+        \"if (a) {
+    } /* one */
+ else {
+ }\",
+    );
+    */
+    b();
+}
+";
+    for edition in EDITIONS {
+        check(source, source, edition, StyleEdition::E2024);
+    }
+    formatter_check::input(source);
+}
+
+/// A method starts at the indentation of its string when the last row of the string has at most four columns. The
+/// formatter counted the bytes of that row, so a character with two bytes moved the method.
+#[test]
+fn the_columns_of_the_last_string_row_place_the_method() {
+    let source = "fn f() {
+    let state = \"
+    fn work() {}
+    \\tˇ\"
+    .unindent();
+    let state = \"
+    fn work() {}
+    \\tab\"
+        .unindent();
+}
+";
+    check_launch_pairs(source.as_bytes(), source.as_bytes());
+}
+
+/// Rustfmt counts the bytes of a name in front of a list and at the end of a path. The formatter counted columns when a
+/// call or an operator fits on one row, so rustfmt moved the text again.
+#[test]
+fn a_name_needs_room_for_its_bytes() {
+    let source = "fn f() {
+    let safe_delete_offset = floor_character_boundary_é(&deleted, delete_offset.min(deleted_range));
+    let safe_delete_offset = floor_character_boundary_e(&deleted, delete_offset.min(deleted_range));
+    let rejected_by_reader = stream.overread_by() > 0 && (first_component_has_error || is_a_stripé);
+    let rejected_by_reader = stream.overread_by() > 0 && (first_component_has_error || is_a_stripe);
+}
+";
+    let expected = "fn f() {
+    let safe_delete_offset =
+        floor_character_boundary_é(&deleted, delete_offset.min(deleted_range));
+    let safe_delete_offset = floor_character_boundary_e(&deleted, delete_offset.min(deleted_range));
+    let rejected_by_reader =
+        stream.overread_by() > 0 && (first_component_has_error || is_a_stripé);
+    let rejected_by_reader = stream.overread_by() > 0 && (first_component_has_error || is_a_stripe);
+}
+";
+    check_launch_pairs(source.as_bytes(), expected.as_bytes());
 }

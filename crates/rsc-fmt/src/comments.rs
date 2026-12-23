@@ -161,15 +161,20 @@ fn classes(s: &[u8]) -> Vec<Class> {
             Kind::LineComment(_) | Kind::BlockComment(Doc::Inner | Doc::Outer) => found[lo..hi].fill(Class::Doc),
             Kind::BlockComment(Doc::None) => {
                 found[lo..hi].fill(Class::Comment);
-                let mut quoted = false;
+                // A string can hold a whole comment. The end of an outer comment also ends the string.
+                let (mut quoted, mut inner) = (false, 0usize);
                 for i in lo + 2..hi {
-                    if quoted && !s[i..].starts_with(b"*/") {
+                    let close = s[i..].starts_with(b"*/");
+                    if quoted && !(close && inner == 0) {
                         found[i] = Class::Quoted;
                     }
                     if s[i] == b'"' {
-                        quoted = !quoted;
-                    } else if s[i..].starts_with(b"*/") {
-                        quoted = false;
+                        (quoted, inner) = (!quoted, 0);
+                    } else if quoted && s[i..].starts_with(b"/*") {
+                        inner += 1;
+                    } else if close {
+                        quoted &= inner > 0;
+                        inner = inner.saturating_sub(1);
                     }
                 }
             }

@@ -79,7 +79,9 @@ impl<'a> Engine<'a> {
             }
             let ident = self.buf.width(d.ident);
             if count > 0 {
-                self.slack = self.slack.max(3usize.saturating_sub(ident));
+                // The real rule counts the bytes of the name.
+                let extra = self.buf.extra_bytes(d.ident).max(3usize.saturating_sub(ident));
+                self.slack = self.slack.max(extra);
             }
             // The real rule gives the last item only the room that the limit leaves.
             let restricted = d.items.last().is_some_and(|&last| {

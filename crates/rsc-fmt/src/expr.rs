@@ -1194,7 +1194,7 @@ impl<'a> Engine<'a> {
             | K::Loop
             | K::For
             | K::Match => self.buf.is_multi(t),
-            K::Lit => self.buf.is_multi(t) && last_line(self.buf.get(t)).trim_ascii().len() <= self.cfg.tab,
+            K::Lit => self.buf.is_multi(t) && self.buf.trimmed_last_width(t) <= self.cfg.tab,
             _ => false,
         }
     }

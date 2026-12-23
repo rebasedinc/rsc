@@ -551,7 +551,7 @@ impl<'a> Engine<'a> {
                 })
                 .unwrap_or_else(|| e.unchanged(lo, hi, inner.width()))
         });
-        let t = if self.relaxed { self.clip_rows(t) } else { t };
+        let t = self.fixed_rows(t);
         let jump = matches!(self.kind(x), K::Ret | K::Continue | K::Break) && !self.is_read(x);
         let semi = if jump { ";" } else { "" };
         Some(self.buf.cat(&[

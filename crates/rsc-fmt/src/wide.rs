@@ -218,6 +218,11 @@ impl<'a> Engine<'a> {
         self.clip_rows_to(t, self.cfg.max)
     }
 
+    /// The same when the rules look for the fewest columns past the limit.
+    pub(crate) fn fixed_rows(&mut self, t: Text) -> Text {
+        if self.relaxed { self.clip_rows(t) } else { t }
+    }
+
     /// The same with another limit for the last row.
     pub(crate) fn clip_rows_to(&mut self, t: Text, last: usize) -> Text {
         let s = self.buf.get(t);

@@ -83,7 +83,8 @@ impl<'a> Engine<'a> {
             } else {
                 self.moved(n.a, n.hi, shape)
             };
-            return Some(self.buf.cat(&[P::T(ident), P::S(" "), P::T(body)]));
+            let t = self.buf.cat(&[P::T(ident), P::S(" "), P::T(body)]);
+            return Some(self.fixed_rows(t));
         }
         if n.flags & (PARSED | LAZY | SELECT | ITEMS) == 0 {
             self.lost = true;
@@ -176,7 +177,7 @@ impl<'a> Engine<'a> {
     /// The source of a call that has no layout. Its rows move when only delimiters stand on the last one.
     fn unparsed(&mut self, id: Id, shape: Shape) -> R {
         let t = self.unparsed_rows(id, shape)?;
-        Some(if self.relaxed { self.clip_rows(t) } else { t })
+        Some(self.fixed_rows(t))
     }
 
     fn unparsed_rows(&mut self, id: Id, shape: Shape) -> R {
@@ -323,6 +324,7 @@ impl<'a> Engine<'a> {
         });
         let (open, close) = if style == b'(' { ("(", ")") } else { ("[", "]") };
         let list = self.buf.bytes(out.trim_ascii());
+        let list = self.fixed_rows(list);
         Some(self.buf.cat(&[
             P::T(ident),
             P::S(open),
@@ -386,7 +388,7 @@ impl<'a> Engine<'a> {
         }
         let nested = Shape::indented(self.cfg.max, shape.indent.deeper(self.cfg.tab));
         let list = self.outside(|e| {
-            let texts: Vec<R> = kids.iter().map(|k| e.select_arm(*k, nested)).collect();
+            let texts: Vec<R> = kids.iter().map(|k| e.freely(|e| e.select_arm(*k, nested))).collect();
             let spans: Vec<(u32, u32)> = kids.iter().map(|k| (ast.get(*k).lo, ast.get(*k).hi)).collect();
             let items = e.itemize(&spans, &texts, n.a + 1, n.hi, close, "}");
             let mut f = Format::new(nested, Tactic::Vertical);

@@ -20,6 +20,9 @@ impl<'a> Engine<'a> {
             let seg = self.ast.get(self.ast.kid(id, 0));
             if seg.flags & (ANGLE | PAREN) == 0 {
                 let name = Text::source(seg.a, seg.b);
+                if self.flat_mode {
+                    self.slack = self.slack.max(self.buf.extra_bytes(name));
+                }
                 return if name.len() <= shape.width {
                     Some(name)
                 } else if self.relaxed && !self.flat_mode {
@@ -87,6 +90,8 @@ impl<'a> Engine<'a> {
             let s = self.segment(*seg, at, expression)?;
             t = self.buf.cat(&[P::T(t), P::T(s)]);
         }
+        // The rule of a segment needs room for its bytes.
+        self.slack = self.slack.max(self.buf.extra_bytes(t));
         Some(t)
     }
 
