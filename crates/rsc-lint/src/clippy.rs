@@ -34,7 +34,7 @@ pub use precedence::{PrecedenceMatch, precedence};
 pub use raw::{NEEDLESS_RAW_STRINGS, RawStringMatch, raw_string};
 pub use source::{
     AttributeChecks, ItemError, ItemMatch, ItemOrigin, SINGLE_COMPONENT_PATH_IMPORTS, SourceChecks, SourceItem,
-    SourceMatch, calls, casts, conversions, expressions, import_deletions, macros, types, verified,
+    SourceMatch, casts, conversions, expressions, import_deletions, macros, types, verified,
 };
 pub use visibility::{VisibilityMatch, item_visibility};
 

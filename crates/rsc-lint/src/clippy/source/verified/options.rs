@@ -569,7 +569,8 @@ fn if_let_else<'a>(
     let name = symbol(slice(inner, token.clone()));
     let chain = ancestors(f, n);
     let owner = chain.iter().rev().copied().find(|a| function(*a)).unwrap_or(f);
-    let (Some(yes), Some(no)) = (result(some), result(none)) else {
+    let given = |n: Node<'a>| if n.kind() == N::Block { result(n) } else { Some(n) };
+    let (Some(yes), Some(no)) = (given(some), given(none)) else {
         return;
     };
     // A literal, a name or a constructor call is a value. A call can give the unit type.
@@ -801,17 +802,6 @@ fn names(root: Node<'_>) -> Vec<&str> {
     bound(root).into_iter().map(|(t, p)| symbol(slice(p, t))).collect()
 }
 
-// The value of a branch: the last expression of its block.
-fn result(body: Node<'_>) -> Option<Node<'_>> {
-    if body.kind() != N::Block {
-        return Some(body);
-    }
-    body.child_nodes()
-        .last()
-        .filter(|s| s.kind() == N::Statement && !src(*s).ends_with(';') && !word(*s, "let"))
-        .and_then(|s| s.child_nodes().find(|v| v.kind() != N::Attribute))
-}
-
 // Whether `n` names the local `key`: a name that follows no dot, or an inline format argument.
 pub(super) fn mentions(n: Node<'_>, key: &str) -> bool {
     n.tokens().any(|(kind, r)| {
@@ -836,7 +826,7 @@ fn built(v: Node<'_>) -> bool {
 }
 
 // Whether control stays in `n`: no `return`, `?`, `.await` or `yield`, and no `break` or `continue` of an outer loop.
-// A closure and an item keep their own exits. A macro argument is read as tokens.
+// A closure and an item keep their own exits. An opaque macro argument is read as tokens.
 fn stays(n: Node<'_>, looped: bool) -> bool {
     let text = src(n);
     let leaves = (word(n, "break") || word(n, "continue")) && (!looped || text.contains('\''));
@@ -845,7 +835,7 @@ fn stays(n: Node<'_>, looped: bool) -> bool {
         N::Expression if closure(n) => return true,
         N::Expression if word(n, "return") || word(n, "yield") || leaves => return false,
         N::Postfix if text.ends_with('?') || text.ends_with(".await") => return false,
-        N::TokenTree => {
+        N::TokenTree if opaque(n) => {
             return !n
                 .tokens()
                 .any(|(_, r)| matches!(slice(n, r), "?" | "return" | "break" | "continue" | "await" | "yield"));

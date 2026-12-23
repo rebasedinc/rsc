@@ -123,9 +123,8 @@ pub(crate) struct Names {
     pub(crate) parent: Option<usize>,
     /// A block of a body. A name that it lacks can come from the scope around it.
     pub(crate) block: bool,
-    /// A glob import of another crate can bind any name here. With `true`, each such import names the standard
-    /// library.
-    pub(crate) open: Option<bool>,
+    /// The path of each glob import of another crate. Such an import can bind any name here.
+    pub(crate) open: Vec<Box<str>>,
     pub(crate) types: BTreeMap<Box<str>, Option<Named>>,
     pub(crate) values: BTreeMap<Box<str>, Option<Named>>,
 }
@@ -140,6 +139,11 @@ impl Names {
             self.types.get(name)
         }
     }
+}
+
+// Whether the path of an import names the standard library.
+fn standard(path: &str) -> bool {
+    matches!(path.split("::").next(), Some("std" | "core" | "alloc"))
 }
 
 /// A table from the file and the start of a definition to a scope.
@@ -296,10 +300,23 @@ impl<'s> Loaded<'s> {
 impl<'s> Crate<'s> {
     /// Read the crate whose root file is `root`. `load` returns the source of a path, or `None` for no file.
     /// A path is relative to the base of the loader and uses `/` between components.
+    /// Each tree holds the arguments of the standard macros ([`SyntaxTree::open`]).
     pub fn read(root: &str, input: &Input<'_>, load: &mut dyn FnMut(&str) -> Option<&'s [u8]>) -> Self {
-        let loaded = Loaded::read(root, input, true, |path| {
+        let mut loaded = Loaded::read(root, input, true, |path| {
             Ok(load(path).map(|bytes| parse(bytes, input.edition)))
         });
+        // A macro of the crate can read other input than the standard macro with its name.
+        let own: BTreeSet<Vec<u8>> = loaded
+            .files
+            .iter()
+            .flat_map(|(_, tree)| collect::macros(tree))
+            .collect();
+        let open = |tree: SyntaxTree<'s>| tree.open(|name| !own.contains(name));
+        loaded.files = loaded
+            .files
+            .into_iter()
+            .map(|(path, tree)| (path, open(tree)))
+            .collect();
         Self::from_loaded(loaded, input, None)
     }
 
@@ -445,8 +462,8 @@ impl<'s> Crate<'s> {
                         if let Some(bound) = names.get(name, value) {
                             break Some(bound);
                         }
-                        if let Some(standard) = names.open {
-                            open = Some(standard && open.unwrap_or(true));
+                        if !names.open.is_empty() {
+                            open = Some(open.unwrap_or(true) && names.open.iter().all(|path| standard(path)));
                         }
                         match names.parent.filter(|_| names.block) {
                             Some(parent) => at = parent,
@@ -475,6 +492,15 @@ impl<'s> Crate<'s> {
             }
         }
         foreign.map(Named::Foreign).or(found)
+    }
+
+    /// The path of each glob import of another crate that can bind a name where the definition at `start` of file
+    /// `file` writes it, such as `std::collections`.
+    pub fn globs(&self, file: usize, start: usize) -> impl Iterator<Item = &str> {
+        let scope = self.resolving.get(&(file, start)).and_then(|s| self.names.get(*s));
+        // A parent has a smaller index than its scope, so the walk ends.
+        let above = |names: &&Names| self.names.get(names.parent.filter(|_| names.block)?);
+        std::iter::successors(scope, above).flat_map(|names| names.open.iter().map(|path| &**path))
     }
 
     /// Each tree of the crate with the path of its file. Index 0 is the crate root.

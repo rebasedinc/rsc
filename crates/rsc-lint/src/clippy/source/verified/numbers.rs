@@ -48,9 +48,6 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
                             conditional(span, parts, nested, (*f, &mut types), out);
                         }
                     }
-                    if !consts.iter().any(|r| r.contains(&n.range().start)) {
-                        asserted(n, out);
-                    }
                 }
                 N::Postfix => {
                     if let Some(bound) = method(n, "min")
@@ -558,45 +555,6 @@ fn contains(span: Span, a: Node<'_>, o: &str, b: Node<'_>, out: &mut Output) {
         && balanced(slice(a, rest.range().start..b.range().end))
     {
         contains(rest.range().start..b.range().end, rest, o, b, out);
-    }
-}
-
-// The condition of `assert!` and `debug_assert!` is authored code, and the driver checks it as other code (cesu8,
-// snap, yasna). A parenthesized operation keeps the range of its parentheses, as in the main loop.
-fn asserted(n: Node<'_>, out: &mut Output) {
-    let (Some(path), Some(g)) = (first(n), child(n, N::TokenTree)) else {
-        return;
-    };
-    if !matches!(src(path).rsplit("::").next(), Some("assert" | "debug_assert"))
-        || slice(n, path.range().end..g.range().start).trim() != "!"
-    {
-        return;
-    }
-    let Some(tree) = g.parse_expression() else { return };
-    let Some(test) = first(tree.root()) else { return };
-    let mut group: Option<(Span, Span)> = None;
-    for x in test.descendants() {
-        let here = x.range();
-        if x.kind() == N::Aggregate
-            && src(x).starts_with('(')
-            && let Some(content) = one(x)
-        {
-            let outer = group
-                .take()
-                .filter(|(_, inner)| *inner == here)
-                .map_or_else(|| here.clone(), |(outer, _)| outer);
-            group = Some((outer, content.range()));
-        }
-        if let Some([a, o, b]) = binary(x)
-            && x.kind() == N::Binary
-            && matches!(src(o), "&&" | "||" | "&" | "|")
-        {
-            let span = group
-                .clone()
-                .filter(|(_, inner)| *inner == here)
-                .map_or(here, |(outer, _)| outer);
-            contains(span, a, src(o), b, out);
-        }
     }
 }
 

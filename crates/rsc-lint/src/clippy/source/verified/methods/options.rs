@@ -105,14 +105,14 @@ pub(super) fn bind<'a>(
         ..
     }) = body.constructed(value)
         && v == variant
-        && !returns(inner)
+        && !returns(inner, "")
     {
         let text = format!("{}.{good}({} {})", src(call.receiver), closure.header(), src(inner));
         out.add(RULE, message, whole).replace(MACHINE, text);
         return true;
     }
     let mut found = Vec::new();
-    if !wrapped(value, variant, true, &mut found) || found.is_empty() || found.iter().any(|(_, v)| returns(*v)) {
+    if !wrapped(value, variant, true, &mut found) || found.is_empty() || found.iter().any(|(_, v)| returns(*v, "")) {
         return false;
     }
     let mut parts = vec![(call.member.clone(), good.to_owned())];
@@ -121,15 +121,15 @@ pub(super) fn bind<'a>(
     true
 }
 
-// Whether a `return` or a `?` outside each closure leaves the expression.
-fn returns(n: Node<'_>) -> bool {
+// Whether a `?`, or a `return` of another value than the local `name`, leaves the expression outside each closure.
+pub(super) fn returns(n: Node<'_>, name: &str) -> bool {
     let leaves = match n.kind() {
         N::Postfix => src(n).ends_with('?'),
-        N::Expression => word(n, "return"),
-        N::TokenTree => n.tokens().any(|(_, r)| matches!(slice(n, r), "return" | "?")),
+        N::Expression => word(n, "return") && !first(n).is_some_and(|v| names(v, name)),
+        N::TokenTree if opaque(n) => n.tokens().any(|(_, r)| matches!(slice(n, r), "return" | "?")),
         _ => false,
     };
-    leaves || !closure(n) && n.child_nodes().any(returns)
+    leaves || !closure(n) && n.child_nodes().any(|c| returns(c, name))
 }
 
 /// The pinned `obfuscated_if_else`: `then` or `then_some` on a `bool`, and a default value.

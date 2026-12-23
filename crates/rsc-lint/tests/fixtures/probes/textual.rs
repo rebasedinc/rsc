@@ -1,3 +1,8 @@
+//! String methods: the pattern, the count of a split and the depth of a reference decide the report.
+#![warn(clippy::case_sensitive_file_extension_comparisons, clippy::collapsible_str_replace)]
+#![warn(clippy::inefficient_to_string, clippy::manual_c_str_literals, clippy::manual_split_once)]
+#![warn(clippy::needless_character_iteration, clippy::needless_splitn, clippy::redundant_as_str)]
+#![warn(clippy::string_from_utf8_as_bytes, clippy::string_lit_chars_any, clippy::suspicious_splitn)]
 #![allow(unused)]
 use std::ffi::CStr;
 fn text(s: &str, rr: &&str, owned: String, c: char) {

@@ -94,14 +94,10 @@ fn iterates(n: Node<'_>, typed: Option<&Typed<'_, '_>>, exports: Exports<'_>) ->
         Some(ty) if ty.items().is_some() => true,
         _ if typed.is_some_and(|t| t.traits(n).iter().any(named)) => true,
         Some(_) => false,
-        None if called(n) == Some("dbg") => child(n, N::TokenTree)
-            .and_then(|t| {
-                t.tokens()
-                    .filter(|(k, _)| *k == Kind::Ident)
-                    .last()
-                    .map(|(_, r)| slice(t, r))
-            })
-            .is_some_and(sequence),
+        None if called(n) == Some("dbg") => {
+            let value = child(n, N::TokenTree).and_then(one);
+            value.is_some_and(|v| iterates(v, typed, exports))
+        }
         None => method_name(n).is_some_and(sequence),
     }
 }

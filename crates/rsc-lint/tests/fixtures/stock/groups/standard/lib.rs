@@ -36,6 +36,9 @@ fn replace(s:&mut String){let _=std::mem::replace(s,String::default());}
 fn other(text:&str,mut flag:bool){
     let _=Duration::from_secs(6000);
     let _: &str=&std::path::MAIN_SEPARATOR.to_string();
-    let _=text.split(|c:char| c=='a'||c=='b');
     let _=if flag{flag=false;true}else{false};
+}
+fn permissions(){
+    use std::os::unix::fs::PermissionsExt;
+    let _=std::fs::Permissions::from_mode(755);
 }

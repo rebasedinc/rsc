@@ -583,11 +583,12 @@ impl<'t> Model<'t> {
     /// A crate that `extern crate` renames gives none.
     fn foreign_path(&self, decl: Decl<'t>, depth: usize) -> Option<String> {
         let depth = depth.checked_sub(1)?;
-        let Decl::Single(i, _) = decl else { return None };
         let source = self.source(decl)?;
         if !matches!(source, Decl::Foreign | Decl::Linked(_)) {
             return self.foreign_path(source, depth);
         }
+        // A glob import of another crate does not state the module of the item.
+        let Decl::Single(i, _) = decl else { return None };
         let import = &self.imports[i];
         let name = import.name?;
         let Some((&head, rest)) = import.path.split_first() else {
@@ -623,14 +624,14 @@ impl<'t> Model<'t> {
             .iter()
             .map(|scope| {
                 // The key of a glob import of another crate holds the index of the import after its own.
-                let mut globs = scope.names.keys().filter(|k| k.name == "*").map(|k| {
+                let globs = scope.names.keys().filter(|k| k.name == "*").map(|k| {
                     let import = k.anon.checked_sub(1).and_then(|i| self.imports.get(i));
-                    import.is_some_and(|i| matches!(i.path.first(), Some(&("std" | "core" | "alloc"))))
+                    import.map_or_else(Box::default, |i| i.path.join("::").into())
                 });
                 let mut names = Names {
                     parent: scope.parent,
                     block: scope.space == Space::Block,
-                    open: globs.next().map(|first| first && globs.all(|standard| standard)),
+                    open: globs.collect(),
                     ..Names::default()
                 };
                 for (k, decl) in scope.names.iter().filter(|(k, _)| k.anon == 0) {

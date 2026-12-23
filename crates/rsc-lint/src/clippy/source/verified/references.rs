@@ -1,6 +1,5 @@
 //! The pinned rules on references and the types of the crate: a borrow that the compiler removes again
-//! (`needless_borrow`), a dereference that it adds itself (`explicit_auto_deref`) and a `clone` of a `Copy` value
-//! (`clone_on_copy`).
+//! (`needless_borrow`) and a dereference that it adds itself (`explicit_auto_deref`).
 
 use rsc_analysis::{SelfKind, Ty, Typed};
 
@@ -32,8 +31,8 @@ pub(super) fn spanned(item: Node<'_>, n: Node<'_>) -> Span {
     enclosed(&ancestors(item, n), n).0.range()
 }
 
-// The number of references around a type.
-fn layers(ty: &Ty) -> usize {
+/// The number of references around a type.
+pub(super) fn layers(ty: &Ty) -> usize {
     std::iter::successors(Some(ty), |t| match t {
         Ty::Ref(_, inner) => Some(&**inner),
         _ => None,
@@ -58,8 +57,8 @@ pub(super) fn check(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, auto: bool,
     }
     // The dereferences below the head, outermost first. The depth of the tree bounds the loop.
     let mut stars: Vec<Node<'_>> = if head == "*" { vec![n] } else { Vec::new() };
-    while let Some(("*", next)) = prefix(operand) {
-        stars.push(operand);
+    while let Some(("*", next)) = prefix(unwrapped(operand)) {
+        stars.push(unwrapped(operand));
         operand = next;
     }
     let (outer, up) = enclosed(&above, n);
@@ -77,6 +76,10 @@ pub(super) fn check(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, auto: bool,
         let (Some(first), Some(last)) = (operands.first(), operands.last()) else {
             return;
         };
+        // The compiler never dereferences a raw pointer itself.
+        if operands.iter().any(|t| matches!(t, Ty::Std("*const" | "*mut", _))) {
+            return;
+        }
         let sliced = matches!(&stated.ty, Ty::Ref(_, t) if matches!(**t, Ty::Slice(_)));
         let fires = if head == "*" {
             // An array behind two references does not unsize after the automatic dereference.
@@ -147,57 +150,6 @@ pub(super) fn check(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, auto: bool,
     };
     out.add("clippy::needless_borrow", message, outer.range())
         .replace(MACHINE, text);
-}
-
-/// The pinned `clone_on_copy` on the method call `n` of function `f`: `x.clone()` where the call selects
-/// `Clone::clone` and gives a `Copy` value. The driver skips a call under `&`, the value of a `let ref` and the receiver
-/// of a method that borrows its receiver. The edit is the receiver with a `*` for each dereference that it takes,
-/// in parentheses before a field, an index, `?` or a method.
-pub(super) fn clone_on_copy(typed: &Typed<'_, '_>, f: Node<'_>, n: Node<'_>, out: &mut Output) {
-    let (Some("clone"), Some(receiver), None) = (method_name(n), n.method_receiver(), arg(n)) else {
-        return;
-    };
-    let Some((ty, derefs)) = typed.ty(receiver).and_then(|t| typed.copied_clone(&t)) else {
-        return;
-    };
-    let Some(shown) = typed.display(&ty) else { return };
-    let above = ancestors(f, n);
-    let (outer, up) = enclosed(&above, n);
-    let same = |c: Node<'_>| c.range() == outer.range();
-    let called = |p: Node<'_>| slice(p, outer.range().end..p.range().end).trim_start().starts_with('(');
-    // Whether the call is the base of a field, an index, `?`, `.await` or a method that takes `self`.
-    let suffix = match up {
-        [.., p] if prefix(*p).is_some_and(|(o, _)| matches!(o, "&" | "&mut")) => return,
-        [.., p] if p.kind() == N::Statement && word(*p, "let") => {
-            if first(*p).is_some_and(|pattern| word(pattern, "ref")) {
-                return;
-            }
-            false
-        }
-        [.., call, p]
-            if p.kind() == N::Postfix && first(*p).is_some_and(same) && call.method_receiver().is_some_and(same) =>
-        {
-            let kind = method_name(*call).and_then(|name| typed.inherent(&ty, name));
-            if kind != Some(SelfKind::Value) {
-                return;
-            }
-            true
-        }
-        [.., p] if p.kind() == N::Postfix && first(*p).is_some_and(same) => !called(*p),
-        _ => false,
-    };
-    let stars = "*".repeat(derefs);
-    let text = match (derefs, suffix) {
-        (0, _) => src(receiver).to_owned(),
-        (_, true) => format!("({stars}{})", src(receiver)),
-        _ => format!("{stars}{}", src(receiver)),
-    };
-    out.add(
-        "clippy::clone_on_copy",
-        format!("using `clone` on type `{shown}` which implements the `Copy` trait"),
-        outer.range(),
-    )
-    .replace(MACHINE, text);
 }
 
 /// The pinned `deref_addrof` on the prefix expression `n` of function or item `f`: `*&x`, also with `&mut` and with a

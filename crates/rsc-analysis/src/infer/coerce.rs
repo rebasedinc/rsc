@@ -82,9 +82,12 @@ impl<'a> Typed<'_, 'a> {
     /// or through its type.
     #[must_use]
     pub fn variant(&self, path: SyntaxNode<'_>) -> Option<&'static str> {
-        let path = self.own(path).filter(|p| p.kind() == N::Path)?;
+        self.variant_of(self.own(path).filter(|p| p.kind() == N::Path)?)
+    }
+
+    pub(super) fn variant_of(&self, path: SyntaxNode<'a>) -> Option<&'static str> {
         let at = path.range().start;
-        let (names, _) = segments(path)?;
+        let (names, _) = spelled(path)?;
         let (last, owner) = names.split_last()?;
         let (name, of) = [
             ("Some", "Option"),
@@ -277,7 +280,6 @@ impl<'a> Typed<'_, 'a> {
                         Some(false)
                     }
                     "vec" => {
-                        // The elements have no nodes, so their type decides.
                         let own = self.typed(expr, depth);
                         let stated = match place {
                             Place::Stated(ty) => element(ty),
@@ -345,8 +347,8 @@ impl<'a> Typed<'_, 'a> {
             if let Some(callee) = self.types.member(own.peeled(), name) {
                 return self.takes(&callee, index, place);
             }
-            return match self.method(&own, name, DEPTH) {
-                Some((_, _, Ty::Std(result, _))) if PRIMITIVES.contains(&result) && result != "str" => Taken::Fixed,
+            return match self.method(&own, name).map(|m| m.result) {
+                Some(Ty::Std(result, _)) if PRIMITIVES.contains(&result) && result != "str" => Taken::Fixed,
                 _ => unread,
             };
         }
@@ -496,8 +498,8 @@ fn adjustable(ty: &Ty) -> Option<bool> {
     match ty {
         Ty::Ref(..) => Some(true),
         Ty::Std("Box" | "Rc" | "Arc", args) => match args.first() {
-            None | Some(Ty::Unknown | Ty::Slice(_) | Ty::Std("str" | "Path" | "OsStr" | "CStr", _)) => None,
-            Some(_) => Some(false),
+            Some(inner) if *inner != Ty::Unknown && !unsized_target(inner) => Some(false),
+            _ => None,
         },
         Ty::Std("Iterator", _) | Ty::Unknown => None,
         _ => Some(false),

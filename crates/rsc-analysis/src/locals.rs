@@ -89,8 +89,14 @@ impl Locals {
 
     fn walked(function: SyntaxNode<'_>, mut walk: Walk<'_>) -> Self {
         let elements = significant(function);
-        if function.kind() == N::Item && elements.iter().any(|element| keyword(function, Some(element), b"fn")) {
+        let word = |word: &[u8]| elements.iter().any(|element| keyword(function, Some(element), word));
+        if function.kind() == N::Item && word(b"fn") {
             walk.function(function);
+        } else if function.kind() == N::Item
+            && (word(b"const") || word(b"static"))
+            && let Some(value) = function.child_nodes().last().filter(|v| v.kind() != N::Type)
+        {
+            walk.expr(value);
         }
         walk.names.sort_by_key(|(range, _)| range.start);
         walk.names.dedup_by_key(|(range, _)| range.start);
@@ -872,6 +878,13 @@ impl Walk<'_> {
             if let Element::Token(Kind::Literal(form), range) = element {
                 self.format(form, source, &range);
             }
+        }
+        // The arguments of an opened group. `matches!` has a pattern, and its names end with the group.
+        if group.child_nodes().any(|part| part.kind() != N::TokenTree) {
+            let mark = self.mark();
+            group.child_nodes().for_each(|part| self.expr(part));
+            self.reset(mark, group.range().end);
+            return;
         }
         if let Some(tree) = group.parse_expression() {
             self.expr(tree.root());

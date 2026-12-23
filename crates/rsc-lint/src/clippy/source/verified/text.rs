@@ -130,3 +130,47 @@ pub(super) fn written(n: Node<'_>) -> Cow<'_, str> {
 pub(super) fn receiver(n: Node<'_>) -> Cow<'_, str> {
     Text::of(n, None).enclosed()
 }
+
+/// The value of a string or character literal, or none for an escape that the rules do not read. Rust reads a CRLF line
+/// break in the source as `\n`. A `\` before a line break removes the break and the whitespace after it.
+pub(super) fn unescape(literal: &str) -> Option<String> {
+    let quote = if literal.starts_with('\'') { '\'' } else { '"' };
+    let open = literal.find(quote)?;
+    let body = literal
+        .get(open + 1..)?
+        .trim_end_matches('#')
+        .strip_suffix(quote)?
+        .replace("\r\n", "\n");
+    if open > 0 {
+        return Some(body);
+    }
+    let mut value = String::with_capacity(body.len());
+    let mut chars = body.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            value.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'n' => value.push('\n'),
+            'r' => value.push('\r'),
+            't' => value.push('\t'),
+            '0' => value.push('\0'),
+            e @ ('\\' | '"' | '\'') => value.push(e),
+            'x' => {
+                let digits: String = chars.by_ref().take(2).collect();
+                value.push(char::from(u8::from_str_radix(&digits, 16).ok()?));
+            }
+            'u' => {
+                let rest = chars.as_str();
+                let close = rest.find('}')?;
+                let digits = rest.get(1..close)?.replace('_', "");
+                value.push(char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?);
+                chars = rest.get(close + 1..)?.chars();
+            }
+            '\n' => chars = chars.as_str().trim_start_matches([' ', '\t', '\n', '\r']).chars(),
+            _ => return None,
+        }
+    }
+    Some(value)
+}

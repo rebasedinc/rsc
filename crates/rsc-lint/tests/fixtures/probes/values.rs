@@ -1,3 +1,11 @@
+//! Clones, conversions, pointers and locks: the type of the receiver decides the report.
+#![warn(clippy::clone_on_ref_ptr, clippy::implicit_clone, clippy::manual_saturating_arithmetic)]
+#![warn(clippy::mut_mutex_lock, clippy::new_ret_no_self, clippy::ptr_offset_by_literal)]
+#![warn(clippy::ptr_offset_with_cast, clippy::readonly_write_lock, clippy::suspicious_to_owned)]
+#![warn(clippy::swap_with_temporary, clippy::type_id_on_box, clippy::uninit_assumed_init, clippy::unit_hash)]
+#![warn(clippy::unnecessary_fallible_conversions, clippy::unnecessary_min_or_max)]
+#![warn(clippy::unnecessary_unwrap_unchecked, clippy::useless_asref, clippy::useless_nonzero_new_unchecked)]
+#![warn(clippy::waker_clone_wake, clippy::zst_offset)]
 #![allow(unused, invalid_value)]
 use std::borrow::Cow;
 use std::any::{Any, TypeId};
@@ -57,3 +65,7 @@ fn replace(mut v: u32, mut w: u32) {
     std::mem::swap(&mut v, &mut w);
 }
 const THREE: NonZeroU32 = unsafe { NonZeroU32::new_unchecked(3) };
+struct Point;
+impl From<&std::process::ExitStatus> for Point { fn from(_: &std::process::ExitStatus) -> Self { Point } }
+impl TryFrom<&std::process::Output> for Point { type Error = (); fn try_from(_: &std::process::Output) -> Result<Self, ()> { Err(()) } }
+fn points(a: &std::process::Output, b: &std::process::ExitStatus) { let _ = Point::try_from(a); let _ = Point::try_from(b); }

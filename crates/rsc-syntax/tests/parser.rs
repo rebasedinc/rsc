@@ -203,6 +203,53 @@ fn macro_expression_offsets_and_recovery() {
     assert!(groups.next().expect("non-Rust argument").parse_expression().is_none());
 }
 
+/// A rule reads the code in `println!(..)` or `vec![..]` as other code. Each argument is a node with the offsets of the
+/// file, also in a nested call. A format string, the name of a named argument, other input and a macro that the caller
+/// denies stay tokens. No token and no node outside a group changes.
+#[test]
+fn standard_macro_arguments_are_nodes() {
+    let cases: [(&str, &[&[&str]]); 11] = [
+        ("println!(\"{}\", a + 1, n = b)", &[&["a + 1", "b"]]),
+        ("assert!(a == b, \"{}\", c,)", &[&["a == b", "c"]]),
+        ("write!(w, \"{a}\")", &[&["w"]]),
+        ("matches!(a, Some(_) | None if b)", &[&["a", "Some(_) | None", "b"]]),
+        ("vec![a; 2]", &[&["a", "2"]]),
+        (
+            "vec![::std::format!(\"{}\", a), b]",
+            &[&["::std::format!(\"{}\", a)", "b"], &["a"]],
+        ),
+        ("vec![#[cfg(x)] a]", &[&["#[cfg(x)]", "a"]]),
+        ("panic!()", &[&[]]),
+        ("other!(a)", &[&[]]),
+        ("vec![a b]", &[&[]]),
+        ("dbg!(a)", &[&[]]),
+    ];
+    for (call, expected) in cases {
+        let source = format!("fn f() {{ g({call}, c + 1); }}");
+        let closed = parse(source.as_bytes(), Edition::E2024);
+        let open = parse(source.as_bytes(), Edition::E2024).open(|name| name != b"dbg");
+        let group = |n: &SyntaxNode<'_>| n.kind() == NodeKind::TokenTree && !n.text().starts_with(b"(x");
+        let mut found = Vec::new();
+        for g in open.root().descendants().filter(group) {
+            found.push(g.child_nodes().map(|n| n.text()).collect::<Vec<_>>());
+            for n in g.descendants() {
+                assert_eq!(n.text(), &source.as_bytes()[n.range()], "{call}");
+            }
+        }
+        let expected: Vec<Vec<_>> = expected
+            .iter()
+            .map(|g| g.iter().map(|t| t.as_bytes()).collect())
+            .collect();
+        assert_eq!(found, expected, "{call}");
+        assert!(open.root().tokens().eq(closed.root().tokens()), "{call}");
+        let outside = |tree: &SyntaxTree<'_>| -> Vec<_> {
+            let nodes = tree.root().descendants_pruned(|kind| kind == NodeKind::TokenTree);
+            nodes.map(|n| (n.kind(), n.range())).collect()
+        };
+        assert_eq!(outside(&open), outside(&closed), "{call}");
+    }
+}
+
 /// A formatter reads `m!(a + 1, &'a str; Some(_) | None)` one part at a time and selects the grammar of each part.
 /// A part with an error leaves the cursor in front of it and no node behind. The tree starts behind the parenthesis.
 #[test]

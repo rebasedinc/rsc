@@ -22,7 +22,7 @@
 -    14:31..14:52 MachineApplicable "u8::from(a)"
  15:42..15:63 clippy::bool_to_int_with_if "boolean to int conversion using if"
 -    15:42..15:63 MachineApplicable "i32::from(a)"
--16:38..16:59 clippy::bool_to_int_with_if "boolean to int conversion using if"
+ 16:38..16:59 clippy::bool_to_int_with_if "boolean to int conversion using if"
 -    16:38..16:59 MachineApplicable "i32::from(a)"
  17:55..17:76 clippy::bool_to_int_with_if "boolean to int conversion using if"
      17:55..17:76 MachineApplicable "{ u16::from(b) }"

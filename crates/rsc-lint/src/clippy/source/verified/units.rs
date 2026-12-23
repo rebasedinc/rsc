@@ -86,14 +86,14 @@ enum Usage {
 // in another way gives none, and so does a closure without the `let` at `from`: the pinned edit does not see that use.
 fn usage(body: Node<'_>, from: usize, name: &Span) -> Option<Usage> {
     let mut at = body;
-    let mut group = false;
     loop {
         if closure(at) && !at.range().contains(&from) {
             return None;
         }
-        if at.kind() == N::TokenTree {
-            group = true;
-        } else if child(at, N::TokenTree).is_some_and(|t| t.range().contains(&name.start)) {
+        if at.kind() == N::TokenTree && opaque(at) {
+            return None;
+        }
+        if child(at, N::TokenTree).is_some_and(|t| t.range().contains(&name.start)) {
             called(at).filter(|m| super::equal::MACROS.contains(m) && *m != "stringify")?;
         }
         let holds = |r: &Span| r.start <= name.start && name.end <= r.end;
@@ -106,13 +106,12 @@ fn usage(body: Node<'_>, from: usize, name: &Span) -> Option<Usage> {
             Element::Token(..) => break,
         }
     }
-    // A field of a struct expression without a value. In the tokens of a macro the braces can also be a block.
+    // A field of a struct expression without a value.
     let before = slice(body, body.range().start..name.start).trim_end();
     let after = slice(body, name.end..body.range().end).trim_start();
     let alone = before.ends_with(['{', ',']) && after.starts_with(['}', ',']);
     match at.kind() {
         N::Aggregate if alone => Some(Usage::Shorthand),
-        N::TokenTree if group && src(at).starts_with('{') && alone => None,
         _ => Some(Usage::Plain),
     }
 }

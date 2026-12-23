@@ -121,6 +121,11 @@ impl<'s> Fragments<'_, 's> {
         self.0.following()
     }
 
+    /// Whether the name of a named argument comes next, as in `name = value`.
+    pub(crate) fn named(&self) -> bool {
+        self.following() == b"=" && self.0.after_next() != b"="
+    }
+
     /// Read this spelling, or nothing.
     pub fn eat(&mut self, spelling: &str) -> bool {
         self.0.eat(spelling.as_bytes())

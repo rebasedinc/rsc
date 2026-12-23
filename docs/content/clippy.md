@@ -601,7 +601,7 @@ A conditional attribute can report the payload alone. An inert native expectatio
 
 ## Compare resolved expressions and types
 
-These [five private comparisons](../../crates/rsc-lint/tests/clippy/batches.rs) accept facts for active, authored syntax.
+These [four private comparisons](../../crates/rsc-lint/tests/clippy/batches.rs) accept facts for active, authored syntax.
 Each [fixture](../../crates/rsc-lint/tests/fixtures/batches.rs) keeps literal warnings and ordered proposals for one group.
 The fixture supplies the facts. Project use still needs verified compiler inputs.
 
@@ -615,44 +615,15 @@ The fixture supplies the facts. Project use still needs verified compiler inputs
 | [Casts](../../crates/rsc-lint/src/clippy/source/casts.rs) | Resolved operand, target, pointer width, constant facts and all uses of a binding | A second target or an uncast use prevents changing the binding. |
 | [Transmutes](../../crates/rsc-lint/src/clippy/source/conversions.rs) | Standard function identity, parent, types, element layouts and validity ranges | An annotated binding can constrain the result. A lazy closure changes evaluation. |
 | [Types](../../crates/rsc-lint/src/clippy/source/types.rs) | Standard definitions, export policy, element sizes, complexity limit and parameter uses | A boxed element at the size limit stays boxed. |
-| [Calls](../../crates/rsc-lint/src/clippy/source/calls.rs) | Verified standard selections, argument types, adjustments and closure bindings | A same-named local method must stay silent. |
 | [Macros](../../crates/rsc-lint/src/clippy/source/macros.rs) | Resolved standard macros, parsed arguments and original byte offsets | A local macro can shadow a standard name. |
 
 The cast warning for a borrow takes precedence over `ref_as_ptr`. Disabling `borrow_as_ptr` can restore that warning.
 Each byte order check suggests only alternatives that the effective policy permits. Each proposed order is a separate choice.
-An edit can cover less than its warning. For example, `double_ended_iterator_last` replaces only the method.
 
 The native comparison withholds a function call in place of an address and a mutable borrow of a shared slice.
 It also withholds an unknown slice count, an unchecked nonzero constructor, a pointer dereference and a change to lazy evaluation.
 For example, replacing a transmute of `std::ptr::null()` with a dereference can lose type inference.
 Compilation alone cannot establish the validity of a reference or the effects of a new closure.
-
-## Compare resolved method chains
-
-The [six method groups](../../crates/rsc-lint/tests/clippy/method_groups.rs) hold 87 rules that `check_crate` does not run yet.
-Each test supplies the types that such a rule needs.
-The [native entry point](../../crates/rsc-lint/src/clippy/source/calls/chains.rs) accepts facts for one expression or method definition.
-Clippy still decides project results. A matching warning gives no permission to write a change.
-
-1. Run `cargo xtask compare-lint clippy::iter_with_drain` to check the collection group.
-2. Supply the verified receiver, selections, closure bindings and expression position for each node.
-3. Use `Input::Unknown` for an unresolved selection or a local implementation.
-4. Visit outer calls first. Check nested calls independently, even when the outer warning is disabled.
-5. Compare each warning and its ordered edits with the [pinned expectations](../../crates/rsc-lint/tests/fixtures/chains.rs).
-
-| Group | Required facts | Example |
-| --- | --- | --- |
-| [Options and results](../../crates/rsc-lint/tests/fixtures/stock/variants.rs) | Payload type, captures, adjustments and return position | A change to `?` needs a compatible function return type. |
-| [Iterator adapters](../../crates/rsc-lint/tests/fixtures/stock/adapters.rs) | Item type, closure result, effects and collection target | `try_fold` can skip an effect that `fold` runs. |
-| [Collections](../../crates/rsc-lint/tests/fixtures/stock/containers.rs) | Element type, index, borrow and result use | `v.drain(..);` discards the iterator. A wildcard binding uses a different check. |
-| [Text](../../crates/rsc-lint/tests/fixtures/stock/textual.rs) | Reference depth, minimum Rust version and character boundaries | Rust 1.82 changed the specialization of `to_string` for references. |
-| [Paths and I/O](../../crates/rsc-lint/tests/fixtures/stock/resources.rs) | Target path syntax, builder flags and last buffer mutation | `truncate(false)` supplies an explicit choice. |
-| [Values and signatures](../../crates/rsc-lint/tests/fixtures/stock/values.rs) | Conversion target, layout, guard uses and constant context | A shared use of a write guard cannot prove that all uses are shared. |
-
-The comparison keeps warnings when a proposed edit could move a borrowed value, drop a comment or change evaluation.
-A missing dependency, a placeholder or an unverified conversion also blocks a proposal.
-The caller must check every suggestion against the original source revision and all affected uses.
-
 
 ## Compare resolved source groups
 
@@ -816,6 +787,7 @@ A C type alias of `std::os::raw`, `std::ffi` or `core::ffi` is its primitive typ
 The value of the last expression of an `unsafe` block or a bare block goes where the value of the block goes.
 
 They give the type that a place states, whether the compiler adjusts a value there, and whether its drop only frees memory.
+They compute a constant expression of integers or `bool` as the pinned `ConstEvalCtxt` does.
 
 An unknown part of a type stays unknown, and a rule that needs that part stays silent.
 A call of a function of another crate has no result type.
@@ -970,6 +942,8 @@ A row that names no control has it in the [probe crates](../../crates/rsc-lint/t
 | `unnecessary_lazy_evaluations` for `x.unwrap_or_else(\|\| (a + 1) / 2)` with `a: i8` | Proposes `unwrap_or((a + 1) / 2)`. | No finding. | `a + 1` can panic where the closure does not run. The driver keeps the closure `\|\| a + 1`. |
 | `unnecessary_literal_unwrap` for `unsafe { let y = x + 1; Some(y).unwrap_unchecked() }` | Removes `unsafe { let y = x + 1; ` and the call. | Removes only the call. | The driver's edit deletes a statement. Rust reports E0425. |
 | `needless_late_init` for an `if` at the end of a block, as in `let a; let x = D(5); if c { a = D(1); } else { a = D(3); }` | Moves `let a` below `x`. | No finding. | `D` has a destructor. The edit reverses the order of the two drops. |
+| `from_str_radix_10` for `i64::from_str_radix(&format!("{s}1"), 10)`, and `iter_on_single_items` for `Some(vec![1]).iter_mut()` | Proposes the text of the macro definition. | Proposes `format!("{s}1").parse::<i64>()` and `std::iter::once(&mut vec![1])`. | The driver's edit does not compile. |
+| `single_char_add_str` for `t.push_str(concat!("a"))` | Proposes `t.push('oncat!(\"a\"')`. | No finding. | The driver's edit does not parse. |
 
 ### Open forms
 

@@ -1,7 +1,6 @@
 //! Compare source rules in one preorder walk. The caller supplies active syntax and effective policy.
 
 mod attributes;
-pub mod calls;
 pub mod casts;
 pub mod conversions;
 mod expansion;
@@ -78,8 +77,8 @@ enum Change<'a> {
     Suggest(Range<usize>, &'static str, String),
     Remove(Range<usize>),
     Multipart(&'static str, Vec<(Range<usize>, String)>),
-    // Each edit is one choice.
-    Alternatives(Vec<(Range<usize>, Cow<'static, str>)>),
+    // Each list of edits is one choice.
+    Alternatives(&'static str, Vec<Vec<(Range<usize>, String)>>),
     Octal(u8),
     Tabs,
     BlankLines(Vec<Range<usize>>),
@@ -132,10 +131,9 @@ impl<'a> SourceMatch<'a> {
             Change::Multipart(mode, parts) => parts.into_iter().map(|(r, text)| (r, mode, text)).collect(),
             Change::Tabs => vec![(self.range.clone(), "MaybeIncorrect", "    ".repeat(self.range.len()))],
             Change::BlankLines(gaps) => gaps.into_iter().map(|r| (r, "MaybeIncorrect", String::new())).collect(),
-            Change::Alternatives(values) => values
-                .into_iter()
-                .map(|(range, value)| (range, REVIEW, value.into_owned()))
-                .collect(),
+            Change::Alternatives(mode, choices) => {
+                choices.into_iter().flatten().map(|(r, text)| (r, mode, text)).collect()
+            }
             Change::Octal(value) => {
                 // A null escape consumes only `\0`. Preserve the exact number of following digits.
                 let width = self.range.len() - 2;

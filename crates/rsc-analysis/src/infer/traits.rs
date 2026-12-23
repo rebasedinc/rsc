@@ -132,3 +132,44 @@ impl<'a> Types<'a> {
         paths.map(|p| (file, start, p)).collect()
     }
 }
+
+impl Types<'_> {
+    /// Whether `From` gives a value of type `to` for a value of another type `from`: between the types of the language,
+    /// or by an implementation of the crate.
+    #[must_use]
+    pub fn converts(&self, from: &Ty, to: &Ty) -> bool {
+        // Whether a number has a sign, with the bits that it holds exactly.
+        let exact = |name: &str| match name {
+            "f32" => Some((true, 25)),
+            "f64" => Some((true, 54)),
+            _ => Some((name.starts_with('i'), name.get(1..)?.parse::<u8>().ok()?)),
+        };
+        if let (Ty::Std(from, _), Ty::Std(to, _)) = (from, to) {
+            return match (*from, *to) {
+                ("bool", to) => to != "bool" && exact(to).is_some() || matches!(to, "isize" | "usize"),
+                ("char", "u32" | "u64" | "u128")
+                | ("u8", "char" | "isize" | "usize")
+                | ("u16", "usize")
+                | ("i8" | "i16", "isize")
+                | ("f32", "f64") => true,
+                ("f32" | "f64", _) => false,
+                (from, to) => match (exact(from), exact(to)) {
+                    (Some((signed, bits)), Some((other, more))) => bits < more && (signed == other || other),
+                    _ => false,
+                },
+            };
+        }
+        known(from, true)
+            && self.implementations(to, "convert::From").into_iter().any(|(file, i)| {
+                let scope = Scope {
+                    file,
+                    item: i.range().start,
+                    own: Ty::Unknown,
+                    params: generics(i).into_iter().map(|g| (g, Ty::Unknown)).collect(),
+                };
+                let path = child(i, N::Type).and_then(|t| child(t, N::Path));
+                let argument = path.and_then(segments).and_then(|(_, list)| child(list?, N::Type));
+                argument.is_some_and(|t| self.lower(t, &scope, DEPTH) == *from)
+            })
+    }
+}

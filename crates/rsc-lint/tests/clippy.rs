@@ -390,12 +390,8 @@ mod spelling;
 mod batches;
 #[path = "fixtures/cases.rs"]
 mod cases;
-#[path = "fixtures/chains.rs"]
-mod chains;
 #[path = "fixtures/corpus.rs"]
 mod corpus;
-#[path = "clippy/method_groups.rs"]
-mod method_groups;
 #[path = "fixtures/probes.rs"]
 mod probes;
 #[path = "clippy/reachability.rs"]
@@ -431,6 +427,11 @@ fn source_finding(hit: rsc_lint::clippy::SourceMatch<'_>) -> spelling::Finding {
             .map(|(span, text)| (span.clone(), text.to_string())),
         edits: hit.edits(),
     }
+}
+
+/// The tree that the package check reads: the group of a standard macro holds the nodes of its arguments.
+fn parse(source: &[u8], edition: rsc_syntax::Edition) -> rsc_syntax::SyntaxTree<'_> {
+    rsc_syntax::parse(source, edition).open(|_| true)
 }
 
 /// A finding, whether an included file holds it, and its other locations.

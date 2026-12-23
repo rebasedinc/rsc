@@ -1,3 +1,7 @@
+//! Vector, slice and heap methods. A partial range and a kept element stay silent.
+#![warn(clippy::clear_with_drain, clippy::const_is_empty, clippy::drain_collect, clippy::extend_with_drain)]
+#![warn(clippy::get_unwrap, clippy::iter_with_drain, clippy::manual_clear, clippy::stable_sort_primitive)]
+#![warn(clippy::unnecessary_as_slice, clippy::unnecessary_sort_by, clippy::vec_resize_to_zero)]
 #![allow(unused)]
 use std::collections::BinaryHeap;
 fn containers(mut a: Vec<u32>, mut b: Vec<u32>, slice: &[u32], i: usize) {

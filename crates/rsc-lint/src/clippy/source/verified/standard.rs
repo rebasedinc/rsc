@@ -1,8 +1,7 @@
 use super::*;
 use rsc_analysis::{Ty, Typed};
 
-pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output, minor: u32) {
-    io_other(root, minor, out);
+pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
     let mut late = Output::default();
     // A method and a function of an inline module have bodies too.
     for (i, _) in units(root) {
@@ -39,7 +38,9 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output, minor:
             continue;
         }
         let Some(b) = child(i, N::Block) else { continue };
-        let typed = exports.typed(i).filter(|_| src(b).contains("set_readonly"));
+        let typed = exports
+            .typed(i)
+            .filter(|_| ["set_readonly", "mode("].iter().any(|w| src(b).contains(w)));
         for p in b.child_nodes().collect::<Vec<_>>().windows(2) {
             if let Some((pat, v)) = binding(p[0])
                 && let Some(key) = src(pat).strip_prefix("mut ")
@@ -140,10 +141,18 @@ pub(super) fn run(root: Node<'_>, exports: Exports<'_>, out: &mut Output, minor:
     out.0.extend(late.0);
 }
 fn call(n: Node<'_>, parent: Option<Node<'_>>, typed: Option<&Typed<'_, '_>>, out: &mut Output) {
-    if method(n, "set_mode").is_some()
-        && let Some(v) = arg(n)
-        && !src(v).starts_with('0')
-        && src(v).bytes().all(|c| matches!(c, b'0'..=b'7'))
+    // Another type can have a method with this name.
+    let own = |r| typed.and_then(|t| t.ty(r)).map(|ty| ty.peeled().clone());
+    let permissions = Some(Ty::Std("Permissions", Vec::new()));
+    let mode = match method_name(n) {
+        Some("mode") => method(n, "mode").and_then(own) == Some(Ty::Std("OpenOptions", Vec::new())),
+        Some(_) => method(n, "set_mode").is_some_and(|r| own(r) == permissions),
+        None => first(n)
+            .filter(|p| leaf(*p) == Some("from_mode"))
+            .is_some_and(|p| typed.map(|t| t.qualifier(p)) == permissions),
+    };
+    if let Some(v) =
+        arg(n).filter(|v| mode && v.kind() == N::Literal && !src(*v).starts_with("0o") && !src(*v).starts_with("0b"))
     {
         out.add(
             "clippy::non_octal_unix_permissions",
@@ -152,10 +161,9 @@ fn call(n: Node<'_>, parent: Option<Node<'_>>, typed: Option<&Typed<'_, '_>>, ou
         )
         .replace(MACHINE, format!("0o{}", src(v)));
     }
-    // Another type can have a method with this name.
     if let Some(receiver) = method(n, "set_readonly")
         && arg(n).is_some_and(|v| src(unwrapped(v)) == "false")
-        && matches!(typed.and_then(|t| t.ty(receiver)), Some(Ty::Std("Permissions", _)))
+        && typed.and_then(|t| t.ty(receiver)) == permissions
     {
         out.add(
             "clippy::permissions_set_readonly_false",
@@ -226,69 +234,5 @@ fn call(n: Node<'_>, parent: Option<Node<'_>>, typed: Option<&Typed<'_, '_>>, ou
             MACHINE,
             vec![(r, "from_mins".into()), (x.range(), (secs / 60).to_string())],
         );
-    }
-    if method(n, "split").is_some()
-        && let Some(fun) = arg(n)
-        && let Some(body) = child(fun, N::Binary)
-        && let Some((l, r)) = op(body, "||")
-        && let (Some((a, x)), Some((b, y))) = (op(l, "=="), op(r, "=="))
-        && src(a) == src(b)
-        // The compared value must be the parameter of the closure, as in the pinned driver.
-        && child(fun, N::Parameter).is_some_and(|p| src(p) == src(a) || first(p).is_some_and(|q| src(q) == src(a)))
-        && src(x).starts_with('\'')
-        && src(y).starts_with('\'')
-    {
-        out.add(
-            "clippy::manual_pattern_char_comparison",
-            "this manual char comparison can be written more succinctly",
-            fun.range(),
-        )
-        .since(58)
-        .replace(MACHINE, format!("[{}, {}]", src(x), src(y)));
-    }
-}
-
-// The full path of a written path at its place, after the `use` item of the module that binds its first segment.
-fn full_path<'t>(imports: &crate::check::imports::Imports<'t>, n: Node<'t>) -> Vec<u8> {
-    let mut words: Vec<&[u8]> = src(n).trim_start_matches("::").split("::").map(str::as_bytes).collect();
-    imports.expand(n.range().start, &mut words);
-    words.join(&b"::"[..])
-}
-
-// The pinned `io_other_error` from Rust 1.74: `io::Error::new(io::ErrorKind::Other, e)` becomes
-// `io::Error::other(e)`. The callee must name `std::io::Error::new` and the kind `std::io::ErrorKind::Other`, written
-// in full or through a `use` item of the module. The edit renames `new` and removes the kind with its comma.
-fn io_other(root: Node<'_>, minor: u32, out: &mut Output) {
-    if minor < 74 {
-        return;
-    }
-    let imports = crate::check::imports::Imports::read(root, root.source());
-    let path = |n: Node<'_>| src(n).chars().all(|c| c.is_alphanumeric() || c == '_' || c == ':');
-    for call in nodes(root, N::Postfix).filter(|c| src(*c).ends_with(')') && method_name(*c).is_none()) {
-        let mut parts = call.child_nodes();
-        let (Some(callee), Some(kind), Some(error), None) = (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        if !src(callee).ends_with("::new") || !src(kind).ends_with("::Other") || !path(callee) || !path(kind) {
-            continue;
-        }
-        if full_path(&imports, callee) == b"std::io::Error::new"
-            && full_path(&imports, kind) == b"std::io::ErrorKind::Other"
-        {
-            let end = callee.range().end;
-            out.add(
-                "clippy::io_other_error",
-                "this can be `std::io::Error::other(_)`",
-                call.range(),
-            )
-            .parts(
-                MACHINE,
-                vec![
-                    (end - 3..end, "other".into()),
-                    (kind.range().start..error.range().start, String::new()),
-                ],
-            );
-        }
     }
 }

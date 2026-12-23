@@ -547,6 +547,21 @@ fn both(a: Option<bool>, b: Option<bool>) -> Option<bool> {
     }
 }
 
+/// The names of the macros that a file defines.
+pub(crate) fn macros(tree: &SyntaxTree<'_>) -> Vec<Vec<u8>> {
+    let items = tree.root().descendants().filter(|n| n.kind() == N::Item);
+    let name = |item| {
+        let mut words = direct_tokens(item)
+            .skip_while(|(w, _)| *w == "pub")
+            .filter(|(w, _)| *w != "!");
+        matches!(words.next()?.0, "macro_rules" | "macro").then(|| words.next())?
+    };
+    items
+        .filter_map(name)
+        .map(|(name, _)| name.as_bytes().to_vec())
+        .collect()
+}
+
 /// Whether an inner `cfg` of a module file removes the module under the host's decisions.
 pub(crate) fn removed(tree: &SyntaxTree<'_>, cfg: Cfg<'_>) -> bool {
     Attrs::read(tree.root(), cfg, true).active == Some(false)
@@ -698,7 +713,7 @@ impl<'t> Attrs<'t> {
                     _ => self.active = both(self.active, None),
                 }
             }
-            "test" | "bench" => self.active = Some(false),
+            "test" | "bench" => self.active = both(self.active, cfg("test", None)),
             "path" => {
                 self.path = rest
                     .get(1)
@@ -1298,10 +1313,7 @@ impl<'t> Collector<'t, '_> {
         let mut children = node.child_nodes().peekable();
         while let Some(c) = children.next() {
             // Most nodes are of these kinds. None of them holds a call for this walk or an item.
-            if matches!(
-                c.kind(),
-                N::Attribute | N::TokenTree | N::Operator | N::Literal | N::Visibility
-            ) {
+            if matches!(c.kind(), N::Attribute | N::Operator | N::Literal | N::Visibility) {
                 continue;
             }
             if skipped.iter().any(|(part, _)| part.contains(&c.range().start)) {

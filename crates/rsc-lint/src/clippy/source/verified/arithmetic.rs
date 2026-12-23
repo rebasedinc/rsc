@@ -231,62 +231,6 @@ fn legacy<'a>(n: Node<'a>, uses: &mut Span, imported: &mut Vec<(&'a str, &'a str
                 *uses = n.range();
             }
         }
-        // The arguments of a standard macro are code: a legacy path or an imported name there counts too
-        // (aho-corasick: `assert!(n <= core::u16::MAX as usize)`, num-rational: `assert_eq!(RADIX, 2)`).
-        N::Expression
-            if called(n).is_some_and(|m| {
-                matches!(
-                    m,
-                    "assert"
-                        | "assert_eq"
-                        | "assert_ne"
-                        | "debug_assert"
-                        | "debug_assert_eq"
-                        | "debug_assert_ne"
-                        | "format"
-                        | "print"
-                        | "println"
-                        | "eprint"
-                        | "eprintln"
-                        | "write"
-                        | "writeln"
-                        | "panic"
-                )
-            }) =>
-        {
-            let Some(tree) = child(n, N::TokenTree) else { return };
-            let toks: Vec<(&str, Span)> = tree
-                .tokens()
-                .filter(|(k, _)| !matches!(k, Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_)))
-                .map(|(_, r)| (slice(tree, r.clone()), r))
-                .collect();
-            let word = |k: usize| toks.get(k).map(|(w, _)| *w);
-            for (k, (w, r)) in toks.iter().enumerate() {
-                let before = k.checked_sub(1).and_then(word);
-                let qualified = if matches!(*w, "std" | "core")
-                    && [1, 2, 4, 5].iter().all(|d| word(k + d) == Some(":"))
-                    && let (Some(t), Some(c)) = (word(k + 3), word(k + 6))
-                    && legacy_constant(t, c)
-                    && !matches!(word(k + 7), Some(":" | "("))
-                {
-                    let start = if before == Some(":") { k.saturating_sub(2) } else { k };
-                    toks.get(start)
-                        .zip(toks.get(k + 6))
-                        .map(|(a, b)| (a.1.start..b.1.end, t, c))
-                } else {
-                    None
-                };
-                let bare = imported
-                    .iter()
-                    .find(|(c, _)| c == w)
-                    .filter(|_| !matches!(before, Some(":" | ".")) && !matches!(word(k + 1), Some(":" | "(")))
-                    .map(|(c, t)| (r.clone(), *t, *c));
-                if let Some((span, t, c)) = qualified.or(bare) {
-                    out.add(RULE, "usage of a legacy numeric constant", span)
-                        .replace(MACHINE, format!("{t}::{c}"));
-                }
-            }
-        }
         N::Postfix => {
             if let Some((t, f)) = src(n).strip_suffix("()").and_then(|s| s.split_once("::"))
                 && INTEGERS.contains(&t)

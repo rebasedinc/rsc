@@ -5,7 +5,7 @@ use super::*;
 impl<'a> Body<'_, '_, 'a> {
     /// The pinned `is_expr_identity_function`: `identity`, or a closure that gives back its parameter. The answer tells
     /// whether the function states its type. `input` is the type of the parameter.
-    fn identity(&self, f: Node<'a>, input: &Ty) -> Option<bool> {
+    pub(super) fn identity(&self, f: Node<'a>, input: &Ty) -> Option<bool> {
         let f = unwrapped(f);
         let Some(closure) = Closure::of(f) else {
             return self
@@ -173,10 +173,7 @@ pub(super) fn adapter<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>,
                 .as_ref()
                 .is_none_or(|ty| ty.items().is_some() || certain(ty) && !body.typed.copy(ty));
             let mut parts = vec![(span.clone(), String::new())];
-            if body.exclusive(call.node)
-                && let Some(local) = body.declaration(call.receiver)
-                && !slice(call.node, 0..local.start).trim_end().ends_with("mut")
-            {
+            if let Some(local) = body.immutable(call.receiver).filter(|_| body.exclusive(call.node)) {
                 parts.push((local.start..local.start, "mut ".to_owned()));
             }
             out.add("clippy::map_identity", "unnecessary map of the identity function", span)

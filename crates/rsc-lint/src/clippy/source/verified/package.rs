@@ -285,7 +285,7 @@ pub fn check_crate<'f>(
             Group::Borrows,
             Group::Platform,
             Group::External,
-            Group::Standard(0),
+            Group::Standard,
             Group::Imports {
                 limit: 2,
                 rename: ("", ""),

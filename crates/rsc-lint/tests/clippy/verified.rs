@@ -43,7 +43,7 @@ fn isolated(rule: &str, expected: Vec<Finding>) -> Vec<Finding> {
 fn compare(source: &str, group: Group<'_>, expected: fn(bool) -> Vec<Finding>) {
     let rules = expected(true).into_iter().map(|h| h.rule).collect::<BTreeSet<_>>();
     for edition in [Edition::E2021, Edition::E2024] {
-        let tree = rsc_syntax::parse(source.as_bytes(), edition);
+        let tree = crate::parse(source.as_bytes(), edition);
         assert_eq!(tree.diagnostics(), &[]);
         for selected in std::iter::once(None)
             .chain(std::iter::once(Some("")))
@@ -208,7 +208,7 @@ fn strings() {
 #[test]
 fn resolution_and_comments() {
     let source = b"fn change(flag:bool){ let _=flag /* keep */ == true; }";
-    let tree = rsc_syntax::parse(source, Edition::E2024);
+    let tree = crate::parse(source, Edition::E2024);
     assert_eq!(tree.diagnostics(), &[]);
     assert!(check(tree.root(), Group::Unknown, |_| true).expect("valid").is_empty());
     let mut hits = check(tree.root(), Group::Booleans(u32::MAX), |_| true).expect("valid");
@@ -227,7 +227,7 @@ fn resolution_and_comments() {
 fn borrows_and_lengths_by_the_types_of_the_crate() {
     let source = "use std::collections::HashMap;\npub struct S {\n    pub name: String,\n    pub tag: &'static str,\n    pub map: HashMap<u8, u8>,\n    pub list: Vec<u8>,\n}\npub struct W<'a> {\n    pub glob: &'a str,\n}\nfn takes_str(_: &str) {}\nfn takes_generic<T>(_: &T) {}\nfn takes_dyn(_: &dyn std::fmt::Debug) {}\nimpl S {\n    fn by_ref(&self) -> usize {\n        0\n    }\n    pub fn f<'a>(&'a self, a: &'a str, b: &String, s: &&str) -> W<'a> {\n        takes_str(&a);\n        takes_str(&b);\n        takes_generic(&a);\n        takes_dyn(&a);\n        takes_str(&self.name);\n        takes_str(&self.tag);\n        let _ = (&self.map).len() + (&self).by_ref();\n        takes_str(*s);\n        takes_str(&*self.name);\n        let _ = self.list.len() > 0 || 1 > self.name.len() || self.list.len() > 1;\n        W { glob: &a }\n    }\n}\n";
     let hits = |group: Group<'_>, rule: &'static str| -> Vec<String> {
-        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+        let tree = crate::parse(source.as_bytes(), Edition::E2021);
         check(tree.root(), group, |r| r == rule)
             .expect("valid source")
             .into_iter()
@@ -257,7 +257,7 @@ fn borrows_and_lengths_by_the_types_of_the_crate() {
 fn types_follow_names_patterns_and_variants() {
     let source = "use std::fmt::*;\nuse std::str;\npub enum Info<'a> {\n    Static(&'static str),\n    Named { name: &'a str },\n}\npub struct Buf(Vec<u8>);\nimpl std::ops::Deref for Buf {\n    type Target = [u8];\n    fn deref(&self) -> &[u8] {\n        &self.0\n    }\n}\nfn takes_str(_: &str) {}\nfn takes_bytes(_: &[u8]) {}\nimpl<'a> Info<'a> {\n    pub fn f(&self, o: Option<&str>, v: &Vec<&str>, b: &Buf) -> Info<'a> {\n        use std::cmp::min;\n        if let Some(x) = o {\n            takes_str(&x);\n        }\n        for x in v {\n            takes_str(&x);\n        }\n        let s = match o {\n            Some(y) => y,\n            None => return Info::Static(\"\"),\n        };\n        takes_str(&s);\n        takes_bytes(&**b);\n        let _ = min(b.len(), 1) == 0 || b.len() == 0;\n        match self {\n            Info::Static(t) => Info::Static(*t),\n            Info::Named { name } => Info::Named { name: *name },\n        }\n    }\n}\n";
     let hits = |group: Group<'_>, rule: &'static str| -> Vec<String> {
-        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+        let tree = crate::parse(source.as_bytes(), Edition::E2021);
         check(tree.root(), group, |r| r == rule)
             .expect("valid source")
             .into_iter()
@@ -280,7 +280,7 @@ fn types_follow_names_patterns_and_variants() {
 fn closure_parameters_and_iterator_items_have_types() {
     let source = "use std::collections::HashMap;\nfn is_arg(_: &str) -> bool {\n    true\n}\npub fn f(v: &Vec<String>, names: &[&str], r: Result<&str, String>, m: &HashMap<String, Vec<u8>>) -> usize {\n    let mut args = v.iter().peekable();\n    let a = args.peek().map_or(true, |n| is_arg(&n));\n    let b = names.iter().any(|nm| is_arg(&nm));\n    let e = r.map(|s| is_arg(&s)).map_err(|x| is_arg(&x));\n    for (k, list) in m.iter() {\n        let _ = is_arg(&k) || list.len() == 0;\n    }\n    for (_, s) in names.iter().enumerate() {\n        let _ = is_arg(&s);\n    }\n    usize::from(a) + usize::from(b) + usize::from(e.is_ok()) + v.iter().map(|s| s.len() == 0).count()\n}\n";
     let hits = |group: Group<'_>, rule: &'static str| -> Vec<String> {
-        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+        let tree = crate::parse(source.as_bytes(), Edition::E2021);
         check(tree.root(), group, |r| r == rule)
             .expect("valid source")
             .into_iter()
@@ -297,82 +297,6 @@ fn closure_parameters_and_iterator_items_have_types() {
     );
 }
 
-/// Contract: `get_first` reports `get(0)` where the call selects the `get` of a slice or of a `VecDeque`, as the
-/// pinned rule reads the implementation of the method (probe `first127`, run 127).
-/// Defect: the 12 findings of 10 corpus packages passed without a finding. A map, another index and a type of the
-/// crate with its own `get` are the controls.
-#[test]
-fn get_first_by_the_type_of_the_receiver() {
-    let source = "use std::collections::{HashMap, VecDeque};\npub struct Own(Vec<u8>);\nimpl Own {\n    pub fn get(&self, i: usize) -> Option<&u8> {\n        self.0.get(i)\n    }\n}\npub struct S {\n    pub tokens: Vec<u8>,\n    pub map: HashMap<usize, u8>,\n}\nimpl S {\n    pub fn f(&self, a: &[u8], d: &VecDeque<u8>, o: &Own) -> Option<u8> {\n        let _ = a.get(0);\n        let _ = d.get(0);\n        let _ = o.get(0);\n        let _ = self.map.get(&0);\n        let _ = a.get(1);\n        self.tokens.get(0).copied()\n    }\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
-    let hits: Vec<_> = check(tree.root(), Group::Iterators(u32::MAX), |r| r == "clippy::get_first")
-        .expect("valid source")
-        .into_iter()
-        .map(|hit| {
-            let text = source.get(hit.finding.range.clone()).unwrap_or_default().to_owned();
-            (text, hit.finding.edits())
-        })
-        .collect();
-    let edit = |at: &str, to: &str| {
-        let start = source.find(at).unwrap_or_default();
-        (at.to_owned(), vec![(start..start + at.len(), MACHINE, to.to_owned())])
-    };
-    assert_eq!(
-        hits,
-        [
-            edit("a.get(0)", "a.first()"),
-            edit("d.get(0)", "d.front()"),
-            edit("self.tokens.get(0)", "self.tokens.first()"),
-        ]
-    );
-}
-
-/// Contract: `clone_on_copy` reports `x.clone()` where the call selects `Clone::clone` and the value is `Copy`: a
-/// primitive type, a tuple, an `Option`, a type that derives or implements `Copy`, and a generic parameter or `Self`
-/// with a `Copy` bound. The message prints the type as the driver does, and the edit dereferences a borrowed receiver
-/// (probe `copy132`, run 132).
-/// Defect: the 29 findings of 13 corpus packages passed without a finding. A type that is not `Copy`, a receiver behind
-/// two references, a borrow of the result, a `let ref` and a method that borrows the result are the controls.
-#[test]
-fn clone_on_copy_by_the_type_of_the_receiver() {
-    let source = "#[derive(Clone, Copy)]\npub struct Span {\n    pub end: usize,\n}\nimpl Span {\n    pub fn width(self) -> usize {\n        self.end\n    }\n    pub fn wide(&self) -> bool {\n        self.end > 1\n    }\n}\n#[derive(Clone, Copy)]\npub struct Stream<'a>(&'a str);\n#[derive(Clone)]\npub struct Owned(Vec<u8>);\npub struct Scale<T, U>(T, U);\nimpl<T: Clone, U: Clone> Clone for Scale<T, U> {\n    fn clone(&self) -> Self {\n        Scale(self.0.clone(), self.1.clone())\n    }\n}\nimpl<T: Copy, U: Copy> Copy for Scale<T, U> {}\npub trait Interval: Clone + Copy {\n    fn twice(&self) -> Self {\n        self.clone()\n    }\n}\npub fn f(span: &Span, n: usize, m: &mut u32, s: Stream<'_>, o: &Owned, t: &(u8, u16), r: &&Span) -> usize {\n    let _ = (span.clone(), n.clone(), m.clone(), s.clone(), o.clone(), t.clone(), r.clone());\n    let _ = (&span.clone(), span.clone().wide(), Some(n).clone());\n    let ref z = n.clone();\n    let p = (span.clone());\n    span.clone().end + span.clone().width() + *z + p.end\n}\npub fn g<T: Copy>(x: Scale<T, u8>, v: &T, w: Scale<String, u8>) -> T {\n    let _ = (x.clone(), w.clone());\n    v.clone()\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
-    let hits: Vec<_> = check(tree.root(), Group::Spans, |r| r == "clippy::clone_on_copy")
-        .expect("valid source")
-        .into_iter()
-        .map(|hit| {
-            let text = source.get(hit.finding.range.clone()).unwrap_or_default().to_owned();
-            let message = hit.finding.message.to_string();
-            let edit = hit.finding.edits().into_iter().map(|(_, _, to)| to).collect::<Vec<_>>();
-            (text, message, edit)
-        })
-        .collect();
-    let hit = |at: &str, ty: &str, to: &str| {
-        (
-            at.to_owned(),
-            format!("using `clone` on type `{ty}` which implements the `Copy` trait"),
-            vec![to.to_owned()],
-        )
-    };
-    assert_eq!(
-        hits,
-        [
-            hit("self.clone()", "Self", "*self"),
-            hit("span.clone()", "Span", "*span"),
-            hit("n.clone()", "usize", "n"),
-            hit("m.clone()", "u32", "*m"),
-            hit("s.clone()", "Stream<'_>", "s"),
-            hit("t.clone()", "(u8, u16)", "*t"),
-            hit("Some(n).clone()", "Option<usize>", "Some(n)"),
-            hit("(span.clone())", "Span", "*span"),
-            hit("span.clone()", "Span", "(*span)"),
-            hit("span.clone()", "Span", "(*span)"),
-            hit("x.clone()", "Scale<T, u8>", "x"),
-            hit("v.clone()", "T", "*v"),
-        ]
-    );
-}
-
 /// Contract: `needless_range_loop` reports a range loop whose body indexes one sequence with the loop variable alone,
 /// as the pinned visitor reads the body: through a field, a static, an index in a macro group, a `vec!` local and the
 /// length of an array. A use outside an index gives the `enumerate` form (probe `ranges134`, run 134).
@@ -381,7 +305,7 @@ fn clone_on_copy_by_the_type_of_the_receiver() {
 #[test]
 fn needless_range_loop_by_the_body_of_the_loop() {
     let source = "static NAMES: [&str; 3] = [\"a\", \"b\", \"c\"];\npub struct S {\n    pub v: Vec<u8>,\n    pub t: [u32; 4],\n}\nimpl S {\n    pub fn f(&mut self, w: &[u8], k: usize) -> usize {\n        let mut total = 0;\n        for i in 0..4 {\n            total += self.t[i] as usize;\n        }\n        for i in 1..NAMES.len() {\n            if NAMES[i] == \"b\" {\n                total += i;\n            }\n        }\n        for i in k..k + 3 {\n            println!(\"{}\", w[i]);\n        }\n        let flags = vec![false; k];\n        for i in 0..k {\n            if flags[i] {\n                total += 1;\n            }\n        }\n        for i in 0..k {\n            self.v[i] += 1;\n        }\n        for i in 0..w.len() {\n            total += w[i] as usize + w.len() + w[(i + 2) % 3] as usize;\n        }\n        for i in 0..k {\n            let local = [1u8, 2];\n            total += local[i] as usize;\n        }\n        total\n    }\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let hits: Vec<_> = check(tree.root(), Group::Loops, |r| r == "clippy::needless_range_loop")
         .expect("valid source")
         .into_iter()
@@ -430,7 +354,7 @@ fn needless_range_loop_by_the_body_of_the_loop() {
 #[test]
 fn assign_op_pattern_by_the_types_of_the_operands() {
     let source = "pub struct Fnv(pub u64);\npub struct Pair(pub u32);\nimpl std::ops::AddAssign<Pair> for Pair {\n    fn add_assign(&mut self, other: Pair) {\n        self.0 = self.0 + other.0;\n    }\n}\nimpl Fnv {\n    pub fn write(&mut self, bytes: &[u8]) {\n        let Fnv(mut hash) = *self;\n        for byte in bytes.iter() {\n            hash = hash ^ (*byte as u64);\n        }\n        self.0 = self.0 ^ u64::from(bytes.len() as u8);\n    }\n}\npub const fn konst(mut x: u32) -> u32 {\n    x = x + 1;\n    x\n}\npub fn f(buf: &[u8], mut b: bool, c: bool, y: u16) -> usize {\n    let mut e = buf.len() % 32;\n    e = 2 * e;\n    e = e >> y;\n    b = b & c;\n    e = e + e;\n    e + usize::from(b)\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let edits: Vec<_> = check(tree.root(), Group::Operators(u32::MAX), |r| {
         r == "clippy::assign_op_pattern"
     })
@@ -450,61 +374,11 @@ fn assign_op_pattern_by_the_types_of_the_operands() {
     );
 }
 
-/// Contract: `unwrap_or_default` reports `unwrap_or(F())` and `unwrap_or_else(F)` on an `Option` or a `Result`, where
-/// `F` is `T::default` or a `new` whose type implements `Default`, as the pinned rule reads it (probe `defaults138`,
-/// run 138). A `Result` needs Rust 1.16.
-/// Defect: the findings of git2, dirs-sys and proptest passed without a finding. A `new` of a type without `Default`
-/// is the control.
-#[test]
-fn unwrap_or_default_by_the_type_of_the_value() {
-    let source = "#[derive(Default)]\npub struct Options;\npub struct Callbacks;\nimpl Callbacks {\n    pub fn new() -> Callbacks {\n        Callbacks\n    }\n}\nimpl Default for Callbacks {\n    fn default() -> Self {\n        Self::new()\n    }\n}\npub struct Plain;\nimpl Plain {\n    pub fn new() -> Plain {\n        Plain\n    }\n}\npub fn f(a: Option<Callbacks>, b: Option<Options>, c: Option<Vec<u8>>, e: Option<Plain>, g: Result<String, ()>) {\n    let _ = a.unwrap_or_else(Callbacks::new);\n    let _ = b.unwrap_or_else(Options::default);\n    let _ = c.unwrap_or(Vec::new());\n    let _ = e.unwrap_or_else(Plain::new);\n    let _ = g.unwrap_or(String::new());\n}\n";
-    let hits = |minor: u32| -> Vec<String> {
-        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
-        check(tree.root(), Group::Iterators(minor), |r| {
-            r == "clippy::unwrap_or_default"
-        })
-        .expect("valid source")
-        .into_iter()
-        .map(|hit| source.get(hit.finding.range).unwrap_or_default().to_owned())
-        .collect()
-    };
-    assert_eq!(
-        hits(16),
-        [
-            "unwrap_or_else(Callbacks::new)",
-            "unwrap_or_else(Options::default)",
-            "unwrap_or(Vec::new())",
-            "unwrap_or(String::new())"
-        ]
-    );
-    assert_eq!(hits(15).len(), 3);
-}
-
-/// Contract: `chunks_exact_to_as_chunks` reports a constant chunk size on a slice from Rust 1.88, as the pinned driver
-/// does (probe `chunks124`, run 124). Defect: the 15 findings of 9 corpus packages passed without a finding. A size
-/// from a variable and an older minimum Rust version are the controls.
-#[test]
-fn chunks_exact_with_a_constant_size() {
-    let source = "const SIZE: usize = 4;\npub fn f(a: &[u8], n: usize) -> usize {\n    let mut total = 0;\n    for chunk in a.chunks_exact(SIZE) {\n        total += chunk.len();\n    }\n    total + a.chunks_exact(2).count() + a.chunks_exact(n).count()\n}\n";
-    let hits = |minor: u32| -> Vec<String> {
-        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
-        check(tree.root(), Group::Iterators(minor), |r| {
-            r == "clippy::chunks_exact_to_as_chunks"
-        })
-        .expect("valid source")
-        .into_iter()
-        .map(|hit| source.get(hit.finding.range).unwrap_or_default().to_owned())
-        .collect()
-    };
-    assert_eq!(hits(88), ["chunks_exact(SIZE)", "chunks_exact(2)"]);
-    assert!(hits(87).is_empty());
-}
-
 /// The package limit counts visible names. Leaking a sibling scope or counting a shadow changes the spans.
 #[test]
 fn binding_thresholds() {
     for edition in [Edition::E2021, Edition::E2024] {
-        let tree = rsc_syntax::parse(include_bytes!("../fixtures/stock/bindings.rs"), edition);
+        let tree = crate::parse(include_bytes!("../fixtures/stock/bindings.rs"), edition);
         let names = |limit| {
             check(tree.root(), Group::Bindings(limit), |rule| {
                 rule == "clippy::many_single_char_names"
@@ -536,7 +410,7 @@ fn included_paragraphs() {
     let source = br#"#[doc = include_str!("more.rs")] pub struct More;"#;
     let text = "// Renamed input\n\n// Done.\n\n// Last\n";
     for edition in [Edition::E2021, Edition::E2024] {
-        let tree = rsc_syntax::parse(source, edition);
+        let tree = crate::parse(source, edition);
         assert_eq!(tree.diagnostics(), &[]);
         let reports = check(tree.root(), Group::Docs(Some(("more.rs", text))), |rule| {
             rule == "clippy::doc_paragraphs_missing_punctuation"
@@ -562,7 +436,7 @@ fn included_paragraphs() {
 #[test]
 fn nested_doc_lists() {
     let source = "//! * outer item\n//!   text of the outer item\n//!   - nested item\n//!     text of the nested item\n//!       overindented text\n//!   lazy text\n//!\n//! 1. ordered item\n//!      overindented text\n//!\n//!   - indented item\n//!     text of the indented item\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let rows: Vec<_> = check(tree.root(), Group::Docs(None), |rule| {
         matches!(
             rule,
@@ -612,7 +486,7 @@ fn nested_doc_lists() {
 #[test]
 fn pinned_doc_and_length_exceptions() {
     let source = "struct S;\nimpl S {\n    fn len(&self) -> usize {\n        0\n    }\n    fn is_empty(&self) -> bool {\n        self.len() == 0\n    }\n    fn other(&self) -> bool {\n        self.len() == 0\n    }\n}\n/// ```\n/// use std::fmt;\n/// fn main() {}\n/// ```\n///\n/// ```no_run\n/// #[test]\n/// fn t() {}\n/// ```\n///\n/// ```\n/// fn main() {\n/// }\n/// ```\npub fn f() {}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let selected = |rule: &str| {
         matches!(
             rule,
@@ -643,7 +517,7 @@ fn pinned_doc_and_length_exceptions() {
 #[test]
 fn fence_in_doc_attributes() {
     let source = "//! Text.\n//!\n#![cfg_attr(feature = \"std\", doc = \"```\")]\n#![cfg_attr(not(feature = \"std\"), doc = \"```ignore\")]\n//! use encode_unicode::{IterExt, StrExt};\n//! ```\n//!\n//! A word like hex_literal here.\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let rows: Vec<_> = check(tree.root(), Group::Docs(None), |rule| rule == "clippy::doc_markdown")
         .expect("valid source")
         .into_iter()
@@ -664,7 +538,7 @@ fn fence_in_doc_attributes() {
 #[test]
 fn pinned_flow_exceptions() {
     let source = "impl S {\n    fn walk(&self, n: u8) { if n > 0 { self.walk(n - 1) } }\n    fn slice(&self) -> u8 { 1 }\n    fn iter(&self) -> u8 { 1 }\n}\nimpl R {\n    fn iter(&self) -> RowsIter<'_> { todo!() }\n}\nimpl A for S {\n    fn slice(&self) -> u8 { self.slice() }\n}\nfn f(p: &u8) -> Option<u8> {\n    if unsafe { g() } {}\n    if const { true } {}\n    if { g() } {}\n    let a = 1;\n    let a = a;\n    let p: &dyn Any = p;\n    let _ = (|x: u8| x)(1);\n    let _ = (|| -> Option<u8> { Some(h()?) })();\n    None\n}\nstruct S;\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let selected = |rule: &str| {
         matches!(
             rule,
@@ -715,7 +589,7 @@ fn pinned_flow_exceptions() {
 #[test]
 fn range_contains_forms() {
     let source = "const fn c(b: u8) -> bool { b >= 32 && b < 127 }\nfn f(b: u8, x: f64, h: H, ok: bool) -> bool {\n    b'a' <= b && b <= b'f'\n        || x < 1.0 || x > 2.0\n        || b < 3 || b > 9\n        || h.val >= 0x20 && h.val < 0x7f\n        || ok && b >= 1 && b < 4\n}\nfn g(b: u8) {\n    assert!(b == 0 || (b'0' <= b && b <= b'9'), \"bad\");\n    debug_assert!(1 <= b && b <= 64 && b != 7);\n}\nconst fn k(b: u8) {\n    assert!(1 <= b && b <= 2);\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let mut rows: Vec<_> = check(tree.root(), Group::Numbers, |rule| {
         rule == "clippy::manual_range_contains"
     })
@@ -759,7 +633,7 @@ fn range_contains_forms() {
 #[test]
 fn legacy_numeric_forms() {
     let source = "use std::u32;\nuse core::{cmp, f64, u16, usize};\nuse std::f32;\nuse std::f64::EPSILON;\nconst A: u32 = std::u32::MAX;\nfn f() -> i64 {\n    let _ = core::f64::NAN;\n    i64::max_value() + ::std::i64::MIN\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let mut rows: Vec<_> = check(tree.root(), Group::Arithmetic(u32::MAX), |rule| {
         rule == "clippy::legacy_numeric_constants"
     })
@@ -809,7 +683,7 @@ fn legacy_numeric_forms() {
 #[test]
 fn pinned_return_and_signature_exceptions() {
     let source = "extern \"C\" fn c(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {}\nfn r(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {}\nfn n() -> u8 {\n    #[cfg(unix)]\n    return 1;\n}\nfn m() -> u8 {\n    return 2;\n}\nfn p(x: Option<u8>) -> Option<Option<u8>> {\n    let _ = match x {\n        Some(v) => Some(v + 1),\n        None => None,\n    };\n    Some(match x {\n        Some(v) => Some(g(v)?),\n        None => None,\n    })\n}\nconst fn q(x: Option<u8>) -> Option<u8> {\n    match x {\n        Some(v) => Some(v + 1),\n        None => None,\n    }\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let selected = |rule: &str| {
         matches!(
             rule,
@@ -849,7 +723,7 @@ fn pinned_return_and_signature_exceptions() {
 #[test]
 fn literal_casts() {
     let source = "fn f(x: u32) {\n    let _ = (1 as u32, 0xff as u8, -1 as i32, 1.0 as f32, 1. as f64, 1 as f64, 1_000u32 as u32);\n    let _ = (-1 as i32).abs();\n    let _ = (0 as f64, 16777217 as f32, 1u8 as u32, b'a' as u8, x as u32, 1f64 as f64);\n    let _ = x & ((1 as u32));\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let rows: Vec<_> = check(tree.root(), Group::Numbers, |rule| rule == "clippy::unnecessary_cast")
         .expect("valid source")
         .into_iter()
@@ -902,7 +776,7 @@ fn literal_casts() {
 #[test]
 fn tail_returns() {
     let source = "fn a(x: u8) -> u8 {\n    if x > 1 {\n        return 1;\n    } else if x > 0 {\n        return 2 ;\n    } else {\n        match x {\n            0 => return 3,\n            _ => { return 4; }\n        }\n    }\n}\nfn b() {\n    work();\n    return;\n}\nfn c() -> u8 {\n    return 5;\n}\nfn e(x: bool) -> u8 {\n    return if x { 1 } else { 2 } + 1;\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let text = |range: std::ops::Range<usize>| source.get(range).unwrap_or_default();
     let rows: Vec<_> = check(tree.root(), Group::Statements, |rule| rule == "clippy::needless_return")
         .expect("valid source")
@@ -946,7 +820,7 @@ fn tail_returns() {
 #[test]
 fn closure_returns() {
     let source = "fn f(r: R) -> u8 {\n    r.read(|x| {\n        if x > 9 {\n            return Err(());\n        }\n        return Ok(x);\n    });\n    let g = |y: u8| return y + 1;\n    let h = || return;\n    0\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let rows: Vec<_> = check(tree.root(), Group::Statements, |rule| rule == "clippy::needless_return")
         .expect("valid source")
         .into_iter()
@@ -958,37 +832,12 @@ fn closure_returns() {
     assert_eq!(rows, ["Ok(x)|", "y + 1", "{}"]);
 }
 
-/// The pinned `io_other_error` from Rust 1.74 replaces `io::Error::new(io::ErrorKind::Other, e)` with
-/// `io::Error::other(e)` when the paths name `std::io`, written in full or through the `use` items of the module (git2
-/// and wasip2 in corpus run 99). A local `Error` type in a module without the import, another kind and a minimum
-/// version below 1.74 give no finding. The driver results are in probe io101.
-#[test]
-fn io_other_errors() {
-    let source = "use std::io;\nuse std::io::{Error, ErrorKind};\nfn f() {\n    let _ = io::Error::new(io::ErrorKind::Other, \"bad\");\n    let _ = Error::new(ErrorKind::Other, e);\n    let _ = std::io::Error::new(std::io::ErrorKind::NotFound, \"x\");\n}\nmod m {\n    struct Error;\n    fn g() {\n        let _ = Error::new(ErrorKind::Other, 1);\n    }\n}\n";
-    let fixed = |minor| {
-        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
-        let hits = check(tree.root(), Group::Standard(minor), |r| r == "clippy::io_other_error").expect("valid source");
-        let (count, mut text) = (hits.len(), source.to_owned());
-        for hit in hits.into_iter().rev() {
-            for (range, _, edit) in hit.finding.edits().into_iter().rev() {
-                text.replace_range(range, &edit);
-            }
-        }
-        (count, text)
-    };
-    let expected = source
-        .replacen("io::Error::new(io::ErrorKind::Other, ", "io::Error::other(", 1)
-        .replacen("Error::new(ErrorKind::Other, e)", "Error::other(e)", 1);
-    assert_eq!(fixed(u32::MAX), (2, expected));
-    assert_eq!(fixed(73).0, 0);
-}
-
 /// A let chain needs Rust 2024 and Rust 1.88. The pinned `collapsible_if` keeps an inner `if let` below Rust 1.88.
 /// Before, the native rule read the edition only (corpus run 69: scc, clap_builder and pyo3 state Rust 1.85).
 #[test]
 fn let_chain_version() {
     let source = "fn f(a: bool, b: Option<u8>) {\n    if a {\n        if let Some(x) = b {\n            g(x);\n        }\n    }\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2024);
+    let tree = crate::parse(source.as_bytes(), Edition::E2024);
     let count = |minor| {
         check(tree.root(), Group::Booleans(minor), |rule| {
             rule == "clippy::collapsible_if"
@@ -1006,7 +855,7 @@ fn let_chain_version() {
 #[test]
 fn kept_lifetimes() {
     let source = "impl<'inp> D<'inp> {\n    fn a<'a>(&'a mut self) -> Option<E<'inp>> { None }\n}\nfn b<'a>(x: impl Iterator<Item = &'a u8>) {}\nfn c<'a>(x: &'a u8) where u8: 'a {}\nfn d<'a>(x: &'a u8) { let _: &'a u8 = x; }\nfn e<'a>(x: &'a u8) -> u8 { *x }\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let selected = |rule: &str| {
         matches!(
             rule,
@@ -1035,7 +884,7 @@ fn kept_lifetimes() {
 #[test]
 fn borrowed_reference_patterns() {
     let source = "fn f(x: &Option<u8>, y: &(u8, u8), z: &S, w: &[u8]) {\n    match x { &Some(ref a) => {}, &None => {} }\n    let &(ref a, _) = y;\n    let &S { ref b, c: ref d, .. } = z;\n    let &[ref e, .., ref f] = w;\n    if let &Some(ref g) | &Some(ref g) = x {}\n    let &(ref h, i) = y;\n    let &ref j = x;\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let text = |range: std::ops::Range<usize>| source.get(range).unwrap_or_default();
     let rows: Vec<_> = check(tree.root(), Group::Branches, |rule| {
         rule == "clippy::needless_borrowed_reference"
@@ -1081,7 +930,7 @@ fn borrowed_reference_patterns() {
 #[test]
 fn code_span_lines() {
     let source = "//! - `[\n//!  \"a\",\n//! ]` text\n//! lazy\n//!\n//! - `unclosed\n//! lazy\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let lines: Vec<_> = check(tree.root(), Group::Docs(None), |rule| {
         rule == "clippy::doc_lazy_continuation"
     })
@@ -1101,7 +950,7 @@ fn code_span_lines() {
 
 // The rule, the line and the text of each finding of the selected rules.
 fn found(source: &str, group: Group<'_>, rules: &[&str]) -> Vec<(String, usize, String)> {
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     check(tree.root(), group, |rule| rules.contains(&rule))
         .expect("valid source")
         .into_iter()
@@ -1220,7 +1069,7 @@ fn unmapped_lazy_lines() {
 #[test]
 fn block_doc_comments() {
     let source = "/*!\n* item one\nlazy crate line.\n  - nested\n     overindented text.\n\n> A quote that\ngoes on lazily.\n*/\n/**\n * - item\n * lazy star line.\n */\npub fn stars() {}\n/**\n * Star text\n - item\n lazy without a star\n */\npub fn broken_column() {}\n/***\n * - plain\n * lazy\n */\npub fn plain() {}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let rows: Vec<_> = check(tree.root(), Group::Docs(None), |rule| {
         matches!(
             rule,
@@ -1277,7 +1126,7 @@ fn uninlined_arguments() {
         .replace("DEBUG", &piece(":?}"))
         .replace("ZERO", &piece("0}"));
     let fixed = |minor| {
-        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+        let tree = crate::parse(source.as_bytes(), Edition::E2021);
         let group = Group::Format {
             minor,
             mixed: true,
@@ -1318,7 +1167,7 @@ fn escaped_format_strings() {
     let _ = format!("\u{e9} {}", &x);
 }
 "#;
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2024);
+    let tree = crate::parse(source.as_bytes(), Edition::E2024);
     let group = Group::Format {
         minor: u32::MAX,
         mixed: true,
@@ -1374,7 +1223,7 @@ fn marked_format_macros() {
         "anyhow::ensure",
         "other::trace",
     ];
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let group = Group::Format {
         minor: u32::MAX,
         mixed: true,
@@ -1415,7 +1264,7 @@ fn marked_format_macros() {
 #[test]
 fn constructor_closures() {
     let source = "pub struct Wrap(u32);\npub struct Borrowing(&'static str);\npub enum Kind {\n    Num(u32),\n}\nfn f(x: Option<&'static str>, r: Result<u32, ()>, o: Option<u8>) {\n    let _ = x.map(|s| Some(s));\n    let _ = r.map(|v| Wrap(v));\n    let _ = r.map(|v| Kind::Num(v));\n    let _ = x.map(|s| Borrowing(s));\n    let _ = o.map_or_else(|| vec![], |v| vec![v]);\n    let _ = x.filter(|s| keep(s));\n}\nfn g<T>(x: Option<T>) -> Option<Option<T>> {\n    x.map(|v| Some(v))\n}\npub struct Generic<T>(T);\nfn h<S: Into<u32>>(r: Result<u32, ()>, x: Option<S>) {\n    let _ = r.map(|v| Wrap(v));\n    let _ = x.map(|v| Generic(v));\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let rows: Vec<_> = check(tree.root(), Group::Expressions, |r| r == "clippy::redundant_closure")
         .expect("valid source")
         .into_iter()
@@ -1446,7 +1295,7 @@ fn constructor_closures() {
 #[test]
 fn elided_lifetimes() {
     let source = "fn a<'a, 'b>(x: &'a str, y: &'b str) -> &'a str { x }\nfn b<'a>(read: &mut &'a str) -> &'a str { read }\nfn c<'a>(s: &'a mut Stream) -> &'a mut u8 { todo() }\nfn d<'a, T>(x: &'a T) -> &'a T { x }\nfn e<'a>(x: &'a Any<'_>) -> &'a [u8] { x.0 }\nfn f<'a>(x: &'a u8, y: u32) -> &'a u8 { x }\nfn g<'a>(s: &'a mut Plain) -> &'a mut u8 { &mut s.0 }\nstruct Stream<'s>(&'s u8);\nstruct Plain(u8);\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let selected = |rule: &str| matches!(rule, "clippy::needless_lifetimes" | "clippy::elidable_lifetime_names");
     let rows: Vec<_> = check(tree.root(), Group::Lifetimes, selected)
         .expect("valid source")
@@ -1504,7 +1353,7 @@ fn shared_reborrows() {
 #[test]
 fn impl_lifetimes() {
     let source = "impl<'a> Not for &'a B {}\nimpl<'a, 'b> BitAnd<&'b B> for &'a B { fn f(self, o: &'b B) {} }\nimpl<'a> W<'a> {}\nimpl<'a> T for C {}\nimpl<'a, X: 'a> T for &'a X {}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let selected = |rule: &str| {
         matches!(
             rule,
@@ -1549,7 +1398,7 @@ fn impl_lifetimes() {
 #[test]
 fn bounded_parameter_edit() {
     let source = "impl<'a, 'b: 'a, 'c> D<'b> for &'c mut E<'a, 'b> {}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let edits: Vec<_> = check(tree.root(), Group::Lifetimes, |rule| {
         rule == "clippy::needless_lifetimes"
     })
@@ -1587,7 +1436,7 @@ fn bounded_parameter_edit() {
 #[test]
 fn accepted_forms() {
     let hits = |group: Group<'_>, rule: &'static str, source: &str| -> Vec<String> {
-        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+        let tree = crate::parse(source.as_bytes(), Edition::E2021);
         check(tree.root(), group, |r| r == rule)
             .expect("valid source")
             .into_iter()
@@ -1679,10 +1528,7 @@ fn accepted_forms() {
         ["x"]
     );
     let strip = "fn f(mut line: &str, s: &str) -> usize {\n    if line.starts_with(\"!\") {\n        line = &line[1..];\n    }\n    if s.starts_with(\"!\") {\n        let t = &s[1..];\n        return t.len();\n    }\n    line.len()\n}\n";
-    assert_eq!(
-        hits(Group::Standard(u32::MAX), "clippy::manual_strip", strip),
-        ["&s[1..]"]
-    );
+    assert_eq!(hits(Group::Standard, "clippy::manual_strip", strip), ["&s[1..]"]);
     let stack = "fn f() -> Vec<u8> {\n    let mut s = Vec::new();\n    s.push(1);\n    while let Some(x) = s.pop() {\n        g(x);\n    }\n    let mut v = Vec::new();\n    v.push(1);\n    v\n}\n";
     assert_eq!(
         hits(Group::Storage, "clippy::vec_init_then_push", stack),
@@ -2025,7 +1871,7 @@ fn accepted_forms() {
 #[test]
 fn stated_type_rules() {
     let rows = |rule: &'static str, source: &str| -> Vec<(String, String, String)> {
-        let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+        let tree = crate::parse(source.as_bytes(), Edition::E2021);
         check(tree.root(), Group::Numbers, |r| r == rule)
             .expect("valid source")
             .into_iter()
@@ -2070,7 +1916,7 @@ fn stated_type_rules() {
 #[test]
 fn self_conventions() {
     let source = "pub trait T {\n    fn as_u(self) -> usize;\n    fn is_x(&self) -> bool;\n}\n/// A trait: with a `Copy` supertrait.\npub trait K: Copy {\n    fn as_k(self) -> u8;\n}\n#[derive(Clone, Copy)]\npub struct C;\nimpl C {\n    fn as_c(self) -> u8 {\n        0\n    }\n    fn to_n(&self) -> u8 {\n        0\n    }\n    fn from_n(&self) -> u8 {\n        0\n    }\n    pub fn into_n(&self) -> u8 {\n        0\n    }\n}\nimpl From<u8> for C {\n    fn from(_: u8) -> Self {\n        C\n    }\n}\n#[derive(Clone, Copy)]\npub struct U<S>(pub S);\nimpl<S> U<S> {\n    fn to_s(&self) -> u8 {\n        0\n    }\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let found: Vec<_> = check(tree.root(), Group::Members, |r| r == "clippy::wrong_self_convention")
         .expect("valid source")
         .into_iter()
@@ -2104,7 +1950,7 @@ fn self_conventions() {
 #[test]
 fn transmute_annotations() {
     let source = "use core::mem::transmute as t;\nuse std::mem;\nfn a(x: u32) -> f32 {\n    let y = t(x);\n    y\n}\nfn b(x: u32) -> f32 {\n    unsafe { mem::transmute(x) }\n}\nfn c(x: u32) -> f32 {\n    let y: f32 = unsafe { t(x) };\n    y\n}\nfn d(x: u32) -> f32 {\n    let y = std::mem::transmute::<u32, f32>(x);\n    let z = std::mem::transmute::<_, f32>(x);\n    y + z\n}\nfn e(x: u32) -> f32 {\n    #[cfg(unix)]\n    let y = t(x);\n    y\n}\nfn g(x: u32) -> f32 {\n    #[allow(clippy::useless_transmute)]\n    unsafe {\n        mem::transmute(x)\n    }\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let found: Vec<_> = check(tree.root(), Group::Platform, |r| {
         r == "clippy::missing_transmute_annotations"
     })
@@ -2125,7 +1971,7 @@ fn formatting_borrows() {
     let source = "fn f(w: &mut W, n: u8, s: &String, v: &[u8]) {\n    let _ = write!(w, \"{} DEBUG POINTER\", &n, &s, &n);\n    println!(\"{x}\", x = &n);\n    println!(\"{}\", &*s);\n    println!(\"{}\", &v[1..]);\n    assert_eq!(n, 1, \"{}\", &n);\n    panic!(\"{}\", &n);\n}\nstruct R {\n    ron: str,\n}\nfn g(r: &R) {\n    let _ = format_args!(\"{}\", &r.ron);\n}\n"
         .replace("DEBUG", &["{", ":?}"].concat())
         .replace("POINTER", &["{", ":p}"].concat());
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let group = Group::Format {
         minor: u32::MAX,
         mixed: true,
@@ -2168,7 +2014,7 @@ fn formatting_borrows() {
 #[test]
 fn transmutes_to_the_same_type() {
     let source = "//! Probe: useless_transmute from the types of the crate (run 149).\n#![allow(dead_code, clippy::missing_safety_doc)]\npub mod ctypes {\n    pub type c_uint = u32;\n}\npub type Word = ctypes::c_uint;\npub struct S {\n    bits: u64,\n}\nimpl S {\n    fn get(&self) -> u64 {\n        self.bits\n    }\n    pub fn p00(&self) -> crate::ctypes::c_uint {\n        unsafe { ::core::mem::transmute(self.get() as u32) }\n    }\n    pub fn p01(&mut self, val: Word) {\n        unsafe {\n            let val: u32 = ::core::mem::transmute(val);\n            self.bits = val as u64;\n        }\n    }\n    pub fn p02(&self) -> i32 {\n        unsafe { core::mem::transmute(self.get() as u32) }\n    }\n    pub fn p03(&self, x: &u32) -> &u32 {\n        unsafe { std::mem::transmute(x) }\n    }\n    pub fn p04(&self, x: [u8; 4]) -> [u8; 4] {\n        unsafe { std::mem::transmute::<[u8; 4], [u8; 4]>(x) }\n    }\n    pub fn p05(&self, x: u32) -> u32 {\n        let y: u32 = unsafe { core::mem::transmute(x) };\n        y\n    }\n    pub fn p06(&self, x: f32) -> u32 {\n        let y = unsafe { core::mem::transmute::<f32, u32>(x) };\n        y\n    }\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let hits: Vec<(String, String)> = check(tree.root(), Group::Platform, |r| r == "clippy::useless_transmute")
         .expect("valid source")
         .into_iter()
@@ -2198,7 +2044,7 @@ fn transmutes_to_the_same_type() {
 #[test]
 fn manual_maps_in_if_let() {
     let source = "//! Probe: manual_map in `if let` and `match` forms (run 149).\n#![allow(dead_code, clippy::missing_safety_doc)]\npub struct Raw;\nimpl Raw {\n    pub fn try_lock(&self) -> Option<u8> {\n        Some(1)\n    }\n}\npub struct M {\n    raw: Raw,\n}\npub struct G(u8);\nimpl M {\n    unsafe fn make(&self, g: u8) -> G {\n        G(g)\n    }\n    pub fn p00(&self) -> Option<G> {\n        if let Some(guard) = self.raw.try_lock() {\n            // SAFETY: The lock is held, as required.\n            Some(unsafe { self.make(guard) })\n        } else {\n            None\n        }\n    }\n    pub fn p01(&self) -> Option<u16> {\n        if let Some(x) = self.raw.try_lock() { Some(u16::from(x)) } else { None }\n    }\n}\nfn size(x: u8) -> Option<u8> {\n    if x > 0 { Some(x) } else { None }\n}\npub fn p02() -> Option<u8> {\n    if let Some(s) = size(1) {\n        Some(s)\n    } else if let Some(s) = size(2) {\n        Some(s)\n    } else {\n        None\n    }\n}\npub fn p03(v: &str) -> Option<(u8, usize)> {\n    match size(v.len() as u8) {\n        Some(d) => Some((1, usize::from(d))),\n        None => None,\n    }\n}\npub fn p04(x: Option<String>) -> Option<usize> {\n    if let Some(s) = x { Some(s.len()) } else { None }\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let hits: Vec<Vec<String>> = check(tree.root(), Group::Patterns(u32::MAX), |r| r == "clippy::manual_map")
         .expect("valid source")
         .into_iter()
@@ -2215,7 +2061,7 @@ fn manual_maps_in_if_let() {
         ]
     );
     let source = "//! Probe: two `if let` forms where the driver gives no manual_map (run 151).\n#![allow(dead_code, clippy::missing_safety_doc)]\nuse std::path::Path;\npub trait VarInt: Sized {\n    fn decode_var(src: &[u8]) -> Option<(Self, usize)>;\n}\nfn zigzag_decode(from: u64) -> i64 {\n    from as i64\n}\nimpl VarInt for u64 {\n    fn decode_var(src: &[u8]) -> Option<(Self, usize)> {\n        Some((u64::from(src[0]), 1))\n    }\n}\nimpl VarInt for i64 {\n    fn decode_var(src: &[u8]) -> Option<(Self, usize)> {\n        if let Some((result, size)) = u64::decode_var(src) {\n            Some((zigzag_decode(result), size))\n        } else {\n            None\n        }\n    }\n}\nfn pair(src: &[u8]) -> Option<(u64, usize)> {\n    Some((u64::from(src[0]), 1))\n}\npub fn p01(src: &[u8]) -> Option<(i64, usize)> {\n    if let Some((result, size)) = pair(src) {\n        Some((zigzag_decode(result), size))\n    } else {\n        None\n    }\n}\npub fn p02(src: &[u8]) -> Option<i64> {\n    if let Some(result) = src.first() {\n        Some(i64::from(*result))\n    } else {\n        None\n    }\n}\nunsafe fn opt_bytes<'a, T>(_anchor: &'a T, c: *const u8) -> Option<&'a [u8]> {\n    if c.is_null() { None } else { Some(&[]) }\n}\nfn bytes2path(b: &[u8]) -> &Path {\n    Path::new(std::str::from_utf8(b).unwrap_or(\"\"))\n}\npub struct H {\n    raw: *const u8,\n}\nimpl H {\n    pub fn p03(&self) -> Option<&Path> {\n        unsafe {\n            if let Some(bytes) = opt_bytes(self, self.raw) {\n                Some(bytes2path(bytes))\n            } else {\n                None\n            }\n        }\n    }\n    pub fn p04(&self) -> Option<&Path> {\n        if let Some(bytes) = unsafe { opt_bytes(self, self.raw) } {\n            Some(bytes2path(bytes))\n        } else {\n            None\n        }\n    }\n    pub fn p05(&self) -> Option<usize> {\n        unsafe {\n            if let Some(bytes) = opt_bytes(self, self.raw) {\n                Some(bytes.len())\n            } else {\n                None\n            }\n        }\n    }\n}\n";
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let hits: Vec<Vec<String>> = check(tree.root(), Group::Patterns(u32::MAX), |r| r == "clippy::manual_map")
         .expect("valid source")
         .into_iter()

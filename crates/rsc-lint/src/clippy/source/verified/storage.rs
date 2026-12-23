@@ -367,10 +367,7 @@ fn call(root: Node<'_>, item: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: 
 }
 
 fn vector(root: Node<'_>, n: Node<'_>, s: Node<'_>, out: &mut Output) {
-    let Some(tree) = child(n, N::TokenTree).and_then(Node::parse_expression) else {
-        return;
-    };
-    let group = tree.root();
+    let Some(group) = child(n, N::TokenTree) else { return };
     if word(group, ";")
         && let (Some(v), Some(count)) = (first(group), arg(group))
     {
@@ -414,18 +411,8 @@ fn ranges(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
         if !(array || n.kind() == N::Expression && text.starts_with("vec!")) || !text.contains("..") {
             continue;
         }
-        let tree;
-        let group = if array {
-            n
-        } else {
-            let Some(input) = child(n, N::TokenTree) else { continue };
-            let Some(parsed) = input.parse_expression() else {
-                continue;
-            };
-            tree = parsed;
-            tree.root()
-        };
-        let Some(element) = one(group) else { continue };
+        let group = if array { Some(n) } else { child(n, N::TokenTree) };
+        let Some(element) = group.and_then(one) else { continue };
         let range = bare(element);
         if range.kind() != N::Range {
             continue;
@@ -488,7 +475,7 @@ fn ranges(root: Node<'_>, exports: Exports<'_>, out: &mut Output) {
         {
             choices.push((element.range(), format!("{}; {}", src(start), src(end))));
         }
-        out.add(SINGLE_RANGE, message, n.range()).alternatives(choices);
+        out.add(SINGLE_RANGE, message, n.range()).alternatives(REVIEW, choices);
     }
 }
 

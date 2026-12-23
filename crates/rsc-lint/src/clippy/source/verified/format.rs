@@ -177,49 +177,6 @@ fn candidates(parts: &[Node<'_>]) -> Vec<usize> {
         .collect()
 }
 
-// The value of a string literal, or none for an escape that the rules do not read. Rust reads a CRLF line break in
-// the source as `\n`. A `\` before a line break removes the break and the whitespace after it.
-fn unescape(literal: &str) -> Option<String> {
-    let open = literal.find('"')?;
-    let body = literal
-        .get(open + 1..)?
-        .trim_end_matches('#')
-        .strip_suffix('"')?
-        .replace("\r\n", "\n");
-    if open > 0 {
-        return Some(body);
-    }
-    let mut value = String::with_capacity(body.len());
-    let mut chars = body.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            value.push(c);
-            continue;
-        }
-        match chars.next()? {
-            'n' => value.push('\n'),
-            'r' => value.push('\r'),
-            't' => value.push('\t'),
-            '0' => value.push('\0'),
-            e @ ('\\' | '"' | '\'') => value.push(e),
-            'x' => {
-                let digits: String = chars.by_ref().take(2).collect();
-                value.push(char::from(u8::from_str_radix(&digits, 16).ok()?));
-            }
-            'u' => {
-                let rest = chars.as_str();
-                let close = rest.find('}')?;
-                let digits = rest.get(1..close)?.replace('_', "");
-                value.push(char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?);
-                chars = rest.get(close + 1..)?.chars();
-            }
-            '\n' => chars = chars.as_str().trim_start_matches([' ', '\t', '\n', '\r']).chars(),
-            _ => return None,
-        }
-    }
-    Some(value)
-}
-
 // The pinned `write_with_newline` and `print_with_newline`: the format string of `write!`, `print!` or `eprint!` ends
 // in its only line break (`\n` or `\r`). The edit calls the `ln` form and removes the `\n` escape. When the break is
 // the whole string, it removes the string, and for `write!` also the comma before it. Another form gets no edit.
@@ -229,7 +186,7 @@ fn newline(n: Node<'_>, head: Span, call: &Call<'_>, out: &mut Output) {
         return;
     }
     let text = src(call.literal);
-    let Some(value) = unescape(text) else { return };
+    let Some(value) = text::unescape(text) else { return };
     if !value.ends_with('\n') || value.matches(['\n', '\r']).count() != 1 {
         return;
     }
@@ -266,7 +223,7 @@ fn useless(n: Node<'_>, call: &Call<'_>, borrow: Option<Node<'_>>, out: &mut Out
         return;
     }
     let text = src(call.literal);
-    let Some(value) = unescape(text) else { return };
+    let Some(value) = text::unescape(text) else { return };
     let plain = text.replace("{{", "{").replace("}}", "}");
     let (span, edit) = match borrow {
         _ if value.is_empty() => (n.range(), "String::new()".to_owned()),
@@ -400,10 +357,12 @@ fn specs(root: Node<'_>, n: Node<'_>, call: &Call<'_>, p: &Placeholder, types: &
             let removed = start + p.value.name.end..whole.end - 1;
             // `format!` writes a text that has the width and the precision.
             match value.filter(|v| counted && arguments(*v)).and_then(first) {
-                Some(path) => hit.alternatives(vec![
-                    (path.range().start..path.range().end, "format".to_owned()),
-                    (removed, String::new()),
-                ]),
+                Some(path) => {
+                    hit.alternatives(
+                        REVIEW,
+                        vec![(path.range(), "format".to_owned()), (removed, String::new())],
+                    );
+                }
                 None => hit.edit(removed, REVIEW, ""),
             }
         }

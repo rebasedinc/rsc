@@ -70,7 +70,7 @@ enum Mode {
 
 /// How an expression uses a local.
 #[derive(Clone, Copy, PartialEq)]
-enum Use {
+pub(super) enum Use {
     Shared,
     Exclusive,
     Value,
@@ -955,7 +955,7 @@ fn conflict(typed: &Typed<'_, '_>, scrutinee: Node<'_>, value: Node<'_>, mode: O
 }
 
 // How an expression uses the local at a name in it, as the pinned `capture_local_usage`.
-fn usage(typed: &Typed<'_, '_>, value: Node<'_>, at: &Span) -> Use {
+pub(super) fn usage(typed: &Typed<'_, '_>, value: Node<'_>, at: &Span) -> Use {
     let Some(path) = nodes(value, N::Path).find(|p| p.range() == *at) else {
         return hidden_use(typed, value, at);
     };
@@ -1015,6 +1015,7 @@ fn usage(typed: &Typed<'_, '_>, value: Node<'_>, at: &Span) -> Use {
                 }
             }
             N::Postfix if src(parent).ends_with(']') => (ty, taken) = (typed.ty(parent), false),
+            N::TokenTree => return hidden_use(typed, value, at),
             N::Let => return pattern_use(parent, &ty),
             N::Expression if word(parent, "match") && first(parent).is_some_and(|s| s.range() == child.range()) => {
                 return pattern_use(parent, &ty);

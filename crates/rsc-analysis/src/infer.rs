@@ -2,6 +2,7 @@
 //! constants and function results, the literals, and a table of methods of the standard library. `rsc-resolve` names
 //! each path. An answer is the type that rustc gives, or none. A rule that needs a type stays silent without one.
 
+use core::cell::RefCell;
 use core::ops::Range;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,6 +13,7 @@ use rsc_syntax::{Edition, Element, Kind, NodeKind as N, SyntaxNode};
 use crate::{INTEGERS, Local, Locals};
 
 mod coerce;
+mod consts;
 mod drops;
 mod traits;
 
@@ -55,14 +57,15 @@ const VALUE_MACROS: [(&str, bool, &str); 11] = [
     ("stringify", true, "str"),
 ];
 
-/// The standard types that the analysis names, by their path below `std`, `core` or `alloc`.
-const STANDARD: [(&str, &str); 34] = [
+/// The standard types that the analysis names, by their path below `std`, `core` or `alloc`. The first path of a type is
+/// the one that rustc prints.
+const STANDARD: [(&str, &str); 60] = [
     ("string::String", "String"),
-    ("io::Result", "Result"),
     ("vec::Vec", "Vec"),
     ("boxed::Box", "Box"),
     ("option::Option", "Option"),
     ("result::Result", "Result"),
+    ("io::Result", "Result"),
     ("collections::HashMap", "HashMap"),
     ("collections::hash_map::HashMap", "HashMap"),
     ("collections::HashSet", "HashSet"),
@@ -75,8 +78,21 @@ const STANDARD: [(&str, &str); 34] = [
     ("collections::vec_deque::VecDeque", "VecDeque"),
     ("collections::BinaryHeap", "BinaryHeap"),
     ("collections::binary_heap::BinaryHeap", "BinaryHeap"),
+    ("collections::LinkedList", "LinkedList"),
+    ("collections::linked_list::LinkedList", "LinkedList"),
     ("rc::Rc", "Rc"),
+    ("rc::Weak", "Weak"),
     ("sync::Arc", "Arc"),
+    ("sync::Weak", "ArcWeak"),
+    ("sync::Mutex", "Mutex"),
+    ("sync::RwLock", "RwLock"),
+    ("cell::Cell", "Cell"),
+    ("cell::RefCell", "RefCell"),
+    ("cell::Ref", "Ref"),
+    ("cell::RefMut", "RefMut"),
+    ("sync::MutexGuard", "MutexGuard"),
+    ("sync::RwLockReadGuard", "RwLockReadGuard"),
+    ("sync::RwLockWriteGuard", "RwLockWriteGuard"),
     ("path::Path", "Path"),
     ("path::PathBuf", "PathBuf"),
     ("ffi::OsStr", "OsStr"),
@@ -85,12 +101,63 @@ const STANDARD: [(&str, &str); 34] = [
     ("ffi::CString", "CString"),
     ("borrow::Cow", "Cow"),
     ("mem::ManuallyDrop", "ManuallyDrop"),
+    ("mem::MaybeUninit", "MaybeUninit"),
+    ("ptr::NonNull", "NonNull"),
     ("num::NonZero", "NonZero"),
+    ("io::BufReader", "BufReader"),
+    ("io::Lines", "Lines"),
+    ("io::Stdin", "Stdin"),
     ("fs::File", "File"),
+    ("fs::FileType", "FileType"),
+    ("fs::OpenOptions", "OpenOptions"),
     ("fs::Metadata", "Metadata"),
     ("fs::Permissions", "Permissions"),
+    ("net::TcpStream", "TcpStream"),
     ("time::Duration", "Duration"),
     ("time::Instant", "Instant"),
+    ("process::Command", "Command"),
+    ("task::Context", "Context"),
+    ("task::Waker", "Waker"),
+    ("collections::hash_map::Entry", "Entry"),
+    ("collections::btree_map::Entry", "Entry"),
+];
+
+/// The standard types that dereference to their first argument. The last ones are guards, whose drop has an effect.
+const OWNERS: [&str; 10] = [
+    "Box",
+    "Rc",
+    "Arc",
+    "Cow",
+    "ManuallyDrop",
+    "Ref",
+    "RefMut",
+    "MutexGuard",
+    "RwLockReadGuard",
+    "RwLockWriteGuard",
+];
+
+/// The standard types whose `clone` the analysis does not know, or that have none.
+const UNIQUE: [&str; 20] = [
+    "str",
+    "Path",
+    "OsStr",
+    "CStr",
+    "File",
+    "Mutex",
+    "RwLock",
+    "Cell",
+    "BufReader",
+    "Lines",
+    "Stdin",
+    "TcpStream",
+    "Command",
+    "Entry",
+    "MaybeUninit",
+    "Ref",
+    "RefMut",
+    "MutexGuard",
+    "RwLockReadGuard",
+    "RwLockWriteGuard",
 ];
 
 /// A type. `Unknown` stands for each part that the analysis cannot state.
@@ -125,7 +192,7 @@ impl Ty {
     #[must_use]
     pub fn items(&self) -> Option<&Self> {
         match self {
-            Self::Std("Iterator" | "Range" | "RangeInclusive" | "RangeFrom", item) => item.first(),
+            Self::Std("Iterator" | "Lines" | "Range" | "RangeInclusive" | "RangeFrom", item) => item.first(),
             _ => None,
         }
     }
@@ -181,6 +248,19 @@ impl SelfKind {
             _ => None,
         }
     }
+}
+
+/// The method that a call selects.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Selection {
+    /// The type that has the method, without references. A slice, an array and a `Vec` share the methods of the slice.
+    pub own: Ty,
+    /// How the method takes its receiver.
+    pub kind: SelfKind,
+    /// The method is no method of a trait.
+    pub inherent: bool,
+    /// The type of the result.
+    pub result: Ty,
 }
 
 /// The type that a definition states for an expression: the parameter that takes it, the field that a struct
@@ -305,6 +385,12 @@ fn library(whole: &str, path: &str) -> bool {
         .any(|c| whole.strip_prefix(c) == Some(path))
 }
 
+// The value of a constant or a static.
+fn initial(item: SyntaxNode<'_>) -> Option<SyntaxNode<'_>> {
+    let valued = (has(item, "const") || has(item, "static")) && !has(item, "fn") && has(item, "=");
+    item.child_nodes().last().filter(|_| valued)
+}
+
 // The names of the type parameters that an item declares.
 fn generics(item: SyntaxNode<'_>) -> Vec<&str> {
     child(item, N::Generics)
@@ -313,27 +399,36 @@ fn generics(item: SyntaxNode<'_>) -> Vec<&str> {
         .collect()
 }
 
-// The names of a path and the generic arguments of its last name. A path with `<T as Trait>`, a leading `::` or
-// arguments before its last name gives none.
-fn segments(path: SyntaxNode<'_>) -> Option<(Vec<&str>, Option<SyntaxNode<'_>>)> {
+// The names of a path, with its only list of generic arguments and the number of names before the list.
+type Names<'a> = (Vec<&'a str>, Option<(SyntaxNode<'a>, usize)>);
+
+// A path with `<T as Trait>` or a leading `::` has no names here.
+fn spelled(path: SyntaxNode<'_>) -> Option<Names<'_>> {
     let mut names = Vec::new();
     let mut arguments = None;
     let mut separated = true;
     for c in path.children() {
         match c {
             Element::Token(Kind::Whitespace | Kind::LineComment(_) | Kind::BlockComment(_), _) => {}
-            Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, range) if separated && arguments.is_none() => {
+            Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, range) if separated => {
                 names.push(str::from_utf8(path.source().get(range)?).ok()?);
                 separated = false;
             }
             Element::Token(Kind::Punct(b':'), _) if !names.is_empty() => separated = true,
             Element::Node(g) if g.kind() == N::Generics && arguments.is_none() && !names.is_empty() => {
-                arguments = Some(g);
+                arguments = Some((g, names.len()));
             }
             _ => return None,
         }
     }
     (!names.is_empty()).then_some((names, arguments))
+}
+
+// The names of a path, with the generic arguments after the last one.
+fn segments(path: SyntaxNode<'_>) -> Option<(Vec<&str>, Option<SyntaxNode<'_>>)> {
+    let (names, arguments) = spelled(path)?;
+    let last = arguments.is_none_or(|(_, count)| count == names.len());
+    last.then_some((names, arguments.map(|(g, _)| g)))
 }
 
 impl<'a> Types<'a> {
@@ -431,6 +526,9 @@ impl<'a> Types<'a> {
                     Ty::Slice(element)
                 }
             }
+            (Some(b'*'), [inner]) if inner.kind() == N::Type => {
+                Ty::Std(if has(ty, "mut") { "*mut" } else { "*const" }, vec![lowered(inner)])
+            }
             (Some(b'('), [inner]) if inner.kind() == N::Type && !has(ty, ",") => lowered(inner),
             (Some(b'('), all) if all.iter().all(|p| p.kind() == N::Type) => {
                 Ty::Tuple(all.iter().map(lowered).collect())
@@ -462,6 +560,22 @@ impl<'a> Types<'a> {
             .then(|| Ty::Std("Iterator", vec![self.lower(item, scope, depth)]))
     }
 
+    // What a path names as a type. A glob import of the standard library names the types of the table that it holds.
+    fn named(&self, scope: &Scope<'a>, names: &[&str]) -> Option<Named> {
+        let found = self.facts.named(scope.file, scope.item, names, false)?;
+        let ([name], Named::Glob(true)) = (names, &found) else {
+            return Some(found);
+        };
+        let mut held = self
+            .facts
+            .globs(scope.file, scope.item)
+            .map(|path| format!("{path}::{name}"));
+        Some(
+            held.find(|whole| standard_name(whole).is_some())
+                .map_or(found, Named::Foreign),
+        )
+    }
+
     // The type that a path names in a scope, with its written arguments.
     fn path(&self, path: SyntaxNode<'a>, scope: &Scope<'a>, depth: usize) -> Ty {
         let Some((names, arguments)) = segments(path) else {
@@ -480,7 +594,7 @@ impl<'a> Types<'a> {
                 return if arguments.is_none() { ty.clone() } else { Ty::Unknown };
             }
         }
-        let found = self.facts.named(scope.file, scope.item, &names, false);
+        let found = self.named(scope, &names);
         if let [name] = names.as_slice() {
             // A module of the same name, as `std::str`, does not hide a primitive type.
             let free = match &found {
@@ -524,7 +638,11 @@ impl<'a> Types<'a> {
                 Some(("i32" | "u32", _)) if self.facts.pointer().is_none_or(|p| p < 4) => Ty::Unknown,
                 Some((primitive, _)) => Ty::Std(primitive, Vec::new()),
                 None => nonzero(&whole)
-                    .or_else(|| standard_name(&whole).map(|name| Ty::Std(name, args)))
+                    .or_else(|| stepped(&whole, &args))
+                    .or_else(|| {
+                        let name = standard_name(&whole)?;
+                        Some(if name == "Lines" { lines() } else { Ty::Std(name, args) })
+                    })
                     .unwrap_or(Ty::Unknown),
             },
             _ => Ty::Unknown,
@@ -536,9 +654,7 @@ impl<'a> Types<'a> {
     fn deref(&self, ty: &Ty, depth: usize) -> Ty {
         match ty {
             Ty::Ref(_, inner) => (**inner).clone(),
-            Ty::Std("Box" | "Rc" | "Arc" | "Cow" | "ManuallyDrop", args) => {
-                args.first().cloned().unwrap_or(Ty::Unknown)
-            }
+            Ty::Std(name, args) if OWNERS.contains(name) => args.first().cloned().unwrap_or(Ty::Unknown),
             Ty::Std("String", _) => Ty::std("str"),
             Ty::Std("PathBuf", _) => Ty::std("Path"),
             Ty::Std("OsString", _) => Ty::std("OsStr"),
@@ -757,10 +873,16 @@ impl<'a> Types<'a> {
                 .all(|(name, ty)| !stated.iter().any(|(n, _)| n == name) || copied(ty))
     }
 
-    // The type as rustc prints it with forced trimmed paths.
-    fn display(&self, ty: &Ty, depth: usize) -> Option<String> {
+    // The type as rustc prints it, with trimmed paths or, with `full`, with the path of each standard type.
+    fn display(&self, ty: &Ty, full: bool, depth: usize) -> Option<String> {
         let depth = depth.checked_sub(1)?;
-        let list = |parts: &[Ty]| -> Option<Vec<String>> { parts.iter().map(|p| self.display(p, depth)).collect() };
+        let show = |part: &Ty| self.display(part, full, depth);
+        let list = |parts: &[Ty]| -> Option<Vec<String>> { parts.iter().map(show).collect() };
+        let path = |name: &str| match STANDARD.iter().find(|(_, n)| *n == name) {
+            Some((path, _)) if full => format!("std::{path}"),
+            Some((path, _)) => path.rsplit("::").next().unwrap_or(name).to_owned(),
+            None => name.to_owned(),
+        };
         let applied = |name: &str, all: Vec<String>| {
             if all.is_empty() {
                 name.to_owned()
@@ -770,14 +892,19 @@ impl<'a> Types<'a> {
         };
         Some(match ty {
             Ty::Ref(mutable, inner) => {
-                format!("&{}{}", if *mutable { "mut " } else { "" }, self.display(inner, depth)?)
+                format!("&{}{}", if *mutable { "mut " } else { "" }, show(inner)?)
             }
-            Ty::Slice(inner) => format!("[{}]", self.display(inner, depth)?),
+            Ty::Slice(inner) => format!("[{}]", show(inner)?),
             Ty::Tuple(parts) => match list(parts)?.as_slice() {
                 [one] => format!("({one},)"),
                 all => format!("({})", all.join(", ")),
             },
-            Ty::Std(name, args) if ty.items().is_none() => applied(name, list(args)?),
+            Ty::Std(name @ ("*const" | "*mut"), args) => format!("{name} {}", show(args.first()?)?),
+            Ty::Std("Context", _) => format!("{}<'_>", path("Context")),
+            Ty::Std(name, args) if *name == "Cow" || guards(ty) => {
+                format!("{}<'_, {}>", path(name), show(args.first()?)?)
+            }
+            Ty::Std(name, args) if ty.items().is_none() => applied(&path(name), list(args)?),
             Ty::Local(file, start, args) => {
                 let item = *self.items.get(&(*file, *start))?;
                 let declared = child(item, N::Generics);
@@ -798,7 +925,7 @@ impl<'a> Types<'a> {
                 applied(name, all)
             }
             Ty::Param(name) => name.clone(),
-            Ty::Array(inner, Some(length)) => format!("[{}; {length}]", self.display(inner, depth)?),
+            Ty::Array(inner, Some(length)) => format!("[{}; {length}]", show(inner)?),
             Ty::Array(_, None) | Ty::Std(..) | Ty::Unknown => return None,
         })
     }
@@ -934,7 +1061,8 @@ impl<'a> Types<'a> {
     fn reach(&self, mut own: Ty, name: &str, depth: usize) -> Ty {
         for _ in 0..DEPTH {
             own = match &own {
-                Ty::Ref(..) | Ty::Std("Box" | "Rc" | "Arc" | "Cow" | "ManuallyDrop", _) => self.deref(&own, depth),
+                Ty::Ref(..) => self.deref(&own, depth),
+                Ty::Std(name, _) if OWNERS.contains(name) => self.deref(&own, depth),
                 Ty::Local(..) if !self.holds(&own, name) => self.deref(&own, depth),
                 _ => break,
             };
@@ -1081,22 +1209,20 @@ impl<'a> Types<'a> {
             niche,
         };
         // A pointer to a slice holds its length too.
-        let wide = |inner: Option<&Ty>| {
-            matches!(
+        let handle = |inner: Option<&Ty>, niche| {
+            let wide = matches!(
                 inner,
                 Some(Ty::Slice(_) | Ty::Std("str" | "Path" | "OsStr" | "CStr", _))
-            )
+            );
+            Size {
+                bytes: if wide { 2 * pointer } else { pointer },
+                ..scalar(pointer, niche)
+            }
         };
         match ty {
-            Ty::Ref(_, inner) if wide(Some(&**inner)) => Size {
-                bytes: 2 * pointer,
-                ..scalar(pointer, true)
-            },
-            Ty::Std("Box" | "Rc" | "Arc", args) if wide(args.first()) => Size {
-                bytes: 2 * pointer,
-                ..scalar(pointer, true)
-            },
-            Ty::Ref(..) | Ty::Std("Box" | "Rc" | "Arc", _) => scalar(pointer, true),
+            Ty::Ref(_, inner) => handle(Some(&**inner), true),
+            Ty::Std("Box" | "Rc" | "Arc" | "Weak" | "ArcWeak" | "NonNull", args) => handle(args.first(), true),
+            Ty::Std("*const" | "*mut", args) => handle(args.first(), false),
             Ty::Array(element, Some(n)) => {
                 let element = self.sized(element, pointer, depth);
                 Size {
@@ -1243,15 +1369,105 @@ fn standard_name(whole: &str) -> Option<&'static str> {
     STANDARD.iter().find(|(p, _)| *p == below).map(|(_, name)| *name)
 }
 
-// The result of a function that reads the metadata of a file.
-fn status() -> Ty {
-    Ty::Std("Result", vec![Ty::std("Metadata"), Ty::Unknown])
+// Whether a type is a guard of a `RefCell` or of a lock.
+fn guards(ty: &Ty) -> bool {
+    matches!(ty, Ty::Std(name, _) if OWNERS.get(5..).is_some_and(|all| all.contains(name)))
+}
+
+// Whether a type has no size, so that a reference to it keeps its type.
+fn unsized_target(ty: &Ty) -> bool {
+    matches!(ty, Ty::Slice(_) | Ty::Std("str" | "Path" | "OsStr" | "CStr", _))
+}
+
+// The `Result` of a function whose error the analysis does not name.
+fn fallible(value: Ty) -> Ty {
+    Ty::Std("Result", vec![value, Ty::Unknown])
+}
+
+// The result of `parse::<T>()`.
+fn parsed(value: Ty) -> Ty {
+    let error = match &value {
+        Ty::Std("bool", _) => Ty::std("ParseBoolError"),
+        Ty::Std("char", _) => Ty::std("ParseCharError"),
+        Ty::Std("f32" | "f64", _) => Ty::std("ParseFloatError"),
+        Ty::Std(name, _) if PRIMITIVES.contains(name) => Ty::std("ParseIntError"),
+        _ => Ty::Unknown,
+    };
+    Ty::Std("Result", vec![value, error])
+}
+
+// The iterator over the lines of a reader.
+fn lines() -> Ty {
+    Ty::Std("Lines", vec![fallible(Ty::std("String"))])
+}
+
+// The marker type of a standard iterator over these items.
+fn items(item: Ty) -> Ty {
+    Ty::Std("Iterator", vec![item])
+}
+
+// An iterator of the standard library that the code names by its path, such as `Peekable<Chars<'_>>`.
+fn stepped(whole: &str, args: &[Ty]) -> Option<Ty> {
+    let (_, below) = whole.split_once("::")?;
+    let own = || args.first().cloned().unwrap_or(Ty::Unknown);
+    let inner = || args.first().and_then(Ty::items).cloned().unwrap_or(Ty::Unknown);
+    Some(items(match below {
+        "str::Chars" => Ty::std("char"),
+        "str::Bytes" => Ty::std("u8"),
+        "str::CharIndices" => Ty::Tuple(vec![Ty::std("usize"), Ty::std("char")]),
+        "str::Lines" | "str::SplitWhitespace" | "str::SplitAsciiWhitespace" => Ty::shared(Ty::std("str")),
+        "slice::Iter" => Ty::shared(own()),
+        "slice::IterMut" => Ty::Ref(true, Box::new(own())),
+        "vec::IntoIter" | "vec::Drain" => own(),
+        "iter::Peekable" | "iter::Rev" | "iter::Skip" | "iter::Take" | "iter::Fuse" => inner(),
+        "iter::Enumerate" => Ty::Tuple(vec![Ty::std("usize"), inner()]),
+        _ => return None,
+    }))
+}
+
+// The type of the number or the `bool` that an operator reads, also behind a shared reference.
+fn operated(ty: Ty) -> Option<Ty> {
+    match ty {
+        Ty::Ref(false, inner) => Some(*inner),
+        ty => Some(ty),
+    }
+    .filter(|t| matches!(t, Ty::Std(p, _) if PRIMITIVES.contains(p) && !matches!(*p, "str" | "char")))
+}
+
+// The result of a function of the standard library by its path below the name of the crate. `argument` gives the type of
+// its first argument.
+fn library_call(path: &str, argument: impl FnOnce() -> Ty) -> Ty {
+    let text = || Ty::shared(Ty::std("str"));
+    match path {
+        "fs::metadata" | "fs::symlink_metadata" => fallible(Ty::std("Metadata")),
+        "fs::read_to_string" | "io::read_to_string" | "env::var" => fallible(Ty::std("String")),
+        "fs::read" => fallible(Ty::Std("Vec", vec![Ty::std("u8")])),
+        "fs::canonicalize" | "env::current_dir" => fallible(Ty::std("PathBuf")),
+        "str::from_utf8" => fallible(text()),
+        "char::from_u32" | "char::from_digit" => Ty::Std("Option", vec![Ty::std("char")]),
+        "io::stdin" => Ty::std("Stdin"),
+        "env::args" => items(Ty::std("String")),
+        "iter::repeat" | "iter::repeat_n" | "iter::once" => items(argument()),
+        "iter::empty" | "iter::from_fn" | "iter::successors" | "iter::repeat_with" => items(Ty::Unknown),
+        "mem::take" | "mem::replace" => match argument() {
+            Ty::Ref(true, inner) => *inner,
+            _ => Ty::Unknown,
+        },
+        "mem::swap" | "mem::forget" | "mem::drop" => Ty::Tuple(Vec::new()),
+        "mem::size_of" | "mem::align_of" | "mem::size_of_val" => Ty::std("usize"),
+        _ => Ty::Unknown,
+    }
 }
 
 // The standard collection that a constructor gives. `from` of an array gives the type of the elements.
 fn collection(name: &'static str, constructor: &str, argument: impl FnOnce() -> Ty) -> Ty {
     let map = matches!(name, "HashMap" | "BTreeMap");
-    if !map && !matches!(name, "Vec" | "VecDeque" | "HashSet" | "BTreeSet" | "BinaryHeap") {
+    if !map
+        && !matches!(
+            name,
+            "Vec" | "VecDeque" | "LinkedList" | "HashSet" | "BTreeSet" | "BinaryHeap"
+        )
+    {
         return Ty::Unknown;
     }
     let parts = match (constructor, map) {
@@ -1349,6 +1565,7 @@ struct Standard {
 }
 
 fn standard(own: &Ty, name: &str) -> Option<Standard> {
+    use SelfKind::{Exclusive, Shared, Value};
     let method = |kind, result| {
         Some(Standard {
             kind,
@@ -1364,12 +1581,20 @@ fn standard(own: &Ty, name: &str) -> Option<Standard> {
     };
     let element = || args.first().cloned().unwrap_or(Ty::Unknown);
     let second = || args.get(1).cloned().unwrap_or(Ty::Unknown);
+    let provided = |kind, result| {
+        Some(Standard {
+            kind,
+            inherent: false,
+            result,
+        })
+    };
     // A method of the trait `Iterator`. The marker type `Iterator` stands for each standard iterator with its item.
     let adapter = |result| {
         let advances = [
             "next",
             "next_back",
             "nth",
+            "nth_back",
             "find",
             "rfind",
             "find_map",
@@ -1379,54 +1604,60 @@ fn standard(own: &Ty, name: &str) -> Option<Standard> {
             "rposition",
             "by_ref",
             "peek",
+            "peek_mut",
+            "next_if",
+            "next_if_eq",
         ];
-        Some(Standard {
-            kind: if advances.contains(&name) {
-                SelfKind::Exclusive
-            } else {
-                SelfKind::Value
-            },
-            inherent: false,
-            result,
-        })
+        provided(if advances.contains(&name) { Exclusive } else { Value }, result)
     };
-    let items = |item| Ty::Std("Iterator", vec![item]);
     let option = |value| Ty::Std("Option", vec![value]);
     let result = |value, error| Ty::Std("Result", vec![value, error]);
     let exclusive = |ty| Ty::Ref(true, Box::new(ty));
+    let (unit, truth, size) = (|| Ty::Tuple(Vec::new()), || Ty::std("bool"), || Ty::std("usize"));
+    let (text, bytes) = (|| Ty::shared(Ty::std("str")), || Ty::Slice(Box::new(Ty::std("u8"))));
     let iterator = own.items().is_some();
     let integer = INTEGERS.contains(&ty);
+    let float = matches!(ty, "f32" | "f64");
     let map = matches!(ty, "HashMap" | "BTreeMap");
+    let set = matches!(ty, "HashSet" | "BTreeSet");
     let string = matches!(ty, "String" | "str");
-    let list = matches!(ty, "Vec" | "VecDeque");
-    let keyed = matches!(ty, "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet");
+    let sequence = matches!(own, Ty::Slice(_) | Ty::Array(..));
+    let list = matches!(ty, "Vec" | "VecDeque" | "LinkedList");
+    let keyed = map || set;
     let heap = ty == "BinaryHeap";
     let os = matches!(ty, "OsStr" | "OsString");
     let path = matches!(ty, "Path" | "PathBuf");
     let wrapper = matches!(ty, "Option" | "Result");
+    let pointer = matches!(ty, "*const" | "*mut" | "NonNull");
+    let slice = || Ty::Slice(Box::new(element()));
     match name {
-        "len" if string || list || keyed || heap || os => method(SelfKind::Shared, Ty::std("usize")),
-        "is_empty" if string || list || keyed || heap || os => method(SelfKind::Shared, Ty::std("bool")),
+        "len" if string || list || keyed || heap || os => method(Shared, size()),
+        "len" if iterator => provided(Shared, size()),
+        "is_empty" if string || list || keyed || heap || os => method(Shared, truth()),
+        "capacity" if ty == "String" || !sequence && list || keyed || heap => method(Shared, size()),
         "iter" if map => method(
-            SelfKind::Shared,
+            Shared,
             items(Ty::Tuple(vec![Ty::shared(element()), Ty::shared(second())])),
         ),
-        "iter" if list || keyed || heap || wrapper => method(SelfKind::Shared, items(Ty::shared(element()))),
-        "iter_mut" if list || wrapper => method(SelfKind::Exclusive, items(exclusive(element()))),
+        "iter" if list || keyed || heap || wrapper => method(Shared, items(Ty::shared(element()))),
+        "iter_mut" if list || wrapper => method(Exclusive, items(exclusive(element()))),
         "iter_mut" if map => method(
-            SelfKind::Exclusive,
+            Exclusive,
             items(Ty::Tuple(vec![Ty::shared(element()), exclusive(second())])),
         ),
-        "keys" if map => method(SelfKind::Shared, items(Ty::shared(element()))),
-        "values" if map => method(SelfKind::Shared, items(Ty::shared(second()))),
-        "values_mut" if map => method(SelfKind::Exclusive, items(exclusive(second()))),
-        "into_keys" if map => method(SelfKind::Value, items(element())),
-        "into_values" if map => method(SelfKind::Value, items(second())),
-        "drain" if map => method(SelfKind::Exclusive, items(Ty::Tuple(vec![element(), second()]))),
-        "drain" if list || keyed || heap => method(SelfKind::Exclusive, items(element())),
-        "drain" if ty == "String" => method(SelfKind::Exclusive, items(Ty::std("char"))),
-        "chars" if string => method(SelfKind::Shared, items(Ty::std("char"))),
-        "bytes" if string => method(SelfKind::Shared, items(Ty::std("u8"))),
+        "keys" if map => method(Shared, items(Ty::shared(element()))),
+        "values" if map => method(Shared, items(Ty::shared(second()))),
+        "values_mut" if map => method(Exclusive, items(exclusive(second()))),
+        "into_keys" if map => method(Value, items(element())),
+        "into_values" if map => method(Value, items(second())),
+        "drain" if map => method(Exclusive, items(Ty::Tuple(vec![element(), second()]))),
+        "drain" if list || keyed || heap => method(Exclusive, items(element())),
+        "drain" if ty == "String" => method(Exclusive, items(Ty::std("char"))),
+        "chars" if string => method(Shared, items(Ty::std("char"))),
+        "bytes" if string => method(Shared, items(Ty::std("u8"))),
+        "bytes" if matches!(ty, "File" | "BufReader" | "Stdin" | "TcpStream") => {
+            provided(Value, items(fallible(Ty::std("u8"))))
+        }
         "lines"
         | "split"
         | "rsplit"
@@ -1441,39 +1672,117 @@ fn standard(own: &Ty, name: &str) -> Option<Standard> {
         | "rmatches"
             if string =>
         {
-            method(SelfKind::Shared, items(Ty::shared(Ty::std("str"))))
+            method(Shared, items(text()))
         }
-        "chunks" | "chunks_exact" | "rchunks" | "rchunks_exact" | "windows" if ty == "Vec" => {
-            method(SelfKind::Shared, items(Ty::shared(Ty::Slice(Box::new(element())))))
+        "lines" if matches!(ty, "BufReader" | "Stdin") => provided(Value, lines()),
+        "chunks" | "chunks_exact" | "rchunks" | "rchunks_exact" | "windows" | "split" | "rsplit" | "splitn"
+        | "rsplitn" | "split_inclusive"
+            if ty == "Vec" =>
+        {
+            method(Shared, items(Ty::shared(slice())))
         }
-        "char_indices" if string => method(
-            SelfKind::Shared,
-            items(Ty::Tuple(vec![Ty::std("usize"), Ty::std("char")])),
-        ),
-        "as_ref" if ty == "Option" => method(SelfKind::Shared, option(Ty::shared(element()))),
-        "as_ref" if ty == "Result" => method(SelfKind::Shared, result(Ty::shared(element()), Ty::shared(second()))),
-        "as_mut" if ty == "Option" => method(SelfKind::Exclusive, option(exclusive(element()))),
-        "take" | "replace" if ty == "Option" => method(SelfKind::Exclusive, own.clone()),
-        "pop" if ty == "Vec" || heap => method(SelfKind::Exclusive, option(element())),
-        "pop_front" | "pop_back" if ty == "VecDeque" => method(SelfKind::Exclusive, option(element())),
-        "get" if map => method(SelfKind::Shared, option(Ty::shared(second()))),
-        "get" if matches!(ty, "HashSet" | "BTreeSet" | "VecDeque") => {
-            method(SelfKind::Shared, option(Ty::shared(element())))
+        "chunks_mut"
+        | "chunks_exact_mut"
+        | "rchunks_mut"
+        | "rchunks_exact_mut"
+        | "split_mut"
+        | "rsplit_mut"
+        | "splitn_mut"
+        | "rsplitn_mut"
+        | "split_inclusive_mut"
+            if ty == "Vec" =>
+        {
+            method(Exclusive, items(exclusive(slice())))
         }
+        "char_indices" if string => method(Shared, items(Ty::Tuple(vec![size(), Ty::std("char")]))),
+        "as_ref" if ty == "Option" => method(Shared, option(Ty::shared(element()))),
+        "as_ref" if ty == "Result" => method(Shared, result(Ty::shared(element()), Ty::shared(second()))),
+        "as_mut" if ty == "Option" => method(Exclusive, option(exclusive(element()))),
+        "as_mut" if ty == "Result" => method(Exclusive, result(exclusive(element()), exclusive(second()))),
+        "take" | "replace" if ty == "Option" => method(Exclusive, own.clone()),
+        "insert" | "get_or_insert" | "get_or_insert_with" if ty == "Option" => method(Exclusive, exclusive(element())),
+        "pop" if ty == "Vec" || heap => method(Exclusive, option(element())),
+        "pop_front" | "pop_back" if list => method(Exclusive, option(element())),
+        "remove" | "swap_remove" if ty == "Vec" => method(Exclusive, element()),
+        "remove" if ty == "VecDeque" => method(Exclusive, option(element())),
+        "remove" | "insert" if map => method(Exclusive, option(second())),
+        "remove" | "insert" if set => method(Exclusive, truth()),
+        "split_off" if ty == "Vec" || ty == "VecDeque" || ty == "String" => method(Exclusive, own.clone()),
+        "entry" if map => method(Exclusive, Ty::Std("Entry", args)),
+        "or_insert" | "or_insert_with" | "or_default" if ty == "Entry" => method(Value, exclusive(second())),
+        "and_modify" if ty == "Entry" => method(Value, own.clone()),
+        "get" if map => method(Shared, option(Ty::shared(second()))),
+        "get" if set || ty == "VecDeque" => method(Shared, option(Ty::shared(element()))),
         // An index gives an element, and a range gives a slice.
-        "get" if ty == "Vec" => method(SelfKind::Shared, option(Ty::Unknown)),
-        "get_mut" if map => method(SelfKind::Exclusive, option(exclusive(second()))),
-        "get_mut" if list => method(SelfKind::Exclusive, option(Ty::Unknown)),
-        "find" | "rfind" if string => method(SelfKind::Shared, option(Ty::std("usize"))),
-        "strip_prefix" | "strip_suffix" if string => method(SelfKind::Shared, option(Ty::shared(Ty::std("str")))),
-        "parse" if string => method(SelfKind::Shared, result(Ty::Unknown, Ty::Unknown)),
-        "then" | "then_some" if ty == "bool" => method(SelfKind::Value, option(Ty::Unknown)),
-        "checked_add" | "checked_sub" | "checked_mul" | "checked_div" | "checked_rem" | "checked_pow" if integer => {
-            method(SelfKind::Value, option(own.clone()))
+        "get" if ty == "Vec" => method(Shared, option(Ty::Unknown)),
+        "get" if string => method(Shared, option(text())),
+        "get_mut" if map => method(Exclusive, option(exclusive(second()))),
+        "get_mut" if list => method(Exclusive, option(Ty::Unknown)),
+        "get_mut" if matches!(ty, "Mutex" | "RwLock") => method(Exclusive, fallible(exclusive(element()))),
+        "lock" | "try_lock" if ty == "Mutex" => method(Shared, fallible(Ty::Std("MutexGuard", args))),
+        "read" | "try_read" if ty == "RwLock" => method(Shared, fallible(Ty::Std("RwLockReadGuard", args))),
+        "write" | "try_write" if ty == "RwLock" => method(Shared, fallible(Ty::Std("RwLockWriteGuard", args))),
+        "into_inner" if matches!(ty, "Mutex" | "RwLock") => method(Value, fallible(element())),
+        "borrow" if ty == "RefCell" => method(Shared, Ty::Std("Ref", args)),
+        "borrow_mut" if ty == "RefCell" => method(Shared, Ty::Std("RefMut", args)),
+        "get" if ty == "Cell" => method(Shared, element()),
+        "take" | "replace" if matches!(ty, "Cell" | "RefCell") => method(Shared, element()),
+        "set" if ty == "Cell" => method(Shared, unit()),
+        "into_inner" if matches!(ty, "Cell" | "RefCell") => method(Value, element()),
+        "get_mut" if matches!(ty, "Cell" | "RefCell") => method(Exclusive, exclusive(element())),
+        "upgrade" if ty == "Weak" => method(Shared, option(Ty::Std("Rc", args))),
+        "upgrade" if ty == "ArcWeak" => method(Shared, option(Ty::Std("Arc", args))),
+        "find" | "rfind" if string => method(Shared, option(size())),
+        "strip_prefix" | "strip_suffix" if string => method(Shared, option(text())),
+        "split_once" | "rsplit_once" if string => method(Shared, option(Ty::Tuple(vec![text(), text()]))),
+        "parse" if string => method(Shared, fallible(Ty::Unknown)),
+        "then" | "then_some" if ty == "bool" => method(Value, option(Ty::Unknown)),
+        "checked_add" | "checked_sub" | "checked_mul" | "checked_div" | "checked_rem" | "checked_pow"
+        | "checked_neg" | "checked_shl" | "checked_shr"
+            if integer =>
+        {
+            method(Value, option(own.clone()))
         }
-        "ok" if ty == "Result" => method(SelfKind::Value, option(element())),
-        "err" if ty == "Result" => method(SelfKind::Value, option(second())),
-        "enumerate" if iterator => adapter(items(Ty::Tuple(vec![Ty::std("usize"), element()]))),
+        "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg" | "saturating_add" | "saturating_sub"
+        | "saturating_mul" | "rem_euclid" | "div_euclid" | "pow" | "abs" | "signum" | "swap_bytes" | "rotate_left"
+        | "rotate_right"
+            if integer =>
+        {
+            method(Value, own.clone())
+        }
+        "sqrt" | "abs" | "floor" | "ceil" | "round" | "trunc" | "powi" | "powf" | "min" | "max" | "exp" | "ln"
+        | "recip" | "clamp"
+            if float =>
+        {
+            method(Value, own.clone())
+        }
+        "min" | "max" | "clamp" if integer || matches!(ty, "char" | "bool") => provided(Value, own.clone()),
+        "count_ones" | "count_zeros" | "leading_zeros" | "trailing_zeros" if integer => method(Value, Ty::std("u32")),
+        "len_utf8" if ty == "char" => method(Value, size()),
+        "to_ascii_lowercase" | "to_ascii_uppercase" if ty == "char" || ty == "u8" => method(Shared, own.clone()),
+        "is_ascii"
+        | "is_ascii_digit"
+        | "is_ascii_alphabetic"
+        | "is_ascii_alphanumeric"
+        | "is_ascii_punctuation"
+        | "is_ascii_whitespace"
+        | "is_ascii_uppercase"
+        | "is_ascii_lowercase"
+        | "is_ascii_hexdigit"
+            if matches!(ty, "char" | "u8") =>
+        {
+            method(Shared, truth())
+        }
+        "is_alphabetic" | "is_numeric" | "is_alphanumeric" | "is_whitespace" | "is_uppercase" | "is_lowercase"
+        | "is_digit" | "is_control"
+            if ty == "char" =>
+        {
+            method(Value, truth())
+        }
+        "is_ascii" if string => method(Shared, truth()),
+        "ok" if ty == "Result" => method(Value, option(element())),
+        "err" if ty == "Result" => method(Value, option(second())),
+        "enumerate" if iterator => adapter(items(Ty::Tuple(vec![size(), element()]))),
         "zip" if iterator => adapter(items(Ty::Tuple(vec![element(), Ty::Unknown]))),
         // The item depends on an argument or on a trait of the item.
         "map" | "filter_map" | "flat_map" | "flatten" | "map_while" | "scan" if iterator => adapter(items(Ty::Unknown)),
@@ -1485,91 +1794,148 @@ fn standard(own: &Ty, name: &str) -> Option<Standard> {
         }
         "cloned" | "copied" if iterator || ty == "Option" => match element() {
             Ty::Ref(false, item) if iterator => adapter(items(*item)),
-            Ty::Ref(false, item) => method(SelfKind::Value, option(*item)),
+            Ty::Ref(_, item) if !iterator => method(Value, option(*item)),
             _ => None,
         },
         "next" | "next_back" | "last" | "max" | "min" | "max_by" | "min_by" | "max_by_key" | "min_by_key" | "nth"
-        | "find" | "rfind" | "reduce"
+        | "nth_back" | "find" | "rfind" | "reduce" | "next_if" | "next_if_eq"
             if iterator =>
         {
             adapter(option(element()))
         }
         "find_map" if iterator => adapter(option(Ty::Unknown)),
         "peek" if iterator => adapter(option(Ty::shared(element()))),
-        "peek" if heap => method(SelfKind::Shared, option(Ty::shared(element()))),
-        "front" | "back" if ty == "VecDeque" => method(SelfKind::Shared, option(Ty::shared(element()))),
-        "count" if iterator => adapter(Ty::std("usize")),
-        "position" | "rposition" if iterator => adapter(option(Ty::std("usize"))),
-        "any" | "all" if iterator => adapter(Ty::std("bool")),
-        "first" | "last" if ty == "Vec" => method(SelfKind::Shared, Ty::Std("Option", vec![Ty::shared(element())])),
-        "as_slice" if ty == "Vec" && !matches!(own, Ty::Slice(_)) => {
-            method(SelfKind::Shared, Ty::shared(Ty::Slice(Box::new(element()))))
+        "peek_mut" if iterator => adapter(option(exclusive(element()))),
+        "peek" if heap => method(Shared, option(Ty::shared(element()))),
+        "front" | "back" if list && ty != "Vec" => method(Shared, option(Ty::shared(element()))),
+        "count" if iterator => adapter(size()),
+        "position" | "rposition" if iterator => adapter(option(size())),
+        "any" | "all" if iterator => adapter(truth()),
+        "for_each" if iterator => adapter(unit()),
+        "fold" | "sum" | "product" | "collect" if iterator => adapter(Ty::Unknown),
+        "first" | "last" if ty == "Vec" => method(Shared, option(Ty::shared(element()))),
+        "first_mut" | "last_mut" if ty == "Vec" => method(Exclusive, option(exclusive(element()))),
+        "split_at" if ty == "Vec" => method(Shared, Ty::Tuple(vec![Ty::shared(slice()), Ty::shared(slice())])),
+        "split_at_mut" if ty == "Vec" => method(Exclusive, Ty::Tuple(vec![exclusive(slice()), exclusive(slice())])),
+        "split_at" if string => method(Shared, Ty::Tuple(vec![text(), text()])),
+        "as_slice" if ty == "Vec" && !matches!(own, Ty::Slice(_)) => method(Shared, Ty::shared(slice())),
+        "as_mut_slice" if ty == "Vec" && !matches!(own, Ty::Slice(_)) => method(Exclusive, exclusive(slice())),
+        "as_ptr" if ty == "Vec" => method(Shared, Ty::Std("*const", vec![element()])),
+        "as_ptr" if string => method(Shared, Ty::Std("*const", vec![Ty::std("u8")])),
+        "as_mut_ptr" if ty == "Vec" => method(Exclusive, Ty::Std("*mut", vec![element()])),
+        "add" | "sub" | "offset" | "wrapping_add" | "wrapping_sub" | "wrapping_offset" if pointer => {
+            method(Value, own.clone())
         }
-        "to_vec" if ty == "Vec" => method(SelfKind::Shared, Ty::Std("Vec", vec![element()])),
-        "as_str" if ty == "String" => method(SelfKind::Shared, Ty::shared(Ty::std("str"))),
-        "as_bytes" if string => method(SelfKind::Shared, Ty::shared(Ty::Slice(Box::new(Ty::std("u8"))))),
-        "trim" | "trim_start" | "trim_end" if string => method(SelfKind::Shared, Ty::shared(Ty::std("str"))),
-        "to_lowercase" | "to_uppercase" if string => method(SelfKind::Shared, Ty::std("String")),
-        "clear" if ty == "String" || list || keyed || heap => method(SelfKind::Exclusive, Ty::Tuple(Vec::new())),
-        "push_str" if ty == "String" => method(SelfKind::Exclusive, Ty::Tuple(Vec::new())),
-        "as_path" if ty == "PathBuf" => method(SelfKind::Shared, Ty::shared(Ty::std("Path"))),
-        "to_path_buf" | "join" | "with_extension" | "with_file_name" if path => {
-            method(SelfKind::Shared, Ty::std("PathBuf"))
+        "cast" if pointer => method(Value, Ty::Std(ty, vec![Ty::Unknown])),
+        "cast_mut" if ty == "*const" => method(Value, Ty::Std("*mut", args)),
+        "cast_const" if ty == "*mut" => method(Value, Ty::Std("*const", args)),
+        "as_ptr" if ty == "NonNull" => method(Value, Ty::Std("*mut", args)),
+        "to_vec" if ty == "Vec" => method(Shared, Ty::Std("Vec", vec![element()])),
+        "into_boxed_slice" if ty == "Vec" && !sequence => method(Value, Ty::Std("Box", vec![slice()])),
+        "into_bytes" if ty == "String" => method(Value, Ty::Std("Vec", vec![Ty::std("u8")])),
+        "into_boxed_str" if ty == "String" => method(Value, Ty::Std("Box", vec![Ty::std("str")])),
+        "as_str" if ty == "String" => method(Shared, text()),
+        "as_mut_str" if ty == "String" => method(Exclusive, exclusive(Ty::std("str"))),
+        "as_bytes" if string => method(Shared, Ty::shared(bytes())),
+        "trim" | "trim_start" | "trim_end" | "trim_left" | "trim_right" | "trim_matches" | "trim_start_matches"
+        | "trim_end_matches" | "trim_left_matches" | "trim_right_matches"
+            if string =>
+        {
+            method(Shared, text())
         }
-        "file_name" | "file_stem" | "extension" if path => {
-            method(SelfKind::Shared, option(Ty::shared(Ty::std("OsStr"))))
+        "to_lowercase" | "to_uppercase" | "to_ascii_lowercase" | "to_ascii_uppercase" | "replace" | "replacen"
+        | "repeat"
+            if string =>
+        {
+            method(Shared, Ty::std("String"))
         }
-        "parent" if path => method(SelfKind::Shared, option(Ty::shared(Ty::std("Path")))),
-        "to_str" if path || os => method(SelfKind::Shared, option(Ty::shared(Ty::std("str")))),
-        "to_string_lossy" if path || os => method(SelfKind::Shared, Ty::Std("Cow", vec![Ty::std("str")])),
+        "repeat" if ty == "Vec" => method(Shared, Ty::Std("Vec", vec![element()])),
+        "concat" | "join" if ty == "Vec" && matches!(element().peeled(), Ty::Std("str" | "String", _)) => {
+            method(Shared, Ty::std("String"))
+        }
+        "clear" if ty == "String" || list || keyed || heap => method(Exclusive, unit()),
+        "push_str" | "insert_str" if ty == "String" => method(Exclusive, unit()),
+        "push" if ty == "String" || ty == "Vec" || heap => method(Exclusive, unit()),
+        "truncate" if matches!(ty, "String" | "Vec" | "VecDeque" | "OsString") => method(Exclusive, unit()),
+        "push" | "set_file_name" if ty == "PathBuf" => method(Exclusive, unit()),
+        "pop" | "set_extension" if ty == "PathBuf" => method(Exclusive, truth()),
+        "push_back"
+        | "push_front"
+        | "append"
+        | "retain"
+        | "extend_from_slice"
+        | "resize"
+        | "sort"
+        | "sort_by"
+        | "sort_by_key"
+        | "sort_unstable"
+        | "sort_unstable_by"
+        | "sort_unstable_by_key"
+        | "reverse"
+        | "dedup"
+        | "swap"
+        | "fill"
+            if list || keyed || heap =>
+        {
+            method(Exclusive, unit())
+        }
+        "extend" if ty == "String" || list || keyed || heap => provided(Exclusive, unit()),
+        "as_path" if ty == "PathBuf" => method(Shared, Ty::shared(Ty::std("Path"))),
+        "to_path_buf" | "join" | "with_extension" | "with_file_name" if path => method(Shared, Ty::std("PathBuf")),
+        "file_name" | "file_stem" | "extension" if path => method(Shared, option(Ty::shared(Ty::std("OsStr")))),
+        "parent" if path => method(Shared, option(Ty::shared(Ty::std("Path")))),
+        "to_str" if path || os => method(Shared, option(text())),
+        "to_string_lossy" if path || os || ty == "CStr" => method(Shared, Ty::Std("Cow", vec![Ty::std("str")])),
         "exists" | "is_file" | "is_dir" | "is_symlink" | "is_absolute" | "is_relative" if path => {
-            method(SelfKind::Shared, Ty::std("bool"))
+            method(Shared, truth())
         }
-        "metadata" if path || ty == "File" => method(SelfKind::Shared, status()),
-        "symlink_metadata" if path => method(SelfKind::Shared, status()),
-        "permissions" if ty == "Metadata" => method(SelfKind::Shared, Ty::std("Permissions")),
-        "get" if ty == "NonZero" => method(SelfKind::Value, element()),
-        "leading_zeros" | "trailing_zeros" | "ilog2" | "ilog10" if ty == "NonZero" => {
-            method(SelfKind::Value, Ty::std("u32"))
+        "is_file" | "is_dir" | "is_symlink" if matches!(ty, "Metadata" | "FileType") => method(Shared, truth()),
+        "metadata" if path || ty == "File" => method(Shared, fallible(Ty::std("Metadata"))),
+        "symlink_metadata" if path => method(Shared, fallible(Ty::std("Metadata"))),
+        "permissions" if ty == "Metadata" => method(Shared, Ty::std("Permissions")),
+        "file_type" if ty == "Metadata" => method(Shared, Ty::std("FileType")),
+        "read" | "write" | "append" | "truncate" | "create" | "create_new" | "mode" | "custom_flags"
+            if ty == "OpenOptions" =>
+        {
+            method(Exclusive, exclusive(own.clone()))
         }
-        "is_power_of_two" | "is_positive" | "is_negative" if ty == "NonZero" => {
-            method(SelfKind::Value, Ty::std("bool"))
+        "open" if ty == "OpenOptions" => method(Shared, fallible(Ty::std("File"))),
+        "arg" | "args" | "env" | "current_dir" | "stdin" | "stdout" | "stderr" if ty == "Command" => {
+            method(Exclusive, exclusive(own.clone()))
         }
-        "as_os_str" if path || ty == "OsString" => method(SelfKind::Shared, Ty::shared(Ty::std("OsStr"))),
-        "to_os_string" if os => method(SelfKind::Shared, Ty::std("OsString")),
-        "as_c_str" if ty == "CString" => method(SelfKind::Shared, Ty::shared(Ty::std("CStr"))),
-        "is_some" | "is_none" if ty == "Option" => method(SelfKind::Shared, Ty::std("bool")),
-        "is_ok" | "is_err" if ty == "Result" => method(SelfKind::Shared, Ty::std("bool")),
-        "contains" if string || list || matches!(ty, "HashSet" | "BTreeSet") => {
-            method(SelfKind::Shared, Ty::std("bool"))
-        }
-        "contains_key" if map => method(SelfKind::Shared, Ty::std("bool")),
-        "contains" | "is_empty" if matches!(ty, "Range" | "RangeInclusive") => {
-            method(SelfKind::Shared, Ty::std("bool"))
-        }
-        "starts_with" | "ends_with" if string || ty == "Vec" || path => method(SelfKind::Shared, Ty::std("bool")),
+        "waker" if ty == "Context" => method(Shared, Ty::shared(Ty::std("Waker"))),
+        "get" if ty == "NonZero" => method(Value, element()),
+        "leading_zeros" | "trailing_zeros" | "ilog2" | "ilog10" if ty == "NonZero" => method(Value, Ty::std("u32")),
+        "is_power_of_two" | "is_positive" | "is_negative" if ty == "NonZero" => method(Value, truth()),
+        "as_os_str" if path || ty == "OsString" => method(Shared, Ty::shared(Ty::std("OsStr"))),
+        "to_os_string" if os => method(Shared, Ty::std("OsString")),
+        "as_c_str" if ty == "CString" => method(Shared, Ty::shared(Ty::std("CStr"))),
+        "is_some" | "is_none" if ty == "Option" => method(Shared, truth()),
+        "is_ok" | "is_err" if ty == "Result" => method(Shared, truth()),
+        "contains" if string || list || set => method(Shared, truth()),
+        "contains_key" if map => method(Shared, truth()),
+        "contains" | "is_empty" if matches!(ty, "Range" | "RangeInclusive") => method(Shared, truth()),
+        "starts_with" | "ends_with" if string || ty == "Vec" || path => method(Shared, truth()),
         "unwrap" | "expect" | "unwrap_or" | "unwrap_or_else" | "unwrap_or_default" | "unwrap_unchecked" if wrapper => {
-            method(SelfKind::Value, element())
+            method(Value, element())
         }
-        "unwrap_err" | "expect_err" if ty == "Result" => method(SelfKind::Value, second()),
-        "is_some_and" | "is_none_or" if ty == "Option" => method(SelfKind::Value, Ty::std("bool")),
-        "is_ok_and" | "is_err_and" if ty == "Result" => method(SelfKind::Value, Ty::std("bool")),
-        "filter" | "xor" | "or" | "or_else" | "inspect" if ty == "Option" => method(SelfKind::Value, own.clone()),
+        "unwrap_err" | "expect_err" if ty == "Result" => method(Value, second()),
+        "is_some_and" | "is_none_or" if ty == "Option" => method(Value, truth()),
+        "is_ok_and" | "is_err_and" if ty == "Result" => method(Value, truth()),
+        "filter" | "xor" | "or" | "or_else" | "inspect" if ty == "Option" => method(Value, own.clone()),
+        "flatten" if ty == "Option" => method(Value, element()),
         // A part of the result depends on an argument.
-        "map" | "and" | "and_then" if ty == "Option" => method(SelfKind::Value, option(Ty::Unknown)),
-        "map" | "and" | "and_then" if ty == "Result" => method(SelfKind::Value, result(Ty::Unknown, second())),
-        "map_err" | "or" | "or_else" if ty == "Result" => method(SelfKind::Value, result(element(), Ty::Unknown)),
-        "map_or" | "map_or_else" if wrapper => method(SelfKind::Value, Ty::Unknown),
-        "ok_or" | "ok_or_else" if ty == "Option" => method(SelfKind::Value, result(element(), Ty::Unknown)),
-        // `ToString` is a trait of the prelude.
-        "to_string" if string => Some(Standard {
-            kind: SelfKind::Shared,
-            inherent: false,
-            result: Ty::std("String"),
-        }),
+        "map" | "and" | "and_then" if ty == "Option" => method(Value, option(Ty::Unknown)),
+        "map" | "and" | "and_then" if ty == "Result" => method(Value, result(Ty::Unknown, second())),
+        "map_err" | "or" | "or_else" if ty == "Result" => method(Value, result(element(), Ty::Unknown)),
+        "map_or" | "map_or_else" if wrapper => method(Value, Ty::Unknown),
+        "ok_or" | "ok_or_else" if ty == "Option" => method(Value, result(element(), Ty::Unknown)),
         _ => None,
     }
 }
+
+// The types so far by the start, the end and the kind of an expression, with the depth that each one had.
+type Answers = BTreeMap<(usize, usize, u8), (Ty, usize)>;
 
 /// The types of the expressions of one function.
 #[derive(Debug)]
@@ -1585,16 +1951,21 @@ pub struct Typed<'t, 'a> {
     /// Each block of the body that holds items, the innermost last, with the start of one of those items. The
     /// block is a scope of its own for names.
     blocks: Vec<(Range<usize>, usize)>,
+    answers: RefCell<Answers>,
 }
 
 impl<'t, 'a> Typed<'t, 'a> {
-    /// The types of the function item at `range` in the file with index `file`. A function without module facts or
-    /// with a partial walk of its locals has none.
+    /// The types of the function, the constant or the static at `range` in the file with index `file`. An item without
+    /// module facts, without a body or with a partial walk of its locals has none.
     #[must_use]
     pub fn of(types: &'t Types<'a>, file: usize, range: &Range<usize>) -> Option<Self> {
         let function = *types.items.get(&(file, range.start))?;
         let locals = Locals::in_crate(function, types.facts, file);
-        let body = child(function, N::Block)?;
+        let body = if has(function, "fn") {
+            child(function, N::Block)?
+        } else {
+            initial(function)?
+        };
         if locals.partial() {
             return None;
         }
@@ -1660,6 +2031,7 @@ impl<'t, 'a> Typed<'t, 'a> {
             locals,
             inner,
             blocks,
+            answers: RefCell::default(),
         })
     }
 
@@ -1704,7 +2076,8 @@ impl<'t, 'a> Typed<'t, 'a> {
         child(self.function, N::Type).map_or_else(|| Ty::Tuple(Vec::new()), |t| self.types.lower(t, &self.scope, DEPTH))
     }
 
-    /// The type of an expression of the function. `None` when a part of the type at its top is unknown.
+    /// The type of an expression of the function, or the type that a type in its body names. `None` when a part of the
+    /// type at its top is unknown.
     #[must_use]
     pub fn ty(&self, expr: SyntaxNode<'_>) -> Option<Ty> {
         let expr = self.own(expr)?;
@@ -1741,15 +2114,31 @@ impl<'t, 'a> Typed<'t, 'a> {
         chain
     }
 
+    // The type of an expression. A chain of calls asks again for the type of each receiver, so an answer that a greater
+    // depth cannot change stays.
     fn typed(&self, expr: SyntaxNode<'a>, depth: usize) -> Ty {
         let Some(depth) = depth.checked_sub(1) else {
             return Ty::Unknown;
         };
+        let range = expr.range();
+        let key = (range.start, range.end, expr.kind() as u8);
+        if let Some((ty, reached)) = self.answers.borrow().get(&key)
+            && (*reached >= depth || known(ty, true))
+        {
+            return ty.clone();
+        }
+        let ty = self.infer(expr, depth);
+        self.answers.borrow_mut().insert(key, (ty.clone(), depth));
+        ty
+    }
+
+    fn infer(&self, expr: SyntaxNode<'a>, depth: usize) -> Ty {
         let source = text(expr);
         let parts: Vec<_> = expr.child_nodes().collect();
         match expr.kind() {
             N::Literal => literal(source),
             N::Path => self.path(expr, depth),
+            N::Type => self.types.lower(expr, &self.here(expr.range().start), depth),
             N::Aggregate if source.starts_with('(') => match parts.as_slice() {
                 [inner] if !has(expr, ",") => self.typed(*inner, depth),
                 all => Ty::Tuple(all.iter().map(|p| self.settled(*p, depth)).collect()),
@@ -1775,12 +2164,12 @@ impl<'t, 'a> Typed<'t, 'a> {
                     .get(..inner.range().start - expr.range().start)
                     .map_or("", str::trim);
                 let operand = self.typed(*inner, depth);
-                match operator {
-                    "&" => Ty::shared(operand),
-                    "&mut" => Ty::Ref(true, Box::new(operand)),
-                    "*" => self.types.deref(&operand, depth),
-                    "-" | "!" if matches!(&operand, Ty::Std(p, _) if PRIMITIVES.contains(p)) => operand,
-                    _ => Ty::Unknown,
+                match (operator, operand) {
+                    ("&", operand) => Ty::shared(operand),
+                    ("&mut", operand) => Ty::Ref(true, Box::new(operand)),
+                    ("*", Ty::Std("*const" | "*mut", target)) => target.into_iter().next().unwrap_or(Ty::Unknown),
+                    ("*", operand) => self.types.deref(&operand, depth),
+                    (_, operand) => operated(operand).unwrap_or(Ty::Unknown),
                 }
             }
             // A range with a start gives items. Its item has the type of a bound.
@@ -1799,13 +2188,13 @@ impl<'t, 'a> Typed<'t, 'a> {
                 [a, operator, b] => match text(*operator) {
                     "as" if b.kind() == N::Type => self.types.lower(*b, &self.here(b.range().start), depth),
                     "==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||" => Ty::std("bool"),
+                    "+" if self.typed(*a, depth) == Ty::std("String") => Ty::std("String"),
                     // A number literal without a suffix takes the type of the other operand.
                     "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" => {
                         let (left, right) = (self.typed(*a, depth), self.typed(*b, depth));
-                        let number = |t: &Ty| matches!(t, Ty::Std(p, _) if PRIMITIVES.contains(p) && !matches!(*p, "str" | "char"));
-                        match (number(&left), number(&right)) {
-                            (true, _) if left == right || unsuffixed(*b) => left,
-                            (false, true) if unsuffixed(*a) => right,
+                        match (operated(left), operated(right)) {
+                            (Some(left), right) if Some(&left) == right.as_ref() || unsuffixed(*b) => left,
+                            (None, Some(right)) if unsuffixed(*a) => right,
                             _ => Ty::Unknown,
                         }
                     }
@@ -1889,29 +2278,27 @@ impl<'t, 'a> Typed<'t, 'a> {
                     Some((_, false, ty)) => Ty::std(ty),
                     None if name == "option_env" => Ty::Std("Option", vec![Ty::shared(Ty::std("str"))]),
                     None if UNIT_MACROS.contains(&name) => Ty::Tuple(Vec::new()),
+                    // `dbg!` gives its argument, or a tuple of its arguments.
+                    None if name == "dbg" => {
+                        let values = child(expr, N::TokenTree).into_iter().flat_map(SyntaxNode::child_nodes);
+                        let mut types: Vec<_> = values.map(|v| self.settled(v, depth)).collect();
+                        if types.len() == 1 {
+                            types.remove(0)
+                        } else {
+                            Ty::Tuple(types)
+                        }
+                    }
                     None => Ty::Unknown,
                 }
             }
-            // `vec!` gives a `Vec`, unless the crate defines or imports a macro of that name. A literal that forms the
-            // first element alone gives the type of the elements.
+            // `vec!` gives a `Vec`, unless the crate defines or imports a macro of that name.
             N::Expression
                 if parts.first().is_some_and(|p| p.kind() == N::Path && text(*p) == "vec")
                     && !self.types.macros.contains("vec")
                     && self.vec(expr.range().start) =>
             {
-                let Some(group) = child(expr, N::TokenTree) else {
-                    return Ty::Unknown;
-                };
-                let mut tokens = words(group).skip(1);
-                let element = match (tokens.next(), tokens.next()) {
-                    (Some((Kind::Literal(_) | Kind::Keyword, value)), Some((_, "," | ";" | "]"))) => literal(value),
-                    // The name of a struct before its fields.
-                    (Some((Kind::Ident, name)), Some((_, "," | ";" | "]"))) if fielded(group) => {
-                        self.owner(expr.range().start, &[name])
-                    }
-                    _ => Ty::Unknown,
-                };
-                Ty::Std("Vec", vec![element])
+                let element = child(expr, N::TokenTree).and_then(|g| g.child_nodes().next());
+                Ty::Std("Vec", vec![element.map_or(Ty::Unknown, |e| self.settled(e, depth))])
             }
             _ => Ty::Unknown,
         }
@@ -1975,11 +2362,7 @@ impl<'t, 'a> Typed<'t, 'a> {
     // there can take the type that the place expects, so it has no type of its own. One to an unsized type keeps it.
     fn settled(&self, expr: SyntaxNode<'a>, depth: usize) -> Ty {
         match self.typed(expr, depth) {
-            Ty::Ref(false, target)
-                if matches!(*target, Ty::Slice(_) | Ty::Std("str" | "Path" | "OsStr" | "CStr", _)) =>
-            {
-                Ty::Ref(false, target)
-            }
+            Ty::Ref(false, target) if unsized_target(&target) => Ty::Ref(false, target),
             Ty::Ref(..) => Ty::Unknown,
             other => other,
         }
@@ -2014,17 +2397,14 @@ impl<'t, 'a> Typed<'t, 'a> {
             }
             return ty;
         }
-        let Some((names, arguments)) = segments(expr) else {
-            return Ty::Unknown;
-        };
-        if names == ["None"] && self.free("None", true, expr.range().start) {
-            let stated = arguments.and_then(|a| child(a, N::Type));
+        if self.variant_of(expr) == Some("None") {
+            let stated = spelled(expr).and_then(|(_, list)| child(list?.0, N::Type));
             let value = stated.map_or(Ty::Unknown, |t| self.types.lower(t, &self.here(t.range().start), depth));
             return Ty::Std("Option", vec![value]);
         }
-        if arguments.is_some() {
+        let Some((names, None)) = segments(expr) else {
             return Ty::Unknown;
-        }
+        };
         if let [owner, constant] = names.as_slice()
             && let Some(primitive) = PRIMITIVES.iter().find(|p| *p == owner)
             && self.free(owner, false, expr.range().start)
@@ -2188,7 +2568,9 @@ impl<'t, 'a> Typed<'t, 'a> {
             (N::Expression, [value, ..]) if has(*context, "match") && value.range() != top.range() => {
                 self.typed(*value, depth)
             }
-            (N::Expression, [_, iterator, ..]) if has(*context, "for") => self.item(*iterator, depth),
+            (N::Expression, [_, iterator, ..]) if has(*context, "for") => {
+                self.items_of(&self.typed(*iterator, depth), depth)
+            }
             (N::Parameter, _) => {
                 stated.unwrap_or_else(|| self.closure_parameter(chain.get(..first).unwrap_or_default(), depth))
             }
@@ -2239,6 +2621,11 @@ impl<'t, 'a> Typed<'t, 'a> {
                     .and_then(|at| tuple.get(at))
                     .cloned()
                     .unwrap_or(Ty::Unknown),
+                (None, Ty::Slice(item) | Ty::Array(item, _)) if source.starts_with('[') => match &ty {
+                    _ if !text(*next).ends_with("..") => (**item).clone(),
+                    Ty::Array(..) => Ty::Array(item.clone(), None),
+                    rest => rest.clone(),
+                },
                 (Some(_), Ty::Local(..)) if next.kind() == N::PatternField => {
                     named(*next).map_or(Ty::Unknown, |field| self.types.field(&ty, variant, field, depth))
                 }
@@ -2266,24 +2653,15 @@ impl<'t, 'a> Typed<'t, 'a> {
         Ty::Unknown
     }
 
-    // The type of the items of a `for` loop over an expression: a range, a standard sequence or its `iter()`.
-    fn item(&self, iterator: SyntaxNode<'a>, depth: usize) -> Ty {
-        let Some(depth) = depth.checked_sub(1) else {
-            return Ty::Unknown;
-        };
-        let element = |own: &Ty| match own {
-            Ty::Slice(e) | Ty::Array(e, _) => Some((**e).clone()),
-            Ty::Std("Vec" | "VecDeque", args) => args.first().cloned(),
-            _ => None,
-        };
-        let own = self.typed(iterator, depth);
-        if let Some(item) = own.items() {
-            return item.clone();
-        }
+    // The type of the items that `IntoIterator` gives for a value of this type, as a `for` loop takes them. A method call
+    // on an array has other items before the edition 2021.
+    fn items_of(&self, own: &Ty, depth: usize) -> Ty {
         match own {
-            Ty::Ref(mutable, inner) => element(&inner).map_or(Ty::Unknown, |e| Ty::Ref(mutable, Box::new(e))),
-            own @ (Ty::Array(..) | Ty::Std("Vec" | "VecDeque", _)) => element(&own).unwrap_or(Ty::Unknown),
-            _ => Ty::Unknown,
+            Ty::Array(item, _) => (**item).clone(),
+            _ => self
+                .select(own, "into_iter", depth)
+                .and_then(|m| m.result.items().cloned())
+                .unwrap_or(Ty::Unknown),
         }
     }
 
@@ -2312,17 +2690,28 @@ impl<'t, 'a> Typed<'t, 'a> {
             _ => return Ty::Unknown,
         };
         let Some(index) = index else { return Ty::Unknown };
+        let parts: Vec<_> = call.child_nodes().collect();
         let value = || args.first().cloned().unwrap_or(Ty::Unknown);
         match (owner, name, index) {
             (
                 "Iterator",
                 "map" | "for_each" | "filter_map" | "flat_map" | "any" | "all" | "position" | "rposition" | "find_map"
-                | "map_while",
+                | "map_while" | "try_for_each",
                 0,
             )
-            | ("Iterator", "fold", 1)
+            | ("Iterator", "fold" | "scan" | "try_fold", 1)
             | ("Option", "map" | "and_then" | "map_or" | "map_or_else" | "is_some_and" | "is_none_or", 0)
-            | ("Result", "map" | "and_then" | "is_ok_and", 0) => value(),
+            | ("Result", "map" | "and_then" | "is_ok_and" | "map_or", 0) => value(),
+            // The start value of a fold gives its type.
+            ("Iterator", "fold", 0) => parts.get(1).map_or(Ty::Unknown, |init| self.settled(*init, depth)),
+            (
+                "str" | "String",
+                "split" | "rsplit" | "splitn" | "rsplitn" | "find" | "rfind" | "contains" | "trim_matches"
+                | "trim_start_matches" | "trim_end_matches" | "starts_with" | "ends_with" | "matches" | "replace"
+                | "split_terminator" | "split_inclusive" | "split_once" | "rsplit_once" | "strip_prefix"
+                | "strip_suffix",
+                0,
+            ) => Ty::std("char"),
             (
                 "Iterator",
                 "filter" | "find" | "rfind" | "take_while" | "skip_while" | "inspect" | "max_by_key" | "min_by_key"
@@ -2337,10 +2726,15 @@ impl<'t, 'a> Typed<'t, 'a> {
                 | "sort_by_key"
                 | "sort_unstable_by_key"
                 | "sort_by_cached_key"
-                | "retain",
+                | "retain"
+                | "binary_search_by"
+                | "binary_search_by_key"
+                | "partition_point",
                 _,
             )
+            | ("HashSet" | "BTreeSet" | "VecDeque", "retain", 0)
             | ("Option", "filter" | "inspect", 0) => Ty::shared(value()),
+            ("Vec", "dedup_by_key", 0) => Ty::Ref(true, Box::new(value())),
             ("Result", "map_err" | "or_else" | "unwrap_or_else" | "is_err_and", 0) => {
                 args.get(1).cloned().unwrap_or(Ty::Unknown)
             }
@@ -2356,9 +2750,9 @@ impl<'t, 'a> Typed<'t, 'a> {
             let Some(receiver) = expr.method_receiver() else {
                 return Ty::Unknown;
             };
-            return self
-                .method(&self.typed(receiver, depth), name, depth)
-                .map_or(Ty::Unknown, |m| m.2);
+            let own = self.typed(receiver, depth);
+            let found = self.select(&own, name, depth);
+            return found.map_or(Ty::Unknown, |m| self.refined(name, &m.own, m.result, parts, depth));
         }
         let rest = text(expr)
             .get(first.range().end - expr.range().start..)
@@ -2383,11 +2777,126 @@ impl<'t, 'a> Typed<'t, 'a> {
                 (Ty::Std("Vec", args), true) => Ty::Slice(Box::new(args.first().cloned().unwrap_or(Ty::Unknown))),
                 (Ty::Std("String" | "str", _), true) => Ty::std("str"),
                 (Ty::Slice(e) | Ty::Array(e, _), false) => (**e).clone(),
-                (Ty::Std("Vec", args), false) => args.first().cloned().unwrap_or(Ty::Unknown),
+                (Ty::Std(name @ ("Vec" | "VecDeque" | "HashMap" | "BTreeMap"), args), false) => {
+                    let value = args.get(usize::from(name.ends_with("Map")));
+                    value.cloned().unwrap_or(Ty::Unknown)
+                }
                 _ => Ty::Unknown,
             };
         }
         Ty::Unknown
+    }
+
+    // The result of a method, with the part that an argument or a written type states. `parts` holds the name of the
+    // method and its arguments.
+    fn refined(&self, name: &str, own: &Ty, result: Ty, parts: &[SyntaxNode<'a>], depth: usize) -> Ty {
+        let given = |index: usize| parts.get(index).map_or(Ty::Unknown, |f| self.given(*f, depth));
+        let argument = || parts.get(1).map_or(Ty::Unknown, |v| self.settled(*v, depth));
+        let written = || {
+            let list = parts.first().and_then(|member| child(*member, N::Generics));
+            let ty = list.and_then(|l| child(l, N::Type));
+            ty.map_or(Ty::Unknown, |t| self.types.lower(t, &self.here(t.range().start), depth))
+        };
+        let item = || own.items().cloned().unwrap_or(Ty::Unknown);
+        let part = |ty: Ty| match ty {
+            Ty::Std("Option", args) => args.into_iter().next().unwrap_or(Ty::Unknown),
+            _ => Ty::Unknown,
+        };
+        match (name, result) {
+            ("map", Ty::Std(wrapper @ ("Iterator" | "Option"), _)) => Ty::Std(wrapper, vec![given(1)]),
+            ("map" | "map_err" | "ok_or_else", Ty::Std("Result", mut args)) => {
+                if let Some(changed) = args.get_mut(usize::from(name != "map")) {
+                    *changed = given(1);
+                }
+                Ty::Std("Result", args)
+            }
+            ("ok_or", Ty::Std("Result", args)) => {
+                Ty::Std("Result", args.into_iter().take(1).chain([argument()]).collect())
+            }
+            ("filter_map" | "map_while", Ty::Std("Iterator", _)) => items(part(given(1))),
+            ("flat_map", Ty::Std("Iterator", _)) => items(self.items_of(&given(1), depth)),
+            ("flatten", Ty::Std("Iterator", _)) => items(self.items_of(&item(), depth)),
+            ("zip", Ty::Std("Iterator", _)) => {
+                let other = parts.get(1).map_or(Ty::Unknown, |v| self.typed(*v, depth));
+                items(Ty::Tuple(vec![item(), self.items_of(&other, depth)]))
+            }
+            ("find_map", other) | ("and_then", other @ Ty::Std("Option", _)) => match given(1) {
+                Ty::Std("Option", args) => Ty::Std("Option", args),
+                _ => other,
+            },
+            ("then", _) => Ty::Std("Option", vec![given(1)]),
+            ("then_some", _) => Ty::Std("Option", vec![argument()]),
+            ("map_or", Ty::Unknown) => given(2),
+            ("map_or_else", Ty::Unknown) => match given(1) {
+                Ty::Unknown => given(2),
+                ty => ty,
+            },
+            ("fold", Ty::Unknown) => argument(),
+            ("parse", _) => parsed(written()),
+            ("sum" | "product", Ty::Unknown) => written(),
+            ("cast", Ty::Std(pointer, _)) => Ty::Std(pointer, vec![written()]),
+            // `collect::<Vec<_>>()` leaves the item to the iterator.
+            ("collect", Ty::Unknown) => match (written(), item()) {
+                (Ty::Std(name, mut args), Ty::Tuple(pair))
+                    if matches!(name, "HashMap" | "BTreeMap") && args.len() == 2 && pair.len() == 2 =>
+                {
+                    for (stated, given) in args.iter_mut().zip(pair).filter(|(stated, _)| **stated == Ty::Unknown) {
+                        *stated = given;
+                    }
+                    Ty::Std(name, args)
+                }
+                (Ty::Std(name, args), item)
+                    if matches!(
+                        name,
+                        "Vec" | "VecDeque" | "LinkedList" | "HashSet" | "BTreeSet" | "BinaryHeap"
+                    ) && args == [Ty::Unknown] =>
+                {
+                    Ty::Std(name, vec![item])
+                }
+                (ty, _) => ty,
+            },
+            // An index gives an element, and a range gives a slice.
+            ("get" | "get_mut", Ty::Std("Option", args)) if args == [Ty::Unknown] => {
+                let element = match own {
+                    Ty::Slice(e) | Ty::Array(e, _) => (**e).clone(),
+                    Ty::Std(_, args) => args.first().cloned().unwrap_or(Ty::Unknown),
+                    _ => return Ty::Std("Option", args),
+                };
+                let value = match parts.get(1) {
+                    Some(range) if range.kind() == N::Range => Ty::Slice(Box::new(element)),
+                    Some(index) if unsuffixed(*index) || self.typed(*index, depth) == Ty::std("usize") => element,
+                    _ => return Ty::Std("Option", args),
+                };
+                Ty::Std("Option", vec![Ty::Ref(name == "get_mut", Box::new(value))])
+            }
+            (_, result) => result,
+        }
+    }
+
+    // The type of the value that a closure, a function or a method, as `char::is_alphanumeric`, gives. A local without a
+    // stated type can hold it.
+    fn given(&self, function: SyntaxNode<'a>, depth: usize) -> Ty {
+        let function = self.origin(function).unwrap_or(function);
+        if function.kind() == N::Path {
+            let called = self.call(function, &[function], depth);
+            let method = || {
+                let (names, _) = segments(function)?;
+                let (name, owner) = names.split_last()?;
+                self.select(&self.owner(function.range().start, owner), name, depth)
+            };
+            return match called {
+                Ty::Unknown => method().map_or(called, |m| m.result),
+                _ => called,
+            };
+        }
+        if function.kind() != N::Expression || !has(function, "|") || has(function, "async") {
+            return Ty::Unknown;
+        }
+        match (child(function, N::Type), function.child_nodes().last()) {
+            (Some(stated), _) => self.types.lower(stated, &self.here(stated.range().start), depth),
+            (None, Some(body)) => self.typed(body, depth),
+            _ => Ty::Unknown,
+        }
     }
 
     // The function of the crate that a call path names: a function of a module, or an inherent function of a type.
@@ -2461,7 +2970,7 @@ impl<'t, 'a> Typed<'t, 'a> {
         if names == ["Self"] {
             return self.scope.own.clone();
         }
-        match self.types.facts.named(self.scope.file, self.key(at), names, false) {
+        match self.types.named(&self.here(at), names) {
             Some(Named::Local(file, start))
                 if self
                     .types
@@ -2485,115 +2994,127 @@ impl<'t, 'a> Typed<'t, 'a> {
         }
     }
 
-    // The result of a call of a path: a function of the crate, a constructor of the crate, `Some`, or a standard
-    // constructor.
+    // The result of a call of a path: a function of the crate, a constructor of the crate, a variant of `Option` or
+    // `Result`, or a function of the standard library.
     fn call(&self, path: SyntaxNode<'a>, parts: &[SyntaxNode<'a>], depth: usize) -> Ty {
-        if path.kind() != N::Path {
+        // A local without a stated type can hold the function.
+        let Some(path) = self.origin(path).filter(|p| p.kind() == N::Path) else {
             return Ty::Unknown;
-        }
+        };
         if let Some(callee) = self.callee(path) {
             return self.types.result(&self.instance(callee, path, parts, depth), depth);
         }
         if let Some((ty, _)) = self.constructed(path) {
             return ty;
         }
-        let Some((names, generics)) = segments(path) else {
-            return self.stated_collection(path, depth);
+        let Some((names, generics)) = spelled(path) else {
+            return Ty::Unknown;
         };
-        let argument = || parts.get(1).map_or(Ty::Unknown, |a| self.settled(*a, depth));
         let at = path.range().start;
-        // A type that the path states, as in `Ok::<u8, Error>(1)`. The argument gives the type for `_`.
-        let stated = |index: usize| {
-            let mut types = generics
-                .into_iter()
-                .flat_map(|g| g.child_nodes().filter(|t| t.kind() == N::Type));
-            types
-                .nth(index)
-                .map_or(Ty::Unknown, |t| self.types.lower(t, &self.here(at), depth))
+        let argument = || parts.get(1).map_or(Ty::Unknown, |a| self.settled(*a, depth));
+        let first = || parts.get(1).map(|a| self.typed(*a, depth));
+        // The types that the path states, as in `Ok::<u8, Error>(1)`.
+        let types = generics
+            .into_iter()
+            .flat_map(|(g, _)| g.child_nodes())
+            .filter(|t| t.kind() == N::Type);
+        let stated: Vec<_> = types.map(|t| self.types.lower(t, &self.here(at), depth)).collect();
+        // The argument gives the type when the path states none, or `_`.
+        let part = |index: usize, holds: bool| match stated.get(index) {
+            None | Some(Ty::Unknown) if holds => argument(),
+            ty => ty.cloned().unwrap_or(Ty::Unknown),
         };
-        let part = |index: usize, holds: bool| match stated(index) {
-            Ty::Unknown if holds => argument(),
-            ty => ty,
+        match self.variant_of(path) {
+            Some("Some") => return Ty::Std("Option", vec![part(0, true)]),
+            Some("Ok") => return Ty::Std("Result", vec![part(0, true), part(1, false)]),
+            Some("Err") => return Ty::Std("Result", vec![part(0, false), part(1, true)]),
+            _ => {}
+        }
+        if names == ["drop"] && self.free("drop", true, at) {
+            return Ty::Tuple(Vec::new());
+        }
+        if let Some(Named::Foreign(whole)) = self.types.facts.named(self.scope.file, self.key(at), &names, true)
+            && let Some((_, path)) = whole.split_once("::")
+            && let found = library_call(path, argument)
+            && found != Ty::Unknown
+        {
+            return found;
+        }
+        let Some((constructor, owner)) = names.split_last() else {
+            return Ty::Unknown;
         };
-        match names.as_slice() {
-            ["Some"] if self.free("Some", true, at) => Ty::Std("Option", vec![part(0, true)]),
-            ["Ok"] if self.free("Ok", true, at) => Ty::Std("Result", vec![part(0, true), part(1, false)]),
-            ["Err"] if self.free("Err", true, at) => Ty::Std("Result", vec![part(0, false), part(1, true)]),
-            ["String", "new" | "from" | "with_capacity"] if self.free("String", false, at) => Ty::std("String"),
-            ["Vec", constructor] if self.free("Vec", false, at) => collection("Vec", constructor, argument),
-            ["Box", "new"] if self.free("Box", false, at) => Ty::Std("Box", vec![argument()]),
-            // `T::default()` is the trait function, because `callee` found no function of the type with that name.
-            [owner @ .., "default"] if !owner.is_empty() => match self.owner(at, owner) {
-                ty @ Ty::Local(..) if self.types.implements(&ty, "default::Default") => ty,
-                Ty::Std(name, _) if PRIMITIVES.contains(&name) && name != "str" => Ty::std(name),
-                Ty::Std(name @ ("String" | "PathBuf" | "OsString" | "Duration"), _) => Ty::std(name),
-                Ty::Std(name, _) => collection(name, "default", argument),
+        let (own, args) = match self.owner(at, owner) {
+            // This is the trait function, because `callee` found no function of the type with that name.
+            ty @ Ty::Local(..) if *constructor == "default" && self.types.implements(&ty, "default::Default") => {
+                return ty;
+            }
+            Ty::Std(own, args) => (own, args),
+            _ => return Ty::Unknown,
+        };
+        // A path call of a method of the table passes the receiver first.
+        if let Some(receiver) = first().filter(|r| matches!(r.peeled(), Ty::Std(name, _) if *name == own))
+            && let Some(found) = self.select(&receiver, constructor, depth).filter(|m| m.inherent)
+        {
+            return found.result;
+        }
+        match (own, *constructor) {
+            (own, "default" | "from") if PRIMITIVES.contains(&own) && own != "str" => Ty::std(own),
+            (own, "max_value" | "min_value" | "from_be_bytes" | "from_le_bytes" | "from_ne_bytes")
+                if INTEGERS.contains(&own) =>
+            {
+                Ty::std(own)
+            }
+            (own, "try_from") if INTEGERS.contains(&own) => fallible(Ty::std(own)),
+            (own, "from_str_radix") if INTEGERS.contains(&own) => parsed(Ty::std(own)),
+            ("char", "from_u32" | "from_digit") => Ty::Std("Option", vec![Ty::std(own)]),
+            ("String", "from_utf8" | "from_utf16") => fallible(Ty::std(own)),
+            ("String", "from_utf8_lossy") => Ty::Std("Cow", vec![Ty::std("str")]),
+            ("String" | "PathBuf" | "OsString", "new" | "from" | "with_capacity" | "default")
+            | ("Command" | "OpenOptions", "new")
+            | ("Duration", "default" | "new" | "from_secs" | "from_millis" | "from_micros" | "from_nanos")
+            | ("Instant", "now") => Ty::std(own),
+            ("Path" | "OsStr", "new") | ("CStr", "from_ptr") => Ty::shared(Ty::std(own)),
+            ("CString", "new") => fallible(Ty::std(own)),
+            ("CStr", "from_bytes_with_nul" | "from_bytes_until_nul") => fallible(Ty::shared(Ty::std(own))),
+            ("File", "options") => Ty::std("OpenOptions"),
+            ("File", "open" | "create" | "create_new") => fallible(Ty::std(own)),
+            ("Cow", "from" | "Borrowed") => match first() {
+                Some(Ty::Ref(false, target)) if unsized_target(&target) => Ty::Std("Cow", vec![*target]),
                 _ => Ty::Unknown,
             },
-            [.., "metadata" | "symlink_metadata"]
-                if matches!(
-                    self.types.facts.named(self.scope.file, self.key(at), &names, true),
-                    Some(Named::Foreign(whole)) if whole.starts_with("std::fs::")
-                ) =>
-            {
-                status()
+            (
+                "Box" | "Rc" | "Arc" | "Mutex" | "RwLock" | "Cell" | "RefCell" | "BufReader" | "ManuallyDrop"
+                | "MaybeUninit",
+                "new",
+            ) => Ty::Std(own, vec![part(0, true)]),
+            ("MaybeUninit", "uninit" | "zeroed") | ("NonNull", "dangling") => Ty::Std(own, vec![part(0, false)]),
+            ("NonZero", "new") => {
+                let integer = args.into_iter().next().unwrap_or_else(|| part(0, true));
+                Ty::Std("Option", vec![Ty::Std(own, vec![integer])])
             }
-            [owner @ .., constructor] if !owner.is_empty() => {
-                let named = match self.types.facts.named(self.scope.file, self.key(at), owner, false) {
-                    Some(Named::Foreign(whole)) => standard_name(&whole),
-                    _ => None,
-                };
-                if let [owner] = owner
-                    && let Some(primitive) = PRIMITIVES.iter().copied().find(|p| p == owner)
-                    && *constructor == "from"
-                    && self.free(owner, false, at)
-                {
-                    return Ty::std(primitive);
-                }
-                if *constructor == "new"
-                    && let Ty::Std("NonZero", args) = self.owner(at, owner)
-                {
-                    let integer = args.into_iter().next().unwrap_or_else(argument);
-                    return Ty::Std("Option", vec![Ty::Std("NonZero", vec![integer])]);
-                }
-                // A path call of a method of the table passes the receiver first.
-                if let Ty::Std(owner, _) = self.owner(at, owner)
-                    && let Some(receiver) = parts.get(1).map(|r| self.typed(*r, depth))
-                    && matches!(receiver.peeled(), Ty::Std(own, _) if *own == owner)
-                    && let Some((_, true, result)) = self.method(&receiver, constructor, depth)
-                {
-                    return result;
-                }
-                match (named, *constructor) {
-                    (Some("PathBuf"), "new" | "from") => Ty::std("PathBuf"),
-                    (Some(name @ ("Path" | "OsStr")), "new") => Ty::shared(Ty::std(name)),
-                    (Some("OsString"), "new" | "from") => Ty::std("OsString"),
-                    (Some("CString"), "new") => Ty::Std("Result", vec![Ty::std("CString"), Ty::Unknown]),
-                    (Some("CStr"), "from_bytes_with_nul" | "from_bytes_until_nul") => {
-                        Ty::Std("Result", vec![Ty::shared(Ty::std("CStr")), Ty::Unknown])
+            ("Rc" | "Arc" | "Weak" | "ArcWeak", "clone") => match first() {
+                Some(Ty::Ref(_, pointer)) => *pointer,
+                _ => Ty::Unknown,
+            },
+            ("Rc" | "Arc", "get_mut" | "make_mut") => match first() {
+                Some(Ty::Ref(true, pointer)) => {
+                    let value = Ty::Ref(true, Box::new(self.types.deref(&pointer, depth)));
+                    if *constructor == "make_mut" {
+                        value
+                    } else {
+                        Ty::Std("Option", vec![value])
                     }
-                    // `Cow::from` of a reference to an unsized type borrows it.
-                    (Some("Cow"), "from") => match parts.get(1).map(|a| self.typed(*a, depth)) {
-                        Some(Ty::Ref(false, target))
-                            if matches!(*target, Ty::Slice(_) | Ty::Std("str" | "Path" | "OsStr" | "CStr", _)) =>
-                        {
-                            Ty::Std("Cow", vec![*target])
-                        }
-                        _ => Ty::Unknown,
-                    },
-                    (Some(name @ ("Rc" | "Arc")), "new") => Ty::Std(name, vec![argument()]),
-                    (Some("Duration"), "new" | "from_secs" | "from_millis" | "from_micros" | "from_nanos") => {
-                        Ty::std("Duration")
-                    }
-                    (Some("Instant"), "now") => Ty::std("Instant"),
-                    (Some("File"), "open" | "create" | "create_new") => {
-                        Ty::Std("Result", vec![Ty::std("File"), Ty::Unknown])
-                    }
-                    (Some(name), constructor) => collection(name, constructor, argument),
-                    _ => Ty::Unknown,
                 }
-            }
-            _ => Ty::Unknown,
+                _ => Ty::Unknown,
+            },
+            ("Rc" | "Arc", "downgrade") => match first().as_ref().map(Ty::peeled) {
+                Some(Ty::Std(_, args)) => Ty::Std(if own == "Rc" { "Weak" } else { "ArcWeak" }, args.clone()),
+                _ => Ty::Unknown,
+            },
+            _ => match collection(own, constructor, argument) {
+                Ty::Std(own, parts) if parts.len() == stated.len() => Ty::Std(own, stated),
+                other => other,
+            },
         }
     }
 
@@ -2629,54 +3150,31 @@ impl<'t, 'a> Typed<'t, 'a> {
         callee
     }
 
-    // The value that a path with the arguments of its standard type gives, as `HashMap::<u8, u8>::new()`.
-    fn stated_collection(&self, path: SyntaxNode<'a>, depth: usize) -> Ty {
-        let at = path.range().start;
-        let mut names = Vec::new();
-        let mut arguments = None;
-        for c in path.children() {
-            match c {
-                Element::Token(Kind::Ident | Kind::RawIdent | Kind::Keyword, range) => {
-                    names.extend(path.source().get(range).and_then(|t| str::from_utf8(t).ok()));
-                }
-                Element::Node(g) if g.kind() == N::Generics && arguments.is_none() => {
-                    arguments = Some((g, names.len()))
-                }
-                Element::Node(_) => return Ty::Unknown,
-                Element::Token(..) => {}
-            }
-        }
-        // One name, the constructor, stands after the arguments.
-        let (Some((generics, count)), Some((constructor, owner))) = (arguments, names.split_last()) else {
-            return Ty::Unknown;
-        };
-        let Ty::Std(name, _) = self.owner(at, owner) else {
-            return Ty::Unknown;
-        };
-        if count != owner.len() {
-            return Ty::Unknown;
-        }
-        let stated: Vec<_> = generics
-            .child_nodes()
-            .filter(|t| t.kind() == N::Type)
-            .map(|t| self.types.lower(t, &self.here(at), depth))
-            .collect();
-        match collection(name, constructor, || Ty::Unknown) {
-            Ty::Std(name, parts) => Ty::Std(name, if stated.len() == parts.len() { stated } else { parts }),
-            _ if (name, *constructor) == ("NonZero", "new") => Ty::Std("Option", vec![Ty::Std(name, stated)]),
-            _ => Ty::Unknown,
-        }
+    /// The method that `name` selects on a receiver of type `receiver`: a method of a type of the crate, or of a
+    /// standard type in the table, also behind `Deref`.
+    #[must_use]
+    pub fn method(&self, receiver: &Ty, name: &str) -> Option<Selection> {
+        self.select(receiver, name, DEPTH)
     }
 
-    // The receiver kind, whether the method is inherent, and the result of a method on a type: an inherent method of
-    // a type of the crate, or a method of the table of the standard library. `clone` on a standard type gives it.
-    fn method(&self, receiver: &Ty, name: &str, depth: usize) -> Option<(SelfKind, bool, Ty)> {
+    // `clone` on a standard type gives it.
+    fn select(&self, receiver: &Ty, name: &str, depth: usize) -> Option<Selection> {
         let mut own = receiver.peeled().clone();
-        if name == "clone" && !matches!(own, Ty::Local(..)) {
-            return cloned(receiver).map(|result| (SelfKind::Shared, false, result));
+        let found = |own: Ty, kind, inherent, result| Selection {
+            own,
+            kind,
+            inherent,
+            result,
+        };
+        let local = matches!(own, Ty::Local(..));
+        if name == "clone" && !(local && (self.types.clone || self.types.member(&own, name).is_some())) {
+            let result = self.clone_of(receiver, depth);
+            if result.is_some() || !local {
+                return result.map(|result| found(own, SelfKind::Shared, false, result));
+            }
         }
         // `ToOwned` of an unsized type gives its owner, and of another type its clone.
-        if name == "to_owned" && !matches!(own, Ty::Local(..)) {
+        if name == "to_owned" && !local {
             let owner = |ty: &Ty| match ty {
                 Ty::Slice(item) => Some(Ty::Std("Vec", vec![(**item).clone()])),
                 Ty::Std("str", _) => Some(Ty::std("String")),
@@ -2690,8 +3188,8 @@ impl<'t, 'a> Typed<'t, 'a> {
                 other => owner(other),
             };
             return owned
-                .or_else(|| cloned(receiver))
-                .map(|result| (SelfKind::Shared, false, result));
+                .or_else(|| self.clone_of(receiver, depth))
+                .map(|result| found(own, SelfKind::Shared, false, result));
         }
         // The value becomes a reference to its `Deref` target, and the error a reference to itself.
         if let ("as_deref" | "as_deref_mut", Ty::Std(wrapper @ ("Option" | "Result"), args)) = (name, &own) {
@@ -2709,16 +3207,13 @@ impl<'t, 'a> Typed<'t, 'a> {
             } else {
                 SelfKind::Shared
             };
-            return Some((
-                kind,
-                true,
-                Ty::Std(wrapper, args.iter().enumerate().map(part).collect()),
-            ));
+            let result = Ty::Std(wrapper, args.iter().enumerate().map(part).collect());
+            return Some(found(own, kind, true, result));
         }
         // `IntoIterator` of a standard sequence gives its elements by value, or by the reference of the receiver.
         if name == "into_iter" {
             if own.items().is_some() {
-                return Some((SelfKind::Value, false, own));
+                return Some(found(own.clone(), SelfKind::Value, false, own));
             }
             let part = |ty: &Ty, exclusive: bool| match receiver {
                 Ty::Ref(mutable, _) => Ty::Ref(*mutable && exclusive, Box::new(ty.clone())),
@@ -2739,7 +3234,7 @@ impl<'t, 'a> Typed<'t, 'a> {
                 Ty::Std("Vec" | "VecDeque" | "Option" | "Result", args) => part(args.first()?, true),
                 _ => return None,
             };
-            return Some((SelfKind::Value, false, Ty::Std("Iterator", vec![item])));
+            return Some(found(own, SelfKind::Value, false, items(item)));
         }
         // A trait method of `&T` wins on `&&T`, and one of an owner wins on its target. So the entry of a trait method
         // holds for at most one reference and no other dereference.
@@ -2751,48 +3246,49 @@ impl<'t, 'a> Typed<'t, 'a> {
                     .child_nodes()
                     .find(|c| c.kind() == N::Parameter)
                     .and_then(SelfKind::of)?;
-                return Some((kind, true, self.types.result(&callee, depth)));
+                return Some(found(own, kind, true, self.types.result(&callee, depth)));
             }
-            if let Some(found) = standard(&own, name).filter(|m| m.inherent || direct) {
-                return Some((found.kind, found.inherent, found.result));
+            if let Some(m) = standard(&own, name).filter(|m| m.inherent || direct) {
+                return Some(found(own, m.kind, m.inherent, m.result));
             }
             if let Some(callee) = self.types.provided(&own, name) {
                 let kind = child(callee.item, N::Parameter).and_then(SelfKind::of)?;
-                return Some((kind, false, self.types.result(&callee, depth)));
+                return Some(found(own, kind, false, self.types.result(&callee, depth)));
             }
             // A method of the target of `Deref`. A trait implementation of the type with that name wins.
             own = match &own {
-                Ty::Std("Box" | "Rc" | "Arc" | "Cow" | "ManuallyDrop", _) => self.types.deref(&own, depth),
+                Ty::Std(name, _) if OWNERS.contains(name) => self.types.deref(&own, depth),
                 Ty::Local(file, start, _) if !self.types.implemented(*file, *start, name) => {
                     self.types.deref(&own, depth)
                 }
-                _ => return None,
+                _ => break,
             }
             .peeled()
             .clone();
             direct = false;
         }
-        None
+        // `ToString` is a trait of the prelude, and it holds for each type that implements `Display`.
+        (name == "to_string" && !matches!(receiver.peeled(), Ty::Param(_) | Ty::Unknown))
+            .then(|| found(receiver.peeled().clone(), SelfKind::Shared, false, Ty::std("String")))
     }
 
     /// How the inherent method `name` takes a receiver of type `receiver`: a method of a type of the crate, or of a
     /// standard type in the table. Another method, such as a trait method, gives none.
     #[must_use]
     pub fn inherent(&self, receiver: &Ty, name: &str) -> Option<SelfKind> {
-        self.method(receiver, name, DEPTH)
-            .and_then(|(kind, inherent, _)| inherent.then_some(kind))
+        self.method(receiver, name).filter(|m| m.inherent).map(|m| m.kind)
     }
 
     /// How a method takes its receiver, also a method of a trait.
     #[must_use]
     pub fn receives(&self, receiver: &Ty, name: &str) -> Option<SelfKind> {
-        self.method(receiver, name, DEPTH).map(|(kind, ..)| kind)
+        self.method(receiver, name).map(|m| m.kind)
     }
 
     /// The type that a path names before its last name, as `String` in `String::as_str`.
     #[must_use]
     pub fn qualifier(&self, path: SyntaxNode<'_>) -> Ty {
-        let names = self.own(path).filter(|p| p.kind() == N::Path).and_then(segments);
+        let names = self.own(path).filter(|p| p.kind() == N::Path).and_then(spelled);
         let owner = names.as_ref().and_then(|(names, _)| names.split_last());
         owner.map_or(Ty::Unknown, |(_, owner)| self.owner(path.range().start, owner))
     }
@@ -2807,12 +3303,12 @@ impl<'t, 'a> Typed<'t, 'a> {
             return false;
         };
         let Some((names, None)) = segments(path) else {
-            return false;
+            return self.through(path, "default::Default", "default").is_some();
         };
         let Some((last, prefix)) = names.split_last().filter(|(_, prefix)| !prefix.is_empty()) else {
             return false;
         };
-        if prefix == ["Default"] && self.free("Default", false, path.range().start) {
+        if self.library_trait(path.range().start, prefix, "default::Default") {
             return *last == "default";
         }
         let own = self.owner(path.range().start, prefix);
@@ -2856,7 +3352,7 @@ impl<'t, 'a> Typed<'t, 'a> {
             own = match &own {
                 Ty::Slice(_) | Ty::Array(..) | Ty::Std("Vec", _) => return Some("first"),
                 Ty::Std("VecDeque", _) => return Some("front"),
-                Ty::Std("Box" | "Rc" | "Arc" | "Cow" | "ManuallyDrop", _) => self.types.deref(&own, DEPTH),
+                Ty::Std(name, _) if OWNERS.contains(name) => self.types.deref(&own, DEPTH),
                 Ty::Local(file, start, _)
                     if self.types.member(&own, "get").is_none() && !self.types.implemented(*file, *start, "get") =>
                 {
@@ -2887,7 +3383,7 @@ impl<'t, 'a> Typed<'t, 'a> {
             Ty::Ref(mutable, _) => !mutable,
             Ty::Std("Option", args) => args.len() == 1 && args.iter().all(|a| self.copied(a, depth)),
             Ty::Std("Result", args) => args.len() == 2 && args.iter().all(|a| self.copied(a, depth)),
-            Ty::Std("Duration" | "Instant" | "NonZero", _) => true,
+            Ty::Std("Duration" | "Instant" | "NonZero" | "NonNull" | "FileType" | "*const" | "*mut", _) => true,
             Ty::Std(name, _) => *name != "str" && PRIMITIVES.contains(name),
             Ty::Tuple(parts) => parts.iter().all(|p| self.copied(p, depth)),
             Ty::Array(element, _) => self.copied(element, depth),
@@ -2910,18 +3406,68 @@ impl<'t, 'a> Typed<'t, 'a> {
     }
 
     /// The `Copy` type that `clone` gives on a receiver of this type, with the number of dereferences that the receiver
-    /// takes before its borrow, when the call selects `Clone::clone`. The receiver is the type or one reference to
-    /// it. Behind two references, the call clones the inner reference. An inherent `clone` of the type and a trait of
-    /// the crate with a method `clone` give none.
+    /// takes before its borrow, when the call selects `Clone::clone`. A type of the crate that is no `Clone` gives the
+    /// target of its `Deref`. Behind two references, the call clones the inner reference. An inherent `clone` of the
+    /// type and a trait of the crate with a method `clone` give none.
     #[must_use]
     pub fn copied_clone(&self, receiver: &Ty) -> Option<(Ty, usize)> {
-        let (ty, derefs) = match receiver {
-            Ty::Ref(_, inner) if inner.is_ref() => return None,
-            Ty::Ref(_, inner) => ((**inner).clone(), 1),
-            other => (other.clone(), 0),
+        let mut own = receiver.clone();
+        for derefs in 0..DEPTH {
+            let (ty, borrowed) = match own {
+                Ty::Ref(_, inner) => (*inner, 1),
+                other => (other, 0),
+            };
+            if ty.is_ref() || self.types.clone || self.types.member(&ty, "clone").is_some() {
+                return None;
+            }
+            let owner = matches!(ty, Ty::Local(..)) && !self.types.implements(&ty, "clone::Clone") || guards(&ty);
+            if borrowed == 1 || !owner {
+                return self.copy(&ty).then_some((ty, derefs + borrowed));
+            }
+            own = self.types.deref(&ty, DEPTH);
+        }
+        None
+    }
+
+    /// The type whose `Clone::clone` a path names: the owner of `T::clone`, or no known type for `Clone::clone`. Another
+    /// path gives none.
+    #[must_use]
+    pub fn clones(&self, path: SyntaxNode<'_>) -> Option<Ty> {
+        let path = self.own(path).filter(|p| p.kind() == N::Path)?;
+        let at = path.range().start;
+        let Some((names, None)) = segments(path) else {
+            return self
+                .through(path, "clone::Clone", "clone")
+                .filter(|_| !self.types.clone);
         };
-        let selected = !self.types.clone && self.types.member(&ty, "clone").is_none();
-        (selected && self.copy(&ty)).then_some((ty, derefs))
+        let ("clone", owner) = names.split_last().map(|(last, owner)| (*last, owner))? else {
+            return None;
+        };
+        let of_trait = self.library_trait(at, owner, "clone::Clone");
+        let own = self.owner(at, owner);
+        let implemented = match &own {
+            Ty::Std(name, _) => !UNIQUE.contains(name),
+            Ty::Local(..) => self.types.member(&own, "clone").is_none() && self.types.implements(&own, "clone::Clone"),
+            _ => false,
+        };
+        ((of_trait || implemented) && !self.types.clone).then_some(own)
+    }
+
+    // Whether the names of a path at byte `at` name this trait of the standard library.
+    fn library_trait(&self, at: usize, names: &[&str], path: &str) -> bool {
+        match self.types.facts.named(self.scope.file, self.key(at), names, false) {
+            Some(Named::Foreign(whole)) => library(&whole, path),
+            found => matches!(names, [one] if path.ends_with(&format!("::{one}")) && prelude(found.as_ref(), one)),
+        }
+    }
+
+    // The type `T` of a path `<T as Trait>::name` with this trait of the standard library.
+    fn through(&self, path: SyntaxNode<'a>, of_trait: &str, name: &str) -> Option<Ty> {
+        let at = path.range().start;
+        let (own, stated) = (child(path, N::Type)?, child(path, N::Path)?);
+        let (names, None) = segments(stated)? else { return None };
+        (words(path).last()?.1 == name && self.library_trait(at, &names, of_trait))
+            .then(|| self.types.lower(own, &self.here(at), DEPTH))
     }
 
     /// The type as rustc prints it in a diagnostic with forced trimmed paths: each type by its name without its path,
@@ -2929,7 +3475,13 @@ impl<'t, 'a> Typed<'t, 'a> {
     /// a const argument or an argument that rustc omits because it equals its default.
     #[must_use]
     pub fn display(&self, ty: &Ty) -> Option<String> {
-        self.types.display(ty, DEPTH)
+        self.types.display(ty, false, DEPTH)
+    }
+
+    /// The same text with the path of each standard type, such as `std::vec::Vec<u8>`.
+    #[must_use]
+    pub fn display_paths(&self, ty: &Ty) -> Option<String> {
+        self.types.display(ty, true, DEPTH)
     }
 
     /// The locals of the function.
@@ -2997,6 +3549,19 @@ impl<'t, 'a> Typed<'t, 'a> {
             )
     }
 
+    /// Whether a path names a `const` parameter of the function or of the implementation or trait around it.
+    #[must_use]
+    pub fn parameter(&self, path: SyntaxNode<'_>) -> bool {
+        let lists = self.owner.into_iter().chain([self.function]);
+        lists.filter_map(|item| child(item, N::Generics)).any(|list| {
+            let words = list
+                .tokens()
+                .filter_map(|(_, r)| str::from_utf8(list.source().get(r)?).ok());
+            let words: Vec<_> = words.filter(|w| !w.trim().is_empty()).collect();
+            words.windows(2).any(|pair| *pair == ["const", text(path)])
+        })
+    }
+
     /// The expression that gives an expression its value: itself, or the value of the local without a stated type that
     /// it names.
     #[must_use]
@@ -3028,107 +3593,10 @@ impl<'t, 'a> Typed<'t, 'a> {
         Some(text(at)).filter(|t| at.kind() == N::Literal && t.starts_with(|c: char| c.is_ascii_digit()))
     }
 
-    /// The value of a constant expression of integers: literals, the operators on them, and the constants of the crate.
-    /// Another expression has none.
+    /// The type of the value that a closure, or a function of the crate without generic parameters, gives.
     #[must_use]
-    pub fn value(&self, expr: SyntaxNode<'_>) -> Option<u128> {
-        let expr = self.own(expr)?;
-        self.evaluate(expr, None, DEPTH)
-    }
-
-    // The value in the function, or in the constant item at `item`: its file and its start.
-    fn evaluate(&self, expr: SyntaxNode<'a>, item: Option<(usize, usize)>, depth: usize) -> Option<u128> {
-        let depth = depth.checked_sub(1)?;
-        let parts: Vec<_> = expr.child_nodes().collect();
-        match (expr.kind(), parts.as_slice()) {
-            (N::Literal, _) => integer(text(expr)),
-            (N::Aggregate, [inner]) if text(expr).starts_with('(') && !has(expr, ",") => {
-                self.evaluate(*inner, item, depth)
-            }
-            (N::Path, _) => {
-                let (value, place) = self.initializer(expr, item)?;
-                self.evaluate(value, Some(place), depth)
-            }
-            (N::Binary, [a, operator, b]) => {
-                let (a, b) = (self.evaluate(*a, item, depth)?, self.evaluate(*b, item, depth)?);
-                match text(*operator) {
-                    "+" => a.checked_add(b),
-                    "-" => a.checked_sub(b),
-                    "*" => a.checked_mul(b),
-                    "/" => a.checked_div(b),
-                    "%" => a.checked_rem(b),
-                    "<<" => a.checked_shl(u32::try_from(b).ok()?),
-                    ">>" => a.checked_shr(u32::try_from(b).ok()?),
-                    "&" => Some(a & b),
-                    "|" => Some(a | b),
-                    "^" => Some(a ^ b),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
-    // The value of the constant of the crate that a path names, with the index of its file and its start. The path stands
-    // in the function, or in the constant item at `item`.
-    fn initializer(
-        &self,
-        path: SyntaxNode<'a>,
-        item: Option<(usize, usize)>,
-    ) -> Option<(SyntaxNode<'a>, (usize, usize))> {
-        let (names, None) = segments(path)? else { return None };
-        let at = path.range().start;
-        let (file, start) = match item {
-            Some(place) => place,
-            None if self.locals.at(at).is_some() => return None,
-            None => (self.scope.file, self.key(at)),
-        };
-        let Some(Named::Local(file, start)) = self.types.facts.named(file, start, &names, true) else {
-            return None;
-        };
-        let found = *self.types.items.get(&(file, start))?;
-        let value = found.child_nodes().last()?;
-        (has(found, "const") && !has(found, "fn") && has(found, "=")).then_some((value, (file, start)))
-    }
-
-    /// The value of a constant expression of type `bool`: `true`, `false`, the operators `!`, `&&` and `||` on them, and
-    /// the constants of the crate, also in blocks without statements. Another expression has none.
-    #[must_use]
-    pub fn truth(&self, expr: SyntaxNode<'_>) -> Option<bool> {
-        let expr = self.own(expr)?;
-        self.decide(expr, None, DEPTH)
-    }
-
-    fn decide(&self, expr: SyntaxNode<'a>, item: Option<(usize, usize)>, depth: usize) -> Option<bool> {
-        let depth = depth.checked_sub(1)?;
-        let parts: Vec<_> = expr.child_nodes().collect();
-        match (expr.kind(), parts.as_slice()) {
-            (N::Literal, _) => match text(expr) {
-                "true" => Some(true),
-                "false" => Some(false),
-                _ => None,
-            },
-            (N::Aggregate, [inner]) if text(expr).starts_with('(') && !has(expr, ",") => {
-                self.decide(*inner, item, depth)
-            }
-            (N::Block, [value]) if value.kind() == N::Statement && !has(*value, ";") && !has(*value, "let") => {
-                self.decide(value.child_nodes().next()?, item, depth)
-            }
-            (N::Path, _) => {
-                let (value, place) = self.initializer(expr, item)?;
-                self.decide(value, Some(place), depth)
-            }
-            (N::Prefix, [operator, value]) if text(*operator) == "!" => Some(!self.decide(*value, item, depth)?),
-            (N::Binary, [a, operator, b]) => {
-                let sides = || Some((self.decide(*a, item, depth)?, self.decide(*b, item, depth)?));
-                match text(*operator) {
-                    "&&" => sides().map(|(a, b)| a && b),
-                    "||" => sides().map(|(a, b)| a || b),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
+    pub fn output(&self, function: SyntaxNode<'_>) -> Ty {
+        self.own(function).map_or(Ty::Unknown, |f| self.given(f, DEPTH))
     }
 
     /// The type that `*value` gives for a value of this type: the target of a reference, of a standard owner, or of
@@ -3152,21 +3620,14 @@ impl<'t, 'a> Typed<'t, 'a> {
             };
             at = base;
         }
-        let local = self.locals.at(at.range().start).and_then(|i| self.locals.get(i));
-        let mut value = local
-            .filter(|l| l.ty.is_none())
-            .and_then(|l| self.node(l.value.as_ref()?, None));
+        let mut value = self.origin(at);
         // Each element has the type of the first one.
         while let Some(at) = value {
             value = match at.kind() {
                 N::Literal => return true,
                 N::Aggregate if text(at).starts_with('[') => at.child_nodes().next(),
-                N::Expression => {
-                    let mut tokens = child(at, N::TokenTree).into_iter().flat_map(words).skip(1);
-                    let first = matches!(tokens.next(), Some((Kind::Literal(_), _)));
-                    return first
-                        && matches!(tokens.next(), Some((_, "," | ";" | "]")))
-                        && matches!(self.typed(at, DEPTH), Ty::Std("Vec", _));
+                N::Expression if matches!(self.typed(at, DEPTH), Ty::Std("Vec", _)) => {
+                    child(at, N::TokenTree).and_then(|g| g.child_nodes().next())
                 }
                 _ => return false,
             };
@@ -3189,14 +3650,25 @@ impl<'t, 'a> Typed<'t, 'a> {
         let all = |parts: &[Ty]| parts.iter().all(|p| self.cloned(p, depth));
         match ty {
             Ty::Ref(mutable, _) => !mutable,
-            Ty::Std(name, args) => {
-                !matches!(*name, "str" | "Path" | "OsStr" | "CStr" | "Iterator" | "File") && all(args)
-            }
+            Ty::Std("Iterator", _) => false,
+            Ty::Std(name, args) => pointer(name) || *name == "Cow" || !UNIQUE.contains(name) && all(args),
             Ty::Tuple(parts) => all(parts),
             Ty::Array(element, _) => self.cloned(element, depth),
             Ty::Local(_, _, args) => self.types.implements(ty, "clone::Clone") && all(args),
             Ty::Param(_) => self.copied(ty, depth),
             Ty::Slice(_) | Ty::Unknown => false,
+        }
+    }
+
+    // The result of `clone` on a receiver: the type under one reference when it implements `Clone`, or the shared
+    // reference itself when its target is unsized.
+    fn clone_of(&self, receiver: &Ty, depth: usize) -> Option<Ty> {
+        let copies = |ty: &Ty| ty.items().is_some() || self.cloned(ty, depth);
+        match receiver {
+            Ty::Ref(_, inner) if copies(inner) => Some((**inner).clone()),
+            Ty::Ref(false, inner) if unsized_target(inner) => Some(receiver.clone()),
+            Ty::Ref(..) => None,
+            owned => copies(owned).then(|| owned.clone()),
         }
     }
 
@@ -3208,9 +3680,7 @@ impl<'t, 'a> Typed<'t, 'a> {
         for _ in 0..DEPTH {
             own = match own {
                 Ty::Slice(_) | Ty::Array(..) => return true,
-                Ty::Std("Box" | "Rc" | "Arc" | "Cow" | "ManuallyDrop", _) => {
-                    self.types.deref(&own, DEPTH).peeled().clone()
-                }
+                Ty::Std(name, _) if OWNERS.contains(&name) => self.types.deref(&own, DEPTH).peeled().clone(),
                 Ty::Std(name, _) => {
                     return matches!(
                         name,
@@ -3242,9 +3712,10 @@ impl<'t, 'a> Typed<'t, 'a> {
         false
     }
 
-    // The outermost expression that gives the value of `expr` as its own, after the nodes from the function down to its
-    // parent.
-    fn outlet(&self, expr: SyntaxNode<'a>) -> Option<(Vec<SyntaxNode<'a>>, SyntaxNode<'a>)> {
+    /// The outermost expression that gives the value of `expr` as its own, after the nodes from the function down to
+    /// its parent.
+    #[must_use]
+    pub fn outlet(&self, expr: SyntaxNode<'a>) -> Option<(Vec<SyntaxNode<'a>>, SyntaxNode<'a>)> {
         let mut chain = self.above(expr);
         // The value of the last expression of a block, of a branch of `if` and of an arm of `match` goes where the
         // value of that block, `if` or `match` goes.
@@ -3390,24 +3861,14 @@ impl<'t, 'a> Typed<'t, 'a> {
                 let ty = child(parent, N::Type)?;
                 stated(self.types.lower(ty, &self.here(ty.range().start), DEPTH))
             }
+            // The value of a constant or a static.
+            N::Item => stated(self.result()),
             N::Expression if has(parent, "return") && !closed => result(),
             // The last statement of the body of the function.
             N::Block if at.kind() == N::Statement && chain.len() == 2 => result(),
             _ => None,
         }
     }
-}
-
-// Whether the first element of a macro group is a struct expression, as `[Point { x: 1 }]`.
-fn fielded(group: SyntaxNode<'_>) -> bool {
-    let mut inside = group
-        .children()
-        .skip(1)
-        .filter(|c| !matches!(c, Element::Token(Kind::Whitespace, _)));
-    matches!(
-        (inside.next(), inside.next()),
-        (Some(Element::Token(Kind::Ident, _)), Some(Element::Node(fields))) if text(fields).starts_with('{')
-    )
 }
 
 // Whether an expression leaves its place: `return`, `break`, `continue`, a panic macro, or a block that ends in one.
@@ -3432,27 +3893,9 @@ fn leaves(node: SyntaxNode<'_>) -> bool {
     }
 }
 
-// The result of `clone` on a receiver of a standard type: the type under one reference when it implements `Clone`,
-// or the shared reference itself when its target is unsized.
-fn cloned(receiver: &Ty) -> Option<Ty> {
-    fn cloneable(ty: &Ty) -> bool {
-        match ty {
-            Ty::Ref(mutable, _) => !mutable,
-            Ty::Std(name, args) => {
-                !matches!(*name, "str" | "Path" | "OsStr" | "CStr" | "File") && args.iter().all(cloneable)
-            }
-            Ty::Tuple(parts) => parts.iter().all(cloneable),
-            Ty::Array(element, _) => cloneable(element),
-            Ty::Slice(_) | Ty::Local(..) | Ty::Param(_) | Ty::Unknown => false,
-        }
-    }
-    let unsized_target = |ty: &Ty| matches!(ty, Ty::Slice(_) | Ty::Std("str" | "Path" | "OsStr" | "CStr", _));
-    match receiver {
-        Ty::Ref(_, inner) if cloneable(inner) => Some((**inner).clone()),
-        Ty::Ref(false, inner) if unsized_target(inner) => Some(receiver.clone()),
-        Ty::Ref(..) => None,
-        owned => (owned.items().is_some() || cloneable(owned)).then(|| owned.clone()),
-    }
+// A standard pointer. Its `clone` gives the same pointer for each target.
+fn pointer(name: &str) -> bool {
+    matches!(name, "Rc" | "Arc" | "Weak" | "ArcWeak" | "NonNull" | "*const" | "*mut")
 }
 
 /// A local use in its actual function and syntax context. Indices belong only to this function.

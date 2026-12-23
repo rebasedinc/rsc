@@ -126,13 +126,11 @@ impl<'x> Lets<'x, '_, '_> {
             return Some(!significant);
         }
         if called(e) == Some("vec") {
-            let group = child(e, N::TokenTree)?;
-            let plain = group.child_nodes().next().is_none()
-                && group.children().all(|c| match c {
-                    Element::Token(Kind::Ident | Kind::RawIdent, r) => matches!(slice(group, r), "true" | "false"),
-                    _ => true,
-                });
-            return plain.then_some(true);
+            let group = child(e, N::TokenTree).filter(|g| !opaque(*g))?;
+            return group
+                .child_nodes()
+                .all(|v| self.keeps_order(v, steps) == Some(true))
+                .then_some(true);
         }
         match e.kind() {
             N::Path => {

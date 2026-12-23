@@ -171,7 +171,7 @@ impl Walk<'_, '_, '_> {
                 if !moved {
                     self.keep(e);
                 }
-                if let Some(value) = end(e) {
+                if let Some(value) = result(e) {
                     self.visit(value, true);
                 }
             }
@@ -256,13 +256,16 @@ impl Walk<'_, '_, '_> {
             return;
         }
         if let Some(name) = called(e) {
-            if name == "matches" {
-                let value = child(e, N::TokenTree).map(|g| guard_text(src(g)));
-                self.answer(value.unwrap_or(None));
-            } else if !equal::MACROS.contains(&name) {
+            if !equal::MACROS.contains(&name) {
                 self.known = false;
             } else if !moved {
                 self.keep(e);
+            }
+            // `matches!` is a `match` on its first argument.
+            if name == "matches"
+                && let Some(value) = child(e, N::TokenTree).and_then(first)
+            {
+                self.visit(value, false);
             }
             return;
         }
@@ -291,15 +294,6 @@ impl Walk<'_, '_, '_> {
             && !self.typed.global(at, src(path))
             && matches!(self.typed.ty(path), Some(Ty::Local(..)))
     }
-}
-
-/// The value of a block: its last statement without a semicolon.
-fn end(block: Node<'_>) -> Option<Node<'_>> {
-    let last = block.child_nodes().last().filter(|s| s.kind() == N::Statement)?;
-    if word(last, ";") || word(last, "let") {
-        return None;
-    }
-    last.child_nodes().find(|c| c.kind() != N::Attribute)
 }
 
 // Whether the methods of a value show that it is a guard: a method that gives one, then only methods that take it out
@@ -372,13 +366,4 @@ fn lazy(n: Node<'_>) -> bool {
         n = bare(receiver);
     }
     false
-}
-
-// Whether the text of a macro argument can hold a guard. A text without a call holds none.
-fn guard_text(text: &str) -> Option<bool> {
-    if GUARDS.iter().any(|g| text.contains(&format!(".{g}()"))) {
-        Some(true)
-    } else {
-        (!text.get(1..).unwrap_or_default().contains(['(', '!'])).then_some(false)
-    }
 }

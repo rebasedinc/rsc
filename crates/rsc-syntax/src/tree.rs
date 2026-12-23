@@ -271,13 +271,20 @@ pub(crate) fn offset(leaves: &[Leaf], end: usize, index: u32) -> usize {
 /// A borrowed view of one node in the tree.
 #[derive(Clone, Copy, Debug)]
 pub struct SyntaxNode<'a> {
-    tree: &'a SyntaxTree<'a>,
-    id: u32,
+    pub(crate) tree: &'a SyntaxTree<'a>,
+    pub(crate) id: u32,
 }
 
 impl<'a> SyntaxNode<'a> {
-    fn record(self) -> Record {
+    pub(crate) fn record(self) -> Record {
         self.tree.tables.nodes[self.id as usize]
+    }
+
+    /// Whether a diagnostic starts in this node.
+    pub(crate) fn damaged(self) -> bool {
+        let (span, errors) = (self.range(), &self.tree.tables.errors);
+        let first = errors.partition_point(|d| d.range.start < span.start);
+        errors.get(first).is_some_and(|d| d.range.start < span.end)
     }
 
     /// Returns the node's grammatical role.
@@ -334,16 +341,10 @@ impl<'a> SyntaxNode<'a> {
     /// Parse one macro group, including its delimiters, as a Rust expression. The original tree stays opaque.
     /// Return no tree on diagnostics. The offsets of the new tree are the offsets of the group in its source.
     pub fn parse_expression(self) -> Option<SyntaxTree<'a>> {
-        if self.kind() != NodeKind::TokenTree {
+        if self.kind() != NodeKind::TokenTree || self.damaged() {
             return None;
         }
-        let span = self.range();
-        let errors = &self.tree.tables.errors;
-        let first = errors.partition_point(|d| d.range.start < span.start);
-        if errors.get(first).is_some_and(|d| d.range.start < span.end) {
-            return None;
-        }
-        let record = self.record();
+        let (span, record) = (self.range(), self.record());
         let leaves = self.tree.tables.leaves[record.first as usize..record.end as usize].to_vec();
         let source = self.tree.source.get(..span.end)?;
         let expression = crate::parser::group(source, self.edition(), leaves, crate::parser::Grammar::Group);
@@ -357,13 +358,7 @@ impl<'a> SyntaxNode<'a> {
         self,
         read: impl FnOnce(&mut crate::Fragments<'_, '_>) -> Option<()>,
     ) -> Option<SyntaxTree<'a>> {
-        if self.kind() != NodeKind::TokenTree {
-            return None;
-        }
-        let span = self.range();
-        let errors = &self.tree.tables.errors;
-        let first = errors.partition_point(|d| d.range.start < span.start);
-        if errors.get(first).is_some_and(|d| d.range.start < span.end) {
+        if self.kind() != NodeKind::TokenTree || self.damaged() {
             return None;
         }
         let record = self.record();

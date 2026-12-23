@@ -49,7 +49,7 @@ fn text(node: SyntaxNode<'_>) -> Result<&str, Range<usize>> {
 }
 
 // The partial edit starts at the first method name and ends at the second name, before its argument list.
-pub(super) fn member(call: SyntaxNode<'_>) -> Option<Range<usize>> {
+fn member(call: SyntaxNode<'_>) -> Option<Range<usize>> {
     call.child_nodes().next()?.children().find_map(|child| match child {
         Element::Token(Kind::Ident | Kind::RawIdent, r) => Some(r),
         _ => None,

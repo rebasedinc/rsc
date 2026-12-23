@@ -255,16 +255,16 @@ pub(super) fn mutated(code: Node<'_>, place: Node<'_>, typed: &Typed<'_, '_>) ->
                     }
                 })
         }
-        N::Expression | N::Item if child(n, N::TokenTree).is_some() => {
-            let mut names = n.tokens().map(|(_, r)| slice(n, r));
-            let reads =
-                called(n).is_some_and(|m| equal::MACROS.contains(&m) && !m.starts_with("write") || LOGS.contains(&m));
-            !(reads && !word_in(n, "mut")) && own.first().is_some_and(|key| names.any(|t| t == *key))
+        N::Expression | N::Item if let Some(group) = child(n, N::TokenTree) => {
+            let name = called(n).unwrap_or_default();
+            if opaque(group) {
+                let holds = |w: &str| group.tokens().any(|(_, r)| slice(group, r) == w);
+                let reads = LOGS.contains(&name) && !holds("mut");
+                !reads && own.first().is_some_and(|key| holds(key))
+            } else {
+                name.starts_with("write") && first(group).is_some_and(holds)
+            }
         }
         _ => false,
     })
-}
-
-fn word_in(n: Node<'_>, w: &str) -> bool {
-    n.tokens().any(|(_, r)| slice(n, r) == w)
 }

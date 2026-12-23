@@ -1,3 +1,15 @@
+//! A call of the standard library decides by the type of its receiver. A local method with the same name stays silent.
+#![warn(clippy::big_endian_bytes, clippy::chars_last_cmp, clippy::chars_next_cmp, clippy::create_dir)]
+#![warn(clippy::double_ended_iterator_last, clippy::exit, clippy::expect_used, clippy::filetype_is_file)]
+#![warn(clippy::filter_map_next, clippy::from_str_radix_10, clippy::host_endian_bytes)]
+#![warn(clippy::is_digit_ascii_radix, clippy::iter_cloned_collect, clippy::iter_filter_is_ok)]
+#![warn(clippy::iter_filter_is_some, clippy::little_endian_bytes, clippy::manual_contains)]
+#![warn(clippy::manual_next_back, clippy::map_clone, clippy::mem_forget, clippy::no_effect_replace)]
+#![warn(clippy::option_as_ref_cloned, clippy::repeat_once, clippy::search_is_some, clippy::single_char_add_str)]
+#![warn(clippy::single_char_pattern, clippy::size_of_ref, clippy::skip_while_next)]
+#![warn(clippy::str_split_at_newline, clippy::str_to_string, clippy::string_extend_chars)]
+#![warn(clippy::string_lit_as_bytes, clippy::to_digit_is_some, clippy::trim_split_whitespace)]
+#![warn(clippy::io_other_error, clippy::manual_pattern_char_comparison, clippy::unnecessary_join, clippy::unwrap_used)]
 #![allow(unused, deprecated)]
 use std::fs::{self, FileType};
 use std::process;
@@ -103,4 +115,46 @@ fn other(local: Local) {
     local.unwrap();
     local.to_be_bytes();
     local.repeat(1);
+}
+mod errors {
+    use std::io::{self, Error, ErrorKind};
+    fn a(e: String) {
+        let _ = io::Error::new(io::ErrorKind::Other, "bad");
+        let _ = Error::new(ErrorKind::Other, e);
+        let _ = std::io::Error::new(std::io::ErrorKind::NotFound, "x");
+    }
+    #[clippy::msrv = "1.73"]
+    fn b() { let _ = io::Error::new(io::ErrorKind::Other, "bad"); }
+}
+mod same_names {
+    enum ErrorKind { Other }
+    struct Error;
+    impl Error { fn new(kind: ErrorKind, text: &str) -> Self { Error } }
+    fn a() { let _ = Error::new(ErrorKind::Other, "bad"); }
+}
+fn patterns(s: &str, x: char) {
+    s.split(|c: char| x == 'a' || x == 'b').count();
+    s.split(|c| c == 'a' || c == 'b').count();
+    s.split(|c: char| c == x || c == 'b').count();
+    s.split(|c: char| matches!(c, 'a' | 'b')).count();
+    s.split(|c: char| matches!(c, 'a'..='c' | 'e')).count();
+    s.trim_matches(|c: char| c != 'a').len();
+    s.find(char::is_whitespace);
+    s.strip_prefix("a"); s.strip_prefix("\n"); s.strip_prefix("'"); s.strip_prefix(r"\"); s.strip_prefix("é"); s.strip_prefix("ab");
+    s.split("x").map(str::to_string).count();
+}
+fn radix(s: &str, t: String, c: char, n: u32) {
+    let _ = i64::from_str_radix(&t, 10);
+    let _ = i64::from_str_radix(&(s.to_string() + "1"), 10);
+    let _ = i64::from_str_radix(&format!("{s}1"), 10);
+    let _ = i64::from_str_radix("1", n);
+    let _ = c.to_digit(n).is_none();
+    let _ = !c.to_digit(10).is_some();
+    let _ = char::to_digit(c, 8).is_some();
+}
+fn bytes(a: [u8; 4], n: u32) {
+    let _ = u32::from_be_bytes(a); let _ = u32::from_le_bytes(a); let _ = u32::from_ne_bytes(a);
+    let _ = u32::to_be_bytes(n);
+    let _ = "a\u{e9}".as_bytes(); let _ = "long text of more than thirty-two bytes here".as_bytes(); let _ = include_str!("library.rs").as_bytes();
+    let _ = "text".to_string().as_bytes(); let _ = "text".bytes();
 }

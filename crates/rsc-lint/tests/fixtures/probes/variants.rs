@@ -1,5 +1,7 @@
+//! A method chain of an option or a result. A closure with a statement keeps its value.
+#![warn(clippy::expect_fun_call, clippy::manual_inspect, clippy::manual_is_variant_and, clippy::map_err_ignore)]
+#![warn(clippy::map_flatten, clippy::map_unwrap_or, clippy::or_fun_call, clippy::return_and_then)]
 #![allow(unused)]
-
 fn load() -> u32 { 8 }
 fn note(x: u32) {}
 

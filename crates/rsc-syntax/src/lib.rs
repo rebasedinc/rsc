@@ -5,6 +5,7 @@
 extern crate alloc;
 
 mod align;
+mod arguments;
 pub mod format;
 mod parser;
 mod tree;

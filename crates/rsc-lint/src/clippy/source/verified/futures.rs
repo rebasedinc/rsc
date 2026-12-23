@@ -226,13 +226,6 @@ pub(super) fn run(
     out.0.extend(late.0);
 }
 
-// The value of a block, which its last statement gives.
-fn result(block: Node<'_>) -> Option<Node<'_>> {
-    let last = block.child_nodes().last().filter(|s| s.kind() == N::Statement)?;
-    let ends = !word(last, ";") && !word(last, "let") && child(last, N::Attribute).is_none();
-    ends.then(|| last.child_nodes().last()).flatten()
-}
-
 // Whether an expression is an `async` block.
 fn block(n: Node<'_>) -> bool {
     n.kind() == N::Expression && word(n, "async") && !word(n, "|")

@@ -1215,6 +1215,56 @@ fn attributed_parts() {
     }
 }
 
+/// A rule reads the arguments of a standard macro as nodes. A macro of the crate with that name can read other input,
+/// also when another file defines it, so its groups stay opaque.
+#[test]
+fn arguments_of_standard_macros() {
+    let load = |path: &str| -> Option<&[u8]> {
+        Some(match path {
+            "lib.rs" => b"mod m; fn f() { dbg!(a, b); vec![c]; matches!(d, 1); }",
+            "m.rs" => b"macro_rules! vec { () => {} } pub(crate) macro dbg() {} fn g() { matches!(a, b) }",
+            _ => return None,
+        })
+    };
+    let facts = Crate::read("lib.rs", &input(Edition::E2024), &mut |path| load(path));
+    let groups = facts.files().flat_map(|(_, tree)| {
+        let calls = tree.root().descendants().filter(|n| n.kind() == N::Expression);
+        calls.filter_map(|n| n.child_nodes().find(|c| c.kind() == N::TokenTree))
+    });
+    let arguments: Vec<_> = groups.map(|g| g.child_nodes().count()).collect();
+    assert_eq!(arguments, [0, 0, 2, 2]);
+}
+
+/// A rule needs the outside item behind a name. A glob import of a module of the crate passes on the imports of that
+/// module. A glob import of another crate has unknown names, so the facts give its path.
+/// Oracle: the Rust reference (Use declarations).
+#[test]
+fn outside_items_behind_globs() {
+    let src = "use std::sync::Arc; mod tests { use super::*; use std::collections::*; fn f() {} } fn g() {}";
+    let facts = Crate::read("lib.rs", &input(Edition::E2024), &mut |_| Some(src.as_bytes()));
+    let [inner, outer] = ["fn f", "fn g"].map(|text| src.find(text).expect("function"));
+    let arc = Some(Named::Foreign("std::sync::Arc".to_owned()));
+    assert_eq!(facts.named(0, inner, &["Arc"], false), arc);
+    assert_eq!(facts.named(0, inner, &["HashMap"], false), Some(Named::Glob(true)));
+    assert_eq!(facts.globs(0, inner).collect::<Vec<_>>(), ["std::collections"]);
+    assert_eq!(facts.globs(0, outer).count(), 0);
+}
+
+/// The compiler removes a `#[test]` function without `cfg(test)`. The host states this configuration.
+#[test]
+fn test_functions() {
+    for state in [Some(true), Some(false), None] {
+        let cfg = |key: &str, _: Option<&str>| if key == "test" { state } else { Some(false) };
+        let input = Input {
+            edition: Edition::E2024,
+            crates: &[],
+            cfg: &cfg,
+        };
+        let facts = Crate::read("lib.rs", &input, &mut |_| Some(b"#[test] fn t() { f() }"));
+        assert_eq!(facts.active(0, &(17..20)), state);
+    }
+}
+
 /// The root attributes that hold for the host state the library and the features. An attribute that the host cannot
 /// decide can state another library, so the library is unknown.
 #[test]

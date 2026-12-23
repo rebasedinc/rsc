@@ -58,12 +58,7 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
                         references::check(typed, *f, n, false, out);
                     }
                 }
-                N::Postfix => {
-                    postfix(root, item, n, &mut types, out);
-                    if let Some((f, typed)) = around(n) {
-                        references::clone_on_copy(typed, *f, n, out);
-                    }
-                }
+                N::Postfix => postfix(root, item, n, &mut types, out),
                 N::Binary => comparison(item, n, out),
                 _ => {}
             }

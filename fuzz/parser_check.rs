@@ -4,8 +4,12 @@ use rsc_syntax::{Edition, Element, parse};
 
 pub(crate) fn input(source: &[u8]) {
     for edition in [Edition::E2015, Edition::E2018, Edition::E2021, Edition::E2024] {
-        for entry in [parse, rsc_syntax::parse_expression] {
-            let tree = entry(source, edition);
+        let open = parse(source, edition).open(|_| true);
+        for tree in [
+            parse(source, edition),
+            rsc_syntax::parse_expression(source, edition),
+            open,
+        ] {
             assert_eq!(tree.root().range(), 0..source.len());
             let mut stack = vec![tree.root().children()];
             let mut offset = 0;

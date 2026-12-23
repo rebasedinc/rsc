@@ -35,8 +35,13 @@ pub(super) fn eager(n: Node<'_>, place: Option<&Ty>, typed: Option<&Typed<'_, '_
         }
         N::Aggregate if bare(n).range() != n.range() => return placed(bare(n)),
         N::Expression if closure(n) || word(n, "const") => return Some(true),
-        // A macro expands to calls. `matches!` expands to a `match`.
-        N::Expression if let Some(name) = called(n) => return (name != "matches").then_some(false),
+        // `matches!` expands to a `match`, and each other standard macro to a literal or to calls.
+        N::Expression if called(n) == Some("matches") => {
+            return all(child(n, N::TokenTree).filter(|g| !opaque(*g))?.child_nodes().map(value));
+        }
+        N::Expression if let Some(name) = called(n) => {
+            return equal::MACROS.contains(&name).then(|| equal::LITERALS.contains(&name));
+        }
         N::Expression
             if ["loop", "while", "for", "break", "continue", "return", "yield"]
                 .iter()

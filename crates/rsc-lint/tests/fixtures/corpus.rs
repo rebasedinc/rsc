@@ -612,16 +612,11 @@ pub(super) fn patterns(native: bool) -> Vec<Finding> {
             "clippy::single_match",
             1690..1749,
             "you seem to be trying to use `match` for an equality check. Consider using `if`",
-            // The guard of a lock has no known type, so a reference in the scrutinee stays possible.
-            if native {
-                &[]
-            } else {
-                &[(
-                    1690..1749,
-                    MACHINE,
-                    "if m.lock().unwrap().len() == 1 { println!(\"one\") }",
-                )]
-            },
+            &[(
+                1690..1749,
+                MACHINE,
+                "if m.lock().unwrap().len() == 1 { println!(\"one\") }",
+            )],
         ),
         warning(
             "clippy::manual_filter",

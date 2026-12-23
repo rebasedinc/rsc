@@ -22,6 +22,33 @@ impl Typed<'_, '_> {
     }
 
     fn drops(&self, ty: &Ty, sets: bool) -> Option<bool> {
+        self.search(ty, |ty| match ty {
+            Ty::Ref(..) | Ty::Std("ManuallyDrop", _) => Ok(Vec::new()),
+            _ if self.copy(ty) => Ok(Vec::new()),
+            Ty::Param(_) | Ty::Std("File" | "TcpStream" | "Waker", _) => Err(Some(true)),
+            guard if guards(guard) => Err(Some(true)),
+            Ty::Std("HashSet", _) if sets => Err(Some(true)),
+            Ty::Local(..) if self.types.implements(ty, "ops::Drop") => Err(Some(true)),
+            Ty::Unknown | Ty::Std("Iterator", _) => Err(None),
+            other => Ok(self.types.inside(other)),
+        })
+    }
+
+    /// Whether code can change a value of this type through a shared reference, because a cell or a lock is a part of
+    /// it. A part behind a pointer does not count. `None` when a part of the type is unknown.
+    #[must_use]
+    pub fn interior(&self, ty: &Ty) -> Option<bool> {
+        self.search(ty, |ty| match ty {
+            Ty::Param(_) | Ty::Std("Cell" | "RefCell" | "Mutex" | "RwLock", _) => Err(Some(true)),
+            Ty::Unknown | Ty::Std("Iterator" | "Entry", _) => Err(None),
+            Ty::Std("Option" | "Result" | "Cow" | "ManuallyDrop" | "MaybeUninit", parts) => Ok(parts.clone()),
+            Ty::Ref(..) | Ty::Std(..) => Ok(Vec::new()),
+            other => Ok(self.types.inside(other)),
+        })
+    }
+
+    // Whether a type or a part of it has a property. `step` gives the answer for one type, or the parts that decide.
+    fn search(&self, ty: &Ty, step: impl Fn(&Ty) -> Result<Vec<Ty>, Option<bool>>) -> Option<bool> {
         // A type that is in work gives nothing new, so a recursive type ends here.
         let mut seen = vec![ty.clone()];
         let mut unknown = false;
@@ -31,24 +58,16 @@ impl Typed<'_, '_> {
             if at > TYPES {
                 return None;
             }
-            let parts = match &ty {
-                Ty::Ref(..) | Ty::Std("ManuallyDrop", _) => Vec::new(),
-                _ if self.copy(&ty) => Vec::new(),
-                Ty::Param(_) | Ty::Std("File", _) => return Some(true),
-                Ty::Std("HashSet", _) if sets => return Some(true),
-                Ty::Local(..) if self.types.implements(&ty, "ops::Drop") => return Some(true),
-                Ty::Unknown | Ty::Std("Iterator", _) => {
-                    unknown = true;
-                    Vec::new()
+            match step(&ty) {
+                Ok(parts) => {
+                    for part in parts {
+                        if !seen.contains(&part) {
+                            seen.push(part);
+                        }
+                    }
                 }
-                Ty::Slice(inner) | Ty::Array(inner, _) => vec![(**inner).clone()],
-                Ty::Tuple(parts) | Ty::Std(_, parts) => parts.clone(),
-                Ty::Local(..) => self.types.parts(&ty),
-            };
-            for part in parts {
-                if !seen.contains(&part) {
-                    seen.push(part);
-                }
+                Err(None) => unknown = true,
+                Err(answer) => return answer,
             }
         }
         (!unknown).then_some(false)
@@ -64,11 +83,14 @@ impl Typed<'_, '_> {
 }
 
 impl Types<'_> {
-    // The type of each field of a type of the crate, also of each variant of an enum. The drop of a union runs no code
-    // of its fields.
-    fn parts(&self, ty: &Ty) -> Vec<Ty> {
-        let (Ty::Local(file, start, args), Some((_, item))) = (ty, self.declaration(ty)) else {
-            return Vec::new();
+    // The types in a type: its elements, its arguments, or the type of each field of a type of the crate, also of each
+    // variant of an enum. The drop of a union runs no code of its fields.
+    fn inside(&self, ty: &Ty) -> Vec<Ty> {
+        let (file, start, args, item) = match ty {
+            Ty::Ref(_, inner) | Ty::Slice(inner) | Ty::Array(inner, _) => return vec![(**inner).clone()],
+            Ty::Tuple(parts) | Ty::Std(_, parts) => return parts.clone(),
+            Ty::Local(file, start, args) if let Some((_, item)) = self.declaration(ty) => (file, start, args, item),
+            Ty::Local(..) | Ty::Param(_) | Ty::Unknown => return Vec::new(),
         };
         if has(item, "union") {
             return Vec::new();
@@ -100,6 +122,7 @@ impl Types<'_> {
         let depth = depth.checked_sub(1)?;
         let parts = match ty {
             Ty::Ref(..) | Ty::Std("Cow", _) => return Some(true),
+            guard if guards(guard) => return Some(true),
             Ty::Unknown | Ty::Std("Iterator", _) => return None,
             Ty::Param(_) => return Some(false),
             Ty::Slice(inner) | Ty::Array(inner, _) => return self.borrows(inner, depth),

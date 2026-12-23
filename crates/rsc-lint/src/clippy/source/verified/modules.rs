@@ -43,6 +43,8 @@ pub(super) fn run(
         if let (Some(key), Some(tokens)) = (called(e), child(e, N::TokenTree))
             && let Some(&(_, wanted)) = braces.iter().chain(&DELIMITERS).find(|(k, _)| *k == key)
             && !src(tokens).starts_with(wanted)
+            // The driver reads the source before the expansion, where an argument of a macro is no call.
+            && !ancestors(root, e).iter().any(|p| p.kind() == N::TokenTree)
             && let Some(inner) = src(tokens).get(1..src(tokens).len().saturating_sub(1))
         {
             let close = match wanted {

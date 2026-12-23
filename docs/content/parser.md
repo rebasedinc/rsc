@@ -27,6 +27,10 @@ Call `SyntaxNode::parse_expression` on a macro token tree to check one group, in
 The parser uses the original tokens and language edition. It returns `None` if the group has a diagnostic or contains no complete expression.
 The new tree keeps the offsets of the file. The file tree stays unchanged.
 
+`SyntaxTree::open` adds the arguments of each standard macro, such as `println!`, `assert!`, `vec!` and `matches!`, to the file tree.
+Its callback denies the name of a macro that the crate defines itself. A format string and the name of a named argument stay tokens.
+`rsc_resolve::Crate::read` opens each tree, so an analysis reads the code in these macros as other code.
+
 `SyntaxNode::parse_fragments` parses a group without its delimiters. Your callback selects each fragment or token through `Fragments`, as a macro matcher does.
 A fragment with an error leaves the cursor in front of it, so the callback can select another. The result is `None` if the callback stops or leaves a token.
 Offsets start behind the opening delimiter.

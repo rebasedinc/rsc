@@ -47,7 +47,7 @@ struct Walk {
     seen: BTreeSet<usize>,
     /// The ranges of the index expressions that the walk took whole.
     covered: Vec<Span>,
-    /// The ranges of the macro groups that do not parse as an expression.
+    /// The ranges of the opaque macro groups.
     opaque: Vec<Span>,
     /// The walk met a form that it cannot read.
     unknown: bool,
@@ -162,14 +162,8 @@ fn visit(typed: &Typed<'_, '_>, var: usize, w: &mut Walk, e: Node<'_>, mutable: 
         let r = n.range();
         locals.names(var).any(|u| r.start <= u.start && u.end <= r.end)
     };
-    // A macro call: its group as an expression.
-    if e.kind() == N::Expression
-        && let Some(group) = child(e, N::TokenTree)
-    {
-        match group.parse_expression() {
-            Some(tree) => visit(typed, var, w, tree.root(), false, depth),
-            None => w.opaque.push(group.range()),
-        }
+    if e.kind() == N::TokenTree && opaque(e) {
+        w.opaque.push(e.range());
         return;
     }
     if let Some((seq, idx)) = indexed(e)

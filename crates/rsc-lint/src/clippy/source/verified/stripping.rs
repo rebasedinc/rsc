@@ -188,13 +188,13 @@ impl<'n> Strip<'_, 'n> {
             let own = n.kind() == N::Item || n.kind() == N::Expression && (word(n, "|") || word(n, "async"));
             if let Some(arguments) = child(n, N::TokenTree) {
                 let known = called(n).filter(|m| equal::MACROS.contains(m));
-                if let Some((name, tree)) = known.zip(arguments.parse_expression()) {
+                if let Some(name) = known {
                     let user = if name.contains("assert") {
                         User::Other
                     } else {
                         User::Borrows
                     };
-                    self.find(tree.root(), user, found);
+                    self.find(arguments, user, found);
                 }
             } else if !own {
                 let reads = n.kind() == N::Postfix && !word(n, "(");

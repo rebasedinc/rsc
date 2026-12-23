@@ -574,7 +574,7 @@ fn assigned<'a>(
     {
         return None;
     }
-    // Each expression of the value outside closures that equals the target, and each macro group that names it.
+    // Each expression of the value outside closures that equals the target, and each opaque macro group that names it.
     let key: String = src(a).split_whitespace().collect();
     let closures: Vec<Span> = nodes(value, N::Expression)
         .filter(|c| closure(*c))
@@ -593,7 +593,7 @@ fn assigned<'a>(
         .tokens()
         .find(|(k, _)| matches!(k, Kind::Ident | Kind::Keyword))
         .map(|(_, t)| slice(a, t))?;
-    let grouped = nodes(value, N::TokenTree).any(|g| {
+    let grouped = nodes(value, N::TokenTree).filter(|g| opaque(*g)).any(|g| {
         g.tokens()
             .any(|(k, t)| matches!(k, Kind::Ident | Kind::Keyword) && slice(g, t) == base)
     });

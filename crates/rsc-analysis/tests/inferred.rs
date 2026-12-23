@@ -99,6 +99,34 @@ fn types() {
             "fn f() { let x = «{ #[cfg(all())] { 1u8 } #[cfg(any())] f(); }»; }",
             byte(),
         ),
+        // An argument of a standard macro is code of the function. A macro of the crate reads its input in its own way.
+        ("fn f(a: u8) { println!(\"{}\", «a»); }", byte()),
+        ("fn f(a: u8) { assert!({ fn g() {} «a» == 1 }); }", byte()),
+        ("fn g() -> u8 { 1 } fn f() { «vec![g(), 2]»; }", std("Vec", &[byte()])),
+        (
+            "macro_rules! vec { ($a:expr) => { 1u16 } } fn f(a: u8) { «vec![a]»; }",
+            Ty::Unknown,
+        ),
+        ("fn f(a: u8) { «dbg!(a)»; }", byte()),
+        ("fn f(a: u8) { «dbg!(a, a)»; }", Ty::Tuple(vec![byte(), byte()])),
+        (
+            "fn f(a: &[u8; 2]) { let [x, ..] = a; let y = «x»; }",
+            Ty::Ref(false, Box::new(byte())),
+        ),
+        ("fn f(a: &u8, b: u8) { let x = «a + b»; }", byte()),
+        ("fn f(a: String, b: &str) { let x = «a + b»; }", std("String", &[])),
+        (
+            "use std::collections::HashMap; fn f(a: HashMap<u8, bool>) { let x = «a[&1]»; }",
+            std("bool", &[]),
+        ),
+        (
+            "use std::rc::*; fn f(a: Weak<u8>) { let x = «a»; }",
+            std("Weak", &[byte()]),
+        ),
+        (
+            "mod m { pub struct Weak; } use m::*; fn f(a: Weak) { let x = «a»; }",
+            Ty::Local(0, 8, Vec::new()),
+        ),
     ];
     for (source, expected) in cases {
         let found = ask(source, |_, typed, n| typed.ty(n));
@@ -128,6 +156,11 @@ fn standard_library() {
         (&format!("{map} «a.iter()»; }}"), items(borrowed())),
         (&format!("{map} «a.into_values()»; }}"), items(std("bool", &[]))),
         ("fn f(a: &[u8]) { «a.iter().rev().next()»; }", option(shared(byte()))),
+        (
+            "use std::{iter::Peekable, str::Chars}; struct S<'a>(Peekable<Chars<'a>>); fn f(mut a: S<'_>) { «a.0.peek()»; }",
+            option(shared(std("char", &[]))),
+        ),
+        ("fn f(mut a: std::vec::IntoIter<u8>) { «a.next()»; }", option(byte())),
         ("fn f(a: &str) { «a.chars().map(g)»; }", items(Ty::Unknown)),
         ("fn f(a: impl Iterator<Item = u8>) { «a»; }", items(byte())),
         (
@@ -163,6 +196,34 @@ fn standard_library() {
             "struct S; trait T { fn t(&self) -> u8; } impl T for S { fn t(&self) -> u8 { 1 } } fn f(a: S) { «a.t()»; }",
             byte(),
         ),
+        (
+            "#[derive(Clone)] struct S; fn f(a: &Option<S>) { «a.clone()»; }",
+            option(Ty::Local(0, 0, Vec::new())),
+        ),
+        ("struct S; fn f(a: &Option<S>) { «a.clone()»; }", Ty::Unknown),
+        ("fn f(a: &str) { «a.clone()»; }", shared(text())),
+        (
+            "fn f(a: &str) { «a.parse::<u8>()»; }",
+            std("Result", &[byte(), std("ParseIntError", &[])]),
+        ),
+        ("fn f(a: std::rc::Rc<String>) { «a.as_str()»; }", shared(text())),
+        (
+            "fn f(a: std::rc::Weak<u8>) { «a.upgrade()»; }",
+            option(std("Rc", &[byte()])),
+        ),
+        (
+            "fn f(a: std::cell::RefCell<u8>) { «a.borrow()»; }",
+            std("Ref", &[byte()]),
+        ),
+        (
+            "fn f(a: std::sync::Mutex<u8>) { «a.lock()»; }",
+            std("Result", &[std("MutexGuard", &[byte()]), Ty::Unknown]),
+        ),
+        (
+            &format!("{map} «a.entry(1).or_default()»; }}"),
+            Ty::Ref(true, Box::new(std("bool", &[]))),
+        ),
+        ("fn f(a: *const u8) { «a.cast_mut()»; }", std("*mut", &[byte()])),
     ];
     for (source, expected) in cases {
         let found = ask(source, |_, typed, n| typed.ty(n));
@@ -314,5 +375,125 @@ fn implementations() {
             Some(types.implements(&typed.ty(n)?, "clone::Clone"))
         });
         assert_eq!(found, Some(expected), "{source}");
+    }
+}
+
+/// Contract: a method belongs to the type that has it, also behind `Deref`, and `clone` of a type without `Copy` gives
+/// no copy. Defect: a rule names another type, or it deletes a `clone` that the code needs.
+#[test]
+fn selections() {
+    let cases = [
+        (
+            "fn f(a: std::rc::Rc<Vec<u8>>) { «a»; }",
+            "push",
+            Some((std("Vec", &[std("u8", &[])]), true)),
+        ),
+        ("fn f(a: &String) { «a»; }", "clone", Some((std("String", &[]), false))),
+        (
+            "struct S; impl S { fn clone(&self) -> u8 { 1 } } fn f(a: S) { «a»; }",
+            "clone",
+            Some((Ty::Local(0, 0, Vec::new()), true)),
+        ),
+        ("fn f(a: dependency::Value) { «a»; }", "clone", None),
+    ];
+    for (source, name, expected) in cases {
+        let found = ask(source, |_, typed, n| typed.method(&typed.ty(n)?, name));
+        assert_eq!(found.map(|m| (m.own, m.inherent)), expected, "{source}");
+    }
+    let copies = [
+        ("fn f(a: &u8) { «a»; }", Some((std("u8", &[]), 1))),
+        ("fn f(a: std::cell::Ref<'_, u8>) { «a»; }", Some((std("u8", &[]), 1))),
+        ("fn f(a: &&u8) { «a»; }", None),
+        ("fn f(a: std::rc::Rc<u8>) { «a»; }", None),
+        ("#[derive(Clone)] struct S; fn f(a: S) { «a»; }", None),
+    ];
+    for (source, expected) in copies {
+        let found = ask(source, |_, typed, n| typed.copied_clone(&typed.ty(n)?));
+        assert_eq!(found, expected, "{source}");
+    }
+}
+
+/// Contract: a constant expression has the value that the pinned Clippy computes. It computes none for `-128_i8`, for
+/// a `static` or for an overflow. Defect: a rule reports a comparison that has two results.
+#[test]
+fn constants() {
+    let integers = [
+        ("fn f() { «1 + 2 * 3»; }", Some(7)),
+        ("fn f() { «!0_u8»; }", Some(255)),
+        ("const N: u8 = 4; fn f() { «{ N - 1 }»; }", Some(3)),
+        ("fn f() { «i8::MIN»; }", Some(-128)),
+        ("fn f() { «-128_i8»; }", None),
+        ("static N: u8 = 4; fn f() { «N»; }", None),
+        ("fn f(a: u8) { «a + 1»; }", None),
+        ("fn f() { «1 << 200»; }", None),
+    ];
+    for (source, expected) in integers {
+        assert_eq!(ask(source, |_, typed, n| typed.integer(n)), expected, "{source}");
+    }
+    let truths = [
+        ("fn f() { «2 > 1 && !false»; }", Some(true)),
+        ("fn f(a: bool) { «a && false»; }", None),
+    ];
+    for (source, expected) in truths {
+        assert_eq!(ask(source, |_, typed, n| typed.truth(n)), expected, "{source}");
+    }
+    let limits = |name| ask("fn f() { «1»; }", |_, typed, _| typed.limits(&std(name, &[])));
+    assert_eq!(
+        [limits("i8"), limits("u8"), limits("f32")],
+        [Some((-128, 127)), Some((0, 255)), None]
+    );
+}
+
+/// Contract: a shared reference to a cell changes its value, but not through a pointer in the type. `From` holds where
+/// the language or the crate states it. Defect: an edit does not compile, or it changes the behavior.
+#[test]
+fn conversions() {
+    let cells = [
+        ("fn f(a: Option<std::cell::Cell<u8>>) { «a»; }", Some(true)),
+        ("fn f(a: Vec<std::cell::Cell<u8>>) { «a»; }", Some(false)),
+        ("struct S(std::cell::Cell<u8>); fn f(a: S) { «a»; }", Some(true)),
+        ("fn f(a: dependency::Value) { «a»; }", None),
+    ];
+    for (source, expected) in cells {
+        assert_eq!(
+            ask(source, |_, typed, n| typed.interior(&typed.ty(n)?)),
+            expected,
+            "{source}"
+        );
+    }
+    let own = "struct S; impl From<u8> for S { fn from(_: u8) -> S { S } } fn f(a: S) { «a»; }";
+    let from = |from, to: Option<Ty>| {
+        ask(own, |types, typed, n| {
+            types.converts(&std(from, &[]), &to.or_else(|| typed.ty(n)).expect("a type"))
+        })
+    };
+    let found = [
+        from("u8", Some(std("u16", &[]))),
+        from("u16", Some(std("u8", &[]))),
+        from("u8", None),
+        from("u16", None),
+    ];
+    assert_eq!(found, [true, false, true, false]);
+}
+
+/// Contract: the text of a type is the text of rustc, with the last name or the whole path of each standard type.
+/// Defect: a message or an edit names a type that does not exist.
+#[test]
+fn displays() {
+    let cases = [
+        ("Vec<Option<&u8>>", "std::vec::Vec<std::option::Option<&u8>>"),
+        ("Result<u8, String>", "std::result::Result<u8, std::string::String>"),
+        ("std::sync::Weak<[u8]>", "std::sync::Weak<[u8]>"),
+        ("std::borrow::Cow<'_, str>", "std::borrow::Cow<'_, str>"),
+        ("(u8, *mut u8)", "(u8, *mut u8)"),
+    ];
+    for (written, whole) in cases {
+        let source = format!("fn f(a: {written}) {{ «a»; }}");
+        let found = ask(&source, |_, typed, n| {
+            let ty = typed.ty(n)?;
+            Some((typed.display(&ty)?, typed.display_paths(&ty)?))
+        });
+        let short = written.rsplit("::").next().expect("a name");
+        assert_eq!(found, Some((short.to_owned(), whole.to_owned())), "{written}");
     }
 }

@@ -1,3 +1,12 @@
+//! Iterator adapters: the item type and the later use of an iterator decide the report.
+#![warn(clippy::by_ref_peekable_peek, clippy::cloned_instead_of_copied, clippy::filter_map_bool_then)]
+#![warn(clippy::flat_map_option, clippy::format_collect, clippy::inspect_for_each, clippy::into_iter_on_ref)]
+#![warn(clippy::iter_on_empty_collections, clippy::iter_on_single_items, clippy::iter_out_of_bounds)]
+#![warn(clippy::iter_overeager_cloned, clippy::manual_repeat_n, clippy::manual_str_repeat)]
+#![warn(clippy::manual_try_fold, clippy::map_all_any_identity, clippy::map_collect_result_unit)]
+#![warn(clippy::map_with_unused_argument_over_ranges, clippy::naive_bytecount, clippy::needless_collect)]
+#![warn(clippy::range_zip_with_len, clippy::redundant_iter_cloned, clippy::suspicious_map)]
+#![warn(clippy::unnecessary_filter_map, clippy::unnecessary_find_map)]
 #![allow(unused)]
 fn see(n: u32) {}
 fn adapters(a: &[u32], bytes: &[u8], words: &[String], mut it: impl Iterator<Item = u32>, n: usize) {

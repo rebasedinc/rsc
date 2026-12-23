@@ -192,7 +192,7 @@ fn braces(f: Node<'_>, n: Node<'_>, types: &mut Inferred<'_>, out: &mut Output) 
 fn leaves(e: Node<'_>) -> bool {
     e.descendants().any(|n| match n.kind() {
         N::Expression => word(n, "return") && !nodes(e, N::Expression).any(|c| closure(c) && contains(c, n)),
-        N::TokenTree => word(n, "return"),
+        N::TokenTree => opaque(n) && word(n, "return"),
         _ => false,
     })
 }

@@ -161,7 +161,7 @@ fn single_calls(root: Node<'_>, out: &mut Output) {
     if functions.is_empty() {
         return;
     }
-    let skip = |kind| matches!(kind, N::Type | N::Pattern | N::Attribute | N::TokenTree | N::Generics);
+    let skip = |kind| matches!(kind, N::Type | N::Pattern | N::Attribute | N::Generics);
     let paths = root
         .descendants_pruned(skip)
         .filter(|n| !matches!(n.kind(), N::Expression | N::Item) || child(*n, N::TokenTree).is_none())

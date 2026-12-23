@@ -1,6 +1,6 @@
 //! Independent facts from the declarations in each fixture. No compiler output enters the native predicates.
 
-use rsc_lint::clippy::{SourceMatch, calls, casts, conversions, macros, types};
+use rsc_lint::clippy::{SourceMatch, casts, conversions, macros, types};
 use rsc_syntax::{Edition, NodeKind as N, SyntaxNode};
 
 use super::{batches, source_finding, spelling::Finding};
@@ -228,67 +228,6 @@ fn type_uses() {
     );
 }
 
-fn origin(call: SyntaxNode<'_>) -> calls::Origin {
-    use calls::Origin;
-    let first = call
-        .descendants()
-        .find(|n| matches!(n.kind(), N::Path | N::Literal))
-        .expect("root");
-    match text(first) {
-        "local" => Origin::Local,
-        "bytes" => Origin::Integer,
-        "kind" => Origin::FileType,
-        "result" => Origin::Result,
-        "value" => Origin::Option,
-        "s" | "\"string\"" => Origin::Str,
-        "buf" => Origin::String,
-        "c" => Origin::Char,
-        "mem::forget" => Origin::Drop,
-        "mem::size_of_val" if call.child_nodes().nth(1).is_some_and(|arg| arg.kind() == N::Prefix) => Origin::DoubleRef,
-        "list" if call.method_receiver().and_then(rsc_analysis::method_name) == Some("collect") => Origin::Strings,
-        "a" | "list" | "values" | "it" | "results" | "r" => Origin::Sequence,
-        _ => Origin::Standard,
-    }
-}
-
-fn calls_in(root: SyntaxNode<'_>, enabled: impl Fn(&'static str) -> bool) -> Vec<SourceMatch<'static>> {
-    root.descendants()
-        .filter(|node| matches!(node.kind(), N::Postfix | N::Binary))
-        .flat_map(|node| calls::check(node, origin(node), &enabled).expect("standard selection"))
-        .collect()
-}
-
-/// Preserve overlapping method warnings. Exclude same-named local methods and nonidentity closures.
-/// An endian alternative is available only while its selector is disabled.
-#[test]
-fn calls() {
-    let expected = batches::calls(true);
-    compare(batches::CALLS, &expected, |root| calls_in(root, |_| true));
-    for (index, alternatives) in [
-        ["to_ne_bytes", "to_le_bytes"],
-        ["to_ne_bytes", "to_be_bytes"],
-        ["to_le_bytes", "to_be_bytes"],
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let hit = &expected[index];
-        let rule = hit.rule;
-        let only = Finding {
-            rule,
-            range: hit.range.clone(),
-            message: hit.message.clone(),
-            related: None,
-            advice: None,
-            edits: alternatives
-                .into_iter()
-                .map(|s| (hit.range.clone(), "MaybeIncorrect", s.to_owned()))
-                .collect(),
-        };
-        compare(batches::CALLS, &[only], |root| calls_in(root, |r| r == rule));
-    }
-}
-
 /// Keep every multipart edit in the original file. A shadowed macro, a message or an embedded newline changes the result.
 #[test]
 fn macros() {
@@ -304,17 +243,12 @@ fn macros() {
 /// A whole-expression proposal must retain an intervening comment. Suppressing the warning would hide the defect.
 #[test]
 fn comments() {
-    let source = "fn f(n:u8,s:&str){ let _ = n /*unit*/ as u16; let _ = s./*owned*/to_string(); dbg!(/*trace*/n); }";
+    let source = "fn f(n:u8){ let _ = n /*unit*/ as u16; dbg!(/*trace*/n); }";
     let expected = [
         (
             "n /*unit*/ as u16",
             "clippy::cast_lossless",
             "casts from `u8` to `u16` can be expressed infallibly using `From`",
-        ),
-        (
-            "s./*owned*/to_string()",
-            "clippy::str_to_string",
-            "`to_string()` called on a `&str`",
         ),
         (
             "dbg!(/*trace*/n)",
@@ -343,7 +277,6 @@ fn comments() {
                     })
                     .expect("cast"),
                 ),
-                N::Postfix => out.extend(calls::check(node, calls::Origin::Str, |_| true).expect("string call")),
                 N::Expression => out.extend(macros::check(node, true).expect("debug expression")),
                 _ => {}
             }

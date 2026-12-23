@@ -17,8 +17,6 @@ mod attributes;
 mod batches;
 #[path = "../../crates/rsc-lint/tests/fixtures/cases.rs"]
 mod cases;
-#[path = "../../crates/rsc-lint/tests/fixtures/chains.rs"]
-mod chains;
 mod configured;
 #[path = "../../crates/rsc-lint/tests/fixtures/corpus.rs"]
 mod corpus;
@@ -199,7 +197,7 @@ enum Input {
     },
 }
 
-fn fixtures() -> [Fixture; 50] {
+fn fixtures() -> [Fixture; 43] {
     [
         Fixture {
             name: "Cargo",
@@ -320,86 +318,12 @@ fn fixtures() -> [Fixture; 50] {
             },
         },
         Fixture {
-            name: "standard calls",
-            tests: &["resolved::calls", "resolved::comments"],
-            expected: batches::calls,
-            input: Input::Source {
-                path: "crates/rsc-lint/tests/fixtures/stock/calls.rs",
-                source: batches::CALLS,
-                flags: &["-Aclippy::all"],
-            },
-        },
-        Fixture {
             name: "standard macros",
             tests: &["resolved::macros", "resolved::comments"],
             expected: batches::macros,
             input: Input::Source {
                 path: "crates/rsc-lint/tests/fixtures/stock/macros.rs",
                 source: batches::MACROS,
-                flags: &["-Aclippy::all"],
-            },
-        },
-        Fixture {
-            name: "options and results",
-            tests: &["method_groups::variants", "method_groups::edits"],
-            expected: chains::variants,
-            input: Input::Source {
-                path: "crates/rsc-lint/tests/fixtures/stock/variants.rs",
-                source: chains::VARIANTS,
-                flags: &["-Aclippy::all"],
-            },
-        },
-        Fixture {
-            name: "iterator adapters",
-            tests: &["method_groups::adapters", "method_groups::edits"],
-            expected: chains::adapters,
-            input: Input::Source {
-                path: "crates/rsc-lint/tests/fixtures/stock/adapters.rs",
-                source: chains::ADAPTERS,
-                flags: &["-Aclippy::all"],
-            },
-        },
-        Fixture {
-            name: "collection methods",
-            tests: &["method_groups::containers"],
-            expected: chains::containers,
-            input: Input::Source {
-                path: "crates/rsc-lint/tests/fixtures/stock/containers.rs",
-                source: chains::CONTAINERS,
-                flags: &["-Aclippy::all"],
-            },
-        },
-        Fixture {
-            name: "text operations",
-            tests: &[
-                "method_groups::textual",
-                "method_groups::edits",
-                "method_groups::specialization",
-            ],
-            expected: chains::textual,
-            input: Input::Source {
-                path: "crates/rsc-lint/tests/fixtures/stock/textual.rs",
-                source: chains::TEXTUAL,
-                flags: &["-Aclippy::all"],
-            },
-        },
-        Fixture {
-            name: "paths and I/O",
-            tests: &["method_groups::resources", "method_groups::read_origin"],
-            expected: chains::resources,
-            input: Input::Source {
-                path: "crates/rsc-lint/tests/fixtures/stock/resources.rs",
-                source: chains::RESOURCES,
-                flags: &["-Aclippy::all"],
-            },
-        },
-        Fixture {
-            name: "value operations",
-            tests: &["method_groups::values"],
-            expected: chains::values,
-            input: Input::Source {
-                path: "crates/rsc-lint/tests/fixtures/stock/values.rs",
-                source: chains::VALUES,
                 flags: &["-Aclippy::all"],
             },
         },

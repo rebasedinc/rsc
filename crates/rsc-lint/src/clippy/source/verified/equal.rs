@@ -34,8 +34,14 @@ pub(super) const MACROS: [&str; 25] = [
     "writeln",
 ];
 
+/// Whether `n` calls a macro with an unknown expansion, which can hold a `return`.
+pub(super) fn unread(n: Node<'_>) -> bool {
+    let known = |m| MACROS.contains(&m) || matches!(m, "todo" | "unimplemented");
+    n.kind() == N::Expression && child(n, N::TokenTree).is_some() && !called(n).is_some_and(known)
+}
+
 /// The macros of that list with an expansion that calls no function.
-const LITERALS: [&str; 6] = ["cfg", "concat", "env", "file", "module_path", "stringify"];
+pub(super) const LITERALS: [&str; 6] = ["cfg", "concat", "env", "file", "module_path", "stringify"];
 
 /// Whether both expressions have the same code.
 pub(super) fn code(a: Node<'_>, b: Node<'_>) -> bool {

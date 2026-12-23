@@ -1,6 +1,7 @@
+use rsc_resolve::Named;
 use rsc_syntax::Edition;
 
-use super::*;
+use super::{defaults::words, *};
 
 // Clippy reports an item, a field or a variant without documentation that the crate does not export.
 // It omits a test function and a hidden item. The compiler reports an exported item.
@@ -80,7 +81,8 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
             for m in items(i) {
                 docs(out, m, member(m), exports.private(m));
                 if function(m) {
-                    convention(m, true, supertrait_copy(i), out);
+                    convention(m, true, supertrait_copy(i, exports.file, exports, 8), out);
+                    constructor(m, None, exports, out);
                 }
                 // Clippy reports an exported method with a body.
                 if exports.public(m) && function(m) && child(m, N::Block).is_some() {
@@ -96,26 +98,24 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
         } else if word(i, "impl") {
             let Some(t) = child(i, N::Type) else { continue };
             if !word(i, "for") {
-                // `to_*` reads whether the type is `Copy`: a derive or an `impl Copy` of this file.
-                let key = src(t).split('<').next().unwrap_or_default().trim();
-                // A derive on a generic type gives `Copy` only for `Copy` parameters, which the impl may not bound.
-                let copy = items(root)
-                    .find(|d| (word(*d, "struct") || word(*d, "enum")) && name(*d) == Some(key))
-                    .filter(|d| child(*d, N::Generics).is_none_or(|g| nodes(g, N::TypeParameter).next().is_none()))
-                    .map(|d| {
-                        has_derive(d, "Copy").is_some()
-                            || items(root).any(|x| {
-                                word(x, "impl")
-                                    && src(x).split('{').next().is_some_and(|h| h.contains("Copy for"))
-                                    && x.child_nodes()
-                                        .filter(|n| n.kind() == N::Type)
-                                        .last()
-                                        .is_some_and(|n| src(n).split('<').next() == Some(key))
-                            })
+                // `to_*` reads whether the type is `Copy`. A derive on a generic type gives `Copy` only for `Copy`
+                // parameters, which the implementation may not bound.
+                let own = exports
+                    .types
+                    .and_then(|types| types.implementor(exports.file, i.range().start));
+                let copy = exports.types.zip(own.as_ref()).and_then(|(types, own)| {
+                    let copy = types.implements(own, "marker::Copy");
+                    let generic = types.declaration(own).is_some_and(|(_, d)| {
+                        child(d, N::Generics).is_some_and(|g| child(g, N::TypeParameter).is_some())
                     });
+                    (!copy || !generic).then_some(copy)
+                });
                 for m in items(i) {
                     if function(m) {
                         method_item(root, m, Some(src(t)), exports, out);
+                        if let Some(own) = &own {
+                            constructor(m, Some(own), exports, out);
+                        }
                         // The default `avoid-breaking-exported-api` keeps an exported method as it is.
                         if exports.private(m) {
                             convention(m, false, copy, out);
@@ -178,17 +178,52 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
     out.0.extend(late.0);
 }
 
-// Whether `Self` of a trait is `Copy`: a `Copy` supertrait gives `Some(true)`, no supertrait and no `where` clause give
-// `Some(false)`. Another supertrait can imply `Copy`, so it gives `None`.
-fn supertrait_copy(t: Node<'_>) -> Option<bool> {
-    let head = slice(t, declared(t)).split('{').next().unwrap_or_default();
-    let bounds = head.split_once(':').map(|(_, b)| b);
-    if bounds.is_some_and(|b| b.split(['+', ' ', ',']).any(|w| w.trim() == "Copy")) {
-        Some(true)
-    } else if bounds.is_none() && !head.contains("where") {
-        Some(false)
-    } else {
-        None
+// Whether the supertraits of a trait make `Self` `Copy`. A bound without facts gives no answer.
+fn supertrait_copy(t: Node<'_>, file: usize, exports: Exports<'_>, depth: usize) -> Option<bool> {
+    let depth = depth.checked_sub(1)?;
+    let stated = rsc_analysis::bounds(t);
+    let stated = stated.iter().filter(|(ty, _)| *ty == "Self").map(|(_, bound)| *bound);
+    let mut copy = false;
+    for bound in t.child_nodes().filter(|n| n.kind() == N::Path).chain(stated) {
+        let names = words(bound);
+        copy |= match exports.facts.named(file, t.range().start, &names, false)? {
+            Named::Local(file, start) => supertrait_copy(exports.definition(file, start)?, file, exports, depth)?,
+            Named::Free | Named::Glob(true) => names == ["Copy"],
+            Named::Foreign(whole) if ["std::", "core::", "alloc::"].iter().any(|l| whole.starts_with(l)) => {
+                whole.ends_with("::Copy")
+            }
+            Named::Foreign(_) | Named::Glob(false) => return None,
+        };
+    }
+    Some(copy)
+}
+
+// The pinned `new_ret_no_self`: a function `new` whose result cannot hold `Self`. `own` is the type of an inherent
+// implementation, and a trait has none. An alias and a name without facts can hold the type.
+fn constructor(m: Node<'_>, own: Option<&rsc_analysis::Ty>, exports: Exports<'_>, out: &mut Output) {
+    let holds = |p: Node<'_>| match exports.facts.named(exports.file, m.range().start, &words(p), false) {
+        Some(Named::Local(file, start)) => {
+            matches!(own, Some(rsc_analysis::Ty::Local(f, s, _)) if (*f, *s) == (file, start))
+                || exports.definition(file, start).is_none_or(|d| word(d, "type"))
+        }
+        Some(Named::Glob(false)) | None => true,
+        Some(_) => false,
+    };
+    let result = child(m, N::Type);
+    let opaque = word(m, "async") || result.is_some_and(|t| token(t, "impl").is_some());
+    if name(m) == Some("new")
+        && !(own.is_none() && opaque)
+        && result.is_none_or(|t| {
+            token(t, "Self").is_none()
+                && nodes(t, N::TokenTree).next().is_none()
+                && (own.is_none() || !nodes(t, N::Path).any(holds))
+        })
+    {
+        out.add(
+            "clippy::new_ret_no_self",
+            "methods called `new` usually return `Self`",
+            declared(m),
+        );
     }
 }
 

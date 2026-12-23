@@ -441,7 +441,7 @@ pub(super) fn key<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, argument: Node<'
                 return;
             }
             let name = if mentions(copy.receiver, "i") { "j" } else { "i" };
-            let stated = if certain(&own) { "" } else { ": &String" };
+            let stated = if body.stated(call.receiver) { "" } else { ": &String" };
             out.add(RULE, "unnecessary use of `.to_string()`", call.tail()).parts(
                 MACHINE,
                 vec![

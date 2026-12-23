@@ -204,6 +204,7 @@ pub(super) fn run(
     enabled: &impl Fn(&'static str) -> bool,
     minor: u32,
     exports: Exports<'_>,
+    config: &ClippyConfig,
 ) {
     // Let chains need Rust 2024 and Rust 1.88.
     let chains = root.edition() >= rsc_syntax::Edition::E2024 && minor >= 88;
@@ -261,7 +262,7 @@ pub(super) fn run(
                 if no.is_none() {
                     needless(item, n, parts, statement, out);
                 } else if !matches!(place, Place::Else) {
-                    repeated(item, n, exports, out);
+                    repeated(item, n, exports, config, out);
                 }
                 conditional(item, n, parts, place, chains, holder.and_then(|f| types.of(f)), out);
             } else if n.kind() == N::Binary
@@ -389,11 +390,11 @@ fn needless(
 }
 
 // The pinned `ifs_same_cond` and `if_same_then_else` read a whole `if` chain from its first `if`.
-fn repeated(item: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: &mut Output) {
+fn repeated(item: Node<'_>, n: Node<'_>, exports: Exports<'_>, config: &ClippyConfig, out: &mut Output) {
     let (tests, blocks) = equal::chain(n);
     // The same method call can give another value when its receiver can change.
     let equal = |a: Node<'_>, b: Node<'_>| match a.method_receiver() {
-        Some(receiver) => equal::code(a, b) && stable(item, receiver, exports),
+        Some(receiver) => equal::code(a, b) && stable(item, receiver, exports, config),
         None => equal::value(a, b),
     };
     for group in equal::groups(&tests, equal) {
@@ -419,17 +420,25 @@ fn repeated(item: Node<'_>, n: Node<'_>, exports: Exports<'_>, out: &mut Output)
     }
 }
 
-// A local of a plain `let x = value`, with a type that holds no cell and is no mutable pointer.
-fn stable(item: Node<'_>, receiver: Node<'_>, exports: Exports<'_>) -> bool {
-    fn frozen(ty: &rsc_analysis::Ty) -> bool {
+// A local of a plain `let x = value`, with a type that holds no cell and is no mutable pointer. The setting can name a
+// cell that counts as none.
+fn stable(item: Node<'_>, receiver: Node<'_>, exports: Exports<'_>, config: &ClippyConfig) -> bool {
+    fn frozen(ty: &rsc_analysis::Ty, ignored: &[&str]) -> bool {
         use rsc_analysis::Ty;
+        let cell = |module: &str, name: &str| {
+            let named = |c| ignored.contains(&format!("{c}::{module}::{name}").as_str());
+            !["std", "core"].iter().any(named)
+        };
         match ty {
-            Ty::Ref(mutable, inner) => !mutable && frozen(inner),
-            Ty::Slice(inner) | Ty::Array(inner, _) => frozen(inner),
-            Ty::Tuple(parts) | Ty::Std(_, parts) => parts.iter().all(frozen),
-            Ty::Local(..) | Ty::Param(_) | Ty::Unknown => false,
+            Ty::Ref(mutable, inner) => !mutable && frozen(inner, ignored),
+            Ty::Slice(inner) | Ty::Array(inner, _) => frozen(inner, ignored),
+            Ty::Local(..) | Ty::Param(_) | Ty::Unknown | Ty::Std("*mut", _) => false,
+            Ty::Std(name @ ("Cell" | "RefCell"), _) if cell("cell", name) => false,
+            Ty::Std(name @ ("Mutex" | "RwLock"), _) if cell("sync", name) => false,
+            Ty::Tuple(parts) | Ty::Std(_, parts) => parts.iter().all(|p| frozen(p, ignored)),
         }
     }
+    let ignored = config.strings("ignore-interior-mutability");
     let at = receiver.range().start;
     let Some(typed) = holder(item, at)
         .filter(|_| identifier(receiver))
@@ -440,7 +449,8 @@ fn stable(item: Node<'_>, receiver: Node<'_>, exports: Exports<'_>) -> bool {
     let locals = typed.locals();
     let fixed =
         |l: &rsc_analysis::Local| l.value.is_some() && !slice(item, 0..l.name.start).trim_end().ends_with("mut");
-    locals.at(at).and_then(|i| locals.get(i)).is_some_and(fixed) && typed.ty(receiver).is_some_and(|t| frozen(&t))
+    locals.at(at).and_then(|i| locals.get(i)).is_some_and(fixed)
+        && typed.ty(receiver).is_some_and(|t| frozen(&t, &ignored))
 }
 
 fn conditional(

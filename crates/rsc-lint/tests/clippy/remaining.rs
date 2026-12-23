@@ -13,7 +13,7 @@ fn compare(source: &str, group: Group<'_>, expected: fn(bool) -> Vec<Finding>) {
 fn configured(source: &str, group: Group<'_>, expected: fn(bool) -> Vec<Finding>, config: &ClippyConfig) {
     let rules = expected(true).into_iter().map(|h| h.rule).collect::<BTreeSet<_>>();
     for edition in [Edition::E2021, Edition::E2024] {
-        let tree = rsc_syntax::parse(source.as_bytes(), edition);
+        let tree = crate::parse(source.as_bytes(), edition);
         assert_eq!(tree.diagnostics(), &[]);
         for selected in std::iter::once(None)
             .chain(std::iter::once(Some("")))
@@ -90,7 +90,7 @@ fn spelling() {
 #[test]
 fn literal_edits() {
     let input = "fn text(){let _ = r\"é\\n\"; let _ = '\u{2060}'; let _ = \"\u{ad}\\\\ó\"; let _ = \"\\u{e9}\";}";
-    let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
+    let tree = crate::parse(input.as_bytes(), Edition::E2024);
     let group = Group::Spelling {
         minimum: 0,
         nesting: 0,
@@ -320,7 +320,7 @@ fn flow() {
     let (config, problems) = ClippyConfig::read(include_bytes!("../fixtures/stock/groups/flow/clippy.toml"));
     assert!(problems.is_empty(), "{problems:?}");
     configured(source, group, cases::flow, &config);
-    let tree = rsc_syntax::parse(source.as_bytes(), Edition::E2021);
+    let tree = crate::parse(source.as_bytes(), Edition::E2021);
     let rule = "clippy::undocumented_may_panic_call";
     assert!(
         check(tree.root(), group, |r| r == rule)
@@ -347,7 +347,7 @@ fn length_blocks() {
         let _=unsafe{let _=1;libc::strlen(s.as_ptr())};
         unsafe{/* bytes */libc::strlen(s.as_ptr())}
     }";
-    let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
+    let tree = crate::parse(input.as_bytes(), Edition::E2024);
     let hits = check(tree.root(), Group::Platform, |r| r == "clippy::strlen_on_c_strings").expect("C string input");
     let warnings = hits
         .into_iter()
@@ -386,7 +386,7 @@ fn external() {
 fn standard() {
     compare(
         include_str!("../fixtures/stock/groups/standard/lib.rs"),
-        Group::Standard(u32::MAX),
+        Group::Standard,
         cases::standard,
     );
 }
@@ -411,7 +411,7 @@ fn import_alias() {
     };
     for (alias, count) in [("Map", 1), ("Other", 2)] {
         let input = format!("use std::collections::BTreeMap as {alias};");
-        let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
+        let tree = crate::parse(input.as_bytes(), Edition::E2024);
         let mut hits = check(tree.root(), group, |_| true).expect("valid import");
         assert_eq!(hits.len(), count);
         let origin = hits.pop().expect("crate origin").finding;
@@ -439,7 +439,7 @@ fn import_alias() {
 #[test]
 fn short_names() {
     let input = b"#![allow(unused)]\nfn check(){let x=1;let xy=2;let xyz=3;}\n";
-    let tree = rsc_syntax::parse(input, Edition::E2024);
+    let tree = crate::parse(input, Edition::E2024);
     let group = Group::Spelling {
         minimum: 2,
         nesting: 4,
@@ -471,7 +471,7 @@ fn short_names() {
         .collect::<Vec<_>>();
     assert_eq!(rows, [(41..43, "this identifier is 1 character too short")]);
     let input = b"#![allow(unused)]\nfn keep<'a,'ab>(x:&'ab str,y:&'ab str)->&'ab str{if x.is_empty(){y}else{x}}\n";
-    let tree = rsc_syntax::parse(input, Edition::E2024);
+    let tree = crate::parse(input, Edition::E2024);
     let hits = check(tree.root(), Group::Lifetimes, |_| true).expect("valid lifetime names");
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].finding.rule, "clippy::extra_unused_lifetimes");
@@ -638,7 +638,7 @@ use std::collections::HashMap;";
         rename: ("", ""),
         crates: &["cexpr"],
     };
-    let tree = rsc_syntax::parse(input, Edition::E2021);
+    let tree = crate::parse(input, Edition::E2021);
     let found = check(tree.root(), group, |r| r == "clippy::absolute_paths").expect("valid source");
     let texts: Vec<_> = found
         .iter()
@@ -723,16 +723,8 @@ fn c() { std::process::Command::new(\"true\").spawn().unwrap(); }
 fn d() { let mut c = std::process::Command::new(\"true\").spawn().unwrap(); c.wait().unwrap(); }
 fn e(s: &str, x: char) -> usize { s.split(|c: char| x == 'a' || x == 'b').count() }
 fn f(s: &str) -> usize { s.split(|c| c == 'a' || c == 'b').count() }";
-    assert_eq!(lines(input, Group::Standard(u32::MAX), "clippy::unused_io_amount"), [1]);
-    assert_eq!(lines(input, Group::Standard(u32::MAX), "clippy::zombie_processes"), [2]);
-    assert_eq!(
-        lines(
-            input,
-            Group::Standard(u32::MAX),
-            "clippy::manual_pattern_char_comparison"
-        ),
-        [5]
-    );
+    assert_eq!(lines(input, Group::Standard, "clippy::unused_io_amount"), [1]);
+    assert_eq!(lines(input, Group::Standard, "clippy::zombie_processes"), [2]);
     // Clippy reports a guard of `parking_lot`, a `RefCell` guard and a type of the package setting only.
     let input = b"fn a(m: &std::sync::Mutex<u8>) { let _ = m.lock(); }
 fn b(f: &std::fs::File) { let _ = f.lock(); }
@@ -938,7 +930,7 @@ impl S { pub fn q(&self, r: u8) -> u8 { let (s, t) = (r, self.c); s + t } }
 pub const K: u8 = 1;
 pub mod z { pub type Y = u8; }
 pub fn l(v: &[u8]) -> u8 { let mut m = 0; for e in v { m += e; } m }";
-    let tree = rsc_syntax::parse(input, Edition::E2021);
+    let tree = crate::parse(input, Edition::E2021);
     assert_eq!(tree.diagnostics(), []);
     let group = Group::Spelling {
         minimum: 1,
@@ -962,7 +954,7 @@ pub fn l(v: &[u8]) -> u8 { let mut m = 0; for e in v { m += e; } m }";
 /// Never reuse a frame size from an earlier revision.
 #[test]
 fn size_limits() {
-    let tree = rsc_syntax::parse(include_bytes!("../fixtures/stock/groups/async/lib.rs"), Edition::E2021);
+    let tree = crate::parse(include_bytes!("../fixtures/stock/groups/async/lib.rs"), Edition::E2021);
     let group = Group::Futures {
         sizes: &[("big", 2050)],
         limit: 2050,
@@ -971,7 +963,7 @@ fn size_limits() {
     let hits = check(tree.root(), group, |r| r == "clippy::large_futures").expect("verified size");
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].finding.range, 980..985);
-    let tree = rsc_syntax::parse(include_bytes!("../fixtures/stock/groups/layout/lib.rs"), Edition::E2024);
+    let tree = crate::parse(include_bytes!("../fixtures/stock/groups/layout/lib.rs"), Edition::E2024);
     let group = Group::Layout {
         frames: &[("stack", 49160)],
         array: 16384,
@@ -998,7 +990,7 @@ fn proposals(input: &str, group: Group<'_>, rule: &str) -> Vec<Option<String>> {
 }
 
 fn proposals_in(input: &str, group: Group<'_>, rule: &str, edition: Edition) -> Vec<Option<String>> {
-    let tree = rsc_syntax::parse(input.as_bytes(), edition);
+    let tree = crate::parse(input.as_bytes(), edition);
     assert_eq!(tree.diagnostics(), []);
     check(tree.root(), group, |r| r == rule)
         .expect("resolved inputs")
@@ -1027,7 +1019,7 @@ fn single_use_order() {
                  fn r#first()->u8{1} pub(crate) fn second()->u8{2} fn pair()->u8{3} pub fn exposed()->u8{4} \
                  pub fn run()->u8{let call:fn()->u8=r#second;let _backup:fn()->u8=pair; \
                  let a:first=first!();a+first()+call()+pair()+exposed()}";
-    let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
+    let tree = crate::parse(input.as_bytes(), Edition::E2024);
     assert_eq!(tree.diagnostics(), []);
     let hits = check(tree.root(), Group::Flow(&[]), |r| r == "clippy::single_call_fn").expect("resolved functions");
     let span = |text: &str| {
@@ -1153,7 +1145,7 @@ fn observed_storage() {
     let input = "static DATA:once_cell::sync::Lazy<String>=once_cell::sync::Lazy::new(String::new);
         fn cache()->&'static once_cell::sync::Lazy<String>{&r#DATA}";
     assert_eq!(
-        proposals(input, Group::Standard(u32::MAX), "clippy::non_std_lazy_statics"),
+        proposals(input, Group::Standard, "clippy::non_std_lazy_statics"),
         [None]
     );
 }
@@ -1166,12 +1158,9 @@ fn prefix_edits() {
     let input = r#"fn keep(s:&str,stripped:&str){if s.starts_with("a"){let _=&s[1..];}}"#;
     let placeholder =
         r#"fn keep(s:&str,stripped:&str){if let Some(<stripped>) = s.strip_prefix("a") {let _=<stripped>;}}"#;
-    assert_eq!(
-        proposals(input, Group::Standard(u32::MAX), rule),
-        [Some(placeholder.to_owned())]
-    );
+    assert_eq!(proposals(input, Group::Standard, rule), [Some(placeholder.to_owned())]);
     let escaped = r#"fn keep(s:&str){if s.starts_with("\n"){let _=&s[2..];}}"#;
-    assert_eq!(proposals(escaped, Group::Standard(u32::MAX), rule), []);
+    assert_eq!(proposals(escaped, Group::Standard, rule), []);
 }
 
 /// The stored integer must keep its value across a rounding carry. Another rounded decimal can change a fraction.
@@ -1416,7 +1405,7 @@ fn boolean_method_branch() {
 fn boolean_item_order() {
     let input = b"pub fn first(a:bool,b:bool){let _=a==true;let _=a||(a&&b);let _=b||(b&&a);}
 pub fn last(c:bool,d:bool){let _=d==true;let _=c||(c&&d);}";
-    let tree = rsc_syntax::parse(input, Edition::E2024);
+    let tree = crate::parse(input, Edition::E2024);
     let reports = check(tree.root(), Group::Booleans(u32::MAX), |_| true).expect("resolved bools");
     let spans: Vec<_> = reports.into_iter().map(|r| r.finding.range).collect();
     assert_eq!(spans, [48..57, 64..73, 34..41, 123..132, 109..116]);
@@ -1697,7 +1686,7 @@ fn exported_items() {
     ] {
         let spans = |visibility: &str| {
             let input = format!("/// Text.\n{visibility} {item}");
-            let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
+            let tree = crate::parse(input.as_bytes(), Edition::E2024);
             check(tree.root(), group, |r| r.strip_prefix("clippy::") == Some(rule))
                 .expect("resolved input")
                 .into_iter()
@@ -1741,7 +1730,7 @@ fn function_attributes() {
     );
     let args = "a:u8,b:u8,c:u8,d:u8,e:u8,f:u8,g:u8,h:u8";
     let input = format!("struct S;impl T for S{{fn t({args}){{}}}}impl S{{fn s({args}){{}}}}");
-    let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
+    let tree = crate::parse(input.as_bytes(), Edition::E2024);
     let found = check(tree.root(), Group::Signatures, |r| r == "clippy::too_many_arguments").expect("resolved input");
     let spans: Vec<_> = found.iter().map(|r| input.get(r.finding.range.clone())).collect();
     assert_eq!(spans, [Some(format!("fn s({args})").as_str())]);
@@ -1752,7 +1741,7 @@ fn documented(input: &str, rule: &str) -> Vec<(String, bool)> {
 }
 
 fn reported(input: &str, group: Group<'_>, rule: &str) -> Vec<(String, bool)> {
-    let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
+    let tree = crate::parse(input.as_bytes(), Edition::E2024);
     assert_eq!(tree.diagnostics(), []);
     check(tree.root(), group, |r| r == rule)
         .expect("resolved input")
@@ -1975,7 +1964,7 @@ fn implicit_returns() {
 fn undocumented_private_items() {
     let rule = "clippy::missing_docs_in_private_items";
     let input = "pub(crate) fn a() {}\nmod n;\nmod o {\n//! Text.\n}\nmod m { fn b() {} pub fn p() {} }\nenum E { V }\npub struct S { x: u8, pub y: u8 }\nimpl S { fn c(&mut self) {} fn d() {} pub fn e(&self) {} }\nconst K: u8 = 1;\n#[macro_export]\nmacro_rules! shared { () => {}; }";
-    let tree = rsc_syntax::parse(input.as_bytes(), Edition::E2024);
+    let tree = crate::parse(input.as_bytes(), Edition::E2024);
     let found: Vec<_> = check(tree.root(), Group::Members, |r| r == rule)
         .expect("resolved input")
         .into_iter()
@@ -2076,7 +2065,7 @@ return 1";
 
 // Each finding of the selected rules as the line of its start and its message, in line order.
 fn by_line(input: &[u8], group: Group<'_>, prefix: &str) -> Vec<(usize, String)> {
-    let tree = rsc_syntax::parse(input, Edition::E2021);
+    let tree = crate::parse(input, Edition::E2021);
     assert_eq!(tree.diagnostics(), []);
     let mut rows: Vec<_> = check(tree.root(), group, |r| r.starts_with(prefix))
         .expect("resolved input")
@@ -2096,7 +2085,7 @@ fn by_line(input: &[u8], group: Group<'_>, prefix: &str) -> Vec<(usize, String)>
 
 // The replacement texts of each finding of the selected rules, in source order. ` ; ` separates the parts of one edit.
 fn replacements(input: &[u8], group: Group<'_>, prefix: &str) -> Vec<String> {
-    let tree = rsc_syntax::parse(input, Edition::E2021);
+    let tree = crate::parse(input, Edition::E2021);
     assert_eq!(tree.diagnostics(), []);
     let mut rows: Vec<_> = check(tree.root(), group, |r| r.starts_with(prefix))
         .expect("resolved input")

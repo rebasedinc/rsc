@@ -154,7 +154,7 @@ fn optional<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, [init, f]: [Node<'a>; 
 }
 
 /// The pattern under each `&`.
-fn referent(pattern: Node<'_>) -> Node<'_> {
+pub(super) fn referent(pattern: Node<'_>) -> Node<'_> {
     let mut at = pattern;
     // Each step enters a child, so the depth of the tree bounds the loop.
     while let Some(inner) = one(at).filter(|p| src(at).starts_with('&') && p.kind() == N::Pattern) {
@@ -456,5 +456,166 @@ impl<'a> Body<'_, '_, 'a> {
             depth += 1;
         }
         Some((mode, ty.map(|_| format!("{}{text}", "*".repeat(depth)))))
+    }
+}
+
+/// The pinned `iter_filter_is_some` and `iter_filter_is_ok`: a filter that `flatten` contains.
+pub(super) fn kept<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, f: Node<'a>, out: &mut Output) {
+    let (rule, message, own, test) = match body.typed.ty(call.receiver).as_ref().and_then(|ty| ty.peeled().items()) {
+        Some(Ty::Std("Option", _)) => (
+            "clippy::iter_filter_is_some",
+            "`filter` for `is_some` on iterator over `Option`",
+            "Option",
+            "is_some",
+        ),
+        Some(Ty::Std("Result", _)) => (
+            "clippy::iter_filter_is_ok",
+            "`filter` for `is_ok` on iterator over `Result`s",
+            "Result",
+            "is_ok",
+        ),
+        _ => return,
+    };
+    let path = |p: Node<'a>| {
+        p.kind() == N::Path
+            && leaf(p) == Some(test)
+            && matches!(body.typed.qualifier(p), Ty::Std(name, _) if name == own)
+    };
+    let closed = |c: Closure<'a>| {
+        let parameter = |n: Node<'a>| {
+            identifier(unwrapped(n))
+                && c.parameters
+                    .iter()
+                    .any(|p| named_behind(*p).is_some_and(|name| names(n, name)))
+        };
+        let value = unwrapped(unblocked(unwrapped(c.body)));
+        match Call::any(value) {
+            Some(tested) => tested.name == test && parameter(tested.receiver),
+            None => first(value).is_some_and(path) && arg(value).is_some_and(parameter),
+        }
+    };
+    let span = body.tail(call);
+    let commented = body.function.tokens().any(|(kind, r)| {
+        matches!(kind, Kind::LineComment(_) | Kind::BlockComment(_)) && span.start <= r.start && r.end <= span.end
+    });
+    let mapped = body
+        .next(call.node)
+        .is_some_and(|next| next.name == "map" && next.args.len() == 1);
+    if (path(unwrapped(f)) || Closure::of(f).is_some_and(closed)) && !commented && !mapped {
+        out.add(rule, message, span).replace(PLACEHOLDERS, "flatten()");
+    }
+}
+
+/// The pinned `iter_on_single_items` and `iter_on_empty_collections`: `once` or `empty` gives the same iterator. The
+/// check stays silent where the place of the iterator can need its type.
+pub(super) fn alone<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, out: &mut Output) {
+    let list = unwrapped(call.receiver);
+    let item = if list.kind() == N::Aggregate && src(list).starts_with('[') && !word(list, ";") {
+        let items: Vec<_> = list.child_nodes().collect();
+        match items[..] {
+            [] => None,
+            [item] => Some(item),
+            _ => return,
+        }
+    } else {
+        match body.constructed(list) {
+            Some(Constructed { variant: "None", .. }) => None,
+            Some(Constructed {
+                variant: "Some", value, ..
+            }) => value,
+            _ => return,
+        }
+    };
+    if body.unified(call.node) {
+        return;
+    }
+    let (rule, held, text) = if let Some(item) = item {
+        let borrow = match call.name {
+            "iter" => "&",
+            "iter_mut" => "&mut ",
+            _ => "",
+        };
+        let text = format!("{}::iter::once({borrow}{})", body.library(), src(item));
+        ("clippy::iter_on_single_items", "a collection with only one item", text)
+    } else {
+        let text = format!("{}::iter::empty()", body.library());
+        ("clippy::iter_on_empty_collections", "an empty collection", text)
+    };
+    out.add(rule, format!("`{}` call on {held}", call.name), body.span(call.node))
+        .replace(REVIEW, text);
+}
+
+/// The pinned `naive_bytecount`: a filter that counts one byte.
+pub(super) fn bytes<'a>(body: &Body<'_, '_, 'a>, call: &Call<'a>, filter: &Call<'a>, f: Node<'a>, out: &mut Output) {
+    let (Some(closure), Some(iter)) = (Closure::of(f), Call::any(filter.receiver).filter(|c| c.name == "iter")) else {
+        return;
+    };
+    let [parameter] = closure.parameters[..] else { return };
+    let (Some(name), Some([a, o, b])) = (named_behind(parameter), binary(unwrapped(closure.body))) else {
+        return;
+    };
+    let own = |n: Node<'a>| {
+        let mut n = unwrapped(unblocked(n));
+        // Each step enters a child, so the depth of the tree bounds the loop.
+        while let Some(("*" | "&", inner)) = references::prefix(n) {
+            n = unwrapped(inner);
+        }
+        names(n, name)
+    };
+    let needle = match (own(a), own(b)) {
+        (true, _) => b,
+        (_, true) => a,
+        _ => return,
+    };
+    let byte = body.sliced(iter.receiver) == Some(Ty::Std("u8", Vec::new()));
+    if src(o) == "==" && byte && !mentions(needle, name) {
+        out.add(
+            "clippy::naive_bytecount",
+            "you appear to be counting bytes the naive way",
+            body.span(call.node),
+        )
+        .replace(
+            REVIEW,
+            format!("bytecount::count({}, {})", src(iter.receiver), src(needle)),
+        );
+    }
+}
+
+/// The name that a pattern binds behind `&`, as `x` in `&x` or `&&x`.
+fn named_behind(pattern: Node<'_>) -> Option<&str> {
+    let text = src(pattern).trim_start_matches(['&', ' ']);
+    plain_binding(text.strip_prefix("ref ").unwrap_or(text)).map(symbol)
+}
+
+impl<'a> Body<'_, '_, 'a> {
+    // Whether the place of an expression can need its type: another branch, a call, or the result of the function.
+    fn unified(&self, n: Node<'a>) -> bool {
+        let mut at = n;
+        for parent in self.around(n) {
+            let first = first(parent).is_some_and(|c| c.range() == at.range());
+            match parent.kind() {
+                N::Statement if word(parent, "let") => return child(parent, N::Type).is_some(),
+                N::Statement if word(parent, ";") => return false,
+                N::Statement | N::Block => {}
+                N::Expression if word(parent, "match") && first => return false,
+                N::Expression if word(parent, "match") => {
+                    let arms = parent.child_nodes().filter(|c| c.kind() == N::Pattern).count();
+                    if arms > 1 {
+                        return true;
+                    }
+                }
+                // The value of a call, or an argument of a method. These methods give the type to a closure.
+                N::Postfix if src(parent).ends_with(')') && !first => {
+                    const SHARED: [&str; 5] = ["fold", "map_or", "rfold", "try_fold", "try_rfold"];
+                    let call = Call::any(parent);
+                    return call.is_none_or(|c| SHARED.contains(&c.name) || self.own(&c).is_none());
+                }
+                N::Postfix => return src(parent).ends_with('?'),
+                N::Expression | N::Item | N::Condition | N::Error => return true,
+                _ => return false,
+            }
+            at = parent;
+        }
+        true
     }
 }

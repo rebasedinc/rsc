@@ -223,7 +223,7 @@ pub enum Group<'a> {
     /// Standard I/O, target paths, times, strings, adjustment, effect order and process ownership.
     /// Verify the minimum library version, all static uses and initialization semantics. Supply the minimum Rust 1.x
     /// minor version, or `u32::MAX` when the package states no version.
-    Standard(u32),
+    Standard,
     /// External macros in resolution order for one module import. Include implicit references.
     Macros(&'a [&'a str]),
     /// Calls of the methods of the standard library and the methods that a type defines. The value is the minor version
@@ -242,7 +242,6 @@ impl Group<'_> {
             | Group::Definitions(m)
             | Group::Arithmetic(m)
             | Group::Iterators(m)
-            | Group::Standard(m)
             | Group::Methods(m) => Some(m),
             _ => None,
         }
@@ -294,9 +293,12 @@ impl Report {
     fn parts(&mut self, mode: &'static str, parts: Vec<(Span, String)>) {
         self.finding.change = Change::Multipart(mode, parts);
     }
-    // Each edit is one choice for review.
-    fn alternatives(&mut self, choices: Vec<(Span, String)>) {
-        self.finding.change = Change::Alternatives(choices.into_iter().map(|(r, t)| (r, t.into())).collect());
+    // Each edit is one choice.
+    fn alternatives(&mut self, mode: &'static str, choices: Vec<(Span, String)>) {
+        self.choices(mode, choices.into_iter().map(|edit| vec![edit]).collect());
+    }
+    fn choices(&mut self, mode: &'static str, choices: Vec<Vec<(Span, String)>>) {
+        self.finding.change = Change::Alternatives(mode, choices);
     }
 }
 
@@ -636,7 +638,7 @@ fn compare(
                 | Group::Traits
                 | Group::Arithmetic(_)
                 | Group::Flow(_)
-                | Group::Standard(_)
+                | Group::Standard
                 | Group::Format { .. }
                 | Group::Futures { .. }
                 | Group::Methods(_)
@@ -699,13 +701,13 @@ fn compare(
         Group::Borrows => borrows::run(root, &mut out, enabled("clippy::ref_patterns")),
         Group::Platform => platform::run(root, &mut out, exports),
         Group::External => external::run(root, &mut out),
-        Group::Standard(minor) => {
-            standard::run(root, exports, &mut out, minor);
+        Group::Standard => {
+            standard::run(root, exports, &mut out);
             amounts::run(root, exports, &mut out);
             stripping::run(root, exports, &mut out);
         }
         Group::Macros(names) => macros::run(root, &mut out, names),
-        Group::Methods(minor) => methods::run(root, exports, minor, &mut out),
+        Group::Methods(minor) => methods::run(root, exports, config, minor, &mut out),
         Group::Unknown => return Ok(Vec::new()),
         Group::Signatures => signatures::run(
             root,
@@ -724,7 +726,7 @@ fn compare(
         Group::Format { minor, mixed, macros } => format::run(root, &mut out, minor, mixed, macros, exports),
         Group::Docs(include) => docs::run(root, &mut out, include, exports),
         Group::Numbers => numbers::run(root, exports, &mut out),
-        Group::Booleans(minor) => booleans::run(root, &mut out, &enabled, minor, exports),
+        Group::Booleans(minor) => booleans::run(root, &mut out, &enabled, minor, exports, config),
         Group::Spans => spans::run(root, &mut out, exports),
         Group::Statements => {
             let grouped = config.boolean("check-grouped-late-init").unwrap_or(true);
@@ -737,7 +739,7 @@ fn compare(
         }
         Group::Strings => strings::run(root, &mut out, enabled("clippy::string_add_assign")),
     }
-    out.0.retain(|r| enabled(r.finding.rule));
+    out.0.retain(|r| enabled(r.finding.rule) && !nested(root, r));
     if !matches!(group, Group::Docs(_)) && out.0.iter().any(|r| !matches!(r.finding.change, Change::None)) {
         let comments: Vec<_> = root
             .tokens()
@@ -760,7 +762,7 @@ fn compare(
                     let texts: Vec<_> = parts.iter().map(|(_, t)| t.as_str()).collect();
                     parts.iter().any(|(r, _)| lost(r, &texts))
                 }
-                Change::Alternatives(choices) => choices.iter().any(|(r, t)| lost(r, &[t.as_ref()])),
+                Change::Alternatives(_, choices) => choices.iter().flatten().any(|(r, t)| lost(r, &[t.as_str()])),
                 _ => false,
             } {
                 hit.change = Change::None;
@@ -1157,6 +1159,18 @@ fn branches(n: Node<'_>) -> Option<(Node<'_>, Node<'_>, Option<Node<'_>>)> {
     let mut it = n.child_nodes();
     Some((one(it.next()?)?, it.next().filter(|b| b.kind() == N::Block)?, it.next()))
 }
+// Each function with its block, and each constant and static with its value.
+fn bodies(root: Node<'_>) -> impl Iterator<Item = (Node<'_>, Node<'_>)> {
+    nodes(root, N::Item).filter_map(|item| {
+        let body = if function(item) {
+            child(item, N::Block)
+        } else {
+            let value = item.child_nodes().last();
+            value.filter(|_| const_context(item) && word(item, "="))
+        };
+        Some((item, body?))
+    })
+}
 // A const function, a constant, a static or a const block. Only const functions can run in them.
 fn const_context(n: Node<'_>) -> bool {
     matches!(n.kind(), N::Item | N::Expression) && (word(n, "const") || word(n, "static"))
@@ -1193,6 +1207,11 @@ fn sub(n: Node<'_>, part: &str) -> Option<Span> {
 fn token(n: Node<'_>, text: &str) -> Option<Span> {
     n.tokens().find_map(|(_, r)| (slice(n, r.clone()) == text).then_some(r))
 }
+/// A macro group whose names are tokens and no nodes.
+fn opaque(group: Node<'_>) -> bool {
+    let named = |kind| matches!(kind, Kind::Ident | Kind::RawIdent | Kind::Keyword);
+    group.child_nodes().all(|n| n.kind() == N::TokenTree) && group.tokens().any(|(kind, _)| named(kind))
+}
 // Clippy reports the signature of an item without its attributes and documentation.
 fn signature(n: Node<'_>) -> Span {
     let r = declared(n);
@@ -1202,6 +1221,12 @@ fn signature(n: Node<'_>) -> Span {
 }
 fn tail(n: Node<'_>) -> Option<Node<'_>> {
     child(n, N::Block).and_then(inner)
+}
+/// The value of a block: its last statement without a semicolon.
+fn result(block: Node<'_>) -> Option<Node<'_>> {
+    let last = block.child_nodes().last().filter(|s| s.kind() == N::Statement)?;
+    let value = last.child_nodes().find(|v| v.kind() != N::Attribute);
+    value.filter(|_| !word(last, ";") && !word(last, "let"))
 }
 fn binding(n: Node<'_>) -> Option<(Node<'_>, Node<'_>)> {
     if n.kind() != N::Statement || !word(n, "let") || !word(n, "=") {
@@ -1287,6 +1312,62 @@ fn closure(n: Node<'_>) -> bool {
         && n.tokens()
             .next()
             .is_some_and(|(_, r)| matches!(slice(n, r), "|" | "move" | "async"))
+}
+/// The rules on a macro call that skip a direct argument of another macro.
+const CALLS: [&str; 18] = [
+    "clippy::assert_is_empty",
+    "clippy::assertions_on_result_states",
+    "clippy::debug_assert_with_mut_call",
+    "clippy::format_in_format_args",
+    "clippy::large_include_file",
+    "clippy::pointer_format",
+    "clippy::print_with_newline",
+    "clippy::rc_clone_in_vec_init",
+    "clippy::single_range_in_vec_init",
+    "clippy::to_string_in_format_args",
+    "clippy::uninlined_format_args",
+    "clippy::unit_cmp",
+    "clippy::unnecessary_debug_formatting",
+    "clippy::unnecessary_trailing_comma",
+    "clippy::unused_format_specs",
+    "clippy::unused_io_amount",
+    "clippy::useless_borrows_in_formatting",
+    "clippy::write_with_newline",
+];
+// Whether a report is about a macro call that another macro takes as an argument. The node around that call comes from
+// the outer macro, so the driver does not read it as a call. `useless_format` reads it unless the macro borrows it.
+fn nested(root: Node<'_>, report: &Report) -> bool {
+    let (rule, span) = (report.finding.rule, &report.finding.range);
+    if !CALLS.contains(&rule) && rule != "clippy::useless_format" {
+        return false;
+    }
+    let mut chain = vec![root];
+    // Each step enters a child, so the depth of the tree bounds the loop.
+    while let Some(next) = chain.last().and_then(|n| {
+        n.child_nodes()
+            .find(|c| c.range().start <= span.start && span.end <= c.range().end)
+    }) {
+        chain.push(next);
+    }
+    let call = chain.iter().rposition(|n| called(*n).is_some());
+    let above = call.and_then(|i| argument(chain[i], chain[..i].iter().rev().copied()));
+    above.is_some_and(|borrowed| borrowed || rule != "clippy::useless_format")
+}
+/// Whether the macro call that takes `n` as a direct argument borrows it, as `println!` and `assert_eq!` do. `above`
+/// gives the nodes around `n` from the inside.
+fn argument<'a>(n: Node<'a>, above: impl Iterator<Item = Node<'a>>) -> Option<bool> {
+    let mut above = above.filter(|p| bare(*p).range() == p.range());
+    let mut parent = above.next()?;
+    // A named argument of a format string.
+    if op(parent, "=").is_some_and(|(name, _)| identifier(name)) {
+        parent = above.next()?;
+    }
+    let first = first(parent).filter(|_| parent.kind() == N::TokenTree)?;
+    Some(match called(above.next()?)? {
+        "dbg" | "matches" | "vec" => false,
+        "assert" | "debug_assert" | "write" | "writeln" => n.range().start >= first.range().end,
+        _ => true,
+    })
 }
 // The last name of the path of the macro that `n` calls.
 fn called(n: Node<'_>) -> Option<&str> {

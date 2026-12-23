@@ -60,10 +60,10 @@ pub(super) fn run(root: Node<'_>, out: &mut Output, exports: Exports<'_>, scopes
         let trait_of = (word(item, "impl") && word(item, "for"))
             .then(|| child(item, N::Type))
             .flatten();
-        // Each nested item is a unit of its own. A pattern, an attribute and a macro argument hold no checked path.
+        // Each nested item is a unit of its own. A pattern and an attribute hold no checked path.
         let mut top = true;
         let walk = item.descendants_pruned(|k| {
-            let skip = matches!(k, N::Attribute | N::Visibility | N::Pattern | N::TokenTree) || k == N::Item && !top;
+            let skip = matches!(k, N::Attribute | N::Visibility | N::Pattern) || k == N::Item && !top;
             top = false;
             skip
         });
