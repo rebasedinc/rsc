@@ -1,12 +1,8 @@
 //! Checks format stability and the handling of malformed syntax for each launch style and one project setting.
+//! The formatter compares each layout with its source. A difference is a defect of a layout rule, so it fails here.
 
 use rsc_fmt::{FormatError, Heuristics, NewlineStyle, Options, Row, StyleEdition, TabSpaces, Width, format};
 use rsc_syntax::{Edition, parse};
-
-#[path = "format_tree.rs"]
-mod format_tree;
-#[path = "macro_tokens.rs"]
-mod macro_tokens;
 
 pub(crate) fn input(source: &[u8]) {
     // The bytes of each input also select the other settings, as a project can.
@@ -56,14 +52,16 @@ pub(crate) fn input(source: &[u8]) {
                     Ok(output) => {
                         let again = parse(&output, edition);
                         assert!(again.diagnostics().iter().all(|e| !e.rejects_parse()));
-                        assert!(macro_tokens::preserved(&tree, &again, edition));
-                        assert!(format_tree::equivalent(&tree, &again));
                         assert!(matches!(format(&again, options), Ok(bytes) if bytes == output));
                     }
-                    Err(FormatError::Unqualified(range)) => {
-                        assert!(range.start <= range.end && range.end <= source.len());
-                    }
                     Err(FormatError::Syntax(d)) => assert_eq!(Some(d), first_error),
+                    Err(error) => {
+                        let within = |r: &core::ops::Range<usize>| r.start <= r.end && r.end <= source.len();
+                        assert!(
+                            matches!(&error, FormatError::Unqualified(range) if within(range)),
+                            "{error:?}"
+                        );
+                    }
                 }
             }
         }

@@ -1,10 +1,5 @@
 //! Compares the native formatter with the pinned rustfmt on a manifest of source files.
 
-#[path = "../../../fuzz/format_tree.rs"]
-mod format_tree;
-#[path = "../../../fuzz/macro_tokens.rs"]
-mod macro_tokens;
-
 #[path = "../tests/support/comparison.rs"]
 mod comparison;
 #[path = "../tests/support/pinned.rs"]
@@ -14,7 +9,7 @@ mod review;
 #[path = "compare/snapshot.rs"]
 mod snapshot;
 
-use rsc_fmt::{Options, StyleEdition};
+use rsc_fmt::{FormatError, Options, StyleEdition};
 use rsc_syntax::{Edition, SyntaxTree, parse};
 use snapshot::Run;
 use std::{
@@ -312,17 +307,21 @@ impl Counts {
         expected: &[u8],
         reformat: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
     ) -> Result<Option<String>> {
-        let Ok(native) = rsc_fmt::format(tree, options) else {
-            self.declined += 1;
-            return Ok(Some("declined".into()));
+        let native = match rsc_fmt::format(tree, options) {
+            Ok(native) => native,
+            Err(FormatError::Changed(_)) => {
+                self.structure += 1;
+                return Ok(Some("structure".into()));
+            }
+            Err(_) => {
+                self.declined += 1;
+                return Ok(Some("declined".into()));
+            }
         };
         let check = comparison::judge(tree, options, &native, expected);
         Ok(if !check.stable {
             self.unstable += 1;
             Some("unstable".into())
-        } else if !check.tree || !check.macros {
-            self.structure += 1;
-            Some("structure".into())
         } else if let Some(offset) = check.difference {
             // Rustfmt has no layout of its own for an output that it returns unchanged.
             let edited = reformat(&native)?;

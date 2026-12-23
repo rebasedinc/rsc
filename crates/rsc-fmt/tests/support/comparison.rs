@@ -1,6 +1,5 @@
 //! Check the same source, target and second pass in both formatter comparisons.
 
-use crate::{format_tree, macro_tokens};
 use rsc_fmt::{FormatError, Options, format};
 use rsc_syntax::{Edition, SyntaxTree, parse};
 
@@ -17,8 +16,6 @@ pub(crate) fn edition(year: &str) -> Option<Edition> {
 #[derive(Debug)]
 pub(crate) struct Check {
     pub(crate) difference: Option<usize>,
-    pub(crate) tree: bool,
-    pub(crate) macros: bool,
     pub(crate) stable: bool,
 }
 
@@ -31,8 +28,6 @@ pub(crate) fn judge(tree: &SyntaxTree<'_>, options: Options, output: &[u8], expe
     let candidate = parse(output, tree.edition());
     Check {
         difference: difference(output, expected),
-        tree: format_tree::equivalent(tree, &candidate),
-        macros: macro_tokens::preserved(tree, &candidate, tree.edition()),
         stable: matches!(format(&candidate, options), Ok(second) if second == output),
     }
 }

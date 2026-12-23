@@ -1,14 +1,13 @@
-//! Compares the token trees visible to macros before and after a format request.
+//! Compares the token trees visible to macros in a layout and in its source.
 
-use super::format_tree;
+use super::tree;
+use crate::observable::{Rebound, inert, standard_test};
+use alloc::collections::BTreeMap;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::iter::{Peekable, from_fn, once};
+use core::ops::Range;
 use rsc_syntax::{Doc, Edition, Element, Kind, NodeKind, SyntaxNode, SyntaxTree, lex, parse};
-use std::collections::HashMap;
-use std::iter::Peekable;
-use std::ops::Range;
-
-#[path = "../crates/rsc-fmt/src/observable.rs"]
-mod observable;
-use observable::{Rebound, inert, standard_test};
 
 /// The macro that reads a group of tokens.
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -25,35 +24,52 @@ enum Reader<'a> {
     List,
 }
 
-/// Tokens that a macro reads, and whether they belong to an import or an external crate with an attribute.
-type Group<'a> = (&'a [u8], bool, Reader<'a>);
+/// Tokens that a macro reads, and whether they belong to an import or an external crate with an attribute. Such an item
+/// can move.
+type Group<'a> = (Range<usize>, bool, Reader<'a>);
 
-pub(crate) fn preserved(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>, edition: Edition) -> bool {
-    let rebound = bindings(before.root(), before.source(), edition);
-    same_groups(before, after, edition, rebound)
+/// The source of the first group of tokens that has other tokens in `after`.
+pub(super) fn difference(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>) -> Option<Range<usize>> {
+    lost_group(
+        before,
+        after,
+        bindings(before.root(), before.source(), before.edition()),
+    )
 }
 
-fn same_groups(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>, edition: Edition, rebound: Rebound) -> bool {
+fn lost_group(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>, rebound: Rebound) -> Option<Range<usize>> {
+    let (edition, end) = (before.edition(), before.source().len());
     let mut old = groups(before, rebound).into_iter().peekable();
     let mut new = groups(after, rebound).into_iter().peekable();
     loop {
         match (old.next(), new.next()) {
-            (None, None) => return true,
-            (Some((left, a, reader)), Some((right, b, other))) if a == b && reader == other => {
-                let same = match reader {
-                    Reader::Exact => tokens(left, edition).eq(tokens(right, edition)),
-                    Reader::Rust(name) => same_rust(name, left, right, edition, rebound),
-                    Reader::Definition => same_definition(left, right, edition, rebound),
-                    Reader::Select => same_branches(left, right, edition, rebound),
-                    Reader::List => list(left, edition) == list(right, edition),
-                };
-                if !same && (!a || import_groups(left, &mut old, edition) != import_groups(right, &mut new, edition)) {
-                    return false;
+            (None, None) => return None,
+            (Some((at, import, reader)), Some((to, other, next))) if import == other && (import || reader == next) => {
+                let (left, right) = (&before.source()[at.clone()], &after.source()[to]);
+                let same = left == right
+                    || match reader {
+                        _ if import => {
+                            import_groups((left, reader), &mut old, before)
+                                == import_groups((right, next), &mut new, after)
+                        }
+                        Reader::Exact => tokens(left, edition).eq(tokens(right, edition)),
+                        Reader::Rust(name) => same_rust(name, left, right, edition, rebound),
+                        Reader::Definition => same_definition(left, right, edition, rebound),
+                        Reader::Select => same_branches(left, right, edition, rebound),
+                        Reader::List => list(left, edition) == list(right, edition),
+                    };
+                if !same {
+                    return Some(at);
                 }
             }
-            _ => return false,
+            (old, _) => return Some(old.map_or(end..end, |(at, ..)| at)),
         }
     }
+}
+
+/// Do both trees have the same structure, and does each macro in them read the same tokens?
+fn same_trees(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>, rebound: Rebound) -> bool {
+    tree::difference(before, after).is_none() && lost_group(before, after, rebound).is_none()
 }
 
 /// Compare the input of a macro of the standard library as Rust.
@@ -66,7 +82,7 @@ fn same_rust(name: &[u8], left: &[u8], right: &[u8], edition: Edition, rebound: 
         return definition(inside(left), edition, rebound) == definition(inside(right), edition, rebound);
     };
     let (old, new) = (parse(&old, edition), parse(&new, edition));
-    format_tree::equivalent(&old, &new) && same_groups(&old, &new, edition, rebound)
+    same_trees(&old, &new, rebound)
 }
 
 /// A function that holds the input of a macro as the arguments of a call, as an array or as a match.
@@ -101,7 +117,7 @@ fn same_code(left: &[u8], right: &[u8], edition: Edition, rebound: Rebound) -> b
     let valid = |tree: &SyntaxTree<'_>| !tree.diagnostics().iter().any(|d| d.rejects_parse());
     let mut inner = bindings(old.root(), old.source(), edition);
     inner.join(rebound);
-    valid(&old) && valid(&new) && format_tree::equivalent(&old, &new) && same_groups(&old, &new, edition, inner)
+    valid(&old) && valid(&new) && same_trees(&old, &new, inner)
 }
 
 /// The tokens of a text. A group in delimiters is one part.
@@ -320,19 +336,19 @@ fn list(source: &[u8], edition: Edition) -> Vec<&[u8]> {
     found
 }
 
-/// Compare moved import attributes by token spelling and punctuation spacing. The tree check tests each binding.
+/// The attributes of the imports up to the next other group, in one order. The tree check tests each binding.
 fn import_groups<'a>(
-    first: &'a [u8],
+    first: (&'a [u8], Reader<'a>),
     groups: &mut Peekable<impl Iterator<Item = Group<'a>>>,
-    edition: Edition,
+    tree: &'a SyntaxTree<'_>,
 ) -> Vec<Vec<(&'a [u8], bool)>> {
-    let following = std::iter::from_fn(|| groups.next_if(|(_, import, _)| *import).map(|(text, ..)| text));
-    let mut keys: Vec<_> = std::iter::once(first)
-        .chain(following)
-        .map(|group| {
-            tokens(group, edition)
-                .map(|(_, text, joint)| (text, joint))
-                .collect::<Vec<_>>()
+    let edition = tree.edition();
+    let following = from_fn(|| groups.next_if(|(_, import, _)| *import));
+    let mut keys: Vec<Vec<_>> = once(first)
+        .chain(following.map(|(at, _, reader)| (&tree.source()[at], reader)))
+        .map(|(group, reader)| match reader {
+            Reader::List => list(group, edition).into_iter().map(|text| (text, false)).collect(),
+            _ => tokens(group, edition).map(|(_, text, joint)| (text, joint)).collect(),
         })
         .collect();
     keys.sort_unstable();
@@ -383,8 +399,8 @@ fn groups<'a>(tree: &'a SyntaxTree<'_>, rebound: Rebound) -> Vec<Group<'a>> {
     let mut end = 0;
     let mut import_end = 0;
     let mut groups = Vec::new();
-    let mut readers = HashMap::new();
-    let mut operands = HashMap::new();
+    let mut readers = BTreeMap::new();
+    let mut operands = BTreeMap::new();
     for node in tree.root().descendants() {
         if node.range().start < end {
             continue;
@@ -392,7 +408,7 @@ fn groups<'a>(tree: &'a SyntaxTree<'_>, rebound: Rebound) -> Vec<Group<'a>> {
         if node.kind() == NodeKind::Attribute
             && let Some(last) = operands.remove(&node.range().start)
         {
-            groups.push((&tree.source()[node.range().start..last], false, Reader::Exact));
+            groups.push((node.range().start..last, false, Reader::Exact));
             end = last;
             continue;
         }
@@ -428,10 +444,10 @@ fn groups<'a>(tree: &'a SyntaxTree<'_>, rebound: Rebound) -> Vec<Group<'a>> {
             }
             _ => fragment(node, rebound),
         };
+        if node.kind() == NodeKind::Item && attributed_import(node, tree.source()) {
+            import_end = node.range().end;
+        }
         if !observed {
-            if node.kind() == NodeKind::Item && attributed_import(node, tree.source()) {
-                import_end = node.range().end;
-            }
             operands.extend(attributed(node, rebound));
             continue;
         }
@@ -445,16 +461,16 @@ fn groups<'a>(tree: &'a SyntaxTree<'_>, rebound: Rebound) -> Vec<Group<'a>> {
                     .child_nodes()
                     .find(|n| n.range().contains(&close))
                     .expect("an attribute holds the list");
-                groups.push((&node.text()[..derive.range().start - start], import, Reader::Exact));
-                groups.push((derive.text(), import, Reader::List));
-                groups.push((&node.text()[derive.range().end - start..], import, Reader::Exact));
+                groups.push((start..derive.range().start, import, Reader::Exact));
+                groups.push((derive.range(), import, Reader::List));
+                groups.push((derive.range().end..end, import, Reader::Exact));
             }
             None if node.kind() == NodeKind::TokenTree => {
                 let (reader, last) = readers.remove(&start).unwrap_or((Reader::Exact, end));
                 end = last;
-                groups.push((&tree.source()[start..end], import, reader));
+                groups.push((start..end, import, reader));
             }
-            None => groups.push((node.text(), import, Reader::Exact)),
+            None => groups.push((start..end, import, Reader::Exact)),
         }
     }
     groups
@@ -471,7 +487,7 @@ fn tokens(source: &[u8], edition: Edition) -> impl Iterator<Item = (Kind, &[u8],
     let mut tokens = lex(source, edition).filter(|t| !trivia(t.kind)).peekable();
     // No operator contains a comma, a semicolon or a question mark, so no macro has a use for the space behind it.
     let punctuation = |kind| matches!(kind, Kind::Punct(b) if !matches!(b, b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'_' | b',' | b';' | b'?'));
-    std::iter::from_fn(move || {
+    from_fn(move || {
         let t = tokens.next()?;
         let joint = punctuation(t.kind)
             && tokens.peek().is_some_and(|n| {
@@ -583,7 +599,7 @@ fn attributed(node: SyntaxNode<'_>, rebound: Rebound) -> Vec<(usize, usize)> {
             // A field, or a parameter of a function type: its name, and a value or a type.
             Some(Element::Token(_, name)) => {
                 let field = |e: &Element<'_>| !matches!(e, Element::Token(Kind::Punct(b',' | b'}' | b')'), _));
-                let value = std::iter::from_fn(|| children.next_if(field)).last();
+                let value = from_fn(|| children.next_if(field)).last();
                 value.map_or(name.end, |e| match e {
                     Element::Node(n) => n.range().end,
                     Element::Token(_, r) => r.end,

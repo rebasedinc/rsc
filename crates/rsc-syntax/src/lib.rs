@@ -36,7 +36,7 @@ pub enum Edition {
 }
 
 /// The documentation role of a comment.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Doc {
     /// An ordinary comment.
     None,
@@ -47,7 +47,7 @@ pub enum Doc {
 }
 
 /// The radix of an integer spelling.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Base {
     /// Binary.
     Binary,
@@ -60,7 +60,7 @@ pub enum Base {
 }
 
 /// The lexical form of a literal, before interpreting its suffix.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Literal {
     /// An integer spelling.
     Integer(Base),
@@ -85,7 +85,7 @@ pub enum Literal {
 }
 
 /// The source class. Punctuation retains its exact ASCII spelling.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Kind {
     /// A leading UTF-8 byte-order mark.
     Bom,

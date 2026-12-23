@@ -10,7 +10,7 @@ use core::ops::Range;
 use crate::{Edition, Error, Kind};
 
 /// The grammatical role of a source region.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum NodeKind {
     /// A complete source file.
     File,

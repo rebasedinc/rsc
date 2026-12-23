@@ -13704,6 +13704,23 @@ fn a_name_needs_room_for_its_bytes() {
     check_launch_pairs(source.as_bytes(), expected.as_bytes());
 }
 
+/// The layout of this pattern loses the semicolon that `matches!` reads. The formatter returned the changed program.
+/// Now it names the source row and returns no text. The macro itself rejects this input. No valid program with such a
+/// layout is known, so a correction of the layout needs another input here.
+#[test]
+fn a_layout_that_changes_macro_input_names_its_row() {
+    for line_end in ["\n", "\r\n"] {
+        let call = "matches!(a, {..{;}});";
+        let source = ["fn a()  {}", "fn f() {", &format!("    {call}"), "}", ""].join(line_end);
+        let start = source.find(call).expect("the row of the call");
+        let tree = parse(source.as_bytes(), Edition::E2021);
+        for style in STYLES {
+            let result = format(&tree, Options::new(style));
+            assert_eq!(result, Err(FormatError::Changed(start..start + call.len())));
+        }
+    }
+}
+
 /// The comma of an arm belongs to the arm, also when a comment and the next arm share its row. The formatter read the
 /// comma as a part of the comment, wrote it twice and then refused its own text.
 #[test]
@@ -13746,4 +13763,19 @@ fn a_manifest_keeps_the_spaces_of_its_rows() {
             ));
         }
     }
+}
+
+/// Rustfmt also alternates between two layouts of this arm, so no layout is stable. The error named the complete file.
+/// The row tells the user where `#[rustfmt::skip]` lets the formatter lay out the rest.
+#[test]
+fn a_layout_that_never_settles_names_its_row() {
+    let call = "_ => encoded_string.push_str(format!(\"%0123456789\")),";
+    let source = format!("fn a()  {{}}\nfn f() {{\nfor byte in () {{\nmatch *byte {{\n{call}\n}}\n}}\n}}\n");
+    let mut options = Options::new(StyleEdition::E2021);
+    options.tab_spaces = TabSpaces::new(8).expect("a supported size");
+    options.width = Width::new(61, Heuristics::Default).expect("a supported width");
+    let start = source.find(call).expect("the row of the arm");
+    let tree = parse(source.as_bytes(), Edition::E2021);
+    let expected = Err(FormatError::Unqualified(start..start + call.len()));
+    assert_eq!(format(&tree, options), expected);
 }

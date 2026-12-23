@@ -23,10 +23,13 @@ For `sr fmt`, check the [supported settings](#settings) and [differences from ru
 | `Ok(Cow::Owned(bytes))` | Use the complete replacement. Formatting it again gives the same bytes. |
 | `Err(FormatError::Syntax(error))` | Keep the file. Report the first diagnostic that rejects the parse. |
 | `Err(FormatError::Unqualified(range))` | Keep the file. Report the original byte range without a qualified layout. |
+| `Err(FormatError::Changed(range))` | Keep the file. The layout would change the program at this source row. Report the defect of the formatter. `#[rustfmt::skip]` on the item lets the formatter lay out the rest of the file. |
 
 The formatter preserves [syntax](#tree-comparison), comments, macro tokens and script frontmatter.
+It parses each changed layout and compares it with the source before it returns the text.
 An item or statement without a layout keeps its source. Other items can still change.
-A file with more than 255 nested expressions or types returns `Unqualified`. Rustfmt aborts with a stack overflow at 3,200 nested calls.
+A file with more than 255 nested expressions or types returns `Unqualified` for all its bytes. Rustfmt aborts with a stack overflow at 3,200 nested calls.
+When a layout still changes in the last of four passes, `Unqualified` holds the bytes of its row. In the known case, rustfmt also alternates between two layouts. `#[rustfmt::skip]` on the item helps here too.
 
 `#[rustfmt::skip]` protects the item, statement or field that carries it. `#[rustfmt::skip::macros(html)]` keeps the input to `html!`, and `#[rustfmt::skip::attributes(flags)]` keeps `#[flags(..)]`.
 Both scoped directives apply to nested items. `skip::macros` also protects a call inside another macro. An inner directive such as `#![rustfmt::skip::macros(html)]` applies to its whole scope.
@@ -297,8 +300,10 @@ Rustfmt removes the semicolon of `loop { break 5 };` in the middle of a block, s
 
 ### Tree comparison
 
+`format` compares the syntax tree of a changed layout with the tree of the source. A difference gives `Changed` and no text.
 The comparison checks grammatical roles, token spellings and documentation comments.
-It ignores ordinary trivia. The input of a standard macro and the body of a `macro_rules!` rule compare as Rust.
+It ignores white space and the position of a comment. Each word of a comment must stay.
+The input of a standard macro and the body of a `macro_rules!` rule compare as Rust.
 Other macro input must keep its tokens and joint punctuation. The following rules apply to Rust.
 
 | Change | Rule |
@@ -332,6 +337,6 @@ The [project comparison](../../CONTRIBUTING.md#formatter-comparison) checks each
 | `rustfmt accepts` | Rustfmt leaves a different layout unchanged. Review and explain the difference. |
 | `rustfmt edits` | Rustfmt changes the native output. This is a defect, unless a [difference above](#differences-from-rustfmt) explains it. |
 | `reference conflict` | Rustfmt changes its own output without an approved target. |
-| `declined`, `unstable`, `structure` | The formatter refused the file, changed its output again or changed syntax or macro tokens. |
+| `declined`, `unstable`, `structure` | The formatter has no layout for the file, changed its output again, or returned `Changed`. |
 
 The [crates.io report](../../.github/workflows/formatter.yml) lists layout differences separately. A safety failure or a missing crate result fails the report.

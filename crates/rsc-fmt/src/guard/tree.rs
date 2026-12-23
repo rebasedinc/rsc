@@ -1,9 +1,13 @@
-//! Compares the grammatical structure of a candidate with the original tree.
+//! Compares the grammatical structure of a layout with its source.
 //! The formatter guide lists the permitted spelling and list rewrites.
 
+use alloc::vec;
+use alloc::vec::Vec;
+use core::hash::{Hash, Hasher};
+use core::ops::Range;
 use rsc_syntax::{Base, Doc, Edition, Element, Kind, Literal, NodeKind, SyntaxNode, SyntaxTree};
 
-#[derive(Eq, PartialEq)]
+#[derive(Hash)]
 enum Event<'a> {
     Enter(NodeKind),
     Leave,
@@ -12,8 +16,107 @@ enum Event<'a> {
     Crates(Vec<Vec<&'a [u8]>>),
 }
 
-pub(crate) fn equivalent(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>) -> bool {
-    events(before) == events(after)
+/// A digest of a sequence. Each step keeps two different states apart, so one changed word always changes the result.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Digest(u64);
+
+impl Hasher for Digest {
+    fn write(&mut self, bytes: &[u8]) {
+        let (words, rest) = bytes.as_chunks::<8>();
+        for word in words {
+            self.write_u64(u64::from_le_bytes(*word));
+        }
+        if !rest.is_empty() {
+            let mut last = [0; 8];
+            last[..rest.len()].copy_from_slice(rest);
+            self.write_u64(u64::from_le_bytes(last));
+        }
+    }
+
+    fn write_u64(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn write_usize(&mut self, word: usize) {
+        self.write_u64(word as u64);
+    }
+
+    fn write_isize(&mut self, word: isize) {
+        self.write_usize(word.cast_unsigned());
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+/// The most events that wait for the digest. A later token changes at most the last two.
+const WAITING: usize = 64;
+
+/// The events of a tree in their order. A digest replaces the old ones, so a long file needs no list of all events.
+#[derive(Default)]
+struct Events<'a> {
+    /// The last events, each with the source of its element.
+    last: Vec<(Event<'a>, Range<usize>)>,
+    digest: Digest,
+    /// The source of the element that the walk reads.
+    at: Range<usize>,
+    /// The digest behind each event, when the caller looks for a difference.
+    steps: Option<Vec<(Range<usize>, u64)>>,
+}
+
+impl<'a> Events<'a> {
+    fn push(&mut self, event: Event<'a>) {
+        if self.last.len() == WAITING {
+            self.settle(WAITING - 2);
+        }
+        self.last.push((event, self.at.clone()));
+    }
+
+    /// Remove the last `count` events.
+    fn cut(&mut self, count: usize) {
+        self.last.truncate(self.last.len() - count);
+    }
+
+    /// Move the first `count` events to the digest.
+    fn settle(&mut self, count: usize) {
+        for (mut event, at) in self.last.drain(..count) {
+            if let Event::Imports(paths) | Event::Crates(paths) = &mut event {
+                paths.sort_unstable();
+            }
+            event.hash(&mut self.digest);
+            if let Some(steps) = &mut self.steps {
+                steps.push((at, self.digest.finish()));
+            }
+        }
+    }
+
+    /// Read a complete tree.
+    fn read(mut self, tree: &'a SyntaxTree<'_>) -> Self {
+        walk(tree.root(), tree, &mut self);
+        self.settle(self.last.len());
+        self
+    }
+}
+
+/// The source of the first element that has another structure in `after`.
+pub(super) fn difference(before: &SyntaxTree<'_>, after: &SyntaxTree<'_>) -> Option<Range<usize>> {
+    let digest = |tree| Events::default().read(tree).digest.finish();
+    if digest(before) == digest(after) {
+        return None;
+    }
+    // Only a defect of a layout rule gets here, so the second walk can keep a digest for each event.
+    let [old, new] = [before, after].map(|tree| {
+        let steps = Some(Vec::new());
+        let events = Events {
+            steps,
+            ..Events::default()
+        };
+        events.read(tree).steps.unwrap_or_default()
+    });
+    let same = old.iter().zip(&new).take_while(|(a, b)| a.1 == b.1).count();
+    let end = before.source().len();
+    Some(old.into_iter().nth(same).map_or(end..end, |(at, _)| at))
 }
 
 fn significant(node: SyntaxNode<'_>) -> impl Iterator<Item = Element<'_>> + Clone {
@@ -185,22 +288,17 @@ enum Previous {
     Label,
 }
 
-fn events<'a>(tree: &'a SyntaxTree<'_>) -> Vec<Event<'a>> {
-    let mut events = Vec::new();
-    walk(tree.root(), tree, &mut events);
-    for event in &mut events {
-        if let Event::Imports(paths) | Event::Crates(paths) = event {
-            paths.sort_unstable();
-        }
-    }
-    events
-}
-
 /// Add the events inside `root`.
-fn walk<'a>(root: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>, events: &mut Vec<Event<'a>>) {
+fn walk<'a>(root: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>, events: &mut Events<'a>) {
     let mut stack = vec![(root, significant(root).peekable(), false, false, Previous::Other)];
     while let Some((node, children, parentheses, saw_comma, prior)) = stack.last_mut() {
-        match children.next() {
+        let next = children.next();
+        if let Some(Element::Node(n)) = &next {
+            events.at = n.range();
+        } else if let Some(Element::Token(_, range)) = &next {
+            events.at = range.clone();
+        }
+        match next {
             Some(Element::Node(inner)) if inner.kind() == NodeKind::Attribute && operation(*node) => {}
             Some(Element::Node(inner)) => {
                 let arm = *prior == Previous::ArmArrow;
@@ -236,12 +334,12 @@ fn walk<'a>(root: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>, events: &mut Vec<Eve
                     && inner.kind() == NodeKind::Path
                     && let [
                         ..,
-                        Event::Token(Kind::Ident | Kind::RawIdent, name),
-                        Event::Token(Kind::Punct(b':'), _),
-                    ] = events.as_slice()
+                        (Event::Token(Kind::Ident | Kind::RawIdent, name), _),
+                        (Event::Token(Kind::Punct(b':'), _), _),
+                    ] = events.last.as_slice()
                     && *name == inner.text()
                 {
-                    events.pop();
+                    events.cut(1);
                     continue;
                 }
                 // Empty item parameters and path arguments have no elements. Keep precise captures.
@@ -256,21 +354,24 @@ fn walk<'a>(root: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>, events: &mut Vec<Eve
                     && inner.text().ends_with(b">")
                     && significant(inner).take(3).count() == 2
                 {
-                    match events.as_slice() {
+                    match events.last.as_slice() {
                         [
                             ..,
-                            Event::Token(Kind::Ident | Kind::RawIdent | Kind::Punct(b'_'), _)
-                            | Event::Token(Kind::Keyword, b"impl" | b"Self" | b"self" | b"super" | b"crate"),
+                            (
+                                Event::Token(Kind::Ident | Kind::RawIdent | Kind::Punct(b'_'), _)
+                                | Event::Token(Kind::Keyword, b"impl" | b"Self" | b"self" | b"super" | b"crate"),
+                                _,
+                            ),
                         ] => continue,
-                        [.., Event::Token(_, b":"), Event::Token(_, b":")] if node.kind() != NodeKind::Item => {
-                            events.truncate(events.len() - 2);
+                        last if separator(last) && node.kind() != NodeKind::Item => {
+                            events.cut(2);
                             continue;
                         }
                         _ => {}
                     }
                 }
                 if let Some(binding) = external_crate(inner, tree.source()) {
-                    if let Some(Event::Crates(group)) = events.last_mut() {
+                    if let Some((Event::Crates(group), _)) = events.last.last_mut() {
                         group.push(binding);
                     } else {
                         events.push(Event::Crates(vec![binding]));
@@ -280,7 +381,7 @@ fn walk<'a>(root: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>, events: &mut Vec<Eve
                 if inner.kind() == NodeKind::Item
                     && let Some(paths) = import_paths(inner, tree)
                 {
-                    if let Some(Event::Imports(group)) = events.last_mut() {
+                    if let Some((Event::Imports(group), _)) = events.last.last_mut() {
                         group.extend(paths);
                     } else {
                         events.push(Event::Imports(paths));
@@ -288,11 +389,8 @@ fn walk<'a>(root: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>, events: &mut Vec<Eve
                     continue;
                 }
                 // A type can have `::` in front of its arguments. An expression needs it, so it has another tree there.
-                if inner.kind() == NodeKind::Generics
-                    && node.kind() == NodeKind::Path
-                    && matches!(events.as_slice(), [.., Event::Token(_, b":"), Event::Token(_, b":")])
-                {
-                    events.truncate(events.len() - 2);
+                if inner.kind() == NodeKind::Generics && node.kind() == NodeKind::Path && separator(&events.last) {
+                    events.cut(2);
                 }
                 let transparent = grouping(inner)
                     || empty_binder(inner)
@@ -320,7 +418,12 @@ fn walk<'a>(root: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>, events: &mut Vec<Eve
                 }
                 if inner.kind() == NodeKind::TokenTree {
                     // The macro comparator checks delimiters, leaves, literal spellings, and joint punctuation.
-                    events.push(Event::Leave);
+                    // `macro m { (a) => { b } }` has one group and `macro m(a) { b }` two.
+                    if let [.., (Event::Enter(NodeKind::TokenTree), _), (Event::Leave, _), _] = events.last.as_slice() {
+                        events.cut(1);
+                    } else {
+                        events.push(Event::Leave);
+                    }
                 } else {
                     let mut children = significant(inner).peekable();
                     if inner.kind() == NodeKind::Pattern {
@@ -381,11 +484,8 @@ fn walk<'a>(root: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>, events: &mut Vec<Eve
                     continue;
                 }
                 // `Fn::(u8)` is a type. In an expression or a pattern, the list without `::` is no part of the path.
-                if kind == Kind::Punct(b'(')
-                    && node.kind() == NodeKind::Path
-                    && matches!(events.as_slice(), [.., Event::Token(_, b":"), Event::Token(_, b":")])
-                {
-                    events.truncate(events.len() - 2);
+                if kind == Kind::Punct(b'(') && node.kind() == NodeKind::Path && separator(&events.last) {
+                    events.cut(2);
                 }
                 if text == b"+" && last_plus(*node, children.peek()) {
                     continue;
@@ -407,6 +507,13 @@ fn walk<'a>(root: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>, events: &mut Vec<Eve
                     if last && !singleton || *prior == Previous::ArmBody {
                         continue;
                     }
+                }
+                if kind == Kind::Frontmatter {
+                    // A space behind a fence has no meaning. The rows between the fences belong to Cargo.
+                    let (fence, rows) = text.split_at(text.iter().position(|b| *b == b'\n').unwrap_or(text.len()));
+                    events.push(Event::Token(kind, fence.trim_ascii_end()));
+                    events.push(Event::Token(kind, rows.trim_ascii_end()));
+                    continue;
                 }
                 let text = spelling(kind, text);
                 events.push(Event::Token(kind, text));
@@ -430,6 +537,11 @@ fn walk<'a>(root: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>, events: &mut Vec<Eve
             }
         }
     }
+}
+
+/// Does `::` end these events?
+fn separator(events: &[(Event<'_>, Range<usize>)]) -> bool {
+    matches!(events, [.., (Event::Token(_, b":"), _), (Event::Token(_, b":"), _)])
 }
 
 /// Is this `+` the last mark of a list of bounds?

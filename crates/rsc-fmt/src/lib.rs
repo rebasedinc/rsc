@@ -20,6 +20,7 @@ mod engine;
 mod exact;
 mod expr;
 mod file;
+mod guard;
 mod items;
 mod line_ends;
 mod lists;
@@ -44,7 +45,7 @@ use alloc::vec::Vec;
 use ast::{Ast, N};
 use core::ops::Range;
 use engine::{Cfg, Engine, R};
-use rsc_syntax::{ParseDiagnostic, SyntaxTree, parse};
+use rsc_syntax::{Kind, ParseDiagnostic, SyntaxTree, lex, parse};
 pub use settings::{Migration, Refusal, Settings, Value, Values};
 
 /// The rustfmt style edition, independent of the edition used to parse the source.
@@ -231,8 +232,12 @@ impl TabSpaces {
 pub enum FormatError<'a> {
     /// The input tree contains a syntax error. Its range refers to the original bytes.
     Syntax(&'a ParseDiagnostic),
-    /// The formatter lacks a qualified layout for this source range.
+    /// The formatter lacks a qualified layout for this source range. It is one row when the layout of that row changes in
+    /// each pass, and the complete source otherwise.
     Unqualified(Range<usize>),
+    /// The layout would change the program, the input of a macro or a comment. The range is the first such source row.
+    /// Only a defect of the formatter gives this error. An item with `#[rustfmt::skip]` keeps its text.
+    Changed(Range<usize>),
 }
 
 /// The bytes of the longest source. A position in the source or in the texts of an item must fit in 31 bits.
@@ -242,6 +247,7 @@ const LONGEST: usize = 1 << 27;
 ///
 /// The caller can share the tree with other readers. An error discards every proposed edit.
 /// An unchanged result borrows the original bytes. A changed result is stable: formatting it again changes nothing.
+/// It also has the structure, the macro input and the comments of its source. A comparison of both trees checks that.
 ///
 /// A source with more than 255 nested expressions or types is [`FormatError::Unqualified`]. Each other source needs a
 /// stack of at most 2 MiB in an optimized build, and of at most 8 MiB in a build without optimization.
@@ -251,13 +257,15 @@ pub fn format<'a>(tree: &'a SyntaxTree<'_>, options: Options) -> Result<Cow<'a, 
     }
     let (source, edition) = (tree.source(), tree.edition());
     let layout = match line_ends::plain(source, edition) {
-        _ if source.len() > LONGEST => None,
+        _ if source.len() > LONGEST => Err(Stop::Source),
         Cow::Borrowed(_) => stable(tree, options),
         Cow::Owned(plain) => stable(&parse(&plain, edition), options),
     };
-    let Some(layout) = layout else {
-        return Err(FormatError::Unqualified(0..source.len()));
-    };
+    let layout = layout.map_err(|stop| match stop {
+        Stop::Source => FormatError::Unqualified(0..source.len()),
+        Stop::Unstable(row) => FormatError::Unqualified(row_range(source, row)),
+        Stop::Changed(row) => FormatError::Changed(row_range(source, row)),
+    })?;
     let out = line_ends::restore(layout, source, edition, options.newline_style);
     Ok(if out == source {
         Cow::Borrowed(source)
@@ -266,21 +274,51 @@ pub fn format<'a>(tree: &'a SyntaxTree<'_>, options: Options) -> Result<Cow<'a, 
     })
 }
 
+/// The bytes of the code in a row of the source, without the space around it.
+fn row_range(source: &[u8], row: usize) -> Range<usize> {
+    let mut rows = source.split_inclusive(|b| *b == b'\n');
+    let start = rows.by_ref().take(row).map(<[u8]>::len).sum::<usize>();
+    let code = rows.next().unwrap_or_default().trim_ascii_end();
+    start + code.len() - code.trim_ascii_start().len()..start + code.len()
+}
+
+/// The reason why a source has no layout. A row counts from 0, and a `\r\n` source has the same rows as its plain text.
+enum Stop {
+    /// A pass has no layout for the source.
+    Source,
+    /// The layout of this row still changes in the last pass.
+    Unstable(usize),
+    /// The layout does not hold the program of this row.
+    Changed(usize),
+}
+
 /// The layout that is its own layout. Some rules read the line breaks of their input, so a changed output can need more
-/// passes. Nothing when the text still changes after them.
-fn stable(tree: &SyntaxTree<'_>, options: Options) -> Option<Vec<u8>> {
-    let mut out = pass(tree, options)?;
-    if out == tree.source() {
-        return Some(out);
+/// passes.
+fn stable(tree: &SyntaxTree<'_>, options: Options) -> Result<Vec<u8>, Stop> {
+    let source = tree.source();
+    let row = |at: usize| source[..at].iter().filter(|b| **b == b'\n').count();
+    let mut out = pass(tree, options).ok_or(Stop::Source)?;
+    if out == source {
+        return Ok(out);
     }
+    let mut same = 0;
     for _ in 0..3 {
-        let next = pass(&parse(&out, tree.edition()), options)?;
+        let again = parse(&out, tree.edition());
+        let next = pass(&again, options).ok_or(Stop::Source)?;
         if next == out {
-            return Some(out);
+            return match guard::difference(tree, &again) {
+                None => Ok(out),
+                Some(at) => Err(Stop::Changed(row(at.start))),
+            };
         }
+        same = out.iter().zip(&next).take_while(|(a, b)| a == b).count();
         out = next;
     }
-    None
+    // A layout moves no word outside the imports, so the number of words names the place in the source.
+    let words =
+        |text| lex(text, tree.edition()).filter(|t| matches!(t.kind, Kind::Ident | Kind::Keyword | Kind::Literal(_)));
+    let place = words(source).nth(words(&out[..same]).count());
+    Err(Stop::Unstable(row(place.map_or(source.len(), |t| t.range.start))))
 }
 
 /// One pass over a source without `\r\n`. Nothing for a source with a syntax error, or when the engine used its budget.
