@@ -341,7 +341,6 @@ impl<'a> Engine<'a> {
         let end = snippet.iter().position(|b| *b == b'/').unwrap_or(snippet.len());
         let same_row = !snippet[..end].contains(&b'\n');
         one_line -= first_sep.len();
-        let mut allow = !prev_multi && !next_multi;
         let missing = self.buf.bytes(&missing);
         let sep1 = if prev.is_empty() {
             P::S("")
@@ -356,22 +355,11 @@ impl<'a> Engine<'a> {
         // rustfmt looks only at the first comment, so a line comment behind a block comment can hide the next text.
         let comment = self.buf.get(missing);
         let line_comment = comment.starts_with(b"//") || ends_in_line_comment(comment);
-        let sep2 = if next.is_empty() {
-            P::S("")
-        } else if line_comment {
-            P::N(indent)
-        } else {
-            let sep1_len = match sep1 {
-                P::S(s) => s.len(),
-                _ => indent.width() + 1,
-            };
-            one_line += missing.len() + sep1_len + 1;
-            allow &= !self.buf.is_multi(missing);
-            if same_row && allow && one_line <= shape.width {
-                P::S(" ")
-            } else {
-                P::N(indent)
-            }
+        let one_row = same_row && !line_comment && !prev_multi && !next_multi && !self.buf.is_multi(missing);
+        let sep2 = match sep1 {
+            _ if next.is_empty() => P::S(""),
+            P::S(sep) if one_row && one_line + missing.len() + sep.len() < shape.width => P::S(" "),
+            _ => P::N(indent),
         };
         Some(self.buf.cat(&[P::T(prev), sep1, P::T(missing), sep2, P::T(next)]))
     }
