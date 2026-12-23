@@ -459,7 +459,7 @@ impl<'a> Body<'_, '_, 'a> {
         first(value).filter(|p| p.kind() == N::Path).is_some_and(|path| {
             let names = defaults::words(path);
             let library = || match self.typed.named(path.range().start, &names, true) {
-                Some(Named::Foreign(whole)) => whole.starts_with("std::"),
+                Some(rsc_resolve::Named::Foreign(whole)) => whole.starts_with("std::"),
                 _ => false,
             };
             !leaf(path).is_some_and(selected) && (known(self.typed.qualifier(path)) || library())

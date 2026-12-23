@@ -6,6 +6,7 @@
 mod amounts;
 mod arithmetic;
 mod bindings;
+mod body;
 mod booleans;
 mod borrows;
 mod branches;

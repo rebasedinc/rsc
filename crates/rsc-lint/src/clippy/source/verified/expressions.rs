@@ -216,7 +216,7 @@ fn closures(root: Node<'_>, out: &mut Output, exports: Exports<'_>) {
         let adapter = method_name(call).is_some_and(|m| ADAPTERS.contains(&m));
         for c in call.child_nodes().filter(|c| Some(c.range()) != receiver) {
             let head = c.tokens().next().map(|(_, r)| slice(c, r));
-            if c.kind() != N::Expression || !matches!(head, Some("|" | "||" | "move")) || word(c, "->") {
+            if c.kind() != N::Expression || !matches!(head, Some("|" | "move")) {
                 continue;
             }
             let Some(body) = c.child_nodes().last().filter(|b| b.kind() != N::Parameter) else {

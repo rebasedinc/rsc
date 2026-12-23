@@ -3,6 +3,7 @@
 use super::super::maps::{Use, arms, usage};
 use super::*;
 use references::prefix;
+use rsc_analysis::Typed;
 
 /// What a standard iterator gives.
 #[derive(Clone, Copy)]

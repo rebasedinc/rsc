@@ -1,0 +1,190 @@
+//! The function around an expression, with its types and the facts of the crate, as the ports of the passes on
+//! expressions read them.
+
+use super::*;
+use rsc_analysis::{Ty, Typed};
+use rsc_resolve::Named;
+
+/// The function, the constant or the static around an expression.
+pub(super) struct Body<'f, 't, 'a> {
+    pub(super) function: Node<'a>,
+    pub(super) typed: &'f Typed<'t, 'a>,
+    pub(super) exports: Exports<'f>,
+    pub(super) config: &'f ClippyConfig,
+    /// The minor version of the minimum supported Rust 1.x release.
+    pub(super) minor: u32,
+}
+
+/// A value that `Some`, `None`, `Ok` or `Err` constructs.
+pub(super) struct Constructed<'a> {
+    pub(super) variant: &'static str,
+    pub(super) value: Option<Node<'a>>,
+    /// The path states the type of the value, as `Some::<u8>(1)`.
+    pub(super) stated: bool,
+}
+
+impl<'a> Body<'_, '_, 'a> {
+    /// The nodes around an expression, the innermost first, without parentheses.
+    pub(super) fn around(&self, n: Node<'a>) -> impl Iterator<Item = Node<'a>> + use<'a> {
+        let above = ancestors(self.function, n).into_iter().rev();
+        above.filter(|p| bare(*p).range() == p.range())
+    }
+
+    /// The constant, the static, the `const` block or the constant function around an expression, when no closure there
+    /// holds it.
+    pub(super) fn constant(&self, n: Node<'a>) -> Option<Node<'a>> {
+        let place = self.around(n).find(|p| closure(*p) || const_context(*p));
+        place.filter(|p| !closure(*p))
+    }
+
+    /// Whether an expression stands in a constant, a static or a `const` block, and not in a closure there.
+    pub(super) fn compiled(&self, n: Node<'a>) -> bool {
+        self.constant(n).is_some_and(|p| !function(p))
+    }
+
+    /// The type of an expression, or the type that its place states.
+    pub(super) fn value(&self, n: Node<'a>) -> Option<Ty> {
+        self.typed
+            .ty(n)
+            .filter(certain)
+            .or_else(|| self.typed.expected(n).map(|e| e.ty))
+    }
+
+    /// The value of a number that no constant of the crate and no size of the target decides, as the pinned `eval_local`
+    /// reads it.
+    pub(super) fn counted(&self, n: Node<'a>) -> Option<i128> {
+        let sized = |p: Node<'a>| matches!(src(p), "isize::MIN" | "isize::MAX" | "usize::MAX");
+        let named = |p: Node<'a>| sized(p) || self.typed.constant(p);
+        self.typed.integer(n).filter(|_| !nodes(n, N::Path).any(named))
+    }
+
+    /// The name of the standard type of an expression.
+    pub(super) fn standard(&self, n: Node<'a>) -> Option<&'static str> {
+        match self.typed.ty(n)? {
+            Ty::Std(name, _) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// Whether a path names this item of the standard library, by its path without the name of the crate.
+    pub(super) fn foreign(&self, path: Node<'a>, whole: &str) -> bool {
+        let names = defaults::words(path);
+        path.kind() == N::Path
+            && match self.typed.named(path.range().start, &names, true) {
+                Some(Named::Foreign(found)) => ["std::", "core::", "alloc::"]
+                    .iter()
+                    .any(|c| found.strip_prefix(c) == Some(whole)),
+                // The prelude holds these functions of `mem`.
+                Some(Named::Free) => {
+                    let [name] = names[..] else { return false };
+                    matches!(name, "align_of" | "align_of_val" | "drop" | "size_of" | "size_of_val")
+                        && whole.strip_prefix("mem::") == Some(name)
+                }
+                _ => false,
+            }
+    }
+
+    /// The range of an expression as the driver reports it, with the parentheses around it.
+    pub(super) fn span(&self, n: Node<'a>) -> Span {
+        let around = ancestors(self.function, n);
+        let last = around
+            .iter()
+            .rev()
+            .take_while(|p| bare(**p).range() != p.range())
+            .last();
+        last.map_or_else(|| n.range(), |p| p.range())
+    }
+
+    /// The type of the elements of a slice, an array or a `Vec`, also behind references.
+    pub(super) fn sliced(&self, n: Node<'a>) -> Option<Ty> {
+        match self.typed.ty(n)?.peeled() {
+            Ty::Slice(item) | Ty::Array(item, _) => Some((**item).clone()),
+            Ty::Std("Vec", args) => args.first().cloned(),
+            _ => None,
+        }
+    }
+
+    /// The name in the declaration of the local that a path or its fields name.
+    pub(super) fn declaration(&self, n: Node<'a>) -> Option<Span> {
+        let mut at = unwrapped(n);
+        // Each step enters a child, so the depth of the tree bounds the loop.
+        while at.kind() == N::Postfix && !src(at).ends_with([')', ']', '?']) {
+            at = unwrapped(first(at)?);
+        }
+        let locals = self.typed.locals();
+        let index = locals.at(at.range().start).filter(|_| identifier(at))?;
+        Some(locals.get(index)?.name.clone())
+    }
+
+    /// The name in the declaration without `mut` of the local that a path or its fields name.
+    pub(super) fn immutable(&self, n: Node<'a>) -> Option<Span> {
+        self.declaration(n)
+            .filter(|name| !slice(n, 0..name.start).trim_end().ends_with("mut"))
+    }
+
+    /// Whether the function can use the local of a path after it. Another place counts as used.
+    pub(super) fn used_after(&self, n: Node<'a>) -> bool {
+        let locals = self.typed.locals();
+        let Some(index) = locals.at(n.range().start).filter(|_| identifier(n)) else {
+            return true;
+        };
+        let declared = locals.get(index).map_or(0, |l| l.name.start);
+        // A loop and a closure can run the use again.
+        let again = ancestors(self.function, n).into_iter().any(|p| {
+            let repeats = closure(p) || ["loop", "while", "for"].iter().any(|w| word(p, w));
+            p.kind() == N::Expression && repeats && !p.range().contains(&declared)
+        });
+        again || locals.names(index).any(|r| r.start > n.range().start)
+    }
+
+    /// The value of an expression: itself, or the value of the immutable local that it names.
+    pub(super) fn initial(&self, n: Node<'a>) -> Node<'a> {
+        let mut at = unwrapped(n);
+        // A chain of locals ends at the first one that the function declares.
+        for _ in 0..16 {
+            let locals = self.typed.locals();
+            let Some(local) = locals
+                .at(at.range().start)
+                .and_then(|i| locals.get(i))
+                .filter(|_| identifier(at))
+            else {
+                break;
+            };
+            let before = slice(at, self.function.range().start..local.name.start).trim_end();
+            let value = local.value.clone().filter(|_| before.ends_with("let"));
+            let Some(value) = value.and_then(|r| spanning(self.function, &r)) else {
+                break;
+            };
+            at = unwrapped(value);
+        }
+        at
+    }
+
+    /// The variant of `Option` or `Result` that an expression constructs.
+    pub(super) fn constructed(&self, n: Node<'a>) -> Option<Constructed<'a>> {
+        let n = unwrapped(n);
+        let path = if n.kind() == N::Path { n } else { first(n)? };
+        let variant = self.typed.variant(path)?;
+        let value = arg(n).filter(|_| n.kind() == N::Postfix && src(n).ends_with(')') && n.child_nodes().count() == 2);
+        if value.is_some() == (variant == "None") {
+            return None;
+        }
+        let index = usize::from(variant == "Err");
+        let stated = child(path, N::Generics)
+            .and_then(|g| g.child_nodes().filter(|t| t.kind() == N::Type).nth(index))
+            .is_some_and(|t| src(t) != "_");
+        Some(Constructed { variant, value, stated })
+    }
+}
+
+/// The outermost expression of a function with this range.
+pub(super) fn spanning<'a>(root: Node<'a>, range: &Span) -> Option<Node<'a>> {
+    let mut at = root;
+    // Each step enters a child, so the depth of the tree bounds the loop.
+    while at.range() != *range {
+        at = at
+            .child_nodes()
+            .find(|c| c.range().start <= range.start && range.end <= c.range().end)?;
+    }
+    Some(at)
+}

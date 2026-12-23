@@ -92,7 +92,6 @@ impl<'a> Body<'_, '_, 'a> {
         let (left, right): (Vec<_>, Vec<_>) = (pattern.child_nodes().collect(), value.child_nodes().collect());
         let same = |types: &dyn Fn(usize) -> Ty| {
             left.len() == right.len()
-                && !word(pattern, "..")
                 && left
                     .iter()
                     .zip(&right)
