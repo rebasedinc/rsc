@@ -13386,3 +13386,14 @@ fn a_string_behind_a_hash_keeps_its_bytes() {
     }
     formatter_check::input(source);
 }
+
+/// Rustfmt measures a row with the widths of Unicode 15.1, where a trigram has one column.
+/// The formatter used a later version, where it has two, and moved a string that fits.
+#[test]
+fn a_trigram_has_one_column() {
+    let source = "fn f() {
+    let trigram: &str = \"☰ heaven, ☱ lake, ☲ fire, ☳ thunder, ☴ wind, ☵ water, ☶ mountain, ☷ earth\";
+}
+";
+    check_launch_pairs(source.as_bytes(), source.as_bytes());
+}
