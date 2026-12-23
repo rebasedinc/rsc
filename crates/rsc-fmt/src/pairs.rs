@@ -151,7 +151,7 @@ impl<'a> Engine<'a> {
     /// `rewrite_all_pairs`: all operands on one row, or each on its own row.
     fn operand_rows(&mut self, list: &[Id], op: &'static str, one_row: bool, shape: Shape) -> R {
         let nested = shape
-            .block_indent(4)
+            .block_indent(self.cfg.tab)
             .with_max_width(self.cfg.max)
             .sub_width(shape.rhs_overhead(self.cfg.max));
         let mut texts: Vec<R> = Vec::with_capacity(list.len());
@@ -187,7 +187,7 @@ impl<'a> Engine<'a> {
             return None;
         }
         let first = self.buf.get(last).first().copied();
-        if self.buf.is_multi(last) && first != Some(b'{') && (first == Some(b'(') || len > 4) {
+        if self.buf.is_multi(last) && first != Some(b'{') && (first == Some(b'(') || len > self.cfg.tab) {
             return None;
         }
         let start = self.buf.out.len();
@@ -272,7 +272,7 @@ impl<'a> Engine<'a> {
             .and_then(|s| self.rhs(r, s));
         if let Some(t) = same {
             let first = crate::text::first_line(self.buf.get(t));
-            let allow = lhs.len() <= 4 || first.ends_with(b"{");
+            let allow = lhs.len() <= self.cfg.tab || first.ends_with(b"{");
             if (!self.buf.is_multi(t) || allow)
                 && self.buf.last_width(lhs) + infix.len() + self.buf.first_width(t) + suffix.len() <= shape.width
             {
@@ -282,7 +282,7 @@ impl<'a> Engine<'a> {
         if self.flat_mode {
             return None;
         }
-        let indent = shape.indent.deeper();
+        let indent = shape.indent.deeper(self.cfg.tab);
         let mut at = Shape::indented(self.cfg.max, indent).sub_width(shape.rhs_overhead(self.cfg.max))?;
         let sep = if front { infix.trim_start() } else { infix.trim_end() };
         if front {

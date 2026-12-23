@@ -33,8 +33,8 @@ Both scoped directives apply to nested items. `skip::macros` also protects a cal
 
 ## Settings
 
-`Options::new` selects 100 columns, default width heuristics and automatic line ends.
-`Width::new` returns `None` outside the supported range.
+`Options::new` selects 100 columns, default width heuristics, four spaces for each indentation and automatic line ends.
+`Width::new` and `TabSpaces::new` return `None` outside the supported range.
 
 | rustfmt setting | `Options` field | Values |
 | --- | --- | --- |
@@ -42,6 +42,8 @@ Both scoped directives apply to nested items. `skip::macros` also protects a cal
 | `max_width` | `width` | 10 through 250 |
 | `use_small_heuristics` | `width` | `"Default"`, `"Max"`, `"Off"` |
 | `newline_style` | `newline_style` | `"Auto"`, `"Unix"`, `"Windows"`. The caller resolves `"Native"`. |
+| `tab_spaces` | `tab_spaces` | 1 through 16 |
+| `use_field_init_shorthand` | `use_field_init_shorthand` | `true`, `false` |
 
 ```rust
 use rsc_fmt::{Heuristics, Options, StyleEdition, Width};
@@ -52,7 +54,11 @@ let options = Options { width, ..Options::new(StyleEdition::E2024) };
 
 Default widths are 60 columns for calls, arrays and chains, 70 for attributes, 18 for records and 35 for variants.
 A one-line `if` or `let`-`else` gets 50 columns. Above 100 columns, [rustfmt's scaling rule](https://github.com/rust-lang/rust/blob/61893d56367670287cae0462cb6618d050a27b2f/src/tools/rustfmt/src/config/options.rs#L329) increases these widths.
-`"Max"` gives each row the full line. `"Off"` disables the width heuristics. Indentation is four spaces.
+`"Max"` gives each row the full line. `"Off"` disables the width heuristics.
+
+A tab character in the source counts as one indentation. The formatter writes spaces.
+With `use_field_init_shorthand`, `S { a: a }` becomes `S { a }`. The field keeps its value where a macro can read it.
+In a macro definition, `$a: $a` keeps its value when `$a` can be an integer, as with `$a:tt`. Rustfmt writes `$a`, and `S { 0 }` is no Rust.
 
 In Subrosa, `engine = "native"` under `[format]` in the root `subrosa.toml` selects this formatter.
 Without that key, Subrosa runs rustfmt, which reads each setting. Keep rustfmt for a project that needs an unsupported setting such as `fn_call_width`.
@@ -275,6 +281,7 @@ Other macro input must keep its tokens and joint punctuation. The following rule
 | Commas | Optional trailing commas. The comma of a one-element tuple stays. |
 | Closures | The optional comma before the closing pipe. Braces around one tail expression of an untyped closure. |
 | Tuple fields | Style 2021 separates adjacent numeric fields with a space. Style 2024 joins them. |
+| Record fields | `S { a: a }` and `S { a }` in an expression. |
 | Empty generics, binders and `where` | Empty parameter and argument lists, `for<>` before a type or bound, a `where` without predicates. |
 | Empty statements | A lone semicolon. A final semicolon after a jump or after a loop without a value. |
 | Documentation | One space at the end of a line comment. |

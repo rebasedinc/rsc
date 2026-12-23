@@ -16,10 +16,10 @@ impl Indent {
         self.block + self.align
     }
 
-    /// One more block.
-    pub(crate) fn deeper(self) -> Self {
+    /// One more block of `tab` columns.
+    pub(crate) fn deeper(self, tab: usize) -> Self {
         Self {
-            block: self.block + 4,
+            block: self.block + tab,
             align: self.align,
         }
     }

@@ -217,7 +217,7 @@ impl<'a> Engine<'a> {
             }
             Part::Await => self.buf.cat(&[P::S(".await")]),
             Part::Comment(t, _) => {
-                let t = rows(self.buf.get(t), shape.indent.width(), self.cfg.e24);
+                let t = rows(self.buf.get(t), shape.indent.width(), self.cfg);
                 self.buf.bytes(&t)
             }
         };
@@ -297,7 +297,7 @@ impl<'a> Engine<'a> {
             if links.len() > 1 && total + last_tries > self.cfg.call {
                 return None;
             }
-            self.slack = self.slack.max((4 + last_tries).saturating_sub(total));
+            self.slack = self.slack.max((self.cfg.tab + last_tries).saturating_sub(total));
             return Some(t);
         }
         let links = self.link_comments(&parent, links);
@@ -312,7 +312,7 @@ impl<'a> Engine<'a> {
         self.receiver = parent_id;
         let mut root = self.link(&parent, shape)?;
         let mut block_end = self.is_block_like(parent_id, root);
-        let tab = 4usize.saturating_sub(shape.offset);
+        let tab = self.cfg.tab.saturating_sub(shape.offset);
         while root.len() <= tab && !self.buf.is_multi(root) {
             let item = &links[0];
             if matches!(item.part, Part::Comment(..)) {
@@ -335,7 +335,9 @@ impl<'a> Engine<'a> {
         let Some((last, front)) = links.split_last() else {
             return self.wrap(root, shape);
         };
-        let child = shape.block_indent(if block_end { 0 } else { 4 }).with_max_width(max);
+        let child = shape
+            .block_indent(if block_end { 0 } else { self.cfg.tab })
+            .with_max_width(max);
         let mut texts = Vec::with_capacity(links.len() + 1);
         texts.push(root);
         for l in front {

@@ -38,10 +38,10 @@ pub(crate) enum Wide {
     Never,
 }
 
-/// The columns in front of the text of a row. A tab has four.
-pub(crate) fn blanks(row: &[u8]) -> usize {
+/// The columns in front of the text of a row. A tab character has the columns of an indentation.
+pub(crate) fn blanks(row: &[u8], tab: usize) -> usize {
     let blanks = row.iter().take_while(|b| matches!(b, b' ' | b'\t'));
-    blanks.map(|b| if *b == b'\t' { 4 } else { 1 }).sum()
+    blanks.map(|b| if *b == b'\t' { tab } else { 1 }).sum()
 }
 
 /// The first byte of a stand-in, the bytes behind its filler and their number. The rules look at the last bytes. The
@@ -339,7 +339,7 @@ impl<'a> Engine<'a> {
         if !self.skip_macros.is_empty() || contains(s, b"rustfmt") {
             return source;
         }
-        let from = blanks(self.ast.row_front(lo));
+        let from = blanks(self.ast.row_front(lo), self.cfg.tab);
         // rustfmt lays out an outer statement when the rows of this one fit where they are.
         let fits = self.nested && !self.kept_by_rustfmt && self.past_limit(source, indent, true) == 0;
         if fits || from == indent && !s.contains(&b'\t') {
@@ -367,7 +367,7 @@ impl<'a> Engine<'a> {
             if at == 0 || fixed.peek().is_some_and(|r| r.start < at) {
                 out.extend_from_slice(row);
             } else if !row.trim_ascii().is_empty() {
-                pad(&mut out, (blanks(row) + indent).saturating_sub(from));
+                pad(&mut out, (blanks(row, self.cfg.tab) + indent).saturating_sub(from));
                 out.extend_from_slice(row.trim_ascii_start());
             }
             at += row.len() + 1;

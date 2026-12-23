@@ -39,17 +39,21 @@ impl<'a> Engine<'a> {
             }
             return Some(self.source(id));
         }
-        let nested = shape.indent.deeper().width();
+        let nested = shape.indent.deeper(self.cfg.tab).width();
         let mut open = n.a + 1;
         let mut attrs = None;
         if ast.has_inner_attr(id) {
-            let at = if self.cfg.e24 { shape.block_indent(4) } else { shape };
+            let at = if self.cfg.e24 {
+                shape.block_indent(self.cfg.tab)
+            } else {
+                shape
+            };
             let (rows, end) = self.attrs_of(id, true, at)?;
             (open, attrs) = (end, Some(rows));
         }
 
         // `rewrite_match_arms`.
-        let arm_shape = shape.block_indent(4).with_max_width(max);
+        let arm_shape = shape.block_indent(self.cfg.tab).with_max_width(max);
         let mut texts = Vec::with_capacity(arms.len());
         let mut spans = Vec::with_capacity(arms.len());
         for a in arms {
@@ -110,7 +114,7 @@ impl<'a> Engine<'a> {
         let front = self.ast.text(span.1, comma);
         let first = front.iter().position(|b| *b == b'/').unwrap_or(front.len());
         let own_row = front[..first].contains(&b'\n');
-        let comment = rows(front.trim_ascii(), indent, self.cfg.e24);
+        let comment = rows(front.trim_ascii(), indent, self.cfg);
         let line = ends_in_line_comment(&comment);
         let behind = self.ast.text(comma + 1, end);
         let behind = behind
@@ -197,7 +201,12 @@ impl<'a> Engine<'a> {
             (Text::EMPTY, own_row)
         } else {
             let end = self.ast.get(guard).hi;
-            let t = self.guard(guard, shape, width, own_row || self.buf.is_multi(p) && width > 4)?;
+            let t = self.guard(
+                guard,
+                shape,
+                width,
+                own_row || self.buf.is_multi(p) && width > self.cfg.tab,
+            )?;
             self.note(t, end, n.a, shape)
         };
         let sep = if own_row { P::N(shape.indent.width()) } else { P::S("") };
@@ -217,11 +226,11 @@ impl<'a> Engine<'a> {
         if !own_row
             && let Some(at) = shape.offset_left(width + 4).and_then(|s| s.sub_width(5))
             && let Some(t) = self.expr(guard, at)
-            && (!self.buf.is_multi(t) || width <= 4)
+            && (!self.buf.is_multi(t) || width <= self.cfg.tab)
         {
             return Some(self.buf.cat(&[P::S(" if "), P::T(t)]));
         }
-        let at = Shape::indented(self.cfg.max, shape.indent.deeper())
+        let at = Shape::indented(self.cfg.max, shape.indent.deeper(self.cfg.tab))
             .offset_left(3)?
             .sub_width(5)?;
         let t = self.expr(guard, at)?;
@@ -283,7 +292,7 @@ impl<'a> Engine<'a> {
         let comma = self.arm_comma(body);
         let arrow_text = if self.buf.get(lhs).ends_with(b" ") { "=>" } else { " =>" };
         let next_indent = if !is_block || is_empty {
-            shape.indent.deeper()
+            shape.indent.deeper(self.cfg.tab)
         } else {
             shape.indent
         };
@@ -294,11 +303,7 @@ impl<'a> Engine<'a> {
             return None;
         }
         let comment = if self.ast.has_comment(arrow, hi) {
-            rows(
-                self.ast.text(arrow, hi).trim_ascii(),
-                shape.indent.width(),
-                self.cfg.e24,
-            )
+            rows(self.ast.text(arrow, hi).trim_ascii(), shape.indent.width(), self.cfg)
         } else {
             Vec::new()
         };

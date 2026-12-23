@@ -3,7 +3,8 @@
 use crate::lists::ends_in_line_comment;
 use crate::shape::Shape;
 use crate::text::{LEXED_AS, P, Text, first_line, last_line, width};
-use crate::{Engine, R};
+use crate::wide::blanks;
+use crate::{Cfg, Engine, R};
 use alloc::vec;
 use alloc::vec::Vec;
 use rsc_syntax::{Doc, Kind, lex};
@@ -11,14 +12,14 @@ use rsc_syntax::{Doc, Kind, lex};
 /// `rewrite_comment` of rustfmt with its default settings: trim each row and place it at the indentation.
 ///
 /// `identify_comment`: each group of rows has its own rule.
-pub(crate) fn rows(orig: &[u8], indent: usize, e24: bool) -> Vec<u8> {
+pub(crate) fn rows(orig: &[u8], indent: usize, cfg: Cfg) -> Vec<u8> {
     let mut out = Vec::with_capacity(orig.len() + indent);
     let mut rest = orig.trim_ascii_start();
     while !rest.is_empty() {
         let block = rest.starts_with(b"/*");
         let (end, bare) = if block { block_group(rest) } else { line_group(rest) };
         let (group, next) = rest.split_at(end);
-        match (block && bare).then(|| keep_layout(group, indent, e24)).flatten() {
+        match (block && bare).then(|| keep_layout(group, indent, cfg)).flatten() {
             Some(t) => out.extend_from_slice(&t),
             None => light_rows(group, indent, !block, &mut out),
         }
@@ -225,16 +226,12 @@ pub(crate) fn trim_rows(s: &[u8]) -> Vec<u8> {
 /// A row that starts inside a string or a documentation comment keeps its bytes, because a macro can read its spaces.
 /// When such a row is left of `indent`, the leftmost of the other rows is one step behind `indent`. rustfmt measures
 /// from the row that stays, so it moves the others again in each pass. Nothing when no row tells the columns.
-pub(crate) fn keep_layout(orig: &[u8], indent: usize, e24: bool) -> Option<Vec<u8>> {
+pub(crate) fn keep_layout(orig: &[u8], indent: usize, cfg: Cfg) -> Option<Vec<u8>> {
+    let e24 = cfg.e24;
     let class = classes(orig);
     let body = orig.strip_suffix(b"\n").unwrap_or(orig);
     let rows: Vec<&[u8]> = body.split(|b| *b == b'\n').collect();
-    let prefix = |l: &[u8]| {
-        l.iter()
-            .take_while(|b| matches!(b, b' ' | b'\t'))
-            .map(|b| if *b == b'\t' { 4 } else { 1 })
-            .sum::<usize>()
-    };
+    let prefix = |l: &[u8]| blanks(l, cfg.tab);
     let mut least = None;
     let mut kept = None;
     let mut fixed = vec![true; rows.len()];
@@ -267,7 +264,7 @@ pub(crate) fn keep_layout(orig: &[u8], indent: usize, e24: bool) -> Option<Vec<u
         }
     }
     let (min, indent) = match (least, kept) {
-        (Some(least), Some(kept)) if kept < indent => (least, indent + 4),
+        (Some(least), Some(kept)) if kept < indent => (least, indent + cfg.tab),
         (Some(least), Some(kept)) if kept == indent => (least.min(kept), indent),
         (least, kept) => (least.or(kept)?, indent),
     };
@@ -301,7 +298,7 @@ impl<'a> Engine<'a> {
         if lo >= hi || !self.ast.has_comment(lo, hi) {
             return Vec::new();
         }
-        rows(self.ast.text(lo, hi).trim_ascii(), indent, self.cfg.e24)
+        rows(self.ast.text(lo, hi).trim_ascii(), indent, self.cfg)
     }
 
     /// `combine_strs_with_missing_comments`: join two texts with the comments between them.

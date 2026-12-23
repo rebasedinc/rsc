@@ -525,7 +525,7 @@ impl<'a> Engine<'a> {
             let post = self.buf.bytes(&post);
             return Some(self.buf.cat(&[P::S("("), P::T(pre), P::T(t), P::T(post), P::S(")")]));
         }
-        let nested = shape.indent.deeper();
+        let nested = shape.indent.deeper(self.cfg.tab);
         let at = nested.width();
         let pre = self.missing_comment(lo, self.ast.lo(inner), at);
         let post = self.missing_comment(self.ast.get(inner).hi, hi, at);
@@ -567,7 +567,7 @@ impl<'a> Engine<'a> {
         if self.flat_mode {
             return None;
         }
-        let indent = shape.indent.deeper();
+        let indent = shape.indent.deeper(self.cfg.tab);
         let at = Shape::indented(self.cfg.max, indent)
             .offset_left(1)?
             .sub_width(1 + overhead)?;
@@ -586,7 +586,7 @@ impl<'a> Engine<'a> {
 
     /// `struct_lit_shape`: the space of the fields on one row and on rows of their own.
     pub(crate) fn struct_shapes(&self, shape: Shape, prefix: usize, suffix: usize) -> (Option<Shape>, Shape) {
-        let v = shape.block_indent(4);
+        let v = shape.block_indent(self.cfg.tab);
         let v = Shape {
             width: self.cfg.max.saturating_sub(v.indent.width()),
             ..v
@@ -731,12 +731,12 @@ impl<'a> Engine<'a> {
         let x = self.ast.kid(id, 0);
         let name = Text::source(n.a, n.b);
         let mut t = name;
-        if x != NONE {
+        if x != NONE && !self.is_short_field(name, x) {
             t = match self.expr(x, shape.offset_left(name.len() + 2)?) {
                 Some(x) => self.buf.cat(&[P::T(name), P::S(": "), P::T(x)]),
                 None if self.flat_mode => return None,
                 None => {
-                    let indent = shape.indent.deeper();
+                    let indent = shape.indent.deeper(self.cfg.tab);
                     let x = self.expr(x, Shape::indented(self.cfg.max, indent))?;
                     self.buf.cat(&[P::T(name), P::S(":"), P::N(indent.width()), P::T(x)])
                 }
@@ -747,6 +747,18 @@ impl<'a> Engine<'a> {
             t = self.buf.cat(&[P::T(rows), P::N(shape.indent.width()), P::T(t)]);
         }
         Some(t)
+    }
+
+    /// Does the project want `x` for the field `x: x`? A fragment of a macro definition can stand for an integer, which
+    /// needs the value.
+    fn is_short_field(&self, name: Text, x: Id) -> bool {
+        let n = self.ast.get(x);
+        self.cfg.short_fields
+            && n.kind == K::Path
+            && self.ast.text(n.lo, n.hi) == self.buf.get(name)
+            && self.ast.attrs(x).is_empty()
+            && !self.keeps_tokens()
+            && !self.is_opaque(x)
     }
 
     // Assignments.
@@ -788,7 +800,7 @@ impl<'a> Engine<'a> {
             return None;
         }
         // `choose_rhs`.
-        let indent = orig.indent.deeper();
+        let indent = orig.indent.deeper(self.cfg.tab);
         let new = if tactic == Assign::SameIndent {
             orig.with_max_width(self.cfg.max).sub_width(orig.indent.width())?
         } else {
@@ -836,7 +848,7 @@ impl<'a> Engine<'a> {
             if self.flat_mode {
                 return None;
             }
-            let shape = shape.block_left(4)?;
+            let shape = shape.block_left(self.cfg.tab)?;
             let t = self.assign_rhs(lhs, Rhs::Expr(x), shape, Assign::Default)?;
             let t = t.skip(self.buf.get(t).len() - self.buf.get(t).trim_ascii_start().len());
             return self.combine(lhs, t, lo, hi, shape, true);
@@ -942,7 +954,7 @@ impl<'a> Engine<'a> {
         if f.keyword == "if" || self.flat_mode || matches!(same, Some((0, _))) {
             return same.map(|s| s.1);
         }
-        let nested = shape.block_indent(4).with_max_width(self.cfg.max);
+        let nested = shape.block_indent(self.cfg.tab).with_max_width(self.cfg.max);
         match (same, self.least(|e| e.expr(f.cond, nested))) {
             (Some((a, t)), next) if next.is_none_or(|n| a <= n.0) => Some(t),
             (_, next) => Some(self.buf.cat(&[P::N(nested.indent.width()), P::T(next?.1)])),
@@ -1210,7 +1222,7 @@ impl<'a> Engine<'a> {
             | K::Loop
             | K::For
             | K::Match => self.buf.is_multi(t),
-            K::Lit => self.buf.is_multi(t) && last_line(self.buf.get(t)).trim_ascii().len() <= 4,
+            K::Lit => self.buf.is_multi(t) && last_line(self.buf.get(t)).trim_ascii().len() <= self.cfg.tab,
             _ => false,
         }
     }

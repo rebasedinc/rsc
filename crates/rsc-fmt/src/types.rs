@@ -157,7 +157,7 @@ impl<'a> Engine<'a> {
             let t = self.ty(ret, shape.offset_left(4)?)?;
             self.buf.cat(&[P::S(" -> "), P::T(t)])
         };
-        let indent = Indent::new(shape.indent.block).deeper();
+        let indent = Indent::new(shape.indent.block).deeper(self.cfg.tab);
         let at = Shape::indented(self.cfg.max, indent);
         let mut texts = Vec::with_capacity(params.len());
         for p in params {
@@ -370,7 +370,7 @@ impl<'a> Engine<'a> {
                 if self.flat_mode {
                     return None;
                 }
-                let nested = shape.block_indent(4).with_max_width(self.cfg.max);
+                let nested = shape.block_indent(self.cfg.tab).with_max_width(self.cfg.max);
                 let t = self.ty(kids[0], nested)?;
                 Some(self.buf.cat(&[
                     P::S("("),
@@ -571,7 +571,7 @@ impl<'a> Engine<'a> {
             return None;
         }
         let at = if need_indent {
-            shape.block_indent(4).with_max_width(self.cfg.max)
+            shape.block_indent(self.cfg.tab).with_max_width(self.cfg.max)
         } else {
             shape
         };

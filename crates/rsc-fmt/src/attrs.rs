@@ -235,7 +235,7 @@ impl<'a> Engine<'a> {
         let spans: Vec<(u32, u32)> = kids.iter().map(|k| (ast.get(*k).lo, ast.get(*k).hi)).collect();
         let texts: Vec<R> = kids.iter().map(|k| Some(self.source(*k))).collect();
         let items = self.itemize(&spans, &texts, self.meta_open(a.meta), a.hi, ")", ",");
-        let at = shape.block_indent(4).with_max_width(self.cfg.max);
+        let at = shape.block_indent(self.cfg.tab).with_max_width(self.cfg.max);
         let tactic = self.tactic(&items, Wish::HorizontalVertical, 2, at.width);
         let mut f = Format::new(at, tactic);
         // rustfmt adds a comma and counts it. Another macro would read that comma.

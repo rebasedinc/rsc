@@ -29,24 +29,27 @@ pub(crate) struct Cfg {
     pub(crate) variant: usize,
     /// `single_line_if_else_max_width` and `single_line_let_else_max_width`.
     pub(crate) single: usize,
+    /// `tab_spaces`.
+    pub(crate) tab: usize,
+    /// `use_field_init_shorthand`.
+    pub(crate) short_fields: bool,
     /// Style edition 2024.
     pub(crate) e24: bool,
-    heuristics: Heuristics,
+    options: Options,
 }
 
 impl Cfg {
     pub(crate) fn new(options: Options) -> Self {
-        let e24 = options.style_edition == StyleEdition::E2024;
-        Self::with(options.width.max_width(), options.width.heuristics(), e24)
+        Self::with(options, options.width.max_width())
     }
 
     /// The same settings with another `max_width`. The other widths follow it.
     pub(crate) fn with_max(self, max: usize) -> Self {
-        Self::with(max, self.heuristics, self.e24)
+        Self::with(self.options, max)
     }
 
-    fn with(max: usize, heuristics: Heuristics, e24: bool) -> Self {
-        let [call, attr, record, variant, single] = match heuristics {
+    fn with(options: Options, max: usize) -> Self {
+        let [call, attr, record, variant, single] = match options.width.heuristics() {
             Heuristics::Default => scaled(max),
             Heuristics::Max => [max; 5],
             // Rustfmt uses `usize::MAX` for the call widths. A bound far past any line keeps the sums finite.
@@ -59,8 +62,10 @@ impl Cfg {
             record,
             variant,
             single,
-            e24,
-            heuristics,
+            tab: options.tab_spaces.get(),
+            short_fields: options.use_field_init_shorthand,
+            e24: options.style_edition == StyleEdition::E2024,
+            options,
         }
     }
 }

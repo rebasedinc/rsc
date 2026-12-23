@@ -406,7 +406,7 @@ impl<'a> Engine<'a> {
                 _ => {}
             }
             if !item.pre.is_empty() {
-                let comment = rows(self.buf.get(item.pre), indent, self.cfg.e24);
+                let comment = rows(self.buf.get(item.pre), indent, self.cfg);
                 self.buf.out.extend_from_slice(&comment);
                 if !text.is_empty() {
                     if f.tactic == Tactic::Horizontal
@@ -422,7 +422,7 @@ impl<'a> Engine<'a> {
             }
             self.buf.push(P::T(text));
             if f.tactic == Tactic::Horizontal && !item.post.is_empty() {
-                let comment = rows(self.buf.get(item.post), 0, self.cfg.e24);
+                let comment = rows(self.buf.get(item.post), 0, self.cfg);
                 self.buf.push(P::S(" "));
                 self.buf.out.extend_from_slice(&comment);
                 separate &= item.split == 0;
@@ -430,7 +430,7 @@ impl<'a> Engine<'a> {
             let mut back = item.post;
             if f.tactic != Tactic::Horizontal && item.split > 0 {
                 // rustfmt writes the separator twice.
-                let front = rows(&self.buf.get(item.post)[..item.split], indent, self.cfg.e24);
+                let front = rows(&self.buf.get(item.post)[..item.split], indent, self.cfg);
                 self.buf.push(P::S(" "));
                 self.buf.out.extend_from_slice(front.trim_ascii_end());
                 if ends_in_line_comment(&front) {
@@ -454,7 +454,7 @@ impl<'a> Engine<'a> {
                     text_last -= indent;
                 }
                 let overhead = so_far + first_width(post.trim_ascii());
-                let e24 = self.cfg.e24;
+                let cfg = self.cfg;
                 let place = |group: Option<usize>| {
                     let over = if own_row {
                         0
@@ -463,7 +463,7 @@ impl<'a> Engine<'a> {
                     } else {
                         text_last + 1
                     };
-                    rows(&post, indent + over, e24)
+                    rows(&post, indent + over, cfg)
                 };
                 if group.is_none() && !last && !multi {
                     group = Some(self.post_group_width(&items[i..], overhead));

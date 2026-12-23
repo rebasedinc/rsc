@@ -140,7 +140,7 @@ impl<'a> Engine<'a> {
             .unwrap_or(Shape { width: 0, ..shape });
         let nested = shape
             .block()
-            .block_indent(4)
+            .block_indent(self.cfg.tab)
             .with_max_width(self.cfg.max)
             .saturating_sub_width(1);
 
@@ -346,7 +346,7 @@ impl<'a> Engine<'a> {
             && matches!(d.what, What::Expr | What::MacroExpr)
             && !matches!(self.kind(last), K::ArgType | K::ArgPat | K::ArgItem | K::ArgWord)
             && self.ast.attrs(last).is_empty()
-            && d.ident.len() < 4
+            && d.ident.len() < self.cfg.tab
     }
 
     fn is_nested_item(&self, what: What, id: Id) -> bool {

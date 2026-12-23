@@ -443,7 +443,7 @@ impl<'a> Engine<'a> {
             return;
         }
         let ast = self.ast;
-        let inner = indent.deeper();
+        let inner = indent.deeper(self.cfg.tab);
         let mut end = it.open + 1;
         self.inner_attrs(out, &mut end, id, inner);
         self.visit_items(out, &mut end, ast.kids(id), inner);
@@ -460,7 +460,7 @@ impl<'a> Engine<'a> {
         *last = n.hi;
         let ast = self.ast;
         if n.kids.len != 0 || ast.has_comment(it.open, it.close) || ast.has_inner_attr(id) {
-            let inner = indent.deeper();
+            let inner = indent.deeper(self.cfg.tab);
             let mut end = it.open + 1;
             for item in ast.kids(id) {
                 let (lo, hi) = (ast.lo(*item), ast.get(*item).hi);

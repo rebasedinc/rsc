@@ -28,7 +28,7 @@ impl<'a> Engine<'a> {
     /// Move the rows of a source range to the indentation of the shape. Literals keep their rows.
     fn moved(&mut self, lo: u32, hi: u32, shape: Shape) -> Text {
         let s = self.ast.text(lo, hi);
-        match keep_layout(s, shape.indent.width(), self.cfg.e24) {
+        match keep_layout(s, shape.indent.width(), self.cfg) {
             Some(t) => self.buf.bytes(&t),
             None => Text::source(lo, hi),
         }
@@ -215,7 +215,7 @@ impl<'a> Engine<'a> {
             if self.flat_mode && self.ast.has_comment(n.lo, n.hi) {
                 return None;
             }
-            let at = shape.offset_left(ident.len())?.block_indent(4);
+            let at = shape.offset_left(ident.len())?.block_indent(self.cfg.tab);
             let lhs = self.expr(x, at)?;
             let rhs = self.expr(len, at)?;
             let multi = self.buf.is_multi(lhs) || self.buf.is_multi(rhs);
@@ -313,7 +313,7 @@ impl<'a> Engine<'a> {
         if ast.has_comment(ast.get(kids[kids.len() - 1]).hi, n.hi) {
             return None;
         }
-        let indent = shape.indent.deeper();
+        let indent = shape.indent.deeper(self.cfg.tab);
         let mut out = Vec::new();
         let mut last = n.a + 1;
         self.visitor(|e| {
@@ -336,7 +336,7 @@ impl<'a> Engine<'a> {
     /// `format_lazy_static`.
     fn lazy_static(&mut self, id: Id, shape: Shape) -> R {
         let ast = self.ast;
-        let nested = shape.block_indent(4).with_max_width(self.cfg.max);
+        let nested = shape.block_indent(self.cfg.tab).with_max_width(self.cfg.max);
         let mut texts = Vec::with_capacity(2 * ast.kids(id).len());
         for kid in ast.kids(id) {
             let n = ast.get(*kid);
@@ -384,7 +384,7 @@ impl<'a> Engine<'a> {
         if kids.is_empty() {
             return Some(self.empty_body(n.a + 1, n.hi - 1, shape.indent, ident, open, close));
         }
-        let nested = Shape::indented(self.cfg.max, shape.indent.deeper());
+        let nested = Shape::indented(self.cfg.max, shape.indent.deeper(self.cfg.tab));
         let list = self.outside(|e| {
             let texts: Vec<R> = kids.iter().map(|k| e.select_arm(*k, nested)).collect();
             let spans: Vec<(u32, u32)> = kids.iter().map(|k| (ast.get(*k).lo, ast.get(*k).hi)).collect();
@@ -427,7 +427,7 @@ impl<'a> Engine<'a> {
         let t = match self.double_block(body) {
             Some(inner) => {
                 let lo = ast.get(body).lo;
-                let comment = rows(ast.text(n.a + 2, lo).trim_ascii(), shape.indent.width(), self.cfg.e24);
+                let comment = rows(ast.text(n.a + 2, lo).trim_ascii(), shape.indent.width(), self.cfg);
                 let comma = if n.b == 0 { "" } else { "," };
                 let front = if comment.is_empty() {
                     self.extra_offset(lhs, shape) + 4
@@ -518,7 +518,7 @@ impl<'a> Engine<'a> {
                     .cat(&[P::T(lhs), P::S(" => { "), P::T(t), P::S(" }"), P::S(comma)]),
             );
         }
-        let nested = Shape::indented(self.cfg.max, shape.indent.deeper());
+        let nested = Shape::indented(self.cfg.max, shape.indent.deeper(self.cfg.tab));
         let t = self.expr(x, nested)?;
         Some(self.buf.cat(&[
             P::T(lhs),

@@ -459,7 +459,7 @@ impl<'a> Engine<'a> {
                 if self.flat_mode {
                     return None;
                 }
-                let nested = shape.block_indent(4);
+                let nested = shape.block_indent(self.cfg.tab);
                 let p = self.pat(x, nested)?;
                 self.buf.cat(&[name, P::S(":"), P::N(nested.indent.width()), P::T(p)])
             }
@@ -469,7 +469,7 @@ impl<'a> Engine<'a> {
         }
         let (rows, end) = self.attrs_of(id, false, shape)?;
         // rustfmt puts a field with a colon one level deeper than its attribute.
-        let at = if colon { shape.block_indent(4) } else { shape };
+        let at = if colon { shape.block_indent(self.cfg.tab) } else { shape };
         self.combine(rows, t, end, n.lo, at, false)
     }
 }

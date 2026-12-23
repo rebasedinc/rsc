@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use rsc_fmt::{FormatError, Heuristics, NewlineStyle, Options, StyleEdition, Width, format};
+use rsc_fmt::{FormatError, Heuristics, NewlineStyle, Options, StyleEdition, TabSpaces, Width, format};
 use rsc_syntax::{Edition, parse};
 
 const STYLES: [StyleEdition; 2] = [StyleEdition::E2021, StyleEdition::E2024];
@@ -9359,8 +9359,61 @@ fn width_holds_only_supported_limits() {
     );
 }
 
+/// Each rule that indents a row, or that compares a part with one indentation, reads `tab_spaces`. The targets come from
+/// pinned rustfmt. A rule with a fixed number of four columns changes one of them.
+#[test]
+fn tab_spaces_sets_each_indentation() {
+    let source = include_bytes!("fixtures/tab-spaces/source.rs");
+    let check = |columns, style_edition, expected: &[u8]| {
+        let tab_spaces = TabSpaces::new(columns).expect("supported size");
+        let options = Options {
+            tab_spaces,
+            ..Options::new(style_edition)
+        };
+        check_options(source, expected, options);
+    };
+    check(2, StyleEdition::E2021, include_bytes!("fixtures/tab-spaces/2-2021.rs"));
+    check(2, StyleEdition::E2024, include_bytes!("fixtures/tab-spaces/2-2024.rs"));
+    check(8, StyleEdition::E2021, include_bytes!("fixtures/tab-spaces/8-2021.rs"));
+    check(8, StyleEdition::E2024, include_bytes!("fixtures/tab-spaces/8-2024.rs"));
+    assert_eq!(TabSpaces::new(0), None);
+    assert_eq!(TabSpaces::new(17), None);
+    assert_eq!(TabSpaces::new(4), Some(Options::new(StyleEdition::E2024).tab_spaces));
+}
+
+/// `use_field_init_shorthand` shortens `a: a` in a record expression, also in a macro definition. The targets come from
+/// pinned rustfmt, except for `$b` and the item behind `#[observe]`: `$b` can be the index `0`, and a macro can read the
+/// tokens of an item. A guard counted the names of a definition, so the definition kept its source.
+#[test]
+fn field_shorthand_shortens_only_code_that_no_macro_reads() {
+    let options = Options {
+        use_field_init_shorthand: true,
+        ..Options::new(StyleEdition::E2024)
+    };
+    for (source, expected) in [
+        ("S { a: a, b: b.c };", "S { a, b: b.c };"),
+        ("S { 0: 0, d: (d) };", "S { 0: 0, d: (d) };"),
+        ("S { r#type: r#type, ..b };", "S { r#type, ..b };"),
+        ("S { a: a::<u8> };", "S { a: a::<u8> };"),
+        ("S { b: self::b };", "S { b: self::b };"),
+        ("let S { a: a } = vec![S { a: a }];", "let S { a: a } = vec![S { a }];"),
+        ("m!(S { a: a });", "m!(S { a: a });"),
+        ("S { a: /* one */ a };", "S { a: /* one */ a };"),
+    ] {
+        let [source, expected] = [source, expected].map(|s| format!("fn f() {{\n    {s}\n}}\n"));
+        check_options(source.as_bytes(), expected.as_bytes(), options);
+    }
+    let long = b"fn f() {\n    S { a: a, b: b.c };\n}\n";
+    check_options(long, long, Options::new(StyleEdition::E2024));
+    let definition = "macro_rules! m {\n    ($a:ident, $b:tt) => {\n        S { $a: $a, $b: $b, c: c }\n    };\n}\n";
+    let expected = "macro_rules! m {\n    ($a:ident, $b:tt) => {\n        S { $a, $b: $b, c }\n    };\n}\n";
+    check_options(definition.as_bytes(), expected.as_bytes(), options);
+    let read = b"#[observe]\nfn f() {\n    S { a: a };\n}\n";
+    check_options(read, read, options);
+}
+
 /// A macro body behind the arrow stands at the indentation of its rule. The engine took the last row of the matcher for
-/// it, so a call that keeps its source lost its indentation.
+/// it. A call that keeps its source then lost its indentation, and with two columns the file had no stable layout.
 #[test]
 fn a_macro_body_ignores_the_indentation_of_its_matcher() {
     let source = b"macro_rules! m {
@@ -9374,7 +9427,21 @@ fn a_macro_body_ignores_the_indentation_of_its_matcher() {
     }};
 }
 ";
-    check_options(source, source, Options::new(StyleEdition::E2024));
+    let two = b"macro_rules! m {
+  ($a:expr,
+            $f:ident) => {{
+    prefixed_extern! {
+        fn $f(
+            a: *const Limb,
+        )
+    }
+  }};
+}
+";
+    let options = Options::new(StyleEdition::E2024);
+    check_options(source, source, options);
+    let tab_spaces = TabSpaces::new(2).expect("supported size");
+    check_options(source, two, Options { tab_spaces, ..options });
 }
 
 /// Rustfmt searches a comment in front of `where` behind the parameters. It then writes the bounds a second time, which

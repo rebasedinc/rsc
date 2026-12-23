@@ -43,7 +43,7 @@ fn code_block(outer: &mut Engine<'_>, text: &[u8], cfg: Cfg, opaque: &[Vec<u8>])
     let mut s = b"fn main() {\n".to_vec();
     for (raw, r) in string_rows(text, cfg.e24) {
         if !raw {
-            s.extend_from_slice(b"    ");
+            pad(&mut s, cfg.tab);
         }
         s.extend_from_slice(r);
         s.push(b'\n');
@@ -60,19 +60,16 @@ fn code_block(outer: &mut Engine<'_>, text: &[u8], cfg: Cfg, opaque: &[Vec<u8>])
         if !raw && r.len() > cfg.max {
             return None;
         }
-        body.extend_from_slice(if !raw && r.len() > 4 {
-            r.strip_prefix(b"    ").unwrap_or(r)
-        } else {
-            r
-        });
+        let inside = !raw && r.len() > cfg.tab && r[..cfg.tab].iter().all(|b| *b == b' ');
+        body.extend_from_slice(if inside { &r[cfg.tab..] } else { r });
     }
     Some(body)
 }
 
 /// `s` without the first `n` columns of its rows, so that a part that keeps its source moves with the body.
-fn outdent(s: &[u8], n: usize, e24: bool) -> Vec<u8> {
+fn outdent(s: &[u8], n: usize, cfg: Cfg) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len());
-    for (i, (raw, row)) in string_rows(s, e24).enumerate() {
+    for (i, (raw, row)) in string_rows(s, cfg.e24).enumerate() {
         if i > 0 {
             out.push(b'\n');
         }
@@ -80,7 +77,7 @@ fn outdent(s: &[u8], n: usize, e24: bool) -> Vec<u8> {
         if i == 0 || raw || text.is_empty() {
             out.extend_from_slice(row);
         } else {
-            pad(&mut out, blanks(row).saturating_sub(n));
+            pad(&mut out, blanks(row, cfg.tab).saturating_sub(n));
             out.extend_from_slice(text);
         }
     }
@@ -218,8 +215,19 @@ impl<'a> Engine<'a> {
             return Some(self.marked(n.lo, n.hi, t).unwrap_or(source));
         }
         // The compiler reads a definition as Rust, but each name must stay.
-        let names = |t: Text| self.buf.get(t).iter().filter(|b| **b == b'$').count();
-        Some(if names(t) == names(source) { t } else { source })
+        Some(if self.names(t) == self.names(source) { t } else { source })
+    }
+
+    /// The number of names in a definition. The value of the field `$a: $a` does not count when the project wants `$a`.
+    fn names(&self, t: Text) -> usize {
+        let s = self.buf.get(t);
+        let names = s.iter().filter(|b| **b == b'$').count();
+        if names == 0 || !self.cfg.short_fields {
+            return names;
+        }
+        let words: Vec<_> = words(s, self.edition).map(|(_, r)| &s[r]).collect();
+        let twice = |w: &&[&[u8]]| matches!(w, [b"$", a, b":", b"$", b] if a == b);
+        names - words.windows(5).filter(twice).count()
     }
 
     fn macro_def_rows(&mut self, id: Id, indent: Indent) -> R {
@@ -240,7 +248,7 @@ impl<'a> Engine<'a> {
             return Some(self.buf.cat(&[P::T(head), P::S(" "), P::T(block)]));
         }
         let multi = rules || kids.len() != 1;
-        let at = if multi { indent.deeper() } else { indent };
+        let at = if multi { indent.deeper(self.cfg.tab) } else { indent };
         let shape = Shape::indented(self.cfg.max, at);
         let mut texts = Vec::with_capacity(kids.len());
         for k in kids {
@@ -281,7 +289,11 @@ impl<'a> Engine<'a> {
         let first = b.lo + 1 + pos(body.len() - body.trim_ascii_start().len());
         let body = body.trim_ascii_start();
         let block = body.starts_with(b"{");
-        let indent = if block { shape.indent } else { shape.indent.deeper() };
+        let indent = if block {
+            shape.indent
+        } else {
+            shape.indent.deeper(self.cfg.tab)
+        };
         let args = self.trimmed(n.lo, n.a);
         let front = if multi { " => {" } else { " {" };
         // A caller can expect the lint for an empty statement.
@@ -296,7 +308,7 @@ impl<'a> Engine<'a> {
         } else {
             ast.row_front(n.lo)
         };
-        let body = outdent(body, blanks(row), self.cfg.e24);
+        let body = outdent(body, blanks(row, self.cfg.tab), self.cfg);
         let (text, names) = replace_names(&body, self.edition)?;
         let mut opaque = self.opaque.clone();
         opaque.extend(opaque_names(ast.text(n.lo, n.a), &names, self.edition));
@@ -305,7 +317,7 @@ impl<'a> Engine<'a> {
         let mut out = match snippet(self, &text, cfg, &opaque) {
             Some(out) => out,
             None => {
-                cfg = self.cfg.with_max(room + 4);
+                cfg = self.cfg.with_max(room + self.cfg.tab);
                 code_block(self, &text, cfg, &opaque)?
             }
         };

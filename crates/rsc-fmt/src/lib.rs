@@ -60,6 +60,10 @@ pub struct Options {
     pub style_edition: StyleEdition,
     /// The line limit and the widths of rows inside it.
     pub width: Width,
+    /// The columns of one indentation.
+    pub tab_spaces: TabSpaces,
+    /// Write the field `x: x` of a record expression as `x`. A field that a macro can read keeps its tokens.
+    pub use_field_init_shorthand: bool,
     /// The line end between tokens.
     pub newline_style: NewlineStyle,
 }
@@ -84,6 +88,8 @@ impl Options {
         Self {
             style_edition,
             width: Width::DEFAULT,
+            tab_spaces: TabSpaces::DEFAULT,
+            use_field_init_shorthand: false,
             newline_style: NewlineStyle::Auto,
         }
     }
@@ -135,6 +141,30 @@ impl Width {
     #[must_use]
     pub const fn heuristics(self) -> Heuristics {
         self.heuristics
+    }
+}
+
+/// The rustfmt setting `tab_spaces`: the columns of one indentation. The type holds only supported values.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TabSpaces(u8);
+
+impl TabSpaces {
+    /// The rustfmt default: four columns.
+    pub const DEFAULT: Self = Self(4);
+    /// The supported range of `tab_spaces`.
+    pub const SUPPORTED: core::ops::RangeInclusive<usize> = 1..=16;
+
+    /// The setting, or `None` when `columns` is outside [`TabSpaces::SUPPORTED`].
+    #[must_use]
+    pub fn new(columns: usize) -> Option<Self> {
+        let size = u8::try_from(columns).ok()?;
+        Self::SUPPORTED.contains(&columns).then_some(Self(size))
+    }
+
+    /// The columns of one indentation.
+    #[must_use]
+    pub const fn get(self) -> usize {
+        self.0 as usize
     }
 }
 

@@ -281,7 +281,10 @@ impl<'a> Engine<'a> {
 
     /// `rewrite_nested_use_tree`.
     fn use_list(&mut self, list: &[Tree<'a>], shape: Shape) -> R {
-        let inner = shape.block_indent(4).with_max_width(self.cfg.max).sub_width(1)?;
+        let inner = shape
+            .block_indent(self.cfg.tab)
+            .with_max_width(self.cfg.max)
+            .sub_width(1)?;
         let mut items = Vec::with_capacity(list.len());
         for tree in list {
             let text = self.use_text(tree, inner)?;

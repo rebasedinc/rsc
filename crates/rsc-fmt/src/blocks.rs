@@ -6,7 +6,7 @@ use crate::expr::{Assign, Rhs};
 use crate::lists::ends_in_line_comment;
 use crate::shape::{Indent, Shape};
 use crate::text::{P, Text, first_line, last_line, pos};
-use crate::{Engine, R};
+use crate::{Cfg, Engine, R};
 use alloc::vec::Vec;
 
 /// The mode of a block in the table of layouts.
@@ -172,9 +172,9 @@ impl<'a> Engine<'a> {
             last_width(out)
         };
         if same_row {
-            first_row(out, text, at);
+            first_row(out, text, at, self.cfg);
         } else {
-            out.extend_from_slice(&rows(text, at, self.cfg.e24));
+            out.extend_from_slice(&rows(text, at, self.cfg));
         }
         let next = s[part.hi..].iter().find(|b| !matches!(b, b' ' | b'\t'));
         let block = text.trim_ascii_end().ends_with(b"*/");
@@ -186,7 +186,7 @@ impl<'a> Engine<'a> {
     /// `close_block`: the comments behind the last statement and the close brace. `indent` is the indentation of the
     /// statements.
     pub(crate) fn close(&self, out: &mut Vec<u8>, lo: u32, hi: u32, indent: usize, unindent: bool) {
-        let outer = indent - 4;
+        let outer = indent - self.cfg.tab;
         if lo >= hi || !self.ast.has_comment(lo, hi) {
             row(out, outer);
             out.push(b'}');
@@ -209,16 +209,16 @@ impl<'a> Engine<'a> {
                 same &= self.cfg.e24 || column <= self.cfg.max.min(80).max(at);
                 if same && self.cfg.e24 {
                     out.push(b' ');
-                    first_row(out, text, at);
+                    first_row(out, text, at, self.cfg);
                 } else if same {
                     out.push(b' ');
-                    out.extend_from_slice(&rows(text, column, self.cfg.e24));
+                    out.extend_from_slice(&rows(text, column, self.cfg));
                 } else {
                     if newlines(between) >= 2 || extra {
                         out.push(b'\n');
                     }
                     row(out, at);
-                    out.extend_from_slice(&rows(text, at, self.cfg.e24));
+                    out.extend_from_slice(&rows(text, at, self.cfg));
                 }
             } else if text.iter().all(|b| b.is_ascii_whitespace() || *b == b';') {
                 extra = prev_newline && text.contains(&b'\n');
@@ -320,7 +320,7 @@ impl<'a> Engine<'a> {
     /// Does the only statement of a block stay on one row when the block is on rows?
     fn has_three_rows(&mut self, id: Id, shape: Shape) -> bool {
         let st = self.ast.kid(id, 0);
-        let at = Shape::indented(self.cfg.max, shape.indent.deeper());
+        let at = Shape::indented(self.cfg.max, shape.indent.deeper(self.cfg.tab));
         match self.stmt(st, at, true) {
             Some(t) => !self.buf.is_multi(t),
             None => self.flat_mode || !self.ast.text(self.stmt_lo(st), self.ast.get(st).hi).contains(&b'\n'),
@@ -386,7 +386,7 @@ impl<'a> Engine<'a> {
         let n = self.ast.get(id);
         let ast = self.ast;
         let kids = ast.kids(id);
-        let inner = outer.deeper();
+        let inner = outer.deeper(self.cfg.tab);
         let indent = inner.width();
         out.reserve((n.hi - n.a) as usize + 64);
         out.push(b'{');
@@ -540,7 +540,7 @@ impl<'a> Engine<'a> {
         if self.flat_mode {
             return None;
         }
-        let inner = shape.indent.deeper();
+        let inner = shape.indent.deeper(self.cfg.tab);
         let at = Shape::indented(self.cfg.max, inner);
         let (lo, hi) = (self.ast.lo(x), self.ast.get(x).hi);
         let t = self.visitor(|e| {
@@ -632,7 +632,7 @@ impl<'a> Engine<'a> {
                 shape.used_width()
             };
         let at = if own_row || self.cfg.e24 { indent } else { column };
-        let comment = rows(s.trim_ascii(), at, self.cfg.e24);
+        let comment = rows(s.trim_ascii(), at, self.cfg);
         let row = own_row || ends_in_line_comment(&comment);
         let comment = self.buf.bytes(&comment);
         let sep = if own_row { P::N(indent) } else { P::S(" ") };
@@ -733,14 +733,14 @@ fn gap_code(out: &mut Vec<u8>, text: &[u8], indent: usize) {
 }
 
 /// The first row of a comment as it is, the other rows at the indentation.
-fn first_row(out: &mut Vec<u8>, text: &[u8], indent: usize) {
+fn first_row(out: &mut Vec<u8>, text: &[u8], indent: usize, cfg: Cfg) {
     match text.iter().position(|b| *b == b'\n') {
         None => out.extend_from_slice(text),
         Some(n) if n + 1 == text.len() => out.extend_from_slice(&text[..n]),
         Some(n) => {
             out.extend_from_slice(&text[..n]);
             row(out, indent);
-            out.extend_from_slice(&rows(&text[n + 1..], indent, true));
+            out.extend_from_slice(&rows(&text[n + 1..], indent, cfg));
         }
     }
 }

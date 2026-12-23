@@ -231,6 +231,19 @@ fn walk<'a>(root: SyntaxNode<'a>, tree: &'a SyntaxTree<'_>, events: &mut Vec<Eve
                 } else {
                     Previous::Other
                 };
+                // `S { x: x }` and `S { x }` initialize the same field.
+                if node.kind() == NodeKind::Aggregate
+                    && inner.kind() == NodeKind::Path
+                    && let [
+                        ..,
+                        Event::Token(Kind::Ident | Kind::RawIdent, name),
+                        Event::Token(Kind::Punct(b':'), _),
+                    ] = events.as_slice()
+                    && *name == inner.text()
+                {
+                    events.pop();
+                    continue;
+                }
                 // Empty item parameters and path arguments have no elements. Keep precise captures.
                 if inner.kind() == NodeKind::Statement && inner.text() == b";"
                     || inner.kind() == NodeKind::Where && inner.text() == b"where"
