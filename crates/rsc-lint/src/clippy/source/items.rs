@@ -68,18 +68,20 @@ impl Items {
         let end = item.range().end;
         let (vis, keyword) = header(item);
         let start = vis.map_or(keyword.start, |v| v.range().start);
-        if run.spacing
-            && start != item.range().start
-            && let Some(hit) = spacing::check(item, start, keyword.start, run.forwarded)
-        {
-            emit(hit);
-        }
         while self.scopes.last().is_some_and(|(until, _)| *until <= start) {
             if let Some((_, Body::Module(parent))) = self.scopes.pop() {
                 self.directory.truncate(parent);
             }
         }
         let parent = self.scopes.last().map(|(_, body)| body);
+        // The pinned pass checks no item of an `extern` block.
+        if run.spacing
+            && start != item.range().start
+            && !matches!(parent, Some(Body::Foreign))
+            && let Some(hit) = spacing::check(item, start, keyword.start, run.forwarded)
+        {
+            emit(hit);
+        }
         let associated = matches!(parent, Some(Body::Associated | Body::Foreign | Body::Trait));
         let in_trait = matches!(parent, Some(Body::Trait));
         let has = |word: &[u8]| {

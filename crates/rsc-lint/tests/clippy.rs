@@ -1239,11 +1239,11 @@ fn warnings_keep_their_namespace() {
 
 /// Expansion removes `#[derive(..)]` before the driver reads the gap after a doc comment. The gap then holds the text
 /// of the derive, so the driver reports nothing (corpus run 74: convert_case, slotmap, tokio-stream, 12 findings).
-/// The control with `#[inline]` keeps its finding.
+/// The driver checks no item of an `extern` block. The control with `#[inline]` keeps its finding.
 #[test]
 fn derive_after_doc_gap() {
     use rsc_lint::clippy::{NumericOptions, SourceChecks};
-    let src = "/// Derived.\n\n#[derive(Debug)]\npub struct Derived;\n/// Inline.\n\n#[inline]\npub fn inline() {}\n";
+    let src = "/// Derived.\n\n#[derive(Debug)]\npub struct Derived;\n/// Inline.\n\n#[inline]\npub fn inline() {}\nunsafe extern \"C\" {\n    /// Foreign.\n\n    fn foreign();\n}\n";
     let tree = rsc_syntax::parse(src.as_bytes(), rsc_syntax::Edition::E2021);
     let mut checks = SourceChecks::new(NumericOptions::default(), false, "")
         .select(|rule| rule == "clippy::empty_line_after_doc_comments");
