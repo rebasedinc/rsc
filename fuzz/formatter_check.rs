@@ -1,9 +1,10 @@
 //! Checks format stability and the handling of malformed syntax for each launch style and one project setting.
-//! The formatter compares each layout with its source. A difference is a defect of a layout rule, so it fails here.
+//! The formatter compares each layout with its source. A difference is a defect of a layout rule, so it fails here, also
+//! when only one item keeps its source. An item whose layout never settles can keep its source.
 
 use rsc_fmt::{
-    FormatError, Heuristics, HexLiteralCase, LeadingPipes, NewlineStyle, Options, ParamsLayout, Row, StyleEdition,
-    TabSpaces, Width, format,
+    FormatError, Heuristics, HexLiteralCase, Layout, LeadingPipes, NewlineStyle, Options, ParamsLayout, Row,
+    StyleEdition, TabSpaces, Width, format,
 };
 use rsc_syntax::{Edition, parse};
 
@@ -62,20 +63,18 @@ pub(crate) fn input(source: &[u8]) {
                     assert_eq!(format(&tree, options), Err(FormatError::Syntax(error)));
                     continue;
                 }
+                let is_row = |error: &FormatError<'_>| match error {
+                    FormatError::Unqualified(range) => range.start <= range.end && range.end <= source.len(),
+                    FormatError::Syntax(_) | FormatError::Changed(_) => false,
+                };
                 match format(&tree, options) {
-                    Ok(output) => {
-                        let again = parse(&output, edition);
+                    Ok(Layout { text, kept }) => {
+                        assert!(kept.iter().all(is_row), "{kept:?}");
+                        let again = parse(&text, edition);
                         assert!(again.diagnostics().iter().all(|e| !e.rejects_parse()));
-                        assert!(matches!(format(&again, options), Ok(bytes) if bytes == output));
+                        assert!(matches!(format(&again, options), Ok(second) if second.text == text));
                     }
-                    Err(FormatError::Syntax(d)) => assert_eq!(Some(d), first_error),
-                    Err(error) => {
-                        let within = |r: &core::ops::Range<usize>| r.start <= r.end && r.end <= source.len();
-                        assert!(
-                            matches!(&error, FormatError::Unqualified(range) if within(range)),
-                            "{error:?}"
-                        );
-                    }
+                    Err(error) => assert!(is_row(&error), "{error:?}"),
                 }
             }
         }

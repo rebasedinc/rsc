@@ -1,7 +1,8 @@
 //! Check the same source, target and second pass in both formatter comparisons.
 
-use rsc_fmt::{FormatError, Options, format};
+use rsc_fmt::{FormatError, Layout, Options};
 use rsc_syntax::{Edition, SyntaxTree, parse};
+use std::borrow::Cow;
 
 pub(crate) fn edition(year: &str) -> Option<Edition> {
     match year {
@@ -17,6 +18,12 @@ pub(crate) fn edition(year: &str) -> Option<Edition> {
 pub(crate) struct Check {
     pub(crate) difference: Option<usize>,
     pub(crate) stable: bool,
+}
+
+/// The layout of a file in which no item keeps its source. Only a defect of the formatter keeps one.
+pub(crate) fn format<'a>(tree: &'a SyntaxTree<'_>, options: Options) -> Result<Cow<'a, [u8]>, FormatError<'a>> {
+    let Layout { text, kept } = rsc_fmt::format(tree, options)?;
+    kept.into_iter().next().map_or(Ok(text), Err)
 }
 
 pub(crate) fn check<'a>(tree: &'a SyntaxTree<'_>, options: Options, expected: &[u8]) -> Result<Check, FormatError<'a>> {

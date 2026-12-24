@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use rsc_fmt::{
     FormatError, Heuristics, NewlineStyle, Options, Row, Settings, StyleEdition, TabSpaces, Value, Width, format,
 };
-use rsc_syntax::{Edition, parse};
+use rsc_syntax::{Edition, SyntaxTree, parse};
 
 const STYLES: [StyleEdition; 2] = [StyleEdition::E2021, StyleEdition::E2024];
 const EDITIONS: [Edition; 2] = [Edition::E2021, Edition::E2024];
@@ -14,14 +14,21 @@ fn check(source: &[u8], expected: &[u8], edition: Edition, style_edition: StyleE
     check_layout(source, expected, edition, Options::new(style_edition));
 }
 
+/// The layout of a file in which no item keeps its source.
+fn layout<'a>(tree: &'a SyntaxTree<'_>, options: Options) -> Cow<'a, [u8]> {
+    let layout = format(tree, options).expect("supported formatting");
+    assert_eq!(layout.kept, []);
+    layout.text
+}
+
 /// The first pass writes the target, and the second pass returns its input.
 fn check_layout(source: &[u8], expected: &[u8], edition: Edition, options: Options) {
     let tree = parse(source, edition);
-    let output = format(&tree, options).expect("supported formatting");
+    let output = layout(&tree, options);
     assert_eq!(String::from_utf8_lossy(&output), String::from_utf8_lossy(expected));
     let second = parse(&output, edition);
     assert_eq!(second.diagnostics().len(), tree.diagnostics().len());
-    assert!(matches!(format(&second, options), Ok(Cow::Borrowed(b)) if b == expected));
+    assert!(matches!(layout(&second, options), Cow::Borrowed(b) if b == expected));
 }
 
 // These Rust 2021 inputs share one expected output across both style editions.
@@ -559,7 +566,7 @@ fn long_lists_need_no_deep_stack() {
         let source = format!("fn f() {{ a{} }}\n", element.repeat(1500));
         let tree = parse(source.as_bytes(), Edition::E2021);
         for style in STYLES {
-            let output = format(&tree, Options::new(style)).expect(element);
+            let output = layout(&tree, Options::new(style));
             assert_eq!(stripped(&output), stripped(source.as_bytes()), "{element}");
         }
     }
@@ -758,8 +765,8 @@ fn script_frontmatter_preserves_the_manifest() {
         assert_eq!(tree.diagnostics(), formatted.diagnostics());
         for style_edition in STYLES {
             let options = Options::new(style_edition);
-            assert_eq!(format(&tree, options).unwrap().as_ref(), expected);
-            assert!(matches!(format(&formatted, options), Ok(Cow::Borrowed(b)) if b == expected));
+            assert_eq!(layout(&tree, options).as_ref(), expected);
+            assert!(matches!(layout(&formatted, options), Cow::Borrowed(b) if b == expected));
         }
     }
 }
@@ -1193,7 +1200,7 @@ fn a_formatted_file_keeps_its_line_ends() {
     let clean = b"fn main() {\r\n    let a = 1;\r\n    let s = \"x\r\ny\";\r\n}\r\n";
     for style_edition in STYLES {
         let tree = parse(clean, Edition::E2021);
-        assert!(matches!(format(&tree, Options::new(style_edition)), Ok(Cow::Borrowed(b)) if b == clean));
+        assert!(matches!(layout(&tree, Options::new(style_edition)), Cow::Borrowed(b) if b == clean));
     }
 }
 
@@ -3925,8 +3932,8 @@ fn bind() {
     }
     for style_edition in STYLES {
         let options = Options::new(style_edition);
-        assert_eq!(format(&tree, options).unwrap().as_ref(), expected);
-        assert!(matches!(format(&formatted, options), Ok(Cow::Borrowed(b)) if b == expected));
+        assert_eq!(layout(&tree, options).as_ref(), expected);
+        assert!(matches!(layout(&formatted, options), Cow::Borrowed(b) if b == expected));
     }
 }
 
@@ -5718,8 +5725,8 @@ let value = try bikeshed Foo<{v67},Bar>{{}};
     }
     for style_edition in STYLES {
         let options = Options::new(style_edition);
-        assert_eq!(format(&tree, options).unwrap().as_ref(), expected.as_bytes());
-        assert!(matches!(format(&formatted, options), Ok(Cow::Borrowed(b)) if b == expected.as_bytes()));
+        assert_eq!(layout(&tree, options).as_ref(), expected.as_bytes());
+        assert!(matches!(layout(&formatted, options), Cow::Borrowed(b) if b == expected.as_bytes()));
     }
 }
 
@@ -9443,7 +9450,7 @@ fn disabled_formatting_returns_the_source() {
         ..Options::new(StyleEdition::E2024)
     };
     let tree = parse(b"fn  f( {", Edition::E2024);
-    assert!(matches!(format(&tree, options), Ok(Cow::Borrowed(b"fn  f( {"))));
+    assert!(matches!(layout(&tree, options), Cow::Borrowed(b"fn  f( {")));
 }
 
 /// `match_block_trailing_comma` writes a comma behind each arm with a block, also when the block is new. The target comes
@@ -13738,19 +13745,25 @@ fn a_name_needs_room_for_its_bytes() {
     check_launch_pairs(source.as_bytes(), expected.as_bytes());
 }
 
-/// The layout of this pattern loses the semicolon that `matches!` reads. The formatter returned the changed program.
-/// Now it names the source row and returns no text. The macro itself rejects this input. No valid program with such a
-/// layout is known, so a correction of the layout needs another input here.
+/// The layout of this pattern loses the semicolon that `matches!` reads. The formatter returned the changed program, and
+/// later no text for the complete file. Now only the function with the row keeps its source, and the result names the row.
+/// The macro itself rejects this input. No valid program with such a layout is known, so a correction of the layout needs
+/// another input here.
 #[test]
-fn a_layout_that_changes_macro_input_names_its_row() {
+fn a_layout_that_changes_the_program_keeps_the_source_of_its_item() {
+    let kept = "    fn  f() {\n    matches!(a, {..{;}});\n  }";
+    let source = format!("fn a()  {{}}\nimpl A {{\n    fn b()  {{}}\n{kept}\n    fn c()  {{}}\n}}\n");
+    let expected = format!("fn a() {{}}\nimpl A {{\n    fn b() {{}}\n{kept}\n    fn c() {{}}\n}}\n");
     for line_end in ["\n", "\r\n"] {
-        let call = "matches!(a, {..{;}});";
-        let source = ["fn a()  {}", "fn f() {", &format!("    {call}"), "}", ""].join(line_end);
-        let start = source.find(call).expect("the row of the call");
-        let tree = parse(source.as_bytes(), Edition::E2021);
+        let [source, expected] = [&source, &expected].map(|text| text.replace('\n', line_end));
+        let start = source.find("matches").expect("the row of the call");
         for style in STYLES {
-            let result = format(&tree, Options::new(style));
-            assert_eq!(result, Err(FormatError::Changed(start..start + call.len())));
+            for (input, start) in [(&source, start), (&expected, start - 2)] {
+                let tree = parse(input.as_bytes(), Edition::E2021);
+                let result = format(&tree, Options::new(style)).expect("a layout of the other items");
+                assert_eq!(result.text, expected.as_bytes());
+                assert_eq!(result.kept, [FormatError::Changed(start..start + 21)]);
+            }
         }
     }
 }
@@ -13787,29 +13800,28 @@ fn a_manifest_keeps_the_spaces_of_its_rows() {
     for edition in EDITIONS {
         for style in STYLES {
             let options = Options::new(style);
-            assert_eq!(
-                format(&parse(source, edition), options).as_deref(),
-                Ok(expected.as_slice())
-            );
-            assert!(matches!(
-                format(&parse(expected, edition), options),
-                Ok(Cow::Borrowed(_))
-            ));
+            assert_eq!(layout(&parse(source, edition), options), expected.as_slice());
+            assert!(matches!(layout(&parse(expected, edition), options), Cow::Borrowed(_)));
         }
     }
 }
 
-/// Rustfmt also alternates between two layouts of this arm, so no layout is stable. The error named the complete file.
-/// The row tells the user where `#[rustfmt::skip]` lets the formatter lay out the rest.
+/// Rustfmt also alternates between two layouts of this arm, so no layout is stable. The formatter returned no text for
+/// the complete file. Now only the function keeps its source, and the result names the row.
 #[test]
-fn a_layout_that_never_settles_names_its_row() {
+fn an_item_whose_layout_never_settles_keeps_its_source() {
     let call = "_ => encoded_string.push_str(format!(\"%0123456789\")),";
-    let source = format!("fn a()  {{}}\nfn f() {{\nfor byte in () {{\nmatch *byte {{\n{call}\n}}\n}}\n}}\n");
+    let kept = format!("fn  f() {{\nfor byte in () {{\nmatch *byte {{\n{call}\n}}\n}}\n}}\n");
+    let source = format!("fn a()  {{}}\n{kept}fn b()  {{}}\n");
+    let expected = format!("fn a() {{}}\n{kept}fn b() {{}}\n");
     let mut options = Options::new(StyleEdition::E2021);
     options.tab_spaces = TabSpaces::new(8).expect("a supported size");
     options.width = Width::new(61, Heuristics::Default).expect("a supported width");
-    let start = source.find(call).expect("the row of the arm");
-    let tree = parse(source.as_bytes(), Edition::E2021);
-    let expected = Err(FormatError::Unqualified(start..start + call.len()));
-    assert_eq!(format(&tree, options), expected);
+    for input in [&source, &expected] {
+        let start = input.find(call).expect("the row of the arm");
+        let tree = parse(input.as_bytes(), Edition::E2021);
+        let result = format(&tree, options).expect("a layout of the other items");
+        assert_eq!(result.text, expected.as_bytes());
+        assert_eq!(result.kept, [FormatError::Unqualified(start..start + call.len())]);
+    }
 }

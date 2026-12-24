@@ -9,8 +9,8 @@ use rsc_syntax::{Edition, parse};
 
 let tree = parse(b"fn answer()->i32{42}", Edition::E2021);
 let options = Options::new(StyleEdition::E2024);
-let bytes = format(&tree, options).expect("supported layout");
-assert_eq!(bytes.as_ref(), b"fn answer() -> i32 {\n    42\n}\n");
+let layout = format(&tree, options).expect("supported layout");
+assert_eq!(layout.text.as_ref(), b"fn answer() -> i32 {\n    42\n}\n");
 ```
 
 For `sr fmt`, check the [supported settings](#settings) and [differences from rustfmt](#differences-from-rustfmt) before switching a project.
@@ -19,17 +19,31 @@ For `sr fmt`, check the [supported settings](#settings) and [differences from ru
 
 | Result | Action |
 | --- | --- |
-| `Ok(Cow::Borrowed(_))` | Skip the write. The file already has the requested layout. |
-| `Ok(Cow::Owned(bytes))` | Use the complete replacement. Formatting it again gives the same bytes. |
+| `layout.text` is `Cow::Borrowed(_)` | Skip the write. The file already has the requested layout. |
+| `layout.text` is `Cow::Owned(bytes)` | Use the complete replacement. Formatting it again gives the same bytes. |
+| `layout.kept` has a reason | Warn. The formatter has a defect at this source row, so the item with the row [keeps its source](#an-item-without-a-correct-layout). |
 | `Err(FormatError::Syntax(error))` | Keep the file. Report the first diagnostic that rejects the parse. |
 | `Err(FormatError::Unqualified(range))` | Keep the file. Report the original byte range without a qualified layout. |
-| `Err(FormatError::Changed(range))` | Keep the file. The layout would change the program at this source row. Report the defect of the formatter. `#[rustfmt::skip]` on the item lets the formatter lay out the rest of the file. |
+| `Err(FormatError::Changed(range))` | Keep the file. The layout would change the program at this source row, and no item can keep its source instead. |
 
 The formatter preserves [syntax](#tree-comparison), comments, macro tokens and script frontmatter.
 It parses each changed layout and compares it with the source before it returns the text.
 An item or statement without a layout keeps its source. Other items can still change.
 A file with more than 255 nested expressions or types returns `Unqualified` for all its bytes. Rustfmt aborts with a stack overflow at 3,200 nested calls.
-When a layout still changes in the last of four passes, `Unqualified` holds the bytes of its row. It needs unusual settings: 4 of 238,020 files with random settings do this, each with 8 or 13 columns per indentation. `#[rustfmt::skip]` on the item helps here too.
+
+### An item without a correct layout
+
+A defect of the formatter affects one item, not the file. The function, method or other item with the defect keeps its source. The rest of the file gets its layout.
+Adjacent imports keep their source together. `layout.kept` holds the reason and the source row.
+
+| Reason | Meaning |
+| --- | --- |
+| `Changed(range)` | The layout would change the program. No published file of the [qualification](#qualification) has this reason. |
+| `Unqualified(range)` | The layout still changes in the last of four passes. It needs unusual settings: 4 of 238,020 files with random settings do this, each with 8 or 13 columns per indentation. |
+
+A comment between two items belongs to no item. A defect there returns `Err`, and so does a file with too many defects.
+
+### Protect a layout
 
 `#[rustfmt::skip]` protects the item, statement or field that carries it. `#[rustfmt::skip::macros(html)]` keeps the input to `html!`, and `#[rustfmt::skip::attributes(flags)]` keeps `#[flags(..)]`.
 Both scoped directives apply to nested items. `skip::macros` also protects a call inside another macro. An inner directive such as `#![rustfmt::skip::macros(html)]` applies to its whole scope.
@@ -299,7 +313,7 @@ Rustfmt removes the semicolon of `loop { break 5 };` in the middle of a block, s
 
 ### Tree comparison
 
-`format` compares the syntax tree of a changed layout with the tree of the source. A difference gives `Changed` and no text.
+`format` compares the syntax tree of a changed layout with the tree of the source. An item with a difference keeps its source, with the reason `Changed`.
 The comparison checks grammatical roles, token spellings and documentation comments.
 It ignores white space and the position of a comment. Each word of a comment must stay.
 The input of a standard macro and the body of a `macro_rules!` rule compare as Rust.
@@ -336,6 +350,6 @@ The [project comparison](../../CONTRIBUTING.md#formatter-comparison) checks each
 | `exact` | The native output equals the second pass of rustfmt. |
 | `rustfmt accepts` | Rustfmt leaves a different layout unchanged. |
 | `rustfmt edits` | Rustfmt changes the native output. This is a defect, unless a [difference above](#differences-from-rustfmt) explains it. |
-| `declined`, `unstable`, `structure` | The formatter has no layout for the file, changed its output again, or returned `Changed`. |
+| `declined`, `unstable`, `structure` | The formatter has no layout for the file or an item, changed its output again, or gave the reason `Changed`. |
 
 The [crates.io report](../../.github/workflows/formatter.yml) lists layout differences separately. A safety failure or a missing crate result fails the report.

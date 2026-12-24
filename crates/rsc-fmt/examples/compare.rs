@@ -231,7 +231,7 @@ fn compare(run: &mut Run<'_>, scratch: &Path, inputs: &[Project<'_>]) -> Result<
             .map_err(|e| format!("{} ({year}, {style}): {e}", project.path.display()))?;
         run.outcome(project, style, &outcome);
         if outcome != "exact" {
-            if let Ok(native) = rsc_fmt::format(tree, options) {
+            if let Ok(native) = comparison::format(tree, options) {
                 run.keep(project, &format!("{style}-native"), &native)?;
             }
             if counts.files - counts.exact <= 10 {
@@ -257,7 +257,7 @@ impl Counts {
         reformat: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
     ) -> Result<String> {
         self.files += 1;
-        let native = match rsc_fmt::format(tree, options) {
+        let native = match comparison::format(tree, options) {
             Ok(native) => native,
             Err(FormatError::Changed(_)) => {
                 self.structure += 1;

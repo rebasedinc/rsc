@@ -32,6 +32,7 @@ mod patterns;
 mod settings;
 mod shape;
 mod short;
+mod stable;
 mod text;
 mod tokens;
 mod types;
@@ -44,8 +45,9 @@ use alloc::vec::Vec;
 use ast::{Ast, N};
 use core::ops::Range;
 use engine::{Cfg, Engine, R};
-use rsc_syntax::{Kind, ParseDiagnostic, SyntaxTree, lex, parse};
+use rsc_syntax::{ParseDiagnostic, SyntaxTree, parse};
 pub use settings::{Migration, Refusal, Settings, Value, Values};
+use stable::{Stop, stable};
 
 /// The rustfmt style edition, independent of the edition used to parse the source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -287,7 +289,17 @@ impl TabSpaces {
     }
 }
 
-/// The reason the formatter cannot issue an edit for this file.
+/// The layout of a file.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Layout<'a> {
+    /// The complete text. An unchanged file borrows its original bytes.
+    pub text: Cow<'a, [u8]>,
+    /// The reason for each item that keeps its source, in the order of the items. Only a defect of the formatter gives one.
+    /// Its range is the row without a layout.
+    pub kept: Vec<FormatError<'a>>,
+}
+
+/// The reason the formatter cannot issue an edit for a file or for one of its items.
 #[derive(Debug, Eq, PartialEq)]
 pub enum FormatError<'a> {
     /// The input tree contains a syntax error. Its range refers to the original bytes.
@@ -296,7 +308,6 @@ pub enum FormatError<'a> {
     /// each pass, and the complete source otherwise.
     Unqualified(Range<usize>),
     /// The layout would change the program, the input of a macro or a comment. The range is the first such source row.
-    /// Only a defect of the formatter gives this error. An item with `#[rustfmt::skip]` keeps its text.
     Changed(Range<usize>),
 }
 
@@ -308,32 +319,40 @@ const LONGEST: usize = 1 << 27;
 /// The caller can share the tree with other readers. An error discards every proposed edit.
 /// An unchanged result borrows the original bytes. A changed result is stable: formatting it again changes nothing.
 /// It also has the structure, the macro input and the comments of its source. A comparison of both trees checks that.
+/// An item whose layout fails one of these checks keeps its source, and [`Layout::kept`] names it. The file has an error
+/// when the place is in no item.
 ///
 /// A source with more than 255 nested expressions or types is [`FormatError::Unqualified`]. Each other source needs a
 /// stack of at most 2 MiB in an optimized build, and of at most 8 MiB in a build without optimization.
-pub fn format<'a>(tree: &'a SyntaxTree<'_>, options: Options) -> Result<Cow<'a, [u8]>, FormatError<'a>> {
+pub fn format<'a>(tree: &'a SyntaxTree<'_>, options: Options) -> Result<Layout<'a>, FormatError<'a>> {
+    let (source, edition) = (tree.source(), tree.edition());
     if options.disable_all_formatting {
-        return Ok(Cow::Borrowed(tree.source()));
+        let (text, kept) = (Cow::Borrowed(source), Vec::new());
+        return Ok(Layout { text, kept });
     }
     if let Some(error) = tree.diagnostics().iter().find(|error| error.rejects_parse()) {
         return Err(FormatError::Syntax(error));
     }
-    let (source, edition) = (tree.source(), tree.edition());
-    let layout = match line_ends::plain(source, edition) {
-        _ if source.len() > LONGEST => Err(Stop::Source),
-        Cow::Borrowed(_) => stable(tree, options),
-        Cow::Owned(plain) => stable(&parse(&plain, edition), options),
-    };
-    let layout = layout.map_err(|stop| match stop {
+    let error = |stop| match stop {
         Stop::Source => FormatError::Unqualified(0..source.len()),
         Stop::Unstable(row) => FormatError::Unqualified(row_range(source, row)),
         Stop::Changed(row) => FormatError::Changed(row_range(source, row)),
-    })?;
+    };
+    let pass = |tree: &SyntaxTree<'_>| pass(tree, options);
+    let (layout, kept) = match line_ends::plain(source, edition) {
+        _ if source.len() > LONGEST => Err(Stop::Source),
+        Cow::Borrowed(_) => stable(tree, pass),
+        Cow::Owned(plain) => stable(&parse(&plain, edition), pass),
+    }
+    .map_err(error)?;
     let out = line_ends::restore(layout, source, edition, options.newline_style);
-    Ok(if out == source {
-        Cow::Borrowed(source)
-    } else {
-        Cow::Owned(out)
+    Ok(Layout {
+        text: if out == source {
+            Cow::Borrowed(source)
+        } else {
+            Cow::Owned(out)
+        },
+        kept: kept.into_iter().map(error).collect(),
     })
 }
 
@@ -345,50 +364,9 @@ fn row_range(source: &[u8], row: usize) -> Range<usize> {
     start + code.len() - code.trim_ascii_start().len()..start + code.len()
 }
 
-/// The reason why a source has no layout. A row counts from 0, and a `\r\n` source has the same rows as its plain text.
-enum Stop {
-    /// A pass has no layout for the source.
-    Source,
-    /// The layout of this row still changes in the last pass.
-    Unstable(usize),
-    /// The layout does not hold the program of this row.
-    Changed(usize),
-}
-
-/// The layout that is its own layout. Some rules read the line breaks of their input, so a changed output can need more
-/// passes.
-fn stable(tree: &SyntaxTree<'_>, options: Options) -> Result<Vec<u8>, Stop> {
-    let source = tree.source();
-    let row = |at: usize| source[..at].iter().filter(|b| **b == b'\n').count();
-    let mut out = pass(tree, options).ok_or(Stop::Source)?;
-    if out == source {
-        return Ok(out);
-    }
-    let mut same = 0;
-    for _ in 0..3 {
-        let again = parse(&out, tree.edition());
-        let next = pass(&again, options).ok_or(Stop::Source)?;
-        if next == out {
-            return match guard::difference(tree, &again) {
-                None => Ok(out),
-                Some(at) => Err(Stop::Changed(row(at.start))),
-            };
-        }
-        same = out.iter().zip(&next).take_while(|(a, b)| a == b).count();
-        out = next;
-    }
-    // A layout moves no word outside the imports, so the number of words names the place in the source.
-    let words =
-        |text| lex(text, tree.edition()).filter(|t| matches!(t.kind, Kind::Ident | Kind::Keyword | Kind::Literal(_)));
-    let place = words(source).nth(words(&out[..same]).count());
-    Err(Stop::Unstable(row(place.map_or(source.len(), |t| t.range.start))))
-}
-
-/// One pass over a source without `\r\n`. Nothing for a source with a syntax error, or when the engine used its budget.
+/// One pass over a source without `\r\n` and without a syntax error. Nothing when the source is too deep, or when the
+/// engine used its budget.
 fn pass(tree: &SyntaxTree<'_>, options: Options) -> Option<Vec<u8>> {
-    if tree.diagnostics().iter().any(|error| error.rejects_parse()) {
-        return None;
-    }
     let mut ast = Ast::new(tree);
     let file = ast.file(N::new(tree.root()));
     if ast.too_deep {
