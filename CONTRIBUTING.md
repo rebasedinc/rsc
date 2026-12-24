@@ -152,7 +152,7 @@ An incomplete capture fails. Full builds and host decisions need separate eviden
 ## Fuzz targets
 
 1. Select `lexer`, `parser`, `reparse`, `formatter`, `lint_rules`, `lint_config`, `lint_catalog`, or `lint` for TARGET.
-2. Run `cargo xtask fuzz TARGET --build` to build the target with libFuzzer and AddressSanitizer.
+2. Run `cargo xtask fuzz TARGET --build` to build the target with libFuzzer, AddressSanitizer, debug assertions and overflow checks.
 3. For an approved campaign, run `cargo xtask fuzz TARGET --runs COUNT --seed SEED` with positive integers.
 4. Reproduce the failure from `fuzz/artifacts/TARGET/`. Copy the input into `fuzz/corpus/TARGET/` after the fix.
 

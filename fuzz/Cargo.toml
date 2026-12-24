@@ -10,6 +10,10 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
+[profile.release]
+debug-assertions = true
+overflow-checks = true
+
 [dependencies]
 libfuzzer-sys = "=0.4.13"
 rsc-fmt = { path = "../crates/rsc-fmt" }
